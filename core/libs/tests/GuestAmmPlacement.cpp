@@ -482,6 +482,9 @@ static void CheckPoolReserveIntoWatchedOutput(std::uint64_t page) {
         GuestArena::GuestArenaCollectWrites_nid_postfix(address, bytes, pages.data(), &count, true);
     }
     Require(!GuestWritable_nid_no_patch(out, sizeof(*out)), "the shared output view was not armed for write tracking");
+#elif defined(__APPLE__)
+    if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(address, bytes))
+        Require(!GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(address, bytes), "a read trap was armed on an aliased view of direct memory");
 #else
     ArmReadTrap(address, bytes, "the read trap on a sceKernelMemoryPoolReserve output", "the read trap on a sceKernelMemoryPoolReserve output was not armed");
 #endif

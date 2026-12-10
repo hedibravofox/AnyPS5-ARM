@@ -1,5 +1,6 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libc/include/FatalLine.hpp"
+#include "prx/libc/include/PreciseWait.hpp"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -1671,7 +1672,7 @@ private:
                     behind = _turns.holder.load(std::memory_order_relaxed);
                     if (behind < SiteCount) _turns.waitsBehind[behind].fetch_add(1, std::memory_order_relaxed);
                 }
-                if (spins < 2048) __builtin_ia32_pause();
+                if (spins < 2048) PreciseSpinPause();
                 else {
                     if (profiled && behind < SiteCount) _turns.yieldsBehind[behind].fetch_add(1, std::memory_order_relaxed);
                     ::sched_yield();

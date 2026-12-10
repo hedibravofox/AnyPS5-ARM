@@ -2282,7 +2282,9 @@ private:
             const auto from = static_cast<std::size_t>((first - it->first) / _page);
             const auto to = static_cast<std::size_t>((last - it->first) / _page);
             for (auto chunk = from / ChunkPages; chunk * ChunkPages < to; ++chunk) {
-                if (range.chunks[chunk] == 0) continue;
+                const auto chunkAddress = it->first + chunk * ChunkPages * _page;
+                const bool linked = std::any_of(_links.begin(), _links.end(), [&](const Link& link) { return link.begin < chunkAddress + ChunkPages * _page && chunkAddress < link.end; });
+                if (range.chunks[chunk] == 0 && !linked) continue;
                 range.chunks[chunk] = 0;
                 const auto chunkBegin = chunk * ChunkPages;
                 const auto chunkEnd = std::min(chunkBegin + ChunkPages, range.pages.size());

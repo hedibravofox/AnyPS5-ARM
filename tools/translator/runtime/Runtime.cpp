@@ -90,7 +90,9 @@ std::uint64_t NewThreadPointer() {
     auto* block = static_cast<std::uint8_t*>(std::aligned_alloc(alignment, staticSize + TcbBytes));
     if (block == nullptr) Fail("cannot allocate guest TLS of", staticSize);
     std::memset(block, 0, staticSize + TcbBytes);
-    if (fileSize != 0) std::memcpy(block, aps5_guest_image + offset, fileSize);
+    const auto segmentAlignment = std::max<std::uint64_t>(aps5_guest_tls[3], 1);
+    const auto imageStart = staticSize - (blockSize + segmentAlignment - 1) / segmentAlignment * segmentAlignment;
+    if (fileSize != 0) std::memcpy(block + imageStart, aps5_guest_image + offset, fileSize);
     const auto threadPointer = reinterpret_cast<std::uint64_t>(block + staticSize);
     std::memcpy(block + staticSize, &threadPointer, 8);
     std::memcpy(block + staticSize + 0x28, &StackGuard, 8);

@@ -367,13 +367,21 @@ void Lifter::Impl::Jump(std::uint64_t target) {
 // An indirect jump dispatches over the function's direct branch targets; any other target leaves
 // the function through the runtime lookup.
 void Lifter::Impl::JumpIndirect(llvm::Value* target) {
-    auto* outside = NewBlock("indirect");
-    auto* offset = builder.CreateSub(target, builder.CreatePtrToInt(image, builder.getInt64Ty()));
-    auto* dispatch = builder.CreateSwitch(offset, outside, static_cast<unsigned>(branchTargets.size()));
-    for (const auto address : branchTargets) dispatch->addCase(builder.getInt64(address - imageBegin), blocks.at(address));
-    builder.SetInsertPoint(outside);
-    builder.CreateCall(callRuntime, {state, target})->setTailCall();
-    builder.CreateRetVoid();
+    if (dispatchBlock == nullptr) {
+        llvm::IRBuilderBase::InsertPointGuard guard(builder);
+        dispatchBlock = NewBlock("dispatch");
+        auto* outside = NewBlock("indirect");
+        builder.SetInsertPoint(dispatchBlock);
+        dispatchTarget = builder.CreatePHI(builder.getInt64Ty(), 4, "target");
+        auto* offset = builder.CreateSub(dispatchTarget, builder.CreatePtrToInt(image, builder.getInt64Ty()));
+        auto* dispatch = builder.CreateSwitch(offset, outside, static_cast<unsigned>(branchTargets.size()));
+        for (const auto address : branchTargets) dispatch->addCase(builder.getInt64(address - imageBegin), blocks.at(address));
+        builder.SetInsertPoint(outside);
+        builder.CreateCall(callRuntime, {state, dispatchTarget})->setTailCall();
+        builder.CreateRetVoid();
+    }
+    dispatchTarget->addIncoming(target, builder.GetInsertBlock());
+    builder.CreateBr(dispatchBlock);
 }
 
 void Lifter::Impl::Trap(llvm::FunctionCallee callee, std::uint64_t address) {
@@ -949,7 +957,13 @@ void Lifter::Impl::Discard(llvm::BasicBlock* block, std::size_t keepBlocks) {
     for (auto it = std::next(current->begin(), static_cast<std::ptrdiff_t>(keepBlocks)); it != current->end(); ++it) appended.push_back(&*it);
     for (auto* extra : appended) extra->dropAllReferences();
     while (!block->empty()) block->back().eraseFromParent();
-    for (auto* extra : appended) extra->eraseFromParent();
+    for (auto* extra : appended) {
+        if (extra == dispatchBlock) {
+            dispatchBlock = nullptr;
+            dispatchTarget = nullptr;
+        }
+        extra->eraseFromParent();
+    }
 }
 
 void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats) {
@@ -958,6 +972,8 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     state = current->getArg(0);
     blocks.clear();
     branchTargets.clear();
+    dispatchBlock = nullptr;
+    dispatchTarget = nullptr;
     auto* prologue = NewBlock("entry");
     for (const auto address : addresses) blocks[address] = llvm::BasicBlock::Create(context, "x" + Hex(address - imageBegin), current);
     for (const auto address : addresses) {
@@ -1320,8 +1336,8 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
         *callee = module->getOrInsertFunction(name, llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
         llvm::cast<llvm::Function>(callee->getCallee())->setDoesNotReturn();
     }
-    const bool sharded = shardCount > 1;
-    const bool primary = shardIndex == 0;
+    const bool sharded = shardCount > 1 || std::getenv("APS5_TRANSLATOR_ONLY") != nullptr;
+    const bool primary = shardIndex == 0 && std::getenv("APS5_TRANSLATOR_ONLY") == nullptr;
     if (primary) {
         lifter.EmitImage(stats);
     } else {
@@ -1332,8 +1348,13 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     {
         std::size_t index = 0;
         const auto total = lifter.functions.size();
+        const char* only = std::getenv("APS5_TRANSLATOR_ONLY");
         for (const auto& [entry, addresses] : lifter.functions) {
-            if (!sharded || index * shardCount / total == shardIndex) owned.insert(entry);
+            if (only != nullptr) {
+                if (entry - lifter.imageBegin == std::stoull(only, nullptr, 16)) owned.insert(entry);
+            } else if (!sharded || index * shardCount / total == shardIndex) {
+                owned.insert(entry);
+            }
             ++index;
         }
     }
@@ -1350,6 +1371,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
         const auto linkage = sharded ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
         auto* function = llvm::Function::Create(functionType, linkage, "g_" + Hex(entry - lifter.imageBegin), module.get());
         if (sharded) function->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        if (std::getenv("APS5_TRANSLATOR_NO_INLINE") != nullptr) function->addFnAttr(llvm::Attribute::NoInline);
         // Guest code never holds a pointer to its GuestState, so guest memory accesses cannot alias it.
         function->addParamAttr(0, llvm::Attribute::NoAlias);
         function->setUWTableKind(llvm::UWTableKind::Default);

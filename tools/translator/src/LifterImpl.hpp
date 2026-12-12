@@ -340,6 +340,8 @@ struct Lifter::Impl {
     std::uint64_t currentEntry = 0;
     llvm::Value* state = nullptr;
     llvm::Value* localFlags = nullptr;
+    llvm::BasicBlock* dispatchBlock = nullptr;
+    llvm::PHINode* dispatchTarget = nullptr;
     llvm::MDNode* stateAccess = nullptr;
     llvm::MDNode* guestAccess = nullptr;
     bool localFlagsEnabled = std::getenv("APS5_TRANSLATOR_STATE_FLAGS") == nullptr;

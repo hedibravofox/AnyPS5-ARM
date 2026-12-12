@@ -110,9 +110,17 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         if (!table) {
             if (const auto found = tableLea(instruction); found && (*found & 3) == 0) table = found;
         }
+        if (!count && x86.op_count == 2 && x86.operands[0].type == X86_OP_REG && x86.operands[1].type == X86_OP_REG && RegisterOf(x86.operands[0].reg).index == indexReg &&
+            (instruction.id == X86_INS_MOV || instruction.id == X86_INS_MOVSXD) && RegisterOf(x86.operands[1].reg).kind == Register::Gpr) {
+            indexReg = RegisterOf(x86.operands[1].reg).index;
+            continue;
+        }
         if (!count && instruction.id == X86_INS_CMP && x86.op_count == 2 && x86.operands[0].type == X86_OP_REG && x86.operands[1].type == X86_OP_IMM &&
-            RegisterOf(x86.operands[0].reg).index == indexReg && x86.operands[1].imm >= 0)
-            count = static_cast<std::uint64_t>(x86.operands[1].imm) + 1;
+            RegisterOf(x86.operands[0].reg).index == indexReg && x86.operands[1].imm >= 0) {
+            const auto& next = decoded.at(path[i + 1]);
+            const bool bound = next.id == X86_INS_JA || next.id == X86_INS_JAE || next.id == X86_INS_JB || next.id == X86_INS_JBE;
+            if (bound) count = static_cast<std::uint64_t>(x86.operands[1].imm) + (next.id == X86_INS_JAE || next.id == X86_INS_JB ? 0 : 1);
+        }
     }
     if (baseReg == ~0u) return {};
     if (!table) {

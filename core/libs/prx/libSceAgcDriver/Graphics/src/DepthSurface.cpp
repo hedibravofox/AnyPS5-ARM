@@ -2460,7 +2460,7 @@ private:
             const auto first = index * PublicationPlane::PageBytes;
             const auto length = std::min(PublicationPlane::PageBytes, range.bytes - first);
             GuestMemory::CopyGuestBytes(page.data(), reinterpret_cast<const void*>(range.address + first), length);
-            if (length <= 4u || std::equal(page.begin() + 4u, page.begin() + length, page.begin())) {
+            if (length <= 4u || std::memcmp(page.data() + 4u, page.data(), length - 4u) == 0) {
                 std::memcpy(&plane.words[index], page.data(), std::min<std::size_t>(length, 4u));
             } else {
                 plane.starts[index] = plane.stored.size();

@@ -1150,6 +1150,15 @@ void Lifter::Impl::EmitImage(Statistics& stats) {
         else values.push_back(llvm::ConstantDataArray::get(context, llvm::ArrayRef<std::uint8_t>(begin, length)));
     }
     image->setInitializer(llvm::ConstantStruct::get(type, values));
+    std::uint64_t zeroTail = size;
+    while (zeroTail > 0 && bytes[zeroTail - 1] == 0) --zeroTail;
+    for (const auto& [offset, relocation] : slots) zeroTail = std::max<std::uint64_t>(zeroTail, offset + 8);
+    new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(zeroTail), "aps5_guest_zero_tail");
+    std::uint64_t writable = size;
+    for (const auto& segment : elf.Loads()) {
+        if ((segment.flags & 2u) != 0) writable = std::min(writable, segment.vaddr - imageBegin);
+    }
+    new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(std::min(writable, zeroTail)), "aps5_guest_writable_start");
 }
 
 llvm::Constant* Lifter::Impl::SlotValue(const Relocation& relocation) {

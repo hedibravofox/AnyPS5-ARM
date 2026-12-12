@@ -8,6 +8,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #include <sys/ucontext.h>
 
 // Emitted by the translator: the guest image (its lowest segment at offset 0), its size, the table
@@ -35,6 +36,8 @@ struct EnterFrame {
 extern "C" {
 extern std::uint8_t aps5_guest_image[];
 extern const std::uint64_t aps5_guest_image_size;
+__attribute__((weak)) extern const std::uint64_t aps5_guest_zero_tail;
+__attribute__((weak)) extern const std::uint64_t aps5_guest_writable_start;
 extern const TranslatedFunction aps5_guest_functions[];
 extern const std::uint64_t aps5_guest_function_count;
 extern const std::uint64_t aps5_guest_entry;
@@ -293,7 +296,28 @@ void aps5_cpuid(GuestState* state) {
 
 }
 
+void RemapZeroTail() {
+    if (&aps5_guest_zero_tail == nullptr || std::getenv("APS5_TRANSLATOR_KEEP_IMAGE_TAIL") != nullptr) return;
+    const auto page = static_cast<std::uint64_t>(getpagesize());
+    const auto base = ImageBase();
+    const auto begin = (base + aps5_guest_zero_tail + page - 1) / page * page;
+    const auto end = (base + aps5_guest_image_size) / page * page;
+    if (end <= begin) return;
+    if (mmap(reinterpret_cast<void*>(begin), end - begin, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) Fail("cannot remap the guest image's zero tail at", begin);
+    if (&aps5_guest_writable_start == nullptr) return;
+    const auto copyBegin = (base + aps5_guest_writable_start + page - 1) / page * page;
+    if (copyBegin >= begin) return;
+    const auto bytes = begin - copyBegin;
+    void* saved = std::malloc(bytes);
+    if (saved == nullptr) Fail("cannot save the guest image's writable data at", copyBegin);
+    std::memcpy(saved, reinterpret_cast<void*>(copyBegin), bytes);
+    if (mmap(reinterpret_cast<void*>(copyBegin), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) Fail("cannot remap the guest image's writable data at", copyBegin);
+    std::memcpy(reinterpret_cast<void*>(copyBegin), saved, bytes);
+    std::free(saved);
+}
+
 int main(int argc, char** argv, char** envp) {
+    RemapZeroTail();
     InstallRedirect();
     // The FreeBSD start block the guest entry receives: argc, argv[], NULL, envp[], NULL.
     int envc = 0;

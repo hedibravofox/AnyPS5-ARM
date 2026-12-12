@@ -41,6 +41,8 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
         if (const auto found = unwindRanges.find(entry); found != unwindRanges.end() && found->second > entry) limit = found->second;
     }
     auto inside = [&](std::uint64_t address) { return limit == ~0ull || (address >= entry && address < limit); };
+    exploreStart = entry;
+    exploreEnd = limit;
     std::vector<std::uint64_t> work{entry};
     while (!work.empty()) {
         auto address = work.back();
@@ -110,16 +112,28 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         if (!table) {
             if (const auto found = tableLea(instruction); found && (*found & 3) == 0) table = found;
         }
-        if (!count && x86.op_count == 2 && x86.operands[0].type == X86_OP_REG && x86.operands[1].type == X86_OP_REG && RegisterOf(x86.operands[0].reg).index == indexReg &&
-            (instruction.id == X86_INS_MOV || instruction.id == X86_INS_MOVSXD) && RegisterOf(x86.operands[1].reg).kind == Register::Gpr) {
-            indexReg = RegisterOf(x86.operands[1].reg).index;
-            continue;
+    }
+    if (baseReg != ~0u) {
+        std::set<unsigned> aliases{indexReg};
+        for (std::size_t i = path.size() - 1; i-- > first;) {
+            const auto& x86 = decoded.at(path[i]).x86;
+            const auto id = decoded.at(path[i]).id;
+            if (x86.op_count == 2 && x86.operands[0].type == X86_OP_REG && x86.operands[1].type == X86_OP_REG && (id == X86_INS_MOV || id == X86_INS_MOVSXD) &&
+                aliases.count(RegisterOf(x86.operands[0].reg).index) != 0 && RegisterOf(x86.operands[1].reg).kind == Register::Gpr)
+                aliases.insert(RegisterOf(x86.operands[1].reg).index);
         }
-        if (!count && instruction.id == X86_INS_CMP && x86.op_count == 2 && x86.operands[0].type == X86_OP_REG && x86.operands[1].type == X86_OP_IMM &&
-            RegisterOf(x86.operands[0].reg).index == indexReg && x86.operands[1].imm >= 0) {
-            const auto& next = decoded.at(path[i + 1]);
-            const bool bound = next.id == X86_INS_JA || next.id == X86_INS_JAE || next.id == X86_INS_JB || next.id == X86_INS_JBE;
-            if (bound) count = static_cast<std::uint64_t>(x86.operands[1].imm) + (next.id == X86_INS_JAE || next.id == X86_INS_JB ? 0 : 1);
+        for (std::size_t i = path.size() - 1; i-- > first && !count;) {
+            const auto& instruction = decoded.at(path[i]);
+            const auto& x86 = instruction.x86;
+            if (x86.op_count != 2 || x86.operands[0].type != X86_OP_REG || x86.operands[1].type != X86_OP_IMM || x86.operands[1].imm < 0) continue;
+            if (aliases.count(RegisterOf(x86.operands[0].reg).index) == 0) continue;
+            if (instruction.id == X86_INS_AND && x86.operands[1].imm < 4096 && ((x86.operands[1].imm + 1) & x86.operands[1].imm) == 0) {
+                count = static_cast<std::uint64_t>(x86.operands[1].imm) + 1;
+            } else if (instruction.id == X86_INS_CMP) {
+                const auto& next = decoded.at(path[i + 1]);
+                if (next.id == X86_INS_JA || next.id == X86_INS_JBE) count = static_cast<std::uint64_t>(x86.operands[1].imm) + 1;
+                else if (next.id == X86_INS_JAE || next.id == X86_INS_JB) count = static_cast<std::uint64_t>(x86.operands[1].imm);
+            }
         }
     }
     if (baseReg == ~0u) return {};
@@ -150,7 +164,8 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         std::memcpy(&offset, slot, 4);
         const auto target = *table + static_cast<std::uint64_t>(static_cast<std::int64_t>(offset));
         if (!elf.InExecutable(target)) break;
-        if (!count && (target + 0x10000 < jump.address || target > jump.address + 0x10000)) break;
+        if (!count && exploreEnd != ~0ull && (target < exploreStart || target >= exploreEnd)) break;
+        if (!count && exploreEnd == ~0ull && (target + 0x10000 < jump.address || target > jump.address + 0x10000)) break;
         targets.push_back(target);
     }
     return targets;

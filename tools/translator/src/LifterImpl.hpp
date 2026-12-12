@@ -230,6 +230,7 @@ struct Lifter::Impl {
     }
     std::uint64_t currentAddress = 0;
     std::set<std::uint64_t> unwindStarts;
+    std::uint64_t exploreStart = 0, exploreEnd = ~0ull;
     std::map<std::uint64_t, std::uint64_t> unwindRanges;
     bool PlausibleStart(std::uint64_t address) const {
         if (!trustUnwind || unwindStarts.count(address) != 0) return true;

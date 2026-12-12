@@ -23,6 +23,7 @@ struct Statistics {
     std::map<std::string, std::size_t> unsupported;
     std::map<std::string, std::uint64_t> unsupportedFirst;
     std::size_t functionsWithUnsupported = 0;
+    std::size_t unwindFunctions = 0, seedsRejected = 0;
     std::size_t instructionsInFunctionsWithUnsupported = 0;
     std::size_t memoryStack = 0, memoryRip = 0, memoryOther = 0;
     std::size_t memoryLoadsOther = 0, memoryStoresOther = 0;
@@ -40,11 +41,16 @@ public:
     void Discover();
     std::unique_ptr<llvm::Module> Lift(bool censusOnly = false);
     const Statistics& Stats() const { return stats; }
+    void SetShard(std::size_t index, std::size_t count) {
+        shardIndex = index;
+        shardCount = count;
+    }
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
     Statistics stats;
+    std::size_t shardIndex = 0, shardCount = 1;
 };
 
 }

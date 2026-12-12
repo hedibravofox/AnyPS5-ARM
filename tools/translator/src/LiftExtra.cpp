@@ -1,0 +1,239 @@
+#include "LifterImpl.hpp"
+
+#include <llvm/IR/IntrinsicsAArch64.h>
+
+namespace Translator {
+
+bool Lifter::Impl::EmitExtra(const Instruction& instruction) {
+    const auto id = instruction.id;
+    auto bitOf = [&](llvm::Value* value, unsigned position) { return builder.CreateTrunc(builder.CreateLShr(value, position), builder.getInt1Ty()); };
+    auto flagBit = [&](Flag flag, unsigned position, unsigned bits) { return builder.CreateShl(Resize(GetFlag(flag), bits), position); };
+    switch (id) {
+    case X86_INS_ADCX: case X86_INS_ADOX: {
+        const Flag carryFlag = id == X86_INS_ADCX ? Cf : Of;
+        const auto bits = instruction.Bits(0);
+        auto* a = Read(instruction, 0);
+        auto* b = Read(instruction, 1, bits);
+        auto* sum = builder.CreateAdd(builder.CreateAdd(Resize(a, bits * 2), Resize(b, bits * 2)), Resize(GetFlag(carryFlag), bits * 2));
+        Write(instruction, 0, Resize(sum, bits));
+        SetFlag(carryFlag, bitOf(sum, bits));
+        return true;
+    }
+    case X86_INS_SHLD: case X86_INS_SHRD: {
+        const auto bits = instruction.Bits(0);
+        auto* a = Read(instruction, 0);
+        auto* b = Read(instruction, 1, bits);
+        auto* count = builder.CreateAnd(Resize(Read(instruction, 2), bits), Const(bits, bits == 64 ? 63 : 31));
+        auto* nonzero = builder.CreateICmpNE(count, Const(bits, 0));
+        llvm::Value* result = nullptr;
+        llvm::Value* carry = nullptr;
+        if (id == X86_INS_SHLD) {
+            result = builder.CreateIntrinsic(llvm::Intrinsic::fshl, {Int(bits)}, {a, b, count});
+            carry = builder.CreateTrunc(builder.CreateLShr(a, builder.CreateSub(Const(bits, bits), count)), builder.getInt1Ty());
+        } else {
+            result = builder.CreateIntrinsic(llvm::Intrinsic::fshr, {Int(bits)}, {b, a, count});
+            carry = builder.CreateTrunc(builder.CreateLShr(a, builder.CreateSub(count, Const(bits, 1))), builder.getInt1Ty());
+        }
+        Write(instruction, 0, result);
+        SetFlag(Cf, builder.CreateSelect(nonzero, carry, GetFlag(Cf)));
+        SetFlag(Of, builder.CreateSelect(nonzero, builder.CreateXor(SignBit(a), SignBit(result)), GetFlag(Of)));
+        SetFlag(Zf, builder.CreateSelect(nonzero, builder.CreateICmpEQ(result, Const(bits, 0)), GetFlag(Zf)));
+        SetFlag(Sf, builder.CreateSelect(nonzero, SignBit(result), GetFlag(Sf)));
+        auto* parity = builder.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, Resize(result, 8));
+        SetFlag(Pf, builder.CreateSelect(nonzero, builder.CreateICmpEQ(builder.CreateAnd(parity, builder.getInt8(1)), builder.getInt8(0)), GetFlag(Pf)));
+        return true;
+    }
+    case X86_INS_RCL: case X86_INS_RCR: {
+        const auto bits = instruction.Bits(0);
+        const auto wide = bits + 1;
+        auto* a = Read(instruction, 0);
+        llvm::Value* count = instruction.x86.op_count == 1 ? Const(bits, 1) : Resize(Read(instruction, 1), bits);
+        count = builder.CreateAnd(count, Const(bits, bits == 64 ? 63 : 31));
+        auto* rotation = builder.CreateURem(Resize(count, wide), llvm::ConstantInt::get(Int(wide), wide));
+        auto* value = builder.CreateOr(Resize(a, wide), builder.CreateShl(Resize(GetFlag(Cf), wide), bits));
+        const auto intrinsic = id == X86_INS_RCL ? llvm::Intrinsic::fshl : llvm::Intrinsic::fshr;
+        auto* rotated = builder.CreateIntrinsic(intrinsic, {Int(wide)}, {value, value, rotation});
+        auto* result = Resize(rotated, bits);
+        auto* carry = bitOf(rotated, bits);
+        auto* nonzero = builder.CreateICmpNE(count, Const(bits, 0));
+        auto* overflow = id == X86_INS_RCL ? builder.CreateXor(SignBit(result), carry) : builder.CreateXor(SignBit(a), GetFlag(Cf));
+        Write(instruction, 0, result);
+        SetFlag(Of, builder.CreateSelect(nonzero, overflow, GetFlag(Of)));
+        SetFlag(Cf, builder.CreateSelect(nonzero, carry, GetFlag(Cf)));
+        return true;
+    }
+    case X86_INS_LAHF: {
+        llvm::Value* ah = builder.getInt8(2);
+        ah = builder.CreateOr(ah, flagBit(Cf, 0, 8));
+        ah = builder.CreateOr(ah, flagBit(Pf, 2, 8));
+        ah = builder.CreateOr(ah, flagBit(Af, 4, 8));
+        ah = builder.CreateOr(ah, flagBit(Zf, 6, 8));
+        ah = builder.CreateOr(ah, flagBit(Sf, 7, 8));
+        WritePart(Rax, 8, ah, 8);
+        return true;
+    }
+    case X86_INS_SAHF: {
+        auto* ah = ReadPart(Rax, 8, 8);
+        SetFlag(Cf, bitOf(ah, 0));
+        SetFlag(Pf, bitOf(ah, 2));
+        SetFlag(Af, bitOf(ah, 4));
+        SetFlag(Zf, bitOf(ah, 6));
+        SetFlag(Sf, bitOf(ah, 7));
+        return true;
+    }
+    case X86_INS_PUSHFQ: {
+        llvm::Value* flags = builder.getInt64(0x202);
+        for (const auto& [flag, position] : {std::pair{Cf, 0u}, {Pf, 2u}, {Af, 4u}, {Zf, 6u}, {Sf, 7u}, {Df, 10u}, {Of, 11u}}) flags = builder.CreateOr(flags, flagBit(flag, position, 64));
+        Push(flags);
+        return true;
+    }
+    case X86_INS_POPFQ: {
+        auto* flags = Pop();
+        for (const auto& [flag, position] : {std::pair{Cf, 0u}, {Pf, 2u}, {Af, 4u}, {Zf, 6u}, {Sf, 7u}, {Df, 10u}, {Of, 11u}}) SetFlag(flag, bitOf(flags, position));
+        return true;
+    }
+    case X86_INS_CMPXCHG16B: {
+        auto* pointer = Pointer(Address(instruction, instruction.Op(0).mem));
+        auto* expected = builder.CreateOr(Resize(Gpr64(Rax), 128), builder.CreateShl(Resize(Gpr64(Rdx), 128), 64));
+        auto* desired = builder.CreateOr(Resize(Gpr64(Rbx), 128), builder.CreateShl(Resize(Gpr64(Rcx), 128), 64));
+        auto* exchange = builder.CreateAtomicCmpXchg(pointer, expected, desired, llvm::Align(16), llvm::AtomicOrdering::SequentiallyConsistent, llvm::AtomicOrdering::SequentiallyConsistent);
+        auto* old = builder.CreateExtractValue(exchange, 0);
+        auto* success = builder.CreateExtractValue(exchange, 1);
+        SetFlag(Zf, success);
+        SetGpr64(Rax, Resize(old, 64));
+        SetGpr64(Rdx, Resize(builder.CreateLShr(old, 64), 64));
+        return true;
+    }
+    case X86_INS_LODSB: case X86_INS_LODSW: case X86_INS_LODSD: case X86_INS_LODSQ:
+    case X86_INS_SCASB: case X86_INS_SCASW: case X86_INS_SCASD: case X86_INS_SCASQ:
+    case X86_INS_CMPSB: case X86_INS_CMPSW: case X86_INS_CMPSD: case X86_INS_CMPSQ: {
+        if (id == X86_INS_CMPSD && !(instruction.x86.op_count == 2 && instruction.Memory(0) && instruction.Memory(1))) return false;
+        unsigned bytes = 1;
+        if (id == X86_INS_LODSW || id == X86_INS_SCASW || id == X86_INS_CMPSW) bytes = 2;
+        if (id == X86_INS_LODSD || id == X86_INS_SCASD || id == X86_INS_CMPSD) bytes = 4;
+        if (id == X86_INS_LODSQ || id == X86_INS_SCASQ || id == X86_INS_CMPSQ) bytes = 8;
+        const bool lods = id >= X86_INS_LODSB && id <= X86_INS_LODSW;
+        const bool scas = id == X86_INS_SCASB || id == X86_INS_SCASW || id == X86_INS_SCASD || id == X86_INS_SCASQ;
+        const bool repe = instruction.Prefixed(X86_PREFIX_REP);
+        const bool repne = instruction.Prefixed(X86_PREFIX_REPNE);
+        const bool repeated = repe || repne;
+        auto* delta = builder.CreateSelect(GetFlag(Df), builder.getInt64(-static_cast<std::int64_t>(bytes)), builder.getInt64(bytes));
+        llvm::BasicBlock* header = nullptr;
+        llvm::BasicBlock* done = nullptr;
+        if (repeated) {
+            header = NewBlock("string");
+            auto* body = NewBlock("string.body");
+            done = NewBlock("string.done");
+            builder.CreateBr(header);
+            builder.SetInsertPoint(header);
+            BranchIf(builder.CreateICmpEQ(Gpr64(Rcx), builder.getInt64(0)), done, body);
+            builder.SetInsertPoint(body);
+        }
+        if (lods) {
+            auto* rsi = Gpr64(Rsi);
+            auto* value = Load(Int(bytes * 8), rsi);
+            if (bytes == 4) SetGpr64(Rax, Resize(value, 64));
+            else WritePart(Rax, bytes * 8, value);
+            SetGpr64(Rsi, builder.CreateAdd(rsi, delta));
+        } else if (scas) {
+            auto* rdi = Gpr64(Rdi);
+            Sub(ReadPart(Rax, bytes * 8), Load(Int(bytes * 8), rdi), builder.getFalse());
+            SetGpr64(Rdi, builder.CreateAdd(rdi, delta));
+        } else {
+            auto* rsi = Gpr64(Rsi);
+            auto* rdi = Gpr64(Rdi);
+            Sub(Load(Int(bytes * 8), rsi), Load(Int(bytes * 8), rdi), builder.getFalse());
+            SetGpr64(Rsi, builder.CreateAdd(rsi, delta));
+            SetGpr64(Rdi, builder.CreateAdd(rdi, delta));
+        }
+        if (repeated) {
+            SetGpr64(Rcx, builder.CreateSub(Gpr64(Rcx), builder.getInt64(1)));
+            if (lods) {
+                builder.CreateBr(header);
+            } else {
+                auto* stop = repe ? builder.CreateNot(GetFlag(Zf)) : GetFlag(Zf);
+                BranchIf(stop, done, header);
+            }
+            builder.SetInsertPoint(done);
+        }
+        return true;
+    }
+    default:
+        return EmitCrypto(instruction);
+    }
+}
+
+bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
+    const auto& mnemonic = instruction.mnemonic;
+    const bool vex = mnemonic.front() == 'v';
+    const std::string op = vex ? mnemonic.substr(1) : mnemonic;
+    auto* bytes = llvm::FixedVectorType::get(builder.getInt8Ty(), 16);
+    auto lanes128 = [&](llvm::Value* value) {
+        std::vector<llvm::Value*> parts;
+        const auto bits = value->getType()->getIntegerBitWidth();
+        for (unsigned at = 0; at < bits; at += 128) parts.push_back(Resize(builder.CreateLShr(value, at), 128));
+        return parts;
+    };
+    auto join = [&](const std::vector<llvm::Value*>& parts) {
+        llvm::Value* result = Resize(parts[0], static_cast<unsigned>(parts.size() * 128));
+        for (std::size_t i = 1; i < parts.size(); ++i) result = builder.CreateOr(result, builder.CreateShl(Resize(parts[i], static_cast<unsigned>(parts.size() * 128)), i * 128));
+        return result;
+    };
+    auto asBytes = [&](llvm::Value* value) { return builder.CreateBitCast(value, bytes); };
+    auto asInt = [&](llvm::Value* value) { return builder.CreateBitCast(value, Int(128)); };
+    auto call = [&](llvm::Intrinsic::ID id, std::vector<llvm::Value*> arguments) { return builder.CreateIntrinsic(id, {}, arguments); };
+    auto* zero = llvm::Constant::getNullValue(bytes);
+    const unsigned firstSource = vex ? 1 : 0, secondSource = vex ? 2 : 1;
+    if (op == "aesenc" || op == "aesenclast" || op == "aesdec" || op == "aesdeclast") {
+        const bool encrypt = op[3] == 'e';
+        const bool last = op.size() > 6 && op.substr(op.size() - 4) == "last";
+        auto states = lanes128(Read(instruction, firstSource));
+        auto keys = lanes128(Read(instruction, secondSource, instruction.Bits(firstSource)));
+        std::vector<llvm::Value*> results;
+        for (std::size_t i = 0; i < states.size(); ++i) {
+            llvm::Value* round = call(encrypt ? llvm::Intrinsic::aarch64_crypto_aese : llvm::Intrinsic::aarch64_crypto_aesd, {asBytes(states[i]), zero});
+            if (!last) round = call(encrypt ? llvm::Intrinsic::aarch64_crypto_aesmc : llvm::Intrinsic::aarch64_crypto_aesimc, {round});
+            results.push_back(builder.CreateXor(asInt(round), keys[i]));
+        }
+        Write(instruction, 0, join(results), vex);
+        return true;
+    }
+    if (op == "aesimc") {
+        Write(instruction, 0, asInt(call(llvm::Intrinsic::aarch64_crypto_aesimc, {asBytes(Read(instruction, 1, 128))})), vex);
+        return true;
+    }
+    if (op == "aeskeygenassist") {
+        auto* source = Read(instruction, 1, 128);
+        const auto rcon = static_cast<std::uint32_t>(instruction.Op(2).imm & 0xff);
+        auto word = [&](unsigned index) { return Resize(builder.CreateLShr(source, index * 32), 32); };
+        auto subWord = [&](llvm::Value* value) {
+            auto* splat = builder.CreateVectorSplat(4, value);
+            auto* substituted = call(llvm::Intrinsic::aarch64_crypto_aese, {builder.CreateBitCast(splat, bytes), zero});
+            return builder.CreateExtractElement(builder.CreateBitCast(substituted, llvm::FixedVectorType::get(Int(32), 4)), std::uint64_t{0});
+        };
+        auto rotate = [&](llvm::Value* value) { return builder.CreateIntrinsic(llvm::Intrinsic::fshr, {Int(32)}, {value, value, builder.getInt32(8)}); };
+        auto* x1 = subWord(word(1));
+        auto* x3 = subWord(word(3));
+        std::vector<llvm::Value*> words{x1, builder.CreateXor(rotate(x1), builder.getInt32(rcon)), x3, builder.CreateXor(rotate(x3), builder.getInt32(rcon))};
+        llvm::Value* result = Const(128, 0);
+        for (unsigned i = 0; i < 4; ++i) result = builder.CreateOr(result, builder.CreateShl(Resize(words[i], 128), i * 32));
+        Write(instruction, 0, result, vex);
+        return true;
+    }
+    if (op == "pclmulqdq") {
+        const auto selector = static_cast<std::uint64_t>(instruction.Op(vex ? 3 : 2).imm);
+        auto first = lanes128(Read(instruction, firstSource));
+        auto second = lanes128(Read(instruction, secondSource, instruction.Bits(firstSource)));
+        std::vector<llvm::Value*> results;
+        for (std::size_t i = 0; i < first.size(); ++i) {
+            auto* a = Resize(builder.CreateLShr(first[i], (selector & 1) ? 64 : 0), 64);
+            auto* b = Resize(builder.CreateLShr(second[i], (selector & 0x10) ? 64 : 0), 64);
+            results.push_back(asInt(call(llvm::Intrinsic::aarch64_neon_pmull64, {a, b})));
+        }
+        Write(instruction, 0, join(results), vex);
+        return true;
+    }
+    return false;
+}
+
+}

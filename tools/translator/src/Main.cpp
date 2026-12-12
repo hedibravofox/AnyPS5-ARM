@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include <exception>
 #include <memory>
@@ -41,6 +42,7 @@ void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, do
     std::printf("functions %zu\ninstructions_lifted %zu\ndiscover_s %.1f\nlift_s %.1f\n", stats.functions, stats.instructions, discoverSeconds, liftSeconds);
     std::size_t unsupported = 0;
     for (const auto& [what, count] : stats.unsupported) unsupported += count;
+    std::printf("unwind_functions %zu\nseeds_rejected %zu\n", stats.unwindFunctions, stats.seedsRejected);
     std::printf("unsupported_total %zu\nfunctions_with_unsupported %zu\ninstructions_in_those_functions %zu\n", unsupported, stats.functionsWithUnsupported,
                 stats.instructionsInFunctionsWithUnsupported);
     std::printf("memory_stack %zu\nmemory_rip %zu\nmemory_other %zu\nmemory_other_loads %zu\nmemory_other_stores %zu\n", stats.memoryStack, stats.memoryRip, stats.memoryOther,
@@ -72,6 +74,11 @@ int main(int argc, char** argv) {
         const Translator::Elf elf(argv[1]);
         llvm::LLVMContext context;
         Translator::Lifter lifter(elf, context);
+        if (const char* shard = std::getenv("APS5_TRANSLATOR_SHARD")) {
+            const std::string text(shard);
+            const auto slash = text.find('/');
+            lifter.SetShard(std::stoul(text.substr(0, slash)), std::stoul(text.substr(slash + 1)));
+        }
         const auto started = std::chrono::steady_clock::now();
         lifter.Discover();
         const auto discovered = std::chrono::steady_clock::now();
@@ -122,7 +129,7 @@ int main(int argc, char** argv) {
         }
 
         const auto& stats = lifter.Stats();
-        std::fprintf(stderr, "%zu functions, %zu instructions lifted\n", stats.functions, stats.instructions);
+        std::fprintf(stderr, "%.1f s: %zu functions, %zu instructions lifted\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), stats.functions, stats.instructions);
         for (const auto& [what, count] : stats.unsupported) std::fprintf(stderr, "  unsupported: %s (%zu)\n", what.c_str(), count);
     } catch (const std::exception& exception) {
         std::fprintf(stderr, "%s\n", exception.what());

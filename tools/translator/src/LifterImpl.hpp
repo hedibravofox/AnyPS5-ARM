@@ -199,12 +199,13 @@ struct Lifter::Impl {
         if (displacement != 0) pointer = builder.CreateGEP(builder.getInt8Ty(), pointer, builder.getInt64(displacement));
         return pointer;
     }
-    enum class Ordering { None, Rcpc, RcpcScalar };
+    enum class Ordering { None, Rcpc, RcpcScalar, Branch };
     Ordering ordering = [] {
         const char* mode = std::getenv("APS5_TRANSLATOR_ORDERING");
         if (mode == nullptr) return Ordering::None;
         if (std::string(mode) == "rcpc") return Ordering::Rcpc;
         if (std::string(mode) == "rcpc-scalar") return Ordering::RcpcScalar;
+        if (std::string(mode) == "branch") return Ordering::Branch;
         return Ordering::None;
     }();
     bool orderStack = std::getenv("APS5_TRANSLATOR_ORDER_STACK") != nullptr;
@@ -226,14 +227,21 @@ struct Lifter::Impl {
         }
         return false;
     }
-    bool Ordered(llvm::Type* type, llvm::Value* address) const {
+    std::uint64_t currentAddress = 0;
+    std::set<std::uint64_t> unwindStarts;
+    std::map<std::uint64_t, std::uint64_t> unwindRanges;
+    bool trustUnwind = false;
+    std::set<std::uint64_t> branchLoads;
+    void FindBranchLoads(const std::set<std::uint64_t>& addresses);
+    bool Ordered(llvm::Type* type, llvm::Value* address, bool load) const {
         if (ordering == Ordering::None) return false;
         if (!orderStack && StackAddress(address)) return false;
+        if (ordering == Ordering::Branch && load) return branchLoads.count(currentAddress) != 0;
         return true;
     }
     static bool ScalarAtomic(llvm::Type* type) { return type->isIntegerTy(8) || type->isIntegerTy(16) || type->isIntegerTy(32) || type->isIntegerTy(64); }
     llvm::Value* Load(llvm::Type* type, llvm::Value* address) {
-        const bool ordered = Ordered(type, address);
+        const bool ordered = Ordered(type, address, true);
         if (ordered && ScalarAtomic(type)) {
             auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(type->getPrimitiveSizeInBits() / 8));
             load->setAtomic(llvm::AtomicOrdering::Acquire);
@@ -245,7 +253,7 @@ struct Lifter::Impl {
     }
     void Store(llvm::Value* value, llvm::Value* address) {
         auto* type = value->getType();
-        const bool ordered = Ordered(type, address);
+        const bool ordered = Ordered(type, address, false);
         if (ordered && ScalarAtomic(type)) {
             auto* store = builder.CreateAlignedStore(value, Pointer(address), llvm::Align(type->getPrimitiveSizeInBits() / 8));
             store->setAtomic(llvm::AtomicOrdering::Release);
@@ -300,6 +308,8 @@ struct Lifter::Impl {
     // The SIMD and BMI groups; each returns false for a mnemonic it does not lift.
     bool EmitVectorInteger(const Instruction& instruction); // LiftVector.cpp
     bool EmitVectorFloat(const Instruction& instruction);   // LiftFloat.cpp
+    bool EmitExtra(const Instruction& instruction);
+    bool EmitCrypto(const Instruction& instruction);
     bool EmitBits(const Instruction& instruction);          // LiftBits.cpp
 
     // Vector helpers (LiftVector.cpp). Registers and memory hold vectors as iN; Lanes views one as

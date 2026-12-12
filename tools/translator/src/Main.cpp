@@ -13,7 +13,10 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <vector>
 #include <exception>
 #include <memory>
 #include <string>
@@ -34,6 +37,26 @@ void Optimize(llvm::Module& module, llvm::TargetMachine& machine) {
     builder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2).run(module, modules);
 }
 
+void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, double liftSeconds) {
+    std::printf("functions %zu\ninstructions_lifted %zu\ndiscover_s %.1f\nlift_s %.1f\n", stats.functions, stats.instructions, discoverSeconds, liftSeconds);
+    std::size_t unsupported = 0;
+    for (const auto& [what, count] : stats.unsupported) unsupported += count;
+    std::printf("unsupported_total %zu\nfunctions_with_unsupported %zu\ninstructions_in_those_functions %zu\n", unsupported, stats.functionsWithUnsupported,
+                stats.instructionsInFunctionsWithUnsupported);
+    std::printf("memory_stack %zu\nmemory_rip %zu\nmemory_other %zu\nmemory_other_loads %zu\nmemory_other_stores %zu\n", stats.memoryStack, stats.memoryRip, stats.memoryOther,
+                stats.memoryLoadsOther, stats.memoryStoresOther);
+    std::printf("locked %zu\nfences %zu\nxchg_memory %zu\nindirect_calls %zu\nindirect_jumps %zu\nrep_strings %zu\n", stats.locked, stats.fences, stats.xchgMemory,
+                stats.indirectCalls, stats.indirectJumps, stats.strings);
+    std::vector<std::pair<std::size_t, std::string>> sorted;
+    for (const auto& [what, count] : stats.unsupported) sorted.emplace_back(count, what);
+    std::sort(sorted.rbegin(), sorted.rend());
+    for (const auto& [count, what] : sorted) std::printf("unsupported %zu %s first=0x%llx\n", count, what.c_str(), static_cast<unsigned long long>(stats.unsupportedFirst.count(what) ? stats.unsupportedFirst.at(what) : 0));
+    sorted.clear();
+    for (const auto& [what, count] : stats.mnemonics) sorted.emplace_back(count, what);
+    std::sort(sorted.rbegin(), sorted.rend());
+    for (const auto& [count, what] : sorted) std::printf("mnemonic %zu %s\n", count, what.c_str());
+}
+
 }
 
 // aps5-translator <guest.elf> <output.o> [--emit-llvm]: lifts the guest's x86-64 code and writes an
@@ -44,11 +67,20 @@ int main(int argc, char** argv) {
         return 2;
     }
     const bool emitLlvm = argc > 3 && std::string(argv[3]) == "--emit-llvm";
+    const bool census = argc > 3 && std::string(argv[3]) == "--census";
     try {
         const Translator::Elf elf(argv[1]);
         llvm::LLVMContext context;
         Translator::Lifter lifter(elf, context);
+        const auto started = std::chrono::steady_clock::now();
         lifter.Discover();
+        const auto discovered = std::chrono::steady_clock::now();
+        if (census) {
+            lifter.Lift(true);
+            const auto lifted = std::chrono::steady_clock::now();
+            PrintCensus(lifter.Stats(), std::chrono::duration<double>(discovered - started).count(), std::chrono::duration<double>(lifted - discovered).count());
+            return 0;
+        }
         auto module = lifter.Lift();
         if (llvm::verifyModule(*module, &llvm::errs())) {
             if (emitLlvm) module->print(llvm::errs(), nullptr);

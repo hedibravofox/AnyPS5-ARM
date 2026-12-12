@@ -977,6 +977,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
             Discard(block, keep);
             builder.SetInsertPoint(block);
             ++stats.unsupported[unsupported.what];
+            stats.unsupportedFirst.emplace(unsupported.what, address - imageBegin);
             Trap(unsupportedRuntime, address);
         }
     }
@@ -1080,6 +1081,39 @@ void Lifter::Impl::EmitImageMetadata() {
     llvm::appendToUsed(*module, {meta});
 }
 
+void Lifter::Impl::Census(const Instruction& instruction, Statistics& stats) {
+    if (instruction.size == 0) return;
+    ++stats.mnemonics[instruction.mnemonic];
+    const auto id = instruction.id;
+    if (instruction.Prefixed(X86_PREFIX_LOCK)) ++stats.locked;
+    if (id == X86_INS_MFENCE || id == X86_INS_LFENCE || id == X86_INS_SFENCE) ++stats.fences;
+    if (instruction.Prefixed(X86_PREFIX_REP) || instruction.Prefixed(X86_PREFIX_REPNE)) ++stats.strings;
+    if ((id == X86_INS_CALL || id == X86_INS_JMP) && !instruction.DirectTarget()) ++(id == X86_INS_CALL ? stats.indirectCalls : stats.indirectJumps);
+    if (id == X86_INS_LEA || id == X86_INS_NOP || id == X86_INS_PREFETCHT0 || id == X86_INS_PREFETCHT1 || id == X86_INS_PREFETCHT2 || id == X86_INS_PREFETCHNTA) return;
+    if (id == X86_INS_PUSH || id == X86_INS_POP || id == X86_INS_CALL || id == X86_INS_RET) {
+        bool memory = false;
+        for (unsigned i = 0; i < instruction.x86.op_count; ++i) memory = memory || instruction.Memory(i);
+        if (!memory) {
+            ++stats.memoryStack;
+            return;
+        }
+    }
+    for (unsigned i = 0; i < instruction.x86.op_count; ++i) {
+        if (!instruction.Memory(i)) continue;
+        const auto& op = instruction.Op(i);
+        const auto base = op.mem.base;
+        if (base == X86_REG_RSP || base == X86_REG_RBP) ++stats.memoryStack;
+        else if (base == X86_REG_RIP) ++stats.memoryRip;
+        else {
+            ++stats.memoryOther;
+            if (op.access & CS_AC_WRITE) ++stats.memoryStoresOther;
+            if (op.access & CS_AC_READ || op.access == 0) ++stats.memoryLoadsOther;
+        }
+        if (id == X86_INS_XCHG) ++stats.xchgMemory;
+        break;
+    }
+}
+
 Lifter::Lifter(const Elf& elf, llvm::LLVMContext& context) : impl(std::make_unique<Impl>(elf, context)) {}
 
 Lifter::~Lifter() = default;
@@ -1109,7 +1143,7 @@ void Lifter::Discover() {
     stats.functions = lifter.functions.size();
 }
 
-std::unique_ptr<llvm::Module> Lifter::Lift() {
+std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& lifter = *impl;
     if (lifter.functions.empty()) Discover();
     auto module = std::make_unique<llvm::Module>("guest", lifter.context);
@@ -1132,7 +1166,27 @@ std::unique_ptr<llvm::Module> Lifter::Lift() {
         function->addFnAttr("frame-pointer", "non-leaf");
         lifter.lifted[entry] = function;
     }
-    for (const auto& [entry, addresses] : lifter.functions) lifter.LiftFunction(entry, addresses, stats);
+    for (const auto& [entry, addresses] : lifter.functions) {
+        const auto before = stats.unsupported;
+        std::size_t failed = 0;
+        lifter.LiftFunction(entry, addresses, stats);
+        for (const auto& [what, count] : stats.unsupported) {
+            const auto found = before.find(what);
+            failed += count - (found == before.end() ? 0 : found->second);
+        }
+        if (failed != 0) {
+            ++stats.functionsWithUnsupported;
+            stats.instructionsInFunctionsWithUnsupported += addresses.size();
+        }
+        if (censusOnly) {
+            for (const auto address : addresses) lifter.Census(lifter.decoded.at(address), stats);
+            lifter.lifted.at(entry)->deleteBody();
+        }
+    }
+    if (censusOnly) {
+        lifter.module = nullptr;
+        return module;
+    }
     lifter.EmitTables();
     lifter.EmitImageMetadata();
     lifter.module = nullptr;

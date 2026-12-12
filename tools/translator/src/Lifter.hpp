@@ -21,6 +21,13 @@ struct Statistics {
     std::size_t functions = 0;
     std::size_t instructions = 0;
     std::map<std::string, std::size_t> unsupported;
+    std::map<std::string, std::uint64_t> unsupportedFirst;
+    std::size_t functionsWithUnsupported = 0;
+    std::size_t instructionsInFunctionsWithUnsupported = 0;
+    std::size_t memoryStack = 0, memoryRip = 0, memoryOther = 0;
+    std::size_t memoryLoadsOther = 0, memoryStoresOther = 0;
+    std::size_t locked = 0, fences = 0, xchgMemory = 0, indirectCalls = 0, indirectJumps = 0, strings = 0;
+    std::map<std::string, std::size_t> mnemonics;
 };
 
 // Lifts the guest's x86-64 functions to LLVM IR over GuestState (runtime/GuestState.hpp). Each guest
@@ -31,7 +38,7 @@ public:
     ~Lifter();
 
     void Discover();
-    std::unique_ptr<llvm::Module> Lift();
+    std::unique_ptr<llvm::Module> Lift(bool censusOnly = false);
     const Statistics& Stats() const { return stats; }
 
 private:

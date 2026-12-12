@@ -8,6 +8,7 @@
 
 #include <capstone/capstone.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalVariable.h>
@@ -17,6 +18,8 @@
 #include <llvm/IR/Module.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -151,6 +154,7 @@ struct Lifter::Impl {
     llvm::Constant* SlotValue(const Relocation& relocation);
     void EmitTables();
     void EmitImageMetadata();
+    void Census(const Instruction& instruction, Statistics& stats);
     void LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats);
     void Emit(const Instruction& instruction);
     void Discard(llvm::BasicBlock* block, std::size_t keepBlocks);
@@ -168,8 +172,61 @@ struct Lifter::Impl {
     llvm::Value* ReadRegister(unsigned reg);
     void WriteRegister(unsigned reg, llvm::Value* value, bool vex = false);
     llvm::Value* Pointer(llvm::Value* address) { return builder.CreateIntToPtr(address, builder.getPtrTy()); }
-    llvm::Value* Load(llvm::Type* type, llvm::Value* address) { return builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(1)); }
-    void Store(llvm::Value* value, llvm::Value* address) { builder.CreateAlignedStore(value, Pointer(address), llvm::Align(1)); }
+    enum class Ordering { None, Rcpc, RcpcScalar };
+    Ordering ordering = [] {
+        const char* mode = std::getenv("APS5_TRANSLATOR_ORDERING");
+        if (mode == nullptr) return Ordering::None;
+        if (std::string(mode) == "rcpc") return Ordering::Rcpc;
+        if (std::string(mode) == "rcpc-scalar") return Ordering::RcpcScalar;
+        return Ordering::None;
+    }();
+    bool orderStack = std::getenv("APS5_TRANSLATOR_ORDER_STACK") != nullptr;
+    bool StackAddress(llvm::Value* address) const {
+        for (int depth = 0; depth < 8; ++depth) {
+            if (auto* binary = llvm::dyn_cast<llvm::BinaryOperator>(address)) {
+                if (binary->getOpcode() != llvm::Instruction::Add && binary->getOpcode() != llvm::Instruction::Sub) return false;
+                if (llvm::isa<llvm::ConstantInt>(binary->getOperand(1))) address = binary->getOperand(0);
+                else if (llvm::isa<llvm::ConstantInt>(binary->getOperand(0))) address = binary->getOperand(1);
+                else return false;
+                continue;
+            }
+            auto* load = llvm::dyn_cast<llvm::LoadInst>(address);
+            if (load == nullptr) return false;
+            auto* field = llvm::dyn_cast<llvm::GetElementPtrInst>(load->getPointerOperand());
+            if (field == nullptr || field->getPointerOperand() != state || field->getNumIndices() != 1) return false;
+            auto* offset = llvm::dyn_cast<llvm::ConstantInt>(field->getOperand(1));
+            return offset != nullptr && (offset->getZExtValue() == StateLayout::Gpr + 4 * 8 || offset->getZExtValue() == StateLayout::Gpr + 5 * 8);
+        }
+        return false;
+    }
+    bool Ordered(llvm::Type* type, llvm::Value* address) const {
+        if (ordering == Ordering::None) return false;
+        if (!orderStack && StackAddress(address)) return false;
+        return true;
+    }
+    static bool ScalarAtomic(llvm::Type* type) { return type->isIntegerTy(8) || type->isIntegerTy(16) || type->isIntegerTy(32) || type->isIntegerTy(64); }
+    llvm::Value* Load(llvm::Type* type, llvm::Value* address) {
+        const bool ordered = Ordered(type, address);
+        if (ordered && ScalarAtomic(type)) {
+            auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(type->getPrimitiveSizeInBits() / 8));
+            load->setAtomic(llvm::AtomicOrdering::Acquire);
+            return load;
+        }
+        auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(1));
+        if (ordered && ordering == Ordering::Rcpc) builder.CreateFence(llvm::AtomicOrdering::Acquire);
+        return load;
+    }
+    void Store(llvm::Value* value, llvm::Value* address) {
+        auto* type = value->getType();
+        const bool ordered = Ordered(type, address);
+        if (ordered && ScalarAtomic(type)) {
+            auto* store = builder.CreateAlignedStore(value, Pointer(address), llvm::Align(type->getPrimitiveSizeInBits() / 8));
+            store->setAtomic(llvm::AtomicOrdering::Release);
+            return;
+        }
+        if (ordered && ordering == Ordering::Rcpc) builder.CreateFence(llvm::AtomicOrdering::Release);
+        builder.CreateAlignedStore(value, Pointer(address), llvm::Align(1));
+    }
     llvm::Value* Address(const Instruction& instruction, const x86_op_mem& memory, bool segment = true);
     llvm::Value* Read(const Instruction& instruction, unsigned index, unsigned bits = 0);
     void Write(const Instruction& instruction, unsigned index, llvm::Value* value, bool vex = false);

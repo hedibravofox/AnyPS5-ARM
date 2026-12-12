@@ -1,5 +1,7 @@
 #include "LifterImpl.hpp"
 
+#include <llvm/IR/Verifier.h>
+#include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
 namespace Translator {
@@ -931,6 +933,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         }
         return;
     default:
+        if (id == X86_INS_CMPSD && x86.op_count == 2 && instruction.Memory(0) && instruction.Memory(1) && EmitExtra(instruction)) return;
         if (EmitVectorInteger(instruction) || EmitVectorFloat(instruction) || EmitBits(instruction) || EmitExtra(instruction)) return;
         throw Unsupported{instruction.mnemonic};
     }
@@ -995,6 +998,26 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         }
     }
     if (aliasTagsEnabled) TagAccesses();
+    std::string problem;
+    llvm::raw_string_ostream report(problem);
+    if (llvm::verifyFunction(*current, &report)) {
+        ++stats.unsupported["invalid IR"];
+        stats.unsupportedFirst.emplace("invalid IR", entry - imageBegin);
+        if (std::getenv("APS5_TRANSLATOR_REPORT_INVALID") != nullptr) {
+            std::fprintf(stderr, "invalid IR in g_%s: %s\n", Hex(entry - imageBegin).c_str(), problem.substr(0, 300).c_str());
+            for (auto& block : *current) {
+                for (auto& instruction : block) {
+                    if (!llvm::isa<llvm::BitCastInst>(&instruction)) continue;
+                    auto* cast = llvm::cast<llvm::BitCastInst>(&instruction);
+                    if (cast->getSrcTy()->getPrimitiveSizeInBits() != cast->getDestTy()->getPrimitiveSizeInBits()) std::fprintf(stderr, "  in block %s\n", block.getName().str().c_str());
+                }
+            }
+        }
+        current->deleteBody();
+        auto* body = llvm::BasicBlock::Create(context, "invalid", current);
+        builder.SetInsertPoint(body);
+        Trap(unsupportedRuntime, entry);
+    }
 }
 
 void Lifter::Impl::FindBranchLoads(const std::set<std::uint64_t>& addresses) {

@@ -220,6 +220,106 @@ bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
         Write(instruction, 0, result, vex);
         return true;
     }
+    if (op == "ldmxcsr") {
+        builder.CreateStore(Read(instruction, 0, 32), Field(StateLayout::Mxcsr));
+        return true;
+    }
+    if (op == "stmxcsr") {
+        Write(instruction, 0, builder.CreateLoad(Int(32), Field(StateLayout::Mxcsr)));
+        return true;
+    }
+    if (op == "cvtph2ps") {
+        const auto bits = instruction.Bits(0);
+        const unsigned count = bits / 32;
+        auto* halves = builder.CreateBitCast(Read(instruction, 1, count * 16), llvm::FixedVectorType::get(builder.getHalfTy(), count));
+        Write(instruction, 0, Flat(builder.CreateFPExt(halves, llvm::FixedVectorType::get(builder.getFloatTy(), count))), true);
+        return true;
+    }
+    if (op == "cvtps2ph") {
+        const auto rounding = static_cast<std::uint64_t>(instruction.Op(2).imm);
+        if ((rounding & 4) == 0 && (rounding & 3) != 0) return false;
+        const auto bits = instruction.Bits(1);
+        const unsigned count = bits / 32;
+        auto* floats = Lanes(Read(instruction, 1), builder.getFloatTy());
+        auto* halves = Flat(builder.CreateFPTrunc(floats, llvm::FixedVectorType::get(builder.getHalfTy(), count)));
+        if (instruction.Op(0).type == X86_OP_REG) Write(instruction, 0, Resize(halves, 128), true);
+        else Write(instruction, 0, halves);
+        return true;
+    }
+    if (op == "psadbw") {
+        auto* a = Lanes(Read(instruction, firstSource), 8);
+        auto* b = Lanes(Read(instruction, secondSource, instruction.Bits(firstSource)), 8);
+        const unsigned count = llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements();
+        auto* wide = llvm::FixedVectorType::get(Int(16), count);
+        auto* difference = builder.CreateSub(builder.CreateZExt(builder.CreateBinaryIntrinsic(llvm::Intrinsic::umax, a, b), wide), builder.CreateZExt(builder.CreateBinaryIntrinsic(llvm::Intrinsic::umin, a, b), wide));
+        llvm::Value* result = Const(count * 8, 0);
+        for (unsigned group = 0; group < count / 8; ++group) {
+            llvm::Value* sum = builder.getInt16(0);
+            for (unsigned i = 0; i < 8; ++i) sum = builder.CreateAdd(sum, builder.CreateExtractElement(difference, std::uint64_t{group * 8 + i}));
+            result = builder.CreateOr(result, builder.CreateShl(Resize(sum, count * 8), group * 64));
+        }
+        Write(instruction, 0, result, vex);
+        return true;
+    }
+    if (op == "addsubps" || op == "addsubpd" || op == "haddps" || op == "haddpd" || op == "hsubps" || op == "hsubpd") {
+        auto* element = op.back() == 's' ? builder.getFloatTy() : builder.getDoubleTy();
+        auto* a = Lanes(Read(instruction, firstSource), element);
+        auto* b = Lanes(Read(instruction, secondSource, instruction.Bits(firstSource)), element);
+        const unsigned count = llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements();
+        llvm::Value* result = nullptr;
+        if (op.substr(0, 6) == "addsub") {
+            auto* sums = builder.CreateFAdd(a, b);
+            auto* differences = builder.CreateFSub(a, b);
+            std::vector<int> mask;
+            for (unsigned i = 0; i < count; ++i) mask.push_back(static_cast<int>(i % 2 == 0 ? count + i : i));
+            result = builder.CreateShuffleVector(sums, differences, mask);
+        } else {
+            const unsigned perLane = 128 / static_cast<unsigned>(element->getPrimitiveSizeInBits());
+            std::vector<int> evens, odds;
+            for (unsigned lane = 0; lane < count / perLane; ++lane) {
+                for (unsigned half = 0; half < 2; ++half) {
+                    for (unsigned i = 0; i < perLane / 2; ++i) {
+                        const int base = static_cast<int>((half == 0 ? 0 : count) + lane * perLane + i * 2);
+                        evens.push_back(base);
+                        odds.push_back(base + 1);
+                    }
+                }
+            }
+            auto* left = builder.CreateShuffleVector(a, b, evens);
+            auto* right = builder.CreateShuffleVector(a, b, odds);
+            result = op[1] == 'a' ? builder.CreateFAdd(left, right) : builder.CreateFSub(left, right);
+        }
+        Write(instruction, 0, Flat(result), vex);
+        return true;
+    }
+    if (op == "pmaddubsw") {
+        auto* a = Lanes(Read(instruction, firstSource), 8);
+        auto* b = Lanes(Read(instruction, secondSource, instruction.Bits(firstSource)), 8);
+        const unsigned count = llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements();
+        auto* wide = llvm::FixedVectorType::get(Int(16), count);
+        auto* product = builder.CreateMul(builder.CreateZExt(a, wide), builder.CreateSExt(b, wide));
+        std::vector<int> evens, odds;
+        for (unsigned i = 0; i < count / 2; ++i) {
+            evens.push_back(static_cast<int>(i * 2));
+            odds.push_back(static_cast<int>(i * 2 + 1));
+        }
+        auto* result = builder.CreateBinaryIntrinsic(llvm::Intrinsic::sadd_sat, builder.CreateShuffleVector(product, evens), builder.CreateShuffleVector(product, odds));
+        Write(instruction, 0, Flat(result), vex);
+        return true;
+    }
+    if (op == "phminposuw") {
+        auto* words = Lanes(Read(instruction, 1, 128), 16);
+        llvm::Value* best = builder.CreateExtractElement(words, std::uint64_t{0});
+        llvm::Value* index = builder.getInt16(0);
+        for (unsigned i = 1; i < 8; ++i) {
+            auto* candidate = builder.CreateExtractElement(words, std::uint64_t{i});
+            auto* smaller = builder.CreateICmpULT(candidate, best);
+            best = builder.CreateSelect(smaller, candidate, best);
+            index = builder.CreateSelect(smaller, builder.getInt16(static_cast<std::uint16_t>(i)), index);
+        }
+        Write(instruction, 0, builder.CreateOr(Resize(best, 128), builder.CreateShl(Resize(index, 128), 16)), vex);
+        return true;
+    }
     if (op == "pclmulqdq") {
         const auto selector = static_cast<std::uint64_t>(instruction.Op(vex ? 3 : 2).imm);
         auto first = lanes128(Read(instruction, firstSource));

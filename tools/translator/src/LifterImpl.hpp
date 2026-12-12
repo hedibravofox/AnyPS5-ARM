@@ -199,13 +199,14 @@ struct Lifter::Impl {
         if (displacement != 0) pointer = builder.CreateGEP(builder.getInt8Ty(), pointer, builder.getInt64(displacement));
         return pointer;
     }
-    enum class Ordering { None, Rcpc, RcpcScalar, Branch };
+    enum class Ordering { None, Rcpc, RcpcScalar, Branch, Volatile };
     Ordering ordering = [] {
         const char* mode = std::getenv("APS5_TRANSLATOR_ORDERING");
         if (mode == nullptr) return Ordering::None;
         if (std::string(mode) == "rcpc") return Ordering::Rcpc;
         if (std::string(mode) == "rcpc-scalar") return Ordering::RcpcScalar;
         if (std::string(mode) == "branch") return Ordering::Branch;
+        if (std::string(mode) == "volatile") return Ordering::Volatile;
         return Ordering::None;
     }();
     bool orderStack = std::getenv("APS5_TRANSLATOR_ORDER_STACK") != nullptr;
@@ -230,6 +231,13 @@ struct Lifter::Impl {
     std::uint64_t currentAddress = 0;
     std::set<std::uint64_t> unwindStarts;
     std::map<std::uint64_t, std::uint64_t> unwindRanges;
+    bool PlausibleStart(std::uint64_t address) const {
+        if (!trustUnwind || unwindStarts.count(address) != 0) return true;
+        auto after = unwindRanges.upper_bound(address);
+        if (after == unwindRanges.begin()) return true;
+        const auto& [start, end] = *std::prev(after);
+        return !(address >= start && address < end);
+    }
     bool trustUnwind = false;
     std::set<std::uint64_t> branchLoads;
     void FindBranchLoads(const std::set<std::uint64_t>& addresses);
@@ -241,6 +249,11 @@ struct Lifter::Impl {
     }
     static bool ScalarAtomic(llvm::Type* type) { return type->isIntegerTy(8) || type->isIntegerTy(16) || type->isIntegerTy(32) || type->isIntegerTy(64); }
     llvm::Value* Load(llvm::Type* type, llvm::Value* address) {
+        if (ordering == Ordering::Volatile && !StackAddress(address)) {
+            auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(1));
+            load->setVolatile(true);
+            return load;
+        }
         const bool ordered = Ordered(type, address, true);
         if (ordered && ScalarAtomic(type)) {
             auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(type->getPrimitiveSizeInBits() / 8));
@@ -252,6 +265,10 @@ struct Lifter::Impl {
         return load;
     }
     void Store(llvm::Value* value, llvm::Value* address) {
+        if (ordering == Ordering::Volatile && !StackAddress(address)) {
+            builder.CreateAlignedStore(value, Pointer(address), llvm::Align(1))->setVolatile(true);
+            return;
+        }
         auto* type = value->getType();
         const bool ordered = Ordered(type, address, false);
         if (ordered && ScalarAtomic(type)) {

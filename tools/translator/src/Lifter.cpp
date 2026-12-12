@@ -65,7 +65,7 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
                 // A code address taken rip-relative (a thread entry, a callback) needs no relocation in
                 // position-independent code, so this is the only place it shows.
                 const auto taken = instruction.Next() + static_cast<std::uint64_t>(instruction.Op(1).mem.disp);
-                if (elf.InExecutable(taken) && (!trustUnwind || unwindStarts.count(taken) != 0)) pending.push_back(taken);
+                if (elf.InExecutable(taken) && PlausibleStart(taken)) pending.push_back(taken);
             } else if (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) {
                 if (internal && inside(*target)) work.push_back(*target);
                 else if (internal) pending.push_back(*target);
@@ -1295,7 +1295,7 @@ void Lifter::Discover() {
     }
     auto seed = [&](std::uint64_t address) {
         if (!elf.InExecutable(address)) return;
-        if (trustUnwind && unwindStarts.count(address) == 0) {
+        if (!lifter.PlausibleStart(address)) {
             ++stats.seedsRejected;
             return;
         }

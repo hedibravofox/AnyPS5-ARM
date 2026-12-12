@@ -35,6 +35,7 @@ void KernelCopy(uint64_t* destination, const uint64_t* source, size_t count);
 unsigned long long BenchNow(void);
 void BenchReport(const char* name, unsigned long long nanoseconds);
 void exit(int code);
+void BenchCheck(const char* name, unsigned long long value);
 
 #define SORT_COUNT (1 << 18)
 #define TABLE_SIZE (1 << 21)
@@ -60,6 +61,13 @@ static Object objects[OBJECT_COUNT];
 static uint64_t copySource[COPY_COUNT], copyDestination[COPY_COUNT];
 static volatile uint64_t sink;
 static uint64_t state = 0x1234567;
+
+static uint64_t Digest(const void* data, size_t bytes) {
+    const unsigned char* p = (const unsigned char*)data;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < bytes; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
 
 static uint32_t Random(void) {
     state ^= state << 13;
@@ -130,5 +138,22 @@ void _start(void* block) {
     MEASURE("hierarchy", , for (int r = 0; r < 20; ++r) KernelHierarchy(objects, OBJECT_COUNT));
     for (size_t i = 0; i < COPY_COUNT; ++i) copySource[i] = Random();
     MEASURE("copy_l2", , for (int r = 0; r < 20; ++r) KernelCopy(copyDestination, copySource, COPY_COUNT));
+    BenchCheck("sort", Digest(sortItems, sizeof sortItems));
+    BenchCheck("hash", Digest(table, sizeof table));
+    BenchCheck("transform", Digest(out, sizeof out));
+    BenchCheck("bodies", Digest(bodies, sizeof bodies));
+    BenchCheck("parse", Digest(numbers, sizeof numbers));
+    uint64_t world = 0;
+    for (size_t i = 0; i < OBJECT_COUNT; ++i) world ^= Digest(objects[i].world, sizeof objects[i].world + sizeof objects[i].dirty) + i;
+    BenchCheck("hierarchy", world);
+    BenchCheck("copy", Digest(copyDestination, sizeof copyDestination));
+    BenchCheck("sink", sink);
     exit(0);
 }
+
+#ifdef HOST_REFERENCE
+int main(void) {
+    _start(0);
+    return 0;
+}
+#endif

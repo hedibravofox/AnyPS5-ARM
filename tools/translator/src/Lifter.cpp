@@ -959,6 +959,11 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         }
     }
     builder.SetInsertPoint(prologue);
+    localFlags = nullptr;
+    if (localFlagsEnabled) {
+        localFlags = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 8), nullptr, "flags");
+        builder.CreateStore(llvm::ConstantAggregateZero::get(llvm::ArrayType::get(builder.getInt8Ty(), 8)), localFlags);
+    }
     builder.CreateBr(blocks.at(entry));
     for (const auto address : addresses) {
         const auto& instruction = decoded.at(address);
@@ -979,6 +984,30 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
             ++stats.unsupported[unsupported.what];
             stats.unsupportedFirst.emplace(unsupported.what, address - imageBegin);
             Trap(unsupportedRuntime, address);
+        }
+    }
+    if (aliasTagsEnabled) TagAccesses();
+}
+
+void Lifter::Impl::TagAccesses() {
+    if (stateAccess == nullptr) {
+        llvm::MDBuilder metadata(context);
+        auto* root = metadata.createTBAARoot("aps5 translated");
+        stateAccess = metadata.createTBAAStructTagNode(metadata.createTBAAScalarTypeNode("guest state", root), metadata.createTBAAScalarTypeNode("guest state", root), 0);
+        guestAccess = metadata.createTBAAStructTagNode(metadata.createTBAAScalarTypeNode("guest memory", root), metadata.createTBAAScalarTypeNode("guest memory", root), 0);
+    }
+    auto basedOnState = [&](llvm::Value* pointer) {
+        pointer = pointer->stripInBoundsConstantOffsets();
+        return pointer == state;
+    };
+    for (auto& block : *current) {
+        for (auto& instruction : block) {
+            llvm::Value* pointer = nullptr;
+            if (auto* load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) pointer = load->getPointerOperand();
+            else if (auto* store = llvm::dyn_cast<llvm::StoreInst>(&instruction)) pointer = store->getPointerOperand();
+            else continue;
+            if (llvm::isa<llvm::AllocaInst>(pointer->stripInBoundsConstantOffsets())) continue;
+            instruction.setMetadata(llvm::LLVMContext::MD_tbaa, basedOnState(pointer) ? stateAccess : guestAccess);
         }
     }
 }

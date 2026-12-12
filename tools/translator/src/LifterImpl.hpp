@@ -9,6 +9,7 @@
 #include <capstone/capstone.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/MDBuilder.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalVariable.h>
@@ -171,7 +172,33 @@ struct Lifter::Impl {
     void WritePart(unsigned index, unsigned bits, llvm::Value* value, unsigned shift = 0);
     llvm::Value* ReadRegister(unsigned reg);
     void WriteRegister(unsigned reg, llvm::Value* value, bool vex = false);
-    llvm::Value* Pointer(llvm::Value* address) { return builder.CreateIntToPtr(address, builder.getPtrTy()); }
+    bool pointerAddressing = std::getenv("APS5_TRANSLATOR_INTEGER_ADDRESSES") == nullptr;
+    llvm::Value* Pointer(llvm::Value* address) {
+        if (!pointerAddressing) return builder.CreateIntToPtr(address, builder.getPtrTy());
+        std::vector<llvm::Value*> terms;
+        std::uint64_t displacement = 0;
+        std::vector<llvm::Value*> pending{address};
+        while (!pending.empty()) {
+            auto* term = pending.back();
+            pending.pop_back();
+            if (auto* constant = llvm::dyn_cast<llvm::ConstantInt>(term)) {
+                displacement += constant->getZExtValue();
+                continue;
+            }
+            auto* add = llvm::dyn_cast<llvm::BinaryOperator>(term);
+            if (add != nullptr && add->getOpcode() == llvm::Instruction::Add && terms.size() + pending.size() < 4) {
+                pending.push_back(add->getOperand(1));
+                pending.push_back(add->getOperand(0));
+                continue;
+            }
+            terms.push_back(term);
+        }
+        if (terms.empty()) return builder.CreateIntToPtr(builder.getInt64(displacement), builder.getPtrTy());
+        llvm::Value* pointer = builder.CreateIntToPtr(terms.front(), builder.getPtrTy());
+        for (std::size_t i = 1; i < terms.size(); ++i) pointer = builder.CreateGEP(builder.getInt8Ty(), pointer, terms[i]);
+        if (displacement != 0) pointer = builder.CreateGEP(builder.getInt8Ty(), pointer, builder.getInt64(displacement));
+        return pointer;
+    }
     enum class Ordering { None, Rcpc, RcpcScalar };
     Ordering ordering = [] {
         const char* mode = std::getenv("APS5_TRANSLATOR_ORDERING");
@@ -232,8 +259,12 @@ struct Lifter::Impl {
     void Write(const Instruction& instruction, unsigned index, llvm::Value* value, bool vex = false);
 
     // Flags
-    llvm::Value* GetFlag(Flag flag) { return builder.CreateICmpNE(builder.CreateLoad(builder.getInt8Ty(), Field(StateLayout::Flags + flag)), builder.getInt8(0)); }
-    void SetFlag(Flag flag, llvm::Value* bit) { builder.CreateStore(builder.CreateZExt(bit, builder.getInt8Ty()), Field(StateLayout::Flags + flag)); }
+    llvm::Value* FlagSlot(Flag flag) {
+        if (localFlags == nullptr) return Field(StateLayout::Flags + flag);
+        return builder.CreateConstInBoundsGEP1_64(builder.getInt8Ty(), localFlags, flag);
+    }
+    llvm::Value* GetFlag(Flag flag) { return builder.CreateICmpNE(builder.CreateLoad(builder.getInt8Ty(), FlagSlot(flag)), builder.getInt8(0)); }
+    void SetFlag(Flag flag, llvm::Value* bit) { builder.CreateStore(builder.CreateZExt(bit, builder.getInt8Ty()), FlagSlot(flag)); }
     void ResultFlags(llvm::Value* result);
     void AuxiliaryFlag(llvm::Value* a, llvm::Value* b, llvm::Value* result);
     llvm::Value* Add(llvm::Value* a, llvm::Value* b, llvm::Value* carry);
@@ -298,6 +329,12 @@ struct Lifter::Impl {
     llvm::Function* current = nullptr;
     std::uint64_t currentEntry = 0;
     llvm::Value* state = nullptr;
+    llvm::Value* localFlags = nullptr;
+    llvm::MDNode* stateAccess = nullptr;
+    llvm::MDNode* guestAccess = nullptr;
+    bool localFlagsEnabled = std::getenv("APS5_TRANSLATOR_STATE_FLAGS") == nullptr;
+    bool aliasTagsEnabled = std::getenv("APS5_TRANSLATOR_NO_ALIAS_TAGS") == nullptr;
+    void TagAccesses();
     std::map<std::uint64_t, llvm::BasicBlock*> blocks;
     std::set<std::uint64_t> branchTargets;
 };

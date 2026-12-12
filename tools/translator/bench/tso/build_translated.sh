@@ -21,6 +21,7 @@ guesttools.stub_library(names, f"{out}/libc.stub.prx", "libc.prx")
 guesttools.link_executable([f"{out}/guest.nid.o", f"{out}/kernels.nid.o"], [f"{out}/libc.stub.prx"], f"{out}/eboot.elf")
 PY
 mkdir -p "$out/libs"
+"$(brew --prefix llvm)/bin/clang" -arch x86_64 -O2 -mavx2 -mfma -mbmi -mbmi2 -mlzcnt -mpopcnt -DHOST_REFERENCE "$here/guest_bench.c" "$here/kernels.c" "$here/host_libc.c" -o "$out/bench.rosetta"
 clang -arch arm64 -O2 -dynamiclib -install_name @rpath/libc.prx "$here/host_libc.c" -o "$out/libs/libc.prx"
 for mode in ${MODES:-none rcpc rcpc-scalar}; do
     APS5_TRANSLATOR_ORDERING=$mode "$translator/aps5-translator" "$out/eboot.elf" "$out/guest.$mode.o"

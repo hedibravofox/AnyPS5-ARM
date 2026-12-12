@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <unordered_map>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <sys/ucontext.h>
@@ -44,6 +45,7 @@ extern const std::uint64_t aps5_guest_entry;
 extern const std::uint64_t aps5_guest_tls[4]; // image offset, file size, block size, alignment
 
 void aps5_host_bridge(GuestState* state, std::uint64_t target);
+void aps5_host_bridge_stack(GuestState* state, std::uint64_t target, const void* stack, std::uint64_t bytes);
 void aps5_enter();
 }
 
@@ -165,6 +167,42 @@ extern "C" {
 
 // A guest call or jump whose target the translator could not resolve statically. The caller has
 // pushed the guest return address; a translated callee pops it with its ret, a host callee does not.
+struct WideExport {
+    const char* nid;
+    std::uint8_t sizes[16];
+    std::uint8_t count;
+};
+
+constexpr WideExport WideExports[] = {
+#include "WideExports.inc"
+};
+
+const WideExport* WideLayout(std::uint64_t target) {
+    static const auto layouts = [] {
+        auto* map = new std::unordered_map<std::uint64_t, const WideExport*>();
+        for (const auto& row : WideExports) {
+            if (void* address = dlsym(RTLD_DEFAULT, row.nid)) (*map)[reinterpret_cast<std::uint64_t>(address)] = &row;
+        }
+        return map;
+    }();
+    const auto found = layouts->find(target);
+    return found == layouts->end() ? nullptr : found->second;
+}
+
+void BridgeWide(GuestState* state, std::uint64_t target, const WideExport& layout) {
+    alignas(16) std::uint8_t packed[128] = {};
+    std::uint64_t offset = 0;
+    const auto* slots = reinterpret_cast<const std::uint64_t*>(state->gpr[Rsp] + 8);
+    for (std::uint8_t i = 0; i < layout.count; ++i) {
+        const auto size = layout.sizes[i];
+        offset = (offset + size - 1) / size * size;
+        if (offset + size > sizeof(packed)) Fail("too many stack arguments for", target);
+        std::memcpy(packed + offset, &slots[2 + i], size);
+        offset += size;
+    }
+    aps5_host_bridge_stack(state, target, packed, (offset + 15) & ~std::uint64_t(15));
+}
+
 void aps5_call(GuestState* state, std::uint64_t target) {
     if (const auto* function = Find(target)) {
         function->code(state);
@@ -179,7 +217,8 @@ void aps5_call(GuestState* state, std::uint64_t target) {
     }
     auto* outer = bridgedState;
     bridgedState = state;
-    aps5_host_bridge(state, target);
+    if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);
+    else aps5_host_bridge(state, target);
     bridgedState = outer;
     state->gpr[Rsp] += 8;
 }

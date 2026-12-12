@@ -320,6 +320,48 @@ bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
         Write(instruction, 0, builder.CreateOr(Resize(best, 128), builder.CreateShl(Resize(index, 128), 16)), vex);
         return true;
     }
+    if (op == "extrq" || op == "insertq") {
+        const bool extract = op == "extrq";
+        auto* destination = Read(instruction, 0, 128);
+        auto* low = Resize(destination, 64);
+        llvm::Value* length = nullptr;
+        llvm::Value* index = nullptr;
+        llvm::Value* source = nullptr;
+        if (extract) {
+            if (instruction.x86.op_count == 3) {
+                length = builder.getInt64(static_cast<std::uint64_t>(instruction.Op(1).imm) & 63);
+                index = builder.getInt64(static_cast<std::uint64_t>(instruction.Op(2).imm) & 63);
+            } else {
+                auto* control = Resize(Read(instruction, 1, 128), 64);
+                length = builder.CreateAnd(control, builder.getInt64(63));
+                index = builder.CreateAnd(builder.CreateLShr(control, 8), builder.getInt64(63));
+            }
+        } else {
+            auto* second = Read(instruction, 1, 128);
+            source = Resize(second, 64);
+            if (instruction.x86.op_count == 4) {
+                length = builder.getInt64(static_cast<std::uint64_t>(instruction.Op(2).imm) & 63);
+                index = builder.getInt64(static_cast<std::uint64_t>(instruction.Op(3).imm) & 63);
+            } else {
+                auto* control = Resize(builder.CreateLShr(second, 64), 64);
+                length = builder.CreateAnd(control, builder.getInt64(63));
+                index = builder.CreateAnd(builder.CreateLShr(control, 8), builder.getInt64(63));
+            }
+        }
+        auto* width = builder.CreateSelect(builder.CreateICmpEQ(length, builder.getInt64(0)), builder.getInt64(64), length);
+        auto* mask = builder.CreateSelect(builder.CreateICmpEQ(width, builder.getInt64(64)), builder.getInt64(~0ull),
+                                          builder.CreateSub(builder.CreateShl(builder.getInt64(1), width), builder.getInt64(1)));
+        llvm::Value* result = nullptr;
+        if (extract) {
+            result = builder.CreateAnd(builder.CreateLShr(low, index), mask);
+        } else {
+            auto* placed = builder.CreateShl(builder.CreateAnd(source, mask), index);
+            result = builder.CreateOr(builder.CreateAnd(low, builder.CreateNot(builder.CreateShl(mask, index))), placed);
+        }
+        auto* high = builder.CreateAnd(destination, builder.CreateShl(Const(128, ~0ull), 64));
+        Write(instruction, 0, builder.CreateOr(high, Resize(result, 128)));
+        return true;
+    }
     if (op == "pclmulqdq") {
         const auto selector = static_cast<std::uint64_t>(instruction.Op(vex ? 3 : 2).imm);
         auto first = lanes128(Read(instruction, firstSource));

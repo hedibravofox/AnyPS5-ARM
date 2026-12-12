@@ -39,6 +39,60 @@ _aps5_host_bridge:
     ldp x29, x30, [sp], #32
     ret
 
+// aps5_host_bridge_stack(GuestState* state, uint64_t target, const void* stack, uint64_t bytes): the
+// same with bytes (a multiple of 16) of already packed AAPCS64 stack arguments copied below sp.
+    .p2align 2
+    .globl _aps5_host_bridge_stack
+_aps5_host_bridge_stack:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x16, x1
+    mov x21, x3
+    sub sp, sp, x21
+    mov x9, #0
+1:
+    cmp x9, x21
+    b.hs 2f
+    add x13, x2, x9
+    ldp x10, x11, [x13]
+    add x12, sp, x9
+    stp x10, x11, [x12]
+    add x9, x9, #16
+    b 1b
+2:
+    add x9, x19, #160
+    ldr q0, [x9, #0]
+    ldr q1, [x9, #32]
+    ldr q2, [x9, #64]
+    ldr q3, [x9, #96]
+    ldr q4, [x9, #128]
+    ldr q5, [x9, #160]
+    ldr q6, [x9, #192]
+    ldr q7, [x9, #224]
+    ldr x10, [x19, #32]
+    ldr x6, [x10, #8]
+    ldr x7, [x10, #16]
+    ldr x0, [x19, #56]
+    ldr x1, [x19, #48]
+    ldr x2, [x19, #16]
+    ldr x3, [x19, #8]
+    ldr x4, [x19, #64]
+    ldr x5, [x19, #72]
+    blr x16
+    add sp, sp, x21
+    str x0, [x19, #0]
+    str x1, [x19, #16]
+    add x9, x19, #160
+    str q0, [x9, #0]
+    str q1, [x9, #32]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // aps5_enter: a host (AAPCS64) call of a guest function, reached through the fault redirect with the
 // translated function in x16. Saves x0-x7 and q0-q7, runs aps5_enter_guest(frame, x16) and returns
 // its x0/x1 and q0/q1 to the host caller, whose return address is still in x30.

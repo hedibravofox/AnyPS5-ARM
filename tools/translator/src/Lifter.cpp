@@ -98,6 +98,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         return address;
     };
     const std::size_t first = path.size() > 16 ? path.size() - 16 : 0;
+    std::size_t loadAt = path.size() - 1;
     for (std::size_t i = path.size() - 1; i-- > first;) {
         const auto& instruction = decoded.at(path[i]);
         const auto& x86 = instruction.x86;
@@ -106,6 +107,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
                 RegisterOf(x86.operands[0].reg).index == jumpReg) {
                 baseReg = RegisterOf(x86.operands[1].mem.base).index;
                 indexReg = RegisterOf(x86.operands[1].mem.index).index;
+                loadAt = i;
             }
             continue;
         }
@@ -115,25 +117,31 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
     }
     if (baseReg != ~0u) {
         std::set<unsigned> aliases{indexReg};
-        for (std::size_t i = path.size() - 1; i-- > first;) {
-            const auto& x86 = decoded.at(path[i]).x86;
-            const auto id = decoded.at(path[i]).id;
-            if (x86.op_count == 2 && x86.operands[0].type == X86_OP_REG && x86.operands[1].type == X86_OP_REG && (id == X86_INS_MOV || id == X86_INS_MOVSXD) &&
-                aliases.count(RegisterOf(x86.operands[0].reg).index) != 0 && RegisterOf(x86.operands[1].reg).kind == Register::Gpr)
-                aliases.insert(RegisterOf(x86.operands[1].reg).index);
-        }
-        for (std::size_t i = path.size() - 1; i-- > first && !count;) {
+        for (std::size_t i = loadAt; i-- > first && !count && !aliases.empty();) {
             const auto& instruction = decoded.at(path[i]);
             const auto& x86 = instruction.x86;
-            if (x86.op_count != 2 || x86.operands[0].type != X86_OP_REG || x86.operands[1].type != X86_OP_IMM || x86.operands[1].imm < 0) continue;
-            if (aliases.count(RegisterOf(x86.operands[0].reg).index) == 0) continue;
-            if (instruction.id == X86_INS_AND && x86.operands[1].imm < 4096 && ((x86.operands[1].imm + 1) & x86.operands[1].imm) == 0) {
-                count = static_cast<std::uint64_t>(x86.operands[1].imm) + 1;
-            } else if (instruction.id == X86_INS_CMP) {
-                const auto& next = decoded.at(path[i + 1]);
-                if (next.id == X86_INS_JA || next.id == X86_INS_JBE) count = static_cast<std::uint64_t>(x86.operands[1].imm) + 1;
-                else if (next.id == X86_INS_JAE || next.id == X86_INS_JB) count = static_cast<std::uint64_t>(x86.operands[1].imm);
+            const auto id = instruction.id;
+            if (x86.op_count == 0 || x86.operands[0].type != X86_OP_REG) continue;
+            const auto target = RegisterOf(x86.operands[0].reg);
+            if (target.kind != Register::Gpr || aliases.count(target.index) == 0) continue;
+            if (x86.op_count == 2 && x86.operands[1].type == X86_OP_IMM && x86.operands[1].imm >= 0) {
+                const auto immediate = static_cast<std::uint64_t>(x86.operands[1].imm);
+                if (id == X86_INS_AND && immediate < 4096 && ((immediate + 1) & immediate) == 0) {
+                    count = immediate + 1;
+                    break;
+                }
+                if (id == X86_INS_CMP) {
+                    const auto& next = decoded.at(path[i + 1]);
+                    if (next.id == X86_INS_JA || next.id == X86_INS_JBE) count = immediate + 1;
+                    else if (next.id == X86_INS_JAE || next.id == X86_INS_JB) count = immediate;
+                    continue;
+                }
             }
+            if (id == X86_INS_CMP || id == X86_INS_TEST || (x86.operands[0].access & CS_AC_WRITE) == 0) continue;
+            aliases.erase(target.index);
+            if (x86.op_count == 2 && x86.operands[1].type == X86_OP_REG && (id == X86_INS_MOV || id == X86_INS_MOVSXD || id == X86_INS_MOVZX || id == X86_INS_MOVSX) &&
+                RegisterOf(x86.operands[1].reg).kind == Register::Gpr)
+                aliases.insert(RegisterOf(x86.operands[1].reg).index);
         }
     }
     if (baseReg == ~0u) return {};

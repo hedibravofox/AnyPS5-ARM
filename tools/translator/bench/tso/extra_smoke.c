@@ -50,8 +50,35 @@ enum { CF = 1, PF = 4, AF = 16, ZF = 64, SF = 128, OF = 2048, ARITH = CF | PF | 
         Report(#name);                                                                                           \
     }
 
+#ifdef HOST_REFERENCE
+#define CARRY_MODEL(name, flagBit)                                                                               \
+    static void name(void) {                                                                                     \
+        for (int i = 0; i < 4000; ++i) {                                                                         \
+            uint64_t a = Edge(), b = Edge(), flags = (Random() & ARITH) | 2;                                     \
+            uint64_t a32 = a;                                                                                    \
+            uint64_t carry = (flags & (flagBit)) != 0;                                                           \
+            unsigned __int128 wide = (unsigned __int128)a + b + carry;                                           \
+            a = (uint64_t)wide;                                                                                  \
+            flags = (flags & ~(uint64_t)(flagBit)) | ((wide >> 64) ? (flagBit) : 0);                             \
+            Mix(a);                                                                                              \
+            Mix(flags & (CF | OF));                                                                              \
+            flags = (Random() & ARITH) | 2;                                                                      \
+            uint32_t x = (uint32_t)a32, y = (uint32_t)b;                                                         \
+            carry = (flags & (flagBit)) != 0;                                                                    \
+            uint64_t narrow = (uint64_t)x + y + carry;                                                           \
+            x = (uint32_t)narrow;                                                                                \
+            flags = (flags & ~(uint64_t)(flagBit)) | ((narrow >> 32) ? (flagBit) : 0);                           \
+            Mix(x);                                                                                              \
+            Mix(flags & (CF | OF));                                                                              \
+        }                                                                                                        \
+        Report(#name);                                                                                           \
+    }
+CARRY_MODEL(Adcx, CF)
+CARRY_MODEL(Adox, OF)
+#else
 BINARY(Adcx, "adcx", CF | OF)
 BINARY(Adox, "adox", CF | OF)
+#endif
 
 #define SHIFT_DOUBLE(name, op)                                                                                   \
     static void name(void) {                                                                                     \

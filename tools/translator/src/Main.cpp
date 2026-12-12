@@ -49,6 +49,7 @@ void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, do
                 stats.memoryLoadsOther, stats.memoryStoresOther);
     std::printf("locked %zu\nfences %zu\nxchg_memory %zu\nindirect_calls %zu\nindirect_jumps %zu\nrep_strings %zu\n", stats.locked, stats.fences, stats.xchgMemory,
                 stats.indirectCalls, stats.indirectJumps, stats.strings);
+    for (const auto& [size, entry] : stats.largest) std::printf("largest 0x%llx %zu\n", static_cast<unsigned long long>(entry), size);
     std::vector<std::pair<std::size_t, std::string>> sorted;
     for (const auto& [what, count] : stats.unsupported) sorted.emplace_back(count, what);
     std::sort(sorted.rbegin(), sorted.rend());

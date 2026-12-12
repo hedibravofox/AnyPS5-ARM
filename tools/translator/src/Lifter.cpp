@@ -67,7 +67,8 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
                 const auto taken = instruction.Next() + static_cast<std::uint64_t>(instruction.Op(1).mem.disp);
                 if (elf.InExecutable(taken) && (!trustUnwind || unwindStarts.count(taken) != 0)) pending.push_back(taken);
             } else if (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) {
-                if (internal) work.push_back(*target);
+                if (internal && inside(*target)) work.push_back(*target);
+                else if (internal) pending.push_back(*target);
             }
             if (EndsPath(instruction.id)) break;
             address = instruction.Next();
@@ -1297,6 +1298,9 @@ void Lifter::Discover() {
         if (lifter.functions.count(address) == 0) lifter.Explore(address, pending);
     }
     stats.functions = lifter.functions.size();
+    for (const auto& [entry, addresses] : lifter.functions) stats.largest.emplace_back(addresses.size(), entry - lifter.imageBegin);
+    std::sort(stats.largest.rbegin(), stats.largest.rend());
+    if (stats.largest.size() > 15) stats.largest.resize(15);
 }
 
 std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
@@ -1327,6 +1331,14 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
         for (const auto& [entry, addresses] : lifter.functions) {
             if (!sharded || index * shardCount / total == shardIndex) owned.insert(entry);
             ++index;
+        }
+    }
+    if (sharded) {
+        std::set<std::uint64_t> needed;
+        for (const auto entry : owned) needed.insert(lifter.functions.at(entry).begin(), lifter.functions.at(entry).end());
+        for (auto it = lifter.decoded.begin(); it != lifter.decoded.end();) {
+            if (needed.count(it->first) == 0) it = lifter.decoded.erase(it);
+            else ++it;
         }
     }
     auto* functionType = llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false);

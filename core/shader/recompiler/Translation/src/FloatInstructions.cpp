@@ -82,7 +82,8 @@ bool TranslationContext::packedFloat16(const RdnaInstruction& inst, IrOpcode opc
     };
     IrU32 result = quietSnan ? packU16Lanes(minMaxLane(false), minMaxLane(true)) : native ? nativeResult() : packHalf2x16(translateLane(false), translateLane(true), true);
     if (nanFast && !quietSnan) noteNan(anyHalfNan(result).Value(), result.Value(), NanCheckLowHalf | NanCheckHighHalf);
-    if (native || !inst.destination.clamp || !dx10Clamp() || quietSnan) {
+    const bool plainLanes = native && relaxedFloat && !inst.destination.clamp && !fp16Overflow();
+    if (!plainLanes && (native || !inst.destination.clamp || !dx10Clamp() || quietSnan)) {
         const auto isNan = [&](const IrU32& bits) {
             return IrU1(ir.UGreaterThan(ir.BitwiseAnd(bits.Value(), ir.Constant(0x7fffu)), ir.Constant(0x7c00u)));
         };
@@ -112,7 +113,7 @@ bool TranslationContext::packedFloat16(const RdnaInstruction& inst, IrOpcode opc
                 }
                 lane = IrU32(ir.Select(overflow.Value(), ir.BitwiseOr(ir.BitwiseAnd(lane.Value(), ir.Constant(0x8000u)), ir.Constant(0x7bffu)), lane.Value()));
             }
-            if (hostNans) return lane;
+            if (hostNans || (relaxedFloat && native)) return lane;
             if (nanFast && !quietSnan) return lane;
             if (quietSnan) {
                 lane = IrU32(ir.Select(isNan(bits[0]).Value(), bits[1].Value(), lane.Value()));
@@ -406,7 +407,7 @@ bool TranslationContext::float16Native(const RdnaInstruction& inst, IrOpcode opc
     const IrU32 left = hostNans ? IrU32(ir.Select(isNan(first).Value(), first.Value(), lhs.Value())) : lhs;
     const IrU32 right = hostNans ? IrU32(ir.Select(isNan(first).Value(), first.Value(), second.Value())) : second;
     IrU32 result(ir.Emit(opcode == IrOpcode::FPMul32 ? IrOpcode::FPMul16x2 : IrOpcode::FPAdd16x2, IrType::U32, {&left.Value(), &right.Value()}));
-    if (!hostNans) {
+    if (!hostNans && !relaxedFloat) {
         result = IrU32(ir.Select(isNan(result).Value(), ir.Constant(0xfe00u), result.Value()));
         result = IrU32(ir.Select(isNan(last).Value(), quietNan16(last).Value(), result.Value()));
         result = IrU32(ir.Select(isNan(first).Value(), quietNan16(first).Value(), result.Value()));
@@ -447,7 +448,7 @@ bool TranslationContext::float16NativeFma(const RdnaInstruction& inst, bool accu
         const IrU1 overflow(ir.LogicalAnd(infinite(result).Value(), ir.LogicalNot(infiniteSource.Value())));
         result = IrU32(ir.Select(overflow.Value(), ir.BitwiseOr(ir.BitwiseAnd(result.Value(), ir.Constant(0x8000u)), ir.Constant(0x7bffu)), result.Value()));
     }
-    if (!hostNans) {
+    if (!hostNans && !relaxedFloat) {
         const auto infZero = [&](const IrU32& inf, const IrU32& zero) { return IrU1(ir.LogicalAnd(infinite(inf).Value(), ir.IEqual(magnitude(zero).Value(), ir.Constant(0u)))); };
         const IrU1 invalidProduct(ir.LogicalOr(infZero(sources[0], sources[1]).Value(), infZero(sources[1], sources[0]).Value()));
         const IrU1 nanSource(ir.LogicalOr(ir.LogicalOr(nan(sources[0]).Value(), nan(sources[1]).Value()), nan(sources[2]).Value()));

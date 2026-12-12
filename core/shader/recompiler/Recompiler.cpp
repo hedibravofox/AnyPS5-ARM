@@ -974,8 +974,8 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     targetOptions.laneOrderedLdsAtomics = request.target.laneOrderedLdsAtomics;
     targetOptions.deviceAtomicWorkgroupMemoryBarriers = request.target.deviceAtomicWorkgroupMemoryBarriers;
     targetOptions.meshWindowBuffer = request.target.meshWindowBuffer;
-    targetOptions.float16WidenNans = request.target.float16WidenNans;
-    targetOptions.float16NarrowNans = request.target.float16NarrowNans;
+    targetOptions.float16WidenNans = request.target.float16WidenNans || request.target.relaxedFloat;
+    targetOptions.float16NarrowNans = request.target.float16NarrowNans || request.target.relaxedFloat;
     targetOptions.meshInlineFunctions = request.target.meshInlineFunctions;
     targetOptions.coherentBufferAtomics = request.target.coherentBufferAtomics;
     targetOptions.spannedShuffleThroughMemory = request.target.spannedShuffleThroughMemory;

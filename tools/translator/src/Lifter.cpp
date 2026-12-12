@@ -132,8 +132,12 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
                 }
                 if (id == X86_INS_CMP) {
                     const auto& next = decoded.at(path[i + 1]);
-                    if (next.id == X86_INS_JA || next.id == X86_INS_JBE) count = immediate + 1;
-                    else if (next.id == X86_INS_JAE || next.id == X86_INS_JB) count = immediate;
+                    const auto branch = next.DirectTarget();
+                    const bool exits = branch && (*branch < instruction.address || *branch > jump.address);
+                    const bool exitsWhenAbove = next.id == X86_INS_JA || next.id == X86_INS_JAE;
+                    const bool boundCheck = exitsWhenAbove ? exits : (next.id == X86_INS_JB || next.id == X86_INS_JBE) && !exits;
+                    if (boundCheck && (next.id == X86_INS_JA || next.id == X86_INS_JBE)) count = immediate + 1;
+                    else if (boundCheck) count = immediate;
                     continue;
                 }
             }

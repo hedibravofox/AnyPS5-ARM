@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--libs", required=True, type=Path)
     parser.add_argument("--translator", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--guest-window", default="0x7000000000:0x8c00000000",
+                        help="start:size of a zerofill segment (__APS5WIN) that keeps host mappings out of the guest window until libc's arena takes it over; empty for none")
     arguments = parser.parse_args()
     objects = sorted(arguments.objects.glob("shard*.o")) or sorted(arguments.objects.glob("*.o"))
     undefined = set(subprocess.run([str(LLVM / "llvm-nm"), "-u", "--format=just-symbols", *map(str, objects)], capture_output=True, text=True, check=True).stdout.split())
@@ -47,7 +49,13 @@ def main():
             out.write(f'void stub{index}(void) {{ fprintf(stderr, "[native] missing import {name[1:]}\\n"); abort(); }}\n')
     (work / "stubbed.txt").write_text("".join(name[1:] + "\n" for name in sorted(remaining)))
     subprocess.run(["clang", "-arch", "arm64", "-c", str(stubs), "-o", str(work / "stubs.o")], check=True)
-    subprocess.run(["clang++", "-arch", "arm64", *map(str, objects), str(work / "stubs.o"), str(arguments.translator / "libaps5-translator-runtime.a"), *map(str, providers),
+    window = []
+    if arguments.guest_window:
+        start, size = (int(value, 0) for value in arguments.guest_window.split(":"))
+        (work / "window.s").write_text(f"\t.zerofill __APS5WIN,__window,_aps5_guest_window,{size:#x},14\n")
+        subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "window.s"), "-o", str(work / "window.o")], check=True)
+        window = [str(work / "window.o"), f"-Wl,-segaddr,__APS5WIN,{start:#x}", "-Wl,-segprot,__APS5WIN,---,---"]
+    subprocess.run(["clang++", "-arch", "arm64", *map(str, objects), str(work / "stubs.o"), *window, str(arguments.translator / "libaps5-translator-runtime.a"), *map(str, providers),
                     "-Wl,-rpath,@executable_path/libs", "-o", str(arguments.output)], check=True)
     print(f"{arguments.output}: linked")
 

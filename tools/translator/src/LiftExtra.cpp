@@ -231,17 +231,41 @@ bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
     if (op == "cvtph2ps") {
         const auto bits = instruction.Bits(0);
         const unsigned count = bits / 32;
-        auto* halves = builder.CreateBitCast(Read(instruction, 1, count * 16), llvm::FixedVectorType::get(builder.getHalfTy(), count));
+        auto* halves = builder.CreateBitCast(Resize(Read(instruction, 1, count * 16), count * 16), llvm::FixedVectorType::get(builder.getHalfTy(), count));
         Write(instruction, 0, Flat(builder.CreateFPExt(halves, llvm::FixedVectorType::get(builder.getFloatTy(), count))), true);
         return true;
     }
     if (op == "cvtps2ph") {
-        const auto rounding = static_cast<std::uint64_t>(instruction.Op(2).imm);
-        if ((rounding & 4) == 0 && (rounding & 3) != 0) return false;
+        const auto immediate = static_cast<std::uint64_t>(instruction.Op(2).imm);
+        const auto rounding = (immediate & 4) != 0 ? 0 : immediate & 3;
         const auto bits = instruction.Bits(1);
         const unsigned count = bits / 32;
         auto* floats = Lanes(Read(instruction, 1), builder.getFloatTy());
-        auto* halves = Flat(builder.CreateFPTrunc(floats, llvm::FixedVectorType::get(builder.getHalfTy(), count)));
+        auto* halfType = llvm::FixedVectorType::get(builder.getHalfTy(), count);
+        auto* wordType = llvm::FixedVectorType::get(Int(16), count);
+        auto* nearest = builder.CreateFPTrunc(floats, halfType);
+        llvm::Value* words = builder.CreateBitCast(nearest, wordType);
+        if (rounding != 0) {
+            auto* back = builder.CreateFPExt(nearest, floats->getType());
+            auto* nan = builder.CreateFCmpUNO(floats, floats);
+            auto* negative = builder.CreateICmpNE(builder.CreateAnd(words, llvm::ConstantInt::get(wordType, 0x8000)), llvm::Constant::getNullValue(wordType));
+            auto* one = llvm::ConstantInt::get(wordType, 1);
+            auto* smaller = builder.CreateSub(words, one);
+            auto* larger = builder.CreateAdd(words, one);
+            llvm::Value* adjusted = words;
+            if (rounding == 3) {
+                auto* beyond = builder.CreateFCmpOGT(builder.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, back), builder.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, floats));
+                adjusted = builder.CreateSelect(beyond, smaller, words);
+            } else if (rounding == 1) {
+                auto* above = builder.CreateFCmpOGT(back, floats);
+                adjusted = builder.CreateSelect(above, builder.CreateSelect(negative, larger, smaller), words);
+            } else {
+                auto* below = builder.CreateFCmpOLT(back, floats);
+                adjusted = builder.CreateSelect(below, builder.CreateSelect(negative, smaller, larger), words);
+            }
+            words = builder.CreateSelect(nan, words, adjusted);
+        }
+        auto* halves = Flat(words);
         if (instruction.Op(0).type == X86_OP_REG) Write(instruction, 0, Resize(halves, 128), true);
         else Write(instruction, 0, halves);
         return true;

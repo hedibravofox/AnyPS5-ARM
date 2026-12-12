@@ -900,6 +900,9 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         builder.CreateRetVoid();
         return;
     }
+    case X86_INS_CPUID:
+        builder.CreateCall(cpuidRuntime, {state});
+        return;
     case X86_INS_UD2: case X86_INS_INT3: case X86_INS_HLT: case X86_INS_INT: case X86_INS_INT1: case X86_INS_INTO:
         Trap(trapRuntime, instruction.address);
         return;
@@ -1311,6 +1314,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& builder = lifter.builder;
     auto* ptr = builder.getPtrTy();
     lifter.callRuntime = module->getOrInsertFunction("aps5_call", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    lifter.cpuidRuntime = module->getOrInsertFunction("aps5_cpuid", llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false));
     for (auto* callee : {&lifter.trapRuntime, &lifter.unsupportedRuntime}) {
         const char* name = callee == &lifter.trapRuntime ? "aps5_trap" : "aps5_unsupported";
         *callee = module->getOrInsertFunction(name, llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));

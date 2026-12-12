@@ -194,6 +194,21 @@ static void Cmpxchg16b(void) {
     Report("Cmpxchg16b");
 }
 
+static void Cpuid(void) {
+    static const uint32_t leaves[] = {0, 1, 2, 4, 7, 0xd, 0x80000000, 0x80000001, 0x80000002, 0x80000006, 0x80000008, 0x12345, 0x40000000, 0x80000009};
+    for (unsigned i = 0; i < sizeof leaves / sizeof leaves[0]; ++i) {
+        for (uint32_t sub = 0; sub < 3; ++sub) {
+            uint32_t a, b, c, d;
+            __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaves[i]), "c"(sub));
+            Mix(a);
+            Mix(b);
+            Mix(c);
+            Mix(d);
+        }
+    }
+    Report("Cpuid");
+}
+
 void _start(void* block) {
     (void)block;
     Adcx();
@@ -205,6 +220,7 @@ void _start(void* block) {
     FlagsTransfer();
     Strings();
     Cmpxchg16b();
+    Cpuid();
     exit(0);
 }
 

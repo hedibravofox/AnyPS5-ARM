@@ -334,7 +334,7 @@ struct Lifter::Impl {
     llvm::Module* module = nullptr;
     llvm::GlobalVariable* image = nullptr;
     std::map<std::uint64_t, llvm::Function*> lifted;
-    llvm::FunctionCallee callRuntime, trapRuntime, unsupportedRuntime;
+    llvm::FunctionCallee callRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime;
 
     llvm::Function* current = nullptr;
     std::uint64_t currentEntry = 0;

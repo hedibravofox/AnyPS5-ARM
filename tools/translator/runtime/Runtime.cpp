@@ -2,6 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <execinfo.h>
+#include <libkern/OSCacheControl.h>
+#include <mutex>
+#include <pthread.h>
+#include <chrono>
+#include <thread>
 #include <cinttypes>
 #include <csignal>
 #include <cstdio>
@@ -164,6 +170,42 @@ bool EmulateOrderedAccess(__darwin_arm_thread_state64& state) {
     return true;
 }
 
+constexpr std::size_t RedirectSlots = 4096;
+std::atomic<std::uint64_t> redirectKeys[RedirectSlots];
+std::atomic<std::uint64_t> redirectCounts[RedirectSlots];
+bool countingRedirects = false;
+
+void CountRedirect(std::uint64_t offset) {
+    auto slot = (offset * 0x9E3779B97F4A7C15ull) >> 52;
+    for (std::size_t probe = 0; probe < 64; ++probe, slot = (slot + 1) % RedirectSlots) {
+        auto key = redirectKeys[slot].load(std::memory_order_relaxed);
+        if (key == 0 && redirectKeys[slot].compare_exchange_strong(key, offset + 1)) key = offset + 1;
+        if (key == offset + 1) {
+            redirectCounts[slot].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+void ReportRedirects() {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> counts;
+        std::uint64_t total = 0;
+        for (std::size_t slot = 0; slot < RedirectSlots; ++slot) {
+            const auto key = redirectKeys[slot].load(std::memory_order_relaxed);
+            if (key == 0) continue;
+            const auto count = redirectCounts[slot].exchange(0, std::memory_order_relaxed);
+            total += count;
+            if (count != 0) counts.emplace_back(count, key - 1);
+        }
+        std::sort(counts.rbegin(), counts.rend());
+        std::fprintf(stderr, "[translator] host calls into guest code in the last 10 s: %llu\n", static_cast<unsigned long long>(total));
+        for (std::size_t i = 0; i < counts.size() && i < 8; ++i)
+            std::fprintf(stderr, "[translator]   %llu into guest offset 0x%llx\n", static_cast<unsigned long long>(counts[i].first), static_cast<unsigned long long>(counts[i].second));
+    }
+}
+
 void Redirect(int signal, siginfo_t* info, void* context) {
     auto* machine = static_cast<ucontext_t*>(context)->uc_mcontext;
     const auto pc = static_cast<std::uint64_t>(machine->__ss.__pc);
@@ -172,6 +214,7 @@ void Redirect(int signal, siginfo_t* info, void* context) {
         machine->__ss.__x[16] = reinterpret_cast<std::uint64_t>(function->code);
         machine->__ss.__pc = reinterpret_cast<std::uint64_t>(&aps5_enter);
         if (tracing) std::fprintf(stderr, "[translator] host call into guest offset 0x%" PRIx64 "\n", pc - ImageBase());
+        if (countingRedirects) CountRedirect(pc - ImageBase());
         return;
     }
     const auto& previous = signal == SIGBUS ? previousBus : previousSegv;
@@ -196,8 +239,28 @@ void Redirect(int signal, siginfo_t* info, void* context) {
     sigaction(signal, &fallback, nullptr);
 }
 
+void AbortBacktrace(int signal) {
+    static const char header[] = "[translator] SIGABRT, backtrace:\n";
+    write(2, header, sizeof(header) - 1);
+    void* frames[64];
+    const int count = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, count, 2);
+    struct sigaction fallback {};
+    fallback.sa_handler = SIG_DFL;
+    sigaction(signal, &fallback, nullptr);
+    raise(signal);
+}
+
 void InstallRedirect() {
+    {
+        struct sigaction abortAction {};
+        abortAction.sa_handler = AbortBacktrace;
+        sigemptyset(&abortAction.sa_mask);
+        sigaction(SIGABRT, &abortAction, nullptr);
+    }
     tracing = std::getenv("APS5_NATIVE_TRACE") != nullptr;
+    countingRedirects = std::getenv("APS5_NATIVE_REDIRECT_STATS") != nullptr;
+    if (countingRedirects) std::thread(ReportRedirects).detach();
     struct sigaction action {};
     action.sa_sigaction = Redirect;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -246,6 +309,37 @@ void BridgeWide(GuestState* state, std::uint64_t target, const WideExport& layou
         offset += size;
     }
     aps5_host_bridge_stack(state, target, packed, (offset + 15) & ~std::uint64_t(15));
+}
+
+void* aps5_host_callable(const void* pointer) {
+    const auto* function = Find(reinterpret_cast<std::uint64_t>(pointer));
+    if (function == nullptr) return const_cast<void*>(pointer);
+    static std::mutex lock;
+    static std::unordered_map<const TranslatedFunction*, void*> made;
+    static std::uint8_t* page = nullptr;
+    static std::size_t used = 0;
+    constexpr std::size_t PageBytes = 0x10000, TrampolineBytes = 32;
+    std::lock_guard<std::mutex> guard(lock);
+    if (const auto found = made.find(function); found != made.end()) return found->second;
+    if (page == nullptr || used + TrampolineBytes > PageBytes) {
+        void* fresh = mmap(nullptr, PageBytes, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+        if (fresh == MAP_FAILED) return const_cast<void*>(pointer);
+        page = static_cast<std::uint8_t*>(fresh);
+        used = 0;
+    }
+    auto* trampoline = page + used;
+    used += TrampolineBytes;
+    const std::uint32_t code[4] = {0x58000090u, 0x580000B1u, 0xD61F0220u, 0xD503201Fu};
+    const auto translated = reinterpret_cast<std::uint64_t>(function->code);
+    const auto enter = reinterpret_cast<std::uint64_t>(&aps5_enter);
+    pthread_jit_write_protect_np(0);
+    std::memcpy(trampoline, code, sizeof(code));
+    std::memcpy(trampoline + 16, &translated, 8);
+    std::memcpy(trampoline + 24, &enter, 8);
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(trampoline, TrampolineBytes);
+    made.emplace(function, trampoline);
+    return trampoline;
 }
 
 void aps5_call(GuestState* state, std::uint64_t target) {

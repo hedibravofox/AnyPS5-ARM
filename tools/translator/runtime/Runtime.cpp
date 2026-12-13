@@ -16,6 +16,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <unordered_map>
+#include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <sys/ucontext.h>
@@ -240,13 +241,85 @@ void ReportRedirects() {
     }
 }
 
+std::atomic<std::uint64_t> orderedEmulations{0}, faultRedirects{0};
+std::atomic<std::uint64_t> orderedPcs[RedirectSlots];
+std::atomic<std::uint64_t> orderedPcCounts[RedirectSlots];
+std::atomic<std::uint64_t> hostKeys[RedirectSlots];
+std::atomic<std::uint64_t> hostCounts[RedirectSlots];
+bool countingHostCalls = false;
+
+void CountHostCall(std::uint64_t target) {
+    auto slot = (target * 0x9E3779B97F4A7C15ull) >> 52;
+    for (std::size_t probe = 0; probe < 64; ++probe, slot = (slot + 1) % RedirectSlots) {
+        auto key = hostKeys[slot].load(std::memory_order_relaxed);
+        if (key == 0 && hostKeys[slot].compare_exchange_strong(key, target)) key = target;
+        if (key == target) {
+            hostCounts[slot].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+void ReportHostCalls() {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> counts;
+        std::uint64_t total = 0;
+        for (std::size_t slot = 0; slot < RedirectSlots; ++slot) {
+            const auto key = hostKeys[slot].load(std::memory_order_relaxed);
+            if (key == 0) continue;
+            const auto count = hostCounts[slot].exchange(0, std::memory_order_relaxed);
+            total += count;
+            if (count != 0) counts.emplace_back(count, key);
+        }
+        std::sort(counts.rbegin(), counts.rend());
+        std::fprintf(stderr, "[host-calls] last 10 s: %llu calls to %zu functions; %llu ordered accesses emulated, %llu host calls into guest code by fault\n",
+                     static_cast<unsigned long long>(total), counts.size(), static_cast<unsigned long long>(orderedEmulations.exchange(0)), static_cast<unsigned long long>(faultRedirects.exchange(0)));
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> pcs;
+        for (std::size_t slot = 0; slot < RedirectSlots; ++slot) {
+            const auto key = orderedPcs[slot].load(std::memory_order_relaxed);
+            const auto count = key == 0 ? 0 : orderedPcCounts[slot].exchange(0, std::memory_order_relaxed);
+            if (count != 0) pcs.emplace_back(count, key);
+        }
+        std::sort(pcs.rbegin(), pcs.rend());
+        for (std::size_t i = 0; i < pcs.size() && i < 8; ++i) {
+            Dl_info where {};
+            const bool named = dladdr(reinterpret_cast<void*>(pcs[i].second), &where) != 0;
+            std::fprintf(stderr, "[host-calls]   ordered %llu at %s+0x%llx (image+0x%llx)\n", static_cast<unsigned long long>(pcs[i].first), named && where.dli_sname ? where.dli_sname : "?",
+                         static_cast<unsigned long long>(named && where.dli_saddr ? pcs[i].second - reinterpret_cast<std::uint64_t>(where.dli_saddr) : 0),
+                         static_cast<unsigned long long>(named ? pcs[i].second - reinterpret_cast<std::uint64_t>(where.dli_fbase) : 0));
+        }
+        for (const auto& [count, target] : counts) {
+            Dl_info where {};
+            const bool named = dladdr(reinterpret_cast<void*>(target), &where) != 0 && where.dli_sname != nullptr;
+            std::fprintf(stderr, "[host-calls]   %llu %s\n", static_cast<unsigned long long>(count), named ? where.dli_sname : "?");
+        }
+    }
+}
+
 void Redirect(int signal, siginfo_t* info, void* context) {
     auto* machine = static_cast<ucontext_t*>(context)->uc_mcontext;
     const auto pc = static_cast<std::uint64_t>(machine->__ss.__pc);
-    if (signal == SIGBUS && EmulateOrderedAccess(machine->__ss)) return;
+    const auto faultPc = static_cast<std::uint64_t>(machine->__ss.__pc);
+    if (signal == SIGBUS && EmulateOrderedAccess(machine->__ss)) {
+        if (countingHostCalls) {
+            orderedEmulations.fetch_add(1, std::memory_order_relaxed);
+            auto slot = (faultPc * 0x9E3779B97F4A7C15ull) >> 52;
+            for (std::size_t probe = 0; probe < 64; ++probe, slot = (slot + 1) % RedirectSlots) {
+                auto key = orderedPcs[slot].load(std::memory_order_relaxed);
+                if (key == 0 && orderedPcs[slot].compare_exchange_strong(key, faultPc)) key = faultPc;
+                if (key == faultPc) {
+                    orderedPcCounts[slot].fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+            }
+        }
+        return;
+    }
     if (const auto* function = Find(pc)) {
         machine->__ss.__x[16] = reinterpret_cast<std::uint64_t>(function->code);
         machine->__ss.__pc = reinterpret_cast<std::uint64_t>(&aps5_enter);
+        if (countingHostCalls) faultRedirects.fetch_add(1, std::memory_order_relaxed);
         if (tracing) std::fprintf(stderr, "[translator] host call into guest offset 0x%" PRIx64 "\n", pc - ImageBase());
         if (countingRedirects) CountRedirect(pc - ImageBase());
         return;
@@ -295,6 +368,8 @@ void InstallRedirect() {
     tracing = std::getenv("APS5_NATIVE_TRACE") != nullptr;
     countingRedirects = std::getenv("APS5_NATIVE_REDIRECT_STATS") != nullptr;
     if (countingRedirects) std::thread(ReportRedirects).detach();
+    countingHostCalls = std::getenv("APS5_NATIVE_HOST_CALL_STATS") != nullptr;
+    if (countingHostCalls) std::thread(ReportHostCalls).detach();
     struct sigaction action {};
     action.sa_sigaction = Redirect;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -388,6 +463,7 @@ void aps5_call(GuestState* state, std::uint64_t target) {
                      static_cast<unsigned long long>(reinterpret_cast<std::uint64_t>(__builtin_return_address(0)) - reinterpret_cast<std::uint64_t>(self.dli_fbase)));
         Fail("call into untranslated guest code at", target);
     }
+    if (countingHostCalls) CountHostCall(target);
     auto* outer = bridgedState;
     bridgedState = state;
     if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);

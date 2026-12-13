@@ -2,6 +2,7 @@
 
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
+#include <fstream>
 #include <llvm/IR/GlobalAlias.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
@@ -1314,6 +1315,12 @@ void Lifter::Impl::EmitModule() {
                                                                        builder.getInt64(tls.fileSize), builder.getInt64(blockSize), builder.getInt64(alignment), builder.getInt64(0)}));
     }
     std::set<std::string> exported;
+    if (const char* skip = std::getenv("APS5_TRANSLATOR_MODULE_SKIP")) {
+        std::ifstream list(skip);
+        for (std::string line; std::getline(list, line);) {
+            if (!line.empty()) exported.insert(line);
+        }
+    }
     for (const auto& symbol : elf.Symbols()) {
         const auto binding = symbol.info >> 4, visibility = symbol.other & 3;
         if (symbol.section == 0 || symbol.section >= 0xff00 || (binding != 1 && binding != SymbolBindingWeak) || visibility == 1 || visibility == 2) continue;

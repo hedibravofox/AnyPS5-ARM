@@ -258,6 +258,11 @@ struct Lifter::Impl {
         if (ordering == Ordering::Branch && load) return branchLoads.count(currentAddress) != 0;
         return true;
     }
+    bool splitOrdered = std::getenv("APS5_TRANSLATOR_NO_SPLIT_ORDERED") == nullptr;
+    llvm::Value* CrossesSixteen(llvm::Value* address, unsigned bytes) {
+        auto* offset = builder.CreateAnd(address, builder.getInt64(15));
+        return builder.CreateICmpUGT(offset, builder.getInt64(16 - bytes));
+    }
     static bool ScalarAtomic(llvm::Type* type) { return type->isIntegerTy(8) || type->isIntegerTy(16) || type->isIntegerTy(32) || type->isIntegerTy(64); }
     llvm::Value* Load(llvm::Type* type, llvm::Value* address) {
         if (ordering == Ordering::Volatile && !StackAddress(address)) {
@@ -267,9 +272,30 @@ struct Lifter::Impl {
         }
         const bool ordered = Ordered(type, address, true);
         if (ordered && ScalarAtomic(type)) {
-            auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(type->getPrimitiveSizeInBits() / 8));
-            load->setAtomic(llvm::AtomicOrdering::Acquire);
-            return load;
+            const auto bytes = type->getPrimitiveSizeInBits() / 8;
+            if (bytes == 1 || !splitOrdered) {
+                auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(bytes));
+                load->setAtomic(llvm::AtomicOrdering::Acquire);
+                return load;
+            }
+            auto* pointer = Pointer(address);
+            auto* fast = NewBlock("ordered_load");
+            auto* slow = NewBlock("ordered_load_split");
+            auto* done = NewBlock("ordered_load_done");
+            builder.CreateCondBr(CrossesSixteen(address, bytes), slow, fast);
+            builder.SetInsertPoint(fast);
+            auto* atomic = builder.CreateAlignedLoad(type, pointer, llvm::Align(bytes));
+            atomic->setAtomic(llvm::AtomicOrdering::Acquire);
+            builder.CreateBr(done);
+            builder.SetInsertPoint(slow);
+            auto* plain = builder.CreateAlignedLoad(type, pointer, llvm::Align(1));
+            builder.CreateFence(llvm::AtomicOrdering::Acquire);
+            builder.CreateBr(done);
+            builder.SetInsertPoint(done);
+            auto* merged = builder.CreatePHI(type, 2);
+            merged->addIncoming(atomic, fast);
+            merged->addIncoming(plain, slow);
+            return merged;
         }
         auto* load = builder.CreateAlignedLoad(type, Pointer(address), llvm::Align(1));
         if (ordered && ordering == Ordering::Rcpc) builder.CreateFence(llvm::AtomicOrdering::Acquire);
@@ -283,8 +309,25 @@ struct Lifter::Impl {
         auto* type = value->getType();
         const bool ordered = Ordered(type, address, false);
         if (ordered && ScalarAtomic(type)) {
-            auto* store = builder.CreateAlignedStore(value, Pointer(address), llvm::Align(type->getPrimitiveSizeInBits() / 8));
-            store->setAtomic(llvm::AtomicOrdering::Release);
+            const auto bytes = type->getPrimitiveSizeInBits() / 8;
+            if (bytes == 1 || !splitOrdered) {
+                auto* store = builder.CreateAlignedStore(value, Pointer(address), llvm::Align(bytes));
+                store->setAtomic(llvm::AtomicOrdering::Release);
+                return;
+            }
+            auto* pointer = Pointer(address);
+            auto* fast = NewBlock("ordered_store");
+            auto* slow = NewBlock("ordered_store_split");
+            auto* done = NewBlock("ordered_store_done");
+            builder.CreateCondBr(CrossesSixteen(address, bytes), slow, fast);
+            builder.SetInsertPoint(fast);
+            builder.CreateAlignedStore(value, pointer, llvm::Align(bytes))->setAtomic(llvm::AtomicOrdering::Release);
+            builder.CreateBr(done);
+            builder.SetInsertPoint(slow);
+            builder.CreateFence(llvm::AtomicOrdering::Release);
+            builder.CreateAlignedStore(value, pointer, llvm::Align(1));
+            builder.CreateBr(done);
+            builder.SetInsertPoint(done);
             return;
         }
         if (ordered && ordering == Ordering::Rcpc) builder.CreateFence(llvm::AtomicOrdering::Release);

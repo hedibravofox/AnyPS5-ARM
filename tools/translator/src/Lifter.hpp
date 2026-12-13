@@ -31,6 +31,7 @@ struct Statistics {
     std::size_t locked = 0, fences = 0, xchgMemory = 0, indirectCalls = 0, indirectJumps = 0, strings = 0;
     std::map<std::string, std::size_t> mnemonics;
     std::vector<std::pair<std::size_t, std::uint64_t>> largest;
+    std::map<std::uint64_t, std::set<std::string>> unsupportedByFunction;
 };
 
 // Lifts the guest's x86-64 functions to LLVM IR over GuestState (runtime/GuestState.hpp). Each guest

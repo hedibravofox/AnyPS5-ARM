@@ -33,8 +33,8 @@ namespace Translator {
 
 namespace StateLayout = GuestStateLayout;
 
-constexpr std::uint32_t RelocationAbsolute64 = 1, RelocationGlobDat = 6, RelocationJumpSlot = 7, RelocationRelative = 8;
-constexpr std::uint8_t SymbolTypeFunction = 2, SymbolBindingWeak = 2;
+constexpr std::uint32_t RelocationAbsolute64 = 1, RelocationGlobDat = 6, RelocationJumpSlot = 7, RelocationRelative = 8, RelocationTlsModule = 16;
+constexpr std::uint8_t SymbolTypeFunction = 2, SymbolTypeTls = 6, SymbolBindingWeak = 2;
 
 enum Flag : unsigned { Cf, Pf, Af, Zf, Sf, Of, Df };
 
@@ -155,6 +155,8 @@ struct Lifter::Impl {
     llvm::Constant* SlotValue(const Relocation& relocation);
     void EmitTables();
     void EmitImageMetadata();
+    void EmitModule();
+    std::string GlobalName(const std::string& name) const;
     void Census(const Instruction& instruction, Statistics& stats);
     void LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats);
     void Emit(const Instruction& instruction);
@@ -337,6 +339,25 @@ struct Lifter::Impl {
     bool EmitExtra(const Instruction& instruction);
     bool EmitCrypto(const Instruction& instruction);
     bool EmitBits(const Instruction& instruction);          // LiftBits.cpp
+    bool EmitX87(const Instruction& instruction);
+    llvm::AllocaInst* EntryAlloca(llvm::Type* type) {
+        llvm::IRBuilder<> entry(&current->getEntryBlock(), current->getEntryBlock().begin());
+        return entry.CreateAlloca(type);
+    }
+    bool EmitStringCompare(const Instruction& instruction);
+    llvm::Value* X87Top();
+    llvm::Value* X87Slot(llvm::Value* top, unsigned index);
+    llvm::Value* St(unsigned index);
+    void SetSt(unsigned index, llvm::Value* value);
+    void X87Push(llvm::Value* value);
+    void X87Pop();
+    void X87Conditions(llvm::Value* c0, llvm::Value* c1, llvm::Value* c2, llvm::Value* c3);
+    llvm::Value* X87StatusWord();
+    llvm::Value* X87Round(llvm::Value* value);
+    llvm::Value* X87ToInteger(llvm::Value* value, unsigned bits, bool truncate);
+    llvm::Value* X87LoadReal(llvm::Value* address, unsigned bytes);
+    void X87StoreReal(llvm::Value* address, unsigned bytes, llvm::Value* value);
+    llvm::Value* X87Libm(const char* name, std::initializer_list<llvm::Value*> arguments);
 
     // Vector helpers (LiftVector.cpp). Registers and memory hold vectors as iN; Lanes views one as
     // N/elementBits lanes of the element type and Flat turns it back.
@@ -353,6 +374,8 @@ struct Lifter::Impl {
     llvm::IRBuilder<> builder;
     csh capstone = 0;
     std::uint64_t imageBegin = 0;
+    std::string moduleName = std::getenv("APS5_TRANSLATOR_MODULE") != nullptr ? std::getenv("APS5_TRANSLATOR_MODULE") : "";
+    llvm::GlobalVariable* tlsDescriptor = nullptr;
     std::map<std::uint64_t, Instruction> decoded;
     std::map<std::uint64_t, std::set<std::uint64_t>> functions;
     std::map<std::uint64_t, std::set<std::uint64_t>> tableTargets; // per function: its jump table targets

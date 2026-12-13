@@ -2,6 +2,7 @@
 
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/IR/GlobalAlias.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
 namespace Translator {
@@ -118,7 +119,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
     const auto jumpReg = RegisterOf(jump.Op(0).reg).index;
     std::optional<std::uint64_t> table;
     std::optional<std::uint64_t> count;
-    unsigned baseReg = ~0u, indexReg = ~0u;
+    unsigned baseReg = ~0u, indexReg = ~0u, offsetReg = jumpReg;
     auto tableLea = [&](const Instruction& instruction) -> std::optional<std::uint64_t> {
         const auto& x86 = instruction.x86;
         if (instruction.id != X86_INS_LEA || x86.operands[1].mem.base != X86_REG_RIP || RegisterOf(x86.operands[0].reg).index != baseReg) return std::nullopt;
@@ -133,7 +134,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         const auto& x86 = instruction.x86;
         if (baseReg == ~0u) {
             if (instruction.id == X86_INS_MOVSXD && x86.op_count == 2 && x86.operands[1].type == X86_OP_MEM && x86.operands[1].mem.scale == 4 &&
-                RegisterOf(x86.operands[0].reg).index == jumpReg) {
+                (RegisterOf(x86.operands[0].reg).index == jumpReg || RegisterOf(x86.operands[0].reg).index == offsetReg)) {
                 baseReg = RegisterOf(x86.operands[1].mem.base).index;
                 indexReg = RegisterOf(x86.operands[1].mem.index).index;
                 loadAt = i;
@@ -144,6 +145,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
                                     RegisterOf(x86.operands[0].reg).kind == Register::Gpr && RegisterOf(x86.operands[0].reg).index == jumpReg;
             const bool addsBase = instruction.id == X86_INS_ADD && x86.op_count == 2 && x86.operands[1].type == X86_OP_REG;
             if (writesJump && !addsBase) break;
+            if (writesJump && addsBase && offsetReg == jumpReg) offsetReg = RegisterOf(x86.operands[1].reg).index;
             continue;
         }
         if (!table) {
@@ -866,6 +868,7 @@ void Lifter::Impl::VectorLogic(const Instruction& instruction) {
 void Lifter::Impl::Emit(const Instruction& instruction) {
     const auto id = instruction.id;
     const auto& x86 = instruction.x86;
+    if (EmitX87(instruction) || EmitStringCompare(instruction)) return;
     if (const auto condition = ConditionOf(id); condition != Condition::None) {
         if (IsConditionalJump(id)) {
             const auto target = *instruction.DirectTarget();
@@ -998,6 +1001,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         throw Unsupported{instruction.mnemonic};
     case X86_INS_MOVAPS: case X86_INS_MOVUPS: case X86_INS_MOVAPD: case X86_INS_MOVUPD: case X86_INS_MOVDQA: case X86_INS_MOVDQU:
     case X86_INS_LDDQU: case X86_INS_MOVNTDQ: case X86_INS_MOVNTPS: case X86_INS_MOVNTPD: case X86_INS_MOVD: case X86_INS_MOVQ:
+    case X86_INS_MOVNTDQA: case X86_INS_VMOVNTDQ: case X86_INS_VMOVNTDQA: case X86_INS_VMOVNTPS: case X86_INS_VMOVNTPD:
     case X86_INS_VMOVAPS: case X86_INS_VMOVUPS: case X86_INS_VMOVAPD: case X86_INS_VMOVUPD: case X86_INS_VMOVDQA: case X86_INS_VMOVDQU:
     case X86_INS_VMOVD: case X86_INS_VMOVQ:
         VectorMove(instruction);
@@ -1188,7 +1192,9 @@ void Lifter::Impl::EmitImage(Statistics& stats) {
     std::map<std::uint64_t, const Relocation*> slots;
     for (const auto& relocation : elf.Relocations()) {
         const auto type = relocation.type;
-        if (type != RelocationAbsolute64 && type != RelocationGlobDat && type != RelocationJumpSlot && type != RelocationRelative) {
+        const bool ownTlsModule = type == RelocationTlsModule && !moduleName.empty() && elf.Tls().memorySize != 0 &&
+            (relocation.symbol == 0 || (relocation.symbol < elf.Symbols().size() && elf.Symbols()[relocation.symbol].section != 0));
+        if (type != RelocationAbsolute64 && type != RelocationGlobDat && type != RelocationJumpSlot && type != RelocationRelative && !ownTlsModule) {
             ++stats.unsupported["relocation type " + std::to_string(type)];
             continue;
         }
@@ -1207,7 +1213,7 @@ void Lifter::Impl::EmitImage(Statistics& stats) {
     if (at < size) pieces.emplace_back(at, size - at);
     for (const auto& [offset, length] : pieces) types.push_back(length == 0 ? static_cast<llvm::Type*>(builder.getPtrTy()) : llvm::ArrayType::get(builder.getInt8Ty(), length));
     auto* type = llvm::StructType::get(context, types, true);
-    image = new llvm::GlobalVariable(*module, type, false, llvm::GlobalValue::ExternalLinkage, nullptr, "aps5_guest_image");
+    image = new llvm::GlobalVariable(*module, type, false, llvm::GlobalValue::ExternalLinkage, nullptr, GlobalName("aps5_guest_image"));
     image->setAlignment(llvm::Align(0x4000));
     std::vector<llvm::Constant*> values;
     for (const auto& [offset, length] : pieces) {
@@ -1223,12 +1229,12 @@ void Lifter::Impl::EmitImage(Statistics& stats) {
     std::uint64_t zeroTail = size;
     while (zeroTail > 0 && bytes[zeroTail - 1] == 0) --zeroTail;
     for (const auto& [offset, relocation] : slots) zeroTail = std::max<std::uint64_t>(zeroTail, offset + 8);
-    new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(zeroTail), "aps5_guest_zero_tail");
+    new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(zeroTail), GlobalName("aps5_guest_zero_tail"));
     std::uint64_t writable = size;
     for (const auto& segment : elf.Loads()) {
         if ((segment.flags & 2u) != 0) writable = std::min(writable, segment.vaddr - imageBegin);
     }
-    new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(std::min(writable, zeroTail)), "aps5_guest_writable_start");
+    new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(std::min(writable, zeroTail)), GlobalName("aps5_guest_writable_start"));
 }
 
 llvm::Constant* Lifter::Impl::SlotValue(const Relocation& relocation) {
@@ -1237,6 +1243,7 @@ llvm::Constant* Lifter::Impl::SlotValue(const Relocation& relocation) {
         return llvm::ConstantExpr::getGetElementPtr(builder.getInt8Ty(), base, builder.getInt64(static_cast<std::uint64_t>(offset)));
     };
     if (relocation.type == RelocationRelative) return offsetFrom(image, relocation.addend - static_cast<std::int64_t>(imageBegin));
+    if (relocation.type == RelocationTlsModule) return tlsDescriptor;
     const auto& symbol = elf.Symbols().at(relocation.symbol);
     if (symbol.section != 0) return offsetFrom(image, static_cast<std::int64_t>(symbol.value - imageBegin) + relocation.addend);
     const auto name = symbol.name.substr(0, symbol.name.find('#'));
@@ -1254,17 +1261,17 @@ void Lifter::Impl::EmitTables() {
     std::vector<llvm::Constant*> rows;
     for (const auto& [entry, function] : lifted) rows.push_back(llvm::ConstantStruct::get(rowType, {builder.getInt64(entry - imageBegin), function}));
     auto* tableType = llvm::ArrayType::get(rowType, rows.size());
-    auto constant = [&](llvm::Type* type, llvm::Constant* value, const char* name) {
+    auto constant = [&](llvm::Type* type, llvm::Constant* value, const std::string& name) {
         new llvm::GlobalVariable(*module, type, true, llvm::GlobalValue::ExternalLinkage, value, name);
     };
-    constant(tableType, llvm::ConstantArray::get(tableType, rows), "aps5_guest_functions");
-    constant(builder.getInt64Ty(), builder.getInt64(rows.size()), "aps5_guest_function_count");
-    constant(builder.getInt64Ty(), builder.getInt64(elf.ImageEnd() - imageBegin), "aps5_guest_image_size");
-    constant(builder.getInt64Ty(), builder.getInt64(elf.Entry() - imageBegin), "aps5_guest_entry");
+    constant(tableType, llvm::ConstantArray::get(tableType, rows), GlobalName("aps5_guest_functions"));
+    constant(builder.getInt64Ty(), builder.getInt64(rows.size()), GlobalName("aps5_guest_function_count"));
+    constant(builder.getInt64Ty(), builder.getInt64(elf.ImageEnd() - imageBegin), GlobalName("aps5_guest_image_size"));
+    constant(builder.getInt64Ty(), builder.getInt64(elf.Entry() - imageBegin), GlobalName("aps5_guest_entry"));
     const auto& tls = elf.Tls();
     auto* tlsType = llvm::ArrayType::get(builder.getInt64Ty(), 4);
     constant(tlsType, llvm::ConstantDataArray::get(context, llvm::ArrayRef<std::uint64_t>{tls.memorySize != 0 ? tls.vaddr - imageBegin : 0, tls.fileSize, tls.memorySize, elf.TlsAlign()}),
-             "aps5_guest_tls");
+             GlobalName("aps5_guest_tls"));
 }
 
 // __APS5DATA,__meta, as the relinker writes it for the Rosetta mode (MacOsImage.cpp): libc emulates
@@ -1283,6 +1290,50 @@ void Lifter::Impl::EmitImageMetadata() {
     meta->setSection("__APS5DATA,__meta");
     meta->setAlignment(llvm::Align(8));
     llvm::appendToUsed(*module, {meta});
+}
+
+std::string Lifter::Impl::GlobalName(const std::string& name) const {
+    if (moduleName.empty()) return name;
+    constexpr std::string_view guest = "aps5_guest_";
+    if (name.starts_with(guest)) return "aps5_module_" + moduleName + "_" + name.substr(guest.size());
+    return moduleName + "_" + name;
+}
+
+void Lifter::Impl::EmitModule() {
+    auto* i64 = builder.getInt64Ty();
+    auto* ptr = builder.getPtrTy();
+    auto at = [&](std::uint64_t offset) -> llvm::Constant* {
+        return offset == 0 ? static_cast<llvm::Constant*>(image) : llvm::ConstantExpr::getGetElementPtr(builder.getInt8Ty(), image, builder.getInt64(offset));
+    };
+    if (tlsDescriptor != nullptr) {
+        const auto& tls = elf.Tls();
+        const auto alignment = std::max<std::uint64_t>(elf.TlsAlign(), 1);
+        const auto blockSize = (tls.memorySize + alignment - 1) / alignment * alignment;
+        auto* type = llvm::cast<llvm::StructType>(tlsDescriptor->getValueType());
+        tlsDescriptor->setInitializer(llvm::ConstantStruct::get(type, {builder.getInt64(1), tls.fileSize != 0 ? at(tls.vaddr - imageBegin) : llvm::ConstantPointerNull::get(ptr),
+                                                                       builder.getInt64(tls.fileSize), builder.getInt64(blockSize), builder.getInt64(alignment), builder.getInt64(0)}));
+    }
+    std::set<std::string> exported;
+    for (const auto& symbol : elf.Symbols()) {
+        const auto binding = symbol.info >> 4, visibility = symbol.other & 3;
+        if (symbol.section == 0 || symbol.section >= 0xff00 || (binding != 1 && binding != SymbolBindingWeak) || visibility == 1 || visibility == 2) continue;
+        if ((symbol.info & 0xf) == SymbolTypeTls) continue;
+        const auto name = symbol.name.substr(0, symbol.name.find('#'));
+        if (name.size() != 11 || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-") != std::string::npos) continue;
+        if (!exported.insert(name).second || module->getNamedValue(name) != nullptr) continue;
+        llvm::GlobalAlias::create(builder.getInt8Ty(), 0, llvm::GlobalValue::ExternalLinkage, name, at(symbol.value - imageBegin), module);
+    }
+    std::vector<std::uint64_t> initializers;
+    for (const auto address : elf.InitFunctions()) initializers.push_back(address - imageBegin);
+    auto* initType = llvm::ArrayType::get(i64, initializers.size());
+    auto* inits = new llvm::GlobalVariable(*module, initType, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantDataArray::get(context, llvm::ArrayRef<std::uint64_t>(initializers)),
+                                           GlobalName("aps5_guest_initializers"));
+    auto* functions = module->getNamedGlobal(GlobalName("aps5_guest_functions"));
+    auto* count = llvm::cast<llvm::GlobalVariable>(module->getNamedGlobal(GlobalName("aps5_guest_function_count")))->getInitializer();
+    auto* recordType = llvm::StructType::get(context, {ptr, i64, ptr, i64, ptr, i64, ptr});
+    auto* record = llvm::ConstantStruct::get(recordType, {image, builder.getInt64(elf.ImageEnd() - imageBegin), functions, count, inits, builder.getInt64(initializers.size()),
+                                                          tlsDescriptor != nullptr ? static_cast<llvm::Constant*>(tlsDescriptor) : llvm::ConstantPointerNull::get(ptr)});
+    new llvm::GlobalVariable(*module, recordType, true, llvm::GlobalValue::ExternalLinkage, record, "aps5_record_" + moduleName);
 }
 
 void Lifter::Impl::Census(const Instruction& instruction, Statistics& stats) {
@@ -1381,7 +1432,7 @@ void Lifter::Discover() {
         }
         pending.push_back(address);
     };
-    seed(elf.Entry());
+    if (lifter.moduleName.empty()) seed(elf.Entry());
     for (const auto address : elf.InitFunctions()) seed(address);
     for (const auto& symbol : elf.Symbols()) {
         if ((symbol.info & 0xf) == SymbolTypeFunction && symbol.section != 0) seed(symbol.value);
@@ -1419,9 +1470,14 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     const bool sharded = shardCount > 1 || std::getenv("APS5_TRANSLATOR_ONLY") != nullptr;
     const bool primary = shardIndex == 0 && std::getenv("APS5_TRANSLATOR_ONLY") == nullptr;
     if (primary) {
+        if (!lifter.moduleName.empty() && lifter.elf.Tls().memorySize != 0) {
+            auto* i64 = builder.getInt64Ty();
+            lifter.tlsDescriptor = new llvm::GlobalVariable(*module, llvm::StructType::get(lifter.context, {i64, builder.getPtrTy(), i64, i64, i64, i64}), false, llvm::GlobalValue::ExternalLinkage, nullptr, lifter.GlobalName("aps5_guest_tls_descriptor"));
+            lifter.tlsDescriptor->setAlignment(llvm::Align(8));
+        }
         lifter.EmitImage(stats);
     } else {
-        lifter.image = new llvm::GlobalVariable(*module, builder.getInt8Ty(), false, llvm::GlobalValue::ExternalLinkage, nullptr, "aps5_guest_image");
+        lifter.image = new llvm::GlobalVariable(*module, builder.getInt8Ty(), false, llvm::GlobalValue::ExternalLinkage, nullptr, lifter.GlobalName("aps5_guest_image"));
         lifter.image->setAlignment(llvm::Align(0x4000));
     }
     std::set<std::uint64_t> owned;
@@ -1449,7 +1505,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto* functionType = llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false);
     for (const auto& [entry, addresses] : lifter.functions) {
         const auto linkage = sharded ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
-        auto* function = llvm::Function::Create(functionType, linkage, "g_" + Hex(entry - lifter.imageBegin), module.get());
+        auto* function = llvm::Function::Create(functionType, linkage, lifter.GlobalName("g_" + Hex(entry - lifter.imageBegin)), module.get());
         if (sharded) function->setVisibility(llvm::GlobalValue::HiddenVisibility);
         if (std::getenv("APS5_TRANSLATOR_NO_INLINE") != nullptr) function->addFnAttr(llvm::Attribute::NoInline);
         // Guest code never holds a pointer to its GuestState, so guest memory accesses cannot alias it.
@@ -1468,6 +1524,10 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
             failed += count - (found == before.end() ? 0 : found->second);
         }
         if (failed != 0) {
+            for (const auto& [what, count] : stats.unsupported) {
+                const auto found = before.find(what);
+                if (count != (found == before.end() ? 0 : found->second)) stats.unsupportedByFunction[entry - lifter.imageBegin].insert(what);
+            }
             ++stats.functionsWithUnsupported;
             stats.instructionsInFunctionsWithUnsupported += addresses.size();
         }
@@ -1482,7 +1542,8 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     }
     if (primary) {
         lifter.EmitTables();
-        lifter.EmitImageMetadata();
+        if (lifter.moduleName.empty()) lifter.EmitImageMetadata();
+        else lifter.EmitModule();
     }
     lifter.module = nullptr;
     return module;

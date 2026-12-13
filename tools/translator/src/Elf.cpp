@@ -81,6 +81,7 @@ Elf::Elf(const std::filesystem::path& path) {
         const auto name = Read<std::uint32_t>(bytes, at);
         symbol.name = name < stringsSize ? String(name) : std::string();
         symbol.info = Read<std::uint8_t>(bytes, at + 4);
+        symbol.other = Read<std::uint8_t>(bytes, at + 5);
         symbol.section = Read<std::uint16_t>(bytes, at + 6);
         symbol.value = Read<std::uint64_t>(bytes, at + 8);
         symbol.size = Read<std::uint64_t>(bytes, at + 16);

@@ -68,6 +68,9 @@ def main():
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))
+        expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
+        if expected is not None:
+            cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
     failures = 0
     for name, build_fixture, expected_exit, expected_output in cases:
         directory = work / name

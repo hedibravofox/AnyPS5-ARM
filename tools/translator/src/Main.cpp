@@ -54,6 +54,11 @@ void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, do
     for (const auto& [what, count] : stats.unsupported) sorted.emplace_back(count, what);
     std::sort(sorted.rbegin(), sorted.rend());
     for (const auto& [count, what] : sorted) std::printf("unsupported %zu %s first=0x%llx\n", count, what.c_str(), static_cast<unsigned long long>(stats.unsupportedFirst.count(what) ? stats.unsupportedFirst.at(what) : 0));
+    for (const auto& [entry, whats] : stats.unsupportedByFunction) {
+        std::printf("function_unsupported 0x%llx", static_cast<unsigned long long>(entry));
+        for (const auto& what : whats) std::printf(" %s", what.c_str());
+        std::printf("\n");
+    }
     sorted.clear();
     for (const auto& [what, count] : stats.mnemonics) sorted.emplace_back(count, what);
     std::sort(sorted.rbegin(), sorted.rend());

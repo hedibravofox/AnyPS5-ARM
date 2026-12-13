@@ -87,10 +87,12 @@ def main():
     parser.add_argument("--translator", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--elf", type=Path, help="the translated guest ELF: imports bind to the library it names for them")
+    parser.add_argument("--module", type=Path, action="append", default=[],
+                        help="a bundled guest module translated with APS5_TRANSLATOR_MODULE: its exports win over the libraries'")
     parser.add_argument("--guest-window", default="0x7000000000:0x8c00000000",
                         help="start:size of a zerofill segment (__APS5WIN) that keeps host mappings out of the guest window until libc's arena takes it over; empty for none")
     arguments = parser.parse_args()
-    objects = sorted(arguments.objects.glob("shard*.o")) or sorted(arguments.objects.glob("*.o"))
+    objects = (sorted(arguments.objects.glob("shard*.o")) or sorted(arguments.objects.glob("*.o"))) + arguments.module
     undefined = set(subprocess.run([str(LLVM / "llvm-nm"), "-u", "--format=just-symbols", *map(str, objects)], capture_output=True, text=True, check=True).stdout.split())
     defined = set(subprocess.run([str(LLVM / "llvm-nm"), "--defined-only", "-g", "--format=just-symbols", *map(str, objects)], capture_output=True, text=True, check=True).stdout.split())
     wanted = {name for name in undefined - defined if NID.fullmatch(name)}
@@ -129,13 +131,22 @@ def main():
     (work / "resolver.c").write_text(RESOLVER)
     subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "thunks.s"), "-o", str(work / "thunks.o")], check=True)
     subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", str(work / "resolver.c"), "-o", str(work / "resolver.o")], check=True)
+    records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
+    with (work / "modules.c").open("w") as out:
+        out.write("".join(f"extern const char {name}[];\n" for name in records))
+        if records:
+            out.write("const void* const aps5_guest_modules[] = {" + ", ".join(records) + "};\n")
+        out.write(f"const unsigned long long aps5_guest_module_count = {len(records)};\n")
+    subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "modules.c"), "-o", str(work / "modules.o")], check=True)
+    if records:
+        print(f"{len(records)} guest modules: {' '.join(name[len('aps5_record_'):] for name in records)}")
     window = []
     if arguments.guest_window:
         start, size = (int(value, 0) for value in arguments.guest_window.split(":"))
         (work / "window.s").write_text(f"\t.zerofill __APS5WIN,__window,_aps5_guest_window,{size:#x},14\n")
         subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "window.s"), "-o", str(work / "window.o")], check=True)
         window = [str(work / "window.o"), f"-Wl,-segaddr,__APS5WIN,{start:#x}", "-Wl,-segprot,__APS5WIN,---,---"]
-    subprocess.run(["clang++", "-arch", "arm64", *map(str, objects), str(work / "stubs.o"), str(work / "thunks.o"), str(work / "resolver.o"), *window, str(arguments.translator / "libaps5-translator-runtime.a"), *map(str, providers),
+    subprocess.run(["clang++", "-arch", "arm64", *map(str, objects), str(work / "stubs.o"), str(work / "thunks.o"), str(work / "resolver.o"), str(work / "modules.o"), *window, str(arguments.translator / "libaps5-translator-runtime.a"), *map(str, providers),
                     "-Wl,-rpath,@executable_path/libs", "-o", str(arguments.output)], check=True)
     print(f"{arguments.output}: linked")
 

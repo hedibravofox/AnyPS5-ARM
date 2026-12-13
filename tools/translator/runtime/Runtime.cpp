@@ -9,6 +9,7 @@
 #include <chrono>
 #include <thread>
 #include <cinttypes>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -51,6 +52,18 @@ extern const std::uint64_t aps5_guest_function_count;
 extern const std::uint64_t aps5_guest_entry;
 extern const std::uint64_t aps5_guest_tls[4]; // image offset, file size, block size, alignment
 
+struct GuestModule {
+    std::uint8_t* image;
+    std::uint64_t size;
+    const TranslatedFunction* functions;
+    std::uint64_t count;
+    const std::uint64_t* initializers;
+    std::uint64_t initializerCount;
+    void* tls;
+};
+__attribute__((weak)) extern const GuestModule* const aps5_guest_modules[1] = {nullptr};
+__attribute__((weak)) extern const std::uint64_t aps5_guest_module_count = 0;
+
 void aps5_host_bridge(GuestState* state, std::uint64_t target);
 void aps5_host_bridge_stack(GuestState* state, std::uint64_t target, const void* stack, std::uint64_t bytes);
 void aps5_enter();
@@ -74,14 +87,34 @@ std::uint64_t ImageBase() {
     return reinterpret_cast<std::uint64_t>(aps5_guest_image);
 }
 
-const TranslatedFunction* Find(std::uint64_t address) {
-    const auto base = ImageBase();
-    if (address < base || address - base >= aps5_guest_image_size) return nullptr;
+std::uint64_t ModuleCount() {
+    return aps5_guest_module_count;
+}
+
+const TranslatedFunction* FindIn(std::uint64_t address, std::uint64_t base, std::uint64_t size, const TranslatedFunction* begin, std::uint64_t count) {
+    if (address < base || address - base >= size) return nullptr;
     const auto offset = address - base;
-    const auto* begin = aps5_guest_functions;
-    const auto* end = aps5_guest_functions + aps5_guest_function_count;
+    const auto* end = begin + count;
     const auto* found = std::lower_bound(begin, end, offset, [](const TranslatedFunction& function, std::uint64_t value) { return function.offset < value; });
     return found != end && found->offset == offset ? found : nullptr;
+}
+
+const TranslatedFunction* Find(std::uint64_t address) {
+    if (const auto* found = FindIn(address, ImageBase(), aps5_guest_image_size, aps5_guest_functions, aps5_guest_function_count)) return found;
+    for (std::uint64_t i = 0; i < ModuleCount(); ++i) {
+        const auto* module = aps5_guest_modules[i];
+        if (const auto* found = FindIn(address, reinterpret_cast<std::uint64_t>(module->image), module->size, module->functions, module->count)) return found;
+    }
+    return nullptr;
+}
+
+bool InGuestImage(std::uint64_t address) {
+    if (address >= ImageBase() && address - ImageBase() < aps5_guest_image_size) return true;
+    for (std::uint64_t i = 0; i < ModuleCount(); ++i) {
+        const auto base = reinterpret_cast<std::uint64_t>(aps5_guest_modules[i]->image);
+        if (address >= base && address - base < aps5_guest_modules[i]->size) return true;
+    }
+    return false;
 }
 
 [[noreturn]] void Fail(const char* what, std::uint64_t address) {
@@ -112,6 +145,7 @@ GuestState* NewState() {
     auto* state = static_cast<GuestState*>(std::aligned_alloc(alignof(GuestState), sizeof(GuestState)));
     std::memset(state, 0, sizeof(*state));
     state->mxcsr = 0x1f80;
+    state->fcw = 0x37f;
     void* stack = mmap(nullptr, GuestStackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stack == MAP_FAILED) Fail("cannot map a guest stack for", 0);
     state->gpr[Rsp] = reinterpret_cast<std::uint64_t>(stack) + GuestStackBytes - 64;
@@ -226,7 +260,7 @@ void Redirect(int signal, siginfo_t* info, void* context) {
         previous.sa_handler(signal);
         return;
     }
-    if (pc >= ImageBase() && pc - ImageBase() < aps5_guest_image_size) Fail("host call into untranslated guest code at", pc);
+    if (InGuestImage(pc)) Fail("host call into untranslated guest code at", pc);
     // The process dies on the re-raised fault; say where it was first.
     Dl_info where {};
     const bool named = dladdr(reinterpret_cast<void*>(pc), &where) != 0;
@@ -347,7 +381,7 @@ void aps5_call(GuestState* state, std::uint64_t target) {
         function->code(state);
         return;
     }
-    if (target >= ImageBase() && target - ImageBase() < aps5_guest_image_size) {
+    if (InGuestImage(target)) {
         Dl_info self {};
         dladdr(reinterpret_cast<void*>(&aps5_call), &self);
         std::fprintf(stderr, "[translator] from translated code at %p (executable offset 0x%llx)\n", __builtin_return_address(0),
@@ -464,6 +498,130 @@ void aps5_cpuid(GuestState* state) {
     state->gpr[Rdx] = found.edx;
 }
 
+double aps5_x87_load80(const std::uint8_t* memory) {
+    std::uint64_t mantissa = 0;
+    std::uint16_t signExponent = 0;
+    std::memcpy(&mantissa, memory, 8);
+    std::memcpy(&signExponent, memory + 8, 2);
+    const double sign = (signExponent & 0x8000) != 0 ? -1.0 : 1.0;
+    const int exponent = signExponent & 0x7FFF;
+    if (exponent == 0x7FFF) return (mantissa << 1) == 0 ? sign * HUGE_VAL : std::copysign(std::nan(""), sign);
+    if (exponent == 0) return sign * std::ldexp(static_cast<double>(mantissa), -16382 - 63);
+    return sign * std::ldexp(static_cast<double>(mantissa), exponent - 16383 - 63);
+}
+
+void aps5_x87_store80(std::uint8_t* memory, double value) {
+    std::uint64_t mantissa = 0;
+    std::uint16_t signExponent = std::signbit(value) ? 0x8000 : 0;
+    if (std::isnan(value)) {
+        signExponent |= 0x7FFF;
+        mantissa = 0xC000000000000000ull;
+    } else if (std::isinf(value)) {
+        signExponent |= 0x7FFF;
+        mantissa = 0x8000000000000000ull;
+    } else if (value != 0.0) {
+        int exponent = 0;
+        const double fraction = std::frexp(std::fabs(value), &exponent);
+        mantissa = static_cast<std::uint64_t>(std::ldexp(fraction, 64));
+        signExponent |= static_cast<std::uint16_t>(exponent - 1 + 16383);
+    }
+    std::memcpy(memory, &mantissa, 8);
+    std::memcpy(memory + 8, &signExponent, 2);
+}
+
+double aps5_x87_prem(double dividend, double divisor, std::uint32_t ieee, std::uint32_t* quotient) {
+    if (ieee != 0) {
+        int bits = 0;
+        const double result = std::remquo(dividend, divisor, &bits);
+        *quotient = static_cast<std::uint32_t>(bits < 0 ? -bits : bits) & 7;
+        return result;
+    }
+    const double result = std::fmod(dividend, divisor);
+    const double whole = std::trunc((dividend - result) / divisor);
+    *quotient = std::isfinite(whole) ? static_cast<std::uint32_t>(std::fmod(std::fabs(whole), 8.0)) : 0;
+    return result;
+}
+
+std::uint32_t aps5_pcmpstr(const std::uint8_t* a, const std::uint8_t* b, std::uint32_t control, std::int64_t explicitA, std::int64_t explicitB, std::uint8_t* mask) {
+    const bool words = (control & 1) != 0, isSigned = (control & 2) != 0;
+    const unsigned aggregation = (control >> 2) & 3, polarity = (control >> 4) & 3;
+    const bool mostSignificant = (control & 0x40) != 0, explicitLength = (control & 0x100) != 0;
+    const unsigned count = words ? 8 : 16;
+    auto element = [&](const std::uint8_t* vector, unsigned index) -> std::int64_t {
+        if (words) {
+            std::uint16_t value = 0;
+            std::memcpy(&value, vector + index * 2, 2);
+            return isSigned ? static_cast<std::int16_t>(value) : value;
+        }
+        return isSigned ? static_cast<std::int8_t>(vector[index]) : vector[index];
+    };
+    auto length = [&](const std::uint8_t* vector, std::int64_t given) -> unsigned {
+        if (explicitLength) {
+            const auto magnitude = given < 0 ? (given == INT64_MIN ? INT64_MAX : -given) : given;
+            return magnitude > static_cast<std::int64_t>(count) ? count : static_cast<unsigned>(magnitude);
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            if (element(vector, i) == 0) return i;
+        }
+        return count;
+    };
+    const unsigned la = length(a, explicitA), lb = length(b, explicitB);
+    auto boolean = [&](unsigned i, unsigned j) -> bool {
+        const bool validA = i < la, validB = j < lb;
+        switch (aggregation) {
+        case 0: return validA && validB && element(a, i) == element(b, j);
+        case 1:
+            if (!validA || !validB) return false;
+            return (i & 1) == 0 ? element(b, j) >= element(a, i) : element(b, j) <= element(a, i);
+        case 2:
+            if (!validA && !validB) return true;
+            return validA && validB && element(a, i) == element(b, j);
+        default:
+            if (!validA) return true;
+            return validB && element(a, i) == element(b, j);
+        }
+    };
+    std::uint32_t first = 0;
+    for (unsigned j = 0; j < count; ++j) {
+        bool bit = false;
+        switch (aggregation) {
+        case 0:
+            for (unsigned i = 0; i < count && !bit; ++i) bit = boolean(i, j);
+            break;
+        case 1:
+            for (unsigned i = 0; i + 1 < count && !bit; i += 2) bit = boolean(i, j) && boolean(i + 1, j);
+            break;
+        case 2:
+            bit = boolean(j, j);
+            break;
+        default:
+            bit = true;
+            for (unsigned i = 0; i < count - j && bit; ++i) bit = boolean(i, j + i);
+            break;
+        }
+        if (bit) first |= 1u << j;
+    }
+    std::uint32_t second = first;
+    if (polarity == 1) second = ~first & ((1u << count) - 1);
+    if (polarity == 3) second = first ^ ((1u << lb) - 1);
+    std::uint32_t index = count;
+    if (second != 0) index = mostSignificant ? 31 - static_cast<std::uint32_t>(__builtin_clz(second)) : static_cast<std::uint32_t>(__builtin_ctz(second));
+    std::memset(mask, 0, 16);
+    if ((control & 0x40) == 0) {
+        std::memcpy(mask, &second, 2);
+    } else {
+        for (unsigned j = 0; j < count; ++j) {
+            if ((second >> j) & 1) std::memset(mask + j * (words ? 2 : 1), 0xFF, words ? 2 : 1);
+        }
+    }
+    std::uint32_t result = index;
+    if (second != 0) result |= 1u << 8;
+    if (lb < count) result |= 1u << 9;
+    if (la < count) result |= 1u << 10;
+    if (second & 1) result |= 1u << 11;
+    return result;
+}
+
 [[noreturn]] void aps5_trap(GuestState* state, std::uint64_t address) {
     static_cast<void>(state);
     Fail("guest trap (ud2/int3) at", address);
@@ -496,9 +654,24 @@ void RemapZeroTail() {
     std::free(saved);
 }
 
+void InitializeModules() {
+    using Register = void (*)(void*);
+    using Initializer = int (*)(std::size_t, const void*, void*);
+    for (std::uint64_t i = 0; i < ModuleCount(); ++i) {
+        const auto* module = aps5_guest_modules[i];
+        if (module->tls != nullptr) {
+            auto* registerTls = reinterpret_cast<Register>(dlsym(RTLD_DEFAULT, "Aps5GuestTlsRegister_nid_no_patch"));
+            if (registerTls == nullptr) Fail("no Aps5GuestTlsRegister for the guest module at", reinterpret_cast<std::uint64_t>(module->image));
+            registerTls(module->tls);
+        }
+        for (std::uint64_t k = 0; k < module->initializerCount; ++k) reinterpret_cast<Initializer>(module->image + module->initializers[k])(0, nullptr, nullptr);
+    }
+}
+
 int main(int argc, char** argv, char** envp) {
     RemapZeroTail();
     InstallRedirect();
+    InitializeModules();
     // The FreeBSD start block the guest entry receives: argc, argv[], NULL, envp[], NULL.
     int envc = 0;
     while (envp != nullptr && envp[envc] != nullptr) ++envc;

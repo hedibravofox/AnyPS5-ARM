@@ -31,6 +31,7 @@ struct Symbol {
     std::uint64_t value;
     std::uint64_t size;
     std::uint8_t info;
+    std::uint8_t other;
     std::uint16_t section;
 };
 

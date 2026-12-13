@@ -239,6 +239,14 @@ struct Lifter::Impl {
         const auto& [start, end] = *std::prev(after);
         return !(address >= start && address < end);
     }
+    std::optional<std::uint64_t> EnclosingStart(std::uint64_t address) const {
+        auto after = unwindRanges.upper_bound(address);
+        if (after == unwindRanges.begin()) return std::nullopt;
+        const auto& [start, end] = *std::prev(after);
+        if (address > start && address < end) return start;
+        return std::nullopt;
+    }
+    std::map<std::uint64_t, std::set<std::uint64_t>> interiorTargets;
     bool trustUnwind = false;
     std::set<std::uint64_t> branchLoads;
     void FindBranchLoads(const std::set<std::uint64_t>& addresses);

@@ -44,6 +44,13 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
     exploreStart = entry;
     exploreEnd = limit;
     std::vector<std::uint64_t> work{entry};
+    if (const auto found = interiorTargets.find(entry); found != interiorTargets.end()) {
+        for (const auto target : found->second) {
+            if (!inside(target)) continue;
+            tableTargets[entry].insert(target);
+            work.push_back(target);
+        }
+    }
     while (!work.empty()) {
         auto address = work.back();
         work.pop_back();
@@ -68,6 +75,10 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
                 // position-independent code, so this is the only place it shows.
                 const auto taken = instruction.Next() + static_cast<std::uint64_t>(instruction.Op(1).mem.disp);
                 if (elf.InExecutable(taken) && PlausibleStart(taken)) pending.push_back(taken);
+                else if (elf.InExecutable(taken) && inside(taken) && limit != ~0ull) {
+                    tableTargets[entry].insert(taken);
+                    work.push_back(taken);
+                }
             } else if (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) {
                 if (internal && inside(*target)) work.push_back(*target);
                 else if (internal) pending.push_back(*target);
@@ -1347,6 +1358,7 @@ void Lifter::Discover() {
         if (!elf.InExecutable(address)) return;
         if (!lifter.PlausibleStart(address)) {
             ++stats.seedsRejected;
+            if (const auto start = lifter.EnclosingStart(address)) lifter.interiorTargets[*start].insert(address);
             return;
         }
         pending.push_back(address);

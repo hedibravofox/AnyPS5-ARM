@@ -97,7 +97,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         if (elf.InExecutable(address) || elf.At(address, 4) == nullptr) return std::nullopt;
         return address;
     };
-    const std::size_t first = path.size() > 16 ? path.size() - 16 : 0;
+    std::size_t first = path.size() > 64 ? path.size() - 64 : 0;
     std::size_t loadAt = path.size() - 1;
     for (std::size_t i = path.size() - 1; i-- > first;) {
         const auto& instruction = decoded.at(path[i]);
@@ -108,7 +108,13 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
                 baseReg = RegisterOf(x86.operands[1].mem.base).index;
                 indexReg = RegisterOf(x86.operands[1].mem.index).index;
                 loadAt = i;
+                first = loadAt > 16 ? loadAt - 16 : 0;
+                continue;
             }
+            const bool writesJump = x86.op_count > 0 && x86.operands[0].type == X86_OP_REG && (x86.operands[0].access & CS_AC_WRITE) != 0 &&
+                                    RegisterOf(x86.operands[0].reg).kind == Register::Gpr && RegisterOf(x86.operands[0].reg).index == jumpReg;
+            const bool addsBase = instruction.id == X86_INS_ADD && x86.op_count == 2 && x86.operands[1].type == X86_OP_REG;
+            if (writesJump && !addsBase) break;
             continue;
         }
         if (!table) {

@@ -1,6 +1,7 @@
 #include "GuestState.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <csignal>
 #include <cstdio>
@@ -120,9 +121,53 @@ GuestState* ThreadState() {
 // Host code calling a guest function pointer executes the guest image, which is not executable.
 // The fault is redirected to aps5_enter with the translated function in x16, so every host callback
 // site (thread entries, atexit, module init, library callbacks) runs translated code unchanged.
+bool EmulateOrderedAccess(__darwin_arm_thread_state64& state) {
+    std::uint32_t word = 0;
+    std::memcpy(&word, reinterpret_cast<const void*>(state.__pc), 4);
+    const unsigned size = 1u << (word >> 30);
+    const unsigned rt = word & 31, rn = (word >> 5) & 31;
+    std::int64_t displacement = 0;
+    bool load = false, extend = false, extendTo32 = false;
+    if ((word & 0x3FFFFC00u) == 0x089FFC00u) {
+    } else if ((word & 0x3FFFFC00u) == 0x08DFFC00u || (word & 0x3FFFFC00u) == 0x38BFC000u) {
+        load = true;
+    } else if ((word & 0x3F200C00u) == 0x19000000u) {
+        const unsigned opc = (word >> 22) & 3;
+        load = opc != 0;
+        extend = opc >= 2;
+        extendTo32 = opc == 3;
+        displacement = static_cast<std::int64_t>(static_cast<std::int32_t>(word << 11) >> 23);
+    } else {
+        return false;
+    }
+    const auto base = rn == 31 ? static_cast<std::uint64_t>(state.__sp) : static_cast<std::uint64_t>(state.__x[rn]);
+    const auto address = base + static_cast<std::uint64_t>(displacement);
+    if ((address & 15) + size <= 16) return false;
+    auto* memory = reinterpret_cast<void*>(address);
+    if (load) {
+        std::uint64_t value = 0;
+        std::memcpy(&value, memory, size);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (extend) {
+            const unsigned shift = 64 - 8 * size;
+            value = static_cast<std::uint64_t>(static_cast<std::int64_t>(value << shift) >> shift);
+            if (extendTo32) value &= 0xFFFFFFFFull;
+        }
+        if (rt != 31) state.__x[rt] = value;
+    } else {
+        const std::uint64_t value = rt == 31 ? 0 : static_cast<std::uint64_t>(state.__x[rt]);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        std::memcpy(memory, &value, size);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
+    state.__pc += 4;
+    return true;
+}
+
 void Redirect(int signal, siginfo_t* info, void* context) {
     auto* machine = static_cast<ucontext_t*>(context)->uc_mcontext;
     const auto pc = static_cast<std::uint64_t>(machine->__ss.__pc);
+    if (signal == SIGBUS && EmulateOrderedAccess(machine->__ss)) return;
     if (const auto* function = Find(pc)) {
         machine->__ss.__x[16] = reinterpret_cast<std::uint64_t>(function->code);
         machine->__ss.__pc = reinterpret_cast<std::uint64_t>(&aps5_enter);
@@ -155,7 +200,7 @@ void InstallRedirect() {
     tracing = std::getenv("APS5_NATIVE_TRACE") != nullptr;
     struct sigaction action {};
     action.sa_sigaction = Redirect;
-    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     sigemptyset(&action.sa_mask);
     sigaction(SIGBUS, &action, &previousBus);
     sigaction(SIGSEGV, &action, &previousSegv);

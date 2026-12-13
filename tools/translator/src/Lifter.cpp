@@ -51,21 +51,34 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
             work.push_back(target);
         }
     }
+    auto tableJump = [&](std::uint64_t jumpAddress) {
+        std::vector<std::uint64_t> lookback{jumpAddress};
+        while (lookback.size() < 80) {
+            auto before = addresses.lower_bound(lookback.back());
+            if (before == addresses.begin()) break;
+            --before;
+            const auto& previous = Decode(*before);
+            if (previous.size == 0 || previous.Next() != lookback.back() || EndsPath(previous.id)) break;
+            lookback.push_back(*before);
+        }
+        std::reverse(lookback.begin(), lookback.end());
+        for (const auto target : JumpTable(lookback, addresses)) {
+            if (!inside(target)) continue;
+            tableTargets[entry].insert(target);
+            if (addresses.count(target) == 0) work.push_back(target);
+        }
+    };
+    auto isTableJump = [](const Instruction& instruction) {
+        return instruction.id == X86_INS_JMP && instruction.x86.op_count == 1 && instruction.Op(0).type == X86_OP_REG;
+    };
+    for (;;) {
     while (!work.empty()) {
         auto address = work.back();
         work.pop_back();
-        std::vector<std::uint64_t> path;
         while (inside(address) && addresses.insert(address).second) {
             const auto& instruction = Decode(address);
             if (instruction.size == 0) break;
-            path.push_back(address);
-            if (instruction.id == X86_INS_JMP && instruction.x86.op_count == 1 && instruction.Op(0).type == X86_OP_REG) {
-                for (const auto target : JumpTable(path, addresses)) {
-                    if (!inside(target)) continue;
-                    tableTargets[entry].insert(target);
-                    work.push_back(target);
-                }
-            }
+            if (isTableJump(instruction)) tableJump(address);
             const auto target = instruction.DirectTarget();
             const bool internal = target && elf.InExecutable(*target) && functions.count(*target) == 0;
             if (instruction.id == X86_INS_CALL) {
@@ -86,6 +99,11 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
             if (EndsPath(instruction.id)) break;
             address = instruction.Next();
         }
+    }
+    for (const auto address : std::vector<std::uint64_t>(addresses.begin(), addresses.end())) {
+        if (isTableJump(Decode(address))) tableJump(address);
+    }
+    if (work.empty()) break;
     }
 }
 

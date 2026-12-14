@@ -25,6 +25,7 @@
 
 extern "C" {
 GuestTm* APS5_VABI localtime_s_nid_postfix(const std::int64_t* timer, GuestTm* result);
+GuestTm* GuestLocaltimeFull_nid_no_patch(const std::int64_t* timer, GuestTm* result);
 extern FileStream* __stderrp_nid_postfix;
 }
 
@@ -165,7 +166,7 @@ inline int SonyCtimeS(char* buffer, std::size_t size, const std::int64_t* time) 
     if (!SonyAsctimeDestination(buffer, size)) return SonyAsctimeViolation("ctime_s: bad destination argument", nullptr);
     if (size < 26 || !time) return SonyAsctimeViolation("ctime_s: bad argument", buffer);
     GuestTm parts{};
-    if (!localtime_s_nid_postfix(time, &parts)) {
+    if (!GuestLocaltimeFull_nid_no_patch(time, &parts)) {
         buffer[0] = '\0';
         return EINVAL;
     }

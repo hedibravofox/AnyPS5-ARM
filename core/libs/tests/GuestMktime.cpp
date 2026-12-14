@@ -22,9 +22,7 @@ static void Require(bool value, const char* message) {
 static bool Equal(const GuestTm& left, const GuestTm& right) {
     return left.tm_sec == right.tm_sec && left.tm_min == right.tm_min && left.tm_hour == right.tm_hour
         && left.tm_mday == right.tm_mday && left.tm_mon == right.tm_mon && left.tm_year == right.tm_year
-        && left.tm_wday == right.tm_wday && left.tm_yday == right.tm_yday && left.tm_isdst == right.tm_isdst
-        && left.tm_gmtoff == right.tm_gmtoff && left.tm_zone != nullptr && right.tm_zone != nullptr
-        && std::strcmp(left.tm_zone, right.tm_zone) == 0;
+        && left.tm_wday == right.tm_wday && left.tm_yday == right.tm_yday && left.tm_isdst == right.tm_isdst;
 }
 
 static void CheckNormalization(Converter convert, std::int64_t timer) {

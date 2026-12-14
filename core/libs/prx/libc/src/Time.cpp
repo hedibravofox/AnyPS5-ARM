@@ -549,9 +549,9 @@ void APS5_VABI tzset_nid_postfix(void) {
     const int64_t now = libc_time_nid_postfix(nullptr);
     GuestTm universal{};
     GuestTm local{};
-    gmtime_s_nid_postfix(&now, &universal);
+    GuestGmtimeFull_nid_no_patch(&now, &universal);
     universal.tm_isdst = 0;
-    localtime_s_nid_postfix(&now, &local);
+    GuestLocaltimeFull_nid_no_patch(&now, &local);
 
     daylight_nid_postfix = local.tm_isdst >= 0 ? 1 : 0;
     timezone_nid_postfix = static_cast<int64_t>(libc_difftime_nid_postfix(libc_mktime_nid_postfix(&universal), libc_mktime_nid_postfix(&local)));
@@ -623,7 +623,7 @@ double APS5_VABI difftime_nid_postfix(int64_t time1, int64_t time0) {
 
 GuestTm* APS5_VABI libc_gmtime_nid_postfix(const int64_t* timer) {
     static thread_local GuestTm result;
-    if (timer == nullptr || gmtime_s_nid_postfix(timer, &result) == nullptr) return nullptr;
+    if (timer == nullptr || GuestGmtimeFull_nid_no_patch(timer, &result) == nullptr) return nullptr;
     result.tm_isdst = 0;
     return &result;
 }
@@ -631,14 +631,14 @@ GuestTm* APS5_VABI libc_gmtime_nid_postfix(const int64_t* timer) {
 GuestTm* APS5_VABI libc_localtime_nid_postfix(const int64_t* timer) {
     static thread_local GuestTm result;
     if (timer == nullptr) return nullptr;
-    return localtime_s_nid_postfix(timer, &result);
+    return GuestLocaltimeFull_nid_no_patch(timer, &result);
 }
 
 GuestTm* APS5_VABI localtime_nid_postfix(const int64_t* timer) {
     return libc_localtime_nid_postfix(timer);
 }
 
-GuestTm* APS5_VABI localtime_s_nid_postfix(const int64_t* timer, GuestTm* result) {
+GuestTm* GuestLocaltimeFull_nid_no_patch(const int64_t* timer, GuestTm* result) {
     if (timer == nullptr || result == nullptr) {
         SonyInvokeConstraintHandler("localtime_s: bad argument", nullptr, EINVAL);
         return nullptr;
@@ -657,7 +657,7 @@ GuestTm* APS5_VABI localtime_s_nid_postfix(const int64_t* timer, GuestTm* result
     return result;
 }
 
-GuestTm* APS5_VABI gmtime_s_nid_postfix(const int64_t* timer, GuestTm* result) {
+GuestTm* GuestGmtimeFull_nid_no_patch(const int64_t* timer, GuestTm* result) {
     if (timer == nullptr || result == nullptr) {
         SonyInvokeConstraintHandler("gmtime_s: bad argument", nullptr, EINVAL);
         return nullptr;
@@ -675,7 +675,7 @@ GuestTm* APS5_VABI gmtime_nid_postfix(const int64_t* timer) {
 
 int64_t APS5_VABI libc_mktime_nid_postfix(GuestTm* timeptr) {
     GuestTm guest{};
-    if (timeptr == nullptr || !GuestCopyIn_nid_no_patch(&guest, timeptr, sizeof(guest))) {
+    if (timeptr == nullptr || !GuestCopyIn_nid_no_patch(&guest, timeptr, GuestTmBytes)) {
         errno = EFAULT;
         return -1;
     }
@@ -712,8 +712,8 @@ int64_t APS5_VABI libc_mktime_nid_postfix(GuestTm* timeptr) {
     if (approximate < firstOrdinary) {
         std::int64_t time = 0;
         GuestTm normalized{};
-        if (!timeOfLocalSeconds(approximate, time) || localtime_s_nid_postfix(&time, &normalized) == nullptr) return -1;
-        if (!GuestCopyOut_nid_no_patch(timeptr, &normalized, sizeof(normalized))) {
+        if (!timeOfLocalSeconds(approximate, time) || GuestLocaltimeFull_nid_no_patch(&time, &normalized) == nullptr) return -1;
+        if (!GuestCopyOut_nid_no_patch(timeptr, &normalized, GuestTmBytes)) {
             errno = EFAULT;
             return -1;
         }
@@ -734,8 +734,8 @@ int64_t APS5_VABI libc_mktime_nid_postfix(GuestTm* timeptr) {
     if (t == static_cast<std::time_t>(-1) && host.tm_wday == -1) return -1;
     const int64_t time = static_cast<int64_t>(t) + moved;
     GuestTm normalized{};
-    if (localtime_s_nid_postfix(&time, &normalized) == nullptr) return -1;
-    if (!GuestCopyOut_nid_no_patch(timeptr, &normalized, sizeof(normalized))) {
+    if (GuestLocaltimeFull_nid_no_patch(&time, &normalized) == nullptr) return -1;
+    if (!GuestCopyOut_nid_no_patch(timeptr, &normalized, GuestTmBytes)) {
         errno = EFAULT;
         return -1;
     }
@@ -758,7 +758,7 @@ int64_t APS5_VABI timelocal_nid_postfix(GuestTm* timeptr) {
 size_t APS5_VABI libc_strftime_nid_postfix(char* str, size_t count, const char* format, const GuestTm* timeptr) {
     if (timeptr == nullptr) throw std::invalid_argument("strftime: null time");
     GuestTm time{};
-    if (!GuestCopyIn_nid_no_patch(&time, timeptr, sizeof(time))) throw std::invalid_argument("strftime: unreadable time");
+    if (!GuestCopyIn_nid_no_patch(&time, timeptr, GuestTmBytes)) throw std::invalid_argument("strftime: unreadable time");
     const ZoneScope zone;
     tzset_nid_postfix();
 
@@ -811,7 +811,7 @@ size_t APS5_VABI wcsftime_nid_postfix(std::uint16_t* str, size_t count, const st
     if (str == nullptr) return 0;
     const int callerError = errno;
     GuestTm time{};
-    if (!GuestCopyIn_nid_no_patch(&time, timeptr, sizeof(time))) throw std::invalid_argument("wcsftime: unreadable time");
+    if (!GuestCopyIn_nid_no_patch(&time, timeptr, GuestTmBytes)) throw std::invalid_argument("wcsftime: unreadable time");
     const ZoneScope zone;
     tzset_nid_postfix();
     const std::size_t capacity = std::min<std::size_t>(count, std::size_t{1} << 20);
@@ -864,4 +864,18 @@ int APS5_VABI asctime_s_nid_postfix(char* buffer, std::size_t size, const GuestT
     return SonyAsctimeS(buffer, size, time);
 }
 
+}
+
+GuestTm* APS5_VABI gmtime_s_nid_postfix(const int64_t* timer, GuestTm* result) {
+    GuestTm full{};
+    if (GuestGmtimeFull_nid_no_patch(timer, result == nullptr ? nullptr : &full) == nullptr) return nullptr;
+    std::memcpy(result, &full, GuestTmBytes);
+    return result;
+}
+
+extern "C" GuestTm* APS5_VABI localtime_s_nid_postfix(const int64_t* timer, GuestTm* result) {
+    GuestTm full{};
+    if (GuestLocaltimeFull_nid_no_patch(timer, result == nullptr ? nullptr : &full) == nullptr) return nullptr;
+    std::memcpy(result, &full, GuestTmBytes);
+    return result;
 }

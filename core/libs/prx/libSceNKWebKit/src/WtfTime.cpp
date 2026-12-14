@@ -101,6 +101,7 @@
 #include "prx/libSceNKWebKit/src/WtfTimeTypes.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/GuestTime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -572,7 +573,7 @@ double APS5_VABI _ZNK3WTF7CPUTime23percentageCPUUsageSinceERKS0_(const WTF::CPUT
 void APS5_VABI _ZN3WTF17GregorianDateTime21setToCurrentLocalTimeEv(WTF::GregorianDateTime* self) {
     const std::int64_t localTime = time_nid_postfix(nullptr);
     GuestTm localTM{};
-    if (localtime_r_nid_postfix(&localTime, &localTM) == nullptr) {
+    if (GuestLocaltimeFull_nid_no_patch(&localTime, &localTM) == nullptr) {
         throw std::overflow_error("setToCurrentLocalTime: localtime_r failed");
     }
     WTF::GregorianDateTime date;
@@ -618,7 +619,7 @@ WTF::LocalTimeOffset APS5_VABI _ZN3WTF24calculateLocalTimeOffsetEdNS_8TimeTypeE(
     }
     const std::int64_t localTime = static_cast<std::int64_t>(localTimeSeconds);
     GuestTm localTM{};
-    if (localtime_r_nid_postfix(&localTime, &localTM) == nullptr) {
+    if (GuestLocaltimeFull_nid_no_patch(&localTime, &localTM) == nullptr) {
         throw std::overflow_error("calculateLocalTimeOffset: localtime_r failed");
     }
     return WTF::LocalTimeOffset{localTM.tm_isdst > 0, static_cast<int>(localTM.tm_gmtoff * 1000)};

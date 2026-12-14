@@ -23,4 +23,10 @@ static_assert(offsetof(GuestTm, tm_gmtoff) == 40);
 static_assert(offsetof(GuestTm, tm_zone) == 48);
 static_assert(sizeof(GuestTm) == 56);
 
+inline constexpr std::size_t GuestTmBytes = offsetof(GuestTm, tm_isdst) + sizeof(int);
+static_assert(GuestTmBytes == 36);
+
+extern "C" GuestTm* GuestGmtimeFull_nid_no_patch(const std::int64_t* timer, GuestTm* result);
+extern "C" GuestTm* GuestLocaltimeFull_nid_no_patch(const std::int64_t* timer, GuestTm* result);
+
 extern "C" void LibcSetProcessTimeSource_nid_no_patch(std::uint64_t (APS5_VABI* source)());

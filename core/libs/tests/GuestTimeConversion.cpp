@@ -140,8 +140,8 @@ static void CheckUtc(const UtcCase& expected) {
         && utc.tm_hour == expected.hour && utc.tm_min == expected.min && utc.tm_sec == expected.sec
         && utc.tm_wday == expected.wday && utc.tm_yday == expected.yday && utc.tm_isdst == -1,
         "UTC calendar fields are wrong");
-    Require(utc.tm_gmtoff == 0, "UTC conversion did not reset tm_gmtoff");
-    Require(utc.tm_zone != nullptr && std::strcmp(utc.tm_zone, "UTC") == 0, "UTC conversion did not set tm_zone");
+    const auto* raw = reinterpret_cast<const unsigned char*>(&utc);
+    for (std::size_t i = GuestTmBytes; i < sizeof(utc); ++i) Require(raw[i] == 0xAA, "UTC conversion wrote past the guest's 36-byte tm");
 }
 
 struct DifferenceCase {
@@ -262,9 +262,8 @@ static void CheckLocalRange() {
     for (const std::int64_t timer : timers) {
         GuestTm local{};
         *__error_nid_postfix() = 0;
-        Require(localtime_s_nid_postfix(&timer, &local) == &local && local.tm_gmtoff == 7200, "Local conversion rejected a time outside 1970 to 3000");
+        Require(localtime_s_nid_postfix(&timer, &local) == &local, "Local conversion rejected a time outside 1970 to 3000");
         Require(Equal(local, UtcTime(timer + 7200)), "Local conversion outside 1970 to 3000 has the wrong calendar fields");
-        Require(local.tm_zone != nullptr && std::strlen(local.tm_zone) > 0, "Local conversion outside 1970 to 3000 did not set tm_zone");
         GuestTm normalized = local;
         normalized.tm_wday = -1;
         normalized.tm_yday = -1;
@@ -332,7 +331,7 @@ static void CheckGuestZone() {
     const std::int64_t moment = 172800;
     GuestTm result{};
     Require(setenv_nid_postfix("TZ", "UTC-5", 1) == 0, "Could not set the guest time zone");
-    Require(localtime_s_nid_postfix(&moment, &result) == &result && result.tm_hour == 5 && result.tm_gmtoff == 18000,
+    Require(GuestLocaltimeFull_nid_no_patch(&moment, &result) == &result && result.tm_hour == 5 && result.tm_gmtoff == 18000,
         "localtime ignored a guest TZ change made without tzset");
     GuestTm calendar{};
     calendar.tm_year = 70;
@@ -343,13 +342,13 @@ static void CheckGuestZone() {
     Require(setenv_nid_postfix("TZ", "UTC+3", 1) == 0, "Could not change the guest time zone");
     tzset_nid_postfix();
 
-    Require(localtime_s_nid_postfix(&moment, &result) == &result && result.tm_hour == 21 && result.tm_mday == 2 && result.tm_gmtoff == -10800,
+    Require(GuestLocaltimeFull_nid_no_patch(&moment, &result) == &result && result.tm_hour == 21 && result.tm_mday == 2 && result.tm_gmtoff == -10800,
         "tzset ignored the guest TZ");
     Require(timezone_nid_postfix == 10800 && daylight_nid_postfix == 1, "tzset did not set timezone and daylight for UTC+3");
     Require(setenv_nid_postfix("TZ", "", 1) == 0, "Could not empty the guest time zone");
     tzset_nid_postfix();
 
-    Require(localtime_s_nid_postfix(&moment, &result) == &result && result.tm_hour == 0 && result.tm_mday == 3 && result.tm_gmtoff == 0,
+    Require(GuestLocaltimeFull_nid_no_patch(&moment, &result) == &result && result.tm_hour == 0 && result.tm_mday == 3 && result.tm_gmtoff == 0,
         "An empty guest TZ was not treated as UTC");
     Require(timezone_nid_postfix == 0 && daylight_nid_postfix == 1, "tzset did not set timezone and daylight for UTC");
     Require(setenv_nid_postfix("TZ", "EST5EDT", 1) == 0, "Could not set a daylight saving guest time zone");
@@ -360,7 +359,7 @@ static void CheckGuestZone() {
     tzset_nid_postfix();
 
     Require(setenv_nid_postfix("TZ", "EST5", 1) == 0, "Could not set the guest time zone without tzset");
-    Require(localtime_s_nid_postfix(&moment, &result) == &result && result.tm_hour == 19 && result.tm_gmtoff == -18000,
+    Require(GuestLocaltimeFull_nid_no_patch(&moment, &result) == &result && result.tm_hour == 19 && result.tm_gmtoff == -18000,
         "localtime ignored a guest TZ change made without tzset");
     Require(std::strcmp(tzname_nid_postfix[0], "EST") == 0 && std::strcmp(tzname_nid_postfix[1], "   ") == 0,
         "Implicit guest TZ update did not refresh tzname");
@@ -395,14 +394,14 @@ static void CheckZoneRace() {
         reader = std::thread([&] {
             for (int iteration = 0; iteration < 2500; ++iteration) {
                 GuestTm result{};
-                if (localtime_s_nid_postfix(&moment, &result) != &result || !ZoneFieldsConsistent(result, moment, result.tm_hour)) ++torn;
+                if (GuestLocaltimeFull_nid_no_patch(&moment, &result) != &result || !ZoneFieldsConsistent(result, moment, result.tm_hour)) ++torn;
                 GuestTm calendar{};
                 calendar.tm_year = 70;
                 calendar.tm_mday = 3;
                 calendar.tm_hour = 12;
                 calendar.tm_isdst = -1;
                 const std::int64_t instant = mktime_nid_postfix(&calendar);
-                if (instant == -1 || calendar.tm_mday != 3 || !ZoneFieldsConsistent(calendar, instant, 12)) ++torn;
+                if ((instant != 198000 && instant != 226800) || calendar.tm_mday != 3 || calendar.tm_hour != 12) ++torn;
             }
         });
     }
@@ -415,6 +414,59 @@ static void CheckZoneRace() {
 
 }
 
+
+struct alignas(8) CallerTm {
+    std::array<unsigned char, sizeof(GuestTm)> bytes;
+    CallerTm() { bytes.fill(0xA5); }
+    GuestTm* tm() { return reinterpret_cast<GuestTm*>(bytes.data()); }
+    bool tailIntact() const {
+        for (std::size_t i = GuestTmBytes; i < bytes.size(); ++i)
+            if (bytes[i] != 0xA5) return false;
+        return true;
+    }
+};
+
+static void CheckCallerTmBounds() {
+    const std::int64_t timer = 1700000000;
+    {
+        CallerTm caller;
+        Require(gmtime_s_nid_postfix(&timer, caller.tm()) == caller.tm() && caller.tailIntact(), "gmtime_s wrote past the guest's 36-byte tm");
+    }
+    {
+        CallerTm caller;
+        Require(localtime_s_nid_postfix(&timer, caller.tm()) == caller.tm() && caller.tailIntact(), "localtime_s wrote past the guest's 36-byte tm");
+    }
+    {
+        CallerTm caller;
+        Require(gmtime_r_nid_postfix(&timer, caller.tm()) == caller.tm() && caller.tailIntact(), "gmtime_r wrote past the guest's 36-byte tm");
+    }
+    {
+        CallerTm caller;
+        Require(localtime_r_nid_postfix(&timer, caller.tm()) == caller.tm() && caller.tailIntact(), "localtime_r wrote past the guest's 36-byte tm");
+    }
+    {
+        CallerTm caller;
+        const GuestTm utc = UtcTime(timer);
+        std::memcpy(caller.tm(), &utc, GuestTmBytes);
+        Require(timegm_nid_postfix(caller.tm()) == timer && caller.tailIntact(), "timegm wrote past the guest's 36-byte tm");
+    }
+    {
+        CallerTm caller;
+        Require(localtime_r_nid_postfix(&timer, caller.tm()) != nullptr, "localtime_r failed");
+        Require(libc_mktime_nid_postfix(caller.tm()) == timer && caller.tailIntact(), "mktime wrote past the guest's 36-byte tm");
+    }
+    {
+        CallerTm caller;
+        std::memset(caller.bytes.data(), 0, GuestTmBytes);
+        Require(strptime_nid_postfix("2023-11-14", "%Y-%m-%d", caller.tm()) != nullptr && caller.tm()->tm_year == 123 && caller.tailIntact(), "strptime wrote past the guest's 36-byte tm");
+    }
+    {
+        CallerTm caller;
+        Require(gmtime_s_nid_postfix(&timer, caller.tm()) != nullptr, "gmtime_s failed");
+        char text[64]{};
+        Require(libc_strftime_nid_postfix(text, sizeof(text), "%Y %Z", caller.tm()) > 0 && std::strncmp(text, "2023 ", 5) == 0, "strftime read the guest tm past its 36 bytes");
+    }
+}
 
 int main(int argc, char** argv) {
     const int startupErrno = errno;
@@ -429,6 +481,7 @@ int main(int argc, char** argv) {
     Require(setenv_nid_postfix("TZ", "UTC-2", 1) == 0, "Could not set the guest time zone");
     tzset_nid_postfix();
     CheckNullArguments();
+    CheckCallerTmBounds();
     CheckTimeOutputs();
 
     constexpr std::array<UtcCase, 7> utcCases{{
@@ -470,8 +523,11 @@ int main(int argc, char** argv) {
     std::memset(&local, 0xAA, sizeof(local));
     Require(localtime_s_nid_postfix(&epoch, &local) == &local && local.tm_year == 70 && local.tm_mon == 0
         && local.tm_mday == 1 && local.tm_hour == 2, "Local epoch conversion failed");
-    Require(local.tm_gmtoff == 7200, "Local conversion did not set tm_gmtoff");
-    Require(local.tm_zone != nullptr && std::strlen(local.tm_zone) > 0, "Local conversion did not set tm_zone");
+    const auto* localBytes = reinterpret_cast<const unsigned char*>(&local);
+    for (std::size_t i = GuestTmBytes; i < sizeof(local); ++i) Require(localBytes[i] == 0xAA, "Local conversion wrote past the guest's 36-byte tm");
+    GuestTm full{};
+    Require(GuestLocaltimeFull_nid_no_patch(&epoch, &full) == &full && full.tm_gmtoff == 7200, "Local conversion did not compute the zone offset");
+    Require(full.tm_zone != nullptr && std::strlen(full.tm_zone) > 0, "Local conversion did not name the zone");
 
     GuestTm roundTrip = local;
     roundTrip.tm_wday = -1;
@@ -480,7 +536,7 @@ int main(int argc, char** argv) {
     roundTrip.tm_zone = nullptr;
     Require(mktime_nid_postfix(&roundTrip) == 0, "mktime did not invert localtime");
     Require(roundTrip.tm_wday == 4 && roundTrip.tm_yday == 0, "mktime did not normalize the calendar fields");
-    Require(roundTrip.tm_gmtoff == 7200 && roundTrip.tm_zone != nullptr, "mktime did not set the zone fields");
+    Require(roundTrip.tm_gmtoff == -1 && roundTrip.tm_zone == nullptr, "mktime wrote past the guest's 36-byte tm");
 
     Require(std::strcmp(ctime_nid_postfix(&epoch), "Thu Jan  1 02:00:00 1970\n") == 0, "ctime did not format local time");
     const std::int64_t leap = 951782400 + 13 * 3600 + 4 * 60 + 5;
@@ -551,7 +607,7 @@ int main(int argc, char** argv) {
     tzset_nid_postfix();
 
     GuestTm shifted{};
-    Require(localtime_s_nid_postfix(&epoch, &shifted) == &shifted && shifted.tm_hour == 5 && shifted.tm_gmtoff == 18000,
+    Require(GuestLocaltimeFull_nid_no_patch(&epoch, &shifted) == &shifted && shifted.tm_hour == 5 && shifted.tm_gmtoff == 18000,
         "tzset did not pick up the new TZ");
     Require(tzname_nid_postfix[0] != nullptr && std::strcmp(tzname_nid_postfix[0], "UTC") == 0 && tzname_nid_postfix[1] != nullptr &&
             std::strcmp(tzname_nid_postfix[1], "   ") == 0,

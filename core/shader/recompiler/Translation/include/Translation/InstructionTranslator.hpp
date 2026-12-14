@@ -49,6 +49,7 @@ struct TranslateOptions {
     bool gcnLegacyVertexInputs = false;
     bool nativeFloat16Fma = false;
     bool float16HostNans = false;
+    bool float16HostNanOrder = false;
     bool nativeInteger16 = false;
     bool coherentBufferAtomics = false;
     std::optional<ShaderFloatMode> floatMode;

@@ -714,6 +714,7 @@ struct VulkanDevice::State {
     bool float32DenormPreserve = false;
     bool float16HostNanCandidate = false;
     bool float16HostNans = false;
+    bool float16HostNanOrder = false;
     bool detileWordGroupsFaulty = false;
     bool probingFloatControls = false;
     bool demoteToHelperInvocation = false;
@@ -3147,7 +3148,8 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         const auto probe = ProbeFloat16HostNans(*this, Target());
         state->probingFloatControls = false;
         state->float16HostNans = probe.mismatches == 0u;
-        std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear and set: %s (%u of %u probe results differ from the selected NaN, %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
+        state->float16HostNanOrder = state->float16HostNans && probe.orderCompared != 0u && probe.orderMismatches == 0u;
+        std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear and set: %s (%u of %u probe results differ from the selected NaN; operand order %s, %u of %u differ; %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, state->float16HostNanOrder ? "host" : "selected", probe.orderMismatches, probe.orderCompared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
     }
     rdnaProbeShaders.reset();
     // A device without a window is usually replaced by the window's device before the title draws
@@ -5430,6 +5432,7 @@ ShaderRecompiler::SpirvTarget VulkanDevice::Target() const {
     auto target = state->shaderProfile->Target();
     target.float32FlushToZero = state->float32FlushToZero && !state->float32FlushComputeOnly;
     target.float16HostNans = state->float16HostNans;
+    target.float16HostNanOrder = state->float16HostNanOrder;
     target.fusedExactArithmetic = state->fusedExactArithmetic;
     target.hostInterpolationFirst = state->hostInterpolationFirst;
     target.float32DenormPreserve = state->float32DenormPreserve;

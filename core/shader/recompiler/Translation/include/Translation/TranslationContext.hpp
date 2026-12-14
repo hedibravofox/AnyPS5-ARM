@@ -27,7 +27,7 @@ public:
     }
     void SetEntryRounding(const RoundingState& state) { setRounding(state); }
     void SetRelaxedFloat(bool relaxed) { relaxedFloat = relaxed; }
-    void SetNativeFloat16(bool enabled, bool fma, bool hostNans) { nativeFloat16 = enabled; nativeFloat16Fma = enabled && fma; float16HostNans = enabled && hostNans; }
+    void SetNativeFloat16(bool enabled, bool fma, bool hostNans, bool hostNanOrder) { nativeFloat16 = enabled; nativeFloat16Fma = enabled && fma; float16HostNans = enabled && hostNans; float16HostNanOrder = float16HostNans && hostNanOrder; }
     void SetNativeInteger16(bool enabled) { nativeInteger16 = enabled; }
     void SetNanFast(bool enabled) { nanFast = enabled; }
     [[nodiscard]] IrValue* TakeNanSeen() {
@@ -448,6 +448,7 @@ private:
     bool nativeFloat16 = false;
     bool nativeFloat16Fma = false;
     bool float16HostNans = false;
+    bool float16HostNanOrder = false;
     bool nativeInteger16 = false;
     IrBuilder ir;
     IrBlock& block;

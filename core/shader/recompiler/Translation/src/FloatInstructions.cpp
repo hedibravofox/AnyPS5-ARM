@@ -68,7 +68,7 @@ bool TranslationContext::packedFloat16(const RdnaInstruction& inst, IrOpcode opc
     const auto nativeSecond = [&](bool high) {
         const IrU32 first = sourceLaneBits(0u, high);
         const IrU32 second = sourceLaneBits(1u, high);
-        if (!hostNans) return second;
+        if (!hostNans || float16HostNanOrder) return second;
         return IrU32(ir.Select(ir.UGreaterThan(ir.BitwiseAnd(first.Value(), ir.Constant(0x7fffu)), ir.Constant(0x7c00u)), first.Value(), second.Value()));
     };
     const auto nativeResult = [&]() {

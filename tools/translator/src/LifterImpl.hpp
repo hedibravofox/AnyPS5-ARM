@@ -157,6 +157,11 @@ struct Lifter::Impl {
     void EmitImageMetadata();
     void EmitModule();
     std::string GlobalName(const std::string& name) const;
+    void SetMxcsr(llvm::Value* value) {
+        builder.CreateStore(value, Field(StateLayout::Mxcsr));
+        auto callee = module->getOrInsertFunction("aps5_set_mxcsr", llvm::FunctionType::get(builder.getVoidTy(), {builder.getInt32Ty()}, false));
+        builder.CreateCall(callee, {value});
+    }
     void Census(const Instruction& instruction, Statistics& stats);
     void LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats);
     void Emit(const Instruction& instruction);

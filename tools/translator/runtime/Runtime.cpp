@@ -740,6 +740,16 @@ void aps5_cpuid(GuestState* state) {
     state->gpr[Rdx] = found.edx;
 }
 
+void aps5_set_mxcsr(std::uint32_t mxcsr) {
+    std::uint64_t fpcr = 0;
+    asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+    static constexpr std::uint64_t RoundingOf[4] = {0, 2, 1, 3};
+    fpcr &= ~((3ull << 22) | (1ull << 24));
+    fpcr |= RoundingOf[(mxcsr >> 13) & 3] << 22;
+    if ((mxcsr & 0x8040) != 0) fpcr |= 1ull << 24;
+    asm volatile("msr fpcr, %0" : : "r"(fpcr));
+}
+
 double aps5_x87_load80(const std::uint8_t* memory) {
     std::uint64_t mantissa = 0;
     std::uint16_t signExponent = 0;

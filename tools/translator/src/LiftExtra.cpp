@@ -221,7 +221,7 @@ bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
         return true;
     }
     if (op == "ldmxcsr") {
-        builder.CreateStore(Read(instruction, 0, 32), Field(StateLayout::Mxcsr));
+        SetMxcsr(Read(instruction, 0, 32));
         return true;
     }
     if (op == "stmxcsr") {

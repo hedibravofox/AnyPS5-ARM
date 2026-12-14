@@ -118,7 +118,7 @@ ShaderRecompiler::RecompileResult Compile(ShaderRecompiler::SpirvTarget target, 
 
 Float16NanProbeResult ProbeFloat16HostNans(VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
     Float16NanProbeResult result;
-    const std::array<std::optional<ShaderRecompiler::ShaderFloatMode>, 3> modes{std::nullopt, ShaderRecompiler::ShaderFloatMode{0xc0u, true, false, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, false, false, true}};
+    const std::array<std::optional<ShaderRecompiler::ShaderFloatMode>, 5> modes{std::nullopt, ShaderRecompiler::ShaderFloatMode{0xc0u, true, false, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, false, false, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, true, true, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, false, true, true}};
     for (const auto& mode : modes) {
         const auto packedSelected = Compile(target, false, mode, PackedCode);
         const auto packedHost = Compile(target, true, mode, PackedCode);

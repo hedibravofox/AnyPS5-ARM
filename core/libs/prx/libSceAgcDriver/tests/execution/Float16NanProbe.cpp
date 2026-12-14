@@ -108,8 +108,13 @@ void VerifySpirv() {
         const auto selected = compile(code, false, false);
         const auto host = compile(code, true, false);
         Require(Selects(host) < Selects(selected), std::string("f16 NaN probe: the ") + name + " with float16HostNans and IEEE_MODE clear have " + std::to_string(Selects(host)) + " selects, without " + std::to_string(Selects(selected)));
-        Require(compile(code, true, true) == compile(code, false, true), std::string("f16 NaN probe: float16HostNans changed the ") + name + " with IEEE_MODE set");
     }
+    const auto packedIeeeSelected = compile(PackedCode, false, true);
+    const auto packedIeeeHost = compile(PackedCode, true, true);
+    const auto packedClearHost = compile(PackedCode, true, false);
+    Require(Selects(packedIeeeHost) < Selects(packedIeeeSelected), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set have " + std::to_string(Selects(packedIeeeHost)) + " selects, without " + std::to_string(Selects(packedIeeeSelected)));
+    Require(Selects(packedIeeeHost) > Selects(packedClearHost), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set dropped the quieting of a NaN result");
+    Require(compile(ScalarFmaCode, true, true) == compile(ScalarFmaCode, false, true), "f16 NaN probe: float16HostNans changed the scalar fma forms with IEEE_MODE set");
 }
 
 }
@@ -118,7 +123,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--verify-spirv") {
             VerifySpirv();
-            std::puts("f16 NaN results drop their selection only when the target says the device returns RDNA's NaN with IEEE_MODE clear");
+            std::puts("f16 NaN results drop their selection only when the target says the device returns RDNA's NaN, and keep the quieting with IEEE_MODE set");
             return 0;
         }
         const auto device = OpenVulkanTestDevice();

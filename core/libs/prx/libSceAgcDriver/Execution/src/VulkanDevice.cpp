@@ -3147,7 +3147,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         const auto probe = ProbeFloat16HostNans(*this, Target());
         state->probingFloatControls = false;
         state->float16HostNans = probe.mismatches == 0u;
-        std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear: %s (%u of %u probe results differ from the selected NaN, %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
+        std::fprintf(stderr, "[float-controls] f16 NaN results with IEEE_MODE clear and set: %s (%u of %u probe results differ from the selected NaN, %.0f ms)\n", state->float16HostNans ? "host" : "selected", probe.mismatches, probe.compared, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - probeStart).count());
     }
     rdnaProbeShaders.reset();
     // A device without a window is usually replaced by the window's device before the title draws

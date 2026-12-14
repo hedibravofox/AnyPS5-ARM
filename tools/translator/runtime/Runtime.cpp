@@ -17,7 +17,10 @@
 #include <dlfcn.h>
 #include <unordered_map>
 #include <vector>
+#include <string>
 #include <sys/mman.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <unistd.h>
 #include <sys/ucontext.h>
 
@@ -263,6 +266,126 @@ void CountSlot(std::atomic<std::uint64_t>* keys, std::atomic<std::uint64_t>* cou
 std::atomic<std::uint64_t> hostCounts[RedirectSlots];
 bool countingHostCalls = false;
 
+
+struct CallLogTarget {
+    bool logged = false;
+    std::uint64_t count = 0;
+    const char* library = "?";
+    const char* name = "?";
+};
+std::FILE* callLog = nullptr;
+double callLogStart = 0, callLogEnd = 0;
+std::uint64_t callLogCap = 400;
+std::vector<std::string> callLogLibraries;
+std::chrono::steady_clock::time_point callLogOrigin;
+std::mutex callLogLock;
+std::unordered_map<std::uint64_t, CallLogTarget> callLogTargets;
+
+void OpenCallLog() {
+    const char* path = std::getenv("APS5_NATIVE_CALL_LOG");
+    const char* window = std::getenv("APS5_NATIVE_CALL_LOG_WINDOW");
+    if (path == nullptr || window == nullptr || std::sscanf(window, "%lf:%lf", &callLogStart, &callLogEnd) != 2) return;
+    callLogEnd += callLogStart;
+    if (const char* cap = std::getenv("APS5_NATIVE_CALL_LOG_CAP")) callLogCap = std::strtoull(cap, nullptr, 10);
+    if (const char* libraries = std::getenv("APS5_NATIVE_CALL_LOG_LIBS")) {
+        std::string list(libraries);
+        std::size_t at = 0;
+        while (at <= list.size()) {
+            const auto comma = list.find(',', at);
+            const auto item = list.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+            if (!item.empty()) callLogLibraries.push_back(item);
+            if (comma == std::string::npos) break;
+            at = comma + 1;
+        }
+    }
+    callLogOrigin = std::chrono::steady_clock::now();
+    callLog = std::fopen(path, "w");
+}
+
+
+std::string CallLogText(std::uint64_t address) {
+    if (address < 0x10000 || address > 0x0000ffffffffffffull) return {};
+    char bytes[160] = {};
+    mach_vm_size_t got = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), address, sizeof(bytes) - 1, reinterpret_cast<mach_vm_address_t>(bytes), &got) != KERN_SUCCESS || got == 0) {
+        got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), address, 32, reinterpret_cast<mach_vm_address_t>(bytes), &got) != KERN_SUCCESS) return {};
+    }
+    std::size_t length = 0;
+    while (length < got && bytes[length] >= 0x20 && bytes[length] < 0x7f) ++length;
+    if (length < 4 || (length < got && bytes[length] != 0)) return {};
+    return std::string(bytes, length);
+}
+
+void LogCall(const GuestState* state, std::uint64_t target, std::uint64_t returnAddress, const std::uint64_t* arguments) {
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - callLogOrigin).count();
+    if (now < callLogStart || now >= callLogEnd) return;
+    std::lock_guard<std::mutex> guard(callLogLock);
+    auto [entry, fresh] = callLogTargets.try_emplace(target);
+    auto& info = entry->second;
+    if (fresh) {
+        Dl_info found {};
+        if (dladdr(reinterpret_cast<void*>(target), &found) != 0) {
+            if (found.dli_fname != nullptr) info.library = std::strrchr(found.dli_fname, '/') != nullptr ? std::strrchr(found.dli_fname, '/') + 1 : found.dli_fname;
+            if (found.dli_sname != nullptr) info.name = found.dli_sname;
+        }
+        info.logged = callLogLibraries.empty() || std::any_of(callLogLibraries.begin(), callLogLibraries.end(), [&](const std::string& item) { return std::strstr(info.library, item.c_str()) != nullptr; });
+    }
+    if (!info.logged || ++info.count > callLogCap) return;
+    std::fprintf(callLog, "%.6f %llx %s %s ret=%llx from=%llx args=%llx,%llx,%llx,%llx,%llx,%llx\n", now, static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pthread_self())), info.library, info.name,
+                 static_cast<unsigned long long>(state->gpr[Rax]), static_cast<unsigned long long>(returnAddress),
+                 static_cast<unsigned long long>(arguments[0]), static_cast<unsigned long long>(arguments[1]), static_cast<unsigned long long>(arguments[2]), static_cast<unsigned long long>(arguments[3]), static_cast<unsigned long long>(arguments[4]), static_cast<unsigned long long>(arguments[5]));
+    for (unsigned i = 0; i < 6; ++i) {
+        const auto text = CallLogText(arguments[i]);
+        if (!text.empty()) std::fprintf(callLog, "    arg%u \"%s\"\n", i, text.c_str());
+    }
+    if (info.count == callLogCap) std::fprintf(callLog, "%.6f cap reached for %s %s\n", now, info.library, info.name);
+}
+
+
+extern "C" void aps5_probe(GuestState* state, std::uint64_t offset) {
+    static std::FILE* log = [] {
+        const char* path = std::getenv("APS5_NATIVE_PROBE_LOG");
+        return path != nullptr ? std::fopen(path, "w") : nullptr;
+    }();
+    static const auto origin = std::chrono::steady_clock::now();
+    static std::mutex lock;
+    if (log == nullptr) return;
+    static constexpr unsigned registers[] = {Rdi, Rsi, Rdx, Rcx, R8, R9};
+    std::lock_guard<std::mutex> guard(lock);
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - origin).count();
+    std::fprintf(log, "%.6f %llx probe 0x%llx ret=%llx", now, static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pthread_self())), static_cast<unsigned long long>(offset), static_cast<unsigned long long>(*reinterpret_cast<const std::uint64_t*>(state->gpr[Rsp]) - ImageBase()));
+    for (const auto index : registers) std::fprintf(log, " %llx", static_cast<unsigned long long>(state->gpr[index]));
+    std::fprintf(log, "\n");
+    for (unsigned i = 0; i < 6; ++i) {
+        const auto value = state->gpr[registers[i]];
+        const auto text = CallLogText(value);
+        if (!text.empty()) std::fprintf(log, "    arg%u \"%s\"\n", i, text.c_str());
+        std::uint64_t pointed = 0;
+        mach_vm_size_t got = 0;
+        if (value > 0x10000 && mach_vm_read_overwrite(mach_task_self(), value, 8, reinterpret_cast<mach_vm_address_t>(&pointed), &got) == KERN_SUCCESS && got == 8) {
+            std::fprintf(log, "    *arg%u = %llx\n", i, static_cast<unsigned long long>(pointed));
+            const auto inner = CallLogText(pointed);
+            if (!inner.empty()) std::fprintf(log, "    **arg%u \"%s\"\n", i, inner.c_str());
+        }
+    }
+    if (const char* globals = std::getenv("APS5_NATIVE_PROBE_STRINGS")) {
+        std::string list(globals);
+        std::size_t at = 0;
+        while (at < list.size()) {
+            const auto comma = list.find(',', at);
+            const auto address = ImageBase() + std::stoull(list.substr(at, comma == std::string::npos ? std::string::npos : comma - at), nullptr, 16);
+            char bytes[64] = {};
+            mach_vm_size_t got = 0;
+            mach_vm_read_overwrite(mach_task_self(), address, 63, reinterpret_cast<mach_vm_address_t>(bytes), &got);
+            std::fprintf(log, "    global %s = \"%s\"\n", list.substr(at, comma == std::string::npos ? std::string::npos : comma - at).c_str(), bytes);
+            if (comma == std::string::npos) break;
+            at = comma + 1;
+        }
+    }
+    std::fflush(log);
+}
+
 void CountHostCall(std::uint64_t target) {
     auto slot = (target * 0x9E3779B97F4A7C15ull) >> 52;
     for (std::size_t probe = 0; probe < 64; ++probe, slot = (slot + 1) % RedirectSlots) {
@@ -396,6 +519,7 @@ void InstallRedirect() {
     countingRedirects = std::getenv("APS5_NATIVE_REDIRECT_STATS") != nullptr;
     if (countingRedirects) std::thread(ReportRedirects).detach();
     countingHostCalls = std::getenv("APS5_NATIVE_HOST_CALL_STATS") != nullptr;
+    OpenCallLog();
     if (const char* name = std::getenv("APS5_NATIVE_CALL_SITES_OF")) siteTarget = reinterpret_cast<std::uint64_t>(dlsym(RTLD_DEFAULT, name));
     if (countingHostCalls) std::thread(ReportHostCalls).detach();
     struct sigaction action {};
@@ -498,11 +622,19 @@ void aps5_call(GuestState* state, std::uint64_t target) {
             CountSlot(siteKeys, siteCounts, ((returnAddress) << 24) | std::min<std::uint64_t>(state->gpr[Rdi], 0xFFFFFF));
         }
     }
+    std::uint64_t callArguments[6] = {};
+    std::uint64_t callReturn = 0;
+    if (callLog != nullptr) {
+        static constexpr unsigned registers[] = {Rdi, Rsi, Rdx, Rcx, R8, R9};
+        for (unsigned i = 0; i < 6; ++i) callArguments[i] = state->gpr[registers[i]];
+        callReturn = *reinterpret_cast<const std::uint64_t*>(state->gpr[Rsp]);
+    }
     auto* outer = bridgedState;
     bridgedState = state;
     if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);
     else aps5_host_bridge(state, target);
     bridgedState = outer;
+    if (callLog != nullptr) LogCall(state, target, callReturn, callArguments);
     state->gpr[Rsp] += 8;
 }
 

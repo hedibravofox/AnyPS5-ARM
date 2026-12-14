@@ -1,3 +1,4 @@
+#include <set>
 #include "LifterImpl.hpp"
 
 #include <llvm/IR/Verifier.h>
@@ -1068,6 +1069,24 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     if (localFlagsEnabled) {
         localFlags = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 8), nullptr, "flags");
         builder.CreateStore(llvm::ConstantAggregateZero::get(llvm::ArrayType::get(builder.getInt8Ty(), 8)), localFlags);
+    }
+    static const std::set<std::uint64_t> probes = [] {
+        std::set<std::uint64_t> listed;
+        if (const char* text = std::getenv("APS5_TRANSLATOR_ENTRY_PROBES")) {
+            std::string list(text);
+            std::size_t at = 0;
+            while (at < list.size()) {
+                const auto comma = list.find(',', at);
+                listed.insert(std::stoull(list.substr(at, comma == std::string::npos ? std::string::npos : comma - at), nullptr, 16));
+                if (comma == std::string::npos) break;
+                at = comma + 1;
+            }
+        }
+        return listed;
+    }();
+    if (probes.count(entry - imageBegin) != 0) {
+        auto probe = module->getOrInsertFunction("aps5_probe", llvm::FunctionType::get(builder.getVoidTy(), {builder.getPtrTy(), builder.getInt64Ty()}, false));
+        builder.CreateCall(probe, {state, builder.getInt64(entry - imageBegin)});
     }
     builder.CreateBr(blocks.at(entry));
     for (const auto address : addresses) {

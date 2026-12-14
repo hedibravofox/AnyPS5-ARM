@@ -245,6 +245,21 @@ std::atomic<std::uint64_t> orderedEmulations{0}, faultRedirects{0};
 std::atomic<std::uint64_t> orderedPcs[RedirectSlots];
 std::atomic<std::uint64_t> orderedPcCounts[RedirectSlots];
 std::atomic<std::uint64_t> hostKeys[RedirectSlots];
+std::uint64_t siteTarget = 0;
+std::atomic<std::uint64_t> siteKeys[RedirectSlots];
+std::atomic<std::uint64_t> siteCounts[RedirectSlots];
+
+void CountSlot(std::atomic<std::uint64_t>* keys, std::atomic<std::uint64_t>* counts, std::uint64_t key) {
+    auto slot = (key * 0x9E3779B97F4A7C15ull) >> 52;
+    for (std::size_t probe = 0; probe < 64; ++probe, slot = (slot + 1) % RedirectSlots) {
+        auto current = keys[slot].load(std::memory_order_relaxed);
+        if (current == 0 && keys[slot].compare_exchange_strong(current, key)) current = key;
+        if (current == key) {
+            counts[slot].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
 std::atomic<std::uint64_t> hostCounts[RedirectSlots];
 bool countingHostCalls = false;
 
@@ -282,6 +297,18 @@ void ReportHostCalls() {
             if (count != 0) pcs.emplace_back(count, key);
         }
         std::sort(pcs.rbegin(), pcs.rend());
+        if (siteTarget != 0) {
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> sites;
+            for (std::size_t slot = 0; slot < RedirectSlots; ++slot) {
+                const auto key = siteKeys[slot].load(std::memory_order_relaxed);
+                const auto count = key == 0 ? 0 : siteCounts[slot].exchange(0, std::memory_order_relaxed);
+                if (count != 0) sites.emplace_back(count, key);
+            }
+            std::sort(sites.rbegin(), sites.rend());
+            for (std::size_t i = 0; i < sites.size() && i < 16; ++i)
+                std::fprintf(stderr, "[host-calls]   site %llu from guest 0x%llx argument %llu\n", static_cast<unsigned long long>(sites[i].first),
+                             static_cast<unsigned long long>((sites[i].second >> 24) - ImageBase()), static_cast<unsigned long long>(sites[i].second & 0xFFFFFF));
+        }
         for (std::size_t i = 0; i < pcs.size() && i < 8; ++i) {
             Dl_info where {};
             const bool named = dladdr(reinterpret_cast<void*>(pcs[i].second), &where) != 0;
@@ -369,6 +396,7 @@ void InstallRedirect() {
     countingRedirects = std::getenv("APS5_NATIVE_REDIRECT_STATS") != nullptr;
     if (countingRedirects) std::thread(ReportRedirects).detach();
     countingHostCalls = std::getenv("APS5_NATIVE_HOST_CALL_STATS") != nullptr;
+    if (const char* name = std::getenv("APS5_NATIVE_CALL_SITES_OF")) siteTarget = reinterpret_cast<std::uint64_t>(dlsym(RTLD_DEFAULT, name));
     if (countingHostCalls) std::thread(ReportHostCalls).detach();
     struct sigaction action {};
     action.sa_sigaction = Redirect;
@@ -463,7 +491,13 @@ void aps5_call(GuestState* state, std::uint64_t target) {
                      static_cast<unsigned long long>(reinterpret_cast<std::uint64_t>(__builtin_return_address(0)) - reinterpret_cast<std::uint64_t>(self.dli_fbase)));
         Fail("call into untranslated guest code at", target);
     }
-    if (countingHostCalls) CountHostCall(target);
+    if (countingHostCalls) {
+        CountHostCall(target);
+        if (target == siteTarget) {
+            const auto returnAddress = *reinterpret_cast<const std::uint64_t*>(state->gpr[Rsp]);
+            CountSlot(siteKeys, siteCounts, ((returnAddress) << 24) | std::min<std::uint64_t>(state->gpr[Rdi], 0xFFFFFF));
+        }
+    }
     auto* outer = bridgedState;
     bridgedState = state;
     if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);

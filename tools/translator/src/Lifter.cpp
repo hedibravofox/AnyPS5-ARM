@@ -1063,6 +1063,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
             if (blocks.count(target) != 0) branchTargets.insert(target);
         }
     }
+    functionSetsFrame = SetsFramePointer(addresses);
     if (ordering == Ordering::Branch) FindBranchLoads(addresses);
     builder.SetInsertPoint(prologue);
     localFlags = nullptr;
@@ -1132,6 +1133,16 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         builder.SetInsertPoint(body);
         Trap(unsupportedRuntime, entry);
     }
+}
+
+bool Lifter::Impl::SetsFramePointer(const std::set<std::uint64_t>& addresses) const {
+    for (const auto address : addresses) {
+        const auto& instruction = decoded.at(address);
+        if (instruction.size == 0 || instruction.x86.op_count != 2 || instruction.Op(0).type != X86_OP_REG || instruction.Op(0).reg != X86_REG_RBP) continue;
+        if (instruction.id == X86_INS_MOV && instruction.Op(1).type == X86_OP_REG && instruction.Op(1).reg == X86_REG_RSP) return true;
+        if (instruction.id == X86_INS_LEA && instruction.Op(1).mem.base == X86_REG_RSP && instruction.Op(1).mem.index == X86_REG_INVALID) return true;
+    }
+    return false;
 }
 
 void Lifter::Impl::FindBranchLoads(const std::set<std::uint64_t>& addresses) {
@@ -1383,6 +1394,10 @@ void Lifter::Impl::Census(const Instruction& instruction, Statistics& stats) {
         if (!instruction.Memory(i)) continue;
         const auto& op = instruction.Op(i);
         const auto base = op.mem.base;
+        if (base == X86_REG_RBP && !functionSetsFrame) {
+            ++stats.memoryRbpGeneral;
+            if (op.access & CS_AC_READ || op.access == 0) ++stats.memoryRbpGeneralLoads;
+        }
         if (base == X86_REG_RSP || base == X86_REG_RBP) ++stats.memoryStack;
         else if (base == X86_REG_RIP) ++stats.memoryRip;
         else {
@@ -1558,6 +1573,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
             stats.instructionsInFunctionsWithUnsupported += addresses.size();
         }
         if (censusOnly) {
+            if (!lifter.functionSetsFrame) ++stats.functionsWithoutFrame;
             for (const auto address : addresses) lifter.Census(lifter.decoded.at(address), stats);
             lifter.lifted.at(entry)->deleteBody();
         }

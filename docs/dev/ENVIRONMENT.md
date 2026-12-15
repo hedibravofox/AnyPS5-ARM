@@ -890,6 +890,7 @@ The code reads environment names through `getenv`, `IsEnvironmentSet`, `kibSetti
 | `APS5_HEAP_CACHE_MIB` | integer | `core/libs/prx/libc/src/GuestHeap.cpp` | 4096 | size in MiB of the cache of freed large blocks before the oldest are decommitted |
 | `APS5_HELPER_AFFINITY_MASK` | integer | `core/libs/prx/libc/include/CpuTopology.hpp` |  | hex core mask that helper threads (deferred release, mirror refresh) are pinned to |
 | `APS5_LOG_TIMESTAMPS` | presence | `core/libs/prx/libc/src/LogFile.cpp` |  | prefixes each log line with `[+S.UUUUUU s]`, the seconds with microsecond digits since the clock started at the first stamped line |
+| `APS5_LOCKED_LEASES` | presence | `core/libs/prx/libc/src/GuestAllocations.cpp` |  | makes every waiting allocation lease take the registry mutex instead of first reusing the shared readable lease without it |
 | `APS5_NO_CACHE_FLUSH_EMULATION` | presence | `core/libs/prx/libc/src/specifics/linux/CacheFlushEmulation.cpp` |  | disables running CLFLUSHOPT and CLWB as CLFLUSH on Linux hosts without them, making such a fault fatal |
 | `APS5_NO_PROCMAP_QUERY` | presence | `core/libs/prx/libc/include/specifics/linux/HostMapping.hpp` |  | skips the /proc/self/maps PROCMAP_QUERY ioctl and scans the maps file instead |
 | `APS5_NO_WATCH_CHUNK_SKIP` | presence | `core/libs/prx/libc/src/GuestWriteWatch.cpp` |  | on macOS, a collection visits every page of its range instead of skipping each 64-page chunk of a registered range that holds no written or hot page |

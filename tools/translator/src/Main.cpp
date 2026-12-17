@@ -10,6 +10,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/thread.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
 
@@ -20,6 +21,7 @@
 #include <vector>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace {
@@ -68,9 +70,7 @@ void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, do
 
 }
 
-// aps5-translator <guest.elf> <output.o> [--emit-llvm]: lifts the guest's x86-64 code and writes an
-// arm64 Mach-O object to link with the translator runtime and the host libraries.
-int main(int argc, char** argv) {
+int Translate(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: %s <guest.elf> <output.o> [--emit-llvm]\n", argv[0]);
         return 2;
@@ -143,4 +143,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     return 0;
+}
+
+int main(int argc, char** argv) {
+    constexpr unsigned StackBytes = 3u << 30;
+    int result = 1;
+    llvm::thread worker(std::optional<unsigned>(StackBytes), [&] { result = Translate(argc, argv); });
+    worker.join();
+    return result;
 }

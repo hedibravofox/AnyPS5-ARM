@@ -1093,6 +1093,13 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         WritePart(Rax, 8, Load(builder.getInt8Ty(), offset));
         return;
     }
+    case X86_INS_CLZERO: {
+        auto* address = Gpr64(Rax);
+        if (instruction.x86.addr_size == 4) address = builder.CreateZExt(builder.CreateTrunc(address, builder.getInt32Ty()), builder.getInt64Ty());
+        address = builder.CreateAnd(address, builder.getInt64(~std::uint64_t{63}));
+        builder.CreateMemSet(Pointer(address), builder.getInt8(0), 64, llvm::MaybeAlign(64));
+        return;
+    }
     case X86_INS_RDFSBASE: case X86_INS_RDGSBASE: {
         const auto field = id == X86_INS_RDFSBASE ? StateLayout::FsBase : StateLayout::GsBase;
         Write(instruction, 0, Resize(builder.CreateLoad(builder.getInt64Ty(), Field(field)), instruction.Op(0).size * 8));

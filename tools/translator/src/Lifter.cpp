@@ -25,8 +25,18 @@ const Instruction& Lifter::Impl::Decode(std::uint64_t address) {
         cs_insn* insn = cs_malloc(capstone);
         std::uint64_t at = address;
         const std::uint8_t* bytes = code;
-        if (cs_disasm_iter(capstone, &code, &available, &at, insn)) {
-            instruction.size = insn->size;
+        const std::size_t length = available;
+        bool decodedOk = cs_disasm_iter(capstone, &code, &available, &at, insn);
+        unsigned skipped = 0;
+        if (!decodedOk && length > 1 && (bytes[0] == 0xF2 || bytes[0] == 0xF3)) {
+            const std::uint8_t* rest = bytes + 1;
+            std::size_t restLength = length - 1;
+            std::uint64_t restAt = address + 1;
+            decodedOk = cs_disasm_iter(capstone, &rest, &restLength, &restAt, insn);
+            skipped = 1;
+        }
+        if (decodedOk) {
+            instruction.size = static_cast<std::uint16_t>(insn->size + skipped);
             instruction.id = insn->id;
             instruction.mnemonic = insn->mnemonic;
             instruction.x86 = insn->detail->x86;

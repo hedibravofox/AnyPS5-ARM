@@ -922,8 +922,18 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
     const auto id = instruction.id;
     const auto& x86 = instruction.x86;
     if (EmitX87(instruction) || EmitStringCompare(instruction)) return;
-    if (const auto condition = ConditionOf(id); condition != Condition::None) {
+    const bool loop = id == X86_INS_LOOP || id == X86_INS_LOOPE || id == X86_INS_LOOPNE;
+    if (const auto condition = ConditionOf(id); condition != Condition::None || loop) {
         if (IsConditionalJump(id)) {
+            llvm::Value* loopTaken = nullptr;
+            if (loop) {
+                if (x86.addr_size != 8) throw Unsupported{"loop with a 32-bit count"};
+                auto* count = builder.CreateSub(Gpr64(Rcx), builder.getInt64(1));
+                SetGpr64(Rcx, count);
+                loopTaken = builder.CreateICmpNE(count, builder.getInt64(0));
+                if (id == X86_INS_LOOPE) loopTaken = builder.CreateAnd(loopTaken, GetFlag(Zf));
+                if (id == X86_INS_LOOPNE) loopTaken = builder.CreateAnd(loopTaken, builder.CreateNot(GetFlag(Zf)));
+            }
             const auto target = *instruction.DirectTarget();
             auto* fallthrough = NewBlock("fallthrough");
             llvm::BasicBlock* taken = nullptr;
@@ -936,7 +946,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
                 builder.SetInsertPoint(taken);
                 TailCall(target);
             }
-            BranchIf(Test(condition), taken, fallthrough);
+            BranchIf(loop ? loopTaken : Test(condition), taken, fallthrough);
             builder.SetInsertPoint(fallthrough);
             return;
         }
@@ -1017,6 +1027,24 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         if (instruction.Op(0).size != 8) throw Unsupported{"16-bit pop"};
         Write(instruction, 0, Pop());
         return;
+    case X86_INS_ENTER: {
+        if (instruction.Prefixed(0x66)) throw Unsupported{"16-bit enter"};
+        const auto size = static_cast<std::uint64_t>(instruction.Op(0).imm) & 0xFFFF;
+        const auto level = static_cast<unsigned>(instruction.Op(1).imm) & 31;
+        Push(Gpr64(Rbp));
+        auto* frame = Gpr64(Rsp);
+        if (level > 0) {
+            auto* outer = Gpr64(Rbp);
+            for (unsigned index = 1; index < level; ++index) {
+                outer = builder.CreateSub(outer, builder.getInt64(8));
+                Push(Load(builder.getInt64Ty(), outer));
+            }
+            Push(frame);
+        }
+        SetGpr64(Rbp, frame);
+        SetGpr64(Rsp, builder.CreateSub(Gpr64(Rsp), builder.getInt64(size)));
+        return;
+    }
     case X86_INS_LEAVE:
         SetGpr64(Rsp, Gpr64(Rbp));
         SetGpr64(Rbp, Pop());

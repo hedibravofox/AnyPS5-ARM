@@ -44,7 +44,7 @@ void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, do
     std::printf("functions %zu\ninstructions_lifted %zu\ndiscover_s %.1f\nlift_s %.1f\n", stats.functions, stats.instructions, discoverSeconds, liftSeconds);
     std::size_t unsupported = 0;
     for (const auto& [what, count] : stats.unsupported) unsupported += count;
-    std::printf("unwind_functions %zu\nseeds_rejected %zu\n", stats.unwindFunctions, stats.seedsRejected);
+    std::printf("unwind_functions %zu\nseeds_rejected %zu\nlanding_pads %zu\n", stats.unwindFunctions, stats.seedsRejected, stats.landingPads);
     std::printf("unsupported_total %zu\nfunctions_with_unsupported %zu\ninstructions_in_those_functions %zu\n", unsupported, stats.functionsWithUnsupported,
                 stats.instructionsInFunctionsWithUnsupported);
     std::printf("memory_stack %zu\nmemory_rip %zu\nmemory_other %zu\nmemory_other_loads %zu\nmemory_other_stores %zu\n", stats.memoryStack, stats.memoryRip, stats.memoryOther,

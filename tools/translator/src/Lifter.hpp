@@ -24,7 +24,7 @@ struct Statistics {
     std::map<std::string, std::size_t> unsupported;
     std::map<std::string, std::uint64_t> unsupportedFirst;
     std::size_t functionsWithUnsupported = 0;
-    std::size_t unwindFunctions = 0, seedsRejected = 0;
+    std::size_t unwindFunctions = 0, seedsRejected = 0, landingPads = 0;
     std::size_t instructionsInFunctionsWithUnsupported = 0;
     std::size_t memoryStack = 0, memoryRip = 0, memoryOther = 0;
     std::size_t memoryLoadsOther = 0, memoryStoresOther = 0;

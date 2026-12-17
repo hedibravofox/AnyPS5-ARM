@@ -263,6 +263,8 @@ struct Lifter::Impl {
         return std::nullopt;
     }
     std::map<std::uint64_t, std::set<std::uint64_t>> interiorTargets;
+    std::set<std::uint64_t> landingPadFunctions;
+    bool unwinds = false;
     bool trustUnwind = false;
     std::set<std::uint64_t> branchLoads;
     void FindBranchLoads(const std::set<std::uint64_t>& addresses);
@@ -422,6 +424,7 @@ struct Lifter::Impl {
     llvm::Value* Pop();
     void CallGuest(std::uint64_t target, std::uint64_t returnAddress);
     void CallIndirect(llvm::Value* target, std::uint64_t returnAddress);
+    void EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter);
     void Jump(std::uint64_t target);
     void JumpIndirect(llvm::Value* target);
     void TailCall(std::uint64_t target);
@@ -491,7 +494,8 @@ struct Lifter::Impl {
     llvm::Module* module = nullptr;
     llvm::GlobalVariable* image = nullptr;
     std::map<std::uint64_t, llvm::Function*> lifted;
-    llvm::FunctionCallee callRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime;
+    llvm::FunctionCallee callRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime, unwindCatchRuntime;
+    llvm::Function* personality = nullptr;
 
     llvm::Function* current = nullptr;
     std::uint64_t currentEntry = 0;

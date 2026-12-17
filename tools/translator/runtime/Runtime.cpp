@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cxxabi.h>
+#include <typeinfo>
 #include <dlfcn.h>
 #include <unordered_map>
 #include <vector>
@@ -629,11 +631,13 @@ void aps5_call(GuestState* state, std::uint64_t target) {
         for (unsigned i = 0; i < 6; ++i) callArguments[i] = state->gpr[registers[i]];
         callReturn = *reinterpret_cast<const std::uint64_t*>(state->gpr[Rsp]);
     }
-    auto* outer = bridgedState;
+    struct Bridged {
+        GuestState* outer;
+        ~Bridged() { bridgedState = outer; }
+    } bridged {bridgedState};
     bridgedState = state;
     if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);
     else aps5_host_bridge(state, target);
-    bridgedState = outer;
     if (callLog != nullptr) LogCall(state, target, callReturn, callArguments);
     state->gpr[Rsp] += 8;
 }
@@ -662,6 +666,39 @@ void aps5_enter_guest(EnterFrame* frame, void (*code)(GuestState*)) {
     frame->x[1] = state->gpr[Rdx];
     std::memcpy(frame->q[0], state->ymm[0], 16);
     std::memcpy(frame->q[1], state->ymm[1], 16);
+}
+
+struct GuestUnwind {
+    std::uint64_t rsp;
+    std::uint64_t pc;
+};
+
+constexpr unsigned DwarfRegisters[16] = {Rax, Rdx, Rcx, Rbx, Rsi, Rdi, Rbp, Rsp, R8, R9, R10, R11, R12, R13, R14, R15};
+
+bool aps5_guest_unwind_capture(std::uint64_t* registers) {
+    const auto* state = bridgedState;
+    if (state == nullptr) return false;
+    for (unsigned i = 0; i < 16; ++i) registers[i] = state->gpr[DwarfRegisters[i]];
+    const auto rsp = state->gpr[Rsp];
+    std::memcpy(&registers[16], reinterpret_cast<const void*>(rsp), 8);
+    registers[7] = rsp + 8;
+    return true;
+}
+
+[[noreturn]] void aps5_guest_unwind_resume(const std::uint64_t* registers) {
+    auto* state = bridgedState;
+    if (state == nullptr) Fail("guest unwind resume with no guest call running, to", registers[16]);
+    for (unsigned i = 0; i < 16; ++i) state->gpr[DwarfRegisters[i]] = registers[i];
+    throw GuestUnwind {registers[7], registers[16]};
+}
+
+std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp) {
+    const auto* thrown = static_cast<const GuestUnwind*>(abi::__cxa_begin_catch(exception));
+    const auto* type = abi::__cxa_current_exception_type();
+    if (type == nullptr || *type != typeid(GuestUnwind) || thrown->rsp != rsp) abi::__cxa_rethrow();
+    const auto pc = thrown->pc;
+    abi::__cxa_end_catch();
+    return pc;
 }
 
 // For the host libraries' variadic exports: a System V va_list over the arguments of the guest call

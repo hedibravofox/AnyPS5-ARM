@@ -6,9 +6,15 @@
     .p2align 2
     .globl _aps5_host_bridge
 _aps5_host_bridge:
+    .cfi_startproc
     stp x29, x30, [sp, #-32]!
     mov x29, sp
+    .cfi_def_cfa w29, 32
+    .cfi_offset w30, -24
+    .cfi_offset w29, -32
     stp x19, x20, [sp, #16]
+    .cfi_offset w20, -8
+    .cfi_offset w19, -16
     mov x19, x0
     mov x16, x1
     add x9, x19, #160
@@ -38,16 +44,25 @@ _aps5_host_bridge:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+    .cfi_endproc
 
 // aps5_host_bridge_stack(GuestState* state, uint64_t target, const void* stack, uint64_t bytes): the
 // same with bytes (a multiple of 16) of already packed AAPCS64 stack arguments copied below sp.
     .p2align 2
     .globl _aps5_host_bridge_stack
 _aps5_host_bridge_stack:
+    .cfi_startproc
     stp x29, x30, [sp, #-48]!
     mov x29, sp
+    .cfi_def_cfa w29, 48
+    .cfi_offset w30, -40
+    .cfi_offset w29, -48
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    .cfi_offset w20, -24
+    .cfi_offset w19, -32
+    .cfi_offset w22, -8
+    .cfi_offset w21, -16
     mov x19, x0
     mov x16, x1
     mov x21, x3
@@ -92,6 +107,7 @@ _aps5_host_bridge_stack:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
+    .cfi_endproc
 
 // aps5_enter: a host (AAPCS64) call of a guest function, reached through the fault redirect with the
 // translated function in x16. Saves x0-x7 and q0-q7, runs aps5_enter_guest(frame, x16) and returns
@@ -99,8 +115,12 @@ _aps5_host_bridge_stack:
     .p2align 2
     .globl _aps5_enter
 _aps5_enter:
+    .cfi_startproc
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    .cfi_def_cfa w29, 16
+    .cfi_offset w30, -8
+    .cfi_offset w29, -16
     sub sp, sp, #192
     stp x0, x1, [sp, #0]
     stp x2, x3, [sp, #16]
@@ -118,3 +138,4 @@ _aps5_enter:
     add sp, sp, #192
     ldp x29, x30, [sp], #16
     ret
+    .cfi_endproc

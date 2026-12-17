@@ -434,14 +434,35 @@ llvm::Value* Lifter::Impl::Pop() {
 // The guest return address goes on the guest stack; the callee's ret pops it. Translated calls nest
 // native frames, so guest code that rewrites its return address is not supported.
 void Lifter::Impl::CallGuest(std::uint64_t target, std::uint64_t returnAddress) {
+    auto* rspAfter = Gpr64(Rsp);
     Push(Host(returnAddress));
-    if (const auto found = lifted.find(target); found != lifted.end()) builder.CreateCall(found->second, {state});
-    else builder.CreateCall(callRuntime, {state, Host(target)});
+    if (const auto found = lifted.find(target); found != lifted.end()) EmitGuestCall(found->second, {state}, rspAfter);
+    else EmitGuestCall(callRuntime, {state, Host(target)}, rspAfter);
 }
 
 void Lifter::Impl::CallIndirect(llvm::Value* target, std::uint64_t returnAddress) {
+    auto* rspAfter = Gpr64(Rsp);
     Push(Host(returnAddress));
-    builder.CreateCall(callRuntime, {state, target});
+    EmitGuestCall(callRuntime, {state, target}, rspAfter);
+}
+
+void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter) {
+    if (!unwinds) {
+        builder.CreateCall(callee, arguments);
+        return;
+    }
+    auto* returned = NewBlock("returned");
+    auto* unwound = NewBlock("unwound");
+    builder.CreateInvoke(callee, returned, unwound, arguments);
+    {
+        llvm::IRBuilderBase::InsertPointGuard guard(builder);
+        builder.SetInsertPoint(unwound);
+        auto* pad = builder.CreateLandingPad(llvm::StructType::get(context, {builder.getPtrTy(), builder.getInt32Ty()}), 1);
+        pad->addClause(llvm::ConstantPointerNull::get(builder.getPtrTy()));
+        auto* landing = builder.CreateCall(unwindCatchRuntime, {builder.CreateExtractValue(pad, 0), rspAfter});
+        JumpIndirect(landing);
+    }
+    builder.SetInsertPoint(returned);
 }
 
 // A jump out of the function: the callee returns to this function's caller, which is a call
@@ -1179,6 +1200,8 @@ void Lifter::Impl::Discard(llvm::BasicBlock* block, std::size_t keepBlocks) {
 void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats) {
     current = lifted.at(entry);
     currentEntry = entry;
+    unwinds = landingPadFunctions.count(entry) != 0;
+    if (unwinds) current->setPersonalityFn(personality);
     state = current->getArg(0);
     blocks.clear();
     branchTargets.clear();
@@ -1550,7 +1573,10 @@ Lifter::~Lifter() = default;
 
 namespace {
 
-std::map<std::uint64_t, std::uint64_t> UnwindRanges(const Elf& elf) {
+std::optional<std::uint64_t> FdeLsda(const Elf& elf, std::uint64_t fdeAddress);
+std::vector<std::uint64_t> LandingPads(const Elf& elf, std::uint64_t functionStart, std::uint64_t lsda);
+
+std::map<std::uint64_t, std::uint64_t> UnwindRanges(const Elf& elf, std::map<std::uint64_t, std::vector<std::uint64_t>>& pads) {
     std::map<std::uint64_t, std::uint64_t> starts;
     const auto& headers = elf.ProgramHeaders();
     for (std::size_t offset = 0; offset + 56 <= headers.size(); offset += 56) {
@@ -1578,9 +1604,177 @@ std::map<std::uint64_t, std::uint64_t> UnwindRanges(const Elf& elf) {
                 end = start + range;
             }
             starts[start] = end;
+            if (const auto lsda = FdeLsda(elf, fdeAddress)) {
+                auto found = LandingPads(elf, start, *lsda);
+                if (!found.empty()) pads[start] = std::move(found);
+            }
         }
     }
     return starts;
+}
+
+}
+
+namespace {
+
+class EhReader {
+public:
+    EhReader(const Elf& elf, std::uint64_t at) : elf(elf), at(at) {}
+
+    std::uint64_t Where() const { return at; }
+    void Seek(std::uint64_t address) { at = address; }
+    bool Good() const { return good; }
+
+    std::uint64_t Fixed(unsigned bytes) {
+        const auto* data = elf.At(at, bytes);
+        if (data == nullptr) {
+            good = false;
+            return 0;
+        }
+        std::uint64_t value = 0;
+        std::memcpy(&value, data, bytes);
+        at += bytes;
+        return value;
+    }
+
+    std::int64_t Signed(unsigned bytes) {
+        const auto value = Fixed(bytes);
+        const unsigned shift = 64 - bytes * 8;
+        return static_cast<std::int64_t>(value << shift) >> shift;
+    }
+
+    std::uint64_t Uleb() {
+        std::uint64_t value = 0;
+        for (unsigned shift = 0; good; shift += 7) {
+            const auto byte = Fixed(1);
+            if (shift < 64) value |= (byte & 0x7f) << shift;
+            if ((byte & 0x80) == 0) break;
+        }
+        return value;
+    }
+
+    std::int64_t Sleb() {
+        std::uint64_t value = 0;
+        unsigned shift = 0;
+        std::uint64_t byte = 0;
+        do {
+            byte = Fixed(1);
+            if (shift < 64) value |= (byte & 0x7f) << shift;
+            shift += 7;
+        } while (good && (byte & 0x80) != 0);
+        if (shift < 64 && (byte & 0x40) != 0) value |= ~std::uint64_t{0} << shift;
+        return static_cast<std::int64_t>(value);
+    }
+
+    std::optional<std::uint64_t> Encoded(std::uint8_t encoding) {
+        if (encoding == 0xff) return std::nullopt;
+        const auto place = at;
+        std::uint64_t value = 0;
+        switch (encoding & 0x0f) {
+        case 0x00: value = Fixed(8); break;
+        case 0x01: value = Uleb(); break;
+        case 0x02: value = Fixed(2); break;
+        case 0x03: value = Fixed(4); break;
+        case 0x04: value = Fixed(8); break;
+        case 0x09: value = static_cast<std::uint64_t>(Sleb()); break;
+        case 0x0a: value = static_cast<std::uint64_t>(Signed(2)); break;
+        case 0x0b: value = static_cast<std::uint64_t>(Signed(4)); break;
+        case 0x0c: value = Fixed(8); break;
+        default: good = false; return std::nullopt;
+        }
+        switch (encoding & 0x70) {
+        case 0x00: break;
+        case 0x10: value += place; break;
+        default: good = false; return std::nullopt;
+        }
+        if ((encoding & 0x80) != 0) {
+            good = false;
+            return std::nullopt;
+        }
+        return value;
+    }
+
+    std::string String() {
+        std::string text;
+        while (good) {
+            const auto byte = Fixed(1);
+            if (byte == 0) break;
+            text.push_back(static_cast<char>(byte));
+        }
+        return text;
+    }
+
+private:
+    const Elf& elf;
+    std::uint64_t at;
+    bool good = true;
+};
+
+std::optional<std::uint64_t> FdeLsda(const Elf& elf, std::uint64_t fdeAddress) {
+    EhReader fde(elf, fdeAddress);
+    const auto length = fde.Fixed(4);
+    if (length == 0 || length == 0xffffffffu) return std::nullopt;
+    const auto pointerField = fde.Where();
+    const auto cieOffset = fde.Fixed(4);
+    if (!fde.Good() || cieOffset == 0) return std::nullopt;
+    EhReader cie(elf, pointerField - cieOffset);
+    if (cie.Fixed(4) == 0xffffffffu || cie.Fixed(4) != 0) return std::nullopt;
+    const auto version = cie.Fixed(1);
+    const auto augmentation = cie.String();
+    if (augmentation.empty() || augmentation[0] != 'z') return std::nullopt;
+    cie.Uleb();
+    cie.Sleb();
+    if (version == 1) cie.Fixed(1);
+    else cie.Uleb();
+    cie.Uleb();
+    std::uint8_t lsdaEncoding = 0xff, pointerEncoding = 0;
+    for (std::size_t i = 1; i < augmentation.size() && cie.Good(); ++i) {
+        switch (augmentation[i]) {
+        case 'L': lsdaEncoding = static_cast<std::uint8_t>(cie.Fixed(1)); break;
+        case 'R': pointerEncoding = static_cast<std::uint8_t>(cie.Fixed(1)); break;
+        case 'P': {
+            const auto encoding = static_cast<std::uint8_t>(cie.Fixed(1));
+            if ((encoding & 0x80) != 0) {
+                EhReader skip = cie;
+                skip.Encoded(static_cast<std::uint8_t>(encoding & 0x7f));
+                cie.Seek(skip.Where());
+            } else {
+                cie.Encoded(encoding);
+            }
+            break;
+        }
+        case 'S': case 'B': break;
+        default: return std::nullopt;
+        }
+    }
+    if (!cie.Good() || lsdaEncoding == 0xff) return std::nullopt;
+    fde.Encoded(pointerEncoding);
+    fde.Encoded(static_cast<std::uint8_t>(pointerEncoding & 0x0f));
+    fde.Uleb();
+    const auto lsda = fde.Encoded(lsdaEncoding);
+    if (!fde.Good() || !lsda || *lsda == 0) return std::nullopt;
+    return lsda;
+}
+
+std::vector<std::uint64_t> LandingPads(const Elf& elf, std::uint64_t functionStart, std::uint64_t lsda) {
+    std::vector<std::uint64_t> pads;
+    EhReader reader(elf, lsda);
+    const auto startEncoding = static_cast<std::uint8_t>(reader.Fixed(1));
+    std::uint64_t base = functionStart;
+    if (const auto start = reader.Encoded(startEncoding)) base = *start;
+    const auto typeEncoding = static_cast<std::uint8_t>(reader.Fixed(1));
+    if (typeEncoding != 0xff) reader.Uleb();
+    const auto siteEncoding = static_cast<std::uint8_t>(reader.Fixed(1));
+    const auto tableLength = reader.Uleb();
+    const auto tableEnd = reader.Where() + tableLength;
+    while (reader.Good() && reader.Where() < tableEnd) {
+        reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
+        reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
+        const auto pad = reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
+        reader.Uleb();
+        if (reader.Good() && pad && *pad != 0) pads.push_back(base + *pad);
+    }
+    return pads;
 }
 
 }
@@ -1589,8 +1783,17 @@ void Lifter::Discover() {
     auto& lifter = *impl;
     const auto& elf = lifter.elf;
     std::deque<std::uint64_t> pending;
-    lifter.unwindRanges = UnwindRanges(elf);
+    std::map<std::uint64_t, std::vector<std::uint64_t>> landingPads;
+    lifter.unwindRanges = UnwindRanges(elf, landingPads);
     for (const auto& [start, end] : lifter.unwindRanges) lifter.unwindStarts.insert(start);
+    for (const auto& [start, pads] : landingPads) {
+        for (const auto pad : pads) {
+            if (!elf.InExecutable(pad)) continue;
+            lifter.interiorTargets[start].insert(pad);
+            lifter.landingPadFunctions.insert(start);
+        }
+        stats.landingPads += pads.size();
+    }
     lifter.trustUnwind = !lifter.unwindStarts.empty() && std::getenv("APS5_TRANSLATOR_ALL_SEEDS") == nullptr;
     const auto& unwindStarts = lifter.unwindStarts;
     const bool trustUnwind = lifter.trustUnwind;
@@ -1636,6 +1839,8 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& builder = lifter.builder;
     auto* ptr = builder.getPtrTy();
     lifter.callRuntime = module->getOrInsertFunction("aps5_call", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    lifter.unwindCatchRuntime = module->getOrInsertFunction("aps5_guest_unwind_catch", llvm::FunctionType::get(builder.getInt64Ty(), {ptr, builder.getInt64Ty()}, false));
+    lifter.personality = llvm::cast<llvm::Function>(module->getOrInsertFunction("__gxx_personality_v0", llvm::FunctionType::get(builder.getInt32Ty(), true)).getCallee());
     lifter.cpuidRuntime = module->getOrInsertFunction("aps5_cpuid", llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false));
     for (auto* callee : {&lifter.trapRuntime, &lifter.unsupportedRuntime}) {
         const char* name = callee == &lifter.trapRuntime ? "aps5_trap" : "aps5_unsupported";

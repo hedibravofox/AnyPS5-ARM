@@ -204,12 +204,12 @@ struct Lifter::Impl {
     enum class Ordering { None, Rcpc, RcpcScalar, Branch, Volatile };
     Ordering ordering = [] {
         const char* mode = std::getenv("APS5_TRANSLATOR_ORDERING");
-        if (mode == nullptr) return Ordering::None;
-        if (std::string(mode) == "rcpc") return Ordering::Rcpc;
+        if (mode == nullptr || std::string(mode) == "rcpc") return Ordering::Rcpc;
+        if (std::string(mode) == "none") return Ordering::None;
         if (std::string(mode) == "rcpc-scalar") return Ordering::RcpcScalar;
         if (std::string(mode) == "branch") return Ordering::Branch;
         if (std::string(mode) == "volatile") return Ordering::Volatile;
-        return Ordering::None;
+        throw std::runtime_error("APS5_TRANSLATOR_ORDERING must be rcpc, rcpc-scalar, branch, volatile or none, not \"" + std::string(mode) + "\"");
     }();
     bool orderStack = std::getenv("APS5_TRANSLATOR_ORDER_STACK") != nullptr;
     bool StackAddress(llvm::Value* address) const {

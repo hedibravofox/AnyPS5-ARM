@@ -1063,6 +1063,24 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         builder.CreateRetVoid();
         return;
     }
+    case X86_INS_XLATB: {
+        auto* offset = builder.CreateAdd(Gpr64(Rbx), Resize(ReadPart(Rax, 8), 64));
+        if (instruction.x86.addr_size == 4) offset = builder.CreateZExt(builder.CreateTrunc(offset, builder.getInt32Ty()), builder.getInt64Ty());
+        if (instruction.Prefixed(X86_PREFIX_FS)) offset = builder.CreateAdd(offset, builder.CreateLoad(builder.getInt64Ty(), Field(StateLayout::FsBase)));
+        if (instruction.Prefixed(X86_PREFIX_GS)) offset = builder.CreateAdd(offset, builder.CreateLoad(builder.getInt64Ty(), Field(StateLayout::GsBase)));
+        WritePart(Rax, 8, Load(builder.getInt8Ty(), offset));
+        return;
+    }
+    case X86_INS_RDFSBASE: case X86_INS_RDGSBASE: {
+        const auto field = id == X86_INS_RDFSBASE ? StateLayout::FsBase : StateLayout::GsBase;
+        Write(instruction, 0, Resize(builder.CreateLoad(builder.getInt64Ty(), Field(field)), instruction.Op(0).size * 8));
+        return;
+    }
+    case X86_INS_WRFSBASE: case X86_INS_WRGSBASE: {
+        const auto field = id == X86_INS_WRFSBASE ? StateLayout::FsBase : StateLayout::GsBase;
+        builder.CreateStore(Resize(Read(instruction, 0, instruction.Op(0).size * 8), 64), Field(field));
+        return;
+    }
     case X86_INS_RDTSC: case X86_INS_RDTSCP: {
         auto* name = llvm::MetadataAsValue::get(context, llvm::MDNode::get(context, {llvm::MDString::get(context, "cntvct_el0")}));
         auto* counter = builder.CreateIntrinsic(llvm::Intrinsic::read_volatile_register, {builder.getInt64Ty()}, {name});

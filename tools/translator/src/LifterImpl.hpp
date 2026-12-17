@@ -347,6 +347,59 @@ struct Lifter::Impl {
         if (ordered && ordering == Ordering::Rcpc) builder.CreateFence(llvm::AtomicOrdering::Release);
         builder.CreateAlignedStore(value, Pointer(address), llvm::Align(1));
     }
+    llvm::Value* LockedUpdate(llvm::Value* address, unsigned bits, const std::function<llvm::Value*(llvm::Value*)>& native, const std::function<llvm::Value*(llvm::Value*)>& update) {
+        const auto bytes = bits / 8;
+        auto* pointer = Pointer(address);
+        if (bytes == 1 && native) return native(pointer);
+        const auto seqCst = llvm::AtomicOrdering::SequentiallyConsistent;
+        auto* i128 = builder.getInt128Ty();
+        auto* unaligned = NewBlock("locked_unaligned");
+        auto* line = NewBlock("locked_line");
+        auto* split = NewBlock("locked_split");
+        auto* done = NewBlock("locked_done");
+        llvm::Value* fastOld = nullptr;
+        llvm::BasicBlock* fastEnd = nullptr;
+        if (native) {
+            auto* aligned = NewBlock("locked_aligned");
+            builder.CreateCondBr(builder.CreateICmpEQ(builder.CreateAnd(address, builder.getInt64(bytes - 1)), builder.getInt64(0)), aligned, unaligned);
+            builder.SetInsertPoint(aligned);
+            fastOld = native(pointer);
+            fastEnd = builder.GetInsertBlock();
+            builder.CreateBr(done);
+        } else {
+            builder.CreateBr(unaligned);
+        }
+        builder.SetInsertPoint(unaligned);
+        auto* base = Pointer(builder.CreateAnd(address, builder.getInt64(~15ull)));
+        auto* shift = builder.CreateZExt(builder.CreateShl(builder.CreateAnd(address, builder.getInt64(15)), 3), i128);
+        auto* mask = builder.CreateShl(llvm::ConstantInt::get(i128, llvm::APInt::getLowBitsSet(128, bits)), shift);
+        auto* initial = builder.CreateAlignedLoad(i128, base, llvm::Align(16));
+        auto* entry = builder.GetInsertBlock();
+        builder.CreateCondBr(CrossesSixteen(address, bytes), split, line);
+        builder.SetInsertPoint(line);
+        auto* current = builder.CreatePHI(i128, 2);
+        current->addIncoming(initial, entry);
+        auto* lineOld = Resize(builder.CreateLShr(current, shift), bits);
+        auto* next = builder.CreateOr(builder.CreateAnd(current, builder.CreateNot(mask)), builder.CreateShl(builder.CreateZExt(update(lineOld), i128), shift));
+        auto* exchange = builder.CreateAtomicCmpXchg(base, current, next, llvm::Align(16), seqCst, seqCst);
+        current->addIncoming(builder.CreateExtractValue(exchange, 0), line);
+        builder.CreateCondBr(builder.CreateExtractValue(exchange, 1), done, line);
+        builder.SetInsertPoint(split);
+        auto lock = module->getOrInsertFunction("aps5_split_lock", llvm::FunctionType::get(builder.getVoidTy(), {builder.getInt32Ty()}, false));
+        builder.CreateCall(lock, {builder.getInt32(1)});
+        builder.CreateFence(seqCst);
+        auto* splitOld = builder.CreateAlignedLoad(Int(bits), pointer, llvm::Align(1));
+        builder.CreateAlignedStore(update(splitOld), pointer, llvm::Align(1));
+        builder.CreateFence(seqCst);
+        builder.CreateCall(lock, {builder.getInt32(0)});
+        builder.CreateBr(done);
+        builder.SetInsertPoint(done);
+        auto* old = builder.CreatePHI(Int(bits), 3);
+        if (native) old->addIncoming(fastOld, fastEnd);
+        old->addIncoming(lineOld, line);
+        old->addIncoming(splitOld, split);
+        return old;
+    }
     llvm::Value* Address(const Instruction& instruction, const x86_op_mem& memory, bool segment = true);
     llvm::Value* Read(const Instruction& instruction, unsigned index, unsigned bits = 0);
     void Write(const Instruction& instruction, unsigned index, llvm::Value* value, bool vex = false);

@@ -481,18 +481,21 @@ void Lifter::Impl::Arithmetic(const Instruction& instruction) {
         }
     };
     if (locked) {
-        llvm::AtomicRMWInst::BinOp operation;
+        std::optional<llvm::AtomicRMWInst::BinOp> operation;
+        std::function<llvm::Value*(llvm::Value*)> update;
         switch (id) {
-        case X86_INS_ADD: operation = llvm::AtomicRMWInst::Add; break;
-        case X86_INS_SUB: operation = llvm::AtomicRMWInst::Sub; break;
-        case X86_INS_AND: operation = llvm::AtomicRMWInst::And; break;
-        case X86_INS_OR: operation = llvm::AtomicRMWInst::Or; break;
-        case X86_INS_XOR: operation = llvm::AtomicRMWInst::Xor; break;
+        case X86_INS_ADD: operation = llvm::AtomicRMWInst::Add; update = [&](llvm::Value* a) { return builder.CreateAdd(a, b); }; break;
+        case X86_INS_SUB: operation = llvm::AtomicRMWInst::Sub; update = [&](llvm::Value* a) { return builder.CreateSub(a, b); }; break;
+        case X86_INS_AND: operation = llvm::AtomicRMWInst::And; update = [&](llvm::Value* a) { return builder.CreateAnd(a, b); }; break;
+        case X86_INS_OR: operation = llvm::AtomicRMWInst::Or; update = [&](llvm::Value* a) { return builder.CreateOr(a, b); }; break;
+        case X86_INS_XOR: operation = llvm::AtomicRMWInst::Xor; update = [&](llvm::Value* a) { return builder.CreateXor(a, b); }; break;
+        case X86_INS_ADC: update = [&](llvm::Value* a) { return builder.CreateAdd(builder.CreateAdd(a, b), Resize(GetFlag(Cf), bits)); }; break;
+        case X86_INS_SBB: update = [&](llvm::Value* a) { return builder.CreateSub(builder.CreateSub(a, b), Resize(GetFlag(Cf), bits)); }; break;
         default: throw Unsupported{"lock " + instruction.mnemonic};
         }
-        auto* pointer = Pointer(Address(instruction, instruction.Op(0).mem));
-        auto* old = builder.CreateAtomicRMW(operation, pointer, b, llvm::Align(bits / 8), llvm::AtomicOrdering::SequentiallyConsistent);
-        compute(old);
+        std::function<llvm::Value*(llvm::Value*)> native;
+        if (operation) native = [&](llvm::Value* pointer) -> llvm::Value* { return builder.CreateAtomicRMW(*operation, pointer, b, llvm::Align(bits / 8), llvm::AtomicOrdering::SequentiallyConsistent); };
+        compute(LockedUpdate(Address(instruction, instruction.Op(0).mem), bits, native, update));
         return;
     }
     auto* result = compute(Read(instruction, 0));
@@ -511,9 +514,10 @@ void Lifter::Impl::Unary(const Instruction& instruction) {
         ResultFlags(result);
     };
     if ((id == X86_INS_INC || id == X86_INS_DEC) && instruction.Prefixed(X86_PREFIX_LOCK) && instruction.Memory(0)) {
-        auto* pointer = Pointer(Address(instruction, instruction.Op(0).mem));
         const auto operation = id == X86_INS_INC ? llvm::AtomicRMWInst::Add : llvm::AtomicRMWInst::Sub;
-        auto* old = builder.CreateAtomicRMW(operation, pointer, one, llvm::Align(bits / 8), llvm::AtomicOrdering::SequentiallyConsistent);
+        auto* old = LockedUpdate(Address(instruction, instruction.Op(0).mem), bits,
+            [&](llvm::Value* pointer) -> llvm::Value* { return builder.CreateAtomicRMW(operation, pointer, one, llvm::Align(bits / 8), llvm::AtomicOrdering::SequentiallyConsistent); },
+            [&](llvm::Value* a) { return id == X86_INS_INC ? builder.CreateAdd(a, one) : builder.CreateSub(a, one); });
         flags(old, id == X86_INS_INC ? builder.CreateAdd(old, one) : builder.CreateSub(old, one));
         return;
     }
@@ -755,16 +759,19 @@ void Lifter::Impl::Exchange(const Instruction& instruction) {
             return;
         }
         const unsigned reg = 1 - memory;
-        auto* pointer = Pointer(Address(instruction, instruction.Op(memory).mem));
-        auto* old = builder.CreateAtomicRMW(llvm::AtomicRMWInst::Xchg, pointer, Read(instruction, reg), llvm::Align(bits / 8), ordering);
+        auto* value = Read(instruction, reg);
+        auto* old = LockedUpdate(Address(instruction, instruction.Op(memory).mem), bits,
+            [&](llvm::Value* pointer) -> llvm::Value* { return builder.CreateAtomicRMW(llvm::AtomicRMWInst::Xchg, pointer, value, llvm::Align(bits / 8), ordering); },
+            [&](llvm::Value*) { return value; });
         Write(instruction, reg, old);
         return;
     }
     if (id == X86_INS_XADD) {
         auto* source = Read(instruction, 1);
         if (instruction.Memory(0)) {
-            auto* pointer = Pointer(Address(instruction, instruction.Op(0).mem));
-            auto* old = builder.CreateAtomicRMW(llvm::AtomicRMWInst::Add, pointer, source, llvm::Align(bits / 8), ordering);
+            auto* old = LockedUpdate(Address(instruction, instruction.Op(0).mem), bits,
+                [&](llvm::Value* pointer) -> llvm::Value* { return builder.CreateAtomicRMW(llvm::AtomicRMWInst::Add, pointer, source, llvm::Align(bits / 8), ordering); },
+                [&](llvm::Value* a) { return builder.CreateAdd(a, source); });
             Add(old, source, builder.getFalse());
             Write(instruction, 1, old);
             return;
@@ -782,10 +789,10 @@ void Lifter::Impl::Exchange(const Instruction& instruction) {
     llvm::Value* old = nullptr;
     llvm::Value* equal = nullptr;
     if (instruction.Memory(0)) {
-        auto* pointer = Pointer(Address(instruction, instruction.Op(0).mem));
-        auto* exchange = builder.CreateAtomicCmpXchg(pointer, expected, source, llvm::Align(bits / 8), ordering, ordering);
-        old = builder.CreateExtractValue(exchange, 0);
-        equal = builder.CreateExtractValue(exchange, 1);
+        old = LockedUpdate(Address(instruction, instruction.Op(0).mem), bits,
+            [&](llvm::Value* pointer) -> llvm::Value* { return builder.CreateExtractValue(builder.CreateAtomicCmpXchg(pointer, expected, source, llvm::Align(bits / 8), ordering, ordering), 0); },
+            [&](llvm::Value* a) { return builder.CreateSelect(builder.CreateICmpEQ(a, expected), source, a); });
+        equal = builder.CreateICmpEQ(old, expected);
     } else {
         old = Read(instruction, 0);
         equal = builder.CreateICmpEQ(old, expected);

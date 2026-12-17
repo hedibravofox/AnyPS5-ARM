@@ -24,6 +24,42 @@ bool Lifter::Impl::EmitExtra(const Instruction& instruction) {
         Write(instruction, 0, Resize(result, instruction.Bits(0)));
         return true;
     }
+    case X86_INS_VGATHERDPS: case X86_INS_VGATHERQPS: case X86_INS_VGATHERDPD: case X86_INS_VGATHERQPD:
+    case X86_INS_VPGATHERDD: case X86_INS_VPGATHERQD: case X86_INS_VPGATHERDQ: case X86_INS_VPGATHERQQ: {
+        if (instruction.x86.op_count != 3 || !instruction.Memory(1)) return false;
+        const bool narrowData = id == X86_INS_VGATHERDPS || id == X86_INS_VGATHERQPS || id == X86_INS_VPGATHERDD || id == X86_INS_VPGATHERQD;
+        const bool narrowIndex = id == X86_INS_VGATHERDPS || id == X86_INS_VGATHERDPD || id == X86_INS_VPGATHERDD || id == X86_INS_VPGATHERDQ;
+        const unsigned dataBits = narrowData ? 32 : 64;
+        const unsigned indexBits = narrowIndex ? 32 : 64;
+        const auto& memory = instruction.Op(1).mem;
+        const auto destination = RegisterOf(instruction.Op(0).reg);
+        const auto indexRegister = RegisterOf(memory.index);
+        const auto maskRegister = RegisterOf(instruction.Op(2).reg);
+        if (destination.kind != Register::Vector || indexRegister.kind != Register::Vector || maskRegister.kind != Register::Vector) return false;
+        const unsigned count = std::min(destination.bits / dataBits, indexRegister.bits / indexBits);
+        auto baseMemory = memory;
+        baseMemory.index = X86_REG_INVALID;
+        auto* base = Address(instruction, baseMemory);
+        auto* indices = Lanes(ReadRegister(memory.index), indexBits);
+        auto* masks = Lanes(ReadRegister(instruction.Op(2).reg), dataBits);
+        auto* previous = Lanes(ReadRegister(instruction.Op(0).reg), dataBits);
+        auto* element = Int(dataBits);
+        auto* vectorType = llvm::FixedVectorType::get(element, count);
+        llvm::Value* pointers = llvm::PoisonValue::get(llvm::FixedVectorType::get(builder.getPtrTy(), count));
+        llvm::Value* enabled = llvm::PoisonValue::get(llvm::FixedVectorType::get(builder.getInt1Ty(), count));
+        llvm::Value* passThrough = llvm::PoisonValue::get(vectorType);
+        for (unsigned lane = 0; lane < count; ++lane) {
+            auto* offset = builder.CreateMul(builder.CreateSExt(builder.CreateExtractElement(indices, lane), builder.getInt64Ty()), builder.getInt64(memory.scale));
+            pointers = builder.CreateInsertElement(pointers, Pointer(builder.CreateAdd(base, offset)), lane);
+            enabled = builder.CreateInsertElement(enabled, builder.CreateICmpSLT(builder.CreateExtractElement(masks, lane), llvm::ConstantInt::get(element, 0)), lane);
+            passThrough = builder.CreateInsertElement(passThrough, builder.CreateExtractElement(previous, lane), lane);
+        }
+        auto* gathered = builder.CreateMaskedGather(vectorType, pointers, llvm::Align(1), enabled, passThrough);
+        if (ordering == Ordering::Rcpc) builder.CreateFence(llvm::AtomicOrdering::Acquire);
+        WriteRegister(instruction.Op(0).reg, Resize(Flat(gathered), destination.bits), true);
+        WriteRegister(instruction.Op(2).reg, Const(maskRegister.bits, 0), true);
+        return true;
+    }
     case X86_INS_ADCX: case X86_INS_ADOX: {
         const Flag carryFlag = id == X86_INS_ADCX ? Cf : Of;
         const auto bits = instruction.Bits(0);

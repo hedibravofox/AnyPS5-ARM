@@ -27,7 +27,20 @@ bool Lifter::Impl::EmitExtra(const Instruction& instruction) {
         auto* nonzero = builder.CreateICmpNE(count, Const(bits, 0));
         llvm::Value* result = nullptr;
         llvm::Value* carry = nullptr;
-        if (id == X86_INS_SHLD) {
+        if (bits == 16) {
+            auto* i64 = builder.getInt64Ty();
+            auto* wideA = Resize(a, 64);
+            auto* chain = builder.CreateOr(builder.CreateOr(builder.CreateShl(wideA, 32), builder.CreateShl(Resize(b, 64), 16)), wideA);
+            auto* wideCount = Resize(count, 64);
+            if (id == X86_INS_SHLD) {
+                auto* shifted = builder.CreateShl(chain, wideCount);
+                result = Resize(builder.CreateLShr(shifted, llvm::ConstantInt::get(i64, 32)), 16);
+                carry = builder.CreateTrunc(builder.CreateLShr(shifted, llvm::ConstantInt::get(i64, 48)), builder.getInt1Ty());
+            } else {
+                result = Resize(builder.CreateLShr(chain, wideCount), 16);
+                carry = builder.CreateTrunc(builder.CreateLShr(chain, builder.CreateSub(wideCount, llvm::ConstantInt::get(i64, 1))), builder.getInt1Ty());
+            }
+        } else if (id == X86_INS_SHLD) {
             result = builder.CreateIntrinsic(llvm::Intrinsic::fshl, {Int(bits)}, {a, b, count});
             carry = builder.CreateTrunc(builder.CreateLShr(a, builder.CreateSub(Const(bits, bits), count)), builder.getInt1Ty());
         } else {

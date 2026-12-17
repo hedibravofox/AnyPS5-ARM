@@ -417,6 +417,13 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
     case 0xDD:
         switch (reg) {
         case 0: return true;
+        case 1: {
+            auto* a = St(0);
+            auto* b = St(rm);
+            SetSt(0, b);
+            SetSt(rm, a);
+            return true;
+        }
         case 2: SetSt(rm, St(0)); return true;
         case 3: SetSt(rm, St(0)); X87Pop(); return true;
         case 4: compareCodes(St(0), St(rm)); return true;
@@ -433,7 +440,18 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
             X87Pop();
             return true;
         }
-        throw Unsupported{instruction.mnemonic};
+        switch (reg) {
+        case 0: X87Pop(); return true;
+        case 1: {
+            auto* a = St(0);
+            auto* b = St(rm);
+            SetSt(0, b);
+            SetSt(rm, a);
+            return true;
+        }
+        case 2: case 3: SetSt(rm, St(0)); X87Pop(); return true;
+        default: throw Unsupported{instruction.mnemonic};
+        }
     default: throw Unsupported{instruction.mnemonic};
     }
 }

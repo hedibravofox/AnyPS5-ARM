@@ -410,8 +410,7 @@ bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
             auto* placed = builder.CreateShl(builder.CreateAnd(source, mask), index);
             result = builder.CreateOr(builder.CreateAnd(low, builder.CreateNot(builder.CreateShl(mask, index))), placed);
         }
-        auto* high = builder.CreateAnd(destination, builder.CreateShl(Const(128, ~0ull), 64));
-        Write(instruction, 0, builder.CreateOr(high, Resize(result, 128)));
+        Write(instruction, 0, Resize(result, 128));
         return true;
     }
     if (op == "pclmulqdq") {

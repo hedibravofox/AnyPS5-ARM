@@ -101,6 +101,73 @@ bool Lifter::Impl::EmitVectorInteger(const Instruction& instruction) {
         });
         return true;
     }
+    if (op == "pmulhrsw") {
+        lanewise(16, [&](llvm::Value* a, llvm::Value* b) {
+            auto* wide = llvm::FixedVectorType::get(Int(32), llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements());
+            auto* product = builder.CreateAShr(builder.CreateMul(builder.CreateSExt(a, wide), builder.CreateSExt(b, wide)), 14);
+            auto* rounded = builder.CreateAShr(builder.CreateAdd(product, llvm::ConstantInt::get(wide, 1)), 1);
+            return builder.CreateTrunc(rounded, a->getType());
+        });
+        return true;
+    }
+    if (op == "psignb" || op == "psignw" || op == "psignd") {
+        lanewise(Width(op.back()), [&](llvm::Value* a, llvm::Value* b) {
+            auto* zero = llvm::ConstantInt::get(a->getType(), 0);
+            auto* negated = builder.CreateSelect(builder.CreateICmpSLT(b, zero), builder.CreateNeg(a), a);
+            return builder.CreateSelect(builder.CreateICmpEQ(b, zero), zero, negated);
+        });
+        return true;
+    }
+    if (op == "lddqu") {
+        write(Read(instruction, 1));
+        return true;
+    }
+    if (op == "mpsadbw") {
+        auto* a = Lanes(first(), 8);
+        auto* b = Lanes(second(), 8);
+        const auto control = Immediate(instruction);
+        const unsigned lanes = llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements() / 16;
+        auto* wide = builder.getInt16Ty();
+        llvm::Value* result = llvm::PoisonValue::get(llvm::FixedVectorType::get(wide, lanes * 8));
+        for (unsigned lane = 0; lane < lanes; ++lane) {
+            const unsigned bits = static_cast<unsigned>(control >> (lane * 3));
+            const unsigned sourceOffset = lane * 16 + (bits & 3) * 4;
+            const unsigned blockOffset = lane * 16 + ((bits >> 2) & 1) * 4;
+            for (unsigned i = 0; i < 8; ++i) {
+                llvm::Value* sum = builder.getInt16(0);
+                for (unsigned k = 0; k < 4; ++k) {
+                    auto* x = builder.CreateZExt(builder.CreateExtractElement(a, blockOffset + i + k), wide);
+                    auto* y = builder.CreateZExt(builder.CreateExtractElement(b, sourceOffset + k), wide);
+                    sum = builder.CreateAdd(sum, builder.CreateBinaryIntrinsic(llvm::Intrinsic::abs, builder.CreateSub(x, y), builder.getFalse()));
+                }
+                result = builder.CreateInsertElement(result, sum, lane * 8 + i);
+            }
+        }
+        write(Flat(result));
+        return true;
+    }
+    if (op == "dpps" || op == "dppd") {
+        const bool single = op == "dpps";
+        auto* element = single ? builder.getFloatTy() : builder.getDoubleTy();
+        auto* a = Lanes(first(), element);
+        auto* b = Lanes(second(), element);
+        const auto control = Immediate(instruction);
+        const unsigned perLane = single ? 4 : 2;
+        const unsigned count = llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements();
+        auto* zero = llvm::ConstantFP::get(element, 0.0);
+        llvm::Value* result = llvm::PoisonValue::get(a->getType());
+        for (unsigned base = 0; base < count; base += perLane) {
+            std::vector<llvm::Value*> products;
+            for (unsigned i = 0; i < perLane; ++i) {
+                const bool used = ((control >> (4 + i)) & 1) != 0;
+                products.push_back(used ? builder.CreateFMul(builder.CreateExtractElement(a, base + i), builder.CreateExtractElement(b, base + i)) : static_cast<llvm::Value*>(zero));
+            }
+            llvm::Value* sum = single ? builder.CreateFAdd(builder.CreateFAdd(products[0], products[1]), builder.CreateFAdd(products[2], products[3])) : builder.CreateFAdd(products[0], products[1]);
+            for (unsigned i = 0; i < perLane; ++i) result = builder.CreateInsertElement(result, ((control >> i) & 1) != 0 ? sum : static_cast<llvm::Value*>(zero), base + i);
+        }
+        write(Flat(result));
+        return true;
+    }
     if (op == "pmaddwd") {
         lanewise(16, [&](llvm::Value* a, llvm::Value* b) {
             const unsigned count = llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements();
@@ -150,7 +217,7 @@ bool Lifter::Impl::EmitVectorInteger(const Instruction& instruction) {
         });
         return true;
     }
-    if (op == "phaddw" || op == "phaddd" || op == "phsubw" || op == "phsubd") {
+    if (op == "phaddw" || op == "phaddd" || op == "phsubw" || op == "phsubd" || op == "phaddsw" || op == "phsubsw") {
         const unsigned bits = Width(op.back());
         auto* a = first();
         auto* b = second();
@@ -162,7 +229,8 @@ bool Lifter::Impl::EmitVectorInteger(const Instruction& instruction) {
         };
         auto* even = Lanes(pairs(0), bits);
         auto* odd = Lanes(pairs(1), bits);
-        write(Flat(op[2] == 'a' ? builder.CreateAdd(even, odd) : builder.CreateSub(even, odd)));
+        if (op.size() == 7) write(Flat(builder.CreateBinaryIntrinsic(op[2] == 'a' ? llvm::Intrinsic::sadd_sat : llvm::Intrinsic::ssub_sat, even, odd)));
+        else write(Flat(op[2] == 'a' ? builder.CreateAdd(even, odd) : builder.CreateSub(even, odd)));
         return true;
     }
     if (op == "packsswb" || op == "packssdw" || op == "packuswb" || op == "packusdw") {

@@ -109,6 +109,23 @@ asm(
 "movq 64(%r10),%r8\nmovq 72(%r10),%r9\nmovq 96(%r10),%r12\n"
 "movq 104(%r10),%r13\nmovq 112(%r10),%r14\nmovq 120(%r10),%r15\nmovq 56(%r10),%rsp\njmp *%r11\n"
 );
+#elif defined(__APPLE__) && defined(__aarch64__)
+#include <dlfcn.h>
+
+extern "C" bool LibcCaptureGuestCaller(std::uintptr_t* registers) {
+    using Capture = bool (*)(std::uint64_t*);
+    static const auto capture = reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "aps5_guest_unwind_capture"));
+    return capture != nullptr && capture(reinterpret_cast<std::uint64_t*>(registers));
+}
+
+void LibcCaptureRegisters(std::uintptr_t*) { std::abort(); }
+
+[[noreturn]] void LibcRestoreRegisters(const std::uintptr_t* registers) {
+    using Resume = void (*)(const std::uint64_t*);
+    static const auto resume = reinterpret_cast<Resume>(dlsym(RTLD_DEFAULT, "aps5_guest_unwind_resume"));
+    if (resume != nullptr) resume(reinterpret_cast<const std::uint64_t*>(registers));
+    std::abort();
+}
 #else
 void LibcCaptureRegisters(std::uintptr_t*) { std::abort(); }
 [[noreturn]] void LibcRestoreRegisters(const std::uintptr_t*) { std::abort(); }

@@ -212,6 +212,15 @@ struct Lifter::Impl {
         throw std::runtime_error("APS5_TRANSLATOR_ORDERING must be rcpc, rcpc-scalar, branch, volatile or none, not \"" + std::string(mode) + "\"");
     }();
     bool orderStack = std::getenv("APS5_TRANSLATOR_ORDER_STACK") != nullptr;
+    bool rbpFrameOnly = [] {
+        const char* rule = std::getenv("APS5_TRANSLATOR_RBP_STACK");
+        if (rule == nullptr || std::string(rule) == "frame") return true;
+        if (std::string(rule) == "all") return false;
+        throw std::runtime_error("APS5_TRANSLATOR_RBP_STACK must be frame or all, not \"" + std::string(rule) + "\"");
+    }();
+    bool functionSetsFrame = true;
+    bool RbpIsStack() const { return !rbpFrameOnly || functionSetsFrame; }
+    bool SetsFramePointer(const std::set<std::uint64_t>& addresses) const;
     bool StackAddress(llvm::Value* address) const {
         for (int depth = 0; depth < 8; ++depth) {
             if (auto* binary = llvm::dyn_cast<llvm::BinaryOperator>(address)) {
@@ -226,7 +235,7 @@ struct Lifter::Impl {
             auto* field = llvm::dyn_cast<llvm::GetElementPtrInst>(load->getPointerOperand());
             if (field == nullptr || field->getPointerOperand() != state || field->getNumIndices() != 1) return false;
             auto* offset = llvm::dyn_cast<llvm::ConstantInt>(field->getOperand(1));
-            return offset != nullptr && (offset->getZExtValue() == StateLayout::Gpr + 4 * 8 || offset->getZExtValue() == StateLayout::Gpr + 5 * 8);
+            return offset != nullptr && (offset->getZExtValue() == StateLayout::Gpr + 4 * 8 || (RbpIsStack() && offset->getZExtValue() == StateLayout::Gpr + 5 * 8));
         }
         return false;
     }

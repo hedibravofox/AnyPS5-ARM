@@ -90,10 +90,11 @@ void VerifySpirv() {
     target.maxWorkgroupInvocations = 1024;
     target.maxWorkgroupSharedMemoryBytes = 49152;
     target.float16DenormPreserve = true;
-    const auto compile = [&](std::span<const std::uint32_t> code, bool hostNans, bool ieee) {
+    const auto compile = [&](std::span<const std::uint32_t> code, bool hostNans, bool ieee, bool hostNanOrder = false) {
         const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
         const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0u, {false, false, false}, false, 1};
         target.float16HostNans = hostNans;
+        target.float16HostNanOrder = hostNanOrder;
         ShaderRecompiler::RecompileRequest request{
             {ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(code.data()), code, 0, {}},
             {32, 0, userData, compute, std::nullopt, std::nullopt, memory},
@@ -108,7 +109,19 @@ void VerifySpirv() {
         const auto selected = compile(code, false, false);
         const auto host = compile(code, true, false);
         Require(Selects(host) < Selects(selected), std::string("f16 NaN probe: the ") + name + " with float16HostNans and IEEE_MODE clear have " + std::to_string(Selects(host)) + " selects, without " + std::to_string(Selects(selected)));
-        Require(compile(code, true, true) == compile(code, false, true), std::string("f16 NaN probe: float16HostNans changed the ") + name + " with IEEE_MODE set");
+    }
+    const auto packedIeeeSelected = compile(PackedCode, false, true);
+    const auto packedIeeeHost = compile(PackedCode, true, true);
+    const auto packedClearHost = compile(PackedCode, true, false);
+    Require(Selects(packedIeeeHost) < Selects(packedIeeeSelected), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set have " + std::to_string(Selects(packedIeeeHost)) + " selects, without " + std::to_string(Selects(packedIeeeSelected)));
+    Require(Selects(packedIeeeHost) > Selects(packedClearHost), "f16 NaN probe: the packed forms with float16HostNans and IEEE_MODE set dropped the quieting of a NaN result");
+    Require(compile(ScalarFmaCode, true, true) == compile(ScalarFmaCode, false, true), "f16 NaN probe: float16HostNans changed the scalar fma forms with IEEE_MODE set");
+    for (const bool ieee : {false, true}) {
+        const auto host = compile(PackedCode, true, ieee);
+        const auto ordered = compile(PackedCode, true, ieee, true);
+        Require(Selects(ordered) < Selects(host), std::string("f16 NaN probe: float16HostNanOrder kept the operand selection of the packed forms with IEEE_MODE ") + (ieee ? "set" : "clear"));
+        Require(compile(PackedCode, false, ieee, true) == compile(PackedCode, false, ieee), std::string("f16 NaN probe: float16HostNanOrder without float16HostNans changed the packed forms with IEEE_MODE ") + (ieee ? "set" : "clear"));
+        Require(compile(ScalarFmaCode, true, ieee, true) == compile(ScalarFmaCode, true, ieee), std::string("f16 NaN probe: float16HostNanOrder changed the scalar fma forms with IEEE_MODE ") + (ieee ? "set" : "clear"));
     }
 }
 
@@ -118,7 +131,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--verify-spirv") {
             VerifySpirv();
-            std::puts("f16 NaN results drop their selection only when the target says the device returns RDNA's NaN with IEEE_MODE clear");
+            std::puts("f16 NaN results drop their selection only when the target says the device returns RDNA's NaN, and keep the quieting with IEEE_MODE set");
             return 0;
         }
         const auto device = OpenVulkanTestDevice();
@@ -132,9 +145,10 @@ int main(int argc, char** argv) {
             return VulkanTestSkipped;
         }
         const auto probe = AgcDriver::ProbeFloat16HostNans(*device, target);
-        std::printf("f16 NaN probe: %u of %u results differ from the selected NaN; the device %s its own NaN results\n", probe.mismatches, probe.compared, target.float16HostNans ? "keeps" : "does not keep");
+        std::printf("f16 NaN probe: %u of %u results differ from the selected NaN; the device %s its own NaN results; %u of %u differ without the operand selection, which the device %s\n", probe.mismatches, probe.compared, target.float16HostNans ? "keeps" : "does not keep", probe.orderMismatches, probe.orderCompared, target.float16HostNanOrder ? "drops" : "keeps");
         Require(probe.compared != 0u, "f16 NaN probe: nothing was compared");
         Require(!target.float16HostNans || probe.mismatches == 0u, "f16 NaN probe: the device keeps its NaN results although they differ from RDNA's");
+        Require(!target.float16HostNanOrder || (target.float16HostNans && probe.orderCompared != 0u && probe.orderMismatches == 0u), "f16 NaN probe: the device drops the operand selection although its NaN order differs from RDNA's");
         Require(target.float16HostNans || probe.mismatches != 0u || std::getenv("APS5_NO_HOST_F16_NANS") != nullptr, "f16 NaN probe: the device matches RDNA but keeps the selection");
         std::puts("f16 NaN probe tests passed");
         return 0;

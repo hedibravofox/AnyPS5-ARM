@@ -27,7 +27,7 @@ public:
     }
     void SetEntryRounding(const RoundingState& state) { setRounding(state); }
     void SetRelaxedFloat(bool relaxed) { relaxedFloat = relaxed; }
-    void SetNativeFloat16(bool enabled, bool fma, bool hostNans) { nativeFloat16 = enabled; nativeFloat16Fma = enabled && fma; float16HostNans = enabled && hostNans; }
+    void SetNativeFloat16(bool enabled, bool fma, bool hostNans, bool hostNanOrder) { nativeFloat16 = enabled; nativeFloat16Fma = enabled && fma; float16HostNans = enabled && hostNans; float16HostNanOrder = float16HostNans && hostNanOrder; }
     void SetNativeInteger16(bool enabled) { nativeInteger16 = enabled; }
     void SetNanFast(bool enabled) { nanFast = enabled; }
     [[nodiscard]] IrValue* TakeNanSeen() {
@@ -102,7 +102,7 @@ private:
     bool dx10Clamp() const { return !floatMode.has_value() || floatMode->dx10Clamp; }
     bool fp16Overflow() const { return floatMode.has_value() && floatMode->fp16Overflow; }
     bool nativeFloat16Mode() const { return nativeFloat16 && (!floatMode.has_value() || (floatMode->floatMode & 0xccu) == 0xc0u); }
-    bool hostFloat16Nans(const RdnaInstruction& inst, std::uint32_t count, bool accumulator);
+    bool hostFloat16Nans(const RdnaInstruction& inst, std::uint32_t count, bool accumulator, bool quietsIeee);
     IrF32 clampF16Overflow(IrF32 value, std::initializer_list<IrValue*> sources);
     IrU32 clampF16Bits(const RdnaOperand& operand, IrU32 bits, bool followsRoundMode = true);
     void writeOperand(const RdnaOperand& operand, IrValue* value);
@@ -448,6 +448,7 @@ private:
     bool nativeFloat16 = false;
     bool nativeFloat16Fma = false;
     bool float16HostNans = false;
+    bool float16HostNanOrder = false;
     bool nativeInteger16 = false;
     IrBuilder ir;
     IrBlock& block;

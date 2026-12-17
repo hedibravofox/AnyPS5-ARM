@@ -94,7 +94,7 @@ std::vector<std::uint32_t> Run(VulkanDevice& device, const ShaderRecompiler::Rec
     return {Output.begin(), Output.end()};
 }
 
-ShaderRecompiler::RecompileResult Compile(ShaderRecompiler::SpirvTarget target, bool hostNans, const std::optional<ShaderRecompiler::ShaderFloatMode>& floatMode, std::span<const std::uint32_t> code) {
+ShaderRecompiler::RecompileResult Compile(ShaderRecompiler::SpirvTarget target, bool hostNans, bool hostNanOrder, const std::optional<ShaderRecompiler::ShaderFloatMode>& floatMode, std::span<const std::uint32_t> code) {
     std::vector<std::uint32_t> userData(8, 0u);
     const auto input = BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u));
     const auto output = BufferDescriptor(Output.data(), static_cast<std::uint32_t>(Output.size() * 4u));
@@ -103,6 +103,7 @@ ShaderRecompiler::RecompileResult Compile(ShaderRecompiler::SpirvTarget target, 
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0u, {false, false, false}, false, 1};
     target.float16HostNans = hostNans;
+    target.float16HostNanOrder = hostNanOrder;
     ShaderRecompiler::RecompileRequest request{
         {ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(code.data()), code, 0, {}},
         {32, 0, userData, compute, std::nullopt, std::nullopt, memory},
@@ -118,10 +119,10 @@ ShaderRecompiler::RecompileResult Compile(ShaderRecompiler::SpirvTarget target, 
 
 Float16NanProbeResult ProbeFloat16HostNans(VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
     Float16NanProbeResult result;
-    const std::array<std::optional<ShaderRecompiler::ShaderFloatMode>, 3> modes{std::nullopt, ShaderRecompiler::ShaderFloatMode{0xc0u, true, false, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, false, false, true}};
+    const std::array<std::optional<ShaderRecompiler::ShaderFloatMode>, 5> modes{std::nullopt, ShaderRecompiler::ShaderFloatMode{0xc0u, true, false, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, false, false, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, true, true, true}, ShaderRecompiler::ShaderFloatMode{0xc0u, false, true, true}};
     for (const auto& mode : modes) {
-        const auto packedSelected = Compile(target, false, mode, PackedCode);
-        const auto packedHost = Compile(target, true, mode, PackedCode);
+        const auto packedSelected = Compile(target, false, false, mode, PackedCode);
+        const auto packedHost = Compile(target, true, false, mode, PackedCode);
         for (std::uint32_t first = 0; first < Combinations; first += Threads) {
             const auto selected = Run(device, packedSelected, PackedCode, first);
             const auto host = Run(device, packedHost, PackedCode, first);
@@ -133,8 +134,19 @@ Float16NanProbeResult ProbeFloat16HostNans(VulkanDevice& device, const ShaderRec
             }
             if (result.mismatches != 0u) return result;
         }
-        const auto scalarSelected = Compile(target, false, mode, ScalarCode);
-        const auto scalarHost = Compile(target, true, mode, ScalarCode);
+        if (result.orderMismatches == 0u) {
+            const auto packedOrdered = Compile(target, true, true, mode, PackedCode);
+            for (std::uint32_t first = 0; first < Combinations && result.orderMismatches == 0u; first += Threads) {
+                const auto selected = Run(device, packedSelected, PackedCode, first);
+                const auto ordered = Run(device, packedOrdered, PackedCode, first);
+                for (std::uint32_t index = 0; index < Threads * PackedResults; ++index) {
+                    ++result.orderCompared;
+                    if (selected[index] != ordered[index]) ++result.orderMismatches;
+                }
+            }
+        }
+        const auto scalarSelected = Compile(target, false, false, mode, ScalarCode);
+        const auto scalarHost = Compile(target, true, false, mode, ScalarCode);
         for (std::uint32_t first = 0; first < Combinations; first += Threads) {
             const auto scalarExact = Run(device, scalarSelected, ScalarCode, first);
             const auto scalar = Run(device, scalarHost, ScalarCode, first);

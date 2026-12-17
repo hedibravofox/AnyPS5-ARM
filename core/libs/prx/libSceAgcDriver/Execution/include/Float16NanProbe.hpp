@@ -12,6 +12,8 @@ class VulkanDevice;
 struct Float16NanProbeResult {
     std::uint32_t mismatches = 0;
     std::uint32_t compared = 0;
+    std::uint32_t orderMismatches = 0;
+    std::uint32_t orderCompared = 0;
 };
 
 Float16NanProbeResult ProbeFloat16HostNans(VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target);

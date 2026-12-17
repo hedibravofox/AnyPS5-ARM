@@ -409,6 +409,7 @@ struct SpirvTarget {
     bool float16WidenNans = false;
     bool float16NarrowNans = false;
     bool float16HostNans = false;
+    bool float16HostNanOrder = false;
     bool meshInlineFunctions = false;
     bool coherentBufferAtomics = false;
     bool spannedShuffleThroughMemory = false;

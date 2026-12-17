@@ -64,11 +64,11 @@ bool TranslationContext::packedFloat16(const RdnaInstruction& inst, IrOpcode opc
     };
     const auto minMaxLane = [&](bool high) { return minMaxF16Bits(opcode == IrOpcode::FPMax32, sourceLaneBits(0u, high), sourceLaneBits(1u, high)); };
     const bool native = nativeFloat16 && !directedAdd && !directedMul && !directedFma && !flushResults && inst.destination.omod == 0u && (opcode == IrOpcode::FPAdd32 || opcode == IrOpcode::FPMul32 || (nativeFloat16Fma && opcode == IrOpcode::FPFma32));
-    const bool hostNans = native && hostFloat16Nans(inst, accumulator ? 3u : inst.sourceCount, accumulator);
+    const bool hostNans = native && hostFloat16Nans(inst, accumulator ? 3u : inst.sourceCount, accumulator, true);
     const auto nativeSecond = [&](bool high) {
         const IrU32 first = sourceLaneBits(0u, high);
         const IrU32 second = sourceLaneBits(1u, high);
-        if (!hostNans) return second;
+        if (!hostNans || float16HostNanOrder) return second;
         return IrU32(ir.Select(ir.UGreaterThan(ir.BitwiseAnd(first.Value(), ir.Constant(0x7fffu)), ir.Constant(0x7c00u)), first.Value(), second.Value()));
     };
     const auto nativeResult = [&]() {
@@ -113,6 +113,7 @@ bool TranslationContext::packedFloat16(const RdnaInstruction& inst, IrOpcode opc
                 }
                 lane = IrU32(ir.Select(overflow.Value(), ir.BitwiseOr(ir.BitwiseAnd(lane.Value(), ir.Constant(0x8000u)), ir.Constant(0x7bffu)), lane.Value()));
             }
+            if (hostNans && ieeeMode) return IrU32(ir.Select(isNan(lane).Value(), quiet(lane).Value(), lane.Value()));
             if (hostNans || (relaxedFloat && native)) return lane;
             if (nanFast && !quietSnan) return lane;
             if (quietSnan) {
@@ -400,7 +401,7 @@ bool TranslationContext::float16Native(const RdnaInstruction& inst, IrOpcode opc
     const IrU32 rhs = readF16Bits(rhsOperand);
     const IrU32 second = opcode == IrOpcode::FPSub32 ? IrU32(ir.BitwiseXor(rhs.Value(), ir.Constant(0x8000u))) : rhs;
     const auto isNan = [&](const IrU32& value) { return IrU1(ir.UGreaterThan(ir.BitwiseAnd(value.Value(), ir.Constant(0x7fffu)), ir.Constant(0x7c00u))); };
-    const bool hostNans = hostFloat16Nans(inst, 2u, false);
+    const bool hostNans = hostFloat16Nans(inst, 2u, false, true);
     const bool reverse = inst.op == RdnaOpcode::VSubrevF16;
     const IrU32& first = reverse ? second : lhs;
     const IrU32& last = reverse ? lhs : second;
@@ -422,8 +423,8 @@ bool TranslationContext::float16Native(const RdnaInstruction& inst, IrOpcode opc
     return true;
 }
 
-bool TranslationContext::hostFloat16Nans(const RdnaInstruction& inst, std::uint32_t count, bool accumulator) {
-    if (!float16HostNans || ieeeMode) return false;
+bool TranslationContext::hostFloat16Nans(const RdnaInstruction& inst, std::uint32_t count, bool accumulator, bool quietsIeee) {
+    if (!float16HostNans || (ieeeMode && !quietsIeee)) return false;
     const auto nan = [](std::uint32_t half) { return (half & 0x7fffu) > 0x7c00u; };
     for (std::uint32_t index = 0u; index < count; ++index) {
         const RdnaOperand& operand = accumulator && index == 2u ? accumulatorOperand(inst) : sourceAt(inst, index);
@@ -440,7 +441,7 @@ bool TranslationContext::float16NativeFma(const RdnaInstruction& inst, bool accu
     const auto magnitude = [&](const IrU32& value) { return IrU32(ir.BitwiseAnd(value.Value(), ir.Constant(0x7fffu))); };
     const auto infinite = [&](const IrU32& value) { return IrU1(ir.IEqual(magnitude(value).Value(), ir.Constant(0x7c00u))); };
     const auto nan = [&](const IrU32& value) { return IrU1(ir.UGreaterThan(magnitude(value).Value(), ir.Constant(0x7c00u))); };
-    const bool hostNans = hostFloat16Nans(inst, 3u, accumulator);
+    const bool hostNans = hostFloat16Nans(inst, 3u, accumulator, false);
     const IrU32 second = hostNans ? IrU32(ir.Select(nan(sources[0]).Value(), sources[0].Value(), sources[1].Value())) : sources[1];
     IrU32 result(ir.BitwiseAnd(ir.Emit(IrOpcode::FPFma16x2, IrType::U32, {&sources[0].Value(), &second.Value(), &sources[2].Value()}), ir.Constant(0xffffu)));
     if (fp16Overflow()) {

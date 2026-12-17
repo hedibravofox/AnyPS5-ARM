@@ -24,11 +24,22 @@ const Instruction& Lifter::Impl::Decode(std::uint64_t address) {
     if (code != nullptr) {
         cs_insn* insn = cs_malloc(capstone);
         std::uint64_t at = address;
+        const std::uint8_t* bytes = code;
         if (cs_disasm_iter(capstone, &code, &available, &at, insn)) {
             instruction.size = insn->size;
             instruction.id = insn->id;
             instruction.mnemonic = insn->mnemonic;
             instruction.x86 = insn->detail->x86;
+            std::uint8_t repeat = 0;
+            unsigned index = 0;
+            for (; index < instruction.size; ++index) {
+                const auto byte = bytes[index];
+                if (byte == 0xF2 || byte == 0xF3) repeat = byte;
+                else if (byte != 0xF0 && byte != 0x66 && byte != 0x67 && byte != 0x2E && byte != 0x36 && byte != 0x3E && byte != 0x26 && byte != 0x64 && byte != 0x65) break;
+            }
+            if (index < instruction.size && (bytes[index] & 0xF0) == 0x40) ++index;
+            const bool stringOpcode = index < instruction.size && ((bytes[index] >= 0xA4 && bytes[index] <= 0xA7) || (bytes[index] >= 0xAA && bytes[index] <= 0xAF));
+            if (stringOpcode && repeat != 0 && instruction.x86.prefix[0] == 0) instruction.x86.prefix[0] = repeat;
         }
         cs_free(insn, 1);
     }
@@ -839,8 +850,7 @@ void Lifter::Impl::String(const Instruction& instruction) {
         }
         SetGpr64(Rdi, builder.CreateAdd(rdi, delta));
     };
-    if (instruction.Prefixed(X86_PREFIX_REPNE)) throw Unsupported{"repne " + instruction.mnemonic};
-    if (!instruction.Prefixed(X86_PREFIX_REP)) {
+    if (!instruction.Prefixed(X86_PREFIX_REP) && !instruction.Prefixed(X86_PREFIX_REPNE)) {
         step();
         return;
     }

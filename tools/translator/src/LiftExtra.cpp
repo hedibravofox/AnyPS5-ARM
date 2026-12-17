@@ -9,6 +9,21 @@ bool Lifter::Impl::EmitExtra(const Instruction& instruction) {
     auto bitOf = [&](llvm::Value* value, unsigned position) { return builder.CreateTrunc(builder.CreateLShr(value, position), builder.getInt1Ty()); };
     auto flagBit = [&](Flag flag, unsigned position, unsigned bits) { return builder.CreateShl(Resize(GetFlag(flag), bits), position); };
     switch (id) {
+    case X86_INS_CRC32: {
+        const auto sourceBits = instruction.Bits(1);
+        auto* crc = Resize(Read(instruction, 0), 32);
+        auto* source = Read(instruction, 1);
+        llvm::Value* result = nullptr;
+        switch (sourceBits) {
+        case 8: result = builder.CreateIntrinsic(llvm::Intrinsic::aarch64_crc32cb, {}, {crc, Resize(source, 32)}); break;
+        case 16: result = builder.CreateIntrinsic(llvm::Intrinsic::aarch64_crc32ch, {}, {crc, Resize(source, 32)}); break;
+        case 32: result = builder.CreateIntrinsic(llvm::Intrinsic::aarch64_crc32cw, {}, {crc, source}); break;
+        case 64: result = builder.CreateIntrinsic(llvm::Intrinsic::aarch64_crc32cx, {}, {crc, source}); break;
+        default: return false;
+        }
+        Write(instruction, 0, Resize(result, instruction.Bits(0)));
+        return true;
+    }
     case X86_INS_ADCX: case X86_INS_ADOX: {
         const Flag carryFlag = id == X86_INS_ADCX ? Cf : Of;
         const auto bits = instruction.Bits(0);

@@ -60,6 +60,20 @@ bool Lifter::Impl::EmitExtra(const Instruction& instruction) {
         WriteRegister(instruction.Op(2).reg, Const(maskRegister.bits, 0), true);
         return true;
     }
+    case X86_INS_MASKMOVDQU: case X86_INS_VMASKMOVDQU: {
+        auto* bytes = llvm::FixedVectorType::get(builder.getInt8Ty(), 16);
+        auto* data = builder.CreateBitCast(Read(instruction, 0, 128), bytes);
+        auto* selector = builder.CreateBitCast(Read(instruction, 1, 128), bytes);
+        auto* enabled = builder.CreateICmpSLT(selector, llvm::ConstantInt::get(bytes, 0));
+        if (ordering == Ordering::Rcpc) builder.CreateFence(llvm::AtomicOrdering::Release);
+        builder.CreateMaskedStore(data, Pointer(Gpr64(Rdi)), llvm::Align(1), enabled);
+        return true;
+    }
+    case X86_INS_MOVNTSS: case X86_INS_MOVNTSD: {
+        const unsigned bits = id == X86_INS_MOVNTSS ? 32 : 64;
+        Write(instruction, 0, Resize(Read(instruction, 1, 128), bits));
+        return true;
+    }
     case X86_INS_ADCX: case X86_INS_ADOX: {
         const Flag carryFlag = id == X86_INS_ADCX ? Cf : Of;
         const auto bits = instruction.Bits(0);

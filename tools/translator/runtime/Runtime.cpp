@@ -750,6 +750,12 @@ void aps5_set_mxcsr(std::uint32_t mxcsr) {
     asm volatile("msr fpcr, %0" : : "r"(fpcr));
 }
 
+std::uint64_t aps5_random64() {
+    std::uint64_t value = 0;
+    arc4random_buf(&value, sizeof value);
+    return value;
+}
+
 void aps5_split_lock(std::uint32_t enter) {
     static std::atomic<bool> held{false};
     if (enter == 0) {

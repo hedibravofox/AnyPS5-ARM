@@ -1024,6 +1024,41 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         builder.CreateRetVoid();
         return;
     }
+    case X86_INS_RDTSC: case X86_INS_RDTSCP: {
+        auto* name = llvm::MetadataAsValue::get(context, llvm::MDNode::get(context, {llvm::MDString::get(context, "cntvct_el0")}));
+        auto* counter = builder.CreateIntrinsic(llvm::Intrinsic::read_volatile_register, {builder.getInt64Ty()}, {name});
+        SetGpr64(Rax, builder.CreateAnd(counter, builder.getInt64(0xFFFFFFFFull)));
+        SetGpr64(Rdx, builder.CreateLShr(counter, 32));
+        if (id == X86_INS_RDTSCP) SetGpr64(Rcx, builder.getInt64(0));
+        return;
+    }
+    case X86_INS_XGETBV: {
+        auto* known = builder.CreateICmpULE(ReadPart(Rcx, 32), builder.getInt32(1));
+        SetGpr64(Rax, builder.CreateSelect(known, builder.getInt64(7), builder.getInt64(0)));
+        SetGpr64(Rdx, builder.getInt64(0));
+        return;
+    }
+    case X86_INS_RDRAND: case X86_INS_RDSEED: {
+        const auto bits = instruction.Bits(0);
+        auto random = module->getOrInsertFunction("aps5_random64", llvm::FunctionType::get(builder.getInt64Ty(), {}, false));
+        Write(instruction, 0, Resize(builder.CreateCall(random), bits));
+        SetFlag(Cf, builder.getTrue());
+        for (const auto flag : {Pf, Af, Zf, Sf, Of}) SetFlag(flag, builder.getFalse());
+        return;
+    }
+    case X86_INS_CMPXCHG8B: {
+        auto* expected = builder.CreateOr(builder.CreateAnd(Gpr64(Rax), builder.getInt64(0xFFFFFFFFull)), builder.CreateShl(Gpr64(Rdx), 32));
+        auto* desired = builder.CreateOr(builder.CreateAnd(Gpr64(Rbx), builder.getInt64(0xFFFFFFFFull)), builder.CreateShl(Gpr64(Rcx), 32));
+        const auto ordering = llvm::AtomicOrdering::SequentiallyConsistent;
+        auto* old = LockedUpdate(Address(instruction, instruction.Op(0).mem), 64,
+            [&](llvm::Value* pointer) -> llvm::Value* { return builder.CreateExtractValue(builder.CreateAtomicCmpXchg(pointer, expected, desired, llvm::Align(8), ordering, ordering), 0); },
+            [&](llvm::Value* value) { return builder.CreateSelect(builder.CreateICmpEQ(value, expected), desired, value); });
+        auto* equal = builder.CreateICmpEQ(old, expected);
+        SetFlag(Zf, equal);
+        SetGpr64(Rax, builder.CreateSelect(equal, Gpr64(Rax), builder.CreateAnd(old, builder.getInt64(0xFFFFFFFFull))));
+        SetGpr64(Rdx, builder.CreateSelect(equal, Gpr64(Rdx), builder.CreateLShr(old, 32)));
+        return;
+    }
     case X86_INS_CPUID:
         builder.CreateCall(cpuidRuntime, {state});
         return;

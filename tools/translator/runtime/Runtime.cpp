@@ -750,6 +750,15 @@ void aps5_set_mxcsr(std::uint32_t mxcsr) {
     asm volatile("msr fpcr, %0" : : "r"(fpcr));
 }
 
+void aps5_split_lock(std::uint32_t enter) {
+    static std::atomic<bool> held{false};
+    if (enter == 0) {
+        held.store(false, std::memory_order_release);
+        return;
+    }
+    while (held.exchange(true, std::memory_order_acquire)) std::this_thread::yield();
+}
+
 double aps5_x87_load80(const std::uint8_t* memory) {
     std::uint64_t mantissa = 0;
     std::uint16_t signExponent = 0;

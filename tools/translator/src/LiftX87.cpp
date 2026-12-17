@@ -339,6 +339,13 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
             auto* split = builder.CreateIntrinsic(llvm::Intrinsic::frexp, {f64, builder.getInt32Ty()}, {value});
             auto* fraction = builder.CreateFMul(builder.CreateExtractValue(split, 0), fp(2.0));
             auto* exponent = builder.CreateSIToFP(builder.CreateSub(builder.CreateExtractValue(split, 1), builder.getInt32(1)), f64);
+            auto* nan = builder.CreateFCmpUNO(value, value);
+            auto* infinite = builder.CreateFCmpOEQ(builder.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, value), fp(HUGE_VAL));
+            auto* zero = builder.CreateFCmpOEQ(value, fp(0.0));
+            fraction = builder.CreateSelect(builder.CreateOr(nan, infinite), value, fraction);
+            exponent = builder.CreateSelect(zero, fp(-HUGE_VAL), exponent);
+            exponent = builder.CreateSelect(infinite, fp(HUGE_VAL), exponent);
+            exponent = builder.CreateSelect(nan, value, exponent);
             SetSt(0, exponent);
             X87Push(fraction);
             return true;

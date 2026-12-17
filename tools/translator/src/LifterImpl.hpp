@@ -147,7 +147,7 @@ struct Lifter::Impl {
     Impl(const Elf& elf, llvm::LLVMContext& context);
     ~Impl() { cs_close(&capstone); }
 
-    const Instruction& Decode(std::uint64_t address);
+    const Instruction& Decode(std::uint64_t address) const;
     void Explore(std::uint64_t entry, std::deque<std::uint64_t>& pending);
     std::vector<std::uint64_t> JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function);
 
@@ -487,7 +487,8 @@ struct Lifter::Impl {
     std::uint64_t imageBegin = 0;
     std::string moduleName = std::getenv("APS5_TRANSLATOR_MODULE") != nullptr ? std::getenv("APS5_TRANSLATOR_MODULE") : "";
     llvm::GlobalVariable* tlsDescriptor = nullptr;
-    std::map<std::uint64_t, Instruction> decoded;
+    mutable std::map<std::uint64_t, Instruction> decoded;
+    static constexpr std::size_t DecodeCacheLimit = std::size_t{1} << 16;
     std::map<std::uint64_t, std::set<std::uint64_t>> functions;
     std::map<std::uint64_t, std::set<std::uint64_t>> tableTargets; // per function: its jump table targets
 

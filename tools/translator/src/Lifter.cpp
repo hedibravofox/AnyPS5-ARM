@@ -14,7 +14,7 @@ Lifter::Impl::Impl(const Elf& elf, llvm::LLVMContext& context) : elf(elf), conte
     cs_option(capstone, CS_OPT_DETAIL, CS_OPT_ON);
 }
 
-const Instruction& Lifter::Impl::Decode(std::uint64_t address) {
+const Instruction& Lifter::Impl::Decode(std::uint64_t address) const {
     if (const auto found = decoded.find(address); found != decoded.end()) return found->second;
     Instruction instruction;
     instruction.address = address;
@@ -138,7 +138,7 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
 // the bounds check, entries are taken while they land in executable code near the jump; an extra
 // target only costs translated code, it is never jumped to.
 std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function) {
-    const auto& jump = decoded.at(path.back());
+    const auto& jump = Decode(path.back());
     const auto jumpReg = RegisterOf(jump.Op(0).reg).index;
     std::optional<std::uint64_t> table;
     std::optional<std::uint64_t> count;
@@ -153,7 +153,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
     std::size_t first = path.size() > 64 ? path.size() - 64 : 0;
     std::size_t loadAt = path.size() - 1;
     for (std::size_t i = path.size() - 1; i-- > first;) {
-        const auto& instruction = decoded.at(path[i]);
+        const auto& instruction = Decode(path[i]);
         const auto& x86 = instruction.x86;
         if (baseReg == ~0u) {
             if (instruction.id == X86_INS_MOVSXD && x86.op_count == 2 && x86.operands[1].type == X86_OP_MEM && x86.operands[1].mem.scale == 4 &&
@@ -178,7 +178,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
     if (baseReg != ~0u) {
         std::set<unsigned> aliases{indexReg};
         for (std::size_t i = loadAt; i-- > first && !count && !aliases.empty();) {
-            const auto& instruction = decoded.at(path[i]);
+            const auto& instruction = Decode(path[i]);
             const auto& x86 = instruction.x86;
             const auto id = instruction.id;
             if (x86.op_count == 0 || x86.operands[0].type != X86_OP_REG) continue;
@@ -191,7 +191,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
                     break;
                 }
                 if (id == X86_INS_CMP) {
-                    const auto& next = decoded.at(path[i + 1]);
+                    const auto& next = Decode(path[i + 1]);
                     const auto branch = next.DirectTarget();
                     const bool exits = branch && (*branch < instruction.address || *branch > jump.address);
                     const bool exitsWhenAbove = next.id == X86_INS_JA || next.id == X86_INS_JAE;
@@ -213,7 +213,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         // Tables are 4-byte aligned; of several candidates, the closest one before the jump.
         std::uint64_t from = 0;
         for (const auto address : function) {
-            const auto found = tableLea(decoded.at(address));
+            const auto found = tableLea(Decode(address));
             if (!found || (*found & 3) != 0) continue;
             const bool before = address < jump.address, bestBefore = from < jump.address;
             const bool closer = !table || (before && !bestBefore) || (before == bestBefore && (before ? address > from : address < from));
@@ -1217,7 +1217,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     auto* prologue = NewBlock("entry");
     for (const auto address : addresses) blocks[address] = llvm::BasicBlock::Create(context, "x" + Hex(address - imageBegin), current);
     for (const auto address : addresses) {
-        const auto& instruction = decoded.at(address);
+        const auto& instruction = Decode(address);
         const auto target = instruction.DirectTarget();
         if (target && (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) && blocks.count(*target) != 0) branchTargets.insert(*target);
     }
@@ -1255,7 +1255,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     }
     builder.CreateBr(blocks.at(entry));
     for (const auto address : addresses) {
-        const auto& instruction = decoded.at(address);
+        const auto& instruction = Decode(address);
         auto* block = blocks.at(address);
         builder.SetInsertPoint(block);
         const auto keep = current->size();
@@ -1301,7 +1301,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
 
 bool Lifter::Impl::SetsFramePointer(const std::set<std::uint64_t>& addresses) const {
     for (const auto address : addresses) {
-        const auto& instruction = decoded.at(address);
+        const auto& instruction = Decode(address);
         if (instruction.size == 0 || instruction.x86.op_count != 2 || instruction.Op(0).type != X86_OP_REG || instruction.Op(0).reg != X86_REG_RBP) continue;
         if (instruction.id == X86_INS_MOV && instruction.Op(1).type == X86_OP_REG && instruction.Op(1).reg == X86_REG_RSP) return true;
         if (instruction.id == X86_INS_LEA && instruction.Op(1).mem.base == X86_REG_RSP && instruction.Op(1).mem.index == X86_REG_INVALID) return true;
@@ -1320,13 +1320,13 @@ void Lifter::Impl::FindBranchLoads(const std::set<std::uint64_t>& addresses) {
         return false;
     };
     for (std::size_t at = 0; at < order.size(); ++at) {
-        const auto& consumer = decoded.at(order[at]);
+        const auto& consumer = Decode(order[at]);
         if (ConditionOf(consumer.id) == Condition::None) continue;
         std::size_t setter = at;
         bool found = false;
         for (std::size_t back = 1; back <= 4 && back <= at; ++back) {
-            const auto& candidate = decoded.at(order[at - back]);
-            if (candidate.size == 0 || candidate.Next() != decoded.at(order[at - back + 1]).address) break;
+            const auto& candidate = Decode(order[at - back]);
+            if (candidate.size == 0 || candidate.Next() != Decode(order[at - back + 1]).address) break;
             if (candidate.x86.eflags & FlagBits) {
                 setter = at - back;
                 found = true;
@@ -1334,15 +1334,15 @@ void Lifter::Impl::FindBranchLoads(const std::set<std::uint64_t>& addresses) {
             }
         }
         if (!found) continue;
-        const auto& flags = decoded.at(order[setter]);
+        const auto& flags = Decode(order[setter]);
         if (memoryOperand(flags) && flags.id != X86_INS_LEA) branchLoads.insert(flags.address);
         for (unsigned i = 0; i < flags.x86.op_count; ++i) {
             if (flags.Op(i).type != X86_OP_REG) continue;
             const auto wanted = RegisterOf(flags.Op(i).reg);
             if (wanted.kind != Register::Gpr) continue;
             for (std::size_t back = 1; back <= 8 && back <= setter; ++back) {
-                const auto& source = decoded.at(order[setter - back]);
-                if (source.size == 0 || source.Next() != decoded.at(order[setter - back + 1]).address) break;
+                const auto& source = Decode(order[setter - back]);
+                if (source.size == 0 || source.Next() != Decode(order[setter - back + 1]).address) break;
                 if (source.x86.op_count == 0 || source.Op(0).type != X86_OP_REG) continue;
                 const auto written = RegisterOf(source.Op(0).reg);
                 if (written.kind != Register::Gpr || written.index != wanted.index) continue;
@@ -1831,6 +1831,7 @@ void Lifter::Discover() {
         const auto address = pending.front();
         pending.pop_front();
         if (lifter.functions.count(address) == 0) lifter.Explore(address, pending);
+        if (lifter.decoded.size() > lifter.DecodeCacheLimit) lifter.decoded.clear();
     }
     stats.functions = lifter.functions.size();
     for (const auto& [entry, addresses] : lifter.functions) stats.largest.emplace_back(addresses.size(), entry - lifter.imageBegin);
@@ -1881,14 +1882,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
             ++index;
         }
     }
-    if (sharded) {
-        std::set<std::uint64_t> needed;
-        for (const auto entry : owned) needed.insert(lifter.functions.at(entry).begin(), lifter.functions.at(entry).end());
-        for (auto it = lifter.decoded.begin(); it != lifter.decoded.end();) {
-            if (needed.count(it->first) == 0) it = lifter.decoded.erase(it);
-            else ++it;
-        }
-    }
+    lifter.decoded.clear();
     auto* functionType = llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false);
     for (const auto& [entry, addresses] : lifter.functions) {
         const auto linkage = sharded ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
@@ -1920,9 +1914,10 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
         }
         if (censusOnly) {
             if (!lifter.functionSetsFrame) ++stats.functionsWithoutFrame;
-            for (const auto address : addresses) lifter.Census(lifter.decoded.at(address), stats);
+            for (const auto address : addresses) lifter.Census(lifter.Decode(address), stats);
             lifter.lifted.at(entry)->deleteBody();
         }
+        if (lifter.decoded.size() > lifter.DecodeCacheLimit) lifter.decoded.clear();
     }
     if (censusOnly) {
         lifter.module = nullptr;

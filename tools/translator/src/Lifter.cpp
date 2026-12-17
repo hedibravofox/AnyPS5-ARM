@@ -682,7 +682,22 @@ void Lifter::Impl::BitTest(const Instruction& instruction) {
     const auto id = instruction.id;
     const auto bits = instruction.Bits(0);
     llvm::Value* offset = Read(instruction, 1, bits);
-    if (instruction.Prefixed(X86_PREFIX_LOCK)) throw Unsupported{"lock " + instruction.mnemonic};
+    if (instruction.Prefixed(X86_PREFIX_LOCK)) {
+        if (!instruction.Memory(0) || id == X86_INS_BT) throw Unsupported{"lock " + instruction.mnemonic};
+        auto* position = instruction.Op(1).type == X86_OP_REG ? Resize(offset, 64, true) : builder.CreateAnd(Resize(offset, 64), builder.getInt64(bits - 1));
+        auto* address = builder.CreateAdd(Address(instruction, instruction.Op(0).mem), builder.CreateAShr(position, 3));
+        auto* mask = builder.CreateShl(builder.getInt8(1), Resize(builder.CreateAnd(position, builder.getInt64(7)), 8));
+        llvm::AtomicRMWInst::BinOp operation = llvm::AtomicRMWInst::Xor;
+        llvm::Value* operand = mask;
+        if (id == X86_INS_BTS) operation = llvm::AtomicRMWInst::Or;
+        if (id == X86_INS_BTR) {
+            operation = llvm::AtomicRMWInst::And;
+            operand = builder.CreateNot(mask);
+        }
+        auto* old = builder.CreateAtomicRMW(operation, Pointer(address), operand, llvm::Align(1), llvm::AtomicOrdering::SequentiallyConsistent);
+        SetFlag(Cf, builder.CreateICmpNE(builder.CreateAnd(old, mask), builder.getInt8(0)));
+        return;
+    }
     auto apply = [&](llvm::Value* value, llvm::Value* position) -> llvm::Value* {
         auto* mask = builder.CreateShl(llvm::ConstantInt::get(value->getType(), 1), position);
         SetFlag(Cf, builder.CreateICmpNE(builder.CreateAnd(value, mask), llvm::ConstantInt::get(value->getType(), 0)));

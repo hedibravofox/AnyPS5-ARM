@@ -143,7 +143,7 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
             auto* fsw = Load(builder.getInt16Ty(), offset(2));
             builder.CreateStore(fsw, Field(StateLayout::Fsw));
             builder.CreateStore(builder.CreateAnd(builder.CreateZExt(builder.CreateLShr(fsw, 11), builder.getInt32Ty()), builder.getInt32(7)), Field(StateLayout::X87Top));
-            builder.CreateStore(Load(builder.getInt32Ty(), offset(24)), Field(StateLayout::Mxcsr));
+            SetMxcsr(Load(builder.getInt32Ty(), offset(24)));
             for (unsigned i = 0; i < 8; ++i) SetSt(i, X87LoadReal(offset(32 + 16 * i), 10));
             for (unsigned i = 0; i < 16; ++i) builder.CreateStore(Load(Int(128), offset(160 + 16 * i)), Field(StateLayout::Ymm + i * 32));
         }

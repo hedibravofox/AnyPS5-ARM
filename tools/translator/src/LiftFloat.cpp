@@ -4,7 +4,6 @@
 
 // Floating-point SSE/AVX instructions: scalar and packed arithmetic, comparisons, conversions and the
 // scalar moves. Scalar forms replace the low lane of the first source and keep its other lanes.
-// MXCSR rounding control is not modelled: conversions that round use round-to-nearest-even.
 
 namespace Translator {
 
@@ -146,10 +145,9 @@ bool Lifter::Impl::EmitVectorFloat(const Instruction& instruction) {
         return true;
     }
     if ((scalar || packed) && (stem == "round")) {
-        // Bit 2 selects the MXCSR rounding mode, which is taken as round-to-nearest-even.
         const auto control = Immediate(instruction);
-        const auto mode = (control & 4) != 0 ? 0 : control & 3;
-        const auto id = mode == 0 ? llvm::Intrinsic::roundeven : mode == 1 ? llvm::Intrinsic::floor : mode == 2 ? llvm::Intrinsic::ceil : llvm::Intrinsic::trunc;
+        const auto mode = (control & 4) != 0 ? 4 : control & 3;
+        const auto id = mode == 4 ? llvm::Intrinsic::rint : mode == 0 ? llvm::Intrinsic::roundeven : mode == 1 ? llvm::Intrinsic::floor : mode == 2 ? llvm::Intrinsic::ceil : llvm::Intrinsic::trunc;
         if (scalar) {
             auto* base = vex ? Read(instruction, 1) : Read(instruction, 0);
             auto* value = scalarOf(vex ? 2 : 1, elementBits, element);
@@ -244,7 +242,7 @@ bool Lifter::Impl::EmitVectorFloat(const Instruction& instruction) {
         llvm::Type* type = single ? builder.getFloatTy() : builder.getDoubleTy();
         const unsigned bits = instruction.Bits(0);
         llvm::Value* value = scalarOf(1, single ? 32 : 64, type);
-        if (!truncate) value = builder.CreateUnaryIntrinsic(llvm::Intrinsic::roundeven, value);
+        if (!truncate) value = builder.CreateUnaryIntrinsic(llvm::Intrinsic::rint, value);
         // Out of range and NaN give the "integer indefinite" value, INT_MIN.
         auto* converted = builder.CreateIntrinsic(llvm::Intrinsic::fptosi_sat, {Int(bits), type}, {value});
         const double limit = std::ldexp(1.0, static_cast<int>(bits) - 1);
@@ -268,7 +266,7 @@ bool Lifter::Impl::EmitVectorFloat(const Instruction& instruction) {
         if (from == "dq") result = builder.CreateSIToFP(source, target);
         else if (to == "dq") {
             llvm::Value* value = source;
-            if (op[3] != 't') value = builder.CreateUnaryIntrinsic(llvm::Intrinsic::roundeven, value);
+            if (op[3] != 't') value = builder.CreateUnaryIntrinsic(llvm::Intrinsic::rint, value);
             auto* converted = builder.CreateIntrinsic(llvm::Intrinsic::fptosi_sat, {target, source->getType()}, {value});
             auto* limit = llvm::ConstantFP::get(source->getType(), 2147483648.0);
             auto* inRange = builder.CreateAnd(builder.CreateFCmpOGE(value, llvm::ConstantFP::get(source->getType(), -2147483648.0)), builder.CreateFCmpOLT(value, limit));

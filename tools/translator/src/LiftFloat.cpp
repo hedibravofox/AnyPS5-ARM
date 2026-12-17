@@ -93,6 +93,25 @@ bool Lifter::Impl::EmitVectorFloat(const Instruction& instruction) {
         }
         return true;
     }
+    if (packed && vex && (StartsWith(op, "fmaddsub") || StartsWith(op, "fmsubadd")) && op.size() >= 13) {
+        const std::string form = op.substr(8, 3);
+        if (form != "132" && form != "213" && form != "231") return false;
+        const bool subtractEven = StartsWith(op, "fmaddsub");
+        auto* a = Lanes(Read(instruction, 0), element);
+        auto* b = Lanes(Read(instruction, 1), element);
+        auto* c = Lanes(Read(instruction, 2), element);
+        llvm::Value *x = nullptr, *y = nullptr, *z = nullptr;
+        if (form == "132") x = a, y = c, z = b;
+        else if (form == "213") x = b, y = a, z = c;
+        else x = b, y = c, z = a;
+        const unsigned count = llvm::cast<llvm::FixedVectorType>(z->getType())->getNumElements();
+        auto* negated = builder.CreateFNeg(z);
+        std::vector<int> pick;
+        for (unsigned i = 0; i < count; ++i) pick.push_back(static_cast<int>(((i % 2 == 0) == subtractEven) ? count + i : i));
+        auto* addend = builder.CreateShuffleVector(z, negated, pick);
+        write(Flat(builder.CreateIntrinsic(llvm::Intrinsic::fma, {x->getType()}, {x, y, addend})));
+        return true;
+    }
     // FMA3: vfmadd132 a, b, c = a*c + b; 213 = b*a + c; 231 = b*c + a. msub subtracts the addend,
     // nmadd negates the product, nmsub both. Fused, like the hardware.
     if ((scalar || packed) && vex && (StartsWith(op, "fmadd") || StartsWith(op, "fmsub") || StartsWith(op, "fnmadd") || StartsWith(op, "fnmsub")) &&

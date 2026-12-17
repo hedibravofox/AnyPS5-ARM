@@ -433,14 +433,35 @@ llvm::Value* Lifter::Impl::Pop() {
 // The guest return address goes on the guest stack; the callee's ret pops it. Translated calls nest
 // native frames, so guest code that rewrites its return address is not supported.
 void Lifter::Impl::CallGuest(std::uint64_t target, std::uint64_t returnAddress) {
+    auto* rspAfter = Gpr64(Rsp);
     Push(Host(returnAddress));
-    if (const auto found = lifted.find(target); found != lifted.end()) builder.CreateCall(found->second, {state});
-    else builder.CreateCall(callRuntime, {state, Host(target)});
+    if (const auto found = lifted.find(target); found != lifted.end()) EmitGuestCall(found->second, {state}, rspAfter);
+    else EmitGuestCall(callRuntime, {state, Host(target)}, rspAfter);
 }
 
 void Lifter::Impl::CallIndirect(llvm::Value* target, std::uint64_t returnAddress) {
+    auto* rspAfter = Gpr64(Rsp);
     Push(Host(returnAddress));
-    builder.CreateCall(callRuntime, {state, target});
+    EmitGuestCall(callRuntime, {state, target}, rspAfter);
+}
+
+void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter) {
+    if (!unwinds) {
+        builder.CreateCall(callee, arguments);
+        return;
+    }
+    auto* returned = NewBlock("returned");
+    auto* unwound = NewBlock("unwound");
+    builder.CreateInvoke(callee, returned, unwound, arguments);
+    {
+        llvm::IRBuilderBase::InsertPointGuard guard(builder);
+        builder.SetInsertPoint(unwound);
+        auto* pad = builder.CreateLandingPad(llvm::StructType::get(context, {builder.getPtrTy(), builder.getInt32Ty()}), 1);
+        pad->addClause(llvm::ConstantPointerNull::get(builder.getPtrTy()));
+        auto* landing = builder.CreateCall(unwindCatchRuntime, {builder.CreateExtractValue(pad, 0), rspAfter});
+        JumpIndirect(landing);
+    }
+    builder.SetInsertPoint(returned);
 }
 
 // A jump out of the function: the callee returns to this function's caller, which is a call
@@ -1132,6 +1153,8 @@ void Lifter::Impl::Discard(llvm::BasicBlock* block, std::size_t keepBlocks) {
 void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats) {
     current = lifted.at(entry);
     currentEntry = entry;
+    unwinds = landingPadFunctions.count(entry) != 0;
+    if (unwinds) current->setPersonalityFn(personality);
     state = current->getArg(0);
     blocks.clear();
     branchTargets.clear();
@@ -1718,7 +1741,9 @@ void Lifter::Discover() {
     for (const auto& [start, end] : lifter.unwindRanges) lifter.unwindStarts.insert(start);
     for (const auto& [start, pads] : landingPads) {
         for (const auto pad : pads) {
-            if (elf.InExecutable(pad)) lifter.interiorTargets[start].insert(pad);
+            if (!elf.InExecutable(pad)) continue;
+            lifter.interiorTargets[start].insert(pad);
+            lifter.landingPadFunctions.insert(start);
         }
         stats.landingPads += pads.size();
     }
@@ -1767,6 +1792,8 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& builder = lifter.builder;
     auto* ptr = builder.getPtrTy();
     lifter.callRuntime = module->getOrInsertFunction("aps5_call", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    lifter.unwindCatchRuntime = module->getOrInsertFunction("aps5_guest_unwind_catch", llvm::FunctionType::get(builder.getInt64Ty(), {ptr, builder.getInt64Ty()}, false));
+    lifter.personality = llvm::cast<llvm::Function>(module->getOrInsertFunction("__gxx_personality_v0", llvm::FunctionType::get(builder.getInt32Ty(), true)).getCallee());
     lifter.cpuidRuntime = module->getOrInsertFunction("aps5_cpuid", llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false));
     for (auto* callee : {&lifter.trapRuntime, &lifter.unsupportedRuntime}) {
         const char* name = callee == &lifter.trapRuntime ? "aps5_trap" : "aps5_unsupported";

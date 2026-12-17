@@ -316,6 +316,7 @@ llvm::Value* Lifter::Impl::Address(const Instruction& instruction, const x86_op_
             auto* index = builder.CreateMul(Resize(ReadRegister(memory.index), 64), builder.getInt64(static_cast<std::uint64_t>(memory.scale)));
             address = builder.CreateAdd(address, index);
         }
+        if (instruction.x86.addr_size == 4) address = builder.CreateZExt(builder.CreateTrunc(address, builder.getInt32Ty()), builder.getInt64Ty());
     }
     if (segment && memory.segment == X86_REG_FS) address = builder.CreateAdd(address, builder.CreateLoad(builder.getInt64Ty(), Field(StateLayout::FsBase)));
     if (segment && memory.segment == X86_REG_GS) address = builder.CreateAdd(address, builder.CreateLoad(builder.getInt64Ty(), Field(StateLayout::GsBase)));

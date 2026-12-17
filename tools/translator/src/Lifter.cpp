@@ -710,11 +710,15 @@ void Lifter::Impl::BitScan(const Instruction& instruction) {
     auto* zero = builder.CreateICmpEQ(source, Const(bits, 0));
     switch (id) {
     case X86_INS_BSF: case X86_INS_BSR: {
-        // A zero source leaves the destination unchanged (as the hardware does).
         llvm::Value* index = nullptr;
         if (id == X86_INS_BSF) index = builder.CreateBinaryIntrinsic(llvm::Intrinsic::cttz, source, builder.getFalse());
         else index = builder.CreateSub(Const(bits, bits - 1), builder.CreateBinaryIntrinsic(llvm::Intrinsic::ctlz, source, builder.getFalse()));
-        Write(instruction, 0, builder.CreateSelect(zero, Read(instruction, 0), index));
+        if (bits == 32) {
+            const auto destination = RegisterOf(instruction.Op(0).reg).index;
+            SetGpr64(destination, builder.CreateSelect(zero, Gpr64(destination), Resize(index, 64)));
+        } else {
+            Write(instruction, 0, builder.CreateSelect(zero, Read(instruction, 0), index));
+        }
         SetFlag(Zf, zero);
         return;
     }

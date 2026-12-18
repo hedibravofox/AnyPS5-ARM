@@ -1,6 +1,5 @@
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import operator
@@ -28,7 +27,7 @@ CACHE = cache_directory(os.environ)
 ROWS_PER_DISPATCH = 1024
 DEFAULT_LDS = 4096
 MAX_LDS = 65536
-RUNTIMES = ("hsa", "hip", "vulkan")
+RUNTIMES = ("hsa", "vulkan")
 HSA_IDENTITY_KEYS = ("name", "vendor", "product", "chip_id", "asic_revision", "compute_units")
 
 
@@ -45,14 +44,6 @@ def vulkan_runner():
         sys.exit("HW_ORACLE_RUNTIME=vulkan needs HW_ORACLE_VULKAN_RUNNER to name the agc_oracle_runner executable "
                  "(cmake --build build --target agc_oracle_runner)")
     return path
-
-
-@cache
-def hip_runtime():
-    spec = importlib.util.spec_from_file_location("oracle_hip", HERE / "oracle_hip.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def rocm_root():
@@ -148,8 +139,6 @@ def hsa_identity(binary, visible_devices):
 def target():
     if os.environ.get("HW_ORACLE_TARGET"):
         return os.environ["HW_ORACLE_TARGET"]
-    if runtime() == "hip":
-        return hip_runtime().target()
     if runtime() == "vulkan":
         sys.exit("HW_ORACLE_TARGET must name the assembly target (for example gfx1036) when HW_ORACLE_RUNTIME=vulkan")
     return detected_target(oracle(), os.environ.get("ROCR_VISIBLE_DEVICES"))
@@ -191,9 +180,6 @@ def assemble(body, work, wave64, *, ieee, denorm32, denorm16, dx10_clamp, round3
                        ("@FP16_OVERFLOW@", str(int(fp16_overflow))), ("@LDS@", str(lds)), ("@BODY@", body)):
         text = text.replace(key, value)
     (work / "k.s").write_text(text, encoding="utf-8")
-    if runtime() == "hip":
-        (work / "k.co").write_bytes(hip_runtime().assemble(text.encode("utf-8"), assembly_target, wave64))
-        return work / "k.co"
     subprocess.run([tool("clang"), "-x", "assembler", "-target", "amdgcn-amd-amdhsa", f"-mcpu={assembly_target}", *(["-mwavefrontsize64"] if wave64 else []), "-c", str(work / "k.s"), "-o", str(work / "k.o")], check=True, stdout=sys.stderr)
     subprocess.run([tool("ld.lld"), "-m", "elf64_amdgpu", "-shared", str(work / "k.o"), "-o", str(work / "k.co")], check=True, stdout=sys.stderr)
     return work / "k.co"
@@ -236,13 +222,10 @@ def run(body, rows, extra=b"", wave64=False, coarse=False, *, ieee, denorm32, de
             if extra and len(padded) > rows_per_dispatch:
                 payload += bytes((rows_per_dispatch - len(chunk)) * 16)
             payload += extra
-            if runtime() == "hip":
-                data = hip_runtime().dispatch(Path(code).read_bytes(), len(chunk), payload, 16, coarse)
-            else:
-                (work / "in.bin").write_bytes(payload)
-                (work / "out.bin").unlink(missing_ok=True)
-                subprocess.run([runner if runtime() == "vulkan" else oracle(), str(code), str(len(chunk)), str(work / "in.bin"), str(work / "out.bin"), "16"], check=True, env=env, stdout=sys.stderr)
-                data = (work / "out.bin").read_bytes()
+            (work / "in.bin").write_bytes(payload)
+            (work / "out.bin").unlink(missing_ok=True)
+            subprocess.run([runner if runtime() == "vulkan" else oracle(), str(code), str(len(chunk)), str(work / "in.bin"), str(work / "out.bin"), "16"], check=True, env=env, stdout=sys.stderr)
+            data = (work / "out.bin").read_bytes()
             expected = len(chunk) * 64
             if len(data) != expected:
                 raise ValueError(f"Oracle output size: expected {expected} bytes, got {len(data)}")

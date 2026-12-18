@@ -26,7 +26,6 @@
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libkernel/KernelErrors.hpp"
 #include "prx/libkernel/Pthread/include/Pthread.hpp"
 #include "prx/libkernel/File/include/DirectoryDescriptor.hpp"
@@ -175,13 +174,6 @@ std::int64_t CopyLinkTarget(const std::string& target, char* buffer, std::size_t
     return static_cast<std::int64_t>(count);
 }
 
-std::filesystem::path HostLongPath(const std::filesystem::path& native) {
-    std::error_code error;
-    auto verbatim = NativeVerbatimPath_nid_no_patch(native, error);
-    if (error || !verbatim.native().starts_with(std::filesystem::path(R"(\\?\)").native())) return native;
-    return verbatim;
-}
-
 bool DirectoryIsEmpty(const std::filesystem::path& directory, std::error_code& error) {
     return std::filesystem::is_empty(directory, error);
 }
@@ -257,14 +249,12 @@ int SymbolicLinkLimitError(const std::filesystem::path& native, bool followLast,
 std::int64_t ReadNativeLink(const std::filesystem::path& requested, char* buffer, std::size_t size) {
     auto resolved = requested;
     if (const int error = SymbolicLinkLimitError(requested, false, &resolved)) return Fail(error);
-    const auto native = HostLongPath(requested);
-    resolved = HostLongPath(resolved);
     std::error_code error;
     const auto status = std::filesystem::symlink_status(resolved, error);
     if (error)
-        return Fail(error == std::errc::no_such_file_or_directory && HasNonDirectoryPrefix(native) ? GuestEnotdir : GuestError(error));
+        return Fail(error == std::errc::no_such_file_or_directory && HasNonDirectoryPrefix(requested) ? GuestEnotdir : GuestError(error));
     if (status.type() == std::filesystem::file_type::not_found)
-        return Fail(HasNonDirectoryPrefix(native) ? GuestEnotdir : GuestEnoent);
+        return Fail(HasNonDirectoryPrefix(requested) ? GuestEnotdir : GuestEnoent);
     if (!std::filesystem::is_symlink(status)) return Fail(GuestEinval);
     const auto target = std::filesystem::read_symlink(resolved, error).generic_string();
     if (error) return Fail(GuestError(error));
@@ -1026,8 +1016,6 @@ int APS5_VABI unlinkat_nid_postfix(int fd, const char* path, int flag) {
                   std::filesystem::path(reinterpret_cast<const char8_t*>(copy.c_str()));
     const bool trailingSlash = !native.has_filename() && native.has_relative_path();
     while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
-    const auto recorded = native;
-    native = HostLongPath(native);
     std::error_code statusError;
     const auto symlinkStatus = std::filesystem::symlink_status(native, statusError);
     if (IsDotOrDotDot(copy.c_str())) return static_cast<int>(Fail(GuestEinval));
@@ -1059,7 +1047,7 @@ int APS5_VABI unlinkat_nid_postfix(int fd, const char* path, int flag) {
             return static_cast<int>(Fail(GuestError(std::error_code(nativeError, std::generic_category()))));
         }
     }
-    RecordWrittenPath_nid_no_patch(recorded);
+    RecordWrittenPath_nid_no_patch(native);
     return 0;
 }
 
@@ -1095,13 +1083,12 @@ int APS5_VABI renameat_nid_postfix(int oldfd, const char* from, int newfd, const
     const std::string_view fromView(fromCopy);
     const bool oldTrailingSlash = !fromView.empty() && fromView.back() == '/';
     while (!source.has_filename() && source.has_relative_path()) source = source.parent_path();
-    const auto hostSource = HostLongPath(source);
     std::error_code statusError;
-    const auto sourceStatus = std::filesystem::symlink_status(hostSource, statusError);
+    const auto sourceStatus = std::filesystem::symlink_status(source, statusError);
     if (statusError && statusError != std::errc::no_such_file_or_directory)
         return static_cast<int>(Fail(FilesystemError(statusError)));
     if (sourceStatus.type() == std::filesystem::file_type::not_found)
-        return static_cast<int>(Fail(HasNonDirectoryPrefix(hostSource) ? GuestEnotdir : GuestEnoent));
+        return static_cast<int>(Fail(HasNonDirectoryPrefix(source) ? GuestEnotdir : GuestEnoent));
     if (oldTrailingSlash && !std::filesystem::is_directory(sourceStatus)) return static_cast<int>(Fail(GuestEnotdir));
 
     if (const int error = CopyPath(to, toCopy)) return static_cast<int>(Fail(error));
@@ -1128,7 +1115,7 @@ int APS5_VABI renameat_nid_postfix(int oldfd, const char* from, int newfd, const
         !std::filesystem::is_directory(sourceStatus))
         return static_cast<int>(Fail(GuestEnotdir));
 
-    const int error = RenamePath(hostSource, HostLongPath(destination));
+    const int error = RenamePath(source, destination);
     if (error) return static_cast<int>(Fail(error));
     RecordWrittenPath_nid_no_patch(source);
     RecordWrittenPath_nid_no_patch(destination);

@@ -980,10 +980,6 @@ void BuildIdentitySurvivesTest() {
     Require(Contains(text, "\"contentVersion\": null") && Contains(text, "\"release\": null") && Contains(text, "\"commit\": \"0123456789abcdef"), "a four-number version was kept, or the commit was lost with it: " + text);
 }
 
-void JunctionTest() {
-    throw NotRun("junctions are a Windows feature");
-}
-
 void CommitWithHexNameTest() {
     RunReport::HostIdentifiers host;
     host.words = {"abc", "dead"};
@@ -1634,7 +1630,6 @@ int main(int argc, char** argv) {
         Run("lost-observation", LostObservationTest);
         Run("source-boundary", SourceBoundaryTest);
         Run("build-identity-survives", BuildIdentitySurvivesTest);
-        Run("junction", JunctionTest);
         Run("system-fields", SystemFieldsTest);
         Run("host-probe", HostProbeTest);
         Run("machine-field-canary", MachineFieldCanaryTest);

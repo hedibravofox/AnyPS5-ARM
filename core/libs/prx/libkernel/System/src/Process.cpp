@@ -20,7 +20,6 @@
 #include "SceTypes.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/General.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libc/include/HostExecutable.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/HostEntropy.hpp"
@@ -276,14 +275,9 @@ bool ExecProgramFound(std::string_view name, bool search, int& error, std::strin
         }
         const bool trailingSlash = !native.has_filename() && native.has_relative_path();
         while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
-        const auto verbatim = NativeVerbatimPath_nid_no_patch(native, probe);
-        if (probe) {
-            error = FilesystemError(probe);
-            return false;
-        }
-        const auto status = std::filesystem::status(verbatim, probe);
+        const auto status = std::filesystem::status(native, probe);
         if (status.type() == std::filesystem::file_type::not_found) {
-            error = NotFoundError_nid_no_patch(verbatim);
+            error = NotFoundError_nid_no_patch(native);
             return false;
         }
         if (probe) {
@@ -294,7 +288,7 @@ bool ExecProgramFound(std::string_view name, bool search, int& error, std::strin
             error = errnoNotDir;
             return false;
         }
-        if (!std::filesystem::is_regular_file(status) || !ExecutePermission_nid_no_patch(verbatim)) {
+        if (!std::filesystem::is_regular_file(status) || !ExecutePermission_nid_no_patch(native)) {
             error = errnoAccess;
             return false;
         }
@@ -317,9 +311,8 @@ bool ExecProgramFound(std::string_view name, bool search, int& error, std::strin
         std::error_code probe;
         if (ResolvePathError_nid_no_patch(candidate.c_str(), native) == 0) {
             while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
-            const auto verbatim = NativeVerbatimPath_nid_no_patch(native, probe);
-            if (!probe && std::filesystem::exists(verbatim, probe)) {
-                if (std::filesystem::is_regular_file(verbatim, probe) && ExecutePermission_nid_no_patch(verbatim)) return true;
+            if (std::filesystem::exists(native, probe)) {
+                if (std::filesystem::is_regular_file(native, probe) && ExecutePermission_nid_no_patch(native)) return true;
                 inaccessible = true;
             }
         }

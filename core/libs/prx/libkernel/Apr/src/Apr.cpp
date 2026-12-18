@@ -13,7 +13,6 @@
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/PreciseWait.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libkernel/Apr/include/AprCommandBuffer.hpp"
 #include "prx/libkernel/Apr/include/AmmPool.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
@@ -79,12 +78,6 @@ std::string _foldCase(std::string text) {
     return text;
 }
 
-std::filesystem::path _hostPath(const std::filesystem::path& path) {
-    std::error_code error;
-    auto verbatim = NativeVerbatimPath_nid_no_patch(path, error);
-    return error ? path : verbatim;
-}
-
 void _addListed(std::unordered_map<std::string, ListedFile>& files, std::filesystem::path name, std::uint64_t size) {
     auto [file, added] = files.try_emplace(_foldCase(name.string()), ListedFile{size, name});
     if (!added) file->second.ambiguous = true;
@@ -123,7 +116,7 @@ bool _fileSize(const std::filesystem::path& path, std::uint64_t& bytes) {
     if (_listedSize(path, bytes)) return true;
     // Not in the listing (created since, or an unusual name): ask the file system directly.
     std::error_code error;
-    if (!std::filesystem::is_regular_file(_hostPath(path), error)) return false;
+    if (!std::filesystem::is_regular_file(path, error)) return false;
     FileStat stat{};
     File::FillFileStat(path, &stat);
     bytes = static_cast<std::uint64_t>(stat.st_size);
@@ -332,11 +325,10 @@ int _readFile(const Apr::ReadFileCommand& command) {
         }
         return 0;
     }
-    const auto hostPath = _hostPath(file.path);
-    std::ifstream stream(hostPath, std::ios::binary);
+    std::ifstream stream(file.path, std::ios::binary);
     if (!stream) {
         std::error_code missing;
-        return failed(std::filesystem::exists(hostPath, missing) ? SCE_KERNEL_ERROR_EIO : SCE_KERNEL_ERROR_ENOENT, "cannot open the file");
+        return failed(std::filesystem::exists(file.path, missing) ? SCE_KERNEL_ERROR_EIO : SCE_KERNEL_ERROR_ENOENT, "cannot open the file");
     }
     stream.seekg(static_cast<std::streamoff>(command.offset));
     const GuestArena::HostWrite destination(reinterpret_cast<void*>(command.destination), command.size);
@@ -354,7 +346,7 @@ int _readFile(const Apr::ReadFileCommand& command) {
     }
     if (read != command.size) {
         std::error_code sizeError;
-        const auto fileSize = std::filesystem::file_size(hostPath, sizeError);
+        const auto fileSize = std::filesystem::file_size(file.path, sizeError);
         if (!stream.eof() || sizeError || command.offset + read < fileSize) return failed(SCE_KERNEL_ERROR_EIO, "the read came back short before the end of the file");
         if (trace) std::fprintf(stderr, "[apr] read of file %u SHORT: 0x%llx of 0x%llx at offset 0x%llx (rest zero-filled)\n", command.fileId, static_cast<unsigned long long>(read), static_cast<unsigned long long>(command.size), static_cast<unsigned long long>(command.offset));
         std::memset(reinterpret_cast<char*>(command.destination) + read, 0, static_cast<std::size_t>(command.size - read));

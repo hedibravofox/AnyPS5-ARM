@@ -6,7 +6,6 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/FileStream.hpp"
 #include "prx/libc/include/RenameDot.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libkernel/File/include/File.hpp"
 #include "prx/libkernel/File/include/FileFlags.hpp"
 #include "prx/libkernel/File/include/NativeStat.hpp"
@@ -278,188 +277,6 @@ static void TestRelinkedModuleNameCase() {
     std::filesystem::remove_all(root);
 }
 
-
-static void TestWindowsVerbatimPath() {
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("nul")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("NUL")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("con")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("CON")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("prn")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("PRN")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("aux")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("AUX")));
-    for (char digit = '1'; digit <= '9'; ++digit) {
-        Require(IsDosDeviceStem_nid_no_patch(std::string("com") + digit));
-        Require(IsDosDeviceStem_nid_no_patch(std::string("COM") + digit));
-        Require(IsDosDeviceStem_nid_no_patch(std::string("lpt") + digit));
-        Require(IsDosDeviceStem_nid_no_patch(std::string("LPT") + digit));
-    }
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("com\xC2\xB9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("COM\xC2\xB9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("com\xC2\xB2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("COM\xC2\xB2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("com\xC2\xB3")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("COM\xC2\xB3")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("lpt\xC2\xB9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("LPT\xC2\xB9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("lpt\xC2\xB2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("LPT\xC2\xB2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("lpt\xC2\xB3")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("LPT\xC2\xB3")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"com\u00b9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"COM\u00b9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"com\u00b2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"COM\u00b2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"com\u00b3")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"COM\u00b3")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"lpt\u00b9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"LPT\u00b9")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"lpt\u00b2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"LPT\u00b2")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"lpt\u00b3")));
-    Require(IsDosDeviceStem_nid_no_patch(std::wstring_view(L"LPT\u00b3")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("com\xC2\xB4")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::wstring_view(L"com\u00b4")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("conin$")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("CONIN$")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("conout$")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("CONOUT$")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("con. ")));
-    Require(IsDosDeviceStem_nid_no_patch(std::string_view("nul  ")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("null")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("conflict")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("auxiliary")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("com10")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("lpt10")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("regular")));
-    Require(!IsDosDeviceStem_nid_no_patch(std::string_view("clock$")));
-
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("nul")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("nul.txt")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("NUL.TXT")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("con.dat")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("aux.bin")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("com1.log")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("lpt9.out")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("conin$.txt")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("CONOUT$.dat")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("con .txt")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("file.")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("file ")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("name.txt.")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("name.txt ")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("...")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("com\xC2\xB9.txt")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("LPT\xC2\xB3.out")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::wstring_view(L"COM\u00b9.txt")));
-    Require(ComponentNeedsVerbatimPrefix_nid_no_patch(std::wstring_view(L"LPT\u00b3.log")));
-
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("")));
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view(".")));
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("..")));
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("regular.txt")));
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("file.nul")));
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view(".nul")));
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("null.txt")));
-    Require(!ComponentNeedsVerbatimPrefix_nid_no_patch(std::string_view("conflict.dat")));
-
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\title\nul)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\title\nul.txt)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\title\file.)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\title\file )")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\nul\save.dat)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\dir.\save.dat)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\dir \save.dat)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(\\server\share\nul)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(\\server\share\file.)")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:/games/title/nul")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:/games/title/file.")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("//server/share/nul")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:nul")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:file.")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:file ")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::wstring_view(L"COM\u00b9.txt")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::wstring_view(L"LPT\u00b3.log")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:/games/title/com\xC2\xB9.txt")));
-    Require(PathNeedsVerbatimPrefix_nid_no_patch(std::wstring_view(L"C:/games/title/COM\u00b9.txt")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(C:\games\title\file.txt)")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(\\server\share\file.txt)")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:/games/title/file.txt")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("//server/share/file.txt")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:file.txt")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("C:/games/title/com10.txt")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::wstring_view(L"C:/games/title/COM10.txt")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(\\?\C:\games\title\nul)")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view(R"(\\.\C:\games\title\nul)")));
-    Require(!PathNeedsVerbatimPrefix_nid_no_patch(std::string_view("//?/C:/games/title/nul")));
-
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string(R"(C:\games\title\nul)")) == R"(\\?\C:\games\title\nul)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string("C:/games/title/nul")) == R"(\\?\C:\games\title\nul)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string(R"(C:\games\title\file.)")) == R"(\\?\C:\games\title\file.)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string("C:/games/title/file.")) == R"(\\?\C:\games\title\file.)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string(R"(C:\games\title\file )")) == R"(\\?\C:\games\title\file )");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string(R"(\\server\share\nul)")) == R"(\\?\UNC\server\share\nul)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string("//server/share/nul")) == R"(\\?\UNC\server\share\nul)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string(R"(\\server\share\file.)")) == R"(\\?\UNC\server\share\file.)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string(R"(\\?\C:\games\title\nul)")) == R"(\\?\C:\games\title\nul)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string(R"(\\?\UNC\server\share\nul)")) == R"(\\?\UNC\server\share\nul)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::string("//?/C:/games/title/nul")) == R"(\\?\C:\games\title\nul)");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::wstring(L"C:\\games\\title\\nul")) == L"\\\\?\\C:\\games\\title\\nul");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::wstring(L"C:/games/title/nul")) == L"\\\\?\\C:\\games\\title\\nul");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::wstring(L"\\\\server\\share\\nul")) == L"\\\\?\\UNC\\server\\share\\nul");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::wstring(L"//server/share/nul")) == L"\\\\?\\UNC\\server\\share\\nul");
-    Require(FormatVerbatimWindowsPath_nid_no_patch(std::wstring(L"\\\\?\\C:\\games\\title\\nul")) == L"\\\\?\\C:\\games\\title\\nul");
-
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\file.txt)")) == R"(C:\games\title\file.txt)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\nul)")) == R"(\\?\C:\games\title\nul)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view("C:/games/title/nul")) == R"(\\?\C:\games\title\nul)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\con.dat)")) == R"(\\?\C:\games\title\con.dat)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\aux.bin)")) == R"(\\?\C:\games\title\aux.bin)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\com1.log)")) == R"(\\?\C:\games\title\com1.log)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\lpt9.out)")) == R"(\\?\C:\games\title\lpt9.out)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\file.)")) == R"(\\?\C:\games\title\file.)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view("C:/games/title/file.")) == R"(\\?\C:\games\title\file.)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\file )")) == R"(\\?\C:\games\title\file )");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(\\server\share\nul)")) == R"(\\?\UNC\server\share\nul)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view("//server/share/nul")) == R"(\\?\UNC\server\share\nul)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(\\server\share\file.)")) == R"(\\?\UNC\server\share\file.)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view("C:nul")) == R"(\\?\C:nul)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view("C:file.")) == R"(\\?\C:file.)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::wstring_view(L"COM\u00b9.txt")) == L"\\\\?\\COM\u00b9.txt");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::wstring_view(L"LPT\u00b3.log")) == L"\\\\?\\LPT\u00b3.log");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view("C:/games/title/com\xC2\xB9.txt")) == R"(\\?\C:\games\title\com)" "\xC2\xB9.txt");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::wstring_view(L"C:/games/title/COM\u00b9.txt")) == L"\\\\?\\C:\\games\\title\\COM\u00b9.txt");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\null.txt)")) == R"(C:\games\title\null.txt)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\file.nul)")) == R"(C:\games\title\file.nul)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(C:\games\title\com10.txt)")) == R"(C:\games\title\com10.txt)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(\\?\C:\games\title\nul)")) == R"(\\?\C:\games\title\nul)");
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(R"(\\?\UNC\server\share\nul)")) == R"(\\?\UNC\server\share\nul)");
-    const std::string path247 = "C:\\" + std::string(232, 'a') + "\\regular.txt";
-    Require(path247.size() == 247);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(path247)) == path247);
-    const std::string path248 = "C:\\" + std::string(233, 'a') + "\\regular.txt";
-    Require(path248.size() == 248);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(path248)) == R"(\\?\)" + path248);
-    const std::string path259 = "C:\\" + std::string(244, 'a') + "\\regular.txt";
-    Require(path259.size() == 259);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(path259)) == R"(\\?\)" + path259);
-    const std::string path260 = "C:\\" + std::string(245, 'a') + "\\regular.txt";
-    Require(path260.size() == 260);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(path260)) == R"(\\?\)" + path260);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(path248), WindowsMaxPathLength) == path248);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(path260), WindowsMaxPathLength) == R"(\\?\)" + path260);
-    const std::wstring wPath247 = L"C:\\" + std::wstring(232, L'a') + L"\\regular.txt";
-    Require(wPath247.size() == 247);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::wstring_view(wPath247)) == wPath247);
-    const std::wstring wPath248 = L"C:\\" + std::wstring(233, L'a') + L"\\regular.txt";
-    Require(wPath248.size() == 248);
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::wstring_view(wPath248)) == L"\\\\?\\" + wPath248);
-    const std::string longPath = "C:\\" + std::string(300, 'a') + "\\regular.txt";
-    Require(MakeVerbatimWindowsPathForTest_nid_no_patch(std::string_view(longPath)) == R"(\\?\)" + longPath);
-
-}
-
 #ifdef __linux__
 static int DirectoryOpens(int watch) {
     alignas(inotify_event) char buffer[4096];
@@ -597,7 +414,6 @@ int main() {
     TestParentTraversal();
     TestRelinkedModuleNames();
     TestRelinkedModuleNameCase();
-    TestWindowsVerbatimPath();
 #ifdef __linux__
     TestMissingPathListsDirectoryOnce();
 #endif

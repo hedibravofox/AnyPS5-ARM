@@ -5,7 +5,6 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libkernel/include/Api.hpp"
 
 #include <algorithm>
@@ -335,20 +334,18 @@ int GuestExecve_nid_no_patch(const char* path, char* const* argv, char* const* e
     const bool trailingSlash = !native.has_filename() && native.has_relative_path();
     while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
     std::error_code statusError;
-    const auto verbatim = NativeVerbatimPath_nid_no_patch(native, statusError);
-    if (statusError) return fail(FilesystemError(statusError));
-    const auto status = std::filesystem::status(verbatim, statusError);
-    if (status.type() == std::filesystem::file_type::not_found) return fail(NotFoundError_nid_no_patch(verbatim));
+    const auto status = std::filesystem::status(native, statusError);
+    if (status.type() == std::filesystem::file_type::not_found) return fail(NotFoundError_nid_no_patch(native));
 #ifdef __APPLE__
     // macOS limits a whole host path to 1024 bytes (PATH_MAX), so a guest path within the guest's
     // 1024 can be too long once the working directory is put in front of it. A component that is
     // missing before the host limit still makes the path missing, as the guest kernel's lookup finds.
     if (statusError == std::errc::filename_too_long) {
         std::filesystem::path prefix;
-        for (const auto& component : verbatim) {
+        for (const auto& component : native) {
             prefix /= component;
             std::error_code prefixError;
-            if (std::filesystem::status(prefix, prefixError).type() == std::filesystem::file_type::not_found) return fail(NotFoundError_nid_no_patch(verbatim));
+            if (std::filesystem::status(prefix, prefixError).type() == std::filesystem::file_type::not_found) return fail(NotFoundError_nid_no_patch(native));
             if (prefixError) break;
         }
     }
@@ -359,11 +356,11 @@ int GuestExecve_nid_no_patch(const char* path, char* const* argv, char* const* e
     const bool executable = (status.permissions() & execute) != std::filesystem::perms::none && std::filesystem::is_regular_file(status);
     if (!executable) return fail(GuestEacces);
     std::error_code sizeError;
-    const auto size = std::filesystem::file_size(verbatim, sizeError);
+    const auto size = std::filesystem::file_size(native, sizeError);
     if (sizeError) return fail(FilesystemError(sizeError));
     if (size == 0) return fail(GuestEnoexec);
-    if (!ExecutePermission_nid_no_patch(verbatim)) return fail(GuestEacces);
-    std::ifstream image(verbatim, std::ios::binary);
+    if (!ExecutePermission_nid_no_patch(native)) return fail(GuestEacces);
+    std::ifstream image(native, std::ios::binary);
     if (!image) return fail(GuestEacces);
     unsigned char header[4]{};
     image.read(reinterpret_cast<char*>(header), sizeof(header));
@@ -479,9 +476,7 @@ int GuestExecvpe_nid_no_patch(const char* name, char* const* argv, char* const* 
             if (const int resolved = ResolvePathError_nid_no_patch(candidate.c_str(), native)) return false;
             while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
             std::error_code lookupError;
-            const auto verbatim = NativeVerbatimPath_nid_no_patch(native, lookupError);
-            if (lookupError) return false;
-            const auto status = std::filesystem::status(verbatim, lookupError);
+            const auto status = std::filesystem::status(native, lookupError);
             if (lookupError || status.type() == std::filesystem::file_type::not_found) return false;
             if (refusal == GuestEacces) {
                 accessFailure = true;

@@ -8,7 +8,6 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/RenameDot.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
 #include "prx/libkernel/File/include/File.hpp"
@@ -1665,15 +1664,13 @@ static int KernelTruncate(const char* path, std::int64_t length) {
     std::filesystem::path native;
     if (const int error = ResolvePathError_nid_no_patch(path, native)) return SceKernelError(error);
     std::error_code error;
-    const auto verbatim = NativeVerbatimPath_nid_no_patch(native, error);
-    const auto& target = error ? native : verbatim;
-    const auto status = std::filesystem::status(target, error);
+    const auto status = std::filesystem::status(native, error);
     if (const int failure = PathLookupFailure(error)) return failure;
     if (!std::filesystem::exists(status)) {
         return SceErrorFromErrno(NotFoundError_nid_no_patch(native));
     }
     if (std::filesystem::is_directory(status)) return SceErrorFromErrno(GUEST_EISDIR);
-    if (const int failure = NativeTruncate(target, length)) {
+    if (const int failure = NativeTruncate(native, length)) {
         return SceErrorFromErrno(failure);
     }
     RecordWrittenPath_nid_no_patch(native);

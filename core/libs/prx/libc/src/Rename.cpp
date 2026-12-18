@@ -10,10 +10,6 @@
 #include <sys/stat.h>
 #endif
 
-static bool IsWindowsLink(const std::filesystem::path&) {
-    return false;
-}
-
 std::error_code RenameNative_nid_no_patch(const std::filesystem::path& source, const std::filesystem::path& destination, [[maybe_unused]] bool replacesExisting) {
     namespace fs = std::filesystem;
     std::error_code error;
@@ -58,7 +54,7 @@ static int RenamePath_nid_no_patch(const std::filesystem::path& source, const st
     if (error && error != std::errc::no_such_file_or_directory) return FilesystemError(error);
     if (sourceStatus.type() == fs::file_type::not_found) return GuestEnoent;
 
-    const bool sourceIsDirectory = fs::is_directory(sourceStatus) && !IsWindowsLink(actualSource);
+    const bool sourceIsDirectory = fs::is_directory(sourceStatus);
     fs::path strippedDest = actualDest;
     if (sourceIsDirectory) {
         while (!strippedDest.has_filename() && strippedDest != strippedDest.parent_path()) strippedDest = strippedDest.parent_path();
@@ -76,7 +72,7 @@ static int RenamePath_nid_no_patch(const std::filesystem::path& source, const st
     const auto destinationStatus = LinkStatus(checkedDest, error);
     if (error && error != std::errc::no_such_file_or_directory) return FilesystemError(error);
     const bool destinationExists = destinationStatus.type() != fs::file_type::not_found;
-    const bool destinationIsDirectory = destinationExists && fs::is_directory(destinationStatus) && !IsWindowsLink(checkedDest);
+    const bool destinationIsDirectory = destinationExists && fs::is_directory(destinationStatus);
     bool sameFile = false;
     if (destinationExists) {
         error.clear();

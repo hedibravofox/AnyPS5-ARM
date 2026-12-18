@@ -7,6 +7,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/IR/PassInstrumentation.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
@@ -18,6 +19,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <vector>
 #include <exception>
 #include <memory>
@@ -26,12 +28,58 @@
 
 namespace {
 
-void Optimize(llvm::Module& module, llvm::TargetMachine& machine) {
+struct PassTimer {
+    struct Running {
+        std::string function;
+        std::string pass;
+        std::chrono::steady_clock::time_point start;
+        bool parent = false;
+    };
+    std::vector<Running> stack;
+    std::size_t functionDepth = 0;
+    std::map<std::string, double> byFunction;
+    std::map<std::string, double> byPass;
+
+    void Begin(llvm::StringRef pass, llvm::Any ir) {
+        if (!stack.empty()) stack.back().parent = true;
+        Running running{{}, pass.str(), std::chrono::steady_clock::now()};
+        if (const auto* const* function = llvm::any_cast<const llvm::Function*>(&ir)) running.function = (*function)->getName().str();
+        if (!running.function.empty()) ++functionDepth;
+        stack.push_back(std::move(running));
+    }
+
+    void End() {
+        if (stack.empty()) return;
+        auto running = std::move(stack.back());
+        stack.pop_back();
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - running.start).count();
+        if (!running.function.empty() && --functionDepth == 0) byFunction[running.function] += seconds;
+        if (!running.parent) byPass[running.pass] += seconds;
+    }
+
+    static void Print(const char* title, const std::map<std::string, double>& totals, std::size_t limit) {
+        std::vector<std::pair<double, std::string>> sorted;
+        for (const auto& [name, seconds] : totals) sorted.emplace_back(seconds, name);
+        std::sort(sorted.rbegin(), sorted.rend());
+        double sum = 0;
+        for (const auto& [seconds, name] : sorted) sum += seconds;
+        std::fprintf(stderr, "timing %s: %.1f s over %zu\n", title, sum, sorted.size());
+        for (std::size_t i = 0; i < std::min(limit, sorted.size()); ++i) std::fprintf(stderr, "  %9.1f s %s\n", sorted[i].first, sorted[i].second.c_str());
+    }
+};
+
+void Optimize(llvm::Module& module, llvm::TargetMachine& machine, PassTimer* timer) {
     llvm::LoopAnalysisManager loops;
     llvm::FunctionAnalysisManager functions;
     llvm::CGSCCAnalysisManager cgscc;
     llvm::ModuleAnalysisManager modules;
-    llvm::PassBuilder builder(&machine);
+    llvm::PassInstrumentationCallbacks callbacks;
+    if (timer != nullptr) {
+        callbacks.registerBeforeNonSkippedPassCallback([timer](llvm::StringRef pass, llvm::Any ir) { timer->Begin(pass, ir); });
+        callbacks.registerAfterPassCallback([timer](llvm::StringRef, llvm::Any, const llvm::PreservedAnalyses&) { timer->End(); });
+        callbacks.registerAfterPassInvalidatedCallback([timer](llvm::StringRef, const llvm::PreservedAnalyses&) { timer->End(); });
+    }
+    llvm::PassBuilder builder(&machine, llvm::PipelineTuningOptions(), std::nullopt, timer != nullptr ? &callbacks : nullptr);
     builder.registerModuleAnalyses(modules);
     builder.registerCGSCCAnalyses(cgscc);
     builder.registerFunctionAnalyses(functions);
@@ -123,7 +171,11 @@ int Translate(int argc, char** argv) {
         std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(triple, "apple-m1", "", {}, llvm::Reloc::PIC_));
         module->setTargetTriple(triple);
         module->setDataLayout(machine->createDataLayout());
-        Optimize(*module, *machine);
+        const bool timing = std::getenv("APS5_TRANSLATOR_TIMING") != nullptr;
+        PassTimer timer;
+        const auto optimizing = std::chrono::steady_clock::now();
+        Optimize(*module, *machine, timing ? &timer : nullptr);
+        const auto optimized = std::chrono::steady_clock::now();
 
         std::error_code code;
         llvm::raw_fd_ostream output(argv[2], code, llvm::sys::fs::OF_None);
@@ -140,6 +192,12 @@ int Translate(int argc, char** argv) {
                 return 1;
             }
             passes.run(*module);
+        }
+        if (timing) {
+            auto since = [](auto from, auto to) { return std::chrono::duration<double>(to - from).count(); };
+            std::fprintf(stderr, "timing discover+lift %.1f s, optimize %.1f s, codegen %.1f s\n", since(started, optimizing), since(optimizing, optimized), since(optimized, std::chrono::steady_clock::now()));
+            PassTimer::Print("optimized functions", timer.byFunction, 25);
+            PassTimer::Print("passes", timer.byPass, 25);
         }
 
         const auto& stats = lifter.Stats();

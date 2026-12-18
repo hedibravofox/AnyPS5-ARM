@@ -642,6 +642,8 @@ void aps5_call(GuestState* state, std::uint64_t target) {
     state->gpr[Rsp] += 8;
 }
 
+constexpr std::uint64_t HostFrameReturn = 0xfffffffffffff000;
+
 // Called by aps5_enter: runs a translated function for a host caller on this thread's guest state.
 // A host function that guest code called keeps the guest's callee-saved registers and rsp, because
 // the nested guest function preserves them like any System V callee.
@@ -654,11 +656,12 @@ void aps5_enter_guest(EnterFrame* frame, void (*code)(GuestState*)) {
         std::memset(state->ymm[i] + 16, 0, 16);
     }
     const auto saved = state->gpr[Rsp];
-    // Below an interrupted guest frame's red zone; arguments 7 and 8 on the stack, then a return address.
-    auto rsp = ((saved - 128) & ~std::uint64_t(15)) - 16;
+    auto rsp = ((saved - 128) & ~std::uint64_t(15)) - 32;
     std::memcpy(reinterpret_cast<void*>(rsp), &frame->x[6], 16);
+    std::memcpy(reinterpret_cast<void*>(rsp + 16), &saved, 8);
     rsp -= 8;
-    std::memset(reinterpret_cast<void*>(rsp), 0, 8);
+    const std::uint64_t returnAddress = bridgedState == state ? HostFrameReturn : 0;
+    std::memcpy(reinterpret_cast<void*>(rsp), &returnAddress, 8);
     state->gpr[Rsp] = rsp;
     code(state);
     state->gpr[Rsp] = saved;
@@ -683,6 +686,15 @@ bool aps5_guest_unwind_capture(std::uint64_t* registers) {
     std::memcpy(&registers[16], reinterpret_cast<const void*>(rsp), 8);
     registers[7] = rsp + 8;
     return true;
+}
+
+bool aps5_guest_unwind_host_frame(std::uint64_t* registers) {
+    if (registers[16] != HostFrameReturn) return true;
+    std::uint64_t saved = 0;
+    std::memcpy(&saved, reinterpret_cast<const void*>(registers[7] + 16), 8);
+    std::memcpy(&registers[16], reinterpret_cast<const void*>(saved), 8);
+    registers[7] = saved + 8;
+    return registers[16] != 0;
 }
 
 [[noreturn]] void aps5_guest_unwind_resume(const std::uint64_t* registers) {

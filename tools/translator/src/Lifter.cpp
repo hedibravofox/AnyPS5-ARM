@@ -135,8 +135,9 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
 // position-independent tables as 32-bit offsets from the table:
 //     cmp idx, N-1; ja default; lea base, [rip+T]; movsxd t, [base + 4*idx]; add t, base; jmp t
 // The lea may be hoisted out of a loop, so it is also looked up in the rest of the function. Without
-// the bounds check, entries are taken while they land in executable code near the jump; an extra
-// target only costs translated code, it is never jumped to.
+// the bounds check, entries are taken while they land in executable code near the jump and come
+// before the next table the function takes the address of; an extra target only costs translated
+// code, it is never jumped to.
 std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function) {
     const auto& jump = Decode(path.back());
     const auto jumpReg = RegisterOf(jump.Op(0).reg).index;
@@ -228,7 +229,15 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         std::fprintf(stderr, "jump table at %llx: base reg %u index %u table %llx count %lld\n", (unsigned long long)jump.address, baseReg, indexReg,
                      (unsigned long long)table.value_or(0), count ? (long long)*count : -1ll);
     if (!table) return targets;
-    const std::uint64_t limit = count.value_or(256);
+    std::uint64_t limit = count.value_or(256);
+    if (!count) {
+        for (const auto address : function) {
+            const auto& instruction = Decode(address);
+            if (instruction.id != X86_INS_LEA || instruction.x86.operands[1].mem.base != X86_REG_RIP) continue;
+            const auto other = instruction.Next() + static_cast<std::uint64_t>(instruction.x86.operands[1].mem.disp);
+            if (other > *table && (other & 3) == 0 && !elf.InExecutable(other)) limit = std::min(limit, (other - *table) / 4);
+        }
+    }
     for (std::uint64_t i = 0; i < limit && i < 4096; ++i) {
         const auto* slot = elf.At(*table + i * 4, 4);
         if (slot == nullptr) break;

@@ -6,9 +6,10 @@ out=${3:?output directory}
 shards=${4:-12}
 mkdir -p "$out"
 start=$(date +%s)
+/usr/bin/time -l "$translator/aps5-translator" "$elf" "$out/discovery.bin" --discover > "$out/discovery.log" 2>&1
 pids=()
 for k in $(seq 0 $((shards - 1))); do
-    APS5_TRANSLATOR_SHARD=$k/$shards /usr/bin/time -l "$translator/aps5-translator" "$elf" "$out/shard$k.o" > "$out/shard$k.log" 2>&1 &
+    APS5_TRANSLATOR_DISCOVERY="$out/discovery.bin" APS5_TRANSLATOR_SHARD=$k/$shards /usr/bin/time -l "$translator/aps5-translator" "$elf" "$out/shard$k.o" > "$out/shard$k.log" 2>&1 &
     pids+=($!)
 done
 failed=0

@@ -87,7 +87,14 @@ int Translate(int argc, char** argv) {
             lifter.SetShard(std::stoul(text.substr(0, slash)), std::stoul(text.substr(slash + 1)));
         }
         const auto started = std::chrono::steady_clock::now();
-        lifter.Discover();
+        if (argc > 3 && std::string(argv[3]) == "--discover") {
+            lifter.Discover();
+            lifter.SaveDiscovery(argv[2]);
+            std::fprintf(stderr, "%.1f s: discovered %zu functions\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), lifter.Stats().functions);
+            return 0;
+        }
+        if (const char* discovery = std::getenv("APS5_TRANSLATOR_DISCOVERY")) lifter.LoadDiscovery(discovery);
+        else lifter.Discover();
         const auto discovered = std::chrono::steady_clock::now();
         if (census) {
             lifter.Lift(true);

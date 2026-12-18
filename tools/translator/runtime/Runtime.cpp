@@ -58,6 +58,13 @@ extern const std::uint64_t aps5_guest_function_count;
 extern const std::uint64_t aps5_guest_entry;
 extern const std::uint64_t aps5_guest_tls[4]; // image offset, file size, block size, alignment
 
+struct GuestFixup {
+    std::uint64_t offset;
+    const void* value;
+};
+[[gnu::weak]] extern const GuestFixup aps5_guest_fixups[1] = {};
+[[gnu::weak]] extern const std::uint64_t aps5_guest_fixup_count = 0;
+
 struct GuestModule {
     std::uint8_t* image;
     std::uint64_t size;
@@ -66,6 +73,8 @@ struct GuestModule {
     const std::uint64_t* initializers;
     std::uint64_t initializerCount;
     void* tls;
+    const GuestFixup* fixups;
+    std::uint64_t fixupCount;
 };
 __attribute__((weak)) extern const GuestModule* const aps5_guest_modules[1] = {nullptr};
 __attribute__((weak)) extern const std::uint64_t aps5_guest_module_count = 0;
@@ -958,6 +967,15 @@ void RemapZeroTail() {
     std::free(saved);
 }
 
+void ApplyFixups(std::uint8_t* image, const GuestFixup* fixups, std::uint64_t count) {
+    for (std::uint64_t i = 0; i < count; ++i) std::memcpy(image + fixups[i].offset, &fixups[i].value, sizeof(fixups[i].value));
+}
+
+void ApplyAllFixups() {
+    ApplyFixups(aps5_guest_image, aps5_guest_fixups, aps5_guest_fixup_count);
+    for (std::uint64_t i = 0; i < ModuleCount(); ++i) ApplyFixups(aps5_guest_modules[i]->image, aps5_guest_modules[i]->fixups, aps5_guest_modules[i]->fixupCount);
+}
+
 void InitializeModules() {
     using Register = void (*)(void*);
     using Initializer = int (*)(std::size_t, const void*, void*);
@@ -974,6 +992,7 @@ void InitializeModules() {
 
 int main(int argc, char** argv, char** envp) {
     RemapZeroTail();
+    ApplyAllFixups();
     InstallRedirect();
     InitializeModules();
     // The FreeBSD start block the guest entry receives: argc, argv[], NULL, envp[], NULL.

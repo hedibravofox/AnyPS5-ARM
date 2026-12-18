@@ -1408,6 +1408,15 @@ void Lifter::Impl::EmitImage(Statistics& stats) {
     std::vector<llvm::Type*> types;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> pieces; // offset, size; size 0 is a relocated slot
     std::uint64_t at = 0;
+    std::map<std::uint64_t, const Relocation*> unaligned;
+    for (auto it = slots.begin(); it != slots.end();) {
+        if (it->first % 8 == 0) {
+            ++it;
+            continue;
+        }
+        unaligned.insert(*it);
+        it = slots.erase(it);
+    }
     for (const auto& [offset, relocation] : slots) {
         if (offset < at) continue;
         if (offset > at) pieces.emplace_back(at, offset - at);
@@ -1430,9 +1439,19 @@ void Lifter::Impl::EmitImage(Statistics& stats) {
         else values.push_back(llvm::ConstantDataArray::get(context, llvm::ArrayRef<std::uint8_t>(begin, length)));
     }
     image->setInitializer(llvm::ConstantStruct::get(type, values));
+    if (!unaligned.empty()) {
+        auto* rowType = llvm::StructType::get(context, {builder.getInt64Ty(), builder.getPtrTy()});
+        std::vector<llvm::Constant*> rows;
+        for (const auto& [offset, relocation] : unaligned) rows.push_back(llvm::ConstantStruct::get(rowType, {builder.getInt64(offset), SlotValue(*relocation)}));
+        auto* tableType = llvm::ArrayType::get(rowType, rows.size());
+        fixups = new llvm::GlobalVariable(*module, tableType, true, llvm::GlobalValue::ExternalLinkage, llvm::ConstantArray::get(tableType, rows), GlobalName("aps5_guest_fixups"));
+        fixupCount = rows.size();
+        new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(fixupCount), GlobalName("aps5_guest_fixup_count"));
+    }
     std::uint64_t zeroTail = size;
     while (zeroTail > 0 && bytes[zeroTail - 1] == 0) --zeroTail;
     for (const auto& [offset, relocation] : slots) zeroTail = std::max<std::uint64_t>(zeroTail, offset + 8);
+    for (const auto& [offset, relocation] : unaligned) zeroTail = std::max<std::uint64_t>(zeroTail, offset + 8);
     new llvm::GlobalVariable(*module, builder.getInt64Ty(), true, llvm::GlobalValue::ExternalLinkage, builder.getInt64(zeroTail), GlobalName("aps5_guest_zero_tail"));
     std::uint64_t writable = size;
     for (const auto& segment : elf.Loads()) {
@@ -1540,9 +1559,10 @@ void Lifter::Impl::EmitModule() {
                                            GlobalName("aps5_guest_initializers"));
     auto* functions = module->getNamedGlobal(GlobalName("aps5_guest_functions"));
     auto* count = llvm::cast<llvm::GlobalVariable>(module->getNamedGlobal(GlobalName("aps5_guest_function_count")))->getInitializer();
-    auto* recordType = llvm::StructType::get(context, {ptr, i64, ptr, i64, ptr, i64, ptr});
+    auto* recordType = llvm::StructType::get(context, {ptr, i64, ptr, i64, ptr, i64, ptr, ptr, i64});
     auto* record = llvm::ConstantStruct::get(recordType, {image, builder.getInt64(elf.ImageEnd() - imageBegin), functions, count, inits, builder.getInt64(initializers.size()),
-                                                          tlsDescriptor != nullptr ? static_cast<llvm::Constant*>(tlsDescriptor) : llvm::ConstantPointerNull::get(ptr)});
+                                                          tlsDescriptor != nullptr ? static_cast<llvm::Constant*>(tlsDescriptor) : llvm::ConstantPointerNull::get(ptr),
+                                                          fixups != nullptr ? static_cast<llvm::Constant*>(fixups) : llvm::ConstantPointerNull::get(ptr), builder.getInt64(fixupCount)});
     new llvm::GlobalVariable(*module, recordType, true, llvm::GlobalValue::ExternalLinkage, record, "aps5_record_" + moduleName);
 }
 

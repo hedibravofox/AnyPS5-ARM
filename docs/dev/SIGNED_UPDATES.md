@@ -50,7 +50,7 @@ tools/release/verify.sh out                                          # what the 
 gh release create <tag> out/* ...                                    # SHA256SUMS + SHA256SUMS.sig included
 ```
 
-A release's files come from CI: pushing its `vX.Y.Z-arm` tag builds the Windows and Linux engine
+A release's files come from CI: pushing its `vX.Y.Z-arm` tag builds the Linux engine
 (`engine-toolkits.yml`, artifacts), and
 `gh workflow run engine-nightly.yml -R AnyTogether/AnyPS5-ARM -f release=vX.Y.Z-arm` builds
 `AnyPS5-macOS.zip` and `AnyPS5-toolkit-macos-X.Y.Z-arm.zip` at that tag (artifact
@@ -70,12 +70,12 @@ release's `SHA256SUMS` too.
 
 To add files to a release that is already signed, sign all of them again and replace both
 `SHA256SUMS` and `SHA256SUMS.sig`.
-The Windows and Linux engine archives AnyPS5 Desktop downloads are added this way; how they are
-built is in [WINDOWS_LINUX_ENGINE.md](WINDOWS_LINUX_ENGINE.md).
+The Linux engine archives AnyPS5 Desktop downloads are added this way; how they are
+built is in [LINUX_ENGINE.md](LINUX_ENGINE.md).
 
 ### Nightly builds from CI
 
-`.github/workflows/engine-nightly.yml` builds the Windows and Linux engine, `AnyPS5.app`
+`.github/workflows/engine-nightly.yml` builds the Linux engine, `AnyPS5.app`
 (`AnyPS5-macOS.zip`, signed ad hoc as the releases are) and the macOS engine toolkit
 (`AnyPS5-toolkit-macos-<version>.zip`) from main once a day when `core/`, `tools/macos/` or
 `mobile/` changed. The app and the toolkit carry the nightly's version, which the job checks
@@ -83,7 +83,7 @@ against `git describe`. It publishes them as one pre-release, once every build h
 (`v<next>-arm-nightly.<YYYYMMDD>.<n>`). CI has no key, so that pre-release comes out unsigned. The
 launchers refuse it until it is signed.
 
-When the macOS job fails, the pre-release goes out with the Windows and Linux engine alone, and
+When the macOS job fails, the pre-release goes out with the Linux engine alone, and
 re-running the failed job adds the Mac files. The next signing run then signs it over every file.
 The phone app is not built by CI: the APK would carry the runner's debug key, not the one the
 release Mac signs it with, and Android refuses it as an update. A nightly's phone app is the last
@@ -97,7 +97,7 @@ tools/release/sign_nightly.sh v0.2.31-arm-nightly.20261102.1   # the nightly's t
 
 It signs an upstream nightly the same way
 (`tools/release/sign_nightly.sh upstream-nightly.20261106.bf80054e7`; see
-[WINDOWS_LINUX_ENGINE.md](WINDOWS_LINUX_ENGINE.md)).
+[LINUX_ENGINE.md](LINUX_ENGINE.md)).
 
 AnyPS5 Desktop's own nightly launcher builds are signed the same way, with `-R`
 (`tools/release/sign_nightly.sh -R AnyTogether/AnyPS5-Desktop v0.1.21-nightly.20261109.1`). CI
@@ -122,7 +122,7 @@ tools/release/nightly_mac.sh --install    # the daily launchd agent
 It signs the newest AnyPS5-ARM nightly of today or yesterday, and the upstream nightlies and
 AnyPS5 Desktop nightlies of today or yesterday, unless `SHA256SUMS` already lists every file. For
 each it runs `sign_nightly.sh` and then `verify.sh --signature-only`. An AnyPS5-ARM nightly
-without the Mac files is signed as it is, for Windows and Linux. If the files come later, the next
+without the Mac files is signed as it is, for Linux. If the files come later, the next
 run signs it again.
 
 The signing scripts come from origin/main of a small clone of its own in
@@ -180,7 +180,7 @@ changed. The first signed launcher reaches them through that last unchecked upda
 - `pinenacl` (MIT, a TweetNaCl port, no dependencies) verifies. `package:cryptography` is
   Apache-2.0, which GPL-2.0-only code cannot take, and `pointycastle` has no Ed25519.
 - A `GitHubReleases` source with `signingKeys` (ours: `AnyTogether/AnyPS5-Desktop`, and
-  `AnyTogether/AnyPS5-ARM` for our Windows engine) gets the same treatment as above. Signed
+  `AnyTogether/AnyPS5-ARM` for our Linux engine) gets the same treatment as above. Signed
   downloads must match the signed sums, an unsigned release after 0.2.16 is refused, and an older
   unsigned one needs the user's OK (`allowUnsigned`).
 - Desktop's own updates (`LauncherUpdates`) must always be signed. Every Desktop version newer

@@ -2,7 +2,7 @@
 
 # 简介
 
-将可执行文件自动移植到 Linux 和 Windows 的工具。
+将可执行文件自动移植到 Linux 的工具。
 
 仅 relinker 的构建可在 macOS 上运行，包括 Apple silicon。
 

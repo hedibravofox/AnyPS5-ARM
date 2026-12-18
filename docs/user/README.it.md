@@ -2,7 +2,7 @@
 
 # Informazioni
 
-Strumento per il porting automatico di eseguibili su Linux e Windows.
+Strumento per il porting automatico di eseguibili su Linux.
 
 La compilazione del solo relinker funziona su macOS, inclusi i chip Apple Silicon.
 

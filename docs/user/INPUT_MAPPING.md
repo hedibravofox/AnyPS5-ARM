@@ -25,14 +25,7 @@ Supported actions are `Cross`, `Circle`, `Triangle`, `Square`, `L1`, `R1`, `L2`,
 
 If SDL sees a joystick but the game shows `NO CONTROLLER`, or the D-pad or buttons report the wrong inputs, supply an SDL2 mapping for the controller's GUID and operating system. USB and Bluetooth can use different mappings. Download `gamecontrollerdb.txt` from [SDL GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), or save the mapping line from SDL2's `controllermap` tool in a plain text file, including its `platform:` field.
 
-With `gamecontrollerdb.txt` beside the converted game, start the game from that directory. On Windows, the setting applies to programs launched from the same PowerShell session until it closes.
-
-```powershell
-$env:SDL_GAMECONTROLLERCONFIG_FILE = (Resolve-Path -LiteralPath '.\gamecontrollerdb.txt').Path
-.\app.exe
-```
-
-On Linux, set the variable for the game process.
+With `gamecontrollerdb.txt` beside the converted game, start the game from that directory. On Linux, set the variable for the game process.
 
 ```sh
 SDL_GAMECONTROLLERCONFIG_FILE="$PWD/gamecontrollerdb.txt" ./app.elf

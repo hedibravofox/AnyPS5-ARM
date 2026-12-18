@@ -1,9 +1,8 @@
-# Windows and Linux engine for AnyPS5 Desktop
+# Linux engine for AnyPS5 Desktop
 
 AnyPS5 Desktop (AnyTogether/AnyPS5-Desktop) can run games with AnyPS5-ARM's engine instead of
 upstream's. It looks for it on AnyPS5-ARM's releases, by name:
 
-    AnyPS5-toolkit-windows-<commit>.zip
     AnyPS5-toolkit-linux-<commit>.tar.gz   (first choice on Linux)
     AnyPS5-toolkit-linux-<commit>.zip
 
@@ -14,22 +13,21 @@ on a release for the launchers that already have it.
 
 Each archive is a whole toolkit folder:
 
-    relinker[.exe]
-    libs/            every patched .prx; on Windows also libgcc_s_seh-1.dll, libstdc++-6.dll,
-                     libwinpthread-1.dll, mimalloc.dll, mimalloc-redirect.dll; licenses/
+    relinker
+    libs/            every patched .prx; licenses/
     version.txt      arm-<commit>
 
 `tools/package_arm_toolkit.py` writes it from a build folder. It lets upstream's release packaging
 (`tools/package_release.py`, the one the Release workflow uses) collect and check the files, so a
 missing library stops it.
 
-Every AnyPS5-ARM release should carry both archives, built from the release's commit. The Mac
+Every AnyPS5-ARM release should carry the Linux archives, built from the release's commit. The Mac
 nightly script (`tools/macos/publish_nightly.sh`) cannot build them. The **Engine toolkits**
-workflow (`.github/workflows/engine-toolkits.yml`) builds both when a `v*-arm` tag is pushed (or
+workflow (`.github/workflows/engine-toolkits.yml`) builds them when a `v*-arm` tag is pushed (or
 by hand, `gh workflow run engine-toolkits.yml --ref <tag> -R AnyTogether/AnyPS5-ARM`), with the
 same toolchains as below, runs the online, remote pad, AppContent, UserService and power control
 tests, checks the Linux glibc floor and keeps the archives as the run's artifacts
-(`gh run download <run> -R AnyTogether/AnyPS5-ARM`). A Windows machine with WSL, as below, does
+(`gh run download <run> -R AnyTogether/AnyPS5-ARM`). An Ubuntu 22.04 machine, as below, does
 the same by hand. Either way the archives are added to the release afterwards, then the whole
 release is signed again on the release Mac.
 
@@ -39,7 +37,7 @@ Nightlies of main get them from the **Engine nightly** workflow
 last release). It calls the Engine toolkits workflow with the nightly's tag, so
 `relinker --version` names the nightly, and builds the macOS app and engine on a GitHub Mac (see
 [SIGNED_UPDATES.md](SIGNED_UPDATES.md)). Then it publishes an unsigned pre-release,
-`v<next>-arm-nightly.<YYYYMMDD>.<n>`, with `AnyPS5-toolkit-windows-<commit>.zip`,
+`v<next>-arm-nightly.<YYYYMMDD>.<n>`, with
 `AnyPS5-toolkit-linux-<commit>.zip`, `AnyPS5-toolkit-linux-<commit>.tar.gz`, `AnyPS5-macOS.zip` and
 `AnyPS5-toolkit-macos-<version>.zip`. The release Mac signs it (`tools/release/nightly_mac.sh`, or
 `tools/release/sign_nightly.sh <tag>` by hand, see [SIGNED_UPDATES.md](SIGNED_UPDATES.md)). A run by hand
@@ -53,8 +51,8 @@ a schedule of its own and builds only when upstream's main moved since the last 
 `force` and `dry_run` as above). The Engine toolkits workflow builds it with `repository`: the
 same toolchains, the smoke tests upstream has of the set above (the log names the ones it lacks)
 and upstream's own release packaging, named after upstream's `git describe`. The pre-release,
-`upstream-nightly.<YYYYMMDD>.<9-digit upstream commit>`, carries `relinker-<describe>.exe`,
-`prx-windows-<describe>.zip`, `relinker-<describe>` and `prx-linux-<describe>.tar.gz`. Its tag
+`upstream-nightly.<YYYYMMDD>.<9-digit upstream commit>`, carries
+`relinker-<describe>` and `prx-linux-<describe>.tar.gz`. Its tag
 names a commit of its own with no parents, so `git describe` on main never finds it, and it is no
 version the launchers read: neither launcher offers it as an update, and the Mac's engine picker
 does not list it. AnyPS5 Desktop offers it in its engine settings on the Nightly update channel,
@@ -65,25 +63,7 @@ A release tag still builds its own archives. They cannot be taken from a nightly
 commit: the relinker carries `git describe` (`relinker --version`), which is the nightly's tag
 there and the release's tag here.
 
-## Windows (WinLibs GCC 15.2, the Release workflow's toolchain)
-
-WinLibs `15.2.0posix-14.0.0-ucrt-r7` unpacked so that `C:\dev\winlibs\mingw64\bin\g++.exe`
-exists, Git for Windows, Python 3 and CMake/Ninja (WinLibs has both). In PowerShell:
-
-```powershell
-$env:PATH = "C:\dev\winlibs\mingw64\bin;" + $env:PATH
-git clone --recurse-submodules https://github.com/AnyTogether/AnyPS5-ARM.git C:\dev\AnyPS5-ARM
-Set-Location C:\dev\AnyPS5-ARM
-git checkout <release commit>; git submodule update --init --recursive
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-cmake --build build --target relinker libs
-python tools\package_arm_toolkit.py --platform windows --build build --output C:\dev\dist
-```
-
-`ctest --test-dir build -R "online|remote_pad|guest_net_ctl"` checks the online bridge and the
-phone pad's Winsock code (build those test targets first, or `cmake --build build` for all).
-
-## Linux (WSL Ubuntu 22.04, GCC 12)
+## Linux (Ubuntu 22.04, GCC 12)
 
 Built on Ubuntu 22.04 so the engine asks for glibc 2.35 at most (AnyPS5 Desktop warns when a
 Linux engine needs a newer glibc than the system has) and for no newer libstdc++ than 22.04's

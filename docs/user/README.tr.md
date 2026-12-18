@@ -2,7 +2,7 @@
 
 # Hakkında
 
-Çalıştırılabilir dosyaları Linux ve Windows'a otomatik olarak taşıyan bir araç.
+Çalıştırılabilir dosyaları Linux'a otomatik olarak taşıyan bir araç.
 
 Yalnızca relinker'dan oluşan derleme macOS'ta da çalışır, Apple silicon dahil.
 

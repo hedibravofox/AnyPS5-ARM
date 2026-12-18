@@ -2,7 +2,7 @@
 
 # Über das Projekt
 
-Werkzeug zur automatischen Portierung ausführbarer Dateien auf Linux und Windows.
+Werkzeug zur automatischen Portierung ausführbarer Dateien auf Linux.
 
 Der Build, der nur den Relinker enthält, läuft auch unter macOS, einschließlich Apple Silicon.
 

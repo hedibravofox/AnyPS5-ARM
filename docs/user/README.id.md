@@ -2,7 +2,7 @@
 
 # Tentang
 
-Alat untuk memindahkan file executable secara otomatis ke Linux dan Windows.
+Alat untuk memindahkan file executable secara otomatis ke Linux.
 
 Build khusus relinker berjalan di macOS, termasuk Apple silicon.
 

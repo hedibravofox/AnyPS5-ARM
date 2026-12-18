@@ -2,7 +2,7 @@
 
 # À propos
 
-Outil de portage automatique d'exécutables vers Linux et Windows.
+Outil de portage automatique d'exécutables vers Linux.
 
 La compilation en mode relinker seul fonctionne sur macOS, y compris sur Apple silicon.
 

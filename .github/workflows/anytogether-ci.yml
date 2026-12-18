@@ -68,7 +68,7 @@ jobs:
   # ---------------------------------------------------------------- engine
 
   # The Linux engine that ships: built on Ubuntu 22.04 with GCC 12, so it asks for glibc 2.35 and
-  # GCC 12's libstdc++ at most (docs/dev/WINDOWS_LINUX_ENGINE.md).
+  # GCC 12's libstdc++ at most (docs/dev/LINUX_ENGINE.md).
   engine-linux:
     name: Engine (Linux build, Ubuntu 22.04, GCC 12)
     needs: eligibility

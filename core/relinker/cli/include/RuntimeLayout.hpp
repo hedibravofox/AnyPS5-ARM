@@ -12,15 +12,7 @@ namespace Cli {
 
 class RuntimeLayout {
 public:
-    static bool IncludesBundledLibraries(std::string_view runPath, bool windows) {
-        if (windows) {
-            std::string path(runPath);
-            std::replace(path.begin(), path.end(), '\\', '/');
-            if (path.starts_with("$ORIGIN/")) path.erase(0, 8);
-            const auto normalized = std::filesystem::path(path).lexically_normal();
-            return normalized == "libs" || normalized == "libs/";
-        }
-
+    static bool IncludesBundledLibraries(std::string_view runPath) {
         for (std::size_t begin = 0; begin < runPath.size();) {
             const auto end = std::min(runPath.find(':', begin), runPath.size());
             auto component = runPath.substr(begin, end - begin);

@@ -9,7 +9,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anyps5-help-") as directory:
         work = Path(directory)
         source = work / "missing.elf"
-        output = work / "existing.exe"
+        output = work / "existing.out"
         output.write_bytes(b"preserve this output")
 
         def run(*args):
@@ -43,9 +43,7 @@ def main():
         for args in [("--help", "--unknown"), ("--unknown", "--help")]:
             result = run(*args)
             assert result.returncode == 1 and "unknown option" in result.stderr
-        result = run("--help", "--windows-gui")
-        assert result.returncode == 1 and "requires --windows" in result.stderr
-        for name in ("--help", "--version", "--windows", "unused-filter=2", "--"):
+        for name in ("--help", "--version", "unused-filter=2", "--"):
             result = run("--skip-sce-module", "--", name, str(output))
             assert result.returncode == 2 and "Cannot open file" in result.stderr, result.stderr
             assert result.stdout == "", result.stdout

@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import struct
 import subprocess
 import sys
@@ -8,7 +7,7 @@ import tempfile
 from test_guest_intel_trampolines import PLAIN_SITE, guest_fixture, main_fixture
 from test_guest_module_directories import needed_libraries
 from test_guest_symbol_names import imported_symbols, module_symbols
-from test_windows_import_modules import executable
+from guest_import_fixtures import executable
 
 
 def guest_symbols(symbols, dependency=None):
@@ -56,16 +55,15 @@ def large_modules(count):
     }
 
 
-def convert(relinker, case, windows, modules, source=None):
+def convert(relinker, case, modules, source=None):
     directory = case / 'sce_module'
     directory.mkdir(parents=True)
     for name, image in modules.items():
         (directory / name).write_bytes(image)
     input_path = case / 'input.elf'
     input_path.write_bytes(main_fixture() if source is None else source)
-    output = case / ('output.exe' if windows else 'output.elf')
-    result = subprocess.run([str(relinker), *(['--windows'] if windows else []),
-                             str(input_path), str(output)], capture_output=True,
+    output = case / 'output.elf'
+    result = subprocess.run([str(relinker), str(input_path), str(output)], capture_output=True,
                             text=True, timeout=30)
     return result, output
 
@@ -75,52 +73,47 @@ def main():
     cases = 0
     with tempfile.TemporaryDirectory(prefix='anyps5-export-lookup-') as directory:
         work = Path(directory)
-        for windows in (False, True):
-            modules = large_modules(4096)
-            result, output = convert(relinker, work / f'large-{windows}', windows, modules,
-                                     executable('provider.prx', symbol='entry004095'))
-            assert result.returncode == 0, (result.stdout, result.stderr)
-            provider = output.parent / 'app0/sce_module/provider.prx.guest.prx'
-            consumer = output.parent / 'app0/sce_module/consumer.prx.guest.prx'
-            assert provider.is_file() and consumer.is_file()
-            if not windows:
-                names = {f'entry{index:06d}#guest' for index in range(4096)}
-                assert set(module_symbols(provider.read_bytes())) == names
-                assert set(module_symbols(consumer.read_bytes())) == names
-                assert needed_libraries(consumer.read_bytes()) == ['$ORIGIN/provider.prx.guest.prx']
-                assert imported_symbols(output.read_bytes()) == {'entry004095#guest'}
-            elif os.name == 'nt':
-                run = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
-                assert run.returncode == 42, (run.returncode, run.stdout, run.stderr)
+        modules = large_modules(4096)
+        result, output = convert(relinker, work / 'large', modules,
+                                 executable('provider.prx', symbol='entry004095'))
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        provider = output.parent / 'app0/sce_module/provider.prx.guest.prx'
+        consumer = output.parent / 'app0/sce_module/consumer.prx.guest.prx'
+        assert provider.is_file() and consumer.is_file()
+        names = {f'entry{index:06d}#guest' for index in range(4096)}
+        assert set(module_symbols(provider.read_bytes())) == names
+        assert set(module_symbols(consumer.read_bytes())) == names
+        assert needed_libraries(consumer.read_bytes()) == ['$ORIGIN/provider.prx.guest.prx']
+        assert imported_symbols(output.read_bytes()) == {'entry004095#guest'}
+        cases += 1
+        for label, exports, imports, error in (
+                ('object', [('entry', 0x11, 0, 1)], [('entry', 0x11, 0, 0)], None),
+                ('unspecified', [('entry', 0x12, 0, 1)], [('entry', 0x10, 0, 0)], None),
+                ('mismatch', [('entry', 0x11, 0, 1)], [('entry', 0x12, 0, 0)],
+                 'Guest import/export type mismatch: entry'),
+                ('filtered-first', [('entry', 0x12, 2, 1), ('entry', 0x11, 0, 1)],
+                 [('entry', 0x11, 0, 0)], None),
+                ('filtered-mismatch', [('entry', 0x12, 2, 1), ('entry', 0x11, 0, 1)],
+                 [('entry', 0x12, 0, 0)], 'Guest import/export type mismatch: entry'),
+                ('internal-first', [('entry', 0x12, 1, 1), ('entry', 0x11, 0, 1)],
+                 [('entry', 0x11, 0, 0)], None),
+                ('local-first', [('entry', 0x02, 0, 1), ('entry', 0x11, 0, 1)],
+                 [('entry', 0x11, 0, 0)], None),
+                ('duplicate-first', [('entry#A#A', 0x12, 0, 1), ('entry#B#A', 0x12, 0, 1)],
+                 [('entry', 0x12, 0, 0)], None),
+                ('duplicate-mismatch', [('entry#A#A', 0x12, 0, 1), ('entry#B#A', 0x12, 0, 1)],
+                 [('entry', 0x11, 0, 0)], 'Guest import/export type mismatch: entry'),
+                ('weak', [('entry', 0x22, 0, 1)], [('entry', 0x12, 0, 0)], None),
+                ('protected', [('entry', 0x12, 3, 1)], [('entry', 0x12, 0, 0)], None)):
+            result, _ = convert(relinker, work / label, {
+                'provider.prx': guest_symbols(exports),
+                'consumer.prx': guest_symbols(imports, 'provider.prx'),
+            })
+            if error:
+                assert result.returncode != 0 and error in result.stderr, (result.stdout, result.stderr)
+            else:
+                assert result.returncode == 0, (result.stdout, result.stderr)
             cases += 1
-            for label, exports, imports, error in (
-                    ('object', [('entry', 0x11, 0, 1)], [('entry', 0x11, 0, 0)], None),
-                    ('unspecified', [('entry', 0x12, 0, 1)], [('entry', 0x10, 0, 0)], None),
-                    ('mismatch', [('entry', 0x11, 0, 1)], [('entry', 0x12, 0, 0)],
-                     'Guest import/export type mismatch: entry'),
-                    ('filtered-first', [('entry', 0x12, 2, 1), ('entry', 0x11, 0, 1)],
-                     [('entry', 0x11, 0, 0)], None),
-                    ('filtered-mismatch', [('entry', 0x12, 2, 1), ('entry', 0x11, 0, 1)],
-                     [('entry', 0x12, 0, 0)], 'Guest import/export type mismatch: entry'),
-                    ('internal-first', [('entry', 0x12, 1, 1), ('entry', 0x11, 0, 1)],
-                     [('entry', 0x11, 0, 0)], None),
-                    ('local-first', [('entry', 0x02, 0, 1), ('entry', 0x11, 0, 1)],
-                     [('entry', 0x11, 0, 0)], None),
-                    ('duplicate-first', [('entry#A#A', 0x12, 0, 1), ('entry#B#A', 0x12, 0, 1)],
-                     [('entry', 0x12, 0, 0)], None),
-                    ('duplicate-mismatch', [('entry#A#A', 0x12, 0, 1), ('entry#B#A', 0x12, 0, 1)],
-                     [('entry', 0x11, 0, 0)], 'Guest import/export type mismatch: entry'),
-                    ('weak', [('entry', 0x22, 0, 1)], [('entry', 0x12, 0, 0)], None),
-                    ('protected', [('entry', 0x12, 3, 1)], [('entry', 0x12, 0, 0)], None)):
-                result, _ = convert(relinker, work / f'{label}-{windows}', windows, {
-                    'provider.prx': guest_symbols(exports),
-                    'consumer.prx': guest_symbols(imports, 'provider.prx'),
-                })
-                if error:
-                    assert result.returncode != 0 and error in result.stderr, (result.stdout, result.stderr)
-                else:
-                    assert result.returncode == 0, (result.stdout, result.stderr)
-                cases += 1
     print(f'{cases} guest export lookup cases passed')
 
 

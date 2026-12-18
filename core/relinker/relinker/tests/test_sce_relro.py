@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -81,7 +80,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anyps5-sce-relro-") as directory:
         work = Path(directory)
         for name, extra in (("standalone", standalone), ("covered", covered)):
-            for target, options in (("linux", []), ("windows", ["--windows"]), ("macos", ["--macos"])):
+            for target, options in (("linux", []), ("macos", ["--macos"])):
                 result, output = relink(relinker, work, f"{name}-{target}", fixture(extra), options)
                 assert result.returncode == 0, (name, target, result.stdout, result.stderr)
                 if target == "linux":
@@ -93,9 +92,6 @@ def main():
                     tags, _ = dynamic_strings(data)
                     start = file_offset(data, loads(data), tags[7])
                     assert [struct.unpack_from("<QQq", data, offset) for offset in range(start, start + tags[8], 24)] == [(DEFAULT_BASE + 0x1000, 8, DEFAULT_BASE + 0x210)], name
-                if target == "windows" and os.name == "nt":
-                    run = subprocess.run([str(output)], capture_output=True, timeout=20)
-                    assert run.returncode == 42, (name, run.returncode, run.stderr)
             for lifecycle in (False, True):
                 for level in (0, 1, 2):
                     case = f"{name}-filter-{level}-{'lifecycle' if lifecycle else 'relocations'}"
@@ -106,10 +102,9 @@ def main():
                     assert [entry["nid"] for entry in registry] == (["foo"] if lifecycle else []), (case, registry)
         for name, load in (("tail", (PT_LOAD, 6, 0x1000, 0x1000, 0x800, 0x800, 0x1000)),
                            ("head", (PT_LOAD, 6, 0x1800, 0x1800, 0x800, 0x800, 0x1000))):
-            for options in ([], ["--windows"]):
-                result, output = relink(relinker, work, f"partial-{name}", fixture([load, standalone[0]]), options)
-                assert result.returncode == 2 and "PT_SCE_RELRO partially overlaps a PT_LOAD segment" in result.stderr, (name, result.stderr)
-                assert not output.exists()
+            result, output = relink(relinker, work, f"partial-{name}", fixture([load, standalone[0]]), [])
+            assert result.returncode == 2 and "PT_SCE_RELRO partially overlaps a PT_LOAD segment" in result.stderr, (name, result.stderr)
+            assert not output.exists()
     print("PT_SCE_RELRO tests passed")
 
 

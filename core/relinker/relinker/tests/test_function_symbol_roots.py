@@ -8,18 +8,16 @@ from guest_import_fixtures import fixture_directory
 from test_guest_intel_trampolines import elf_loads, main_fixture
 from test_guest_module_directories import module_with_symbol
 from test_guest_module_directories import needed_libraries
-from test_guest_tls import static_tls_getter
+from guest_tls_fixtures import static_tls_getter
 from test_macos_output import MachO
 from test_macos_executable_exports import executable as exported_executable, exports
 from test_macos_tls_exports import guest as tls_export
-from test_tls_function_coverage import TLS_LOAD, add_alias, make_image, pe_bytes_at
-from test_windows_tls_protected_entries import make_image as entry_image
-from test_windows_executable_exports import fixture as windows_exported_executable, exports as windows_exports
+from tls_image_fixtures import TLS_LOAD, add_alias, make_image
+from tls_image_fixtures import make_entry_image as entry_image
 
 
-RUNNER = Path(__file__).with_name("windows_image_runner.py")
 RUNS_ON_HOST = sys.platform == "linux" and platform.machine() == "x86_64"
-TARGETS = ("linux", "windows", "macos")
+TARGETS = ("linux", "macos")
 
 
 def module_image(size, second=False):
@@ -88,7 +86,7 @@ def convert(relinker, work, name, target, image, module=False, roots=True, extra
         directory.mkdir()
         provider = directory / "provider.prx"
         provider.write_bytes(image)
-    output = case / ("output.exe" if target == "windows" else "output")
+    output = case / "output"
     options = [] if target == "linux" else [f"--{target}"]
     if not module:
         options.append("--skip-sce-module")
@@ -109,20 +107,9 @@ def convert(relinker, work, name, target, image, module=False, roots=True, extra
 def succeeded(run, artifact, target):
     assert run.returncode == 0, (artifact, run.returncode, run.stdout, run.stderr)
     data = artifact.read_bytes()
-    magic = {"linux": b"\x7fELF", "windows": b"MZ", "macos": bytes.fromhex("cf fa ed fe")}
+    magic = {"linux": b"\x7fELF", "macos": bytes.fromhex("cf fa ed fe")}
     assert data.startswith(magic[target]), artifact
     return data
-
-
-def execute_windows(artifact):
-    if sys.platform == "win32":
-        command = [str(artifact)]
-    elif RUNS_ON_HOST:
-        command = [sys.executable, str(RUNNER), str(artifact), "0x11200"]
-    else:
-        return
-    called = subprocess.run(command, capture_output=True, text=True, timeout=10)
-    assert called.returncode == 42, (artifact, called.returncode, called.stdout, called.stderr)
 
 
 def executable_cases(relinker, work, baseline):
@@ -139,11 +126,7 @@ def executable_cases(relinker, work, baseline):
                 continue
             run, artifact = convert(relinker, work, name, target, image)
             data = succeeded(run, artifact, target)
-            if target == "windows":
-                assert pe_bytes_at(data, 0x11240, 1) == b"\xe9"
-                assert pe_bytes_at(data, 0x11850, len(TLS_LOAD)) == TLS_LOAD
-                execute_windows(artifact)
-            elif target == "macos":
+            if target == "macos":
                 code = b"".join(data[begin:end] for begin, end in MachO(data).executable_ranges())
                 assert code.count(TLS_LOAD) == 1, (name, code.count(TLS_LOAD))
     image = exported_executable((("FixtureExport#A#B", 0x12, 0, 1, 0x210, 0x1000),))
@@ -155,23 +138,6 @@ def executable_cases(relinker, work, baseline):
         data = succeeded(run, artifact, "macos")
         base = MachO(data).segment("__ELF0")["vmaddr"]
         assert exports(data)["_FixtureExport"] == (0, base + 0x210 - 0x3F0000)
-    image = windows_exported_executable((("FixtureExport#A#B", 0x12, 0, 1, 0x4000, 0x10000),))
-    strict, artifact = convert(relinker, work, "export", "windows", image, roots=False)
-    assert strict.returncode == 2, (strict.returncode, strict.stderr)
-    assert not artifact.exists(), artifact
-    if not baseline:
-        run, artifact = convert(relinker, work, "export", "windows", image)
-        data = succeeded(run, artifact, "windows")
-        assert windows_exports(data) == {"FixtureExport": 0x10000}
-        assert pe_bytes_at(data, 0x10000, 6) == bytes.fromhex("b8 2a 00 00 00 c3")
-        for name, symbols, tls in (
-                ("export-data-range", (("FixtureData", 0x11, 0, 1, 0x4f00, 0x10000),), False),
-                ("export-tls-range", (("FixtureTls", 0x16, 0, 1, 60, 8),), True)):
-            image = windows_exported_executable(symbols, tls)
-            for roots in (False, True):
-                run, artifact = convert(relinker, work, name, "windows", image, roots=roots)
-                assert run.returncode == 2, (name, roots, run.returncode, run.stderr)
-                assert not artifact.exists(), artifact
         image = make_image("register", "symbol", extent=0x1000,
                            body=b"\xff\x25" + struct.pack("<i", 0x780 - 0x1246))
         struct.pack_into("<Q", image, 0x780, 0x3000)
@@ -182,16 +148,10 @@ def executable_cases(relinker, work, baseline):
         struct.pack_into("<IIQQQQQQ", image, 288, 1, 5, position, 0x3000, 0x3000, 0x1000, 0x1000, 0x1000)
         code = TLS_LOAD + bytes.fromhex("8b 40 f0 c3")
         image[position:position + len(code)] = code
-        for target in ("windows", "macos"):
-            run, artifact = convert(relinker, work, "cross-segment", target, image)
-            data = succeeded(run, artifact, target)
-            if target == "windows":
-                assert pe_bytes_at(data, 0x13000, 1) == b"\xe9"
-                if sys.platform == "win32":
-                    execute_windows(artifact)
-            else:
-                code = b"".join(data[begin:end] for begin, end in MachO(data).executable_ranges())
-                assert code.count(TLS_LOAD) == 1
+        run, artifact = convert(relinker, work, "cross-segment", "macos", image)
+        data = succeeded(run, artifact, "macos")
+        code = b"".join(data[begin:end] for begin, end in MachO(data).executable_ranges())
+        assert code.count(TLS_LOAD) == 1
 
 
 def module_cases(relinker, work, baseline):
@@ -232,9 +192,7 @@ def module_cases(relinker, work, baseline):
                 continue
             run, artifact = convert(relinker, work, name, target, image, module=True)
             data = succeeded(run, artifact, target)
-            if target == "windows":
-                assert pe_bytes_at(data, 0x10000, 1) == b"\xe9"
-            elif target == "macos":
+            if target == "macos":
                 code = b"".join(data[begin:end] for begin, end in MachO(data).executable_ranges())
                 assert TLS_LOAD not in code
 
@@ -307,10 +265,9 @@ def rejected_cases(relinker, work):
             assert not artifact.exists(), artifact
     image = make_image("register", "symbol")
     struct.pack_into("<Q", image, 24, 0x2000)
-    for target in ("windows", "macos"):
-        run, artifact = convert(relinker, work, "invalid-entry", target, image)
-        assert run.returncode == 2, (target, run.returncode, run.stderr)
-        assert not artifact.exists(), artifact
+    run, artifact = convert(relinker, work, "invalid-entry", "macos", image)
+    assert run.returncode == 2, (run.returncode, run.stderr)
+    assert not artifact.exists(), artifact
     truncated = make_image("register", "symbol", extent=0x1000,
                            body=b"\xe9" + struct.pack("<i", 0x1fff - 0x1245))
     truncated[0x1fff] = 0xb8
@@ -333,11 +290,10 @@ def rejected_cases(relinker, work):
     for name, image in (("oversized-fde", make_image("register", "unwind", extent=0x1000)),
                         ("truncated", truncated), ("fallthrough", fallthrough), ("outside", outside),
                         ("zero-tail", zero_tail), ("call-tail", call_tail), ("indirect", indirect)):
-        for target in ("windows", "macos"):
-            run, artifact = convert(relinker, work, name, target, image)
-            diagnostic = "Instruction truncated" if name in ("truncated", "zero-tail", "call-tail") else "Code analysis:"
-            assert run.returncode == 2 and diagnostic in run.stderr, (name, target, run.returncode, run.stderr)
-            assert not artifact.exists(), artifact
+        run, artifact = convert(relinker, work, name, "macos", image)
+        diagnostic = "Instruction truncated" if name in ("truncated", "zero-tail", "call-tail") else "Code analysis:"
+        assert run.returncode == 2 and diagnostic in run.stderr, (name, run.returncode, run.stderr)
+        assert not artifact.exists(), artifact
 
 
 def main():

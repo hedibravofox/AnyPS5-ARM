@@ -7,7 +7,7 @@ import tempfile
 
 from test_guest_intel_trampolines import main_fixture
 from test_guest_symbol_names import guest_module, importing_executable
-from test_windows_import_modules import consumer
+from test_guest_module_directories import consumer
 
 RELA = 0x900
 RELASZ = 0x668
@@ -30,16 +30,16 @@ def libc_module():
     return image
 
 
-def convert(relinker, case, options, sibling=True, registry=True):
+def convert(relinker, case, sibling=True, registry=True):
     (case / "sce_module").mkdir(parents=True)
     source = case / "input.elf"
-    source.write_bytes(main_fixture() if "--windows" in options else importing_executable(["AAAAAAAAAAA#A#A", "DDDDDDDDDDD#D#D"]))
+    source.write_bytes(importing_executable(["AAAAAAAAAAA#A#A", "DDDDDDDDDDD#D#D"]))
     (case / "sce_module" / "libc.prx").write_bytes(libc_module())
     if sibling:
         (case / "sce_module" / "other.prx").write_bytes(guest_module([("BBBBBBBBBBB#B#B", True), ("EEEEEEEEEEE", True)]))
     output = case / "output.elf"
-    result = subprocess.run([str(relinker), *(["--registry"] if registry else []), *options, str(source), str(output)], capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, (options, result.stdout, result.stderr)
+    result = subprocess.run([str(relinker), *(["--registry"] if registry else []), str(source), str(output)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, (result.stdout, result.stderr)
     return output
 
 
@@ -82,29 +82,27 @@ def main():
     relinker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="anyps5-guest-registry-") as directory:
         work = Path(directory)
-        for name, options in (("linux", []), ("windows", ["--windows"]), ("macos", ["--macos"])):
+        for name, options in (("linux", []), ("macos", ["--macos"])):
             for guest_owner in (False, True):
                 declared_imports(relinker, work / f"declared-{name}-{guest_owner}", options, guest_owner)
-        for name, options in (("linux", []), ("windows", ["--windows"])):
-            output = convert(relinker, work / name, options)
-            libc = read(output.parent / "output.libc.prx.guest.prx.registry.json")
-            assert libc == [entry("CCCCCCCCCCC", "0x2388"), entry("CCCCCCCCCCC", "0x2390")], (name, libc)
-            other = read(output.parent / "output.other.prx.guest.prx.registry.json")
-            assert other == [], (name, other)
-            assert read(output.with_suffix(".needed.json")) == []
-            assert read(output.parent / "output.libc.prx.guest.prx.needed.json") == []
-            main_nids = [item["nid"] for item in read(output.parent / "output.registry.json")]
-            expected = [] if options else ["AAAAAAAAAAA#A#A", "DDDDDDDDDDD#D#D"]
-            assert main_nids == expected, (name, main_nids)
+        output = convert(relinker, work / "linux")
+        libc = read(output.parent / "output.libc.prx.guest.prx.registry.json")
+        assert libc == [entry("CCCCCCCCCCC", "0x2388"), entry("CCCCCCCCCCC", "0x2390")], libc
+        other = read(output.parent / "output.other.prx.guest.prx.registry.json")
+        assert other == [], other
+        assert read(output.with_suffix(".needed.json")) == []
+        assert read(output.parent / "output.libc.prx.guest.prx.needed.json") == []
+        main_nids = [item["nid"] for item in read(output.parent / "output.registry.json")]
+        assert main_nids == ["AAAAAAAAAAA#A#A", "DDDDDDDDDDD#D#D"], main_nids
 
-            alone = convert(relinker, work / (name + "-alone"), options, sibling=False)
-            libc = read(alone.parent / "output.libc.prx.guest.prx.registry.json")
-            assert libc == [entry("BBBBBBBBBBB", "0x2380"), entry("CCCCCCCCCCC", "0x2388"), entry("CCCCCCCCCCC", "0x2390")], (name, libc)
+        alone = convert(relinker, work / "linux-alone", sibling=False)
+        libc = read(alone.parent / "output.libc.prx.guest.prx.registry.json")
+        assert libc == [entry("BBBBBBBBBBB", "0x2380"), entry("CCCCCCCCCCC", "0x2388"), entry("CCCCCCCCCCC", "0x2390")], libc
 
-            plain = convert(relinker, work / (name + "-plain"), options, registry=False)
-            written = sorted(path.name for path in plain.parent.glob("*.registry.json"))
-            assert written == [], (name, written)
-            assert list(plain.parent.glob("*.needed.json")) == [], name
+        plain = convert(relinker, work / "linux-plain", registry=False)
+        written = sorted(path.name for path in plain.parent.glob("*.registry.json"))
+        assert written == [], written
+        assert list(plain.parent.glob("*.needed.json")) == []
     print("Guest module registry tests passed")
 
 

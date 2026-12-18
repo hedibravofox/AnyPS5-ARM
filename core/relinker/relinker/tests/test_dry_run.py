@@ -64,29 +64,26 @@ def check_json_plan(result, target, counts, expected, text_result=None):
 
 
 def check_formats(relinker, root):
-    for target in ("linux", "windows", "macos"):
+    for target in ("linux", "macos"):
         case = root / target
         case.mkdir()
         source = case / "input-\u0622.elf"
         source.write_bytes(main_fixture())
         output = case / "absent" / "nested" / "output-\u0622-\U0001f680"
-        options = ["--windows", "--windows-diagnostics"] if target == "windows" else ["--macos"] if target == "macos" else []
+        options = ["--macos"] if target == "macos" else []
         command = [*options, "--skip-sce-module", "--registry", source, output]
         expected = [output, output.with_suffix(".registry.json"), output.with_suffix(".needed.json")]
-        if target == "windows":
-            expected.append(output.parent / "windows-diagnostics-imports.txt")
         result = run(relinker, case, command)
         check_plan(result, expected)
         kinds = {
             output: "executable",
             output.with_suffix(".registry.json"): "registry",
             output.with_suffix(".needed.json"): "needed-libraries",
-            output.parent / "windows-diagnostics-imports.txt": "windows-diagnostics",
         }
         expected_kinds = {path: kinds.get(path, "other") for path in expected}
         json_result = run(relinker, case, command, json_plan=True)
         check_json_plan(json_result, target, (1, 0, 0), expected_kinds, result)
-        if target == "linux" and os.name != "nt":
+        if target == "linux":
             escaped = output.with_name('output-"\\-\t')
             json_result = run(relinker, case, [*command[:-1], escaped], json_plan=True)
             check_json_plan(json_result, target, (1, 0, 0), {
@@ -99,17 +96,16 @@ def check_formats(relinker, root):
             path.write_bytes(b"existing output must survive")
         run(relinker, case, command)
         run(relinker, case, command, dry=False)
-        magic = b"MZ" if target == "windows" else b"\xcf\xfa\xed\xfe" if target == "macos" else b"\x7fELF"
+        magic = b"\xcf\xfa\xed\xfe" if target == "macos" else b"\x7fELF"
         assert output.read_bytes().startswith(magic)
-        assert not (case / "windows-diagnostics-imports.txt").exists()
         run(relinker, case, command)
         assert not list(case.rglob(".anyps5-output-identity-*"))
 
 
 def check_modules(relinker, root):
-    for target in ("linux", "windows", "macos"):
+    for target in ("linux", "macos"):
         case = root / target
-        command, paths, _ = prepare_secondary(case, target == "windows")
+        command, paths, _ = prepare_secondary(case)
         if target == "macos":
             command.insert(0, "--macos")
             paths.pop("desktop")
@@ -118,10 +114,6 @@ def check_modules(relinker, root):
         module_dir = paths["module"].parent
         module_dir.rmdir()
         module_dir.parent.rmdir()
-        if target == "windows":
-            output_directory = case / "out" / "nested"
-            paths = {kind: output_directory / path.relative_to(case) for kind, path in paths.items()}
-            command[-1] = paths["executable"]
         before_files = {path for path in case.rglob("*") if path.is_file()}
         result = run(relinker, case, command)
         check_plan(result, paths.values())
@@ -132,7 +124,7 @@ def check_modules(relinker, root):
             "secondary-one-registry": "registry", "secondary-two-registry": "registry",
             "needed": "needed-libraries", "module-needed": "needed-libraries",
             "secondary-one-needed": "needed-libraries", "secondary-two-needed": "needed-libraries",
-            "diagnostics": "windows-diagnostics", "icon": "desktop-icon", "desktop": "desktop-entry",
+            "icon": "desktop-icon", "desktop": "desktop-entry",
         }
         json_result = run(relinker, case, command, json_plan=True)
         check_json_plan(json_result, target, (3, 1, 0), {path: output_kinds.get(name, "other") for name, path in paths.items()}, result)
@@ -209,7 +201,7 @@ def check_failures(relinker, root):
     other = root / "other.bin"
     other.write_bytes(b"not an executable")
     run(relinker, root, ["--executable", "other.bin", source, output], code=2, error="FAIL:")
-    command, paths, _ = prepare_secondary(root / "collision", False)
+    command, paths, _ = prepare_secondary(root / "collision")
     os.link(paths["executable"].parent / "input.elf", paths["registry"])
     run(relinker, paths["executable"].parent, command, code=2, error="overwrite the input executable")
     paths["registry"].unlink()

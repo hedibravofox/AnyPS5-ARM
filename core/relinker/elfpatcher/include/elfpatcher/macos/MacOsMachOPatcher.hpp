@@ -26,7 +26,6 @@ public:
         std::uint64_t originalPltGotVaddr,
         const std::string& runPath,
         bool lazyBinding,
-        bool dependencyDiagnostics,
         const std::vector<Codegen::TrampolineSite>& trampolines
     ) override;
 

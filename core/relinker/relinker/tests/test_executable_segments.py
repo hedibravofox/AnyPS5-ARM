@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import json
 import struct
 import subprocess
@@ -40,12 +39,12 @@ def fixture(second_code: bytes, with_import: bool = False) -> bytearray:
 
 def run_case(relinker: Path, work: Path, name: str, args, code: bytes, with_import=False, trailing_data=b""):
     source = work / (name + ".elf")
-    output = work / (name + ".exe")
+    output = work / (name + ".out")
     image = fixture(code, with_import)
     end = 0x800 + len(code)
     image[end:end + len(trailing_data)] = trailing_data
     source.write_bytes(image)
-    result = subprocess.run([str(relinker), "--skip-sce-module", "--windows", *args,
+    result = subprocess.run([str(relinker), "--skip-sce-module", *args,
                              str(source), str(output)], capture_output=True,
                             text=True, timeout=20)
     return result, output
@@ -103,9 +102,6 @@ def main():
         second_code = b"\x90" * 16 + b"\xb8\x2a\x00\x00\x00\xc3"
         result, output = run_case(relinker, work, "execute", ["--skip-syscall-check"], second_code)
         assert result.returncode == 0 and output.exists(), (result.stdout, result.stderr)
-        if os.name == "nt":
-            executed = subprocess.run([str(output)], capture_output=True, timeout=20)
-            assert executed.returncode == 42, executed.returncode
 
         second_code = b"\x48\x8b\x05\xf9\xea\xff\xff" + b"\x90" * 9 + b"\xb8\x2a\x00\x00\x00\xc3"
         result, output = run_case(relinker, work, "preserve", ["unused-filter=1", "--registry"], second_code, True)
@@ -119,7 +115,7 @@ def main():
         result, output = run_case(relinker, work, "strict", ["unused-filter=2"], b"\x90\xc3")
         assert result.returncode == 2 and "multiple executable segments" in result.stderr and not output.exists(), result
 
-        image_targets = ([], ["--lazy-binding"], ["--linux-fixed-base", "0x400000"], ["--windows"], ["--macos"])
+        image_targets = ([], ["--lazy-binding"], ["--linux-fixed-base", "0x400000"], ["--macos"])
         for name, memory_size, targets in (("overlap-past-end", 0x10000000000000, image_targets[3:]),
                                            ("overlap-next", 0x1300, image_targets)):
             image = fixture(b"\x90\xc3")
@@ -206,13 +202,6 @@ def main():
         for options in image_targets:
             result, output = relink(aligned, options, "overlap-write-execute-aligned")
             assert result.returncode == 0 and output.exists(), (options, result.stdout, result.stderr)
-        result, windows = relink(aligned, ["--windows"], "overlap-write-execute-aligned-windows")
-        data = windows.read_bytes()
-        lfanew = struct.unpack_from("<I", data, 0x3c)[0]
-        table = lfanew + 24 + struct.unpack_from("<H", data, lfanew + 20)[0]
-        for index in range(struct.unpack_from("<H", data, lfanew + 6)[0]):
-            characteristics = struct.unpack_from("<I", data, table + index * 40 + 36)[0]
-            assert not (characteristics & 0x80000000 and characteristics & 0x20000000), (index, hex(characteristics))
 
         result, output = relink(fixture(b"\x90\xc3"), [], "no-overlap-control")
         assert result.returncode == 0 and output.exists(), (result.stdout, result.stderr)

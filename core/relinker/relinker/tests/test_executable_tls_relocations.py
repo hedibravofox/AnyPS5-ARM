@@ -2,17 +2,15 @@
 has them in its GOT. The Linux ELF keeps them dynamic and symbolless, with the variable's offset in the
 TLS block as the addend, for the dynamic loader to resolve against where it puts the block; a named one
 against a defined STT_TLS symbol is folded the same way, and one against an import stays named, typed
-STT_TLS. The Windows and macOS images resolve TPOFF64 and DTPOFF64 statically against their block,
-AlignUp(p_memsz, p_align) below the thread pointer. Both also resolve the executable's own DTPMOD64
-(symbol 0, addend 0) to the module word their TLS resolver reads: Windows writes the address of the
-module's PE `_tls_index` and rejects one inside the PT_TLS initialization template or crossing its
-boundary, as the guest module writer does, because that template is copied into `.gtls`; macOS writes the
-address of the image's `tlv_descriptor` and keeps the template in place, so no slot is rejected at the
-template's boundary. A macOS executable's `vNe1w4diLCs` import, libkernel's `__tls_get_addr`, is bound to
+STT_TLS. The macOS image resolves TPOFF64 and DTPOFF64 statically against its block,
+AlignUp(p_memsz, p_align) below the thread pointer. It also resolves the executable's own DTPMOD64
+(symbol 0, addend 0) to the module word its TLS resolver reads: the address of the image's
+`tlv_descriptor`, and keeps the template in place, so no slot is rejected at the template's boundary.
+A macOS executable's `vNe1w4diLCs` import, libkernel's `__tls_get_addr`, is bound to
 `Aps5GuestTlsGetAddr_nid_no_patch`, which reads that descriptor, as the guest module writer binds it.
 Every target rejects the link-time types GOT32, PLT32,
-GOTPCREL, 32S, GOTPCRELX and REX_GOTPCRELX, which glibc's ld.so does not apply; the Windows and macOS
-images also reject other types they cannot apply, such as PC32 and 32. Every target rejects a non-TLS
+GOTPCREL, 32S, GOTPCRELX and REX_GOTPCRELX, which glibc's ld.so does not apply; the macOS
+image also rejects other types it cannot apply, such as PC32 and 32. Every target rejects a non-TLS
 relocation against an STT_TLS symbol, defined or imported."""
 
 from pathlib import Path
@@ -23,13 +21,12 @@ import tempfile
 
 from test_linux_load_alignment import fixture
 from test_macos_output import MachO, rebases, uleb
-from test_tls_function_coverage import pe_bytes_at
 
 PT_LOAD = 1
 PT_TLS = 7
 DTPMOD64, DTPOFF64, TPOFF64, TPOFF32 = 16, 17, 18, 23
 LINK_TIME = {3: "got32", 4: "plt32", 9: "gotpcrel", 11: "32s", 41: "gotpcrelx", 42: "rex-gotpcrelx"}
-TARGETS = {(): "linux", ("--lazy-binding",): "lazy", ("--windows",): "windows", ("--macos",): "macos"}
+TARGETS = {(): "linux", ("--lazy-binding",): "lazy", ("--macos",): "macos"}
 TLS_MEMSZ, TLS_ALIGN = 0x24, 16
 TLS_BLOCK = 0x30
 DEFAULT_BASE = 0x400000
@@ -71,8 +68,7 @@ def image(relocations, tls=True, symbol_bytes=None, tls_memsz=TLS_MEMSZ):
 
 
 def needing(data):
-    """The image with DT_NEEDED libFunction.prx first in its dynamic table, which the Windows entry stub
-    requires to bind imports."""
+    """The image with DT_NEEDED libFunction.prx first in its dynamic table."""
     tags = [(1, LIBRARY_NAME)]
     for position in range(0x4800, 0x4900, 16):
         tags.append(struct.unpack_from("<qQ", data, position))
@@ -207,45 +203,6 @@ def macho_binds(data):
     return binds
 
 
-def pe_directories(pe):
-    """The image base and the data directory table of a PE32 or PE32+ image."""
-    header = struct.unpack_from("<I", pe, 0x3c)[0]
-    optional = header + 24
-    magic = struct.unpack_from("<H", pe, optional)[0]
-    if magic == 0x20b:
-        return struct.unpack_from("<Q", pe, optional + 24)[0], optional + 112
-    assert magic == 0x10b, hex(magic)
-    return struct.unpack_from("<I", pe, optional + 28)[0], optional + 96
-
-
-def pe_tls_index_address(pe):
-    """The virtual address of the module's `_tls_index` from the PE TLS directory."""
-    _, directories = pe_directories(pe)
-    address, size = struct.unpack_from("<II", pe, directories + 9 * 8)
-    assert address != 0 and size >= 40, "the Windows image must have a TLS directory"
-    return struct.unpack_from("<Q", pe_bytes_at(pe, address, 40), 16)[0]
-
-
-def pe_base_relocation_targets(pe):
-    """Every DIR64 target RVA of the PE base relocation table."""
-    _, directories = pe_directories(pe)
-    address, size = struct.unpack_from("<II", pe, directories + 5 * 8)
-    assert address != 0 and size != 0, "the Windows image must have base relocations"
-    data = pe_bytes_at(pe, address, size)
-    targets = set()
-    position = 0
-    while position + 8 <= len(data):
-        page, block = struct.unpack_from("<II", data, position)
-        if block < 8:
-            break
-        for entry in range(position + 8, position + block, 2):
-            value, = struct.unpack_from("<H", data, entry)
-            if value >> 12 == 10:
-                targets.add(page + (value & 0xfff))
-        position += block
-    return targets
-
-
 def main():
     relinker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="anyps5-exec-tls-") as directory:
@@ -288,23 +245,6 @@ def main():
                     assert result.returncode == 2 and "TLS symbol exceeds TLS segment" in result.stderr, (
                         target, value, size, result.returncode, result.stderr)
                     assert not output.exists()
-
-        result, output = relink(relinker, directory, "windows", image(local), "--windows")
-        assert result.returncode == 0, (result.stdout, result.stderr)
-        pe = output.read_bytes()
-        values = [struct.unpack("<q", pe_bytes_at(pe, 0x10000 + address, 8))[0] for address in (0x1000, 0x1008, 0x1010)]
-        assert values == [4 - TLS_BLOCK, 8, 0x12 - TLS_BLOCK], values
-
-        result, output = relink(relinker, directory, "windows-dtpmod",
-                                image([(0x1000, DTPMOD64, NULL, 0), (0x1028, DTPMOD64, TLS_SYMBOL, 0)]), "--windows")
-        assert result.returncode == 0 and output.exists(), (result.stdout, result.stderr)
-        pe = output.read_bytes()
-        image_base, _ = pe_directories(pe)
-        tls_index = pe_tls_index_address(pe)
-        assert pe_bytes_at(pe, tls_index - image_base, 4), "the TLS index must be mapped"
-        modules = [struct.unpack("<Q", pe_bytes_at(pe, 0x10000 + address, 8))[0] for address in (0x1000, 0x1028)]
-        assert modules == [tls_index, tls_index], [hex(value) for value in modules]
-        assert {0x10000 + 0x1000, 0x10000 + 0x1028} <= pe_base_relocation_targets(pe), "the module word needs a base relocation"
 
         result, output = relink(relinker, directory, "macos", image(local), "--macos")
         assert result.returncode == 0, (result.stdout, result.stderr)
@@ -372,30 +312,12 @@ def main():
             result, output = relink(relinker, directory, f"non-tls-{kind}-data", data)
             assert result.returncode == 0 and output.exists(), (kind, result.returncode, result.stderr)
 
-        bound = "Runtime-bound executable TLS template relocation is not supported"
         for target, kind in ((0x1800, 1), (0x1800, 6), (0x1804, 1), (0x17fc, 6)):
             data = needing(image([(target, kind, FUNCTION, 0)], symbol_bytes=120))
-            for flags in (("--windows",), ("--windows", "--lazy-binding")):
-                name = f"template-import-{target:x}-{kind}-{len(flags)}"
-                result, output = relink(relinker, directory, name, data, *flags)
-                assert result.returncode == 2 and f"FAIL: {bound} (offset {target:#x})" in result.stderr, (
-                    name, result.returncode, result.stderr)
-                assert not output.exists(), name
             for flags, label in (((), "linux"), (("--lazy-binding",), "lazy"), (("--macos",), "macos")):
                 name = f"template-import-{target:x}-{kind}-{label}"
                 result, output = relink(relinker, directory, name, data, *flags)
                 assert result.returncode == 0 and output.exists(), (name, result.returncode, result.stderr)
-        for target in (0x1100, 0x17f8, 0x1808):
-            data = needing(image([(target, 1, FUNCTION, 0)], symbol_bytes=120))
-            for flags in (("--windows",), ("--windows", "--lazy-binding")):
-                name = f"outside-template-import-{target:x}-{len(flags)}"
-                result, output = relink(relinker, directory, name, data, *flags)
-                assert result.returncode == 0 and output.exists(), (name, result.returncode, result.stderr)
-        for target in (0x17f8, 0x1808):
-            name = f"outside-template-dtpmod-{target:x}"
-            result, output = relink(relinker, directory, name, image([(target, DTPMOD64, NULL, 0)]), "--windows")
-            assert result.returncode == 0 and output.exists(), (name, result.returncode, result.stderr)
-
         failures = [
             ("tpoff32", [(0x1000, TPOFF32, NULL, 0)], True, (), "Unsupported relocation type 0x17"),
             ("tpoff32-invalid-sym", [(0x1000, TPOFF32, 0x1234, 0)], True, (), "Unsupported relocation type 0x17"),
@@ -403,15 +325,6 @@ def main():
             ("not-tls-symbol", [(0x1000, TPOFF64, DATA_SYMBOL, 0)], True, (), "not STT_TLS"),
             ("no-tls-segment", [(0x1000, TPOFF64, NULL, 0)], False, (), "without a non-empty PT_TLS segment"),
             ("dtpmod-addend", [(0x1000, DTPMOD64, NULL, 1)], True, (), "DTPMOD64 relocation has a nonzero addend"),
-            ("windows-dtpmod-in-template", [(0x1800, DTPMOD64, NULL, 0)], True, ("--windows",),
-             "Runtime-bound executable TLS template relocation is not supported"),
-            ("windows-dtpmod-crosses-template-start", [(0x17fc, DTPMOD64, NULL, 0)], True, ("--windows",),
-             "Executable relocation crosses the TLS template boundary"),
-            ("windows-dtpmod-crosses-template-end", [(0x1804, DTPMOD64, NULL, 0)], True, ("--windows",),
-             "Executable relocation crosses the TLS template boundary"),
-            ("windows-import", [(0x1000, TPOFF64, IMPORTED, 0)], True, ("--windows",), "Imported TLS relocation"),
-            ("windows-pc32", [(0x1000, 2, NULL, 0)], True, ("--windows",), "Relocation type 2 is not supported for this target"),
-            ("windows-32", [(0x1000, 10, NULL, 0)], True, ("--windows",), "Relocation type 10 is not supported for this target"),
             ("macos-pc32", [(0x1000, 2, NULL, 0)], True, ("--macos",), "Relocation type 2 is not supported for this target"),
             ("macos-32", [(0x1000, 10, NULL, 0)], True, ("--macos",), "Relocation type 10 is not supported for this target"),
             ("macos-import", [(0x1000, TPOFF64, IMPORTED, 0)], True, ("--macos",), "Imported TLS relocation"),

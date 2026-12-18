@@ -55,11 +55,6 @@ std::optional<CandidateHeader> TryReadCandidateHeader(const std::filesystem::pat
     return result;
 }
 
-std::string FoldedName(std::string name, const bool foldCase) {
-    if (foldCase) for (auto& character : name) if (character >= 'A' && character <= 'Z') character = static_cast<char>(character + ('a' - 'A'));
-    return name;
-}
-
 std::string_view ModuleStem(const std::string_view name) {
     return name.substr(0, name.size() - Domain::ModuleSuffix(name).size());
 }
@@ -146,11 +141,10 @@ NativeModules ReadModules(const std::filesystem::path& inputPath, const std::fil
     return result;
 }
 
-void ReportUnconvertedNeeded(const NativeModules& modules, const std::vector<std::string>& neededLibraries, const bool foldCase, std::ostream& out) {
+void ReportUnconvertedNeeded(const NativeModules& modules, const std::vector<std::string>& neededLibraries, std::ostream& out) {
     std::map<std::string, std::vector<std::string>> stems;
     for (const auto& name : neededLibraries) {
-        const auto folded = FoldedName(name, foldCase);
-        if (!Domain::ModuleSuffix(folded).empty()) stems[std::string(ModuleStem(folded))].push_back(name);
+        if (!Domain::ModuleSuffix(name).empty()) stems[std::string(ModuleStem(name))].push_back(name);
     }
     if (stems.empty()) return;
     struct Found {
@@ -161,7 +155,7 @@ void ReportUnconvertedNeeded(const NativeModules& modules, const std::vector<std
     std::vector<Found> found;
     std::error_code error;
     for (auto entry = std::filesystem::recursive_directory_iterator(modules.Root, std::filesystem::directory_options::skip_permission_denied, error); !error && entry != std::filesystem::recursive_directory_iterator(); entry.increment(error)) {
-        const auto filename = FoldedName(Io::Utf8Path(entry->path().filename()), foldCase);
+        const auto filename = Io::Utf8Path(entry->path().filename());
         if (Domain::ModuleSuffix(filename).empty()) continue;
         const auto stem = stems.find(std::string(ModuleStem(filename)));
         if (stem == stems.end()) continue;

@@ -67,7 +67,6 @@ def main():
         named_exe = Path(directory) / "linux.EXE"
         warning = subprocess.run([str(relinker), "--skip-sce-module", str(source), str(named_exe)], capture_output=True, text=True, timeout=20)
         assert warning.returncode == 0, (warning.stdout, warning.stderr)
-        assert "--windows was not specified" in warning.stderr, warning.stderr
         assert named_exe.read_bytes().startswith(b"\x7fELF"), "The filename must not select the output format"
 
         padded = fixture()

@@ -4,8 +4,8 @@ import sys
 import tempfile
 
 from test_guest_intel_trampolines import main_fixture
-from test_guest_tls import guest_with_tls
-from test_tls_function_coverage import TLS_LOAD, make_image
+from guest_tls_fixtures import guest_with_tls
+from tls_image_fixtures import TLS_LOAD, make_image
 
 
 TLS_INSTRUCTION = bytes.fromhex("64 8b 04 25 28 00 00 00")
@@ -17,13 +17,13 @@ def main():
         work = Path(directory) / "input with spaces"
         work.mkdir()
         source = work / "eboot.elf"
-        output = work / "output.exe"
+        output = work / "output"
 
         def check(input_path, offset, options):
-            result = subprocess.run([str(relinker), "--windows", *options, str(source), str(output)],
+            result = subprocess.run([str(relinker), "--macos", *options, str(source), str(output)],
                                     capture_output=True, text=True, encoding="utf-8", timeout=30)
             assert result.returncode == 2, result
-            assert "Unsupported Windows guest TLS instruction" in result.stderr, result.stderr
+            assert "Unsupported macOS guest TLS instruction" in result.stderr, result.stderr
             assert f"(bytes: {TLS_INSTRUCTION.hex(' ')})" in result.stderr, result.stderr
             assert f"(offset {offset:#x})" in result.stderr, result.stderr
             assert f"Input: {input_path}\n" in result.stderr, result.stderr

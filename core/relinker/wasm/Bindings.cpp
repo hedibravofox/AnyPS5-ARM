@@ -32,7 +32,7 @@ private:
 std::vector<std::uint8_t> ReadBytes(const emscripten::val& bytes, std::size_t& remaining) {
     if (!bytes.instanceof(emscripten::val::global("Uint8Array"))) throw std::invalid_argument("Expected Uint8Array input");
     const auto length = bytes["length"].as<std::size_t>();
-    if (length > remaining) throw std::invalid_argument("Executable, modules and icon exceed the 256 MiB conversion limit");
+    if (length > remaining) throw std::invalid_argument("Executable and modules exceed the 256 MiB conversion limit");
     remaining -= length;
     std::vector<std::uint8_t> result(length);
     if (length != 0) emscripten::val(emscripten::typed_memory_view(length, result.data())).call<void>("set", bytes);
@@ -47,7 +47,7 @@ emscripten::val Convert(const emscripten::val& request, const emscripten::val& c
     auto result = emscripten::val::object();
     try {
         const auto target = request["target"].as<std::string>();
-        if (target != "windows" && target != "linux") throw std::invalid_argument("Unknown target system");
+        if (target != "linux") throw std::invalid_argument("Unknown target system");
         const auto name = request["name"].as<std::string>();
         if (name.empty() || name.find_first_of("/\\") != std::string::npos || name == "." || name == "..") throw std::invalid_argument("Invalid executable name");
         std::size_t remaining = 256 * 1024 * 1024;
@@ -70,11 +70,8 @@ emscripten::val Convert(const emscripten::val& request, const emscripten::val& c
                  std::ranges::find(input.RuntimeDirectories, parent) == input.RuntimeDirectories.end())) throw std::invalid_argument("Invalid module path");
             input.Modules.push_back({Io::NativePath("/input") / path, ReadBytes(module["bytes"], remaining)});
         }
-        if (!request["icon"].isNull()) input.Icon = ReadBytes(request["icon"], remaining);
         Relinker::ConversionOptions options;
-        options.Target = target == "windows" ? Relinker::TargetSystem::Windows : Relinker::TargetSystem::Linux;
-        options.WindowsGui = false;
-        options.WindowsDiagnostics = target == "windows";
+        options.Target = Relinker::TargetSystem::Linux;
         options.ToIntel = request["toIntel"].as<bool>();
         const auto patch = request["patch"];
         if (!patch.isUndefined()) {
@@ -93,7 +90,6 @@ emscripten::val Convert(const emscripten::val& request, const emscripten::val& c
             Relinker::GamePatch::MatchTargets(options.Patches, targets);
         }
         result.set("executable", CopyBytes(output.Executable));
-        result.set("diagnostics", output.WindowsDiagnostics);
         auto artifacts = emscripten::val::array();
         for (const auto& module : output.Modules) {
             auto artifact = emscripten::val::object();

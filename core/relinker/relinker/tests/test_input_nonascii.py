@@ -1,4 +1,4 @@
-"""Convert inputs whose directory and file names hold characters outside the local code page."""
+"""Convert inputs whose directory and file names hold non-ASCII characters."""
 
 from pathlib import Path
 import subprocess
@@ -17,12 +17,12 @@ def main():
         for name in names:
             source = work / (name + ".elf")
             source.write_bytes(bytes(fixture()))
-            output = work / (name + ".exe")
+            output = work / (name + ".out")
             registry = work / (name + ".registry.json")
-            result = subprocess.run([str(relinker), "--skip-sce-module", "--registry", "--windows", str(source), str(output)],
+            result = subprocess.run([str(relinker), "--skip-sce-module", "--registry", str(source), str(output)],
                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
             assert result.returncode == 0, (name, result)
-            assert output.read_bytes()[:2] == b"MZ" and registry.exists(), (name, result)
+            assert output.read_bytes()[:4] == b"\x7fELF" and registry.exists(), (name, result)
             output.unlink()
             registry.unlink()
             source.unlink()

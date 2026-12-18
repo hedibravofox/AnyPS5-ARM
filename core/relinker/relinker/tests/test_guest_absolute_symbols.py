@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_guest_intel_trampolines import elf_loads, main_fixture, pe_sections
+from test_guest_intel_trampolines import elf_loads, main_fixture
 from test_guest_module_directories import module_with_symbol
 from test_macos_output import MachO
 
@@ -34,12 +34,6 @@ def tls_module(section, binding):
     struct.pack_into("<Q", image, 0x668, 24)
     struct.pack_into("<QQq", image, 0x900, TARGET, (1 << 32) | 17, 0)
     return image
-
-
-def pe_qwords(data):
-    for name, rva, raw_size, raw_offset, _ in pe_sections(data):
-        for position in range(0, raw_size - 7, 8):
-            yield rva + position, struct.unpack_from("<Q", data, raw_offset + position)[0]
 
 
 def macho_qwords(data):
@@ -91,20 +85,18 @@ def main():
             (case / "sce_module" / "module.prx").write_bytes(image)
             source = case / "input.elf"
             source.write_bytes(main_fixture())
-            output = case / ("output.exe" if system == "windows" else "output.elf")
-            flags = {"linux": [], "windows": ["--windows"], "macos": ["--macos"]}[system]
+            output = case / "output.elf"
+            flags = {"linux": [], "macos": ["--macos"]}[system]
             result = subprocess.run([str(relinker), *flags, str(source), str(output)],
                                     capture_output=True, text=True, timeout=30)
             return result, case / "app0" / "sce_module" / "module.prx.guest.prx"
 
-        for system in ("linux", "windows", "macos"):
+        for system in ("linux", "macos"):
             for size in (0, SIZE):
                 result, artifact = convert(f"absolute-{size}", system, module_with_section(ABSOLUTE, size))
                 assert result.returncode == 0, (system, size, result.stdout, result.stderr)
                 data = artifact.read_bytes()
-                if system == "windows":
-                    assert any(value == VALUE + ADDEND for _, value in pe_qwords(data)), "absolute relocation value missing"
-                elif system == "macos":
+                if system == "macos":
                     assert any(value == VALUE + ADDEND for _, value in macho_qwords(data)), "absolute relocation value missing"
                 else:
                     assert elf_relocation(data) == (1, ABSOLUTE, VALUE, ADDEND)

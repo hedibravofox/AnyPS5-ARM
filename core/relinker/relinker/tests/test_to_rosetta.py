@@ -53,8 +53,6 @@ def main():
             data = output.read_bytes()
             assert data[:4] == bytes.fromhex("cffaedfe"), f"{options} did not write a Mach-O"
             assert expected in data and (expected == SITES or SITES not in data) and (expected == LOWERED or LOWERED not in data), f"{options} did not produce the expected RDSEED, CLWB and XSAVEOPT bytes"
-        result, _ = relink(relinker, directory, "windows", "--to-rosetta", "--windows")
-        assert result.returncode != 0 and "--to-rosetta conflicts with --windows" in result.stdout + result.stderr, "--to-rosetta together with --windows was accepted"
         andn = bytes.fromhex("c4e2f0f2c6c3")
         for target in ((), ("--macos",)):
             for conversion in ((), ("--to-intel",), ("--to-rosetta",)):

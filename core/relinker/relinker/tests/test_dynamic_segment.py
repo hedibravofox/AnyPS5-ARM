@@ -32,7 +32,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anyps5-dynamic-segment-") as directory:
         work = Path(directory)
 
-        def convert(name, image, error=None, modes=([], ["--windows"], ["--macos"], ["unused-filter=1"])):
+        def convert(name, image, error=None, modes=([], ["--macos"], ["unused-filter=1"])):
             source = work / (name + ".elf")
             source.write_bytes(image)
             for mode in modes:
@@ -87,7 +87,7 @@ def main():
         struct.pack_into("<QQ", empty, 120 + 32, 0, 0)
         convert("empty", empty, "Unterminated dynamic segment")
 
-        strict_modes = (["unused-filter=2"], ["--windows", "unused-filter=2"], ["--macos", "unused-filter=2"])
+        strict_modes = (["unused-filter=2"], ["--macos", "unused-filter=2"])
         for name, offset, file_size, address, memory_size in (
             ("zero", 0, 0, 0, 0),
             ("past-eof", 0x100000, 0x4000, 0, 0x4000),
@@ -115,13 +115,13 @@ def main():
             struct.pack_into("<IIQQQQQQ", ignored_stack, 64 + 2 * 56,
                              0x6474e551, 6, offset, address, 0, 0, size, 16)
             convert("strict-gnu-stack-" + name, ignored_stack,
-                    modes=([], ["--windows"], ["--macos"], *strict_modes))
+                    modes=([], ["--macos"], *strict_modes))
             ignored_null = strict_fixture()
             struct.pack_into("<H", ignored_null, 56, 3)
             struct.pack_into("<IIQQQQQQ", ignored_null, 64 + 2 * 56,
                              0, 6, offset, address, 0, 0, size, 16)
             convert("strict-null-header-" + name, ignored_null,
-                    modes=([], ["--windows"], ["--macos"], *strict_modes))
+                    modes=([], ["--macos"], *strict_modes))
         strict_size = struct.unpack_from("<Q", strict_fixture(), 120 + 32)[0]
         strict = strict_fixture()
         struct.pack_into("<QQ", strict, 120 + 32, strict_size + 0x18, strict_size + 0x18)
@@ -151,7 +151,7 @@ def main():
             module = module_with_needed((b"libkernel.prx",), (0,))
             declared = struct.unpack_from("<Q", module, 176 + 32)[0] + delta
             struct.pack_into("<QQ", module, 176 + 32, declared, declared)
-            for mode in ([], ["--windows"], ["--macos"]):
+            for mode in ([], ["--macos"]):
                 case = work / (name + "-" + (mode[0].lstrip("-") if mode else "linux"))
                 (case / "prx").mkdir(parents=True)
                 (case / "prx" / "consumer.prx").write_bytes(module)
@@ -167,7 +167,7 @@ def main():
 
         duplicate = fixture()
         duplicate[64 + 2 * 56:64 + 3 * 56] = duplicate[120:176]
-        convert("duplicate", duplicate, "Multiple PT_DYNAMIC segments", ([], ["--windows"], ["--macos"]))
+        convert("duplicate", duplicate, "Multiple PT_DYNAMIC segments", ([], ["--macos"]))
 
     if failures:
         raise AssertionError(failures)

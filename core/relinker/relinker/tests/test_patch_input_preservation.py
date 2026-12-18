@@ -12,12 +12,11 @@ from test_secondary_output_collisions import prepare_secondary
 def main():
     relinker = Path(sys.argv[1]).resolve()
     mode = sys.argv[2] if len(sys.argv) > 2 else "all"
-    formats = (False, True) if mode == "all" else (mode == "windows",)
     text = patch_text(*patch_site(main_fixture()), target="input.elf").encode()
     with tempfile.TemporaryDirectory(prefix="anyps5-patch-input-") as directory:
         work = Path(directory)
-        for windows in (() if mode == "controls" else formats):
-            command, outputs, _ = prepare_secondary(work / f"control-{windows}", windows)
+        if mode != "controls":
+            command, outputs, _ = prepare_secondary(work / "control")
             config = outputs["executable"].parent / "relinker-patches.toml"
             config.write_bytes(text)
             result = subprocess.run([str(relinker), *command], cwd=config.parent,
@@ -29,8 +28,8 @@ def main():
                      for index, name in enumerate(outputs)]
             cases.extend(("executable", alias) for alias in ("direct", "hardlink"))
             for name, alias in cases:
-                case = work / f"{windows}-{name}-{alias}"
-                command, paths, inputs = prepare_secondary(case, windows)
+                case = work / f"{name}-{alias}"
+                command, paths, inputs = prepare_secondary(case)
                 paths["manifest"] = case / "output.patches.toml"
                 target = paths[name]
                 config = target if alias == "direct" else case / "relinker-patches.toml"
@@ -38,15 +37,7 @@ def main():
                 if alias == "hardlink":
                     os.link(config, target)
                 elif alias == "symlink":
-                    try:
-                        target.symlink_to(config)
-                    except OSError as error:
-                        if os.name != "nt" or error.winerror != 1314:
-                            raise
-                        print("Windows symlink privilege unavailable; checking the output through its direct path")
-                        alias = "direct"
-                        config = target
-                        config.write_bytes(text)
+                    target.symlink_to(config)
                 for path in paths.values():
                     if path != target:
                         path.write_bytes(b"previous output")
@@ -55,14 +46,14 @@ def main():
                 result = subprocess.run([str(relinker), *options, *command], cwd=case,
                                         capture_output=True, text=True, timeout=20)
                 assert result.returncode == 2 and "would overwrite the patch file" in result.stderr, (
-                    windows, name, alias, result.stdout, result.stderr)
+                    name, alias, result.stdout, result.stderr)
                 assert config.read_bytes() == text
                 for path, data in {**inputs, **original}.items():
                     assert path.read_bytes() == data, path
                 assert not list(case.rglob(".anyps5-output-identity-*"))
         if mode in ("all", "controls"):
             case = work / "empty-config"
-            command, outputs, inputs = prepare_secondary(case, False)
+            command, outputs, inputs = prepare_secondary(case)
             config = outputs["registry"]
             config.write_text("format = 1\n")
             result = subprocess.run([str(relinker), "--patches", str(config), *command], cwd=case,
@@ -74,7 +65,7 @@ def main():
                 assert path.read_bytes() == data, path
 
             case = work / "disabled-config"
-            command, _, _ = prepare_secondary(case, False)
+            command, _, _ = prepare_secondary(case)
             config = case / "relinker-patches.toml"
             config.write_bytes(text)
             result = subprocess.run([str(relinker), "--no-patches", *command[:-1], str(config)], cwd=case,

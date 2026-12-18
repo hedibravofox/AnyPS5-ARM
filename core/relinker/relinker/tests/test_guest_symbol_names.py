@@ -7,7 +7,7 @@ import tempfile
 from guest_import_fixtures import dynamic
 from test_guest_intel_trampolines import PLAIN_SITE, elf_loads, guest_fixture, main_fixture
 from test_guest_module_directories import needed_libraries
-from test_windows_import_modules import consumer, provider
+from test_guest_module_directories import consumer, provider
 
 DYNAMIC = 0x4800
 STRINGS = 0x4A00
@@ -217,28 +217,26 @@ def main():
         importer = module_symbols((guests / "c.prx.guest.prx").read_bytes())
         assert "shared" in importer and "shared#guest" not in importer, importer
 
-        for windows in (False, True):
-            for tag in (0x61000045, 0x6100000F):
-                case = work / f"needed-module-order-{windows}-{tag:x}"
-                (case / "sce_module").mkdir(parents=True)
-                (case / "input.elf").write_bytes(importing_executable([]))
-                (case / "sce_module" / "libc.prx").write_bytes(
-                    needed_module_import("XXXXXXXXXXX", "YYYYYYYYYYY#A#B", "libkernel.prx", (tag,)))
-                (case / "sce_module" / "libSceFios2.prx").write_bytes(
-                    needed_module_import("YYYYYYYYYYY", "XXXXXXXXXXX#A#B", "libc.prx", (tag,)))
-                output = case / ("output.exe" if windows else "output.elf")
-                result = subprocess.run([str(relinker), *(["--windows"] if windows else []), str(case / "input.elf"), str(output)],
-                                        capture_output=True, text=True, encoding="utf-8", timeout=30)
-                assert result.returncode == 0, (windows, hex(tag), result.stdout, result.stderr)
-                if not windows:
-                    modules = case / "app0" / "sce_module"
-                    libc = module_symbols((modules / "libc.prx.guest.prx").read_bytes())
-                    assert libc == ["XXXXXXXXXXX#guest", "YYYYYYYYYYY"], libc
-                    fios = module_symbols((modules / "libSceFios2.prx.guest.prx").read_bytes())
-                    assert fios == ["YYYYYYYYYYY#guest", "XXXXXXXXXXX#guest"], fios
-                    needed = needed_libraries(output.read_bytes())
-                    assert needed[:2] == ["$ORIGIN/app0/sce_module/libc.prx.guest.prx",
-                                          "$ORIGIN/app0/sce_module/libSceFios2.prx.guest.prx"], needed
+        for tag in (0x61000045, 0x6100000F):
+            case = work / f"needed-module-order-{tag:x}"
+            (case / "sce_module").mkdir(parents=True)
+            (case / "input.elf").write_bytes(importing_executable([]))
+            (case / "sce_module" / "libc.prx").write_bytes(
+                needed_module_import("XXXXXXXXXXX", "YYYYYYYYYYY#A#B", "libkernel.prx", (tag,)))
+            (case / "sce_module" / "libSceFios2.prx").write_bytes(
+                needed_module_import("YYYYYYYYYYY", "XXXXXXXXXXX#A#B", "libc.prx", (tag,)))
+            output = case / "output.elf"
+            result = subprocess.run([str(relinker), str(case / "input.elf"), str(output)],
+                                    capture_output=True, text=True, encoding="utf-8", timeout=30)
+            assert result.returncode == 0, (hex(tag), result.stdout, result.stderr)
+            modules = case / "app0" / "sce_module"
+            libc = module_symbols((modules / "libc.prx.guest.prx").read_bytes())
+            assert libc == ["XXXXXXXXXXX#guest", "YYYYYYYYYYY"], libc
+            fios = module_symbols((modules / "libSceFios2.prx.guest.prx").read_bytes())
+            assert fios == ["YYYYYYYYYYY#guest", "XXXXXXXXXXX#guest"], fios
+            needed = needed_libraries(output.read_bytes())
+            assert needed[:2] == ["$ORIGIN/app0/sce_module/libc.prx.guest.prx",
+                                  "$ORIGIN/app0/sce_module/libSceFios2.prx.guest.prx"], needed
 
         case = work / "needed-module-mixed"
         (case / "sce_module").mkdir(parents=True)

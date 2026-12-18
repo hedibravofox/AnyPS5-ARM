@@ -1,19 +1,17 @@
 from pathlib import Path
-import os
 import struct
 import subprocess
 import sys
 import tempfile
 
-from guest_import_fixtures import executable
 from test_guest_intel_trampolines import main_fixture
-from test_guest_tls import guest_with_tls, static_tls_getter
+from guest_tls_fixtures import guest_with_tls
 from test_optional_plt import fixture
 
 
-def image(guest, kind, windows=False):
+def image(guest, kind):
     if guest:
-        data = static_tls_getter(8, 16) if windows else guest_with_tls(True)
+        data = guest_with_tls(True)
         load_header, tls_header = 120, 232
         tls_offset, tls_address = 0x980, 0x2380
         alternate_offset = 0x990
@@ -64,7 +62,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anyps5-tls-image-") as directory:
         work = Path(directory)
         for guest in (False, True):
-            for target, options in (("linux", ()), ("windows", ("--windows",)), ("macos", ("--macos",))):
+            for target, options in (("linux", ()), ("macos", ("--macos",))):
                 for kind in cases:
                     case = work / f"{guest}-{target}-{kind}"
                     case.mkdir()
@@ -73,8 +71,8 @@ def main():
                     if guest:
                         modules = case / "sce_module"
                         modules.mkdir()
-                        (modules / "tls.prx").write_bytes(image(True, kind, target == "windows"))
-                        source.write_bytes(executable("tls.prx") if target == "windows" else main_fixture())
+                        (modules / "tls.prx").write_bytes(image(True, kind))
+                        source.write_bytes(main_fixture())
                     else:
                         source.write_bytes(image(False, kind))
                     result = subprocess.run([str(relinker), *options, *(() if guest else ("--skip-sce-module",)),
@@ -84,12 +82,7 @@ def main():
                         assert not output.exists(), case.name
                     else:
                         assert result.returncode == 0 and output.is_file(), (case.name, result.stdout, result.stderr)
-                        expected = {"mapped": 42, "same-bytes": 42, "large-tbss": 42, "partial-zero": 0x0302012a,
-                                    "zero-bss": 0, "empty": 0}
-                        if guest and target == "windows" and os.name == "nt" and kind in expected:
-                            executed = subprocess.run([str(output)], capture_output=True, timeout=10)
-                            assert executed.returncode == expected[kind], (case.name, executed.returncode, executed.stdout, executed.stderr)
-    print("54 executable and guest TLS image cases passed")
+    print("36 executable and guest TLS image cases passed")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 from test_macos_output import MachO
-from test_tls_function_coverage import make_image
+from tls_image_fixtures import make_image
 
 
 def empty_tls_image(body):

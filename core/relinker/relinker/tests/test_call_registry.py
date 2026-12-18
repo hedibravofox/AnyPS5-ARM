@@ -67,57 +67,54 @@ def main():
                 name = f"segment_{segment:02x}_{index}"
                 source = work / (name + ".elf")
                 source.write_bytes(image)
-                for options in ([], ["--windows"]):
-                    output = work / (name + ("-windows.exe" if options else "-linux.out"))
-                    result = subprocess.run([str(relinker), "--skip-sce-module", "--registry", *options,
-                                             str(source), str(output)], capture_output=True, timeout=20)
-                    if result.returncode != 0 or not output.exists():
-                        raise AssertionError((name, options, result.returncode, result.stdout, result.stderr))
-                    entries = json.loads(output.with_suffix(".registry.json").read_text(encoding="utf-8"))
-                    expected = [{"nid": "symbol", "library": "", "relocationType": "R_X86_64_GLOB_DAT",
-                                 "relocationOffset": "0x700", "targetSection": ".got", "targetOffset": "0x300",
-                                 "callSites": ["0x200"] if expected_site else [],
-                                 "callSitesResolved": expected_site, "weak": False}]
-                    if entries != expected:
-                        raise AssertionError((name, options, entries))
+                output = work / (name + "-linux.out")
+                result = subprocess.run([str(relinker), "--skip-sce-module", "--registry",
+                                         str(source), str(output)], capture_output=True, timeout=20)
+                if result.returncode != 0 or not output.exists():
+                    raise AssertionError((name, result.returncode, result.stdout, result.stderr))
+                entries = json.loads(output.with_suffix(".registry.json").read_text(encoding="utf-8"))
+                expected = [{"nid": "symbol", "library": "", "relocationType": "R_X86_64_GLOB_DAT",
+                             "relocationOffset": "0x700", "targetSection": ".got", "targetOffset": "0x300",
+                             "callSites": ["0x200"] if expected_site else [],
+                             "callSitesResolved": expected_site, "weak": False}]
+                if entries != expected:
+                    raise AssertionError((name, entries))
         for index, name in enumerate(names):
             strings = b"\0lib.so\0" + name.encode("utf-8") + b"\0"
             image = make_image(strings)
             source = work / (str(index) + ".elf")
             source.write_bytes(image)
-            for options in ([], ["--windows"]):
-                output = work / (str(index) + ("-windows.exe" if options else "-linux.out"))
-                result = subprocess.run([str(relinker), "--skip-sce-module", "--registry", *options,
-                                         str(source), str(output)], capture_output=True, timeout=20)
-                if result.returncode != 0 or not output.exists():
-                    raise AssertionError((name, options, result.returncode, result.stdout, result.stderr))
-                registry = output.with_suffix(".registry.json")
-                entries = json.loads(registry.read_text(encoding="utf-8"))
-                expected = [{"nid": name, "library": "", "relocationType": "R_X86_64_GLOB_DAT",
-                             "relocationOffset": "0x700", "targetSection": ".got", "targetOffset": "0x300",
-                             "callSites": ["0x200"], "callSitesResolved": True, "weak": False}]
-                if entries != expected:
-                    raise AssertionError((name, options, entries))
-                needed = json.loads(output.with_suffix(".needed.json").read_text(encoding="utf-8"))
-                if needed != ["lib.so"]:
-                    raise AssertionError((name, options, needed))
+            output = work / (str(index) + "-linux.out")
+            result = subprocess.run([str(relinker), "--skip-sce-module", "--registry",
+                                     str(source), str(output)], capture_output=True, timeout=20)
+            if result.returncode != 0 or not output.exists():
+                raise AssertionError((name, result.returncode, result.stdout, result.stderr))
+            registry = output.with_suffix(".registry.json")
+            entries = json.loads(registry.read_text(encoding="utf-8"))
+            expected = [{"nid": name, "library": "", "relocationType": "R_X86_64_GLOB_DAT",
+                         "relocationOffset": "0x700", "targetSection": ".got", "targetOffset": "0x300",
+                         "callSites": ["0x200"], "callSitesResolved": True, "weak": False}]
+            if entries != expected:
+                raise AssertionError((name, entries))
+            needed = json.loads(output.with_suffix(".needed.json").read_text(encoding="utf-8"))
+            if needed != ["lib.so"]:
+                raise AssertionError((name, needed))
         for index, invalid_seq in enumerate(invalid_sequences):
             strings = b"\0lib.so\0" + invalid_seq + b"\0"
             image = make_image(strings)
             source = work / f"invalid_{index}.elf"
             source.write_bytes(image)
-            for options in ([], ["--windows"]):
-                output_ok = work / f"invalid_{index}_ok{'-windows.exe' if options else '-linux.out'}"
-                result_ok = subprocess.run([str(relinker), "--skip-sce-module", *options,
-                                            str(source), str(output_ok)], capture_output=True, timeout=20)
-                if result_ok.returncode != 0 or not output_ok.exists():
-                    raise AssertionError((invalid_seq, options, result_ok.returncode, result_ok.stdout, result_ok.stderr))
-                output_bad = work / f"invalid_{index}_bad{'-windows.exe' if options else '-linux.out'}"
-                result_bad = subprocess.run([str(relinker), "--skip-sce-module", "--registry", *options,
-                                             str(source), str(output_bad)], capture_output=True, timeout=20)
-                registry = output_bad.with_suffix(".registry.json")
-                if result_bad.returncode != 2 or b"UTF-8" not in result_bad.stderr or registry.exists():
-                    raise AssertionError((invalid_seq, options, result_bad.returncode, result_bad.stdout, result_bad.stderr))
+            output_ok = work / f"invalid_{index}_ok-linux.out"
+            result_ok = subprocess.run([str(relinker), "--skip-sce-module",
+                                        str(source), str(output_ok)], capture_output=True, timeout=20)
+            if result_ok.returncode != 0 or not output_ok.exists():
+                raise AssertionError((invalid_seq, result_ok.returncode, result_ok.stdout, result_ok.stderr))
+            output_bad = work / f"invalid_{index}_bad-linux.out"
+            result_bad = subprocess.run([str(relinker), "--skip-sce-module", "--registry",
+                                         str(source), str(output_bad)], capture_output=True, timeout=20)
+            registry = output_bad.with_suffix(".registry.json")
+            if result_bad.returncode != 2 or b"UTF-8" not in result_bad.stderr or registry.exists():
+                raise AssertionError((invalid_seq, result_bad.returncode, result_bad.stdout, result_bad.stderr))
         needed_strings = b"\0\xff\0symbol\0"
         needed_image = make_image(needed_strings, needed_offset=1, symbol_offset=3)
         needed_source = work / "needed_invalid.elf"
@@ -156,8 +153,8 @@ def main():
         image[0x63C] = 0x20
         source = work / "weak.elf"
         source.write_bytes(image)
-        output = work / "weak-windows.exe"
-        result = subprocess.run([str(relinker), "--skip-sce-module", "--registry", "--windows",
+        output = work / "weak-linux.out"
+        result = subprocess.run([str(relinker), "--skip-sce-module", "--registry",
                                  str(source), str(output)], capture_output=True, timeout=20)
         if result.returncode != 0 or not output.exists():
             raise AssertionError((result.returncode, result.stdout, result.stderr))

@@ -6,14 +6,10 @@
 #include <system_error>
 #include <random>
 #include <string_view>
-#ifdef _WIN32
-#include "WindowsFileOutput.hpp"
-#else
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace Io {
 
@@ -30,7 +26,6 @@ bool writeFile(const std::filesystem::path& file, const std::string& path, const
     return true;
 }
 
-#ifndef _WIN32
 int createTemporary(const std::filesystem::path& target, const mode_t mode, std::filesystem::path& temporary) {
     constexpr std::string_view characters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     std::random_device device;
@@ -91,17 +86,11 @@ bool replaceFile(std::filesystem::path target, const std::string& path, const ch
     std::filesystem::remove(temporary, error);
     throw Domain::RelinkerException("Cannot replace output file: " + path);
 }
-#endif
 
 void writeOutput(const std::string& path, const std::ios::openmode mode, const char* data, const std::size_t size) {
     const auto target = NativePath(path);
-#ifdef _WIN32
-    if (Detail::ReplaceWindowsFile(target, path, mode, data, size))
-        return;
-#else
     if (replaceFile(target, path, data, size))
         return;
-#endif
     if (!writeFile(target, path, mode, data, size))
         throw Domain::RelinkerException("Cannot open output file: " + path);
 }

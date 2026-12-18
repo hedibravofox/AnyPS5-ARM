@@ -63,7 +63,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anyps5-guest-tls-export-references-") as directory:
         work = Path(directory)
         for name, exporter, image, message in cases:
-            for system in ("linux", "windows", "macos"):
+            for system in ("linux", "macos"):
                 case = work / name / system
                 modules = case / "sce_module"
                 modules.mkdir(parents=True)
@@ -71,8 +71,8 @@ def main():
                 (modules / "b.prx").write_bytes(image)
                 source = case / "input.elf"
                 source.write_bytes(main_fixture())
-                output = case / ("output.exe" if system == "windows" else "output.elf")
-                flags = {"linux": [], "windows": ["--windows"], "macos": ["--macos"]}[system]
+                output = case / "output.elf"
+                flags = {"linux": [], "macos": ["--macos"]}[system]
                 result = subprocess.run([str(relinker), *flags, str(source), str(output)],
                                         capture_output=True, text=True, timeout=10)
                 artifacts = case / "app0" / "sce_module"

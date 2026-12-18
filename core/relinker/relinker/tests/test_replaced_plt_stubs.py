@@ -97,45 +97,41 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anyps5-replaced-plt-") as directory:
         work = Path(directory)
 
-        for windows in (False, True):
-            options = ["--windows"] if windows else []
-            name = "windows" if windows else "linux"
+        image, stubs = executable([])
+        result, output = run(relinker, work / "linked-executable", image, {"provider.prx": provider()})
+        assert result.returncode == 0 and not reports(result), (result.stdout, result.stderr)
 
-            image, stubs = executable([])
-            result, output = run(relinker, work / f"{name}-linked-executable", image, {"provider.prx": provider()}, options)
-            assert result.returncode == 0 and not reports(result), (name, result.stdout, result.stderr)
+        image, stubs = executable([(0, RETURN_ZERO), (2, WHOLE_STUB)])
+        result, output = run(relinker, work / "executable", image, {"provider.prx": provider()})
+        assert result.returncode == 0 and output.exists(), (result.stdout, result.stderr)
+        assert reports(result) == [
+            report("", stubs[0][0], stubs[0][1][:6], RETURN_ZERO, "AAAAAAAAAAA"),
+            report("", stubs[2][0], stubs[2][1], WHOLE_STUB, "CCCCCCCCCCC"),
+        ], (result.stdout, result.stderr)
 
-            image, stubs = executable([(0, RETURN_ZERO), (2, WHOLE_STUB)])
-            result, output = run(relinker, work / f"{name}-executable", image, {"provider.prx": provider()}, options)
-            assert result.returncode == 0 and output.exists(), (name, result.stdout, result.stderr)
-            assert reports(result) == [
-                report("", stubs[0][0], stubs[0][1][:6], RETURN_ZERO, "AAAAAAAAAAA"),
-                report("", stubs[2][0], stubs[2][1], WHOLE_STUB, "CCCCCCCCCCC"),
-            ], (name, result.stdout, result.stderr)
+        jump = b"\xe9" + struct.pack("<i", 0x10a0 - (0x1060 + 5)) + b"\x90"
+        image, stubs = module(jump, SYSCALL_CODE)
+        modules = {"sample.prx": image, "provider.prx": provider()}
+        result, output = run(relinker, work / "module", main_fixture(), modules)
+        expected = report("sce_module/sample.prx ", 0x1060, stubs[1][1][:6], jump, "BBBBBBBBBBB", 0x10a0)
+        assert result.returncode == 2 and not output.exists() and reports(result) == [expected], (result.stdout, result.stderr)
+        assert ("Forbidden syscall instruction at code offset 0x10aa: syscall number 454; "
+                "it is in the code at 0x10a0 that the replaced PLT stub at 0x1060 jumps to") in result.stderr, result.stderr
 
-            jump = b"\xe9" + struct.pack("<i", 0x10a0 - (0x1060 + 5)) + b"\x90"
-            image, stubs = module(jump, SYSCALL_CODE)
-            modules = {"sample.prx": image, "provider.prx": provider()}
-            result, output = run(relinker, work / f"{name}-module", main_fixture(), modules, options)
-            expected = report("sce_module/sample.prx ", 0x1060, stubs[1][1][:6], jump, "BBBBBBBBBBB", 0x10a0)
-            assert result.returncode == 2 and not output.exists() and reports(result) == [expected], (name, result.stdout, result.stderr)
-            assert ("Forbidden syscall instruction at code offset 0x10aa: syscall number 454; "
-                    "it is in the code at 0x10a0 that the replaced PLT stub at 0x1060 jumps to") in result.stderr, (name, result.stderr)
+        patches = work / "restore.toml"
+        patches.write_text(
+            "format = 1\n\n"
+            f"[[patch]]\ntarget = \"sce_module/sample.prx\"\nva = 0x1060\nexpected = \"{jump.hex()}\"\nvalue = \"{stubs[1][1][:6].hex()}\"\n\n"
+            f"[[patch]]\ntarget = \"sce_module/sample.prx\"\nva = 0x10a0\nexpected = \"{SYSCALL_CODE.hex()}\"\nvalue = \"{'cc' * len(SYSCALL_CODE)}\"\n",
+            encoding="utf-8")
+        result, output = run(relinker, work / "restored-module", main_fixture(), modules, ["--patches", str(patches)])
+        assert result.returncode == 0 and output.exists() and not reports(result), (result.stdout, result.stderr)
 
-            patches = work / f"{name}-restore.toml"
-            patches.write_text(
-                "format = 1\n\n"
-                f"[[patch]]\ntarget = \"sce_module/sample.prx\"\nva = 0x1060\nexpected = \"{jump.hex()}\"\nvalue = \"{stubs[1][1][:6].hex()}\"\n\n"
-                f"[[patch]]\ntarget = \"sce_module/sample.prx\"\nva = 0x10a0\nexpected = \"{SYSCALL_CODE.hex()}\"\nvalue = \"{'cc' * len(SYSCALL_CODE)}\"\n",
-                encoding="utf-8")
-            result, output = run(relinker, work / f"{name}-restored-module", main_fixture(), modules, [*options, "--patches", str(patches)])
-            assert result.returncode == 0 and output.exists() and not reports(result), (name, result.stdout, result.stderr)
-
-            image, stubs = module(jump, b"\xc3" + SYSCALL_CODE)
-            modules = {"sample.prx": image, "provider.prx": provider()}
-            result, output = run(relinker, work / f"{name}-returned-module", main_fixture(), modules, options)
-            assert result.returncode == 2 and reports(result) == [expected], (name, result.stdout, result.stderr)
-            assert "Forbidden syscall instruction at code offset 0x10ab" in result.stderr and "replaced PLT stub" not in result.stderr, (name, result.stderr)
+        image, stubs = module(jump, b"\xc3" + SYSCALL_CODE)
+        modules = {"sample.prx": image, "provider.prx": provider()}
+        result, output = run(relinker, work / "returned-module", main_fixture(), modules)
+        assert result.returncode == 2 and reports(result) == [expected], (result.stdout, result.stderr)
+        assert "Forbidden syscall instruction at code offset 0x10ab" in result.stderr and "replaced PLT stub" not in result.stderr, result.stderr
 
 
 if __name__ == "__main__":

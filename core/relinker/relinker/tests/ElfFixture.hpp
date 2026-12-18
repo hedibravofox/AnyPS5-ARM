@@ -8,15 +8,8 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace RelinkerTests {
 
@@ -119,49 +112,22 @@ inline Bytes MakeModule(const std::span<const std::uint8_t> code) {
     return image;
 }
 
-#ifdef _WIN32
-inline DWORD WindowsProtection(const bool read, const bool write, const bool execute) {
-    if (execute) return write ? PAGE_EXECUTE_READWRITE : read ? PAGE_EXECUTE_READ : PAGE_EXECUTE;
-    if (write) return PAGE_READWRITE;
-    return read ? PAGE_READONLY : PAGE_NOACCESS;
-}
-#endif
 
 inline std::uint64_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    return system.dwPageSize;
-#else
     return static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 inline void* MapImageMemory(const std::size_t size) {
-#ifdef _WIN32
-    return VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-#else
     void* base = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return base == MAP_FAILED ? nullptr : base;
-#endif
 }
 
 inline bool ProtectImageMemory(void* address, const std::size_t size, const bool read, const bool write, const bool execute) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    return VirtualProtect(address, size, WindowsProtection(read, write, execute), &previous) != 0;
-#else
     return mprotect(address, size, (read ? PROT_READ : 0) | (write ? PROT_WRITE : 0) | (execute ? PROT_EXEC : 0)) == 0;
-#endif
 }
 
 inline void UnmapImageMemory(void* address, const std::size_t size) {
-#ifdef _WIN32
-    (void)size;
-    VirtualFree(address, 0, MEM_RELEASE);
-#else
     munmap(address, size);
-#endif
 }
 
 class MappedImage {

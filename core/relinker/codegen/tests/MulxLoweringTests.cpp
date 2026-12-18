@@ -14,9 +14,7 @@
 #include <tuple>
 #include <utility>
 #include <vector>
-#if defined(_WIN32)
-#include <windows.h>
-#elif (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
 #include <sys/mman.h>
 #endif
 
@@ -106,7 +104,7 @@ void matching() {
     }
 }
 
-#if (defined(_WIN32) || defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
 
 struct State {
     std::array<std::uint64_t, 16> Input{};
@@ -122,9 +120,6 @@ public:
         auto operands = Codegen::DecodeMulx(site.data(), site.size());
         require(operands.has_value(), "Execution site was not MULX");
         for (auto reg : {3, 5, 6, 7, 12, 13, 14, 15}) push(static_cast<std::uint8_t>(reg));
-#if defined(_WIN32)
-        bytes.insert(bytes.end(), {0x48, 0x89, 0xCF});
-#endif
         memory(0x8D, 4, 4, -128);
         rip({0x48, 0x89, 0x3D}, 0);
         rip({0x48, 0x89, 0x25}, 8);
@@ -192,30 +187,15 @@ public:
         for (auto reg : {15, 14, 13, 12, 7, 6, 5, 3}) pop(static_cast<std::uint8_t>(reg));
         bytes.push_back(0xC3);
         require(bytes.size() < 4096, "Execution wrapper exceeded its code page");
-#if defined(_WIN32)
-        code = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 8192, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        require(code != nullptr, "Cannot allocate execution test pages");
-#else
         code = static_cast<std::uint8_t*>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         require(code != MAP_FAILED, "Cannot allocate execution test pages");
-#endif
         std::memcpy(code, bytes.data(), bytes.size());
         std::memcpy(code + 4096 + 24, &memoryValue, sizeof(memoryValue));
-#if defined(_WIN32)
-        DWORD previous = 0;
-        require(VirtualProtect(code, 4096, PAGE_EXECUTE_READ, &previous) != 0, "Cannot make MULX test code executable");
-        require(FlushInstructionCache(GetCurrentProcess(), code, bytes.size()) != 0, "Cannot flush execution test code");
-#else
         require(mprotect(code, 4096, PROT_READ | PROT_EXEC) == 0, "Cannot make MULX test code executable");
-#endif
     }
 
     ~Execution() {
-#if defined(_WIN32)
-        if (code) VirtualFree(code, 0, MEM_RELEASE);
-#else
         if (code) munmap(code, 8192);
-#endif
     }
 
     void Run(State& state) const { reinterpret_cast<void (*)(State*)>(code)(&state); }

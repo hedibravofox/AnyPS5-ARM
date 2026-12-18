@@ -90,7 +90,7 @@ def main():
         (modules / 'provider.prx').write_bytes(original)
         source = case / 'input.elf'
         source.write_bytes(main_fixture())
-        for mode in ([], ['--windows'], ['--macos']):
+        for mode in ([], ['--macos']):
             output = case / ('output' + ('-'.join(mode) if mode else '-linux') + '.elf')
             result = subprocess.run([str(relinker), *mode, str(source), str(output)],
                                     capture_output=True, text=True, timeout=30)
@@ -113,7 +113,7 @@ def main():
         (modules / 'provider.prx').write_bytes(duplicate_module)
         source = case / 'input.elf'
         source.write_bytes(main_fixture())
-        for mode in ([], ['--windows'], ['--macos']):
+        for mode in ([], ['--macos']):
             result = subprocess.run([str(relinker), *mode, str(source), str(case / 'output.elf')],
                                     capture_output=True, text=True, timeout=30)
             assert result.returncode == 0, (mode, result.returncode, result.stdout, result.stderr)

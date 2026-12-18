@@ -60,9 +60,7 @@ MacOsMachOPatcher::MacOsMachOPatcher(const std::optional<std::uint64_t> fixedBas
         throw Domain::RelinkerException("Invalid fixed macOS guest image base");
 }
 
-std::vector<std::uint8_t> MacOsMachOPatcher::Patch(std::vector<std::uint8_t> sourceElf, const std::vector<Domain::ProgramHeader>& originalHeaders, const Domain::SysVDynamicSection& dynamicSection, const std::uint64_t originalPltGotVaddr, const std::string& runPath, const bool lazyBinding, const bool dependencyDiagnostics, const std::vector<Codegen::TrampolineSite>& trampolines) {
-    if (dependencyDiagnostics)
-        throw Domain::RelinkerException("macOS target does not support --windows-diagnostics");
+std::vector<std::uint8_t> MacOsMachOPatcher::Patch(std::vector<std::uint8_t> sourceElf, const std::vector<Domain::ProgramHeader>& originalHeaders, const Domain::SysVDynamicSection& dynamicSection, const std::uint64_t originalPltGotVaddr, const std::string& runPath, const bool lazyBinding, const std::vector<Codegen::TrampolineSite>& trampolines) {
     if (lazyBinding)
         throw Domain::RelinkerException("macOS target does not support --lazy-binding");
 

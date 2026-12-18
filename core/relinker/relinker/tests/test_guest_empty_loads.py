@@ -11,9 +11,8 @@ from test_optional_plt import fixture as executable_fixture
 from test_optional_rela import fixture as sce_fixture
 
 
-TARGETS = (((), b"\x7fELF"), (("--lazy-binding",), b"\x7fELF"),
-           (("--windows",), b"MZ"), (("--macos",), b"\xcf\xfa\xed\xfe"))
-GUEST_TARGETS = (TARGETS[0], TARGETS[2], TARGETS[3])
+TARGETS = (((), b"\x7fELF"), (("--lazy-binding",), b"\x7fELF"), (("--macos",), b"\xcf\xfa\xed\xfe"))
+GUEST_TARGETS = (TARGETS[0], TARGETS[2])
 
 
 def module(address, first):
@@ -82,14 +81,11 @@ def convert_executables(relinker, work):
                 case.mkdir()
                 source = case / "input.elf"
                 source.write_bytes(executable(address, first))
-                output = case / "output.exe"
+                output = case / "output.out"
                 converted = subprocess.run([str(relinker), "--skip-sce-module", *options, str(source), str(output)],
                                            capture_output=True, text=True, timeout=10)
                 assert converted.returncode == 0, (options, first, address, converted.stderr)
                 assert output.read_bytes().startswith(magic), (options, first, address)
-                if options == ("--windows",) and os.name == "nt":
-                    executed = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
-                    assert executed.returncode == 42, (first, address, executed.returncode, executed.stderr)
 
 
 def entry_in_empty(first):
@@ -122,13 +118,13 @@ REJECTIONS = ((entry_in_empty, "ELF address is not contained in PT_LOAD memory (
 
 def reject_executables(relinker, work):
     for build, error in REJECTIONS:
-        for options in (("--windows",), ("--macos",)):
+        for options in (("--macos",),):
             for first in (False, True):
                 case = work / f"reject-{build.__name__}{''.join(options)}-{first}"
                 case.mkdir()
                 source = case / "input.elf"
                 source.write_bytes(build(first))
-                output = case / "output.exe"
+                output = case / "output.out"
                 converted = subprocess.run([str(relinker), "--skip-sce-module", *options, str(source), str(output)],
                                            capture_output=True, text=True, timeout=10)
                 assert converted.returncode == 2 and error in converted.stderr and not output.exists(), (

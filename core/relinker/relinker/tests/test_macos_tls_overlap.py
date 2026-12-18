@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 from test_macos_output import MachO
-from test_tls_function_coverage import TLS_LOAD, add_alias, make_image
+from tls_image_fixtures import TLS_LOAD, add_alias, make_image
 
 
 def convert(relinker, directory, name, image):

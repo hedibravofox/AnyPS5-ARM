@@ -25,7 +25,7 @@ def main():
             assert result.returncode == 2 and error in result.stderr and "bad_alloc" not in result.stderr, (name, flags, result)
             assert not output.exists() and not registry.exists(), (name, flags, result)
 
-        for flags in ([], ["--windows"], ["--to-intel"], ["--windows", "--to-intel"]):
+        for flags in ([], ["--to-intel"]):
             convert("directory" + "-".join(flags), source_dir, "Cannot open file: " + str(source_dir), flags)
         convert("missing", missing, "Cannot open file: " + str(missing), [])
         convert("short", short, "File too small for ELF header", [])

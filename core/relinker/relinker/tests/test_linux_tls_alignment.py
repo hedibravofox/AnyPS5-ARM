@@ -10,7 +10,7 @@ import tempfile
 
 from guest_import_fixtures import executable
 from signal_run import run_without_core_dump
-from test_guest_tls import static_tls_getter
+from guest_tls_fixtures import static_tls_getter
 from test_linux_gnu_segments import BASE, DEFAULT_BASE, executable_image, headers
 
 PT_TLS = 7

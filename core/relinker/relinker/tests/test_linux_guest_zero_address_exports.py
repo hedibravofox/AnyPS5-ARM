@@ -12,7 +12,7 @@ from test_guest_export_lookup import guest_symbols
 from test_guest_intel_trampolines import main_fixture
 from test_guest_symbol_names import dynamic_tags, file_offset, symbol_name
 from test_import_symbol_types import importing_executable
-from test_windows_import_modules import consumer, provider
+from test_guest_module_directories import consumer, provider
 
 
 def at_address_zero(image):

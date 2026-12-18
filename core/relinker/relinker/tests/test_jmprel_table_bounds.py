@@ -28,7 +28,6 @@ DT_GNU_HASH = 0x6FFFFEF5
 
 
 TARGET_OPTIONS = {
-    "windows": ["--windows"],
     "macos": ["--macos"],
     "lazy": ["--lazy-binding"],
     "fixed": ["--linux-fixed-base", "0x10000000"],
@@ -110,7 +109,7 @@ def with_gnu_hash(image, symbols):
     return with_hash(image, DT_GNU_HASH, struct.pack("<IIIIQI", 1, 1, 1, 0, 0, 1) + struct.pack(f"<{len(chains)}I", *chains))
 
 
-def run(relinker, work, name, image, expected_error=None, target="windows", filter_level=None):
+def run(relinker, work, name, image, expected_error=None, target="linux", filter_level=None):
     source = work / (name + ".elf")
     output = work / (name + ".out")
     source.write_bytes(image)
@@ -144,13 +143,12 @@ def main():
         run(relinker, work, "symbol-entry-past-sce-segment-last-byte",
             fixture(symtab=0x780, symbol_bytes=None, sce_size=0x7AF), "Symbol table entry out of bounds")
         for hash_name, hashed in (("sysv", with_sysv_hash), ("gnu", with_gnu_hash)):
-            for output_target in ("linux", "windows"):
-                for data in (False, True):
-                    options = {"os_tags": False, "symbol_bytes": None, "linux": output_target == "linux", "data_relocations": data}
-                    prefix = f"{hash_name}-hash-{output_target}-{'data' if data else 'plt'}"
-                    run(relinker, work, prefix + "-valid", hashed(fixture(**options), 2), target=output_target)
-                    run(relinker, work, prefix + "-past-chain", hashed(fixture(symbol_index=2, **options), 2),
-                        "Symbol table entry out of bounds", target=output_target)
+            for data in (False, True):
+                options = {"os_tags": False, "symbol_bytes": None, "linux": True, "data_relocations": data}
+                prefix = f"{hash_name}-hash-linux-{'data' if data else 'plt'}"
+                run(relinker, work, prefix + "-valid", hashed(fixture(**options), 2))
+                run(relinker, work, prefix + "-past-chain", hashed(fixture(symbol_index=2, **options), 2),
+                    "Symbol table entry out of bounds")
         run(relinker, work, "symbol-entry-at-sce-segment-end",
             fixture(symtab=0x780, symbol_bytes=0x30, sce_size=0x7B0))
         run(relinker, work, "offset-max-empty-table",
@@ -166,35 +164,33 @@ def main():
         for target in (0xFFFFFFFFFFFFFFF8, 0xFFFFFFFFFFFFFFFC, 0xFFFFFFFFFFFFFFFF):
             run(relinker, work, f"target-wrap-{target:x}", fixture(target=target),
                 "Relocation target range exceeds the address space")
-        for output_target in ("linux", "windows"):
-            for data in (False, True):
-                options = {"linux": output_target == "linux", "data_relocations": data}
-                prefix = f"{output_target}-{'data' if data else 'plt'}-symbol"
-                run(relinker, work, prefix + "-valid", fixture(**options), target=output_target)
-                run(relinker, work, prefix + "-past-declared-table", fixture(symbol_bytes=24, **options),
-                    "Symbol table entry out of bounds", target=output_target)
-                run(relinker, work, prefix + "-truncated", fixture(symtab=0xFE3, symbol_bytes=None, **options),
-                    "Symbol table entry out of bounds", target=output_target)
-                if data:
-                    run(relinker, work, prefix + "-relative-valid", fixture(relocation_type=8, **options),
-                        target=output_target)
-                    run(relinker, work, prefix + "-relative-past-declared-table",
-                        fixture(symbol_bytes=24, relocation_type=8, **options),
-                        "Symbol table entry out of bounds", target=output_target)
-                    run(relinker, work, prefix + "-none", fixture(symbol_bytes=0, symbol_index=0xFFFFFFFF,
-                                                                 relocation_type=0, **options), target=output_target)
-                else:
-                    run(relinker, work, prefix + "-unsupported-plt-type", fixture(relocation_type=6, **options),
-                        "Unsupported PLT relocation type", target=output_target)
-                    run(relinker, work, prefix + "-relative-in-plt", fixture(relocation_type=8, **options),
-                        "Unsupported PLT relocation type", target=output_target)
-                    run(relinker, work, prefix + "-none-in-plt", fixture(relocation_type=0, symbol_index=0, **options),
-                        "Unsupported PLT relocation type", target=output_target)
-                    for level in (1, 2):
-                        run(relinker, work, f"{prefix}-none-in-plt-filter-{level}",
-                            fixture(relocation_type=0, symbol_index=0, **options),
-                            "Unsupported PLT relocation type", target=output_target, filter_level=level)
-        for output_target in ("linux", "fixed", "lazy", "windows", "macos"):
+        for data in (False, True):
+            options = {"linux": True, "data_relocations": data}
+            prefix = f"linux-{'data' if data else 'plt'}-symbol"
+            run(relinker, work, prefix + "-valid", fixture(**options))
+            run(relinker, work, prefix + "-past-declared-table", fixture(symbol_bytes=24, **options),
+                "Symbol table entry out of bounds")
+            run(relinker, work, prefix + "-truncated", fixture(symtab=0xFE3, symbol_bytes=None, **options),
+                "Symbol table entry out of bounds")
+            if data:
+                run(relinker, work, prefix + "-relative-valid", fixture(relocation_type=8, **options))
+                run(relinker, work, prefix + "-relative-past-declared-table",
+                    fixture(symbol_bytes=24, relocation_type=8, **options),
+                    "Symbol table entry out of bounds")
+                run(relinker, work, prefix + "-none", fixture(symbol_bytes=0, symbol_index=0xFFFFFFFF,
+                                                             relocation_type=0, **options))
+            else:
+                run(relinker, work, prefix + "-unsupported-plt-type", fixture(relocation_type=6, **options),
+                    "Unsupported PLT relocation type")
+                run(relinker, work, prefix + "-relative-in-plt", fixture(relocation_type=8, **options),
+                    "Unsupported PLT relocation type")
+                run(relinker, work, prefix + "-none-in-plt", fixture(relocation_type=0, symbol_index=0, **options),
+                    "Unsupported PLT relocation type")
+                for level in (1, 2):
+                    run(relinker, work, f"{prefix}-none-in-plt-filter-{level}",
+                        fixture(relocation_type=0, symbol_index=0, **options),
+                        "Unsupported PLT relocation type", filter_level=level)
+        for output_target in ("linux", "fixed", "lazy", "macos"):
             for data in (False, True):
                 prefix = f"{output_target}-{'glob-dat' if data else 'jump-slot'}-addend"
                 run(relinker, work, prefix + "-zero", fixture(linux=True, data_relocations=data), target=output_target)

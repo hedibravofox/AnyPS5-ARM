@@ -101,7 +101,7 @@ def convert(relinker, work, name, image, flags, first=None):
     (case / "sce_module").mkdir(parents=True)
     (case / "input.elf").write_bytes(importing_executable([]))
     (case / "sce_module" / "libExample.prx").write_bytes(image)
-    result = subprocess.run([str(relinker), *flags, "--skip-syscall-check", str(case / "input.elf"), str(case / "output.exe")],
+    result = subprocess.run([str(relinker), *flags, "--skip-syscall-check", str(case / "input.elf"), str(case / "output.macho")],
                             capture_output=True, text=True, timeout=30)
     converted = case / "app0" / "sce_module" / "libExample.prx.guest.prx"
     assert result.returncode == 0 and converted.exists(), (name, result.stdout, result.stderr)
@@ -115,24 +115,23 @@ def main():
     relinker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="anyps5-code-analysis-address-data-") as directory:
         work = Path(directory)
-        for system, flags in (("windows", ["--windows"]), ("macos", ["--macos"])):
-            code = convert(relinker, work, "table-read-through-register-" + system, module(GS_LOOKALIKE), flags)
-            assert code[TABLE - FIRST:TABLE - FIRST + len(GS_LOOKALIKE)] == GS_LOOKALIKE, (system, code.hex())
-            assert code[CALLBACK - FIRST:CALLBACK - FIRST + len(GS_TRAP)] == GS_TRAP, (system, code.hex())
-            code = convert(relinker, work, "undecodable-table-" + system, module(UNDECODABLE), flags)
-            assert code[TABLE - FIRST:TABLE - FIRST + len(UNDECODABLE)] == UNDECODABLE, (system, code.hex())
-            code = convert(relinker, work, "table-tested-before-read-" + system, module(GS_LOOKALIKE, tested_table()), flags, tested_table())
-            assert code[TABLE - FIRST:TABLE - FIRST + len(GS_LOOKALIKE)] == GS_LOOKALIKE, (system, code.hex())
-            code = convert(relinker, work, "strings-returned-" + system, module(b"", returned(STRINGS), OPTION_STRINGS), flags, returned(STRINGS))
-            assert code[STRINGS - FIRST:STRINGS - FIRST + len(OPTION_STRINGS)] == OPTION_STRINGS, (system, code.hex())
-            code = convert(relinker, work, "callback-returned-" + system, module(b"", returned(CALLBACK)), flags, returned(CALLBACK))
-            assert code[CALLBACK - FIRST:CALLBACK - FIRST + len(GS_TRAP)] == GS_TRAP, (system, code.hex())
-            code = convert(relinker, work, "callback-before-next-segment-" + system,
-                           module(b"", returned(SEGMENT_END), edge=GS_CALLBACK[:4], next_segment=PORT_IO), flags, returned(SEGMENT_END))
-            assert code[SEGMENT_END - FIRST:SEGMENT_END - FIRST + len(GS_TRAP)] == GS_TRAP, (system, code.hex())
-            for name, first in CALLBACK_USES:
-                code = convert(relinker, work, name + "-" + system, module(b"", first), flags, first)
-                assert code[CALLBACK - FIRST:CALLBACK - FIRST + len(GS_TRAP)] == GS_TRAP, (name, system, code.hex())
+        code = convert(relinker, work, "table-read-through-register-macos", module(GS_LOOKALIKE), ["--macos"])
+        assert code[TABLE - FIRST:TABLE - FIRST + len(GS_LOOKALIKE)] == GS_LOOKALIKE, code.hex()
+        assert code[CALLBACK - FIRST:CALLBACK - FIRST + len(GS_TRAP)] == GS_TRAP, code.hex()
+        code = convert(relinker, work, "undecodable-table-macos", module(UNDECODABLE), ["--macos"])
+        assert code[TABLE - FIRST:TABLE - FIRST + len(UNDECODABLE)] == UNDECODABLE, code.hex()
+        code = convert(relinker, work, "table-tested-before-read-macos", module(GS_LOOKALIKE, tested_table()), ["--macos"], tested_table())
+        assert code[TABLE - FIRST:TABLE - FIRST + len(GS_LOOKALIKE)] == GS_LOOKALIKE, code.hex()
+        code = convert(relinker, work, "strings-returned-macos", module(b"", returned(STRINGS), OPTION_STRINGS), ["--macos"], returned(STRINGS))
+        assert code[STRINGS - FIRST:STRINGS - FIRST + len(OPTION_STRINGS)] == OPTION_STRINGS, code.hex()
+        code = convert(relinker, work, "callback-returned-macos", module(b"", returned(CALLBACK)), ["--macos"], returned(CALLBACK))
+        assert code[CALLBACK - FIRST:CALLBACK - FIRST + len(GS_TRAP)] == GS_TRAP, code.hex()
+        code = convert(relinker, work, "callback-before-next-segment-macos",
+                       module(b"", returned(SEGMENT_END), edge=GS_CALLBACK[:4], next_segment=PORT_IO), ["--macos"], returned(SEGMENT_END))
+        assert code[SEGMENT_END - FIRST:SEGMENT_END - FIRST + len(GS_TRAP)] == GS_TRAP, code.hex()
+        for name, first in CALLBACK_USES:
+            code = convert(relinker, work, name + "-macos", module(b"", first), ["--macos"], first)
+            assert code[CALLBACK - FIRST:CALLBACK - FIRST + len(GS_TRAP)] == GS_TRAP, (name, code.hex())
     print("Code analysis address data tests passed")
 
 

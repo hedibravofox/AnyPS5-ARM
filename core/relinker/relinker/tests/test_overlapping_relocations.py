@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import platform
 import signal
@@ -9,7 +8,7 @@ import sys
 import tempfile
 
 from test_dynamic_segment import fixture as executable_fixture
-from test_guest_intel_trampolines import main_fixture, pe_sections
+from test_guest_intel_trampolines import main_fixture
 from test_guest_none_relocations import change_tag, module
 from test_guest_symbol_names import dynamic_tags, file_offset
 from test_linux_load_alignment import loads
@@ -20,7 +19,7 @@ DEFAULT_BASE = 0x400000
 SCE_TAGS = {2: 0x6100002D, 3: 0x61000027, 5: 0x61000035, 6: 0x61000039,
             7: 0x6100002F, 8: 0x61000031, 9: 0x61000033, 10: 0x61000037,
             11: 0x6100003B, 20: 0x6100002B, 23: 0x61000029}
-TARGETS = (("linux", []), ("windows", ["--windows"]), ("macos", ["--macos"]))
+TARGETS = (("linux", []), ("macos", ["--macos"]))
 LAYOUTS = ("disjoint", "alias", "suffix", "partial")
 
 
@@ -91,24 +90,13 @@ def check_output(data, target, guest, local, plt):
                 assert all(info >> 32 for _, info, _ in actual)
         return
     pointers = local + plt if guest else local
-    if target == "windows":
-        assert data.startswith(b"MZ")
-        sections = pe_sections(data)
-        code = next(section for section in sections if section[0] == b".elf0")
-        writable = next(section for section in sections if section[0] == (b".elf1" if guest else b".elf0"))
-        header, = struct.unpack_from("<I", data, 0x3C)
-        base, = struct.unpack_from("<Q", data, header + 48)
-        for destination, _, _ in pointers:
-            value, = struct.unpack_from("<Q", data, writable[3] + destination - (0x2000 if guest else 0))
-            assert value == base + code[1] + (0 if guest else 0x210), hex(value)
-    else:
-        assert data.startswith(b"\xcf\xfa\xed\xfe")
-        macho = MachO(data)
-        code = macho.segment("__ELF0")
-        writable = macho.segment("__ELF1" if guest else "__ELF0")
-        for destination, _, _ in pointers:
-            value, = struct.unpack_from("<Q", data, writable["fileoff"] + destination - (0x2000 if guest else 0))
-            assert value == code["vmaddr"] + (0 if guest else 0x210), hex(value)
+    assert data.startswith(b"\xcf\xfa\xed\xfe")
+    macho = MachO(data)
+    code = macho.segment("__ELF0")
+    writable = macho.segment("__ELF1" if guest else "__ELF0")
+    for destination, _, _ in pointers:
+        value, = struct.unpack_from("<Q", data, writable["fileoff"] + destination - (0x2000 if guest else 0))
+        assert value == code["vmaddr"] + (0 if guest else 0x210), hex(value)
 
 
 def main():
@@ -140,7 +128,7 @@ def main():
                 provider[0x1000] = 0xCC
             module_path = modules / "module.prx"
             module_path.write_bytes(provider)
-            output = case / ("output.exe" if target == "windows" else "output.out")
+            output = case / "output.out"
             result = subprocess.run([str(relinker), "--registry", *options, str(source), str(output)],
                                     capture_output=True, text=True, timeout=10)
             assert module_path.read_bytes() == provider
@@ -160,9 +148,6 @@ def main():
                         registry = json.loads(registry_path.read_text(encoding="utf-8"))
                         assert [(entry["nid"], entry["targetOffset"]) for entry in registry] == (
                             [] if guest else [("shared", hex(offset)) for offset, _, _ in plt]), registry
-                        if target == "windows" and os.name == "nt":
-                            run = subprocess.run([str(output)], capture_output=True, timeout=10)
-                            assert run.returncode == 42, (layout, guest, run.returncode, run.stderr)
                         if target == "linux" and native_linux:
                             if guest:
                                 run = subprocess.run([sys.executable, __file__, "--load", str(artifact),

@@ -5,7 +5,8 @@ import subprocess
 import sys
 import tempfile
 
-from test_windows_import_modules import consumer, executable, provider
+from guest_import_fixtures import executable
+from test_guest_module_directories import consumer, provider
 
 ZERO = b"\x31\xc0\xc3"
 ZERO_XMM = b"\x66\x0f\xef\xc0\x31\xc0\xc3"

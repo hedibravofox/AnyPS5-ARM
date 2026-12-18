@@ -6,8 +6,8 @@ import sys
 import tempfile
 
 from test_macos_output import MachO
-from test_tls_function_coverage import make_image
-from test_windows_tls_protected_entries import make_image as make_entry_image
+from tls_image_fixtures import make_image
+from tls_image_fixtures import make_entry_image
 
 
 REWRITTEN_FORMS = {

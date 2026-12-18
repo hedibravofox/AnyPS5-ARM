@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import struct
 import subprocess
 import sys
@@ -60,9 +59,9 @@ def image(array_tag=None, array_size_tag=None, array_va=0, slots=(), relative=()
 
 def run(relinker, work, name, elf):
     source = work / (name + ".elf")
-    output = work / (name + ".exe")
+    output = work / (name + ".out")
     source.write_bytes(elf)
-    return subprocess.run([str(relinker), "--skip-sce-module", "--windows", "unused-filter=1", str(source), str(output)],
+    return subprocess.run([str(relinker), "--skip-sce-module", "unused-filter=1", str(source), str(output)],
                           capture_output=True, text=True, timeout=20), output
 
 
@@ -101,23 +100,19 @@ def strict_array_metadata(relinker, work):
             struct.pack_into("<Q", elf, slot, 0x4020)
             source = work / f"strict-{address_tag:x}-{name}.elf"
             source.write_bytes(elf)
-            for windows in (False, True):
-                output = source.with_suffix(".exe" if windows else ".out")
-                result = subprocess.run([str(relinker), "--skip-sce-module", "unused-filter=2",
-                                         *(["--windows"] if windows else []), str(source), str(output)],
-                                        capture_output=True, text=True, timeout=20)
-                assert source.read_bytes() == elf, (name, "input changed")
-                if error is not None:
-                    assert result.returncode == 2 and error in result.stderr and not output.exists(), (
-                        address_tag, name, windows, result.stdout, result.stderr)
-                else:
-                    assert result.returncode == 0 and output.exists(), (
-                        address_tag, name, windows, result.stdout, result.stderr)
-                    assert "Strict filtering total: 0 -> 0; filtered=0" in result.stdout, result.stdout
-                    live_regions = 2 if name == "nonempty" else 1
-                    assert f"Function graph: {live_regions}/" in result.stdout, result.stdout
-                    if windows and os.name == "nt":
-                        assert subprocess.run([str(output)], capture_output=True, timeout=20).returncode == 42
+            output = source.with_suffix(".out")
+            result = subprocess.run([str(relinker), "--skip-sce-module", "unused-filter=2", str(source), str(output)],
+                                    capture_output=True, text=True, timeout=20)
+            assert source.read_bytes() == elf, (name, "input changed")
+            if error is not None:
+                assert result.returncode == 2 and error in result.stderr and not output.exists(), (
+                    address_tag, name, result.stdout, result.stderr)
+            else:
+                assert result.returncode == 0 and output.exists(), (
+                    address_tag, name, result.stdout, result.stderr)
+                assert "Strict filtering total: 0 -> 0; filtered=0" in result.stdout, result.stdout
+                live_regions = 2 if name == "nonempty" else 1
+                assert f"Function graph: {live_regions}/" in result.stdout, result.stdout
 
 
 def main():

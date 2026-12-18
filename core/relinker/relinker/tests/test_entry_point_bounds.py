@@ -36,9 +36,9 @@ def image(shoff=0, shnum=0, shentsize=64, shstrndx=0, symoff=SYMBOL, symsize=24,
 
 def filtered(relinker, work, name, elf):
     source = work / (name + ".elf")
-    output = work / (name + ".exe")
+    output = work / (name + ".out")
     source.write_bytes(elf)
-    result = subprocess.run([str(relinker), "--skip-sce-module", "--windows", "unused-filter=1", str(source), str(output)],
+    result = subprocess.run([str(relinker), "--skip-sce-module", "unused-filter=1", str(source), str(output)],
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == 0 and output.exists(), (name, result.stdout, result.stderr)
     lines = [line for line in result.stdout.splitlines() if line.startswith("CFG/GOT filtering:")]

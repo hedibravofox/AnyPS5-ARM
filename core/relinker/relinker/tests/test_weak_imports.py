@@ -1,4 +1,4 @@
-"""Check that weak undefined imports stay weak on Linux and macOS and bind to null on Windows when no module exports them; macOS function imports bind weakly to reach their fallback."""
+"""Check that weak undefined imports stay weak on Linux and macOS when no module exports them; macOS function imports bind weakly to reach their fallback."""
 
 import os
 import struct
@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from test_macos_output import MachO
-from test_windows_import_modules import executable, provider
+from guest_import_fixtures import executable
 from test_guest_intel_trampolines import main_fixture
 from test_guest_module_directories import needed_libraries
 from test_guest_symbol_names import dynamic_tags, file_offset
@@ -201,21 +201,6 @@ def main():
             assert result.returncode == 0, (name, result.stdout, result.stderr)
             bindings = import_bindings(output.read_bytes())
             assert bindings.get(symbol) == expected, (name, bindings)
-
-        for name, symbol, expected in (('windows-weak-missing', 'absent#A#B', 33),
-                                       ('windows-weak-present', 'shared#A#B', 11)):
-            case = work / name
-            (case / 'prx').mkdir(parents=True)
-            (case / 'prx' / 'a.prx').write_bytes(provider(11))
-            source = case / 'input.elf'
-            source.write_bytes(weak_executable('a.prx', symbol))
-            output = case / 'output.exe'
-            result = subprocess.run([str(relinker), '--windows', str(source), str(output)],
-                                    capture_output=True, text=True, timeout=30)
-            assert result.returncode == 0, (name, result.stdout, result.stderr)
-            if os.name == 'nt':
-                run = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
-                assert run.returncode == expected, (name, run.returncode, run.stdout, run.stderr)
 
         weak_puts = macos_fixture()
         weak_puts[0x5B00 + 24 + 4] = (STB_WEAK << 4) | 2

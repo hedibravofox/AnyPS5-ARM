@@ -1,4 +1,4 @@
-# A nightly of the Windows and Linux engine for AnyPS5 Desktop and of the macOS app and engine,
+# A nightly of the Linux engine for AnyPS5 Desktop and of the macOS app and engine,
 # built from main once a day when core/, tools/macos/ or mobile/ changed, and published as a GitHub
 # pre-release for the launchers' Nightly update channel.
 #
@@ -7,9 +7,9 @@
 # and <n> counting that day's nightlies from 1 (UTC), Mac and CI alike. The launchers sort these
 # after the release before them and before the release they lead to.
 #
-# The Windows and Linux build is engine-toolkits.yml's, called with the commit and the tag. The
+# The Linux build is engine-toolkits.yml's, called with the commit and the tag. The
 # macos job builds AnyPS5.app and the engine toolkit on a GitHub Mac (Release, x86-64 under Rosetta,
-# BUILD_TESTING=ON, as macos-engine.yml). The pre-release carries AnyPS5-toolkit-windows-<commit>.zip,
+# BUILD_TESTING=ON, as macos-engine.yml). The pre-release carries
 # AnyPS5-toolkit-linux-<commit>.zip and .tar.gz, AnyPS5-macOS.zip and
 # AnyPS5-toolkit-macos-<version>.zip. It is published only when every build has ended, so it never
 # stands half built. When the macOS job fails it goes out without the Mac files; re-running the
@@ -34,7 +34,7 @@
 # Release: by hand with `release` (a pushed vX.Y.Z-arm tag), only the macos job runs, at that tag,
 # so AnyPS5.app and AnyPS5-toolkit-macos-X.Y.Z-arm.zip carry the release's version; they stay an
 # artifact (engine-toolkit-macos) for the release Mac to sign and publish with the rest of the
-# release. The tag's own push builds the Windows and Linux engine (engine-toolkits.yml). No nightly
+# release. The tag's own push builds the Linux engine (engine-toolkits.yml). No nightly
 # tag and no pre-release are made.
 #
 # Upstream nightly: on its own schedule (or by hand with `upstream`), upstream AnyPS5's main
@@ -43,7 +43,7 @@
 # upstream nightly. engine-toolkits.yml builds it with `repository`: the same toolchains, the smoke
 # tests upstream has of AnyPS5-ARM's set, and upstream's own release packaging, named after
 # upstream's git describe; the pre-release carries what AnyPS5 Desktop downloads of it:
-# relinker-<describe>.exe and prx-windows-<describe>.zip, relinker-<describe> and
+# relinker-<describe> and
 # prx-linux-<describe>.tar.gz (the unpatched libraries and the other archive format would only
 # make the nightly four times as large). It is published as a pre-release tagged upstream-nightly.<YYYYMMDD>.<9-digit
 # upstream commit>: no version the launchers read (they leave it out of updates, and the Mac's
@@ -135,10 +135,9 @@ jobs:
           done
           tag="v$next-arm-nightly.$day.$count"
 
-          # The newest nightly that carries the Windows and Linux engine (Mac nightlies may not).
+          # The newest nightly that carries the Linux engine (Mac nightlies may not).
           toolkit_nightly="$(gh api "repos/$REPO/releases?per_page=50" --jq '
             [.[] | select(.draft | not) | select(.prerelease) | select(.tag_name | test("-arm-nightly\\."))
-                 | select([.assets[].name | test("^AnyPS5-toolkit-windows-.*\\.zip$")] | any)
                  | select([.assets[].name | test("^AnyPS5-toolkit-linux-.*\\.(zip|tar\\.gz)$")] | any)]
             | sort_by(.created_at) | last | .tag_name // empty')"
           echo "last release v$last-arm, last nightly with toolkits: ${toolkit_nightly:-none}, next tag $tag"
@@ -292,7 +291,7 @@ jobs:
   publish:
     name: Publish the pre-release
     needs: [plan, build, macos]
-    # Also when the macOS job failed: Windows and Linux do not wait for a Mac. With dry_run it runs
+    # Also when the macOS job failed: Linux does not wait for a Mac. With dry_run it runs
     # up to the last step.
     if: ${{ !cancelled() && needs.plan.outputs.build == 'true' && needs.plan.outputs.release != 'true' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
@@ -323,9 +322,9 @@ jobs:
             echo "Nightly build of main, $(date -u +%Y-%m-%d), $(git rev-parse --short=12 HEAD). It may have new bugs: the launchers offer it only on their Nightly update channel."
             echo
             if [ -f dist/AnyPS5-macOS.zip ]; then
-              echo "Windows and Linux: the engine for AnyPS5 Desktop. macOS: AnyPS5-macOS.zip and the Mac engine."
+              echo "Linux: the engine for AnyPS5 Desktop. macOS: AnyPS5-macOS.zip and the Mac engine."
             else
-              echo "Windows and Linux: the engine for AnyPS5 Desktop. macOS: no files in this nightly, its build failed; the Mac launcher does not offer it."
+              echo "Linux: the engine for AnyPS5 Desktop. macOS: no files in this nightly, its build failed; the Mac launcher does not offer it."
             fi
             echo
             echo "It is unsigned until it is signed on the release Mac (tools/release/sign_nightly.sh). The launchers refuse it until then."
@@ -346,7 +345,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          ls dist/AnyPS5-toolkit-windows-*.zip dist/AnyPS5-toolkit-linux-*.zip dist/AnyPS5-toolkit-linux-*.tar.gz
+          ls dist/AnyPS5-toolkit-linux-*.zip dist/AnyPS5-toolkit-linux-*.tar.gz
           if [ "$MACOS" = success ]; then
             ls -l dist/AnyPS5-macOS.zip "dist/AnyPS5-toolkit-macos-$version.zip"
           else
@@ -471,8 +470,8 @@ jobs:
         run: |
           set -euo pipefail
           ls -l dist
-          relinker="$(cd dist && ls relinker-v*.exe)"
-          describe="${relinker#relinker-}"; describe="${describe%.exe}"
+          relinker="$(cd dist && ls relinker-v*)"
+          describe="${relinker#relinker-}"
           date="$(gh api "repos/$UPSTREAM/commits/$SHA" --jq .commit.committer.date)"
           subject="$(gh api "repos/$UPSTREAM/commits/$SHA" --jq '.commit.message | split("\n") | first')"
           {
@@ -480,7 +479,7 @@ jobs:
             echo
             echo "Upstream commit: [\`$SHA\`](https://github.com/$UPSTREAM/commit/$SHA) ($date, git describe \`$describe\`): $subject"
             echo
-            echo "Built by AnyPS5-ARM's CI from $UPSTREAM main as it is, with nothing of AnyPS5-ARM's in it (so no phone controller and no full screen or window size settings): the relinker and the libraries upstream's own release packaging makes, for Windows (WinLibs GCC 15.2, the libraries as .zip) and Linux (Ubuntu 22.04, GCC 12: glibc 2.35 or newer; the libraries as .tar.gz). The unpatched libraries are left out. Only the build and the smoke tests upstream has of AnyPS5-ARM's set ran; no game was tried."
+            echo "Built by AnyPS5-ARM's CI from $UPSTREAM main as it is, with nothing of AnyPS5-ARM's in it (so no phone controller and no full screen or window size settings): the relinker and the libraries upstream's own release packaging makes, for Linux (Ubuntu 22.04, GCC 12: glibc 2.35 or newer; the libraries as .tar.gz). The unpatched libraries are left out. Only the build and the smoke tests upstream has of AnyPS5-ARM's set ran; no game was tried."
             echo
             echo "It is neither an upstream release nor an AnyPS5-ARM one. AnyPS5 Desktop offers it only on its Nightly update channel, and only once it is signed on the release Mac (tools/release/sign_nightly.sh): until then the launchers refuse it. The Mac launcher does not offer it."
             echo

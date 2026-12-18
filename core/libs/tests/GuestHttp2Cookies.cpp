@@ -7,13 +7,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -23,12 +19,10 @@ static void Check(bool value, int line) {
 }
 #define Require(value) Check((value), __LINE__)
 
-#ifndef _WIN32
 #if defined(__APPLE__)
 static constexpr long MaxRssGrowth = 64L * 1024 * 1024;
 #else
 static constexpr long MaxRssGrowth = 64L * 1024;
-#endif
 #endif
 
 static constexpr int NotFound = static_cast<int>(0x817B1025);
@@ -68,30 +62,16 @@ struct GuardedPages {
 
 static GuardedPages MakeGuardedPages() {
     GuardedPages pages{};
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    if (info.dwPageSize != 0) pages.pageSize = info.dwPageSize;
-    pages.base = VirtualAlloc(nullptr, pages.pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(pages.base != nullptr);
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(static_cast<char*>(pages.base) + pages.pageSize, pages.pageSize, PAGE_NOACCESS, &oldProtect) != 0);
-#else
     const long sysPage = sysconf(_SC_PAGESIZE);
     if (sysPage > 0) pages.pageSize = static_cast<std::size_t>(sysPage);
     pages.base = mmap(nullptr, pages.pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(pages.base != MAP_FAILED);
     Require(mprotect(static_cast<char*>(pages.base) + pages.pageSize, pages.pageSize, PROT_NONE) == 0);
-#endif
     return pages;
 }
 
 static void FreeGuardedPages(GuardedPages& pages) {
-#ifdef _WIN32
-    VirtualFree(pages.base, 0, MEM_RELEASE);
-#else
     munmap(pages.base, pages.pageSize * 2);
-#endif
     pages.base = nullptr;
 }
 
@@ -118,19 +98,6 @@ static void CheckUnmappedOutputs(int box) {
     const std::size_t roSizeInitial = 0x55u;
     char roCookieInitial[16];
     std::memset(roCookieInitial, 'Q', sizeof(roCookieInitial));
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    if (info.dwPageSize != 0) pageSize = info.dwPageSize;
-    roSizePage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    roCookiePage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(roSizePage != nullptr && roCookiePage != nullptr);
-    std::memcpy(roSizePage, &roSizeInitial, sizeof(roSizeInitial));
-    std::memcpy(roCookiePage, roCookieInitial, sizeof(roCookieInitial));
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roSizePage, pageSize, PAGE_READONLY, &oldProtect) != 0);
-    Require(VirtualProtect(roCookiePage, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     const long sysPage = sysconf(_SC_PAGESIZE);
     if (sysPage > 0) pageSize = static_cast<std::size_t>(sysPage);
     roSizePage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -140,7 +107,6 @@ static void CheckUnmappedOutputs(int box) {
     std::memcpy(roCookiePage, roCookieInitial, sizeof(roCookieInitial));
     Require(mprotect(roSizePage, pageSize, PROT_READ) == 0);
     Require(mprotect(roCookiePage, pageSize, PROT_READ) == 0);
-#endif
     Require(sceHttp2GetCookie(box, url, header, static_cast<std::size_t*>(roSizePage), sizeof(header)) == InvalidValue);
     for (char ch : header) Require(ch == 'Z');
     Require(std::memcmp(roSizePage, &roSizeInitial, sizeof(roSizeInitial)) == 0);
@@ -149,28 +115,19 @@ static void CheckUnmappedOutputs(int box) {
     Require(sceHttp2GetCookie(box, url, static_cast<char*>(roCookiePage), &untouchedRequired, sizeof(header)) == InvalidValue);
     Require(untouchedRequired == 0x77u);
     Require(std::memcmp(roCookiePage, roCookieInitial, sizeof(roCookieInitial)) == 0);
-#ifdef _WIN32
-    VirtualFree(roSizePage, 0, MEM_RELEASE);
-    VirtualFree(roCookiePage, 0, MEM_RELEASE);
-#else
     munmap(roSizePage, pageSize);
     munmap(roCookiePage, pageSize);
-#endif
 
     const char* const badText = reinterpret_cast<const char*>(0x10);
     Require(sceHttp2GetCookie(box, badText, header, &required, sizeof(header)) == InvalidValue);
     Require(sceHttp2AddCookie(box, badText, "a=b", 3) == InvalidValue);
     Require(sceHttp2AddCookie(box, url, badText, 3) == InvalidValue);
-#ifndef _WIN32
     rusage before{};
     getrusage(RUSAGE_SELF, &before);
-#endif
     Require(sceHttp2AddCookie(box, url, badText, std::size_t{1} << 40) == InvalidValue);
-#ifndef _WIN32
     rusage after{};
     getrusage(RUSAGE_SELF, &after);
     Require(after.ru_maxrss - before.ru_maxrss < MaxRssGrowth);
-#endif
     Require(errno == 71);
 
     GuardedPages guard = MakeGuardedPages();
@@ -179,19 +136,15 @@ static void CheckUnmappedOutputs(int box) {
     char* const nulTerminated = guard.end() - 8;
     std::memcpy(nulTerminated, "edge=ok\0", 8);
     errno = 71;
-#ifndef _WIN32
     rusage beforeGuard{};
     getrusage(RUSAGE_SELF, &beforeGuard);
-#endif
     Require(sceHttp2AddCookie(edgeBox, url, nulTerminated, 4096) == 0);
     Require(errno == 71);
     Require(sceHttp2AddCookie(edgeBox, url, nulTerminated, std::size_t{1} << 40) == 0);
     Require(errno == 71);
-#ifndef _WIN32
     rusage afterGuard{};
     getrusage(RUSAGE_SELF, &afterGuard);
     Require(afterGuard.ru_maxrss - beforeGuard.ru_maxrss < 64 * 1024);
-#endif
     char* const unterminated = guard.end() - 7;
     std::memcpy(unterminated, "edge=ok", 7);
     Require(sceHttp2AddCookie(edgeBox, url, unterminated, 4096) == InvalidValue);

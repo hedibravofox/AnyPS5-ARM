@@ -13,11 +13,7 @@
 #include <limits>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 extern "C" {
 extern GuestLocale::Implementation* _ZSt21_sceLibcClassicLocale_nid_postfix;
@@ -54,20 +50,12 @@ int APS5_VABI TestPosixAlign(void** pointer, std::size_t, std::size_t size) {
     return *pointer ? 0 : 12;
 }
 
-#ifdef _WIN32
-HMODULE g_library = nullptr;
-#else
 void* g_library = nullptr;
-#endif
 
 template<typename TFunction>
 TFunction Export(const char* nid) {
     const std::string name = std::string(nid) + "_nid_no_patch_cut";
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(g_library, name.c_str()));
-#else
     void* address = dlsym(g_library, name.c_str());
-#endif
     Require(address != nullptr, "missing export");
     return reinterpret_cast<TFunction>(address);
 }
@@ -1469,11 +1457,7 @@ void CheckAdditionalEdgeCases() {
 
 int main(int argc, char** argv) {
     Require(argc == 2, "expected libSceLibcInternal path");
-#ifdef _WIN32
-    g_library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-#else
     g_library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-#endif
     Require(g_library != nullptr, "load libSceLibcInternal");
     const std::array<void*, 10> api{
         reinterpret_cast<void*>(&TestAllocate), reinterpret_cast<void*>(&TestFree),

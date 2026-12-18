@@ -13,13 +13,9 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value, const char* message) {
     if (value) return;
@@ -165,20 +161,10 @@ static void Check(Prefix<TChar> function, unsigned payloadLimit = 256) {
         const std::array<TChar, 4> high{static_cast<TChar>(0x100), TChar{'i'}, TChar{'n'}, TChar{}};
         CheckOne(function, high.data(), Case{"wide code unit", 1, 0, false});
     }
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* allocation = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(allocation != nullptr, "guard allocation");
-    DWORD previous = 0;
-    Require(VirtualProtect(allocation + page, page, PAGE_NOACCESS, &previous) != 0, "guard protection");
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* allocation = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(allocation != MAP_FAILED, "guard allocation");
     Require(mprotect(allocation + page, page, PROT_NONE) == 0, "guard protection");
-#endif
     for (const auto& test : Cases) {
         const auto source = Text<TChar>(test.text);
         const std::size_t bytes = source.size() * sizeof(TChar);
@@ -186,11 +172,7 @@ static void Check(Prefix<TChar> function, unsigned payloadLimit = 256) {
         std::memcpy(text, source.data(), bytes);
         CheckOne(function, text, test);
     }
-#ifdef _WIN32
-    Require(VirtualFree(allocation, 0, MEM_RELEASE) != 0, "guard release");
-#else
     Require(munmap(allocation, page * 2) == 0, "guard release");
-#endif
 }
 
 template<typename TChar>
@@ -244,35 +226,19 @@ static void CheckGuestPointers(Prefix<TChar> function) {
     Require(errno == 45, "unmapped end on numeric preserves errno");
     Require(cursorNum == numText.data(), "unmapped end on numeric leaves cursor untouched");
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* roPage = static_cast<unsigned char*>(VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(roPage != nullptr, "readonly allocation");
-    auto* guardPage = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(guardPage != nullptr, "unterminated guard allocation");
-    DWORD previous = 0;
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roPage = static_cast<unsigned char*>(mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roPage != MAP_FAILED, "readonly allocation");
     auto* guardPage = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(guardPage != MAP_FAILED, "unterminated guard allocation");
-#endif
 
     const TChar* textPtr = nanText.data();
     std::memcpy(roPage, &textPtr, sizeof(textPtr));
     TChar* endPlaceholder = nullptr;
     std::memcpy(roPage + sizeof(textPtr), &endPlaceholder, sizeof(endPlaceholder));
 
-#ifdef _WIN32
-    Require(VirtualProtect(roPage, page, PAGE_READONLY, &previous) != 0, "readonly protection");
-    Require(VirtualProtect(guardPage + page, page, PAGE_NOACCESS, &previous) != 0, "unterminated guard protection");
-#else
     Require(mprotect(roPage, page, PROT_READ) == 0, "readonly protection");
     Require(mprotect(guardPage + page, page, PROT_NONE) == 0, "unterminated guard protection");
-#endif
 
     const auto* roCursor = reinterpret_cast<const TChar* const*>(roPage);
     errno = 46;
@@ -303,13 +269,8 @@ static void CheckGuestPointers(Prefix<TChar> function) {
     Require(guardCursor == unterminated, "unterminated string leaves cursor untouched");
     Require(std::memcmp(&untouched, &expected, sizeof(untouched)) == 0, "unterminated string leaves output untouched");
 
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0, "readonly release");
-    Require(VirtualFree(guardPage, 0, MEM_RELEASE) != 0, "unterminated guard release");
-#else
     Require(munmap(roPage, page) == 0, "readonly release");
     Require(munmap(guardPage, page * 2) == 0, "unterminated guard release");
-#endif
 }
 
 template<typename TChar>
@@ -318,29 +279,16 @@ static void CheckHostWriteGuard(Prefix<TChar> function, SetHostWriteHook setHook
     const auto nanText = Text<TChar>("nan");
     const auto numText = Text<TChar>("12.5e4");
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* roPage = static_cast<unsigned char*>(VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(roPage != nullptr, "hostwrite readonly allocation");
-    DWORD previous = 0;
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roPage = static_cast<unsigned char*>(mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roPage != MAP_FAILED, "hostwrite readonly allocation");
-#endif
 
     const TChar* textPtr = nanText.data();
     std::memcpy(roPage, &textPtr, sizeof(textPtr));
     TChar* endPlaceholder = nullptr;
     std::memcpy(roPage + sizeof(textPtr), &endPlaceholder, sizeof(endPlaceholder));
 
-#ifdef _WIN32
-    Require(VirtualProtect(roPage, page, PAGE_READONLY, &previous) != 0, "hostwrite readonly protection");
-#else
     Require(mprotect(roPage, page, PROT_READ) == 0, "hostwrite readonly protection");
-#endif
 
     TChar sentinel{};
     TChar* endValue = &sentinel;
@@ -405,11 +353,7 @@ static void CheckHostWriteGuard(Prefix<TChar> function, SetHostWriteHook setHook
     Require(g_cursorHostWriteHits == 2 && g_endHostWriteHits == 1, "hostwrite valid numeric hits");
     Require(cursorNum == numText.data() && endValue == &sentinel, "hostwrite valid numeric outputs");
 
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0, "hostwrite readonly release");
-#else
     Require(munmap(roPage, page) == 0, "hostwrite readonly release");
-#endif
 }
 
 template<typename TChar>
@@ -435,24 +379,11 @@ int main(int argc, char** argv) {
     const std::string name = wide ? "_WStopfx" : "_Stopfx";
     const std::string symbol = std::string(argv[2]) == "patched" ? Nid::ComputeNid(name, "") : name + "_nid_postfix";
     const auto path = std::filesystem::absolute(ArgumentPath(argv, 1)) / "libc.prx";
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    const auto startup = GetModuleHandleW(L"libc.prx");
-    const auto library = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    Require(library != nullptr, "load libc");
-    std::array<wchar_t, 32768> loaded{};
-    const auto length = GetModuleFileNameW(library, loaded.data(), static_cast<DWORD>(loaded.size()));
-    Require(length != 0 && length < loaded.size() && std::filesystem::equivalent(path, std::filesystem::path(loaded.data())), "wrong libc loaded");
-    if (startup) Require(startup == library, "startup libc differs");
-    const auto function = reinterpret_cast<void*>(GetProcAddress(library, symbol.c_str()));
-    const auto setHostWriteHook = reinterpret_cast<SetHostWriteHook>(GetProcAddress(library, "GuestArenaSetHostWriteHook_nid_no_patch"));
-#else
     const auto library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
     Require(library != nullptr, "load libc");
     const auto function = dlsym(library, symbol.c_str());
     const auto setHostWriteHook = reinterpret_cast<SetHostWriteHook>(dlsym(library, "GuestArenaSetHostWriteHook_nid_no_patch"));
-#endif
     if (!function) std::fprintf(stderr, "Missing %s (%s)\n", name.c_str(), symbol.c_str());
     Require(function != nullptr, "cannot exercise missing prefix parser");
     Require(setHostWriteHook != nullptr, "missing GuestArenaSetHostWriteHook_nid_no_patch");

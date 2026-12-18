@@ -11,12 +11,8 @@
 #include <stdexcept>
 #include <typeinfo>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 thread_local int destroyed = 0;
 struct Tracked {
@@ -273,37 +269,20 @@ class ReadOnlyPage {
     std::size_t size;
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        allocation = static_cast<unsigned char*>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        assert(allocation != nullptr);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         assert(page > 0);
         size = static_cast<std::size_t>(page);
         allocation = static_cast<unsigned char*>(mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         assert(allocation != MAP_FAILED);
-#endif
     }
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(allocation, 0, MEM_RELEASE);
-#else
         munmap(allocation, size);
-#endif
     }
     ReadOnlyPage(const ReadOnlyPage&) = delete;
     ReadOnlyPage& operator=(const ReadOnlyPage&) = delete;
     GuestIosBase* Place(const GuestIosBase& ios) {
         std::memcpy(allocation, &ios, sizeof(ios));
-#ifdef _WIN32
-        DWORD previous;
-        assert(VirtualProtect(allocation, size, PAGE_READONLY, &previous) != 0);
-#else
         assert(mprotect(allocation, size, PROT_READ) == 0);
-#endif
         return reinterpret_cast<GuestIosBase*>(allocation);
     }
 };

@@ -7,11 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -26,11 +22,7 @@ using BufferStatusFn = int (APS5_VABI*)(int, void*, std::size_t);
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libSceRudp.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceRudp\n", name);
         std::abort();

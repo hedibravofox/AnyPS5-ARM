@@ -12,9 +12,6 @@
 #include <iostream>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 using namespace FreeType;
 
@@ -30,7 +27,6 @@ static void Print(const TMatrix& matrix) {
 static int CheckWatched() {
     using namespace GuestArena;
     constexpr std::size_t bytes = 65536;
-#ifndef _WIN32
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
 #ifdef __APPLE__
         std::abort();
@@ -39,32 +35,15 @@ static int CheckWatched() {
         return 77;
 #endif
     }
-#else
-    if (!GuestArenaWriteWatched_nid_postfix()) std::abort();
-#endif
     auto* memory = static_cast<std::byte*>(GuestArenaAllocate_nid_postfix(bytes, bytes));
     if (!memory) std::abort();
-#ifdef _WIN32
-    const auto section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, bytes, nullptr);
-    if (!section) std::abort();
-    GuestArenaMap_nid_postfix(memory, bytes, section, 0, PAGE_READWRITE);
-    CloseHandle(section);
-#else
     GuestArenaCommit_nid_postfix(memory, bytes, 0x04, bytes);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory, bytes);
-#endif
     const auto collect = [&] {
-#ifdef _WIN32
-        std::array<void*, 32> pages{};
-        auto count = pages.size();
-        if (!GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(memory), bytes, pages.data(), &count, true)) std::abort();
-        return count != 0;
-#else
         bool written = false;
         if (!GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(memory), bytes,
             [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &written)) std::abort();
         return written;
-#endif
     };
     auto* vector = reinterpret_cast<GuestVector*>(memory + 16384 - 8);
     auto* matrix = reinterpret_cast<GuestMatrix*>(memory + 32768 - 16);
@@ -73,12 +52,6 @@ static int CheckWatched() {
     *matrix = {131072, 0, 0, 131072};
     *inverse = {131072, 0, 0, 32768};
     if (!collect() || collect()) std::abort();
-#ifdef _WIN32
-    for (const auto offset : {16376, 16391, 32752, 32783, 49136, 49167}) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (VirtualQuery(memory + offset, &info, sizeof(info)) != sizeof(info) || info.Protect != PAGE_READONLY) std::abort();
-    }
-#endif
     FT_Vector_Transform_nid_postfix(vector, matrix);
     if (vector->x != 2 || vector->y != -4 || !collect() || collect()) std::abort();
     FT_Matrix_Multiply_nid_postfix(matrix, matrix);
@@ -89,9 +62,7 @@ static int CheckWatched() {
     if (collect()) std::abort();
     *inverse = {1, 0, 0, 1};
     if (!collect() || FT_Matrix_Invert_nid_postfix(inverse) != FT_Err_Invalid_Argument || !Equal(*inverse, {1, 0, 0, 1}) || collect()) std::abort();
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, bytes);
-#endif
     GuestArenaReset_nid_postfix(memory, bytes);
     GuestArenaRelease_nid_postfix(memory, bytes);
     std::cout << "Geometry CPU stores into watched guest pages passed\n";

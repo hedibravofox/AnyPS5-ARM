@@ -3,9 +3,7 @@
 #include "prx/libSceFont/include/FontDriver.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "tests/FontFixture.hpp"
 #include <array>
 #include <cerrno>
@@ -26,15 +24,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -63,22 +54,12 @@ void DetachHostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 static void CheckAttributeGuestMemory(FontHandle font) {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr);
-    DWORD previous;
-    Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     Require(pageSize > 0);
     const auto page = static_cast<std::size_t>(pageSize);
     auto* memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED);
     Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
     // Attribute category 1 (0x10 or 0x11) of the fork's four categories.
     int original = 0;
     Require(sceFontGetAttribute(font, 0x10, &original) == SCE_FONT_OK);
@@ -92,21 +73,13 @@ static void CheckAttributeGuestMemory(FontHandle font) {
     }
     std::memset(memory, 0xa5, page);
     auto* exact = reinterpret_cast<int*>(memory + page - sizeof(int));
-#ifdef _WIN32
-    Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(memory, page, PROT_READ) == 0);
-#endif
     errno = EDOM;
     Require(sceFontDefineAttribute(font, 0x11, exact) == SCE_FONT_ERROR_INVALID_PARAMETER && errno == EDOM);
     for (std::size_t i = 0; i < page; ++i) Require(memory[i] == 0xa5);
     int current = 0;
     Require(sceFontGetAttribute(font, 0x10, &current) == SCE_FONT_OK && current == original);
-#ifdef _WIN32
-    Require(VirtualProtect(memory, page, PAGE_READWRITE, &previous) != 0);
-#else
     Require(mprotect(memory, page, PROT_READ | PROT_WRITE) == 0);
-#endif
     for (const int value : {0x11, 0x10, 0x11}) {
         errno = EDOM;
         Require(sceFontDefineAttribute(font, value, exact) == SCE_FONT_OK && errno == EDOM);
@@ -115,19 +88,11 @@ static void CheckAttributeGuestMemory(FontHandle font) {
         for (std::size_t i = 0; i < page - sizeof(int); ++i) Require(memory[i] == 0xa5);
     }
     Require(sceFontDefineAttribute(font, original, nullptr) == SCE_FONT_OK);
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(memory, page * 2) == 0);
-#endif
 }
 
 static void SetFontDirectory(const std::filesystem::path& directory) {
-#ifdef _WIN32
-    Require(_wputenv_s(L"ANYPS5_SYSTEM_FONTS", directory.wstring().c_str()) == 0);
-#else
     Require(::setenv("ANYPS5_SYSTEM_FONTS", directory.c_str(), 1) == 0);
-#endif
 }
 
 static int allocations = 0;
@@ -942,16 +907,10 @@ int main() {
     Require(sceFontDettachDeviceCacheBuffer(library, &cacheBuffer, &cacheSize) == SCE_FONT_ERROR_NOT_ATTACHED_CACHE_BUFFER);
 
     {
-#ifdef _WIN32
-        const std::size_t pageSize = 4096;
-        void* mapping = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(mapping != nullptr);
-#else
         const long configuredPageSize = sysconf(_SC_PAGESIZE);
         const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
         void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED);
-#endif
         auto* base = static_cast<char*>(mapping);
         auto* mappedBuffer = reinterpret_cast<void**>(base);
         auto* mappedSize = reinterpret_cast<std::uint32_t*>(base + 64);
@@ -974,7 +933,6 @@ int main() {
         Require(g_detachBufferHits == 2 && g_detachSizeHits == 2);
         Require(*mappedBuffer == nullptr && *mappedSize == 0);
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping, pageSize);
             if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), pageSize)) {
@@ -990,9 +948,6 @@ int main() {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping, pageSize);
         }
         munmap(mapping, pageSize);
-#else
-        VirtualFree(mapping, 0, MEM_RELEASE);
-#endif
     }
 
     Require(sceFontAttachDeviceCacheBuffer(library, nullptr, 0x2000) == SCE_FONT_OK);

@@ -35,33 +35,15 @@
 #include <thread>
 #include <tuple>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#include <winioctl.h>
-#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
-#endif
-#endif
-#ifndef _WIN32
 #include <cerrno>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
-#ifdef _WIN32
-std::vector<std::filesystem::path> longTree;
-#endif
 
 void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
         std::fprintf(stderr, "Kernel sys check failed at line %u (guest errno %d)\n", location.line(), *__error_nid_postfix());
-#ifdef _WIN32
-        for (auto entry = longTree.rbegin(); entry != longTree.rend(); ++entry) {
-            const auto path = LR"(\\?\)" + std::filesystem::absolute(*entry).wstring();
-            if (::RemoveDirectoryW(path.c_str()) == FALSE) ::DeleteFileW(path.c_str());
-        }
-#endif
         std::abort();
     }
 }
@@ -127,24 +109,11 @@ bool ThrowsNaming(Call call, const char* text) {
     return false;
 }
 
-#ifdef _WIN32
-unsigned long LinkCount(const std::string& path) {
-    const HANDLE link = CreateFileW(std::filesystem::path(path).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    Require(link != INVALID_HANDLE_VALUE);
-    BY_HANDLE_FILE_INFORMATION information{};
-    const bool read = GetFileInformationByHandle(link, &information) != 0;
-    CloseHandle(link);
-    Require(read);
-    return information.nNumberOfLinks;
-}
-#else
 nlink_t LinkCount(const std::string& path) {
     struct stat status {};
     Require(::lstat(path.c_str(), &status) == 0);
     return status.st_nlink;
 }
-#endif
 
 std::string LinkTarget(const std::string& path) {
     char buffer[256]{};
@@ -153,7 +122,6 @@ std::string LinkTarget(const std::string& path) {
     return std::string(buffer, static_cast<std::size_t>(length));
 }
 
-#ifndef _WIN32
 void LinkPermissionErrorTests(const std::filesystem::path& root, const std::string& file) {
     if (geteuid() == 0) return;
     const auto denied = root / "link-denied";
@@ -199,16 +167,13 @@ void SymlinkPermissionErrorTests(const std::filesystem::path& root) {
     Require(atResult == -1 && atError == 13);
     Require(std::filesystem::remove(denied));
 }
-#endif
 
 void OwnershipAndLinkTests(const std::filesystem::path& root) {
     constexpr std::uint32_t Unchanged = 0xFFFFFFFFu;
     const auto file = (root / "owned.txt").string();
     std::ofstream(file).put('x');
-#ifndef _WIN32
     LinkPermissionErrorTests(root, file);
     SymlinkPermissionErrorTests(root);
-#endif
     const auto missing = (root / "missing.txt").string();
     const auto throughFile = file + "/inner";
     const auto linked = (root / "linked.txt").string();
@@ -291,21 +256,13 @@ void OwnershipAndLinkTests(const std::filesystem::path& root) {
         const auto folderLink = (root / "folder.link").string();
         Require(std::filesystem::create_directory(folder) && symlink_nid_postfix("folder", folderLink.c_str()) == 0);
         Require(linkat_nid_postfix(-100, folderLink.c_str(), -100, other.c_str(), 0x400) == -1 && Error() == 1);
-#ifdef _WIN32
-        Require(RemoveDirectoryW(std::filesystem::path(folderLink).c_str()) != 0 && std::filesystem::remove(folder));
-#else
         const auto folderCopy = (root / "folder.copy").string();
         Require(linkat_nid_postfix(-100, folderLink.c_str(), -100, folderCopy.c_str(), 0) == 0);
         Require(LinkTarget(folderCopy) == "folder" && LinkCount(folderLink) == 2);
         Require(std::filesystem::remove(folderCopy));
         Require(std::filesystem::remove(folderLink) && std::filesystem::remove(folder));
-#endif
         Require(linkat_nid_postfix(-100, symbolic.c_str(), -100, other.c_str(), 0x400) == 0);
-#ifdef _WIN32
-        Require((GetFileAttributesW(std::filesystem::path(other).c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0);
-#else
         Require(!std::filesystem::is_symlink(std::filesystem::symlink_status(other)));
-#endif
         Require(std::filesystem::hard_link_count(file) == 3);
         Require(std::filesystem::remove(other) && unlink_nid_postfix(symbolic.c_str()) == 0 && unlink_nid_postfix(dangling.c_str()) == 0);
     }
@@ -324,45 +281,22 @@ bool SymlinkTargetThrows(const char* target, const std::string& created) {
 }
 
 bool RemoveSymlink(const std::string& link) {
-#ifdef _WIN32
-    // std::filesystem::remove follows the link, reports a dangling one as
-    // missing and clears the error, so remove the reparse point itself. A
-    // directory reparse point, such as the one the "..." target creates, is
-    // refused by DeleteFileW and needs RemoveDirectoryW instead.
-    const auto wide = std::filesystem::path(link).wstring();
-    return DeleteFileW(wide.c_str()) != FALSE || RemoveDirectoryW(wide.c_str()) != FALSE;
-#else
     return std::filesystem::remove(link);
-#endif
 }
 
 class GuardedPaths {
 public:
     GuardedPaths() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         page = static_cast<std::size_t>(size);
         memory = static_cast<char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPaths() {
-#ifdef _WIN32
-        Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(memory, 2 * page) == 0);
-#endif
     }
 
     char* Unreadable() const { return memory + page; }
@@ -458,10 +392,6 @@ void CheckSymlinkTargetRestrictions(const std::filesystem::path& root) {
     const auto created = (root / "rejected").string();
     for (const auto& target : {std::string("a/../b"), std::string("a/../../x"), std::string("/abs")})
         Require(SymlinkTargetThrows(target.c_str(), created));
-#ifdef _WIN32
-    for (const auto& target : {std::string("C:/"), std::string("\\\\server\\share")})
-        Require(SymlinkTargetThrows(target.c_str(), created));
-#endif
     const auto links = [](const std::string& created, const char* target) {
         char buffer[64];
         const auto length = std::strlen(target);
@@ -548,7 +478,6 @@ void CheckLinkSymbolicLinkLimit(const std::filesystem::path& root) {
     Require(linksTo(at("file.txt"), at(folderLink(32) + "/created.txt"), chain / "file.txt", folder / "created.txt"));
     Require(refused(link_nid_postfix(at("file.txt").c_str(), at(folderLink(33) + "/created.txt").c_str())));
     Require(refused(linkat_nid_postfix(-100, at("file.txt").c_str(), -100, at(folderLink(33) + "/created.txt").c_str(), 0x400)));
-#ifndef _WIN32
     const int chainDirectory = sceKernelOpen(chain.string().c_str(), SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_DIRECTORY, 0);
     Require(chainDirectory >= 0);
     const auto belowMissing = "missing/../" + fileLink(33);
@@ -556,7 +485,6 @@ void CheckLinkSymbolicLinkLimit(const std::filesystem::path& root) {
     const auto belowFile = "file.txt/../" + fileLink(33);
     Require(linkat_nid_postfix(chainDirectory, belowFile.c_str(), -100, copy.c_str(), 0x400) == -1 && Error() == 20);
     Require(sceKernelClose(chainDirectory) == 0);
-#endif
     Require(!std::filesystem::exists(copy) && !std::filesystem::exists(folder / "created.txt"));
     for (int index = 1; index <= 33; ++index) Require(RemoveSymlink(at(fileLink(index))) && RemoveSymlink(at(folderLink(index))));
     Require(std::filesystem::remove(folder / "file.txt") && std::filesystem::remove(folder));
@@ -572,7 +500,6 @@ std::uint32_t RoundingAndMasks(std::uint32_t mxcsr) {
     return mxcsr & ~0x3fu;
 }
 
-#ifndef _WIN32
 void CheckLinkPreflightPermissions(const std::filesystem::path& root) {
     if (::geteuid() == 0) return;
     const auto sourceDirectory = root / "link-source-no-search";
@@ -606,7 +533,6 @@ void CheckLinkPreflightPermissions(const std::filesystem::path& root) {
     std::filesystem::permissions(destinationDirectory, destinationPermissions);
     Require(std::filesystem::remove(accessible) && std::filesystem::remove(destinationDirectory));
 }
-#endif
 
 void SetContextMxcsr(UserUcontext& context, std::uint32_t mxcsr) {
     std::memcpy(reinterpret_cast<std::uint8_t*>(context.mcontext.fpstate) + 24, &mxcsr, sizeof(mxcsr));
@@ -1211,7 +1137,7 @@ void DirectoryRenameTests(const std::filesystem::path& parent) {
     Require(std::filesystem::remove(original) && std::filesystem::remove(moved) && std::filesystem::remove(fixture));
     // On macOS the host's own rename(2) below does not replace an empty directory that has no
     // permissions (it fails on the macOS runner), so the guest's rename, which calls it, cannot either.
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
     if (::geteuid() != 0) {
 #ifndef __APPLE__
         const auto nativeSource = parent / "native-rename-source";
@@ -1593,58 +1519,6 @@ static void CheckGetfsstat() {
     }
 }
 
-#ifdef _WIN32
-static void LongDirectoryAtCalls(const std::filesystem::path& root) {
-    std::vector<std::filesystem::path> levels{root / "long-at"};
-    for (int level = 0; level < 5; ++level) levels.push_back(levels.back() / std::string(60, 'd'));
-    longTree = levels;
-    for (const char* name : {"file.txt", "moved.txt", "made"}) longTree.push_back(levels.back() / name);
-    const auto verbatim = [](const std::filesystem::path& path) { return LR"(\\?\)" + std::filesystem::absolute(path).wstring(); };
-    for (const auto& level : levels) Require(::CreateDirectoryW(verbatim(level).c_str(), nullptr) != FALSE);
-    const auto& path = levels.back();
-    Require(std::filesystem::absolute(path).native().size() > MAX_PATH);
-    const auto exists = [&](const char* name) { return ::GetFileAttributesW(verbatim(path / name).c_str()) != INVALID_FILE_ATTRIBUTES; };
-    const HANDLE file = ::CreateFileW(verbatim(path / "file.txt").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
-    Require(file != INVALID_HANDLE_VALUE && ::CloseHandle(file) != FALSE);
-    const int directory = sceKernelOpen(path.generic_string().c_str(), SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_DIRECTORY, 0);
-    Require(directory >= 0);
-    Require(mkdirat_nid_postfix(directory, "made", 0755) == 0 && exists("made"));
-    Require(mkdirat_nid_postfix(directory, "made", 0755) == -1 && Error() == 17);
-    char link[16];
-    Require(readlinkat_nid_postfix(directory, "file.txt", link, sizeof(link)) == -1 && Error() == 22);
-    Require(readlinkat_nid_postfix(directory, "missing", link, sizeof(link)) == -1 && Error() == 2);
-    Require(renameat_nid_postfix(directory, "file.txt", directory, "moved.txt") == 0 && !exists("file.txt") && exists("moved.txt"));
-    Require(renameat_nid_postfix(directory, "missing", directory, "other.txt") == -1 && Error() == 2);
-    Require(unlinkat_nid_postfix(directory, "moved.txt", 0) == 0 && !exists("moved.txt"));
-    Require(unlinkat_nid_postfix(directory, "missing", 0) == -1 && Error() == 2);
-    Require(unlinkat_nid_postfix(directory, "made", 0x800) == 0 && !exists("made"));
-    Require(sceKernelClose(directory) == 0);
-    for (auto level = levels.rbegin(); level != levels.rend(); ++level) Require(::RemoveDirectoryW(verbatim(*level).c_str()) != FALSE);
-    longTree.clear();
-}
-
-static void LongDirectoryFchdir(const std::filesystem::path& root) {
-    std::vector<std::filesystem::path> levels{root / "long"};
-    for (int level = 0; level < 5; ++level) levels.push_back(levels.back() / std::string(60, 'd'));
-    longTree = levels;
-    const auto verbatim = [](const std::filesystem::path& path) { return LR"(\\?\)" + std::filesystem::absolute(path).wstring(); };
-    for (const auto& level : levels) Require(::CreateDirectoryW(verbatim(level).c_str(), nullptr) != FALSE);
-    const auto& path = levels.back();
-    Require(std::filesystem::absolute(path).native().size() > MAX_PATH);
-    const int directory = sceKernelOpen(path.generic_string().c_str(), SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_DIRECTORY, 0);
-    Require(directory >= 0);
-    char previous[4096];
-    Require(getcwd_nid_postfix(previous, sizeof(previous)) == previous);
-    const std::string expected = (std::strcmp(previous, "/") == 0 ? std::string() : std::string(previous)) + "/" + path.generic_string();
-    Require(fchdir_nid_postfix(directory) == 0);
-    char current[4096];
-    Require(getcwd_nid_postfix(current, sizeof(current)) == current && expected == current);
-    Require(chdir_nid_postfix(previous) == 0);
-    Require(sceKernelClose(directory) == 0);
-    for (auto level = levels.rbegin(); level != levels.rend(); ++level) Require(::RemoveDirectoryW(verbatim(*level).c_str()) != FALSE);
-    longTree.clear();
-}
-#else
 static void CheckUnreadableEmptyRmdir(const std::filesystem::path& root) {
     if (::geteuid() == 0) return;
     const auto native = root / "native-unreadable-empty";
@@ -1665,14 +1539,8 @@ static void CheckUnreadableEmptyRmdir(const std::filesystem::path& root) {
     Require(!std::filesystem::exists(guest));
     Require(sceKernelClose(base) == 0);
 }
-#endif
 
 int main() {
-#ifdef _WIN32
-    auto hostDirectorySpelling = std::filesystem::current_path().native();
-    CharUpperBuffW(hostDirectorySpelling.data(), static_cast<DWORD>(hostDirectorySpelling.size()));
-    Require(SetCurrentDirectoryW(hostDirectorySpelling.c_str()) != 0);
-#endif
     Require(sceKernelGetPhysPageSize() == 16384);
     CheckProcessQueries();
     CheckRawGetcwdErrors();
@@ -1706,18 +1574,11 @@ int main() {
     const auto root = std::filesystem::path("anyps5-kernel-sys-test-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     Require(std::filesystem::create_directory(root));
-#ifdef _WIN32
-    LongDirectoryAtCalls(root);
-    LongDirectoryFchdir(root);
-#else
     CheckUnreadableEmptyRmdir(root);
-#endif
     DirectoryRenameTests(root);
     OwnershipAndLinkTests(root);
     CheckLinkSymbolicLinkLimit(root);
-#ifndef _WIN32
     CheckLinkPreflightPermissions(root);
-#endif
     const auto file = (root / "file.txt").string();
     std::ofstream(file).put('x');
     CheckPathconf(root, file);
@@ -1818,69 +1679,10 @@ int main() {
     Require(readlinkat_nid_postfix(-100, nullptr, buffer, hugeSize) == -1 && Error() == 22);
     Require(readlinkat_nid_postfix(-100, "", buffer, hugeSize) == -1 && Error() == 22);
     Require(readlinkat_nid_postfix(-100, nullptr, buffer, sizeof(buffer)) == -1 && Error() == 14);
-#ifndef _WIN32
     Require(readlink_nid_postfix((root / std::string(300, 'n')).string().c_str(), buffer, sizeof(buffer)) == -1 && Error() == 63);
-#else
-    const auto setReparseTag = [](const std::filesystem::path& path, DWORD tag) {
-        const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        Require(handle != INVALID_HANDLE_VALUE);
-        std::array<std::byte, REPARSE_GUID_DATA_BUFFER_HEADER_SIZE + 4> reparseData{};
-        REPARSE_GUID_DATA_BUFFER reparseHeader{};
-        reparseHeader.ReparseTag = tag;
-        reparseHeader.ReparseDataLength = 4;
-        reparseHeader.ReparseGuid = {0x6a1e3d0b, 0x1f6c, 0x4c1e, {0x9b, 0x52, 0x3d, 0x8e, 0x41, 0x07, 0x5c, 0x2a}};
-        std::memcpy(reparseData.data(), &reparseHeader, REPARSE_GUID_DATA_BUFFER_HEADER_SIZE);
-        DWORD returned = 0;
-        const bool set = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, reparseData.data(), static_cast<DWORD>(reparseData.size()),
-            nullptr, 0, &returned, nullptr) != 0;
-        if (!set) Require(GetLastError() == ERROR_PRIVILEGE_NOT_HELD || GetLastError() == ERROR_ACCESS_DENIED);
-        Require(CloseHandle(handle) != 0);
-        if (!set) {
-            Require(std::filesystem::remove(path));
-            std::fprintf(stderr, "Windows reparse point checks skipped: setting a reparse point on a file needs rights this user lacks\n");
-            return false;
-        }
-        Require((GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
-        return true;
-    };
-    const auto clearReparseTag = [](const std::filesystem::path& path, DWORD tag) {
-        const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        Require(handle != INVALID_HANDLE_VALUE);
-        REPARSE_GUID_DATA_BUFFER reparseHeader{};
-        reparseHeader.ReparseTag = tag;
-        reparseHeader.ReparseGuid = {0x6a1e3d0b, 0x1f6c, 0x4c1e, {0x9b, 0x52, 0x3d, 0x8e, 0x41, 0x07, 0x5c, 0x2a}};
-        DWORD returned = 0;
-        Require(DeviceIoControl(handle, FSCTL_DELETE_REPARSE_POINT, &reparseHeader, REPARSE_GUID_DATA_BUFFER_HEADER_SIZE,
-            nullptr, 0, &returned, nullptr) != 0);
-        Require(CloseHandle(handle) != 0 && std::filesystem::remove(path));
-    };
-    const auto tagged = root / "tagged.bin";
-    std::ofstream(tagged, std::ios::binary) << "abc";
-    if (setReparseTag(tagged, 0x00000ABC)) {
-        Require(readlink_nid_postfix(tagged.string().c_str(), buffer, sizeof(buffer)) == -1 && Error() == 22);
-        clearReparseTag(tagged, 0x00000ABC);
-    }
-    const auto surrogate = root / "surrogate.bin";
-    std::ofstream(surrogate, std::ios::binary) << "abc";
-    if (setReparseTag(surrogate, 0x20000ABC)) {
-        Require(readlink_nid_postfix(surrogate.string().c_str(), buffer, sizeof(buffer)) == -1 && Error() == 22);
-        FileStat surrogateStatus{};
-        Require(lstat_nid_postfix(surrogate.string().c_str(), &surrogateStatus) == 0);
-        Require(surrogateStatus.st_mode == 0100666 && surrogateStatus.st_nlink == 1);
-        clearReparseTag(surrogate, 0x20000ABC);
-    }
-#endif
     std::error_code error;
     const auto link = (root / "link").string();
-#ifdef _WIN32
-    if (!CreateSymbolicLinkW(std::filesystem::path(link).c_str(), L"sub\\target.txt", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
-        error = std::error_code(GetLastError(), std::system_category());
-    }
-#else
     std::filesystem::create_symlink("sub/target.txt", link, error);
-#endif
     if (!error) {
         std::memset(buffer, '#', sizeof(buffer));
         Require(readlink_nid_postfix(link.c_str(), buffer, sizeof(buffer)) == 14);
@@ -1907,11 +1709,9 @@ int main() {
         Require(readlinkat_nid_postfix(-100, link.c_str(), buffer, sizeof(buffer)) == 14 && std::memcmp(buffer, "sub/target.txt", 14) == 0);
         Require(readlinkat_nid_postfix(-100, link.c_str(), unmapped, sizeof(buffer)) == -1 && Error() == 14);
         Require(sceKernelClose(linkDir) == 0);
-#ifndef _WIN32
         std::filesystem::create_symlink("loopB", root / "loopA");
         std::filesystem::create_symlink("loopA", root / "loopB");
         Require(readlink_nid_postfix((root / "loopA" / "inner").string().c_str(), buffer, sizeof(buffer)) == -1 && Error() == 62);
-#endif
     } else {
         std::fprintf(stderr, "symbolic links unavailable: the link cases not tested\n");
     }
@@ -1958,7 +1758,6 @@ int main() {
     char directoryPath[1024];
     Require(getcwd_nid_postfix(directoryPath, sizeof(directoryPath)) == directoryPath);
     Require(std::strcmp(directoryPath, ("/" + root.filename().string()).c_str()) == 0);
-#ifndef _WIN32
     Require(chdir_nid_postfix("/") == 0);
     const auto originalPermissions = std::filesystem::status(root).permissions();
     std::filesystem::permissions(root, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
@@ -1971,7 +1770,6 @@ int main() {
     std::filesystem::permissions(root, originalPermissions);
     if (searchDenied) Require(deniedResult == -1 && deniedError == EACCES && cwdUnchanged);
     Require(searchOnlyResult == 0);
-#endif
     Require(sceKernelClose(fileDescriptor) == 0);
     Require(sceKernelClose(directory) == 0);
     Require(fchdir_nid_postfix(directory) == -1 && Error() == 9);
@@ -2107,45 +1905,6 @@ int main() {
     const int created = symlink_nid_postfix("original.bin", symbolic.c_str());
     if (created == 0) {
         const auto dangling = (root / "dangling").string();
-#ifdef _WIN32
-        Require((GetFileAttributesW(std::filesystem::path(symbolic).wstring().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
-        Require(symlink_nid_postfix("original.bin", symbolic.c_str()) == -1 && Error() == 17);
-        Require(symlink_nid_postfix("missing.bin", dangling.c_str()) == 0);
-        Require((GetFileAttributesW(std::filesystem::path(dangling).wstring().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
-        Require(symlink_nid_postfix("missing.bin", dangling.c_str()) == -1 && Error() == 17);
-        Require(readlink_nid_postfix(symbolic.c_str(), buffer, sizeof(buffer)) == 12 && std::memcmp(buffer, "original.bin", 12) == 0);
-        Require(readlink_nid_postfix(dangling.c_str(), buffer, sizeof(buffer)) == 11 && std::memcmp(buffer, "missing.bin", 11) == 0);
-        const auto nested = (root / "nested").string();
-        Require(symlink_nid_postfix("sub/target.txt", nested.c_str()) == 0);
-        std::memset(buffer, '#', sizeof(buffer));
-        Require(readlink_nid_postfix(nested.c_str(), buffer, sizeof(buffer)) == 14);
-        Require(std::memcmp(buffer, "sub/target.txt", 14) == 0 && buffer[14] == '#');
-        Require(readlink_nid_postfix(nested.c_str(), buffer, 3) == 3 && std::memcmp(buffer, "sub", 3) == 0);
-        Require(readlink_nid_postfix(nested.c_str(), nullptr, 0) == 0);
-        Require(readlink_nid_postfix(nested.c_str(), nullptr, sizeof(buffer)) == -1 && Error() == 14);
-        const auto accented = (root / "accented").string();
-        Require(symlink_nid_postfix("a\xc3\xa7\xc3\xa3o.bin", accented.c_str()) == 0);
-        Require(readlink_nid_postfix(accented.c_str(), buffer, sizeof(buffer)) == 10 && std::memcmp(buffer, "a\xc3\xa7\xc3\xa3o.bin", 10) == 0);
-        Require(std::filesystem::create_directory(root / "sub"));
-        const auto directoryLink = (root / "directory-link").string();
-        Require(symlink_nid_postfix("sub", directoryLink.c_str()) == 0);
-        Require(readlink_nid_postfix(directoryLink.c_str(), buffer, sizeof(buffer)) == 3 && std::memcmp(buffer, "sub", 3) == 0);
-        const auto absolute = std::filesystem::absolute(root / "absolute");
-        Require(CreateSymbolicLinkW(absolute.wstring().c_str(), std::filesystem::absolute(original).wstring().c_str(),
-            SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0);
-        char absoluteBuffer[512];
-        std::memset(absoluteBuffer, '#', sizeof(absoluteBuffer));
-        const auto absoluteLength = readlink_nid_postfix((root / "absolute").string().c_str(), absoluteBuffer, sizeof(absoluteBuffer));
-        const bool absoluteFits = absoluteLength > 0 && static_cast<std::size_t>(absoluteLength) < sizeof(absoluteBuffer) &&
-            absoluteBuffer[absoluteLength] == '#';
-        const std::string absoluteTarget = absoluteFits ? std::string(absoluteBuffer, static_cast<std::size_t>(absoluteLength)) : std::string();
-        std::error_code absoluteError;
-        const bool absoluteMatches = absoluteFits && absoluteTarget.find('?') == std::string::npos &&
-            std::filesystem::equivalent(absoluteTarget, original, absoluteError) && !absoluteError;
-        if (!absoluteMatches)
-            std::fprintf(stderr, "absolute link returned %lld bytes\n", static_cast<long long>(absoluteLength));
-        Require(absoluteMatches);
-#else
         Require(std::filesystem::is_symlink(std::filesystem::symlink_status(symbolic)));
         Require(readlink_nid_postfix(symbolic.c_str(), buffer, sizeof(buffer)) == 12 && std::memcmp(buffer, "original.bin", 12) == 0);
         Require(std::filesystem::file_size(symbolic) == std::filesystem::file_size(original));
@@ -2153,7 +1912,6 @@ int main() {
         Require(symlink_nid_postfix("missing.bin", dangling.c_str()) == 0);
         Require(readlink_nid_postfix(dangling.c_str(), buffer, sizeof(buffer)) == 11 && !std::filesystem::exists(dangling));
         Require(symlink_nid_postfix("missing.bin", dangling.c_str()) == -1 && Error() == 17);
-#endif
         Require(lchflags_nid_postfix(dangling.c_str(), 0) == 0);
         Require(lchflags_nid_postfix(symbolic.c_str(), 0) == 0);
         Require(lchflags_nid_postfix(dangling.c_str(), 0x20) == -1 && Error() == 45);
@@ -2211,10 +1969,8 @@ int main() {
     Require(sceKernelClose(sharedAt) == 0 && sceKernelClose(otherSharedAt) == 0);
     const int aliasMade = _openat_nid_postfix(base, "alias.bin", SCE_KERNEL_O_WRONLY | SCE_KERNEL_O_CREAT | SCE_KERNEL_O_EXCL, 0600);
     Require(aliasMade >= 0 && sceKernelClose(aliasMade) == 0 && std::filesystem::is_regular_file(root / "alias.bin"));
-#ifndef _WIN32
     Require((std::filesystem::status(root / "alias.bin").permissions() & std::filesystem::perms::all) ==
         (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
-#endif
     const int aliasWritten = _openat_nid_postfix(base, "alias.bin", SCE_KERNEL_O_WRONLY);
     Require(aliasWritten >= 0 && sceKernelClose(aliasWritten) == 0);
     Require(_openat_nid_postfix(base, "alias.bin", SCE_KERNEL_O_WRONLY | SCE_KERNEL_O_CREAT | SCE_KERNEL_O_EXCL, 0600) == -1 && Error() == 17);
@@ -2247,19 +2003,6 @@ int main() {
     const std::string longName(256, 'a');
     Require(mkdirat_nid_postfix(base, longName.c_str(), 0700) == -1 && Error() == 63);
     Require(mkdirat_nid_postfix(base, "dir/../dotdot_dir", 0700) == 0 && std::filesystem::is_directory(root / "dotdot_dir"));
-#ifdef _WIN32
-    for (const DWORD linkFlags : {DWORD(0), DWORD(SYMBOLIC_LINK_FLAG_DIRECTORY)}) {
-        const auto loopLink = root / "mkdirat_loop";
-        if (CreateSymbolicLinkW(loopLink.c_str(), L"mkdirat_loop", linkFlags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) == 0) {
-            Require(GetLastError() == ERROR_PRIVILEGE_NOT_HELD);
-            std::fprintf(stderr, "symbolic links unavailable: the mkdirat loop case not tested\n");
-            break;
-        }
-        Require(mkdirat_nid_postfix(base, "mkdirat_loop/child", 0700) == -1 && Error() == 62);
-        Require(mkdirat_nid_postfix(base, "mkdirat_loop", 0700) == -1 && Error() == 17);
-        Require((linkFlags != 0 ? RemoveDirectoryW(loopLink.c_str()) : DeleteFileW(loopLink.c_str())) != 0);
-    }
-#endif
     Require(unlinkat_nid_postfix(plain, "file.txt", 0) == -1 && Error() == 20);
     Require(unlinkat_nid_postfix(-1, "file.txt", 0) == -1 && Error() == 9);
     Require(sceKernelClose(plain) == 0);
@@ -2284,29 +2027,6 @@ int main() {
     std::filesystem::create_directory(root / "nonempty");
     { std::ofstream out(root / "nonempty" / "f.bin"); out << 'x'; }
     Require(unlinkat_nid_postfix(base, "nonempty", 0x800) == -1 && Error() == 66);
-#ifdef _WIN32
-    const auto fullJunctionTarget = root / "junction-full-target";
-    Require(std::filesystem::create_directory(fullJunctionTarget));
-    { std::ofstream out(fullJunctionTarget / "inside.txt"); out << 'x'; }
-    const auto fullJunctionCommand = L"cmd /c mklink /J \"" + (root / "junction-full").wstring() + L"\" \"" + std::filesystem::absolute(fullJunctionTarget).wstring() + L"\"";
-    Require(_wsystem(fullJunctionCommand.c_str()) == 0);
-    Require(unlinkat_nid_postfix(base, "junction-full", 0x800) == -1 && Error() == 20);
-    Require(std::filesystem::is_regular_file(fullJunctionTarget / "inside.txt"));
-    Require(unlinkat_nid_postfix(base, "junction-full", 0) == 0);
-    Require(!std::filesystem::exists(std::filesystem::symlink_status(root / "junction-full")));
-    Require(std::filesystem::is_regular_file(fullJunctionTarget / "inside.txt"));
-    Require(std::filesystem::remove(fullJunctionTarget / "inside.txt") && std::filesystem::remove(fullJunctionTarget));
-    { std::ofstream out(root / "symlink-target.bin"); out << 'x'; }
-    const int madeLink = symlink_nid_postfix("symlink-target.bin", (root / "symlink-file").string().c_str());
-    if (madeLink == 0) {
-        Require(unlinkat_nid_postfix(base, "symlink-file", 0) == 0);
-        Require(!std::filesystem::exists(std::filesystem::symlink_status(root / "symlink-file")));
-        Require(std::filesystem::is_regular_file(root / "symlink-target.bin"));
-        Require(std::filesystem::remove(root / "symlink-target.bin"));
-    } else {
-        Require(std::filesystem::remove(root / "symlink-target.bin"));
-    }
-#endif
     Require(unlinkat_nid_postfix(base, "nonempty/f.bin", 0) == 0 && !std::filesystem::exists(root / "nonempty" / "f.bin"));
     Require(unlinkat_nid_postfix(base, "nonempty", 0x800) == 0 && !std::filesystem::exists(root / "nonempty"));
     { std::ofstream out(root / "to_unlink.bin"); out << 'x'; }
@@ -2378,37 +2098,26 @@ int main() {
     Require(std::filesystem::is_regular_file(root / "final.bin"));
     Require(fchmodat_nid_postfix(base, "file.txt", 0600, 0x0200) == 0);
     Require(fchmodat_nid_postfix(-100, (root / "file.txt").string().c_str(), 0644, 0) == 0);
-#ifndef _WIN32
     Require((std::filesystem::status(root / "file.txt").permissions() & std::filesystem::perms::all) ==
         (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write | std::filesystem::perms::group_read | std::filesystem::perms::others_read));
-#endif
     Require(fchmodat_nid_postfix(base, "missing.bin", 0600, 0) == -1 && Error() == 2);
     Require(fchmodat_nid_postfix(base, nullptr, 0600, 0) == -1 && Error() == 14);
     Require(fchmodat_nid_postfix(base, "", 0600, 0) == -1 && Error() == 2);
     Require(fchmodat_nid_postfix(base, "file.txt", 0600, 0x4000) == -1 && Error() == 22);
     Require(fchmodat_nid_postfix(-1, "file.txt", 0600, 0) == -1 && Error() == 9);
-#ifndef _WIN32
     Require(symlink_nid_postfix("loop", (root / "loop").string().c_str()) == 0);
     Require(fchmodat_nid_postfix(base, "loop/x", 0600, 0) == -1 && Error() == 62);
     Require(fchmodat_nid_postfix(base, longName.c_str(), 0600, 0) == -1 && Error() == 63);
-#endif
     const auto modeFile = (root / "file.txt").string();
-#ifndef _WIN32
     const auto ownerOnly = std::filesystem::perms::owner_read | std::filesystem::perms::owner_write;
     const auto readable = ownerOnly | std::filesystem::perms::group_read | std::filesystem::perms::others_read;
-#endif
     Require(lchmod_nid_postfix(modeFile.c_str(), 0600) == 0);
-#ifndef _WIN32
     Require((std::filesystem::status(modeFile).permissions() & std::filesystem::perms::all) == ownerOnly);
-#endif
     Require(lchmod_nid_postfix(guestFile.c_str(), 0100644) == 0);
-#ifndef _WIN32
     Require((std::filesystem::status(modeFile).permissions() & std::filesystem::perms::all) == readable);
-#endif
     Require(lchmod_nid_postfix((root / "missing.bin").string().c_str(), 0600) == -1 && Error() == 2);
     Require(lchmod_nid_postfix(nullptr, 0600) == -1 && Error() == 14);
     Require(lchmod_nid_postfix("", 0600) == -1 && Error() == 2);
-#ifndef _WIN32
     Require(lchmod_nid_postfix((root / "loop" / "x").string().c_str(), 0600) == -1 && Error() == 62);
     Require(lchmod_nid_postfix((root / longName).string().c_str(), 0600) == -1 && Error() == 63);
     const auto modeLink = (root / "mode-link.txt").string();
@@ -2423,7 +2132,6 @@ int main() {
 #endif
     Require((std::filesystem::status(modeFile).permissions() & std::filesystem::perms::all) == readable);
     Require(RemoveSymlink(modeLink));
-#endif
     const auto chmodTarget = (root / "chmod-target.txt").string();
     { std::ofstream file(chmodTarget); file << "x"; }
     const auto chmodLink = (root / "chmod-link.txt").string();
@@ -2472,39 +2180,6 @@ int main() {
         Require(stat_nid_postfix(belowThroughFile.c_str(), &prefixStatus) == -1 && Error() == 20);
         Require(chmod_nid_postfix(belowThroughFile.c_str(), 0600) == -1 && Error() == 20);
         Require(fchmodat_nid_postfix(base, "prefix-through-file/child", 0600, 0) == -1 && Error() == 20);
-#ifdef _WIN32
-        std::filesystem::create_directories(root / "prefix-up" / "deep");
-        { std::ofstream file(root / "prefix-up" / "f2"); file << "x"; }
-        const auto upDirectory = (root / "prefix-up-link").string();
-        const auto upFile = (root / "prefix-up" / "deep" / "pa").string();
-        const auto createHostLink = [](const std::string& link, const wchar_t* target, DWORD flags) {
-            return CreateSymbolicLinkW(std::filesystem::path(link).c_str(), target, flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
-        };
-        Require(createHostLink(upDirectory, L"prefix-up\\deep", SYMBOLIC_LINK_FLAG_DIRECTORY) && createHostLink(upFile, L"..\\f2\\x", 0));
-        const auto belowUp = upDirectory + "/pa/child";
-        Require(stat_nid_postfix(belowUp.c_str(), &prefixStatus) == -1 && Error() == 20);
-        const std::array<std::tuple<const char*, const wchar_t*, DWORD, int>, 7> directoryPrefixes{{
-            {"prefix-directory-file", L"file.txt", SYMBOLIC_LINK_FLAG_DIRECTORY, 20},
-            {"prefix-directory-through-file", L"file.txt\\sub", SYMBOLIC_LINK_FLAG_DIRECTORY, 20},
-            {"prefix-directory-chain", L"prefix-directory-file", SYMBOLIC_LINK_FLAG_DIRECTORY, 20},
-            {"prefix-directory-chain-through-file", L"prefix-directory-through-file", SYMBOLIC_LINK_FLAG_DIRECTORY, 20},
-            {"prefix-directory-missing", L"prefix-missing", SYMBOLIC_LINK_FLAG_DIRECTORY, 2},
-            {"prefix-file-control", L"file.txt", 0, 20},
-            {"prefix-directory-control", L"prefix-up\\deep", SYMBOLIC_LINK_FLAG_DIRECTORY, 2}
-        }};
-        for (const auto& [name, target, flags, expected] : directoryPrefixes) {
-            Require(createHostLink((root / name).string(), target, flags));
-        }
-        Require(access_nid_postfix((root / "prefix-file-control").string().c_str(), 0) == 0);
-        Require(access_nid_postfix((root / "prefix-directory-control").string().c_str(), 0) == 0);
-        for (const auto& [name, target, flags, expected] : directoryPrefixes) {
-            Require(access_nid_postfix((root / name / "child").string().c_str(), 0) == -1 && Error() == expected);
-        }
-        for (const auto& [name, target, flags, expected] : directoryPrefixes) {
-            Require(RemoveSymlink((root / name).string()));
-        }
-        Require(RemoveSymlink(upFile) && RemoveSymlink(upDirectory));
-#endif
         const auto prefixChainEnd = (root / "prefix-chain-end").string();
         const auto prefixChainStart = (root / "prefix-chain-start").string();
         Require(symlink_nid_postfix("file.txt/x", prefixChainEnd.c_str()) == 0);
@@ -2565,46 +2240,20 @@ int main() {
     Require(notDirectory >= 0);
     Require(fstatat_nid_postfix(notDirectory, "file.txt", &stat, 0) == -1 && Error() == 20);
     Require(sceKernelClose(notDirectory) == 0);
-#ifndef _WIN32
     Require(symlink_nid_postfix("file.txt", (root / "link.txt").string().c_str()) == 0);
     Require(fstatat_nid_postfix(base, "link.txt", &stat, 0) == 0 && (stat.st_mode & 0170000) == 0100000 && stat.st_size == 1);
     Require(fstatat_nid_postfix(base, "link.txt", &stat, 0x0200) == 0 && (stat.st_mode & 0170000) == 0120000);
-#endif
     Require(sceKernelClose(base) == 0);
-#ifdef _WIN32
-    const auto junctionTarget = root / "junction-target";
-    const auto junction = root / "junction";
-    Require(std::filesystem::create_directory(junctionTarget));
-    const auto junctionCommand = L"cmd /c mklink /J \"" + junction.wstring() + L"\" \"" + std::filesystem::absolute(junctionTarget).wstring() + L"\"";
-    Require(_wsystem(junctionCommand.c_str()) == 0);
-    char junctionBuffer[512];
-    std::memset(junctionBuffer, '#', sizeof(junctionBuffer));
-    const auto junctionLength = readlink_nid_postfix(junction.string().c_str(), junctionBuffer, sizeof(junctionBuffer));
-    Require(junctionLength > 0 && static_cast<std::size_t>(junctionLength) < sizeof(junctionBuffer) && junctionBuffer[junctionLength] == '#');
-    const std::string junctionText(junctionBuffer, static_cast<std::size_t>(junctionLength));
-    std::error_code junctionError;
-    Require(junctionText.find('?') == std::string::npos && std::filesystem::equivalent(junctionText, junctionTarget, junctionError) && !junctionError);
-    Require(std::filesystem::remove(junction) && std::filesystem::remove(junctionTarget));
-#endif
     if (created == 0) {
         const auto throughLink = (root / "through-link.bin").string();
         Require(link_nid_postfix(symbolic.c_str(), throughLink.c_str()) == 0);
-#ifdef _WIN32
-        Require((GetFileAttributesW(std::filesystem::path(throughLink).c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0);
-#else
         Require(!std::filesystem::is_symlink(std::filesystem::symlink_status(throughLink)));
-#endif
         Require(std::filesystem::equivalent(throughLink, original) && std::filesystem::hard_link_count(original) == 2);
         Require(std::filesystem::remove(throughLink) && std::filesystem::hard_link_count(original) == 1);
         Require(link_nid_postfix((root / "dangling").string().c_str(), throughLink.c_str()) == -1 && Error() == 2);
         const auto dotLink = (root / "dot-link").string();
         Require(symlink_nid_postfix(".", dotLink.c_str()) == 0);
         Require(link_nid_postfix(dotLink.c_str(), throughLink.c_str()) == -1 && Error() == 1);
-#ifdef _WIN32
-        Require(symlink_nid_postfix("loop-b", (root / "loop-a").string().c_str()) == 0);
-        Require(symlink_nid_postfix("loop-a", (root / "loop-b").string().c_str()) == 0);
-        Require(link_nid_postfix((root / "loop-a").string().c_str(), throughLink.c_str()) == -1 && Error() == 62);
-#endif
         Require(!std::filesystem::exists(std::filesystem::symlink_status(throughLink)));
     }
     RemoveTree(root);

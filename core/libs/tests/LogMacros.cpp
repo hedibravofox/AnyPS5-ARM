@@ -4,14 +4,8 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#else
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -24,19 +18,7 @@ void Require(bool value, const char* what) {
 template<typename TAction>
 std::vector<std::string> CaptureWrites(TAction action) {
     std::vector<std::string> messages;
-#ifdef _WIN32
-    const std::string name = R"(\\.\pipe\anyps5-log-macros-)" + std::to_string(GetCurrentProcessId());
-    HANDLE server = CreateNamedPipeA(name.c_str(), PIPE_ACCESS_INBOUND, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 1 << 20, 0, nullptr);
-    Require(server != INVALID_HANDLE_VALUE, "message pipe");
-    HANDLE client = CreateFileA(name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    Require(client != INVALID_HANDLE_VALUE, "message pipe client");
-    std::FILE* stream = _fdopen(_open_osfhandle(reinterpret_cast<intptr_t>(client), _O_WRONLY | _O_BINARY), "wb");
-    std::thread reader([&] {
-        std::string buffer(1 << 20, '\0');
-        DWORD read = 0;
-        while (ReadFile(server, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr)) messages.emplace_back(buffer.data(), read);
-    });
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     // macOS has no SOCK_SEQPACKET for AF_UNIX: a stream whose write function records each write it gets.
     std::FILE* stream = funopen(&messages, nullptr, [](void* cookie, const char* data, int bytes) {
         static_cast<std::vector<std::string>*>(cookie)->emplace_back(data, static_cast<std::size_t>(bytes));
@@ -62,10 +44,7 @@ std::vector<std::string> CaptureWrites(TAction action) {
     Require(std::setvbuf(stream, nullptr, _IONBF, 0) == 0, "unbuffered message stream");
     action(stream);
     std::fclose(stream);
-#ifdef _WIN32
-    reader.join();
-    CloseHandle(server);
-#elif !defined(__APPLE__)
+#if !defined(__APPLE__)
     reader.join();
     close(sockets[1]);
 #endif
@@ -101,11 +80,7 @@ bool HasLine(const std::string& text, const std::string& tail, bool timestamped)
 }
 
 void SetTimestamps(bool enabled) {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_LOG_TIMESTAMPS", enabled ? "1" : "") == 0, "timestamp environment");
-#else
     Require(enabled ? setenv("APS5_LOG_TIMESTAMPS", "1", 1) == 0 : unsetenv("APS5_LOG_TIMESTAMPS") == 0, "timestamp environment");
-#endif
 }
 
 }

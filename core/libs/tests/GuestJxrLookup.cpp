@@ -10,13 +10,9 @@
 #include <exception>
 #include <stdexcept>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" int JxrReferenceCase_nid_no_patch(std::uint8_t, int, int, std::uint8_t*, std::uint64_t*);
 using Query = decltype(&PixelFormatLookup_nid_postfix);
@@ -113,38 +109,19 @@ class GuardedTail {
     void* data;
 public:
     GuardedTail(const void* source, std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info;
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr, "guard allocation");
-        DWORD previous;
-        Require(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0, "guard protection");
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED, "guard allocation");
         Require(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0, "guard protection");
-#endif
         Require(bytes <= page, "guard fixture size");
         data = static_cast<unsigned char*>(memory) + page - bytes;
         std::memcpy(data, source, bytes);
     }
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0, "read-only protection");
-#else
         Require(mprotect(memory, page, PROT_READ) == 0, "read-only protection");
-#endif
     }
     ~GuardedTail() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     template<class T> T* As() const { return static_cast<T*>(data); }
 };
@@ -240,9 +217,6 @@ void Cases(Query query) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     try {
         if (argc == 2 && std::strcmp(argv[1], "reference") == 0) {
             Reference gray;
@@ -254,15 +228,9 @@ int main(int argc, char** argv) {
         }
         Require(argc == 3 || argc == 4, "expected library, export mode and optional padding direction");
         const char* name = std::strcmp(argv[2], "patched") == 0 ? "5Gjz1nLOKvo" : "PixelFormatLookup_nid_postfix";
-#ifdef _WIN32
-        const auto library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-        Require(library != nullptr, "load requested library");
-        const auto query = reinterpret_cast<Query>(GetProcAddress(library, name));
-#else
         const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         Require(library != nullptr, "load requested library");
         const auto query = reinterpret_cast<Query>(dlsym(library, name));
-#endif
         Require(query != nullptr, "missing lookup export");
         struct InterfaceIdCase {
             const char* nid;
@@ -278,11 +246,7 @@ int main(int argc, char** argv) {
         const void* interfaceAddresses[4]{};
         for (std::size_t i = 0; i < 4; ++i) {
             const char* idName = std::strcmp(argv[2], "patched") == 0 ? interfaceIds[i].nid : interfaceIds[i].rawName;
-#ifdef _WIN32
-            const auto id = reinterpret_cast<const void*>(GetProcAddress(library, idName));
-#else
             const auto id = dlsym(library, idName);
-#endif
             Require(id != nullptr && reinterpret_cast<std::uintptr_t>(id) % alignof(std::uint32_t) == 0,
                     "missing or unaligned interface identifier");
             std::uint32_t value = 0;
@@ -294,11 +258,7 @@ int main(int argc, char** argv) {
             interfaceAddresses[i] = id;
         }
         const char* guidName = std::strcmp(argv[2], "patched") == 0 ? "SPdQvn+6-IA" : "SPdQvn+6-IA_nid_no_patch_cut";
-#ifdef _WIN32
-        const auto guid = reinterpret_cast<const void*>(GetProcAddress(library, guidName));
-#else
         const auto guid = dlsym(library, guidName);
-#endif
         Require(guid != nullptr && reinterpret_cast<std::uintptr_t>(guid) % 16 == 0, "missing or unaligned Gray8 GUID");
         Reference gray;
         Require(ReadReference(8, false, false, gray), "Gray8 reference missing");
@@ -313,11 +273,7 @@ int main(int argc, char** argv) {
         } else {
             Cases(query);
         }
-#ifdef _WIN32
-        FreeLibrary(library);
-#else
         dlclose(library);
-#endif
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "JXR lookup exception: %s\n", error.what());

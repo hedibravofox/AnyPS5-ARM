@@ -17,11 +17,7 @@ namespace {
 void Require(bool value) { if (!value) std::abort(); }
 
 void SetPresets(const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s("ANYPS5_GAME_PRESETS", value) == 0);
-#else
     Require(::setenv("ANYPS5_GAME_PRESETS", value, 1) == 0);
-#endif
 }
 
 UserServiceGamePresets Untouched() {

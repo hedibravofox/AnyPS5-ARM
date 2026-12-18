@@ -95,7 +95,6 @@ static void CheckRand48() {
     srand48_nid_postfix(7);
     for (const double expected : consoleDrand48) Require(drand48_nid_postfix() == expected, "drand48 matches the titles' libc.prx after srand48(7)");
 
-#ifndef _WIN32
     std::uint16_t guest[3] = {0x1234, 0x5678, 0x9abc};
     unsigned short host[3] = {0x1234, 0x5678, 0x9abc};
     for (int round = 0; round < 64; ++round) {
@@ -111,7 +110,6 @@ static void CheckRand48() {
         Require(lrand48_nid_postfix() == ::lrand48(), "lrand48 matches the host");
         Require(mrand48_nid_postfix() == static_cast<std::uint32_t>(::mrand48()), "mrand48 matches the host's 32 bits");
     }
-#endif
 }
 
 int main() {

@@ -11,12 +11,8 @@
 #include <cstring>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -259,27 +255,16 @@ struct MappedPage {
     std::size_t size = 0;
 
     explicit MappedPage(bool writable) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-        address = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, writable ? PAGE_READWRITE : PAGE_READONLY);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         size = page > 0 ? static_cast<std::size_t>(page) : 4096;
         void* mapped = mmap(nullptr, size, writable ? (PROT_READ | PROT_WRITE) : PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) address = mapped;
-#endif
         Require(address != nullptr);
     }
 
     ~MappedPage() {
         if (address == nullptr) return;
-#ifdef _WIN32
-        VirtualFree(address, 0, MEM_RELEASE);
-#else
         munmap(address, size);
-#endif
     }
 };
 

@@ -9,18 +9,8 @@
 #include <cstring>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 constexpr std::size_t CtxSize = 120;
 constexpr std::size_t InternalSize = 464;
@@ -511,17 +501,9 @@ static void TestGuestPointers() {
         f.VerifyBytes();
     }
 
-#ifdef _WIN32
-    SYSTEM_INFO info {};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     Fixture f;
     auto* readOnlyInternal = static_cast<unsigned char*>(page);
     auto* readOnlyCtx = readOnlyInternal + 512;
@@ -532,12 +514,7 @@ static void TestGuestPointers() {
     std::memcpy(readOnlyCtx, f.actual.ctx, CtxSize);
     unsigned char snapshot[512 + CtxSize];
     std::memcpy(snapshot, page, sizeof snapshot);
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
     auto* readOnlyContext = reinterpret_cast<LibreSslCtx*>(readOnlyCtx);
     for (LibreSslCtx* context : {f.Context(), readOnlyContext}) {
         Require(SSL_CTX_ctrl_nid_postfix(context, 43, 0, nullptr) == 20480);
@@ -551,30 +528,16 @@ static void TestGuestPointers() {
     Require(std::memcmp(snapshot, page, sizeof snapshot) == 0);
     f.VerifyBytes();
     Require(ERR_get_error_nid_postfix() == 0);
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-    void* pages = VirtualAlloc(nullptr, 2 * pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(pages != nullptr);
-#else
     munmap(page, pageSize);
     void* pages = mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(pages != MAP_FAILED);
-#endif
     auto* straddling = static_cast<unsigned char*>(pages) + pageSize - CtxSidCtx;
     Fixture g;
     std::memcpy(straddling, g.actual.ctx, CtxSize);
-#ifdef _WIN32
-    Require(VirtualProtect(static_cast<unsigned char*>(pages) + pageSize, pageSize, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(static_cast<unsigned char*>(pages) + pageSize, pageSize, PROT_READ) == 0);
-#endif
     RejectsPreservingErrno([&] { SSL_CTX_set_session_id_context_nid_postfix(reinterpret_cast<LibreSslCtx*>(straddling), sidCtx, sizeof sidCtx); });
     Require(std::memcmp(straddling, g.actual.ctx, CtxSize) == 0);
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, 2 * pageSize);
-#endif
 }
 
 int main() {

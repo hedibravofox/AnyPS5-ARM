@@ -1,17 +1,10 @@
 #include "prx/libSceNetCtl/include/NetCtl.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <iphlpapi.h>
-#else
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #include "SceTypes.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include <cerrno>
@@ -57,24 +50,6 @@ static unsigned AddressPrefix(const sockaddr* netmask) {
 }
 
 static void CollectHostAddresses(std::vector<HostIpv6Address>& global, std::vector<HostIpv6Address>& linkLocal) {
-#ifdef _WIN32
-    ULONG size = 0;
-    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    if (GetAdaptersAddresses(AF_INET6, flags, nullptr, nullptr, &size) != ERROR_BUFFER_OVERFLOW) return;
-    std::vector<std::uint8_t> storage(size);
-    auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
-    if (GetAdaptersAddresses(AF_INET6, flags, nullptr, adapters, &size) != NO_ERROR) return;
-    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
-        if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-        for (auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
-            if (!unicast->Address.lpSockaddr || unicast->Address.lpSockaddr->sa_family != AF_INET6) continue;
-            const auto* address = reinterpret_cast<const sockaddr_in6*>(unicast->Address.lpSockaddr);
-            const HostIpv6Address entry{address->sin6_addr, unicast->OnLinkPrefixLength};
-            if (IN6_IS_ADDR_LINKLOCAL(&address->sin6_addr)) linkLocal.push_back(entry);
-            else if (!IN6_IS_ADDR_UNSPECIFIED(&address->sin6_addr) && !IN6_IS_ADDR_LOOPBACK(&address->sin6_addr)) global.push_back(entry);
-        }
-    }
-#else
     ifaddrs* interfaces = nullptr;
     if (getifaddrs(&interfaces) != 0) return;
     for (auto* item = interfaces; item; item = item->ifa_next) {
@@ -86,7 +61,6 @@ static void CollectHostAddresses(std::vector<HostIpv6Address>& global, std::vect
         else if (!IN6_IS_ADDR_UNSPECIFIED(&address->sin6_addr) && !IN6_IS_ADDR_LOOPBACK(&address->sin6_addr)) global.push_back(entry);
     }
     freeifaddrs(interfaces);
-#endif
 }
 
 static bool SameAddress(const in6_addr& left, const in6_addr& right) {
@@ -125,10 +99,6 @@ static void CheckCode(std::uint32_t code, const std::vector<HostIpv6Address>& ki
 }
 
 int main() {
-#ifdef _WIN32
-    WSADATA data{};
-    Require(WSAStartup(MAKEWORD(2, 2), &data) == 0);
-#endif
     NetCtlInfoV6 info{};
     Require(sceNetCtlGetInfoV6(0, &info) == kErrInvalidCode);
     Require(sceNetCtlGetInfoV6(6, &info) == kErrInvalidCode);

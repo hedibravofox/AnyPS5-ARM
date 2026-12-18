@@ -5,13 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool condition, int line) {
     if (!condition) {
@@ -27,30 +22,16 @@ public:
     unsigned char* data;
 
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(data + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         size = static_cast<std::size_t>(pageSize);
         data = static_cast<unsigned char*>(mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(data != MAP_FAILED);
         Require(mprotect(data + size, size, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, size * 2);
-#endif
     }
 };
 

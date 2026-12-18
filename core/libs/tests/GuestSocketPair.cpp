@@ -17,7 +17,6 @@
 
 static void Require(bool value) { if (!value) std::abort(); }
 
-#ifndef _WIN32
 static std::atomic<std::size_t> lastAllocationSize{0};
 static std::atomic<std::size_t> failAllocationOfSize{0};
 static std::atomic<int> failAllocationAfter{0};
@@ -32,7 +31,6 @@ void* operator new(std::size_t bytes) {
 }
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
-#endif
 
 template<typename TFunction>
 static bool ThrowsRuntimeError(TFunction function) {
@@ -304,7 +302,6 @@ static void CheckAddressOnPairEnd() {
 #endif
 }
 
-#ifndef _WIN32
 static void CheckFullDatagramReceiver(int type) {
     constexpr int SolSocket = 0xffff;
     constexpr int SendTimeout = 0x1005;
@@ -328,7 +325,6 @@ static void CheckFullDatagramReceiver(int type) {
     Require(send_nid_postfix(pair[0], "d", 1, 0) == 1);
     Require(close_nid_postfix(pair[0]) == 0 && close_nid_postfix(pair[1]) == 0);
 }
-#endif
 
 static void CheckRecordOverSendBuffer(int type, int sendBuffer) {
     constexpr int SolSocket = 0xffff;
@@ -465,9 +461,6 @@ static void CheckSequencedPacketFlow() {
         ++sent;
     }
     Require(sent > Sizes.size() && result == -1 && *__error_nid_postfix() == Again);
-#ifdef _WIN32
-    Require(queued >= Capacity && queued - Sizes[(sent - 1) % Sizes.size()] < Capacity);
-#endif
     for (std::uint32_t index = 0; index < sent; ++index) {
         const std::uint32_t size = Sizes[index % Sizes.size()];
         Require(recv_nid_postfix(pair[1], received, sizeof(received), 0) == size);
@@ -634,23 +627,6 @@ int main(int argc, char** argv) {
     Require(close_nid_postfix(copy) == 0 && NotConnected(pair[1]));
     Require(close_nid_postfix(pair[1]) == 0);
 
-#ifdef _WIN32
-    Require(socketpair_nid_postfix(Unix, Datagram, 0, pair) == 0);
-    Require(send_nid_postfix(pair[0], "q", 1, 0) == 1);
-    Require(close_nid_postfix(pair[0]) == 0);
-    Require(recv_nid_postfix(pair[1], datagram, sizeof(datagram), 0) == 1 && datagram[0] == 'q');
-    *__error_nid_postfix() = 0;
-    Require(recv_nid_postfix(pair[1], datagram, sizeof(datagram), 0) == -1 && *__error_nid_postfix() == 54);
-    Require(close_nid_postfix(pair[1]) == 0);
-
-    Require(socketpair_nid_postfix(Unix, Datagram, 0, pair) == 0);
-    Require(send_nid_postfix(pair[0], "", 0, 0) == 0);
-    Require(close_nid_postfix(pair[0]) == 0);
-    Require(recv_nid_postfix(pair[1], datagram, sizeof(datagram), 0) == 0);
-    *__error_nid_postfix() = 0;
-    Require(recv_nid_postfix(pair[1], datagram, sizeof(datagram), 0) == -1 && *__error_nid_postfix() == 54);
-    Require(close_nid_postfix(pair[1]) == 0);
-#endif
 
     Require(socketpair_nid_postfix(Unix, Datagram, 0, pair) == 0);
     Require(send_nid_postfix(pair[0], "c", 1, 0) == 1 && Readable(pair[1]));
@@ -695,10 +671,8 @@ int main(int argc, char** argv) {
     CheckSequencedPacketEnds();
     CheckSequencedPacketFlow();
 #endif
-#ifndef _WIN32
     CheckFullDatagramReceiver(Datagram);
     CheckFullDatagramReceiver(Datagram | NonBlocking);
-#endif
 
     Require(Fails(2, Stream, 0, 45));
     Require(Fails(28, Datagram, 0, 45));
@@ -731,7 +705,6 @@ int main(int argc, char** argv) {
     int second[2] = {-1, -1};
     Require(socketpair_nid_postfix(Unix, Stream, 0, second) == 0 && second[0] == first[0] && second[1] == first[1]);
     Require(close_nid_postfix(second[0]) == 0 && close_nid_postfix(second[1]) == 0);
-#ifndef _WIN32
     {
         std::set<int> probe;
         probe.insert(1);
@@ -759,6 +732,5 @@ int main(int argc, char** argv) {
         *__error_nid_postfix() = 0;
         Require(close_nid_postfix(again[0]) == -1 && *__error_nid_postfix() == 9);
     }
-#endif
     return 0;
 }

@@ -1,8 +1,6 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "prx/libkernel/include/Api.hpp"
 
 #include <atomic>
@@ -11,18 +9,8 @@
 #include <cstdint>
 #include <stdexcept>
 #include <thread>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -42,34 +30,17 @@ void HostWriteHook(std::uintptr_t address, std::size_t bytes) {
 class MappedPage {
 public:
     MappedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr, "allocate mapped page");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "query page size");
         bytes = static_cast<std::size_t>(pageSize);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != MAP_FAILED, "allocate mapped page");
-#endif
     }
     ~MappedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "protect page");
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0, "protect page");
-#endif
     }
     void* Data() const { return data; }
     std::size_t Size() const { return bytes; }
@@ -138,7 +109,6 @@ void TestHostWriteGuards() {
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
     Require(errno == EINVAL && g_hostWriteHits >= 1, "writable recursive mutex destructor guarded with HostWrite and preserved errno");
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(rwPage.Data(), rwPage.Size());
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(rwPage.Data()), rwPage.Size())) {
@@ -158,7 +128,6 @@ void TestHostWriteGuards() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(rwPage.Data(), rwPage.Size());
     }
-#endif
 }
 
 }

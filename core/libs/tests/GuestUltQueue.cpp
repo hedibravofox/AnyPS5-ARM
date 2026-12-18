@@ -12,12 +12,8 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static constexpr int Null = -2139029503;
 static constexpr int Alignment = -2139029502;
@@ -192,19 +188,6 @@ static void GuestPointers() {
     std::size_t pageSize = 4096u;
     void* roInfoPage = nullptr;
     void* roWaiterPage = nullptr;
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    if (sysInfo.dwPageSize != 0) pageSize = sysInfo.dwPageSize;
-    roInfoPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    roWaiterPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    CHECK(roInfoPage != nullptr && roWaiterPage != nullptr);
-    std::memcpy(roInfoPage, &sentinelInfo, sizeof(sentinelInfo));
-    std::memcpy(roWaiterPage, &validWaiter, sizeof(validWaiter));
-    DWORD oldProtect = 0;
-    CHECK(VirtualProtect(roInfoPage, pageSize, PAGE_READONLY, &oldProtect) != 0);
-    CHECK(VirtualProtect(roWaiterPage, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     const long sysPage = sysconf(_SC_PAGESIZE);
     if (sysPage > 0) pageSize = static_cast<std::size_t>(sysPage);
     roInfoPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -214,7 +197,6 @@ static void GuestPointers() {
     std::memcpy(roWaiterPage, &validWaiter, sizeof(validWaiter));
     CHECK(mprotect(roInfoPage, pageSize, PROT_READ) == 0);
     CHECK(mprotect(roWaiterPage, pageSize, PROT_READ) == 0);
-#endif
 
     errno = 71;
     CHECK(sceUltGetReaderWriterLockInfo(&rwlock, reinterpret_cast<UltReaderWriterLockInfo*>(0x10), nullptr, 0) == Null && errno == 71);
@@ -241,13 +223,8 @@ static void GuestPointers() {
     CHECK(sceUltGetReaderWriterLockInfo(&rwlock, &validInfo, &waiterOut, 1) == 0 && errno == 71);
     CHECK(validInfo.waitingThreads == 1 && waiterOut.size == sizeof(UltWaitingThreadInfo) && waiterOut.thread != nullptr);
 
-#ifdef _WIN32
-    VirtualFree(roInfoPage, 0, MEM_RELEASE);
-    VirtualFree(roWaiterPage, 0, MEM_RELEASE);
-#else
     munmap(roInfoPage, pageSize);
     munmap(roWaiterPage, pageSize);
-#endif
     CHECK(sceUltReaderWriterLockUnlockWrite(&rwlock) == 0);
     waiter.join();
 

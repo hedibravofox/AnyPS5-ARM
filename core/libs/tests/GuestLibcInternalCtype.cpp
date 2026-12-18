@@ -9,12 +9,9 @@
 #include <stdexcept>
 #include <new>
 #include <vector>
-#ifndef _WIN32
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifndef _WIN32
 std::size_t hostAllocationLimit = SIZE_MAX;
 void* operator new(std::size_t bytes) {
     if (bytes > hostAllocationLimit) {
@@ -34,22 +31,16 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
 void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-#endif
 
 namespace {
 
 template<typename TCall>
 void Capped(TCall call) {
-#ifndef _WIN32
     hostAllocationLimit = 1 << 20;
-#endif
     call();
-#ifndef _WIN32
     hostAllocationLimit = SIZE_MAX;
-#endif
 }
 
-#ifndef _WIN32
 class GuardedPage {
 public:
     GuardedPage() {
@@ -68,7 +59,6 @@ private:
     unsigned char* end = nullptr;
     std::size_t bytes = 0;
 };
-#endif
 
 void Require(bool condition, const char* message) {
     if (condition) return;
@@ -169,13 +159,11 @@ void TestChunkedRanges() {
     Capped([&] {
         RequireRejected([&] { _ZNKSt5ctypeIwE8do_widenEPKcS2_Pw_nid_postfix(nullptr, unmappedBytes, unmappedBytes + huge, wide.data()); }, "widen rejects an oversized unmapped range");
         RequireRejected([&] { _ZNKSt5ctypeIwE9do_narrowEPKwS2_cPc_nid_postfix(nullptr, unmappedWide, unmappedWide + huge, '?', narrow.data()); }, "narrow rejects an oversized unmapped range");
-#ifndef _WIN32
         GuardedPage page;
         auto* bytes = page.Tail<char>(4);
         auto* source = page.Tail<std::uint16_t>(4);
         RequireRejected([&] { _ZNKSt5ctypeIwE8do_widenEPKcS2_Pw_nid_postfix(nullptr, bytes, bytes + huge, wide.data()); }, "widen rejects an oversized range before a guard page");
         RequireRejected([&] { _ZNKSt5ctypeIwE9do_narrowEPKwS2_cPc_nid_postfix(nullptr, source, source + huge, '?', narrow.data()); }, "narrow rejects an oversized range before a guard page");
-#endif
     });
     Require(wide == std::array<std::uint16_t, 4> {1, 2, 3, 4} && narrow == std::array<char, 4> {'1', '2', '3', '4'}, "oversized ranges write nothing");
     std::vector<char> text(0x2345);

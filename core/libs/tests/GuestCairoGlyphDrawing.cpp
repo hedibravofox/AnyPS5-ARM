@@ -15,9 +15,6 @@
 #include <string_view>
 #include <type_traits>
 
-#ifdef _WIN32
-extern "C" void _cairo_mutex_initialize();
-#endif
 
 static_assert(std::is_same_v<decltype(cairo_show_glyphs(nullptr, nullptr, 0)), void>);
 static_assert(std::is_same_v<decltype(cairo_glyph_path(nullptr, nullptr, 0)), void>);
@@ -191,9 +188,6 @@ void Path() {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    _cairo_mutex_initialize();
-#endif
     assert(argc == 2);
     const std::string_view mode(argv[1]);
     if (mode == "show") Show();

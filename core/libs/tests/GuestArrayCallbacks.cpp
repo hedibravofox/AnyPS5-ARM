@@ -9,12 +9,8 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using ElementCallback = void (APS5_VABI *)(void*);
 using CopyCallback = void (APS5_VABI *)(void*, void*);
@@ -324,26 +320,13 @@ void checkGuestPointers() {
     require(errno == 44, "unmapped source preserves errno");
     require(copied == 0 && destroyed == 0, "unmapped source invoked callbacks");
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = static_cast<std::size_t>(info.dwPageSize);
-    auto* roPage = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    require(roPage != nullptr, "readonly allocation");
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roPage = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     require(roPage != MAP_FAILED, "readonly allocation");
-#endif
 
     std::memset(roPage, 0x5A, page * 2);
     auto* roDestination = roPage;
-#ifdef _WIN32
-    DWORD previous = 0;
-    require(VirtualProtect(roPage, page * 2, PAGE_READONLY, &previous) != 0, "readonly protection");
-#else
     require(mprotect(roPage, page * 2, PROT_READ) == 0, "readonly protection");
-#endif
 
     reset(storage.data());
     errno = 45;
@@ -358,11 +341,7 @@ void checkGuestPointers() {
         require(storage[i] == std::byte{0x5A}, "read-only source bytes");
     }
 
-#ifdef _WIN32
-    require(VirtualProtect(roPage + page, page, PAGE_NOACCESS, &previous) != 0, "noaccess protection");
-#else
     require(mprotect(roPage + page, page, PROT_NONE) == 0, "noaccess protection");
-#endif
 
     reset(storage.data());
     errno = 49;
@@ -395,11 +374,7 @@ void checkGuestPointers() {
     require(errno == 48, "wrapped range preserves errno");
     require(copied == 0 && destroyed == 0, "wrapped range invoked callbacks");
 
-#ifdef _WIN32
-    require(VirtualFree(roPage, 0, MEM_RELEASE) != 0, "readonly release");
-#else
     require(munmap(roPage, page * 2) == 0, "readonly release");
-#endif
 
     reset(storage.data());
     __cxa_vec_cctor_nid_postfix(storage.data(), source.data(), Count, ElementBytes, copy, destroy);

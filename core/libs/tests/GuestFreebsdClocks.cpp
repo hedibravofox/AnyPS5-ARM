@@ -37,13 +37,8 @@ static constexpr std::int64_t GIVE_UP_NANOS = 10 * NANOS_PER_SECOND;
 static void Require(bool value) { if (!value) std::abort(); }
 
 static void SetTimeZone(const char* zone) {
-#ifdef _WIN32
-    Require(_putenv_s("TZ", zone) == 0);
-    _tzset();
-#else
     Require(setenv("TZ", zone, 1) == 0);
     tzset();
-#endif
 }
 
 static bool OmittedResolutionSucceeds() {
@@ -410,13 +405,7 @@ static void SettimeofdayFollowsTheMeasuredConsoleModel() {
 }
 
 static std::int32_t RuntimeDaylight(std::int32_t daylight) {
-#ifdef _WIN32
-    long bias = 0;
-    Require(_get_dstbias(&bias) == 0);
-    return daylight == 0 ? 0 : static_cast<std::int32_t>(-bias);
-#else
     return daylight;
-#endif
 }
 
 static void RequireZone(const char* zone, std::int64_t utc, std::int64_t standardEast, std::int32_t zoneDaylight, std::int32_t daylightInEffect) {
@@ -472,38 +461,6 @@ static void CalendarConversionsFollowTheHostZone() {
     SetTimeZone("UTC0");
 }
 
-#ifdef _WIN32
-static void ExplicitDaylightRulesRefreshAZeroHostBias() {
-    SetTimeZone("EST5EDT");
-    long savedBias = 0;
-    Require(_get_dstbias(&savedBias) == 0);
-    const struct { std::int64_t utc; std::int32_t daylight; } cases[]{
-        {1768478400, 0},
-        {1782907200, 3600}
-    };
-    for (const auto& item : cases) {
-        const std::int64_t expectedLocal = item.utc - 18000 + item.daylight;
-        _dstbias = 0;
-        std::int64_t local = -1;
-        KernelTimesec forward{-1, 0xa5a5a5a5u, 0xa5a5a5a5u};
-        std::int32_t activeDaylight = -1;
-        Require(sceKernelConvertUtcToLocaltime(item.utc, &local, &forward, &activeDaylight) == SCE_OK);
-        Require(local == expectedLocal && activeDaylight == item.daylight);
-        Require(forward.t == item.utc && forward.west_sec == static_cast<std::uint32_t>(-18000)
-            && forward.dst_sec == static_cast<std::uint32_t>(item.daylight));
-        _dstbias = 0;
-        std::int64_t utc = -1;
-        KernelTimesec reverse{-1, 0xa5a5a5a5u, 0xa5a5a5a5u};
-        std::int32_t availableDaylight = -1;
-        Require(sceKernelConvertLocaltimeToUtc(expectedLocal, 0, &utc, &reverse, &availableDaylight) == SCE_OK);
-        Require(utc == item.utc && availableDaylight == 3600);
-        Require(reverse.t == expectedLocal && reverse.west_sec == static_cast<std::uint32_t>(-18000)
-            && reverse.dst_sec == static_cast<std::uint32_t>(item.daylight));
-    }
-    _dstbias = savedBias;
-    SetTimeZone("UTC0");
-}
-#endif
 
 static void KernelTimezoneIsUtc() {
     SetTimeZone("UTC0");
@@ -524,9 +481,6 @@ int main() {
     SettimeofdayFollowsTheMeasuredConsoleModel();
     CalendarConversionsInitializeTheirState();
     CalendarConversionsFollowTheHostZone();
-#ifdef _WIN32
-    ExplicitDaylightRulesRefreshAZeroHostBias();
-#endif
     TimezoneReportsTheStandardOffsetAndDaylightAmount();
     SecondClockReportsWholeSeconds();
     ResolutionsAreTheConsoles();

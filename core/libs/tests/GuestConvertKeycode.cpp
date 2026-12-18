@@ -21,11 +21,7 @@ static_assert(ImeKeyboardType::LookUp(INT32_MIN, 0, 0) == 0);
 static_assert(ImeKeyboardType::LookUp(INT32_MAX, 0, 0) == 0);
 
 static void SetLanguage(const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s("ANYPS5_LANGUAGE", value != nullptr ? value : "") == 0);
-#else
     Require((value != nullptr ? ::setenv("ANYPS5_LANGUAGE", value, 1) : ::unsetenv("ANYPS5_LANGUAGE")) == 0);
-#endif
 }
 
 namespace {

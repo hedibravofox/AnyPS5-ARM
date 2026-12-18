@@ -1,28 +1,8 @@
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-static int InterceptSend(SOCKET socket, const char* buffer, int length, int flags);
-static int InterceptSendto(SOCKET socket, const char* buffer, int length, int flags, const sockaddr* address, int addressLength);
-#define send(...) InterceptSend(__VA_ARGS__)
-#define sendto(...) InterceptSendto(__VA_ARGS__)
-#endif
 #include "../prx/libSceNet/Export.cpp"
-#ifdef _WIN32
-#undef send
-#undef sendto
-#endif
 #include <future>
 #include <string_view>
 #include <thread>
 
-#ifdef _WIN32
-static int InterceptSend(SOCKET socket, const char* buffer, int length, int flags) {
-    return ::send(socket, buffer, std::min(length, 16384), flags);
-}
-static int InterceptSendto(SOCKET socket, const char* buffer, int length, int flags, const sockaddr* address, int addressLength) {
-    return ::sendto(socket, buffer, std::min(length, 16384), flags, address, addressLength);
-}
-#endif
 
 static void Require(bool value, const char* message) {
     if (value) return;
@@ -84,14 +64,7 @@ int main(int argc, char** argv) {
         Connection connection;
         auto sending = std::async(std::launch::async, [&] { return Send(api, connection.sender, bytes); });
         const auto early = sending.wait_for(std::chrono::milliseconds(50));
-#ifdef _WIN32
-        if (early == std::future_status::ready) {
-            std::fprintf(stderr, "early send returned %lld of %zu bytes\n", static_cast<long long>(sending.get()), bytes.size());
-            Require(false, "send returned before the peer drained its buffer");
-        }
-#else
         static_cast<void>(early);
-#endif
         std::array<char, 65536> buffer{};
         std::size_t received = 0;
         while (received < bytes.size()) {
@@ -107,9 +80,7 @@ int main(int argc, char** argv) {
     }
     {
         Connection connection;
-#ifndef _WIN32
         SetOption(connection.receiver, NET_SO_RCVBUF, 4096);
-#endif
         SetOption(connection.sender, 0x1105, 100000);
         auto started = std::chrono::steady_clock::now();
         const auto partial = Send(api, connection.sender, bytes);
@@ -149,9 +120,6 @@ int main(int argc, char** argv) {
         SetOption(connection.sender, NET_SO_NBIO, 1);
         const auto partial = Send(api, connection.sender, bytes);
         Require(partial > 0 && partial <= static_cast<std::int64_t>(bytes.size()), "invalid guest nonblocking send result");
-#ifdef _WIN32
-        Require(partial <= 16384, "guest nonblocking send did not return its first host result");
-#endif
     }
     std::puts("timeout, abort and guest nonblocking checks passed");
 }

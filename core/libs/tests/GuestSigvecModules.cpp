@@ -7,12 +7,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <link.h>
-#endif
 
 namespace {
 
@@ -25,38 +21,20 @@ void Require(bool value, const char* message) {
 class Module {
 public:
     explicit Module(const std::filesystem::path& path) {
-#ifdef _WIN32
-        handle = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (handle == nullptr) std::fprintf(stderr, "LoadLibraryExW(%ls) failed: %lu\n", path.c_str(), GetLastError());
-#else
         handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (handle == nullptr) std::fprintf(stderr, "%s\n", dlerror());
-#endif
         Require(handle != nullptr, "load actual patched module");
-#ifdef _WIN32
-        HMODULE pinned = nullptr;
-        Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-            reinterpret_cast<LPCWSTR>(handle), &pinned) != 0 && pinned == handle, "pin actual module until process exit");
-#endif
     }
 
     ~Module() {
-#ifdef _WIN32
-        FreeLibrary(handle);
-#else
         dlclose(handle);
-#endif
     }
 
     Module(const Module&) = delete;
     Module& operator=(const Module&) = delete;
 
     void* Find(const char* name) const {
-#ifdef _WIN32
-        auto* result = reinterpret_cast<void*>(GetProcAddress(handle, name));
-#else
         auto* result = dlsym(handle, name);
-#endif
         return result;
     }
 
@@ -67,16 +45,10 @@ public:
     }
 
     void RequireOwner(void* address) const {
-#ifdef _WIN32
-        HMODULE owner = nullptr;
-        Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(address), &owner) != 0 && owner == handle, "NID resolved outside requested DLL");
-#else
         link_map* image = nullptr;
         Dl_info info{};
         Require(dlinfo(handle, RTLD_DI_LINKMAP, &image) == 0 && image != nullptr, "read requested module identity");
         Require(dladdr(address, &info) != 0 && info.dli_fbase == reinterpret_cast<void*>(image->l_addr), "NID resolved through an ELF dependency");
-#endif
     }
 
     template<typename T>
@@ -85,11 +57,7 @@ public:
     }
 
 private:
-#ifdef _WIN32
-    HMODULE handle = nullptr;
-#else
     void* handle = nullptr;
-#endif
 };
 
 using Sigvec = decltype(&sigvec_nid_postfix);
@@ -176,21 +144,7 @@ void CheckGuestOutput(const std::array<Sigvec, 2>& exports, const Module& kernel
     const GuestSignalVector expected{answer.handler, std::bit_cast<std::int32_t>(answer.mask.bits[0]), answer.flags ^ 2};
     result = 0;
     for (const auto function : exports) Require(function(30, nullptr, output) == 0 && Equal(*output, expected), "owned NID guest-backed output");
-#ifdef _WIN32
-    const auto protect = kernel.Function<decltype(&sceKernelMprotect)>("sceKernelMprotect");
-    const auto error = libc.Function<decltype(&__error_nid_postfix)>("__error");
-    const GuestSignalVector sentinel{0x23456789, 5, 2};
-    *output = sentinel;
-    Require(protect(static_cast<unsigned char*>(mapping) + page, page, 1) == 0, "protect module output tail");
-    for (const auto function : exports) {
-        const int before = calls;
-        Require(function(30, &sentinel, output) == -1 && *error() == 14 && calls == before, "rejected module output mutated backend");
-        Require(Equal(*output, sentinel), "rejected module output partially written");
-    }
-    Require(protect(static_cast<unsigned char*>(mapping) + page, page, 3) == 0, "restore module output protection");
-#else
     static_cast<void>(libc);
-#endif
     Require(unmap(reinterpret_cast<std::uint64_t>(mapping), page * 2) == 0, "unmap module output");
     Require(release(physical, page * 2) == 0, "release module output");
 }
@@ -216,11 +170,7 @@ int main(int argc, char** argv) {
     libc.RequireOwner(registrationAddress);
     auto* coreAddress = libc.Symbol("LegacySigvec_nid_no_patch");
     libc.RequireOwner(coreAddress);
-#ifdef _WIN32
-    Require(internal.Find("LegacySigvec_nid_no_patch") == nullptr, "Internal duplicated the private core");
-#else
     Require(internal.Find("LegacySigvec_nid_no_patch") == coreAddress, "Internal does not use libc private core");
-#endif
     const auto registration = reinterpret_cast<decltype(&RegisterSigvec_nid_no_patch)>(registrationAddress);
     const Module exceptionProbe(directory / argv[2]);
     auto* exceptionAddress = exceptionProbe.Symbol("SigvecMissingBackend_nid_no_patch");

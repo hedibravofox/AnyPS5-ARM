@@ -8,11 +8,7 @@
 #include <source_location>
 #include <string>
 
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -27,20 +23,11 @@ std::string Dumped(const void* data, std::size_t size) {
     std::fflush(stdout);
     auto* captured = TemporaryFile::Open();
     Require(captured != nullptr);
-#ifdef _WIN32
-    const int saved = ::_dup(::_fileno(stdout));
-    Require(saved >= 0 && ::_dup2(::_fileno(captured), ::_fileno(stdout)) == 0);
-#else
     const int saved = ::dup(::fileno(stdout));
     Require(saved >= 0 && ::dup2(::fileno(captured), ::fileno(stdout)) == ::fileno(stdout));
-#endif
     sceNpDbgDumpBinary(data, size);
     std::fflush(stdout);
-#ifdef _WIN32
-    Require(::_dup2(saved, ::_fileno(stdout)) == 0 && ::_close(saved) == 0);
-#else
     Require(::dup2(saved, ::fileno(stdout)) == ::fileno(stdout) && ::close(saved) == 0);
-#endif
     std::rewind(captured);
     std::string output;
     char buffer[4096];

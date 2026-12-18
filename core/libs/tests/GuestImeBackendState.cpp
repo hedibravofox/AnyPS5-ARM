@@ -8,15 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -81,20 +74,10 @@ void CheckValidation() {
     errno = 71;
     Require(sceImeBackendOpen(&param, nullptr) == kNullArgument);
     Require(errno == 71);
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    const std::size_t pageSize = sysInfo.dwPageSize;
-    auto* guardPages = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(guardPages != nullptr);
-    DWORD prevProt = 0;
-    Require(VirtualProtect(guardPages + pageSize, pageSize, PAGE_NOACCESS, &prevProt) != 0);
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* guardPages = static_cast<unsigned char*>(mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(guardPages != MAP_FAILED);
     Require(mprotect(guardPages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     auto* unterminated = reinterpret_cast<char16_t*>(guardPages + pageSize - 4);
     unterminated[0] = u'A';
     unterminated[1] = u'B';
@@ -104,11 +87,7 @@ void CheckValidation() {
     errno = 71;
     Require(sceImeBackendOpen(&param, nullptr) == kNullArgument);
     Require(errno == 71);
-#ifdef _WIN32
-    Require(VirtualFree(guardPages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(guardPages, pageSize * 2) == 0);
-#endif
 }
 
 void CheckLifecycle() {
@@ -163,34 +142,19 @@ void CheckLifecycle() {
         constexpr std::size_t kArenaBytes = 0x10000;
         auto* const mapped = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(kArenaBytes, kArenaBytes));
         Require(mapped != nullptr);
-#ifdef _WIN32
-        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kArenaBytes, nullptr);
-        Require(section != nullptr);
-        GuestArena::GuestArenaMap_nid_postfix(mapped, kArenaBytes, section, 0, PAGE_READWRITE);
-        CloseHandle(section);
-        const bool watchedWrites = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         GuestArena::GuestArenaCommit_nid_postfix(mapped, kArenaBytes, 0x04, kArenaBytes);
         const bool watchedWrites = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapped, kArenaBytes);
         }
-#endif
         const auto collectDirty = [&]() -> bool {
             if (!watchedWrites) {
                 return true;
             }
-#ifdef _WIN32
-            std::array<void*, 16> pages{};
-            std::size_t count = pages.size();
-            Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes, pages.data(), &count, true));
-            return count != 0;
-#else
             bool dirty = false;
             Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes,
                 [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty));
             return dirty;
-#endif
         };
         const auto armWatch = [&](void* target) {
             if (!watchedWrites) {
@@ -198,12 +162,7 @@ void CheckLifecycle() {
             }
             static_cast<void>(collectDirty());
             Require(!collectDirty());
-#ifdef _WIN32
-            MEMORY_BASIC_INFORMATION mbi{};
-            Require(VirtualQuery(target, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY);
-#else
             static_cast<void>(target);
-#endif
         };
         auto* watchedText = reinterpret_cast<char16_t*>(mapped);
         auto* watchedSel = reinterpret_cast<std::uint16_t*>(mapped + 256);
@@ -262,11 +221,9 @@ void CheckLifecycle() {
         Require(sceImeBackendGetCaretIndex() == 3);
         Require(errno == 71);
         GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes, 0x04);
-#ifndef _WIN32
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapped, kArenaBytes);
         }
-#endif
         GuestArena::GuestArenaReset_nid_postfix(mapped, kArenaBytes);
         GuestArena::GuestArenaRelease_nid_postfix(mapped, kArenaBytes);
     }

@@ -10,15 +10,8 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -48,15 +41,6 @@ void RequireInvalid(TFunction query, const void* facet) {
 class GuardedPages {
 public:
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<std::byte*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr, "guarded allocation succeeds");
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "guard-page protection succeeds");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "host page size is available");
         pageSize = static_cast<std::size_t>(size);
@@ -64,15 +48,10 @@ public:
         Require(allocation != MAP_FAILED, "guarded allocation succeeds");
         memory = static_cast<std::byte*>(allocation);
         Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0, "guard-page protection succeeds");
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, pageSize * 2);
-#endif
     }
 
     GuardedPages(const GuardedPages&) = delete;
@@ -81,12 +60,7 @@ public:
     std::byte* End() { return memory + pageSize; }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, pageSize, PAGE_READONLY, &previous) != 0, "read-only protection succeeds");
-#else
         Require(mprotect(memory, pageSize, PROT_READ) == 0, "read-only protection succeeds");
-#endif
     }
 
 private:

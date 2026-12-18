@@ -6,15 +6,8 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, int line) {
     if (!condition) {
@@ -41,17 +34,6 @@ struct GuardedPages {
 
 static GuardedPages MapGuardedPages() {
     GuardedPages pages;
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    pages.page = info.dwPageSize;
-    pages.base = static_cast<char*>(VirtualAlloc(nullptr, pages.page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    DWORD previous = 0;
-    if (pages.base == nullptr || VirtualProtect(pages.base + pages.page, pages.page, PAGE_NOACCESS, &previous) == 0) {
-        std::fputs("the guard page is not mapped\n", stderr);
-        std::abort();
-    }
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     pages.page = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 0;
     void* mapping = pages.page != 0 ? mmap(nullptr, pages.page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
@@ -60,16 +42,11 @@ static GuardedPages MapGuardedPages() {
         std::fputs("the guard page is not mapped\n", stderr);
         std::abort();
     }
-#endif
     return pages;
 }
 
 static void UnmapGuardedPages(const GuardedPages& pages) {
-#ifdef _WIN32
-    Check(VirtualFree(pages.base, 0, MEM_RELEASE) != 0);
-#else
     Check(munmap(pages.base, pages.page * 2) == 0);
-#endif
 }
 
 static void CheckEqual() {

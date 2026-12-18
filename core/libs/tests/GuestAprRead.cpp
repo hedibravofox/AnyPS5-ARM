@@ -17,12 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#include <winioctl.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -216,46 +211,6 @@ void TestEof(const Fixture& fixture) {
     CheckRead(fixture, data, 65537, FileBytes + 19);
 }
 
-#ifdef _WIN32
-void TestLongEof() {
-    constexpr std::size_t payloadBytes = 100;
-    std::vector<std::filesystem::path> directories{std::filesystem::current_path() / "apr_long"};
-    while (directories.back().native().size() < MAX_PATH + 16) directories.push_back(directories.back() / std::wstring(40, L'a'));
-    const auto extended = [](const std::filesystem::path& path) { return L"\\\\?\\" + path.wstring(); };
-    for (const auto& directory : directories) Require(CreateDirectoryW(extended(directory).c_str(), nullptr) != 0, "cannot create the long directory");
-    const auto file = directories.back() / L"payload.bin";
-    const HANDLE handle = CreateFileW(extended(file).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Require(handle != INVALID_HANDLE_VALUE, "cannot create the long path file");
-    std::array<std::uint8_t, payloadBytes> payload{};
-    for (std::size_t index = 0; index < payload.size(); ++index) payload[index] = FileByte(index);
-    DWORD written = 0;
-    const bool wrote = WriteFile(handle, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) != 0 && written == payload.size();
-    CloseHandle(handle);
-    std::array<std::uint8_t, 2 * payloadBytes + 2> storage{};
-    storage.fill(0xCC);
-    const auto text = file.string();
-    const char* path = text.c_str();
-    std::uint32_t id = 0;
-    std::uint32_t failed = 0;
-    const bool resolved = sceKernelAprResolveFilepathsToIds(&path, 1, &id, &failed) == 0 && failed == 0;
-    std::string error;
-    try {
-        if (resolved) Fixture::ReadFile(id, storage.data() + 1, 2 * payloadBytes, 0);
-    } catch (const std::exception& caught) {
-        error = caught.what();
-    }
-    DeleteFileW(extended(file).c_str());
-    for (auto it = directories.rbegin(); it != directories.rend(); ++it) RemoveDirectoryW(extended(*it).c_str());
-    Require(wrote, "cannot write the long path file");
-    Require(resolved, "cannot resolve the long path APR file");
-    Require(error.empty(), "APR read of the long path file failed");
-    Require(storage.front() == 0xCC && storage.back() == 0xCC, "APR wrote outside the requested range");
-    for (std::size_t index = 0; index < 2 * payloadBytes; ++index) {
-        const auto expected = index < payloadBytes ? FileByte(index) : std::uint8_t{0};
-        Require(storage[index + 1] == expected, "APR returned incorrect bytes or did not zero-fill the end of a long path file");
-    }
-}
-#endif
 
 void TestErrors(const Fixture& fixture) {
     constexpr int Enoent = static_cast<int>(0x80020002);
@@ -283,14 +238,6 @@ void TestErrors(const Fixture& fixture) {
         for (std::size_t index = 0; index < second.size(); ++index) Require(second[index] == FileByte(index), "APR stopped a buffer at its failing read");
         Require(sceKernelAprWaitCommandBuffer(id + 1000) == 0, "APR reported a failure for a submission that never happened");
     }
-#ifdef _WIN32
-    {
-        const DirectBuffer storage;
-        storage.Data()[17] = 0xA5;
-        Require(sceKernelMprotect(storage.Data(), MappingBytes, 0x11) == 0, "cannot protect the direct read buffer");
-        Require(fixture.ReadStatus(storage.Data() + 17, 65537, 0) == Efault && storage.Data()[17] == 0xA5, "APR did not reject a read-only guest destination");
-    }
-#endif
     Require(std::filesystem::remove(FilePath), "cannot remove the synthetic APR file");
     data.fill(0xA5);
     Require(fixture.ReadStatus(data.data(), data.size(), 0) == Enoent, "APR did not fail a missing file with ENOENT");
@@ -364,13 +311,8 @@ void TestQueries() {
         Require(sceKernelAprGetFileStat(badId, nullptr) == -1 && *__error_nid_postfix() == GuestEnotsup, "APR did not fail an unknown file id first for the stat");
     }
     for (const bool readable : {true, false}) {
-#ifdef _WIN32
-        void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, readable ? PAGE_READONLY : PAGE_NOACCESS);
-        Require(page != nullptr, "cannot map an unwritable APR destination");
-#else
         void* page = mmap(nullptr, 4096, readable ? PROT_READ : PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED, "cannot map an unwritable APR destination");
-#endif
         *__error_nid_postfix() = 0;
         Require(sceKernelAprGetFileSize(id, static_cast<std::uint64_t*>(page)) == -1 && *__error_nid_postfix() == GuestEfault, "APR accepted an unwritable file size");
         *__error_nid_postfix() = 0;
@@ -379,11 +321,7 @@ void TestQueries() {
             const auto* bytes = static_cast<const std::uint8_t*>(page);
             Require(std::all_of(bytes, bytes + 4096, [](std::uint8_t byte) { return byte == 0; }), "APR wrote into an unwritable destination");
         }
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, 4096);
-#endif
     }
     std::vector<std::uint8_t> data(4096, 0xCC);
     const Apr::ReadFileCommand command{{Apr::Opcode::ReadFile, sizeof(Apr::ReadFileCommand)}, id, 0, reinterpret_cast<std::uint64_t>(data.data()), data.size(), 100};
@@ -525,18 +463,10 @@ void TestNativeReadFailures(const Fixture& fixture) {
     constexpr int Enoent = static_cast<int>(0x80020002);
     constexpr int Efault = static_cast<int>(0x8002000E);
     std::uintptr_t faultAddress = 0;
-#ifdef _WIN32
-    const DirectBuffer protectedStorage;
-    protectedStorage.Data()[17] = 0xA5;
-    Require(sceKernelMprotect(protectedStorage.Data(), MappingBytes, 0x11) == 0, "cannot protect the native read buffer");
-    faultAddress = reinterpret_cast<std::uintptr_t>(protectedStorage.Data() + 17);
-#endif
     for (const bool wide : {false, true}) {
         for (const bool waitFirst : {false, true}) {
             for (const bool fault : {false, true}) {
-#ifndef _WIN32
                 if (fault) continue;
-#endif
                 std::array<std::uint8_t, 8> output;
                 output.fill(0xCC);
                 const auto address = reinterpret_cast<std::uintptr_t>(output.data() + 1);
@@ -570,9 +500,6 @@ void TestNativeReadFailures(const Fixture& fixture) {
                 Require(sceKernelAprWaitCommandBuffer(id) == expectedStatus && sceKernelAprWaitCommandBuffer(id) == expectedStatus,
                     "APR lost the first native read failure across deferred completion");
                 Require(untouched, "a failing native read changed its destination or ran past its wait");
-#ifdef _WIN32
-                Require(protectedStorage.Data()[17] == 0xA5, "a failing native read changed protected guest memory");
-#endif
                 auto expected = output;
                 expected.fill(0xCC);
                 for (std::size_t index = 0; index < 3; ++index) expected[index + 1] = FileByte(index + 2);
@@ -585,15 +512,6 @@ void TestNativeReadFailures(const Fixture& fixture) {
 void TestNativeReads() {
     constexpr std::uint64_t wideOffset = (std::uint64_t{1} << 32u) + 2u;
     constexpr std::array<char, 7> widePayload{'n', 'a', 't', 'i', 'v', 'e', '!'};
-#ifdef _WIN32
-    const auto sparseFile = CreateFileW(std::filesystem::path(FilePath).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr, OPEN_EXISTING, 0, nullptr);
-    Require(sparseFile != INVALID_HANDLE_VALUE, "cannot open the native read sparse fixture");
-    DWORD returned = 0;
-    const bool sparse = DeviceIoControl(sparseFile, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr) != FALSE;
-    const bool closed = CloseHandle(sparseFile) != FALSE;
-    Require(sparse && closed, "cannot make the native read fixture sparse");
-#endif
     {
         std::fstream stream(FilePath, std::ios::binary | std::ios::in | std::ios::out);
         stream.seekp(static_cast<std::streamoff>(wideOffset));
@@ -715,80 +633,6 @@ void TestCompactWriteAddress() {
     }
 }
 
-#ifdef _WIN32
-std::uintptr_t faultBegin = 0;
-std::size_t faultBytes = 0;
-std::size_t faultPage = 0;
-std::size_t committedPages = 0;
-
-LONG CALLBACK CommitOnWrite(EXCEPTION_POINTERS* exception) {
-    const auto& record = *exception->ExceptionRecord;
-    if (record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.NumberParameters < 2 || record.ExceptionInformation[0] != 1) return EXCEPTION_CONTINUE_SEARCH;
-    const auto address = static_cast<std::uintptr_t>(record.ExceptionInformation[1]);
-    if (address < faultBegin || address - faultBegin >= faultBytes) return EXCEPTION_CONTINUE_SEARCH;
-    const auto page = address & ~(static_cast<std::uintptr_t>(faultPage) - 1);
-    if (VirtualAlloc(reinterpret_cast<void*>(page), faultPage, MEM_COMMIT, PAGE_READWRITE) == nullptr) return EXCEPTION_CONTINUE_SEARCH;
-    ++committedPages;
-    return EXCEPTION_CONTINUE_EXECUTION;
-}
-
-class FaultBuffer {
-public:
-    FaultBuffer() {
-        SYSTEM_INFO system{};
-        GetSystemInfo(&system);
-        pointer = VirtualAlloc(nullptr, MappingBytes, MEM_RESERVE, PAGE_NOACCESS);
-        Require(pointer != nullptr, "cannot reserve the fault-backed read buffer");
-        handler = AddVectoredExceptionHandler(1, CommitOnWrite);
-        if (handler == nullptr) {
-            VirtualFree(pointer, 0, MEM_RELEASE);
-            throw std::runtime_error("cannot install the synthetic page fault handler");
-        }
-        faultPage = system.dwPageSize;
-        faultBytes = MappingBytes;
-        faultBegin = reinterpret_cast<std::uintptr_t>(pointer);
-        committedPages = 0;
-    }
-
-    ~FaultBuffer() {
-        faultBytes = 0;
-        RemoveVectoredExceptionHandler(handler);
-        VirtualFree(pointer, 0, MEM_RELEASE);
-    }
-
-    std::uint8_t* Data() const { return static_cast<std::uint8_t*>(pointer); }
-
-private:
-    void* pointer = nullptr;
-    void* handler = nullptr;
-};
-
-struct SmallStackRead {
-    const Fixture* fixture = nullptr;
-    std::vector<std::uint8_t>* storage = nullptr;
-    std::string error;
-};
-
-DWORD WINAPI ReadOnSmallStack(void* parameter) {
-    auto& read = *static_cast<SmallStackRead*>(parameter);
-    try {
-        CheckRead(*read.fixture, read.storage->data() + 17, 65537, 0);
-    } catch (const std::exception& failure) {
-        read.error = failure.what();
-    }
-    return 0;
-}
-
-void TestSmallStack(const Fixture& fixture) {
-    std::vector<std::uint8_t> storage(131200, 0xCC);
-    SmallStackRead read{&fixture, &storage, {}};
-    const HANDLE thread = CreateThread(nullptr, 64u * 1024u, ReadOnSmallStack, &read, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    Require(thread != nullptr, "cannot start the small-stack APR reader");
-    WaitForSingleObject(thread, INFINITE);
-    CloseHandle(thread);
-    Require(read.error.empty(), read.error.c_str());
-}
-#endif
 
 }
 
@@ -823,16 +667,6 @@ int main(int argc, char** argv) {
             TestNativeReadFailures(fixture);
             TestNativeReads();
             TestCompactWriteAddress();
-#ifdef _WIN32
-        } else if (mode == "fault") {
-            const FaultBuffer storage;
-            TestRead(fixture, storage.Data());
-            Require(committedPages > 2, "APR did not exercise demand-committed destination pages");
-        } else if (mode == "stack") {
-            TestSmallStack(fixture);
-        } else if (mode == "longeof") {
-            TestLongEof();
-#endif
         } else {
             throw std::runtime_error("unknown APR read case");
         }

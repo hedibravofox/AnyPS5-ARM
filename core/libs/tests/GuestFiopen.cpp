@@ -185,7 +185,7 @@ int main() {
     auto* fullStream = new FileStream(full, true);
     Require(std::fwrite("buffered", 1, 8, full) == 8);
     Require(fclose_nid_postfix(fullStream) == EOF);
-#elif !defined(_WIN32)
+#else
     auto* full = std::fopen("/dev/full", "wb");
     Require(full != nullptr);
     auto* fullStream = new FileStream(full, true);

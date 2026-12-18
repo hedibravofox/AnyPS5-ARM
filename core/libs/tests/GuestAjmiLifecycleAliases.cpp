@@ -15,11 +15,7 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -33,42 +29,25 @@ void Require(bool condition, std::source_location location = std::source_locatio
 class Module {
 public:
     explicit Module(const std::filesystem::path& path) {
-#ifdef _WIN32
-        handle = LoadLibraryW(path.c_str());
-        if (!handle) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
         handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle) std::fprintf(stderr, "%s\n", dlerror());
-#endif
         Require(handle != nullptr);
     }
 
     ~Module() {
-#ifdef _WIN32
-        FreeLibrary(handle);
-#else
         dlclose(handle);
-#endif
     }
 
     template <typename TFunction>
     TFunction Import(const char* name) const {
-#ifdef _WIN32
-        auto symbol = GetProcAddress(handle, name);
-#else
         void* symbol = dlsym(handle, name);
-#endif
         if (!symbol) std::fprintf(stderr, "Missing symbol: %s\n", name);
         Require(symbol != nullptr);
         return std::bit_cast<TFunction>(symbol);
     }
 
 private:
-#ifdef _WIN32
-    HMODULE handle = nullptr;
-#else
     void* handle = nullptr;
-#endif
 };
 
 struct Api {

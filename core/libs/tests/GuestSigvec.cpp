@@ -124,29 +124,6 @@ void GuestBackedOutput() {
     Require(memory[page - 9] == 0xA5 && memory[page + 8] == 0xA5, "guest vector output escaped its bounds");
     *output = replacement;
     Require(sigvec_nid_disambig1(signal, output, output) == 0 && Equal(*output, replacement), "guest input-output alias conversion");
-#ifdef _WIN32
-    const GuestSignalVector sentinel{0x12345678, -123, 0x345};
-    const GuestSignalVector changed{replacement.handler, 5, 2};
-    const auto reject = [&](GuestSignalVector* destination, void* protectedPage) {
-        *destination = sentinel;
-        Require(sceKernelMprotect(protectedPage, page, 1) == 0, "protect guest vector output");
-        {
-            GuestArena::HostWrite access(destination, sizeof(*destination));
-            Require(!access.Open(), "read-only guest output unexpectedly opened");
-        }
-        *__error_nid_postfix() = 73;
-        Require(sigvec_nid_disambig1(signal, &changed, destination) == -1 && *__error_nid_postfix() == 14, "read-only guest vector was not rejected");
-        Require(Equal(*destination, sentinel), "rejected guest vector was partially overwritten");
-        GuestSignalVector current{};
-        Require(sigvec_nid_disambig1(signal, nullptr, &current) == 0 && Equal(current, replacement), "rejected output changed the disposition");
-        Require(sigvec_nid_disambig1(signal, destination, destination) == -1 && *__error_nid_postfix() == 14, "read-only aliased vector was not rejected before mutation");
-        Require(Equal(*destination, sentinel), "rejected aliased vector was changed");
-        Require(sigvec_nid_disambig1(signal, nullptr, &current) == 0 && Equal(current, replacement), "rejected alias changed the disposition");
-        Require(sceKernelMprotect(protectedPage, page, 3) == 0, "restore guest vector protection");
-    };
-    reject(reinterpret_cast<GuestSignalVector*>(memory + 128), mapping);
-    reject(output, memory + page);
-#endif
     Require(sigaction_nid_postfix(signal, &initial, nullptr) == 0, "restore guest-output disposition");
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapping), bytes) == 0, "unmap guest signal storage");
     Require(sceKernelReleaseDirectMemory(physical, bytes) == 0, "release guest signal storage");

@@ -8,17 +8,9 @@
 #include <cstdlib>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
-#else
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 struct Timeval {
     std::int64_t tv_sec;
     std::int64_t tv_usec;
@@ -44,7 +36,6 @@ static void RequireFailure(int who, GuestResourceUsage* usage, int error) {
     Require(getrusage_nid_postfix(who, usage) == -1);
     Require(*__error_nid_postfix() == error);
 }
-#ifndef _WIN32
 static std::int64_t Kilobytes(long maxrss) {
 #ifdef __APPLE__
     return static_cast<std::int64_t>(maxrss) / 1024;
@@ -52,17 +43,10 @@ static std::int64_t Kilobytes(long maxrss) {
     return static_cast<std::int64_t>(maxrss);
 #endif
 }
-#endif
 static std::int64_t HostPeakKilobytes() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS memory{};
-    Require(GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)) != FALSE);
-    return static_cast<std::int64_t>(memory.PeakWorkingSetSize / 1024);
-#else
     struct rusage native{};
     Require(::getrusage(RUSAGE_SELF, &native) == 0);
     return Kilobytes(native.ru_maxrss);
-#endif
 }
 static std::int64_t MaxResident(int who) {
     GuestResourceUsage usage{};
@@ -79,10 +63,6 @@ static void RequireChildren() {
     std::memset(&children, 0xff, sizeof(children));
     *__error_nid_postfix() = 77;
     Require(getrusage_nid_postfix(-1, &children) == 0 && *__error_nid_postfix() == 77);
-#ifdef _WIN32
-    const GuestResourceUsage empty{};
-    Require(std::memcmp(&children, &empty, sizeof(children)) == 0);
-#else
     struct rusage native{};
     Require(::getrusage(RUSAGE_CHILDREN, &native) == 0);
     Require(children.ru_utime.tv_sec == native.ru_utime.tv_sec && children.ru_utime.tv_usec == native.ru_utime.tv_usec);
@@ -90,7 +70,6 @@ static void RequireChildren() {
     Require(children.ru_maxrss == Kilobytes(native.ru_maxrss));
     Require(children.ru_minflt == native.ru_minflt && children.ru_majflt == native.ru_majflt);
     Require(children.ru_nvcsw == native.ru_nvcsw && children.ru_nivcsw == native.ru_nivcsw);
-#endif
 }
 int main() {
     GuestResourceUsage untouched;
@@ -110,13 +89,11 @@ int main() {
     RequireFailure(0, invalid, 14);
     RequireFailure(1, invalid, 14);
     RequireFailure(-1, invalid, 14);
-#ifndef _WIN32
     const pid_t child = ::fork();
     Require(child >= 0);
     if (child == 0) ::_exit(0);
     int status = -1;
     Require(::waitpid(child, &status, 0) == child && status == 0);
-#endif
     RequireChildren();
     RequirePeak(0);
 #ifndef __APPLE__

@@ -7,12 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using Nanosleep = int (APS5_VABI *)(const KernelTimespec*, KernelTimespec*);
 
@@ -106,38 +102,21 @@ static void CompletedSleepLeavesTheRemainingTimeAlone(Nanosleep sleep) {
 class GuardedRequest {
 public:
     GuardedRequest() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         pageSize = static_cast<std::size_t>(size);
         void* mapping = mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED);
         memory = static_cast<unsigned char*>(mapping);
-#endif
     }
     ~GuardedRequest() {
-#ifdef _WIN32
-        Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(memory, 2 * pageSize) == 0);
-#endif
     }
     KernelTimespec* AtBoundary(std::size_t readableBytes) {
         return reinterpret_cast<KernelTimespec*>(memory + pageSize - readableBytes);
     }
     void Protect(bool readable) {
-#ifdef _WIN32
-        DWORD oldProtect{};
-        Require(VirtualProtect(memory + pageSize, pageSize, readable ? PAGE_READWRITE : PAGE_NOACCESS, &oldProtect) != 0);
-#else
         Require(mprotect(memory + pageSize, pageSize, readable ? PROT_READ | PROT_WRITE : PROT_NONE) == 0);
-#endif
     }
 private:
     unsigned char* memory{};

@@ -5,12 +5,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static constexpr int GUEST_EINVAL = 22;
 static constexpr int SCE_OK = 0;
@@ -28,30 +24,16 @@ static constexpr int SCE_KERNEL_ERROR_EFAULT = static_cast<int>(0x8002000Eu);
 class GuardPage {
 public:
     GuardPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         page = static_cast<std::size_t>(size);
         memory = static_cast<char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 2 * page);
-#endif
     }
 
     GuardPage(const GuardPage&) = delete;

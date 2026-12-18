@@ -15,12 +15,8 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -218,15 +214,6 @@ static void TestUnreadable() {
 class OutlineGuardPage {
 public:
     OutlineGuardPage() {
-#ifdef _WIN32
-        SYSTEM_INFO information;
-        GetSystemInfo(&information);
-        page = information.dwPageSize;
-        memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         const long nativePage = sysconf(_SC_PAGESIZE);
         Require(nativePage > 0);
         page = static_cast<std::size_t>(nativePage);
@@ -234,15 +221,10 @@ public:
         Require(mapped != MAP_FAILED);
         memory = static_cast<unsigned char*>(mapped);
         Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
     }
 
     ~OutlineGuardPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
 
     OutlineGuardPage(const OutlineGuardPage&) = delete;
@@ -300,30 +282,17 @@ template <typename T>
 class MappedObject {
 public:
     MappedObject() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size_ = ((sizeof(T) + page - 1) / page) * page;
-        base_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base_ != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size_ = ((sizeof(T) + page - 1) / page) * page;
         base_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base_ != MAP_FAILED);
-#endif
         new (base_) T{};
     }
     ~MappedObject() {
         if (!base_)
             return;
         get()->~T();
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_);
-#endif
     }
     MappedObject(const MappedObject&) = delete;
     MappedObject& operator=(const MappedObject&) = delete;
@@ -345,28 +314,15 @@ static void TestCopyHostWriteGuard() {
     MappedObject<GuestOutline> srcObj;
     srcObj.ref() = {1, 4, srcPointsObj.ref().data(), srcTagsObj.ref().data(), srcContourObj.get(), 0};
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* roPage = static_cast<unsigned char*>(VirtualAlloc(nullptr, page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(roPage != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roPage = static_cast<unsigned char*>(mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roPage != MAP_FAILED);
-#endif
     MappedObject<std::array<GuestVector, 4>> dstPointsObj;
     MappedObject<std::array<unsigned char, 4>> dstTagsObj;
     MappedObject<std::uint16_t> dstContourObj;
     auto* roTarget = reinterpret_cast<GuestOutline*>(roPage);
     *roTarget = {1, 4, dstPointsObj.ref().data(), dstTagsObj.ref().data(), dstContourObj.get(), 0};
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(roPage, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(roPage, page, PROT_READ) == 0);
-#endif
     {
         const ScopedHostWriteHook hook;
         g_expectedHostWriteAddress = reinterpret_cast<std::uintptr_t>(roTarget);
@@ -376,11 +332,7 @@ static void TestCopyHostWriteGuard() {
         Require(FT_Outline_Copy_nid_postfix(srcObj.get(), roTarget) == FT_Err_Invalid_Outline);
         Require(g_expectedHostWriteHits == 1 && errno == 0x51);
     }
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(roPage, page) == 0);
-#endif
 }
 
 static void TestHugeCountsRejectedBeforeAllocation() {
@@ -443,17 +395,9 @@ static void TestHugeCountsRejectedBeforeAllocation() {
 }
 
 static void TestTransformHostWriteGuard() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* roPoints = static_cast<GuestVector*>(VirtualAlloc(nullptr, page, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY));
-    Require(roPoints != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roPoints = static_cast<GuestVector*>(mmap(nullptr, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roPoints != MAP_FAILED);
-#endif
     unsigned char tags[4]{1, 1, 1, 1};
     std::uint16_t contour = 3;
     GuestOutline outline{1, 4, roPoints, tags, &contour, 0};
@@ -466,11 +410,7 @@ static void TestTransformHostWriteGuard() {
         Require(FT_Outline_Embolden_nid_postfix(&outline, 64) == FT_Err_Invalid_Outline);
         Require(g_expectedHostWriteHits == 1 && errno == 0x57);
     }
-#ifdef _WIN32
-    Require(VirtualFree(roPoints, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(roPoints, page) == 0);
-#endif
 }
 
 int main() {

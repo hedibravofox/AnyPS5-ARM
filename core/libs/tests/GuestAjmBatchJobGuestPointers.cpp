@@ -9,15 +9,8 @@
 #include <cstring>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -34,54 +27,31 @@ void ClobberErrno(std::uintptr_t, std::size_t) {
 }
 
 std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return static_cast<std::size_t>(info.dwPageSize);
-#else
     const long size = sysconf(_SC_PAGESIZE);
     Require(size > 0, "get page size");
     return static_cast<std::size_t>(size);
-#endif
 }
 
 char* GuardedPageEnd() {
     const std::size_t pageSize = PageSize();
-#ifdef _WIN32
-    auto* bytes = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(bytes != nullptr, "allocate guard pages");
-    DWORD previous = 0;
-    Require(VirtualProtect(bytes + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "protect second page");
-#else
     void* memory = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(memory != MAP_FAILED, "allocate guard pages");
     auto* bytes = static_cast<char*>(memory);
     Require(mprotect(bytes + pageSize, pageSize, PROT_NONE) == 0, "protect second page");
-#endif
     return bytes + pageSize;
 }
 
 char* ReadOnlyPage() {
     const std::size_t pageSize = PageSize();
-#ifdef _WIN32
-    auto* bytes = static_cast<char*>(VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(bytes != nullptr, "allocate read-only page");
-#else
     void* memory = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(memory != MAP_FAILED, "allocate read-only page");
     auto* bytes = static_cast<char*>(memory);
-#endif
     return bytes;
 }
 
 void ProtectReadOnly(char* page) {
     const std::size_t pageSize = PageSize();
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &previous) != 0, "protect read-only page");
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0, "protect read-only page");
-#endif
 }
 
 }

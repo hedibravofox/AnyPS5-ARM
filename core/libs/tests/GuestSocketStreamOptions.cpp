@@ -33,19 +33,13 @@ constexpr int BrokenPipe = 32;
 constexpr int Again = 35;
 constexpr int NoProtocolOption = 42;
 
-#ifndef _WIN32
 static volatile std::sig_atomic_t brokenPipes = 0;
 static void CountBrokenPipe(int) {
     brokenPipes = brokenPipes + 1;
 }
-#endif
 
 static int BrokenPipes() {
-#ifdef _WIN32
-    return 0;
-#else
     return brokenPipes;
-#endif
 }
 
 static bool Fails(std::int64_t result, int error) {
@@ -159,9 +153,7 @@ int main() {
     Require(Set(datagram, SocketLevel, NonBlockingOption, 1) && Get(datagram, SocketLevel, NonBlockingOption) == 0x100);
     Require(Fails(recv_nid_postfix(datagram, &received, sizeof(received), 0), Again));
 
-#ifndef _WIN32
     std::signal(SIGPIPE, CountBrokenPipe);
-#endif
     Require(Get(client, SocketLevel, NoSigpipe) == 0);
     Require(Set(client, SocketLevel, NoSigpipe, 3) && Get(client, SocketLevel, NoSigpipe) == NoSigpipe);
     Require(Fails(setsockopt_nid_postfix(client, SocketLevel, NoSigpipe, &one, sizeof(one) - 1), Invalid));
@@ -172,10 +164,8 @@ int main() {
     Require(Set(client, SocketLevel, NoSigpipe, 0) && Get(client, SocketLevel, NoSigpipe) == 0);
     Require(Fails(send_nid_postfix(client, "x", 1, NoSignalFlag), BrokenPipe));
     Require(BrokenPipes() == 0);
-#ifndef _WIN32
     Require(Fails(send_nid_postfix(client, "x", 1, 0), BrokenPipe));
     Require(BrokenPipes() == 1);
-#endif
 
     const int dualStack = socket_nid_postfix(28, 1, 0);
     Require(dualStack >= 0 && Get(dualStack, Ipv6Level, Ipv6Only) == 1);

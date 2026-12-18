@@ -16,12 +16,6 @@
 #include <variant>
 #include <vector>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -359,19 +353,6 @@ void TestWrite() {
             Require(rejected && Contents(host) == plain && Contents(temporary) == plain);
         }
         Require(std::filesystem::remove(temporary));
-#ifdef _WIN32
-        const auto locked = CreateFileW(host.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        Require(locked != INVALID_HANDLE_VALUE);
-        bool renameFailed = false;
-        try {
-            Given meta{&slots, {{"title", title}}};
-            libSceGifParserUnknown_SZeQGmAx_plus_N0_nid_no_patch(&guestPath, &meta);
-        } catch (const std::runtime_error&) {
-            renameFailed = true;
-        }
-        CloseHandle(locked);
-        Require(renameFailed && Contents(host) == plain && !std::filesystem::exists(temporary));
-#endif
     }
     const std::string oldTitle = Block("PSGIF_TI", "Old title");
     const std::string oldComment = Block("PSGIF_CM", "Old comment");

@@ -13,9 +13,6 @@
 #include <limits>
 #include <string_view>
 
-#ifdef _WIN32
-extern "C" void _cairo_mutex_initialize();
-#endif
 
 namespace {
 
@@ -205,9 +202,6 @@ void Raster() {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    _cairo_mutex_initialize();
-#endif
     assert(argc == 2);
     const std::string_view mode(argv[1]);
     if (mode == "geometry") Geometry();

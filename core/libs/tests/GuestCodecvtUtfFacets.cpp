@@ -13,11 +13,7 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -246,28 +242,16 @@ void CheckLibcInternalForwarders() {
 }
 
 void* LoadShared(const std::filesystem::path& path) {
-#ifdef _WIN32
-    return LoadLibraryW(path.c_str());
-#else
     return dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-#endif
 }
 
 void* FindExport(void* library, const char* name) {
-#ifdef _WIN32
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name));
-#else
     return dlsym(library, name);
-#endif
 }
 
 void CloseShared(void* library) {
     if (library == nullptr) return;
-#ifdef _WIN32
-    FreeLibrary(static_cast<HMODULE>(library));
-#else
     dlclose(library);
-#endif
 }
 
 struct SharedLibraryGuard {

@@ -10,15 +10,11 @@
 #include <exception>
 #include <limits>
 #include <string>
-#ifndef _WIN32
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <dlfcn.h>
-#else
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -49,7 +45,6 @@ void Reject(const LibcException::ExceptionObject* object) {
     Require(rejected, "unreadable input is explicitly refused");
 }
 
-#ifndef _WIN32
 void CheckReport(const std::string& message, bool boundary) {
     Require(std::fflush(nullptr) == 0, "flush parent streams");
     int output[2];
@@ -99,21 +94,14 @@ void CheckReport(const std::string& message, bool boundary) {
     const std::string expected = "callback;" + message + "(0) : error : exception\n";
     Require(captured.starts_with(expected), "virtual diagnostic, flush-before-report order and complete message");
 }
-#endif
 
 }
 
 int main(int argc, char** argv) {
     Require(argc == 2, "library path argument");
-#ifdef _WIN32
-    auto module = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    Require(module != nullptr, "load library");
-    report = reinterpret_cast<Report>(GetProcAddress(module, "libSceLibcInternalInventory_245_nid_no_patch"));
-#else
     auto* module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     Require(module != nullptr, "load library");
     report = reinterpret_cast<Report>(dlsym(module, "libSceLibcInternalInventory_245_nid_no_patch"));
-#endif
     Require(report != nullptr, "resolve exception report entry");
     Reject(nullptr);
     const std::array<const void*, 3> empty{};
@@ -121,14 +109,10 @@ int main(int argc, char** argv) {
     Reject(&object);
     object.vtable = reinterpret_cast<const void*>(std::numeric_limits<std::uintptr_t>::max() - sizeof(void*));
     Reject(&object);
-#ifndef _WIN32
     CheckReport("guest failure", false);
     CheckReport("", false);
     CheckReport("100% complete: %s\nsecond line", false);
     CheckReport(std::string(12000, 'x'), false);
     CheckReport("minimal object", true);
     std::puts("exception report: 3 input refusals and 5 fatal diagnostic cases passed");
-#else
-    std::puts("exception report: input refusals passed; fatal subprocess coverage is POSIX-only");
-#endif
 }

@@ -9,7 +9,7 @@
 
 static void Require(bool value) { if (!value) std::abort(); }
 
-#if (defined(__linux__) || defined(_WIN32)) && defined(__x86_64__)
+#if defined(__linux__) && defined(__x86_64__)
 static void* APS5_VABI ReadGsBase(void* arg) {
     auto* read = static_cast<std::uint64_t*>(arg);
     if (sysarch(130, read) != 0) *read = 0;
@@ -131,7 +131,7 @@ int main() {
     Require(sysarch(132, pages + page - 12) == -1 && *__error_nid_postfix() == 14);
     Require(sysarch(11, pages + page - 8) == 0);
     Require(munmap_nid_postfix(pages, 2 * page) == 0);
-#if (defined(__linux__) || defined(_WIN32)) && defined(__x86_64__)
+#if defined(__linux__) && defined(__x86_64__)
     static std::uint64_t slots[2] = {0x1234567890abcdefull, 0};
     std::uint64_t base = reinterpret_cast<std::uintptr_t>(slots);
     Require(sysarch(131, &base) == 0);

@@ -36,15 +36,8 @@
 #if defined(__GLIBC__)
 #include <gnu/libc-version.h>
 #endif
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <io.h>
-#include <sys/stat.h>
-#else
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #include <chrono>
 #include <future>
@@ -53,10 +46,6 @@ extern "C" {
 extern FileStream* __stdinp_nid_postfix;
 extern FileStream* __stdoutp_nid_postfix;
 extern FileStream* __stderrp_nid_postfix;
-#ifdef _WIN32
-std::FILE* HostStandardErrorFile_nid_no_patch();
-std::FILE* HostStandardOutputFile_nid_no_patch();
-#endif
 }
 
 static void Require(bool condition, const char* message = "File stream check failed") {
@@ -88,7 +77,6 @@ static void CheckWriteFlushErrno(const std::string& base) {
         Require(fclose_nid_postfix(stream) == 0 && errno == 35);
         Require(std::remove(path.c_str()) == 0);
     }
-#ifndef _WIN32
     int fds[2];
     Require(::pipe(fds) == 0);
     const int readFlags = ::fcntl(fds[0], F_GETFL, 0);
@@ -399,7 +387,6 @@ static void CheckWriteFlushErrno(const std::string& base) {
     drainPipe();
     Require(::close(fds[1]) == 0);
     Require(::close(fds[0]) == 0);
-#endif
 }
 
 template<typename TAction>
@@ -413,19 +400,10 @@ static void ExpectException(TAction action) {
 }
 
 static int APS5_VABI ScanList(FileStream* stream, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfscanf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
@@ -489,7 +467,6 @@ static void CheckReadErrnoAndStatus(const char* path) {
 
         Require(fclose_nid_postfix(stream) == 0);
     }
-#ifndef _WIN32
     {
         int descriptors[2];
         Require(::pipe(descriptors) == 0);
@@ -813,19 +790,12 @@ static void CheckReadErrnoAndStatus(const char* path) {
         Require(::close(descriptors[1]) == 0);
     }
 #endif
-#endif
 }
 
 static void ReplaceWithReadOnlyDescriptor(FileStream* stream, const char* path) {
-#ifdef _WIN32
-    const int descriptor = _open(path, _O_RDONLY | _O_BINARY);
-    Require(descriptor >= 0 && _dup2(descriptor, _fileno(GetNativeStream(stream))) == 0);
-    Require(_close(descriptor) == 0);
-#else
     const int descriptor = open(path, O_RDONLY);
     Require(descriptor >= 0 && dup2(descriptor, fileno(GetNativeStream(stream))) >= 0);
     Require(close(descriptor) == 0);
-#endif
 }
 
 static void CheckLibcxxFilebufOpen(const std::string& base) {
@@ -872,16 +842,6 @@ static void CheckExclusiveCppOpen(const std::string& base) {
     constexpr char original[] = "keep existing contents";
     Require(fwrite_nid_postfix(original, 1, sizeof(original), stream) == sizeof(original));
     Require(fclose_nid_postfix(stream) == 0);
-#ifdef _WIN32
-    const auto nativePath = std::filesystem::path(path).wstring();
-    const auto writer = CreateFileW(nativePath.c_str(), GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Require(writer != INVALID_HANDLE_VALUE);
-    auto* refused = _ZSt7_FiopenPKcNSt5_IosbIiE9_OpenmodeEi_nid_postfix(path.c_str(), Out | Binary | Noreplace, 0);
-    if (refused) fclose_nid_postfix(refused);
-    Require(CloseHandle(writer) != 0);
-    Require(refused == nullptr, "C++ noreplace truncated an existing write-shared file");
-#endif
     stream = fopen_nid_postfix(path.c_str(), "rb");
     Require(stream != nullptr);
     std::array<char, sizeof(original)> saved{};
@@ -917,19 +877,10 @@ static void CheckExclusiveCppOpen(const std::string& base) {
 }
 
 static int APS5_VABI ScanShortCharacterList(FileStream* stream, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
@@ -1202,7 +1153,7 @@ static std::string ReadWhole(const std::string& path) {
     return std::string(buffer.data(), size);
 }
 
-#if defined(__clang__) && !defined(_WIN32)
+#if defined(__clang__)
 #define __builtin_sysv_va_list va_list
 #define __builtin_sysv_va_start va_start
 #define __builtin_sysv_va_end va_end
@@ -1220,9 +1171,6 @@ static void CheckCharacterScanLengths() {
     using Scanner = int (APS5_VABI*)(FileStream*, const char*, ...);
     const Scanner scanners[]{fscanf_nid_postfix, ScanList, fscanf_s_nid_postfix, ScanSafeList};
     for (std::size_t api = 0; api < std::size(scanners); ++api) {
-#ifdef _WIN32
-        if (api < 2) continue;
-#endif
         for (const char* length : {"hh", "h", "ll", "j", "z", "t", "L"}) {
             for (const char* conversion : {"s", "c", "[a-z]"}) {
                 auto* native = TemporaryFile::Open();
@@ -1246,7 +1194,6 @@ static void CheckCharacterScanLengths() {
 }
 
 static void CheckStreamScansetReadsNul() {
-#ifndef _WIN32
     const std::string input("a\0b\n", 4);
     const auto open = [&] {
         auto* native = TemporaryFile::Open();
@@ -1285,7 +1232,6 @@ static void CheckStreamScansetReadsNul() {
         Require(units[0] == u'a' && units[1] == 0 && units[2] == u'b' && units[3] == 0 && units[4] == u'Z');
         Require(std::fclose(native) == 0);
     }
-#endif
 }
 
 template<typename TRead>
@@ -1548,45 +1494,9 @@ static int FreopenAliasesChild([[maybe_unused]] const std::string& base) {
     std::promise<void> finished;
     std::thread watchdog([done = finished.get_future()] {
         if (done.wait_for(std::chrono::seconds(5)) == std::future_status::ready) return;
-#ifdef _WIN32
-        ::TerminateProcess(::GetCurrentProcess(), 116);
-#else
         ::_exit(116);
-#endif
     });
     watchdog.detach();
-#ifdef _WIN32
-    const std::string target = base + ".freopen.aliases";
-    static std::FILE* replacement = nullptr;
-    replacement = std::fopen(target.c_str(), "w+b");
-    if (!replacement) return 110;
-    FileStream source(std::tmpfile());
-    FileStream alias(source.GetHandle());
-    std::FILE* const original = source.GetHandle();
-    alias.SetError();
-    flockfile_nid_postfix(&source);
-    const bool reopened = source.Reopen(target, "w+b", [](const std::filesystem::path&, const std::string&) {
-        return ::_dup(::_fileno(replacement));
-    });
-    const bool sameNative = reopened && source.RawHandle_nid_no_patch() == original;
-    const bool aliasesMatch = reopened && alias.RawHandle_nid_no_patch() == source.RawHandle_nid_no_patch()
-        && alias.GuestState().flags == source.GuestState().flags;
-    if (!sameNative || !aliasesMatch) ::TerminateProcess(::GetCurrentProcess(), 111);
-    auto writing = std::async(std::launch::async, [&] { return fputc_nid_postfix('R', &alias); });
-    if (writing.wait_for(std::chrono::milliseconds(100)) != std::future_status::timeout)
-        ::TerminateProcess(::GetCurrentProcess(), 113);
-    funlockfile_nid_postfix(&source);
-    if (writing.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
-        ::TerminateProcess(::GetCurrentProcess(), 114);
-    const int written = writing.get();
-    if (replacement) { std::fclose(replacement); replacement = nullptr; }
-    if (source.IsOpen()) source.Close();
-    std::FILE* const readback = std::fopen(target.c_str(), "rb");
-    const bool preservedWrite = readback && std::fgetc(readback) == 'R';
-    if (readback) std::fclose(readback);
-    std::remove(target.c_str());
-    if (written != 'R' || !preservedWrite) return 115;
-#endif
     FileStream failing(std::tmpfile());
     FileStream failedAlias(failing.GetHandle());
     const bool unexpectedlyOpened = failing.Reopen(std::filesystem::current_path(), "wb");
@@ -1602,11 +1512,7 @@ static int FreopenStandardOwnerChild(const std::string& base) {
     std::promise<void> finished;
     std::thread watchdog([done = finished.get_future()] {
         if (done.wait_for(std::chrono::seconds(5)) == std::future_status::ready) return;
-#ifdef _WIN32
-        ::TerminateProcess(::GetCurrentProcess(), 125);
-#else
         ::_exit(125);
-#endif
     });
     watchdog.detach();
     FileStream* const stream = __stderrp_nid_postfix;
@@ -1635,11 +1541,7 @@ static int FcloseallChild(const std::string& base) {
     const std::string serialPath = base + ".fcloseall.serial";
     FileStream* serial = fopen_nid_postfix(serialPath.c_str(), "wb");
     if (!serial) return 60;
-#ifdef _WIN32
-    const HANDLE serialHandle = reinterpret_cast<HANDLE>(::_get_osfhandle(::_fileno(serial->GetHandle())));
-#else
     const int serialHandle = ::fileno(serial->GetHandle());
-#endif
     std::promise<void> entered;
     std::promise<int> completed;
     auto completion = completed.get_future();
@@ -1650,12 +1552,7 @@ static int FcloseallChild(const std::string& base) {
     });
     entered.get_future().wait();
     const bool closedEarly = completion.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready;
-#ifdef _WIN32
-    DWORD handleFlags = 0;
-    const bool stillOpen = ::GetHandleInformation(serialHandle, &handleFlags) != 0;
-#else
     const bool stillOpen = ::fcntl(serialHandle, F_GETFD) != -1;
-#endif
     registryLock.unlock();
     closer.join();
     const int closeResult = completion.get();
@@ -1683,18 +1580,11 @@ static int FcloseallChild(const std::string& base) {
     if (!reopenStream) return 13;
     if (fwrite_nid_postfix(payload, 1, payloadLen, reopenStream) != payloadLen) return 14;
 
-#ifdef _WIN32
-    const int duplicate = ::_dup(::_fileno(stdout));
-#else
     const int duplicate = ::dup(::fileno(stdout));
-#endif
     if (duplicate < 0) return 15;
     FileStream* dupStream = fdopen_nid_postfix(duplicate, "w");
     if (!dupStream) return 16;
     if (!dupStream->IsOpen()) return 17;
-#ifdef _WIN32
-    const HANDLE duplicateHandle = reinterpret_cast<HANDLE>(::_get_osfhandle(duplicate));
-#endif
 
     FileStream closedStatic(std::tmpfile());
     if (closedStatic.Close() != 0) return 18;
@@ -1703,28 +1593,13 @@ static int FcloseallChild(const std::string& base) {
     if (!__stdoutp_nid_postfix->IsOpen() || !__stderrp_nid_postfix->IsOpen() || !__stdinp_nid_postfix->IsOpen()) return 20;
     if (!_Stdout_nid_postfix.IsOpen() || !_Stderr_nid_postfix.IsOpen()) return 21;
 
-#ifdef _WIN32
-    std::FILE* const sentinelFile = std::fopen(pathSentinel.c_str(), "w");
-    if (!sentinelFile) return 25;
-    const int sentinelFd = ::_dup(::_fileno(sentinelFile));
-    if (sentinelFd < 0) { std::fclose(sentinelFile); return 26; }
-    if (::_dup2(sentinelFd, ::_fileno(stderr)) != 0) { ::_close(sentinelFd); std::fclose(sentinelFile); return 27; }
-    ::_close(sentinelFd);
-    std::fclose(sentinelFile);
-#else
     std::FILE* const sentinelFile = std::freopen(pathSentinel.c_str(), "w", stderr);
     if (!sentinelFile) return 25;
-#endif
 
     fcloseall_nid_postfix();
 
-#ifdef _WIN32
-    DWORD duplicateFlags = 0;
-    if (::GetHandleInformation(duplicateHandle, &duplicateFlags) != 0 || ::GetLastError() != ERROR_INVALID_HANDLE) return 36;
-#else
     errno = 0;
     if (::fcntl(duplicate, F_GETFD) != -1 || errno != EBADF) return 36;
-#endif
     if (__stdoutp_nid_postfix->IsOpen() || __stderrp_nid_postfix->IsOpen() || __stdinp_nid_postfix->IsOpen()) return 30;
     if (_Stdout_nid_postfix.IsOpen() || _Stderr_nid_postfix.IsOpen()) return 31;
     errno = 0;
@@ -1754,12 +1629,7 @@ static int FcloseallChild(const std::string& base) {
         if (std::filesystem::file_size(pathReopen, status) != 0) return 44;
     }
 
-#ifdef _WIN32
-    std::FILE* const hostErr = HostStandardErrorFile_nid_no_patch();
-    if (!hostErr || std::fprintf(hostErr, "sentinel\n") < 0 || std::fflush(hostErr) != 0) return 50;
-#else
     if (std::fprintf(stderr, "sentinel\n") < 0 || std::fflush(stderr) != 0) return 50;
-#endif
 
     std::FILE* const sentinelCheck = std::fopen(pathSentinel.c_str(), "rb");
     if (!sentinelCheck) return 51;
@@ -1782,11 +1652,7 @@ static int FcloseallFcloseRaceChild(const std::string& base) {
     std::promise<void> finished;
     std::thread watchdog([done = finished.get_future()] {
         if (done.wait_for(std::chrono::seconds(5)) == std::future_status::ready) return;
-#ifdef _WIN32
-        ::TerminateProcess(::GetCurrentProcess(), 85);
-#else
         ::_exit(85);
-#endif
     });
     watchdog.detach();
     flockfile_nid_postfix(raced);
@@ -1819,13 +1685,8 @@ static int FcloseallFcloseRaceChild(const std::string& base) {
 
 static int FcloseallReadInProgressChild() {
     int descriptors[2];
-#ifdef _WIN32
-    if (::_pipe(descriptors, 4096, _O_BINARY) != 0) return 60;
-    std::FILE* const native = ::_fdopen(descriptors[0], "rb");
-#else
     if (::pipe(descriptors) != 0) return 60;
     std::FILE* const native = ::fdopen(descriptors[0], "rb");
-#endif
     if (!native) return 61;
     FileStream* const reading = new FileStream(native, true);
     auto readingLease = AcquireFileStreamLease_nid_no_patch(reading);
@@ -1833,11 +1694,7 @@ static int FcloseallReadInProgressChild() {
     std::promise<void> finished;
     std::thread watchdog([done = finished.get_future()] {
         if (done.wait_for(std::chrono::seconds(10)) == std::future_status::ready) return;
-#ifdef _WIN32
-        ::TerminateProcess(::GetCurrentProcess(), 69);
-#else
         ::_exit(69);
-#endif
     });
     watchdog.detach();
     std::array<char, 4> buffer{};
@@ -1853,22 +1710,14 @@ static int FcloseallReadInProgressChild() {
     if (closed.wait_for(std::chrono::milliseconds(200)) != std::future_status::timeout) return 63;
     if (!readingLease.Stream()->IsOpen()) return 64;
     constexpr char payload[] = "data";
-#ifdef _WIN32
-    if (::_write(descriptors[1], payload, 4) != 4) return 65;
-#else
     if (::write(descriptors[1], payload, 4) != 4) return 65;
-#endif
     if (read.wait_for(std::chrono::seconds(3)) != std::future_status::ready) return 66;
     if (read.get() != buffer.size() || std::memcmp(buffer.data(), payload, buffer.size()) != 0) return 67;
     if (closed.wait_for(std::chrono::seconds(3)) != std::future_status::ready) return 68;
     closed.get();
     errno = 0;
     if (fread_nid_postfix(buffer.data(), 1, buffer.size(), reading) != 0 || errno != 9) return 70;
-#ifdef _WIN32
-    ::_close(descriptors[1]);
-#else
     ::close(descriptors[1]);
-#endif
     finished.set_value();
     return 0;
 }
@@ -1881,11 +1730,7 @@ static int FreopenLockChild(const std::string& base) {
     std::promise<void> finished;
     std::thread watchdog([done = finished.get_future()] {
         if (done.wait_for(std::chrono::seconds(5)) == std::future_status::ready) return;
-#ifdef _WIN32
-        ::TerminateProcess(::GetCurrentProcess(), 95);
-#else
         ::_exit(95);
-#endif
     });
     watchdog.detach();
     flockfile_nid_postfix(locked);
@@ -1915,11 +1760,7 @@ static int FcloseallLockChild(const std::string& base) {
     std::promise<void> finished;
     std::thread watchdog([done = finished.get_future()] {
         if (done.wait_for(std::chrono::seconds(5)) == std::future_status::ready) return;
-#ifdef _WIN32
-        ::TerminateProcess(::GetCurrentProcess(), 75);
-#else
         ::_exit(75);
-#endif
     });
     watchdog.detach();
     flockfile_nid_postfix(locked);
@@ -1949,11 +1790,7 @@ static int OwnerLockedCloseChild(const std::string& base) {
     std::promise<void> finished;
     std::thread watchdog([done = finished.get_future()] {
         if (done.wait_for(std::chrono::seconds(5)) == std::future_status::ready) return;
-#ifdef _WIN32
-        ::TerminateProcess(::GetCurrentProcess(), 155);
-#else
         ::_exit(155);
-#endif
     });
     watchdog.detach();
     FileStream* closedByAll = fopen_nid_postfix(closeAllPath.c_str(), "wb");
@@ -2017,20 +1854,11 @@ static int ClosedStreamReopenChild(const std::string& base) {
     if (stream.IsOpen()) return 139;
     if (freopen_nid_postfix(path.c_str(), "ab", &stream) != &stream) return 140;
     if (fputc_nid_postfix('C', &stream) != 'C') return 141;
-#ifdef _WIN32
-    const HANDLE native = reinterpret_cast<HANDLE>(::_get_osfhandle(::_fileno(stream.GetHandle())));
-#else
     const int native = ::fileno(stream.GetHandle());
-#endif
     fcloseall_nid_postfix();
     if (stream.IsOpen()) return 142;
-#ifdef _WIN32
-    DWORD flags = 0;
-    if (::GetHandleInformation(native, &flags) != 0 || ::GetLastError() != ERROR_INVALID_HANDLE) return 143;
-#else
     errno = 0;
     if (::fcntl(native, F_GETFD) != -1 || errno != EBADF) return 143;
-#endif
     std::FILE* const read = std::fopen(path.c_str(), "rb");
     if (!read) return 144;
     char payload[4]{};
@@ -2065,29 +1893,15 @@ static int FcloseallDescriptorReuseChild(const std::string& base) {
     FileStream alias(stream->GetHandle());
     fcloseall_nid_postfix();
     if (alias.IsOpen()) return 174;
-#ifdef _WIN32
-    const bool descriptorClosed = ::_get_osfhandle(descriptor) == -1;
-#else
     errno = 0;
     const bool descriptorClosed = ::fcntl(descriptor, F_GETFD) == -1 && errno == EBADF;
-#endif
     if (!descriptorClosed) return 184;
-#ifdef _WIN32
-    const int replacementDescriptor = ::_open(target.c_str(), _O_RDONLY | _O_BINARY);
-#else
     const int replacementDescriptor = ::open(target.c_str(), O_RDONLY);
-#endif
     if (replacementDescriptor < 0) return 175;
     if (replacementDescriptor != descriptor) {
-#ifdef _WIN32
-        const int placement = ::_dup2(replacementDescriptor, descriptor);
-        const int surplusClose = ::_close(replacementDescriptor);
-        if (placement != 0) return 176;
-#else
         const int placement = ::dup2(replacementDescriptor, descriptor);
         const int surplusClose = ::close(replacementDescriptor);
         if (placement != descriptor) return 176;
-#endif
         if (surplusClose != 0) return 183;
     }
     FileStream* const reopened = fdopen_nid_postfix(descriptor, "r");
@@ -2135,16 +1949,10 @@ static int ReopenSnapshotChild(const std::string& base) {
     FileStreamLease_nid_no_patch interveningLease(interveningSelection, interveningGate);
     const std::uint64_t reservedSnapshot = interveningCursor + 1;
     if (IsFileStreamInSnapshot_nid_no_patch(selected, reservedSnapshot)) return 157;
-#ifdef _WIN32
-    if (!stream.Reopen(std::filesystem::path(path), "wb", [](const std::filesystem::path& filename, const std::string&) {
-            return ::_wopen(filename.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
-        })) return 158;
-#else
     if (!stream.Reopen(std::filesystem::path(path), "wb",
         [](const std::filesystem::path& filename, const std::string& mode) {
             return std::fopen(filename.string().c_str(), mode.c_str());
         })) return 158;
-#endif
     PublishFileStreamReopen_nid_no_patch(&stream, *reservation);
     cleanup.reservation = 0;
     if (IsFileStreamInSnapshot_nid_no_patch(selected, originalSnapshot)) return 159;
@@ -2170,37 +1978,9 @@ static void* FailFirstClosingDescriptor(int) {
 static void EndFailedClosingDescriptor(void*) {}
 
 static bool DescriptorOpen(int descriptor) {
-#ifdef _WIN32
-    return ::_get_osfhandle(descriptor) != -1;
-#else
     return ::fcntl(descriptor, F_GETFD) != -1;
-#endif
 }
 
-#ifdef _WIN32
-static int OpenPlaceholderDirectory(const wchar_t*) {
-    return ::_open("NUL", _O_RDONLY | _O_BINARY);
-}
-
-static std::atomic<int> g_placeholderDirectory{-1};
-
-static int OpenRecordedPlaceholderDirectory(const wchar_t*) {
-    const int descriptor = ::_open("NUL", _O_RDONLY | _O_BINARY);
-    g_placeholderDirectory = descriptor;
-    return descriptor;
-}
-
-static int FailDirectoryOpenNameTooLong(const wchar_t*) {
-    errno = ENAMETOOLONG;
-    return -1;
-}
-
-static void ForgetPlaceholderDirectory(int) {}
-
-static void FailDirectoryDuplicate(int, int) {
-    throw std::bad_alloc();
-}
-#endif
 
 static int FreopenExceptionCleanupChild(const std::string& base) {
     const std::string path = base + ".freopen-exception";
@@ -2234,64 +2014,20 @@ static int FreopenExceptionCleanupChild(const std::string& base) {
         g_failingClosingDescriptors = 0;
         if (persistent != nullptr || persistentError != 12) return 183;
         if (!AcquireFileStreamLease_nid_no_patch(stream).Valid() || !stream->IsOpen()) return 184;
-#ifdef _WIN32
-        const int descriptor = ::_fileno(stream->RawHandle_nid_no_patch());
-#else
         const int descriptor = ::fileno(stream->RawHandle_nid_no_patch());
-#endif
         if (!DescriptorOpen(descriptor)) return 260;
         if (fclose_nid_postfix(stream) != 0) return 261;
         if (DescriptorOpen(descriptor)) return 262;
     }
-#ifdef _WIN32
-    const std::string directoryName = base + ".freopen-exception.dir";
-    std::error_code removed;
-    std::filesystem::remove_all(directoryName, removed);
-    if (!std::filesystem::create_directory(directoryName)) return 194;
-    stream = fopen_nid_postfix(path.c_str(), "rb");
-    if (!stream) return 195;
-    LibcRegisterDirectoryStreams_nid_no_patch(&OpenPlaceholderDirectory, &ForgetPlaceholderDirectory, &FailDirectoryDuplicate);
-    errno = 0;
-    FileStream* const directoryFailed = freopen_nid_postfix(directoryName.c_str(), "rb", stream);
-    const int directoryError = errno;
-    if (directoryFailed != nullptr || directoryError != 12) return 196;
-    if (AcquireFileStreamLease_nid_no_patch(stream).Valid()) return 197;
-    stream = fopen_nid_postfix(path.c_str(), "rb");
-    if (!stream) return 263;
-    LibcRegisterDirectoryStreams_nid_no_patch(&FailDirectoryOpenNameTooLong, &ForgetPlaceholderDirectory, &FailDirectoryDuplicate);
-    errno = 0;
-    FileStream* const longFailed = freopen_nid_postfix(directoryName.c_str(), "rb", stream);
-    const int longError = errno;
-    if (longFailed != nullptr || longError != 63) {
-        std::cerr << "freopen of a directory whose open fails with ENAMETOOLONG set errno " << longError << '\n';
-        return 264;
-    }
-    errno = 0;
-    if (fopen_nid_postfix(directoryName.c_str(), "rb") != nullptr || errno != 63) return 265;
-    LibcRegisterDirectoryStreams_nid_no_patch(&OpenRecordedPlaceholderDirectory, &ForgetPlaceholderDirectory, &FailDirectoryDuplicate);
-    errno = 0;
-    FileStream* const standardFailed = freopen_nid_postfix(directoryName.c_str(), "rb", __stdinp_nid_postfix);
-    const int standardError = errno;
-    if (standardFailed != nullptr || standardError != 12) return 266;
-    if (g_placeholderDirectory < 0) return 267;
-    if (DescriptorOpen(g_placeholderDirectory)) return 268;
-    std::filesystem::remove(directoryName, removed);
-#endif
     std::remove(path.c_str());
     return 0;
 }
 
 static int FcloseallClosedHostStandardChild() {
-#ifdef _WIN32
-    static_cast<void>(::_close(1));
-    static_cast<void>(::_close(2));
-    if (::_get_osfhandle(1) != -1 || ::_get_osfhandle(2) != -1) return 200;
-#else
     static_cast<void>(::close(1));
     static_cast<void>(::close(2));
     errno = 0;
     if (::fcntl(1, F_GETFD) != -1 || ::fcntl(2, F_GETFD) != -1 || errno != EBADF) return 200;
-#endif
     try {
         fcloseall_nid_postfix();
     } catch (...) {
@@ -2302,34 +2038,7 @@ static int FcloseallClosedHostStandardChild() {
 }
 
 static int FcloseallExhaustedHostStandardChild(const std::string& base) {
-#ifdef _WIN32
-    const std::string path = base + ".fcloseall.exhausted";
-    FileStream* const stream = fopen_nid_postfix(path.c_str(), "wb");
-    if (!stream) return 210;
-    auto lease = AcquireFileStreamLease_nid_no_patch(stream);
-    if (!lease.Valid()) return 214;
-    std::vector<std::FILE*> exhaustedStreams;
-    const int streamLimit = ::_getmaxstdio();
-    exhaustedStreams.reserve(static_cast<std::size_t>(streamLimit));
-    for (int i = 0; i < streamLimit; ++i) {
-        std::FILE* extra = std::fopen("NUL", "w");
-        if (!extra) break;
-        exhaustedStreams.push_back(extra);
-    }
-    bool threw = false;
-    try {
-        fcloseall_nid_postfix();
-    } catch (...) {
-        threw = true;
-    }
-    for (std::FILE* extra : exhaustedStreams) std::fclose(extra);
-    std::remove(path.c_str());
-    if (threw) return 211;
-    if (lease.Stream()->IsOpen()) return 212;
-    if (__stdoutp_nid_postfix->IsOpen() || __stderrp_nid_postfix->IsOpen() || __stdinp_nid_postfix->IsOpen()) return 213;
-#else
     static_cast<void>(base);
-#endif
     return 0;
 }
 
@@ -2373,46 +2082,8 @@ static int ClosedAliasReopenChild(const std::string& base) {
 }
 
 static int FreopenExhaustedSlotsChild(const std::string& base) {
-#ifdef _WIN32
-    const std::string source = base + ".exhausted-slots.source";
-    const std::string target = base + ".exhausted-slots.target";
-    std::FILE* const seed = std::fopen(target.c_str(), "wb");
-    if (!seed || std::fputs("kept", seed) < 0 || std::fclose(seed) != 0) return 230;
-    FileStream* const stream = fopen_nid_postfix(source.c_str(), "wb");
-    if (!stream) return 231;
-    const int savedLimit = ::_getmaxstdio();
-    if (::_setmaxstdio(64) != 64) return 236;
-    std::vector<std::FILE*> fillers;
-    for (int i = 0; i < 64; ++i) {
-        std::FILE* extra = std::fopen("NUL", "w");
-        if (!extra) break;
-        fillers.push_back(extra);
-    }
-    const int duplicate = ::_open("NUL", _O_RDONLY);
-    const bool descriptorsLeft = duplicate >= 0;
-    if (descriptorsLeft) ::_close(duplicate);
-    errno = 0;
-    FileStream* const reopened = descriptorsLeft ? freopen_nid_postfix(target.c_str(), "wb", stream) : nullptr;
-    const int reopenError = errno;
-    const bool wrote = reopened && fputc_nid_postfix('Z', reopened) == 'Z';
-    for (std::FILE* extra : fillers) std::fclose(extra);
-    ::_setmaxstdio(savedLimit);
-    if (!descriptorsLeft) return 232;
-    if (reopened != stream) {
-        std::cerr << "freopen with a full stream table failed, errno " << reopenError << '\n';
-        return 233;
-    }
-    if (!wrote || fclose_nid_postfix(stream) != 0) return 234;
-    std::FILE* const read = std::fopen(target.c_str(), "rb");
-    const bool replaced = read && std::fgetc(read) == 'Z' && std::fgetc(read) == EOF;
-    if (read) std::fclose(read);
-    std::remove(source.c_str());
-    std::remove(target.c_str());
-    return replaced ? 0 : 235;
-#else
     static_cast<void>(base);
     return 0;
-#endif
 }
 
 static int FreopenFailedLockChild(const std::string& base) {
@@ -2454,30 +2125,6 @@ static int FreopenFailedLockChild(const std::string& base) {
 }
 
 static int RunFcloseallChild(const char* self, const char* base, const char* mode = "--fcloseall-child") {
-#ifdef _WIN32
-    static_cast<void>(self);
-    wchar_t executable[32768];
-    Require(::GetModuleFileNameW(nullptr, executable, 32768) != 0);
-    std::wstring widenedBase;
-    for (const char character : std::string_view(base)) widenedBase.push_back(static_cast<wchar_t>(static_cast<unsigned char>(character)));
-    std::wstring widenedMode;
-    for (const char character : std::string_view(mode)) widenedMode.push_back(static_cast<wchar_t>(static_cast<unsigned char>(character)));
-    std::wstring command = std::wstring(L"\"") + executable + L"\" \"" + widenedBase + L"\" " + widenedMode;
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    Require(::CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process) != 0);
-    ::CloseHandle(process.hThread);
-    if (::WaitForSingleObject(process.hProcess, 30000) != WAIT_OBJECT_0) {
-        ::TerminateProcess(process.hProcess, 99);
-        ::CloseHandle(process.hProcess);
-        return 99;
-    }
-    DWORD code = 99;
-    ::GetExitCodeProcess(process.hProcess, &code);
-    ::CloseHandle(process.hProcess);
-    return static_cast<int>(code);
-#else
     const pid_t pid = ::fork();
     if (pid < 0) return 97;
     if (pid == 0) {
@@ -2488,7 +2135,6 @@ static int RunFcloseallChild(const char* self, const char* base, const char* mod
     int status = 0;
     if (::waitpid(pid, &status, 0) != pid) return 99;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-#endif
 }
 
 static void CheckWideStateAfterAliasReopen(const std::string& base) {
@@ -2510,11 +2156,7 @@ static void CheckWideStateAfterAliasReopen(const std::string& base) {
 }
 
 static void CheckPushbackStateAfterAliasReopen() {
-#ifdef _WIN32
-    const std::filesystem::path device("NUL");
-#else
     const std::filesystem::path device("/dev/null");
-#endif
     FileStream stream(std::tmpfile());
     FileStream alias(stream.GetHandle());
     Require(fputs_nid_postfix("AB", &stream) >= 0, "Seeding the alias pushback file");
@@ -2586,7 +2228,6 @@ static void CheckZeroSizedTransfersOnNullStream() {
 }
 
 static void CheckOrdinaryCharacterScans() {
-#ifndef _WIN32
     CheckShortCharacterScanLocking(false, fscanf_nid_postfix);
     CheckShortCharacterScanLocking(false, ScanList);
     using Scanner = int (APS5_VABI*)(FileStream*, const char*, ...);
@@ -2707,7 +2348,6 @@ static void CheckOrdinaryCharacterScans() {
     }
     errno = savedError;
 
-#endif
 }
 
 int main(int argc, char** argv) {

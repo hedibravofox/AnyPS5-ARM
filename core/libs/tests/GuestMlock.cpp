@@ -6,12 +6,6 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #if defined(__linux__)
 #include <fstream>
 #include <string>
@@ -56,11 +50,7 @@ static unsigned WiredCount(const void* page) {
 int main() {
     constexpr int untouched = 12345;
     constexpr std::size_t page = 0x4000;
-#ifdef _WIN32
-    constexpr std::size_t length = 0x400000;
-#else
     constexpr std::size_t length = 0x10000;
-#endif
     void* mapped = nullptr;
     Require(sceKernelMapFlexibleMemory(&mapped, length, 3, 0) == 0);
     auto* bytes = static_cast<unsigned char*>(mapped);
@@ -93,8 +83,6 @@ int main() {
     Require(sceKernelMunlock_nid_postfix(bytes + 1, length - page) == 0);
 #ifdef HAS_LOCKED_KILOBYTES
     Require(LockedKilobytes() == lockedBefore);
-#elif defined(_WIN32)
-    Require(!VirtualUnlock(mapped, length) && GetLastError() == ERROR_NOT_LOCKED);
 #endif
     *__error_nid_postfix() = untouched;
     Require(sceKernelMunlock_nid_postfix(mapped, length) == 0);
@@ -110,15 +98,11 @@ int main() {
     Require(sceKernelMunlock_nid_postfix(mapped, length) == 0);
 #ifdef HAS_LOCKED_KILOBYTES
     Require(LockedKilobytes() == lockedBefore);
-#elif defined(_WIN32)
-    Require(!VirtualUnlock(mapped, page) && GetLastError() == ERROR_NOT_LOCKED);
 #endif
     Require(sceKernelMlock_nid_postfix(mapped, page) == 0);
     Require(sceKernelMunlock_nid_postfix(mapped, page) == 0);
 #ifdef HAS_LOCKED_KILOBYTES
     Require(LockedKilobytes() == lockedBefore);
-#elif defined(_WIN32)
-    Require(!VirtualUnlock(mapped, page) && GetLastError() == ERROR_NOT_LOCKED);
 #endif
     Require(sceKernelMlock_nid_postfix(mapped, page) == 0);
 #ifdef HAS_LOCKED_KILOBYTES
@@ -132,8 +116,6 @@ int main() {
     Require(LockedKilobytes() == lockedBefore);
 #elif defined(__APPLE__)
     Require(WiredCount(mapped) == 0);
-#elif defined(_WIN32)
-    Require(!VirtualUnlock(mapped, page) && GetLastError() == ERROR_NOT_LOCKED);
 #endif
 
     constexpr int sceInvalid = static_cast<int>(0x80020016u);

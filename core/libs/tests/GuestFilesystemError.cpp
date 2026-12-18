@@ -14,12 +14,6 @@
 #include <string>
 #include <system_error>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include "prx/libc/include/FilesystemError.hpp"
 
 struct TypeRecord { const void* vtable; const char* name; const TypeRecord* base; };
@@ -442,12 +436,8 @@ static void CheckSymbolicLinkPrefixErrors() {
         const std::vector<std::filesystem::path>& links;
         ~CleanupGuard() {
             for (auto it = links.rbegin(); it != links.rend(); ++it) {
-#ifdef _WIN32
-                DeleteFileW(it->c_str());
-#else
                 std::error_code removeError;
                 std::filesystem::remove(*it, removeError);
-#endif
             }
             std::error_code cleanupError;
             std::filesystem::remove(regularFile, cleanupError);
@@ -463,24 +453,12 @@ static void CheckSymbolicLinkPrefixErrors() {
     auto createLink = [&](const std::string& name, const std::string& target) {
         if (!linksAvailable) return false;
         const auto linkPath = directory / name;
-#ifdef _WIN32
-        const std::wstring wideTarget(target.begin(), target.end());
-        if (CreateSymbolicLinkW(linkPath.c_str(), wideTarget.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) == 0) {
-            if (GetLastError() == ERROR_PRIVILEGE_NOT_HELD) {
-                linksAvailable = false;
-                return false;
-            }
-            Require(false, "create Windows symbolic link");
-            return false;
-        }
-#else
         std::error_code linkError;
         std::filesystem::create_symlink(target, linkPath, linkError);
         if (linkError) {
             Require(false, "create POSIX symbolic link");
             return false;
         }
-#endif
         createdLinks.push_back(linkPath);
         return true;
     };
@@ -497,12 +475,6 @@ static void CheckSymbolicLinkPrefixErrors() {
     bool setupComplete = createLink("loop-a", "loop-b") &&
         createLink("loop-b", "loop-a") &&
         createChain("chain41", 41, "missing-41");
-#ifdef _WIN32
-    setupComplete = setupComplete &&
-        createChain("chain33", 33, "missing-33") &&
-        createChain("chain32", 32, "missing-32") &&
-        createChain("file32", 32, "regular.txt");
-#endif
 
     auto checkNativeAndGuest = [&](const std::string& relativePath, int expectedNotFound, int expectedPrefix, bool expectedNonDir,
         const char* label) {
@@ -521,11 +493,6 @@ static void CheckSymbolicLinkPrefixErrors() {
     if (setupComplete && linksAvailable) {
         checkNativeAndGuest("loop-a/child", 62, 62, false, "path below symlink loop returns ELOOP");
         checkNativeAndGuest("chain41-41/child", 62, 62, false, "path below 41-link dangling chain returns ELOOP");
-#ifdef _WIN32
-        checkNativeAndGuest("chain33-33/child", 62, 62, false, "path below 33-link dangling chain returns ELOOP");
-        checkNativeAndGuest("chain32-32/child", 2, 2, false, "path below 32-link dangling chain returns ENOENT");
-        checkNativeAndGuest("file32-32/child", 20, 20, true, "path below 32-link chain to regular file returns ENOTDIR");
-#endif
     } else if (!linksAvailable) {
         std::fprintf(stderr, "symbolic links unavailable: symlink prefix error checks skipped\n");
     }

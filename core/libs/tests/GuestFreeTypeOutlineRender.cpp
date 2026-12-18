@@ -14,17 +14,7 @@
 #include <initializer_list>
 #include <tuple>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using namespace FreeType;
 
@@ -190,18 +180,10 @@ static void CheckInvalidOutlinePreservesOutputs(GuestLibrary& library, FT_Librar
 
 template <typename TValue>
 static TValue* ReadOnlyCopy(const TValue& value) {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, sizeof(value), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-    std::memcpy(page, &value, sizeof(value));
-    DWORD previous = 0;
-    Require(VirtualProtect(page, sizeof(value), PAGE_READONLY, &previous) != 0);
-#else
     void* page = mmap(nullptr, sizeof(value), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
     std::memcpy(page, &value, sizeof(value));
     Require(mprotect(page, sizeof(value), PROT_READ) == 0);
-#endif
     return static_cast<TValue*>(page);
 }
 

@@ -21,12 +21,10 @@ struct Parameter {
     std::uint32_t reserved[3];
 };
 
-#ifndef _WIN32
 extern "C" [[noreturn]] void NotImplemented_nid_no_patch(const char* name) {
     std::fprintf(stderr, "Unexpected unsupported Json2 path: %s\n", name);
     std::abort();
 }
-#endif
 
 static int allocationBudget = -1;
 static std::size_t liveAllocations = 0;

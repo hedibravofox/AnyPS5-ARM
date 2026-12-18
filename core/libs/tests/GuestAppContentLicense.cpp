@@ -14,11 +14,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -34,11 +30,7 @@ using GetPftFlagFn = int (APS5_VABI*)(std::uint32_t*);
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libSceAppContent.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceAppContent\n", name);
         std::abort();

@@ -11,11 +11,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 extern "C" {
 extern GuestLocale::Implementation* _ZSt21_sceLibcClassicLocale_nid_postfix;
@@ -35,19 +31,11 @@ void Require(bool condition, const char* message) {
 
 void* g_lastFreed = nullptr;
 std::size_t g_freeCount = 0;
-#ifdef _WIN32
-HMODULE g_library = nullptr;
-#else
 void* g_library = nullptr;
-#endif
 
 template<typename TFunction>
 TFunction ResolveExport(const char* symbol) {
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(g_library, symbol));
-#else
     void* address = dlsym(g_library, symbol);
-#endif
     Require(address != nullptr, "missing exported symbol");
     return reinterpret_cast<TFunction>(address);
 }
@@ -381,16 +369,9 @@ void CheckConstructorsAndDestructor(bool hasLibrary) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     bool hasLibrary = false;
     if (argc >= 2) {
-#ifdef _WIN32
-        g_library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-#else
         g_library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-#endif
         Require(g_library != nullptr, "load libSceLibcInternal");
         hasLibrary = true;
     }

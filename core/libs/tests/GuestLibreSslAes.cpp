@@ -10,14 +10,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value, const char* what) {
     if (value) return;
@@ -84,40 +78,21 @@ template<typename TSetup> static void RequireRefusalsKeepKey(TSetup setup, const
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info {};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr, "guarded page allocation");
-        DWORD previous {};
-        Require(VirtualProtect(base + size, size, PAGE_NOACCESS, &previous) != 0, "guard page protection");
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "guarded page allocation");
         base = static_cast<unsigned char*>(mapped);
         Require(mprotect(base + size, size, PROT_NONE) == 0, "guard page protection");
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size * 2);
-#endif
     }
 
     unsigned char* End() const { return base + size; }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous {};
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0, "read-only protection");
-#else
         Require(mprotect(base, size, PROT_READ) == 0, "read-only protection");
-#endif
     }
 
 private:

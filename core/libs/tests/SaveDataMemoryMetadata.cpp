@@ -15,18 +15,8 @@
 #include <limits>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <csignal>
 #include <sys/resource.h>
-#endif
 
 namespace {
 constexpr int kSaveDataNotInitialized = -2137063423;
@@ -67,13 +57,6 @@ static int BlockDestination(const std::filesystem::path& path, Operation&& opera
 template <typename Operation>
 static int FailWrite(const std::filesystem::path& path, [[maybe_unused]] std::size_t sizeLimit,
                      Operation&& operation) {
-#ifdef _WIN32
-    const auto locked = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Require(locked != INVALID_HANDLE_VALUE);
-    const int result = operation();
-    Require(CloseHandle(locked) != 0);
-#else
     rlimit previousLimit{};
     Require(getrlimit(RLIMIT_FSIZE, &previousLimit) == 0);
     auto writeLimit = previousLimit;
@@ -84,7 +67,6 @@ static int FailWrite(const std::filesystem::path& path, [[maybe_unused]] std::si
     const int result = operation();
     Require(setrlimit(RLIMIT_FSIZE, &previousLimit) == 0);
     Require(std::signal(SIGXFSZ, previousHandler) != SIG_ERR);
-#endif
     RequireNoTemporary(path);
     return result;
 }

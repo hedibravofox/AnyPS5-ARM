@@ -12,18 +12,8 @@
 #include <new>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -276,34 +266,17 @@ template <typename TCall> bool InvalidArgument(TCall call) {
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base != nullptr, "the read-only page is allocated");
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         base = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base != MAP_FAILED, "the read-only page is allocated");
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size);
-#endif
     }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0, "the page becomes read-only");
-#else
         Require(mprotect(base, size, PROT_READ) == 0, "the page becomes read-only");
-#endif
     }
 
     void* base = nullptr;

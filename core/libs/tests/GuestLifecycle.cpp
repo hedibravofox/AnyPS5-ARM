@@ -5,11 +5,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -53,16 +49,10 @@ int main() {
 
     std::thread worker([] {
         void* image =
-#ifdef _WIN32
-            reinterpret_cast<void*>(GetModuleHandleW(nullptr));
-#else
             dlopen(nullptr, RTLD_NOW);
-#endif
         Require(image != nullptr);
         Require(LibcInternalExtCxaThreadAtexit_nid_postfix(ThreadDone, &threadObjectSentinel, image) == 0);
-#ifndef _WIN32
         dlclose(image);
-#endif
     });
     worker.join();
     Require(threadCleanups == 1);

@@ -374,11 +374,7 @@ static int CheckRejectedLayout(const char* root, const char* fileName) {
 }
 
 static void SetUnlistedChunks(const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_PLAYGO_UNLISTED_CHUNKS", value) == 0);
-#else
     Require(setenv("APS5_PLAYGO_UNLISTED_CHUNKS", value, 1) == 0);
-#endif
 }
 
 static int CheckNoPlayGoFileAnswered(const char* root, const char* answer) {
@@ -561,11 +557,7 @@ static void RunLayout(const char* self, const char* mode, std::initializer_list<
         std::ofstream(directory / name, std::ios::binary).write(content.data(), static_cast<std::streamsize>(content.size()));
     }
     const std::string arguments = "\"" + std::string(self) + "\" " + mode + " \"" + root.string() + "\"";
-#ifdef _WIN32
-    const std::string command = "\"" + arguments + "\"";
-#else
     const std::string command = arguments;
-#endif
     const int status = std::system(command.c_str());
     std::filesystem::remove_all(root);
     Require(status == 0);

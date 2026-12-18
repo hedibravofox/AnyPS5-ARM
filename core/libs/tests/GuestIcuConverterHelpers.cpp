@@ -10,15 +10,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -298,29 +291,17 @@ void RequiresRuntimeErrorKeepingErrno(TCall call, const char* message) {
 }
 
 void SignatureGuestPointers() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(pages != nullptr, "allocate guest pointer pages");
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* mapping = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate guest pointer pages");
     auto* pages = static_cast<char*>(mapping);
-#endif
     const std::int32_t zero = 0;
     const std::int32_t failing = 1;
     std::memcpy(pages, &zero, sizeof(zero));
     std::memcpy(pages + 16, &failing, sizeof(failing));
     std::memcpy(pages + pageSize - 3, "\xef\xbb", 3);
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(pages, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect status page");
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtect) != 0, "protect guard page");
-#else
     Require(mprotect(pages, pageSize, PROT_READ) == 0, "protect status page");
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0, "protect guard page");
-#endif
     auto* readOnlyZero = reinterpret_cast<std::int32_t*>(pages);
     auto* readOnlyFailing = reinterpret_cast<std::int32_t*>(pages + 16);
     auto* unmappedStatus = reinterpret_cast<std::int32_t*>(std::uintptr_t{0x10});
@@ -344,11 +325,7 @@ void SignatureGuestPointers() {
     Require(!ucnv_detectUnicodeSignature_nid_postfix(pages + pageSize - 3, -1, &length, &status), "terminated source stops before the guard page");
     Require(length == 0 && status == 0, "short terminated source reports no signature");
 
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, pageSize * 2);
-#endif
 }
 
 void NameMatchingGuestPointers() {
@@ -357,14 +334,6 @@ void NameMatchingGuestPointers() {
         char* data = nullptr;
 
         GuardedPages() {
-#ifdef _WIN32
-            auto* mapped = VirtualAlloc(nullptr, pageSize * 3, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            Require(mapped != nullptr, "allocate name matching pages");
-            data = static_cast<char*>(mapped);
-            DWORD oldProtect = 0;
-            Require(VirtualProtect(data + pageSize * 2, pageSize, PAGE_NOACCESS, &oldProtect) != 0,
-                    "protect name matching guard page");
-#else
             const long hostPage = sysconf(_SC_PAGESIZE);
             if (hostPage > 0) pageSize = static_cast<std::size_t>(hostPage);
             void* mapped = mmap(nullptr, pageSize * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -372,24 +341,14 @@ void NameMatchingGuestPointers() {
             data = static_cast<char*>(mapped);
             Require(mprotect(data + pageSize * 2, pageSize, PROT_NONE) == 0,
                     "protect name matching guard page");
-#endif
         }
 
         ~GuardedPages() {
-#ifdef _WIN32
-            if (data) VirtualFree(data, 0, MEM_RELEASE);
-#else
             if (data) munmap(data, pageSize * 3);
-#endif
         }
 
         void ProtectReadOnly(std::size_t offset, std::size_t bytes) {
-#ifdef _WIN32
-            DWORD oldProtect = 0;
-            Require(VirtualProtect(data + offset, bytes, PAGE_READONLY, &oldProtect) != 0, "protect read-only pages");
-#else
             Require(mprotect(data + offset, bytes, PROT_READ) == 0, "protect read-only pages");
-#endif
         }
     };
 

@@ -12,23 +12,14 @@
 #include <fstream>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value) { if (!value) std::abort(); }
 
 static const char* UnreadablePage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return static_cast<const char*>(page);
 }
 
@@ -130,15 +121,10 @@ int main() {
     Require(Fails("/\xff", 2, "/\xff"));
 
     const auto createLink = [&](const std::filesystem::path& link, const std::string& target, bool toDirectory) {
-#ifdef _WIN32
-        return CreateSymbolicLinkW(link.c_str(), std::filesystem::path(target).make_preferred().c_str(),
-            (toDirectory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
-#else
         std::error_code linkError;
         if (toDirectory) std::filesystem::create_directory_symlink(target, link, linkError);
         else std::filesystem::create_symlink(target, link, linkError);
         return !linkError;
-#endif
     };
     std::vector<std::filesystem::path> files, directories;
     const auto fileLink = [&](const std::filesystem::path& link, const std::string& target) {
@@ -200,10 +186,6 @@ int main() {
         Require(Resolves(guest + "/long-1", guest + "/file.txt"));
         Require(Fails((guest + "/long-0").c_str(), 62));
     }
-#ifdef _WIN32
-    for (const auto& link : files) DeleteFileW(link.c_str());
-    for (const auto& link : directories) RemoveDirectoryW(link.c_str());
-#endif
 
     std::filesystem::remove_all(directory);
     return 0;

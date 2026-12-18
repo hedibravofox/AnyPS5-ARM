@@ -13,12 +13,8 @@
 #include <span>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (!value) {
@@ -33,41 +29,21 @@ class Guarded {
     std::size_t writable;
 public:
     explicit Guarded(std::size_t capacity = 1) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         page = static_cast<std::size_t>(size);
-#endif
         writable = ((capacity + 128 + page - 1) / page) * page;
-#ifdef _WIN32
-        memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, writable + page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-        Require(memory != nullptr);
-#else
         memory = static_cast<unsigned char*>(mmap(nullptr, writable + page * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
-#endif
         Reset();
     }
     ~Guarded() {
-#ifdef _WIN32
-        Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(memory, writable + page * 2) == 0);
-#endif
     }
     Guarded(const Guarded&) = delete;
     Guarded& operator=(const Guarded&) = delete;
     void Protect(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(memory + page, writable, readOnly ? PAGE_READONLY : PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(memory + page, writable, readOnly ? PROT_READ : PROT_READ | PROT_WRITE) == 0);
-#endif
     }
     void Reset() {
         Protect(false);

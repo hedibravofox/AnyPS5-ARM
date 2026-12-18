@@ -6,13 +6,9 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 using Open = void* (APS5_VABI*)(const char*, const char*);
@@ -38,53 +34,26 @@ using StringWideList = int (APS5_VABI*)(char16_t*, std::size_t, const char16_t*,
 using ErrorPtr = int* (APS5_VABI*)();
 
 int APS5_VABI ScanThrough(ScanList scan, void* stream, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = scan(stream, format, reinterpret_cast<void*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
 int APS5_VABI WideThrough(WideList print, void* stream, const char16_t* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = print(stream, format, reinterpret_cast<void*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
 int APS5_VABI StringWideThrough(StringWideList print, char16_t* buffer, std::size_t size, const char16_t* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = print(buffer, size, format, reinterpret_cast<void*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
@@ -98,31 +67,17 @@ void Require(bool value, const char* message) {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-        Require(base != nullptr, "VirtualAlloc failed");
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, PAGE_READWRITE, &previous) != 0, "VirtualProtect RW failed");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "sysconf page size failed");
         pageSize = static_cast<std::size_t>(size);
         base = static_cast<unsigned char*>(mmap(nullptr, pageSize * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(base != MAP_FAILED, "mmap failed");
         Require(mprotect(base, pageSize, PROT_READ | PROT_WRITE) == 0, "mprotect RW failed");
-#endif
         std::memset(base, 0xA5, pageSize);
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 2);
-#endif
     }
 
     GuardedPage(const GuardedPage&) = delete;
@@ -132,12 +87,7 @@ public:
     std::size_t PageSize() const { return pageSize; }
 
     void SetReadOnly(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, readOnly ? PAGE_READONLY : PAGE_READWRITE, &previous) != 0, "VirtualProtect failed");
-#else
         Require(mprotect(base, pageSize, readOnly ? PROT_READ : (PROT_READ | PROT_WRITE)) == 0, "mprotect failed");
-#endif
     }
 
 private:
@@ -147,27 +97,15 @@ private:
 
 template<class Function>
 Function Symbol(
-#ifdef _WIN32
-    HMODULE library,
-#else
     void* library,
-#endif
     const char* name) {
-#ifdef _WIN32
-    return reinterpret_cast<Function>(GetProcAddress(library, name));
-#else
     return reinterpret_cast<Function>(dlsym(library, name));
-#endif
 }
 }
 
 int main(int argc, char** argv) {
     Require(argc == 3, "expected libc path and scratch filename");
-#ifdef _WIN32
-    const auto library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-#endif
     Require(library != nullptr, "could not load libc");
     const auto open = Symbol<Open>(library, "fopen_nid_postfix");
     const auto close = Symbol<Close>(library, "fclose_nid_postfix");
@@ -439,10 +377,6 @@ int main(int argc, char** argv) {
     Require(close(stream) == 0, "close W1");
 
     std::remove(argv[2]);
-#ifdef _WIN32
-    FreeLibrary(library);
-#else
     dlclose(library);
-#endif
     return 0;
 }

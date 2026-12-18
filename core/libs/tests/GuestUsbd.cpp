@@ -15,22 +15,11 @@
 #include <thread>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -59,30 +48,17 @@ void Require(bool condition, const char* message) {
 }
 
 std::size_t GuardedPageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     const long nativePageSize = sysconf(_SC_PAGESIZE);
     Require(nativePageSize > 0, "the page size is unknown");
     return static_cast<std::size_t>(nativePageSize);
-#endif
 }
 
 std::uint8_t* PageBeforeGuard() {
     const std::size_t pageSize = GuardedPageSize();
-#ifdef _WIN32
-    auto* memory = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr, "the guarded page was not allocated");
-    DWORD previous;
-    Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "the guard page was not protected");
-#else
     void* allocation = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(allocation != MAP_FAILED, "the guarded page was not mapped");
     auto* memory = static_cast<std::uint8_t*>(allocation);
     Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0, "the guard page was not protected");
-#endif
     return memory;
 }
 
@@ -97,22 +73,12 @@ bool Throws(TCall call) {
 }
 
 void TimeoutGuestMemory() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr, "timeout allocation failed");
-    DWORD previous;
-    Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0, "timeout protection failed");
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     Require(pageSize > 0, "page size unavailable");
     const auto page = static_cast<std::size_t>(pageSize);
     auto* memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED, "timeout allocation failed");
     Require(mprotect(memory + page, page, PROT_NONE) == 0, "timeout protection failed");
-#endif
     for (const auto invalid : {UsbdTimeval{-1, 0}, UsbdTimeval{0, -1}, UsbdTimeval{0, 1000000}}) {
         errno = EDOM;
         Require(sceUsbdHandleEventsTimeout(&invalid) == invalidArgument, "invalid timeout accepted");
@@ -128,18 +94,10 @@ void TimeoutGuestMemory() {
         Require(sceUsbdHandleEventsTimeout(reinterpret_cast<const UsbdTimeval*>(memory + offset)) == invalidArgument, "unreadable timeout accepted");
         Require(errno == EDOM, "timeout copy changed errno");
     }
-#ifdef _WIN32
-    Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0, "timeout read-only protection failed");
-#else
     Require(mprotect(memory, page, PROT_READ) == 0, "timeout read-only protection failed");
-#endif
     Require(sceUsbdHandleEventsTimeout(exact) == 0, "exact read-only timeout failed after refused reads");
     Require(std::memcmp(exact, &zero, sizeof(zero)) == 0, "timeout was modified");
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0, "timeout release failed");
-#else
     Require(munmap(memory, page * 2) == 0, "timeout release failed");
-#endif
 }
 
 void APS5_VABI MarkDone(UsbdTransfer* transfer) {

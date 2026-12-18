@@ -9,12 +9,8 @@
 #include <cstring>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void ClobberErrno(std::uintptr_t, std::size_t) {
     errno = EACCES;
@@ -34,16 +30,6 @@ struct PngEncContextMirror {
 class GuardedMemory {
 public:
     explicit GuardedMemory(std::size_t minimum) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = static_cast<std::size_t>(info.dwPageSize);
-        alignedSize = ((std::max<std::size_t>(minimum, 1) + pageSize - 1) / pageSize) * pageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, alignedSize + pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(base + alignedSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         const long configured = sysconf(_SC_PAGESIZE);
         Require(configured > 0);
         pageSize = static_cast<std::size_t>(configured);
@@ -52,27 +38,17 @@ public:
         Require(mapping != MAP_FAILED);
         base = static_cast<std::uint8_t*>(mapping);
         Require(mprotect(base + alignedSize, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedMemory() {
-#ifdef _WIN32
-        Require(VirtualFree(base, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(base, alignedSize + pageSize) == 0);
-#endif
     }
 
     GuardedMemory(const GuardedMemory&) = delete;
     GuardedMemory& operator=(const GuardedMemory&) = delete;
 
     void Protect(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, alignedSize, readOnly ? PAGE_READONLY : PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(base, alignedSize, readOnly ? PROT_READ : (PROT_READ | PROT_WRITE)) == 0);
-#endif
     }
 
     std::uint8_t* Data() const { return base; }

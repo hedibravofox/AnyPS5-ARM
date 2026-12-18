@@ -16,15 +16,8 @@
 #include <string>
 #include <system_error>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -49,17 +42,6 @@ int Delete(const char* data, std::size_t size) {
 }
 
 int DeleteUnterminatedBeforeGuardPage() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    DWORD previous = 0;
-    if (pages == nullptr || VirtualProtect(pages + page, page, PAGE_NOACCESS, &previous) == 0) {
-        Check(false, "the guard page is mapped");
-        return 0;
-    }
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     const std::size_t page = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 0;
     void* mapping = page != 0 ? mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
@@ -68,17 +50,12 @@ int DeleteUnterminatedBeforeGuardPage() {
         Check(false, "the guard page is mapped");
         return 0;
     }
-#endif
     auto* name = reinterpret_cast<SceSaveDataDirName*>(pages + page - sizeof(SceSaveDataDirName));
     std::memset(name->data, 'a', sizeof(name->data));
     SaveDataDelete del{};
     del.dir_name = name;
     const int result = sceSaveDataDelete(&del);
-#ifdef _WIN32
-    Check(VirtualFree(pages, 0, MEM_RELEASE) != 0, "the guard page is released");
-#else
     Check(munmap(pages, page * 2) == 0, "the guard page is released");
-#endif
     return result;
 }
 

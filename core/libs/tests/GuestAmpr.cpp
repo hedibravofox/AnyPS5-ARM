@@ -26,9 +26,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 static void RequireAt(bool value, int line) {
     if (value) return;
@@ -1110,16 +1107,7 @@ void TestResolveSymbolicLink() {
     Require(std::filesystem::create_directory(directory));
     { std::ofstream file(directory / "target.bin", std::ios::binary); file << "linked data"; }
     const auto link = directory / "link.bin";
-#ifdef _WIN32
-    if (CreateSymbolicLinkW(link.c_str(), L"target.bin", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) == 0) {
-        Require(GetLastError() == ERROR_PRIVILEGE_NOT_HELD);
-        std::fprintf(stderr, "APR symbolic link check skipped: creating symbolic links needs Developer Mode or administrator rights\n");
-        std::filesystem::remove_all(directory);
-        return;
-    }
-#else
     std::filesystem::create_symlink("target.bin", link);
-#endif
     const std::string linkPath = link.generic_string();
     const char* path = linkPath.c_str();
     std::uint32_t id = 0;
@@ -1731,35 +1719,14 @@ void ObserveMapping(std::uintptr_t address, std::size_t bytes, std::uint64_t gen
 }
 
 void RequireZeroMappingObserved(std::uint64_t address, std::uint64_t size, std::uint64_t before) {
-#ifdef _WIN32
-    bool found = false;
-    for (const auto& mapping : observedMappings) {
-        if (mapping.address <= address && mapping.address + mapping.bytes >= address + size && mapping.generation > before) found = true;
-    }
-    Require(found);
-    Require(GuestArena::GuestArenaCommitGeneration_nid_postfix() > before);
-#else
     (void)address;
     (void)size;
     (void)before;
-#endif
 }
 
 void RequireReadOnlyZeroPages(std::uint64_t address, std::uint64_t size) {
-#ifdef _WIN32
-    for (std::uint64_t offset = 0; offset < size; offset += page) {
-        auto* pointer = reinterpret_cast<void*>(address + offset);
-        MEMORY_BASIC_INFORMATION info{};
-        Require(VirtualQuery(pointer, &info, sizeof(info)) == sizeof(info));
-        Require(info.Type == MEM_MAPPED && info.AllocationProtect == PAGE_READONLY && info.Protect == PAGE_READONLY);
-        DWORD previous = 0;
-        Require(!VirtualProtect(pointer, page, PAGE_READWRITE, &previous));
-        Require(At(address + offset) == 0);
-    }
-#else
     (void)address;
     (void)size;
-#endif
 }
 
 void RequireZeroPagesOffGpu(std::uint64_t address, std::uint64_t size) {
@@ -1818,17 +1785,8 @@ void TestAmmPrt() {
     commands = release.Commands();
     Require(sceAmprAmmCommandBufferUnmapToPrt(&release.buffer, prt + page, 2 * page) == 0);
     RequireAppended(release, offset, commands, Apr::Opcode::AmmUnmapToPrt, sceAmprAmmMeasureAmmCommandSizeUnmap(prt + page, 2 * page));
-#ifdef _WIN32
-    const auto beforeRelease = GuestArena::GuestArenaCommitGeneration_nid_postfix();
-    observedMappings.clear();
-    GuestArena::GuestArenaSetPrivateMappingObserver_nid_postfix(&ObserveMapping);
-#else
     const std::uint64_t beforeRelease = 0;
-#endif
     SubmitAmm(release);
-#ifdef _WIN32
-    GuestArena::GuestArenaSetPrivateMappingObserver_nid_postfix(nullptr);
-#endif
     RequireZeroMappingObserved(prt + page, 2 * page, beforeRelease);
     Require(Protection(prt + page) == 0x10 && At(prt + page) == 0 && At(prt + 2 * page) == 0 && At(prt + 3 * page) == 0x88);
     RequireReadOnlyZeroPages(prt + page, 2 * page);
@@ -2353,10 +2311,6 @@ void TestAmmOnQueueWorker() {
     }));
     Require(At(address) == 0x7777);
 
-#ifdef _WIN32
-    std::array<std::uint64_t, 1> words{};
-    Require(!GuestArena::GuestArenaArmOwned_nid_no_patch(address, block, words.data(), 1, 1));
-#endif
 
     Recorder unmaps;
     Require(sceAmprAmmCommandBufferConstructor(&unmaps.buffer) == 0);

@@ -124,26 +124,6 @@ int Run(int argc, char* argv[]) {
     return 0;
 }
 
-#ifdef _WIN32
-int wmain(int argc, wchar_t* argv[]) {
-    try {
-        std::vector<std::string> values;
-        values.reserve(static_cast<std::size_t>(argc));
-        for (int index = 0; index < argc; ++index) {
-            const auto utf8 = std::filesystem::path(argv[index]).u8string();
-            values.emplace_back(utf8.begin(), utf8.end());
-        }
-        std::vector<char*> arguments;
-        arguments.reserve(values.size());
-        for (auto& value : values) arguments.push_back(value.data());
-        return Run(argc, arguments.data());
-    } catch (const std::exception& error) {
-        std::cerr << "FAIL: " << error.what() << '\n';
-        return 2;
-    }
-}
-#else
 int main(int argc, char* argv[]) {
     return Run(argc, argv);
 }
-#endif

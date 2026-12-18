@@ -14,18 +14,8 @@
 #include <limits>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -289,40 +279,21 @@ static void CheckWideAdvances(std::vector<unsigned char> font, bool vertical) {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = static_cast<char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr);
-        DWORD previous{};
-        Require(VirtualProtect(base + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<char*>(mapped);
         Require(mprotect(base + size, size, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size * 2);
-#endif
     }
 
     char* End() const { return base + size; }
 
     void ReadOnly() const {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(base, size, PROT_READ) == 0);
-#endif
     }
 
 private:

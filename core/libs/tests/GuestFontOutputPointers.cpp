@@ -14,24 +14,11 @@
 #include <new>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #ifdef __linux__
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
-#ifdef _WIN32
-#include <windows.h>
 #endif
 
 static void Check(bool value, int line) {
@@ -66,66 +53,36 @@ static void APS5_VABI Release(void*, void* pointer) {
 
 static const Font::SysDriver* DriverWithUnreadableTerm(const Font::SysDriver* driver) {
     constexpr std::size_t readable = offsetof(Font::SysDriver, term);
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* base = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(base != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(base + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapped = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* base = static_cast<unsigned char*>(mapped);
     Require(mprotect(base + page, page, PROT_NONE) == 0);
-#endif
     unsigned char* copy = base + page - readable;
     std::memcpy(copy, driver, readable);
     return reinterpret_cast<const Font::SysDriver*>(copy);
 }
 
 static std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 static const Font::SysDriver* DriverOnOwnPage(const Font::SysDriver* driver) {
     Require(sizeof(Font::SysDriver) <= PageSize());
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, PageSize(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, PageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     std::memcpy(page, driver, sizeof(Font::SysDriver));
     return static_cast<const Font::SysDriver*>(page);
 }
 
 static void SetDriverReadable(const Font::SysDriver* driver, bool readable) {
     void* page = const_cast<Font::SysDriver*>(driver);
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, PageSize(), readable ? PAGE_READWRITE : PAGE_NOACCESS, &previous) != 0);
-#else
     Require(mprotect(page, PageSize(), readable ? PROT_READ | PROT_WRITE : PROT_NONE) == 0);
-#endif
 }
 
 static void ReleaseDriverPage(const Font::SysDriver* driver) {
     void* page = const_cast<Font::SysDriver*>(driver);
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, PageSize()) == 0);
-#endif
 }
 
 static std::vector<unsigned char> BuildCharacterFont() {
@@ -138,7 +95,6 @@ static std::vector<unsigned char> BuildCharacterFont() {
 static int CheckWatched() {
     using namespace GuestArena;
     constexpr std::size_t bytes = 65536;
-#ifndef _WIN32
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
 #ifdef __APPLE__
         std::abort();
@@ -147,34 +103,14 @@ static int CheckWatched() {
         return 77;
 #endif
     }
-#else
-    Require(GuestArenaWriteWatched_nid_postfix());
-#endif
     auto* pages = static_cast<std::byte*>(GuestArenaAllocate_nid_postfix(bytes, bytes));
     Require(pages != nullptr);
-#ifdef _WIN32
-    const auto section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, bytes, nullptr);
-    Require(section != nullptr);
-    GuestArenaMap_nid_postfix(pages, bytes, section, 0, PAGE_READWRITE);
-    CloseHandle(section);
-#else
     GuestArenaCommit_nid_postfix(pages, bytes, 0x04, bytes);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pages, bytes);
-#endif
     const auto arm = [&] {
-#ifdef _WIN32
-        std::array<void*, 32> written{};
-        auto count = written.size();
-        Require(GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(pages), bytes, written.data(), &count, true));
-        for (const std::size_t offset : {0u, 16384u, 32768u, 49152u}) {
-            MEMORY_BASIC_INFORMATION info{};
-            Require(VirtualQuery(pages + offset, &info, sizeof(info)) == sizeof(info) && info.Protect == PAGE_READONLY);
-        }
-#else
         bool written = false;
         Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(pages), bytes,
             [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &written));
-#endif
     };
     auto* const memory = new (pages) FontMemory{};
     auto* const library = new (pages + 16384) FontLibrary{};
@@ -201,9 +137,7 @@ static int CheckWatched() {
     Require(sceFontDestroyLibrary(library) == SCE_FONT_OK && *library == nullptr);
     arm();
     Require(sceFontMemoryTerm(memory) == SCE_FONT_OK);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pages, bytes);
-#endif
     GuestArenaReset_nid_postfix(pages, bytes);
     GuestArenaRelease_nid_postfix(pages, bytes);
     std::puts("font outputs on watched guest pages passed");

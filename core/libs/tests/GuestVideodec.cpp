@@ -8,12 +8,8 @@
 #include <vector>
 #include "prx/libc/include/General.hpp"
 #include "H264Fixture.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace SceVideodec;
 
@@ -52,20 +48,10 @@ class PageTail {
 
 public:
     PageTail(const void* source, std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info;
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        check(memory != nullptr, "the guard pages could not be allocated");
-        DWORD previous;
-        check(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0, "the guard page could not be protected");
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         check(memory != MAP_FAILED, "the guard pages could not be allocated");
         check(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0, "the guard page could not be protected");
-#endif
         check(bytes <= page, "the guarded value does not fit in a page");
         data = static_cast<unsigned char*>(memory) + page - bytes;
         std::memcpy(data, source, bytes);
@@ -73,19 +59,10 @@ public:
     PageTail(const PageTail&) = delete;
     PageTail& operator=(const PageTail&) = delete;
     ~PageTail() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous;
-        check(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0, "the page could not be made read-only");
-#else
         check(mprotect(memory, page, PROT_READ) == 0, "the page could not be made read-only");
-#endif
     }
     template <typename T>
     T* As() const { return static_cast<T*>(data); }

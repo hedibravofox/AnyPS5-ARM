@@ -10,11 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using FreeType::GuestFrameField;
 using FreeType::GuestMemoryRec;
@@ -675,19 +671,11 @@ void Run() {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     Require(argc == 3, "expected library and export mode");
     const bool patched = std::strcmp(argv[2], "patched") == 0;
-#ifdef _WIN32
-    const auto library = LoadLibraryA(argv[1]);
-    const auto symbol = [&](const char* name) { return reinterpret_cast<void*>(GetProcAddress(library, name)); };
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
     const auto symbol = [&](const char* name) { return dlsym(library, name); };
-#endif
     Require(library != nullptr, "load requested library");
 #define RESOLVE(name, nid) \
     api.name = reinterpret_cast<decltype(api.name)>(symbol(patched ? nid : "FT_Stream_" #name "_nid_postfix")); \
@@ -697,9 +685,5 @@ int main(int argc, char** argv) {
 #undef RESOLVE
     Run();
     std::puts("FreeType stream cases passed");
-#ifdef _WIN32
-    FreeLibrary(library);
-#else
     dlclose(library);
-#endif
 }

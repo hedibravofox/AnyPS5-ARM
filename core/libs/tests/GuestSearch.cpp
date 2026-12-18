@@ -9,15 +9,8 @@
 #include <cstring>
 #include <cstdio>
 #include <source_location>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 using Comparator = int (APS5_VABI *)(const void*, const void*);
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
@@ -234,23 +227,12 @@ int main() {
     }
 
     {
-#ifdef _WIN32
-        const std::size_t pageSize = 4096;
-        void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(page != nullptr);
-#else
         const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
         void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED);
-#endif
         const std::size_t three = 3;
         std::memcpy(page, &three, sizeof(three));
-#ifdef _WIN32
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
         Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
         auto* readOnlyCount = static_cast<std::size_t*>(page);
         auto* unmappedCount = reinterpret_cast<std::size_t*>(std::uintptr_t{0x10});
         auto rejectsKeepingErrno = [](auto call) {
@@ -271,10 +253,6 @@ int main() {
         Require(lsearch_nid_postfix(&present, table.data(), readOnlyCount, sizeof(Record), Compare) == &table[1]);
         Require(rejectsKeepingErrno([&] { lsearch_nid_postfix(&absent, table.data(), readOnlyCount, sizeof(Record), Compare); }));
         Require(*readOnlyCount == 3 && std::memcmp(table.data(), saved.data(), sizeof(table)) == 0);
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, pageSize);
-#endif
     }
 }

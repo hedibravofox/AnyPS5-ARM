@@ -16,11 +16,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -106,41 +102,20 @@ static void WriteFile(const std::filesystem::path& path, const std::vector<unsig
 }
 
 static void SetFontDirectory(const std::filesystem::path& directory) {
-#ifdef _WIN32
-    Require(_wputenv_s(L"ANYPS5_SYSTEM_FONTS", directory.wstring().c_str()) == 0);
-#else
     Require(::setenv("ANYPS5_SYSTEM_FONTS", directory.c_str(), 1) == 0);
-#endif
 }
 
 template <typename TRun>
 static std::string CaptureStderr(const std::filesystem::path& path, TRun run) {
     std::fflush(stderr);
-#ifdef _WIN32
-    const int saved = _dup(2);
-#else
     const int saved = dup(2);
-#endif
-#ifdef _WIN32
-    std::FILE* file = _wfopen(path.c_str(), L"wb");
-#else
     std::FILE* file = std::fopen(path.c_str(), "wb");
-#endif
     Require(saved >= 0 && file != nullptr);
-#ifdef _WIN32
-    Require(_dup2(_fileno(file), 2) == 0);
-#else
     Require(dup2(fileno(file), 2) == 2);
-#endif
     run();
     std::fflush(stderr);
-#ifdef _WIN32
-    Require(_dup2(saved, 2) == 0);
-    _close(saved);
-#else
     Require(dup2(saved, 2) == 2);
     close(saved);
-#endif
     std::fclose(file);
     std::ifstream input(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());

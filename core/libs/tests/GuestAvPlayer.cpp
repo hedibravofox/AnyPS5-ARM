@@ -1989,11 +1989,7 @@ void TestBufferWaitAccuracy() {
                 static_cast<unsigned long long>(requested), static_cast<unsigned long long>(bufferWaitSamples.front()),
                 static_cast<unsigned long long>(median), static_cast<unsigned long long>(bufferWaitSamples.back()));
     Check(bufferWaitSamples.front() >= requested, "buffer wait expired before its frame-duration deadline");
-#ifdef _WIN32
-    constexpr std::uint64_t tolerance = 5000000;
-#else
     constexpr std::uint64_t tolerance = 10000000;
-#endif
     Check(median <= requested + tolerance, "buffer wait median exceeded its frame-duration deadline tolerance");
 }
 
@@ -2597,18 +2593,8 @@ void TestSourceTypePaths() {
 
 }
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -2619,15 +2605,6 @@ void ClobberSourceReadErrno(std::uintptr_t, std::size_t) {
 class SourceGuardedPage {
 public:
     SourceGuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = static_cast<std::size_t>(info.dwPageSize);
-        base = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Check(base != nullptr, "allocate guarded page");
-        DWORD previous = 0;
-        Check(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "protect guard page");
-#else
         const long configured = sysconf(_SC_PAGESIZE);
         Check(configured > 0, "query page size");
         pageSize = static_cast<std::size_t>(configured);
@@ -2635,16 +2612,11 @@ public:
         Check(mapping != MAP_FAILED, "allocate guarded page");
         base = static_cast<char*>(mapping);
         Check(mprotect(base + pageSize, pageSize, PROT_NONE) == 0, "protect guard page");
-#endif
     }
 
     ~SourceGuardedPage() {
         if (base == nullptr) return;
-#ifdef _WIN32
-        if (VirtualFree(base, 0, MEM_RELEASE) == 0) std::abort();
-#else
         if (munmap(base, pageSize * 2) != 0) std::abort();
-#endif
     }
 
     SourceGuardedPage(const SourceGuardedPage&) = delete;

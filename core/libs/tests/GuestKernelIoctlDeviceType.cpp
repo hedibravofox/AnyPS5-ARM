@@ -4,10 +4,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -22,7 +20,6 @@ void Require(bool condition, const char* message) {
 }
 
 void AuditCharacterDeviceTypeQuery() {
-#ifndef _WIN32
     const int null = ::open("/dev/null", O_RDONLY);
     Require(null >= 0, "opening the host null device failed");
 
@@ -44,17 +41,12 @@ void AuditCharacterDeviceTypeQuery() {
         Require(call(null, DeviceTypeRequest, &type) == -1 && *__error_nid_postfix() == ErrorBadDescriptor,
             "FIODTYPE on a closed character device must fail with EBADF (9)");
     }
-#endif
 }
 
 } // namespace
 
 int main() {
-#ifndef _WIN32
     AuditCharacterDeviceTypeQuery();
     std::puts("FIODTYPE on a character device with no device type answers 0");
-#else
-    std::puts("no guest path opens the null device on Windows, so FIODTYPE on a character device stays unverified");
-#endif
     return 0;
 }

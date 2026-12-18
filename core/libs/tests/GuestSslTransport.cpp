@@ -1,14 +1,10 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libSceSsl/include/Ssl.hpp"
 #include "prx/libSceNet/include/Net.hpp"
-#ifdef _WIN32
-#include <winsock2.h>
-#else
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <csignal>
-#endif
 
 #include "prx/libSceSsl/SslTypes.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
@@ -176,11 +172,7 @@ struct Server {
         }
         Require(mbedtls_net_bind(&listener, "127.0.0.1", "0", MBEDTLS_NET_PROTO_TCP) == 0, "bind loopback listener");
         sockaddr_in address{};
-#ifdef _WIN32
-        int size = sizeof(address);
-#else
         socklen_t size = sizeof(address);
-#endif
         Require(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0, "read listener port");
         port = ntohs(address.sin_port);
     }
@@ -263,11 +255,7 @@ struct Server {
         }
         linger immediate{1, 0};
         setsockopt(client.fd, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&immediate), sizeof(immediate));
-#ifdef _WIN32
-        closesocket(client.fd);
-#else
         close(client.fd);
-#endif
         client.fd = -1;
     }
 
@@ -279,11 +267,7 @@ struct Server {
         }
         linger immediate{1, 0};
         setsockopt(client.fd, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&immediate), sizeof(immediate));
-#ifdef _WIN32
-        closesocket(client.fd);
-#else
         close(client.fd);
-#endif
         client.fd = -1;
     }
 
@@ -346,9 +330,7 @@ std::size_t InUse(int context) {
 
 int main(int argc, char** argv) {
     Require(argc == 2 && (std::strcmp(argv[1], "kernel") == 0 || std::strcmp(argv[1], "net") == 0), "usage: kernel|net");
-#ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
-#endif
     const Sockets sockets{std::strcmp(argv[1], "net") == 0};
     if (sockets.net) Require(sceNetInit_nid_postfix() == 0, "initialize libSceNet");
     Server server;

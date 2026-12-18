@@ -1,8 +1,6 @@
 #include "prx/libSceIcu/libSceIcu.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -14,18 +12,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 
 namespace {
@@ -279,28 +267,14 @@ bool Throws(TCall call) {
 class GuardedPage {
 public:
     explicit GuardedPage(std::size_t count = 1) : pages(count) {
-#ifdef _WIN32
-        SYSTEM_INFO info {};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = static_cast<char*>(VirtualAlloc(nullptr, size * (pages + 1), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(base != nullptr, "guard page allocation");
-        DWORD previous {};
-        Require(VirtualProtect(End(), size, PAGE_NOACCESS, &previous) != 0, "guard page protection");
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size * (pages + 1), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "guard page allocation");
         base = static_cast<char*>(mapped);
         Require(mprotect(End(), size, PROT_NONE) == 0, "guard page protection");
-#endif
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size * (pages + 1));
-#endif
     }
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;
@@ -308,12 +282,7 @@ public:
     char* SecondPage() const { return base + size; }
     char* End() const { return base + size * pages; }
     void ReadOnly() const {
-#ifdef _WIN32
-        DWORD previous {};
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0, "read-only page");
-#else
         Require(mprotect(base, size, PROT_READ) == 0, "read-only page");
-#endif
     }
 
 private:
@@ -457,16 +426,10 @@ void LenientHostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 void LenientHostWriteGuard() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* mapping = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(mapping != nullptr, "allocate lenient host write page");
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate lenient host write page");
-#endif
     auto* base = static_cast<char*>(mapping);
     auto* error = reinterpret_cast<std::int32_t*>(base);
     auto* length = reinterpret_cast<std::int32_t*>(base + 64);
@@ -488,7 +451,6 @@ void LenientHostWriteGuard() {
     Require(threw, "unmapped destination throws after HostWrite guards");
     Require(g_errorHostWriteHits == 1, "u_strFromUTF8Lenient enters HostWrite for error before GuestWritable");
     Require(g_lengthHostWriteHits == 1, "u_strFromUTF8Lenient enters HostWrite for length before GuestWritable");
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping, pageSize);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), pageSize)) {
@@ -503,9 +465,6 @@ void LenientHostWriteGuard() {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping, pageSize);
     }
     munmap(mapping, pageSize);
-#else
-    VirtualFree(mapping, 0, MEM_RELEASE);
-#endif
 }
 
 } // namespace

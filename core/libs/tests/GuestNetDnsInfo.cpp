@@ -4,11 +4,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -106,12 +102,8 @@ void CheckDns() {
 }
 
 void* UnreadablePage() {
-#ifdef _WIN32
-    return VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
-#else
     void* page = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return page == MAP_FAILED ? nullptr : page;
-#endif
 }
 
 void CheckUnreadableInfo() {
@@ -142,11 +134,7 @@ void CheckUnreadableInfo() {
     Require(sceNetSetDns6InfoToKernel(&kernel6, 0) == 0);
     Require(sceNetGetDns6Info(&read6, 0) == 1 && std::memcmp(&read6, &kernel6, sizeof(kernel6)) == 0);
     Require(sceNetSetDns6InfoToKernel(nullptr, 0) == 0);
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096) == 0);
-#endif
 }
 
 int main() {

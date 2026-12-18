@@ -5,11 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -31,13 +27,7 @@ void Require(bool condition, const char* message) {
 }
 
 void* Resolve(const char* name) {
-#ifdef _WIN32
-    const HMODULE module = GetModuleHandleA("libSceVideoCoreServerInterface.prx");
-    Require(module != nullptr, "library module");
-    return reinterpret_cast<void*>(GetProcAddress(module, name));
-#else
     return dlsym(RTLD_DEFAULT, name);
-#endif
 }
 
 void CheckExports() {

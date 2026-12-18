@@ -21,13 +21,11 @@
 #include <thread>
 #include <vector>
 
-#ifndef _WIN32
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -251,13 +249,11 @@ void AtomicTests() {
     std::string error;
     Require(RunReport::WriteAtomically(target, "first\n", "aaaaaaaa", error) && Read(target) == "first\n", "a first write failed");
     Require(RunReport::WriteAtomically(target, "second\n", "bbbbbbbb", error) && Read(target) == "second\n", "the old report was not replaced");
-#ifndef _WIN32
     fs::create_symlink(directory.path / "elsewhere", directory.path / "link.json");
     std::ofstream(directory.path / "elsewhere") << "keep";
     Require(!RunReport::WriteAtomically(directory.path / "link.json", "x\n", "cccccccc", error) && Read(directory.path / "elsewhere") == "keep", "a symbolic link destination was written through");
     fs::create_directory(directory.path / "folder.json");
     Require(!RunReport::WriteAtomically(directory.path / "folder.json", "x\n", "dddddddd", error), "a folder destination was replaced");
-#endif
     Require(!fs::exists(directory.path / ".anyps5-report.json.aaaaaaaa.tmp"), "a temporary file was left behind");
 }
 
@@ -338,9 +334,6 @@ void CleanFinishReadsGameOnceTest() {
 }
 
 void ParentLinkTest() {
-#ifdef _WIN32
-    throw NotRun("symbolic links need a privilege here");
-#else
     Directory directory;
     fs::create_directories(directory.path / "real");
     fs::create_directory_symlink(directory.path / "real", directory.path / "link");
@@ -357,7 +350,6 @@ void ParentLinkTest() {
     std::size_t entries = 0;
     for (const auto& entry : fs::directory_iterator(other.path)) { static_cast<void>(entry); ++entries; }
     Require(entries == 0, "something was written through the planted reports link");
-#endif
 }
 
 void PrivacyIsolatedTest() {
@@ -376,9 +368,6 @@ void PrivacyIsolatedTest() {
 }
 
 void PrivacySweepTest() {
-#ifdef _WIN32
-    throw NotRun("environment canaries are POSIX here");
-#else
     ::setenv("USER", "canaryuser9", 1);
     ::setenv("LOGNAME", "canaryuser9", 1);
     ::setenv("HOME", "/home/canaryuser9", 1);
@@ -400,15 +389,11 @@ void PrivacySweepTest() {
         Require(!Contains(report, canary), std::string("the output contains the canary ") + canary + ": " + report);
     }
     Require(Contains(report, "\"source\": null") && Contains(report, "\"name\": null"), "the private fields were not dropped: " + report);
-#endif
 }
 
 RunReport::Settings Covered(const fs::path& executable, const fs::path& user, const char* id);
 
 void PrivacySweepEverythingTest() {
-#ifdef _WIN32
-    throw NotRun("environment canaries are POSIX here");
-#else
     ::setenv("USER", "canaryuser9", 1);
     ::setenv("HOME", "/home/canaryuser9", 1);
     ::setenv("HOSTNAME", "canary-host-9", 1);
@@ -434,7 +419,6 @@ void PrivacySweepEverythingTest() {
         Require(!Contains(report, canary), std::string("the report contains the canary ") + canary + ": " + report);
     }
     Require(Contains(report, "\"fn_ok\""), "the clean entry next to the canaries was lost: " + report);
-#endif
 }
 
 void StructuredFieldCanaryTest() {
@@ -807,9 +791,6 @@ void HostProbeTest() {
 }
 
 void NumericLocaleTest() {
-#ifdef _WIN32
-    throw NotRun("locale names differ");
-#else
     const char* locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "de_DE", "fr_FR"};
     const std::string previous = std::setlocale(LC_NUMERIC, nullptr) ? std::setlocale(LC_NUMERIC, nullptr) : "C";
     bool changed = false;
@@ -823,14 +804,10 @@ void NumericLocaleTest() {
     const auto text = RunReport::Serialize(SampleReport());
     std::setlocale(LC_NUMERIC, previous.c_str());
     Require(Contains(text, "\"seconds\": 12.500"), "the numeric locale changed the written number: " + text);
-#endif
 }
 
 
 void AncestorLinkTest() {
-#ifdef _WIN32
-    throw NotRun("symbolic links need a privilege here");
-#else
     Directory directory;
     fs::create_directories(directory.path / "real" / "sub");
     fs::create_directory_symlink(directory.path / "real", directory.path / "link");
@@ -841,13 +818,9 @@ void AncestorLinkTest() {
     std::string bytes;
     Require(!RunReport::ReadBounded(directory.path / "link" / "sub" / "anyps5-report.json", 100, bytes), "a read went through a symbolic link above the parent folder");
     Require(RunReport::ReadBounded(directory.path / "real" / "sub" / "anyps5-report.json", 100, bytes) && bytes == "x\n", "a read through real folders failed");
-#endif
 }
 
 void RootLinkTest() {
-#ifdef _WIN32
-    throw NotRun("no root-owned links under the root here");
-#else
     std::error_code error;
     for (const auto& entry : fs::directory_iterator("/", error)) {
         struct stat named {};
@@ -868,7 +841,6 @@ void RootLinkTest() {
         return;
     }
     throw NotRun("no root-owned link under / whose target is made of plain folders");
-#endif
 }
 
 void MetadataHostTokenTest() {
@@ -1009,23 +981,7 @@ void BuildIdentitySurvivesTest() {
 }
 
 void JunctionTest() {
-#ifndef _WIN32
     throw NotRun("junctions are a Windows feature");
-#else
-    Directory directory;
-    fs::create_directories(directory.path / "real" / "sub");
-    const auto junction = directory.path / "link";
-    const auto command = "mklink /J \"" + junction.string() + "\" \"" + (directory.path / "real").string() + "\" > NUL";
-    Require(std::system(("cmd /c " + command).c_str()) == 0, "could not make a junction");
-    std::string error;
-    Require(!RunReport::WriteAtomically(junction / "sub" / "anyps5-report.json", "x\n", "aaaaaaaa", error) && !fs::exists(directory.path / "real" / "sub" / "anyps5-report.json"), "a write went through a junction above the parent folder");
-    Require(!RunReport::WriteAtomically(junction / "anyps5-report.json", "x\n", "bbbbbbbb", error) && !fs::exists(directory.path / "real" / "anyps5-report.json"), "a write went through a junction parent");
-    Require(RunReport::WriteAtomically(directory.path / "real" / "sub" / "anyps5-report.json", "x\n", "cccccccc", error), "a write through real folders failed: " + error);
-    std::string bytes;
-    Require(!RunReport::ReadBounded(junction / "sub" / "anyps5-report.json", 100, bytes), "a read went through a junction");
-    Require(RunReport::ReadBounded(directory.path / "real" / "sub" / "anyps5-report.json", 100, bytes) && bytes == "x\n", "a read through real folders failed");
-    std::system(("cmd /c rmdir \"" + junction.string() + "\" > NUL").c_str());
-#endif
 }
 
 void CommitWithHexNameTest() {
@@ -1040,9 +996,6 @@ void CommitWithHexNameTest() {
 }
 
 void SearchOnlyAncestorTest() {
-#ifdef _WIN32
-    throw NotRun("POSIX permissions");
-#else
     Directory directory;
     const auto closed = directory.path / "closed";
     fs::create_directories(closed / "inner");
@@ -1052,7 +1005,6 @@ void SearchOnlyAncestorTest() {
     fs::permissions(closed, fs::perms::owner_all, fs::perm_options::replace);
     Require(wrote, "a write through a search-only ancestor failed: " + error);
     Require(Read(closed / "inner" / "anyps5-report.json") == "x\n", "the file was not written");
-#endif
 }
 
 void SourceBoundaryTest() {
@@ -1401,7 +1353,6 @@ void Dump(const fs::path& directory) {
     fs::copy_file(collector.ReportPath(), directory / "collector-clean.json", fs::copy_options::overwrite_existing);
 }
 
-#ifndef _WIN32
 int RunChild(const fs::path& executable, const fs::path& directory, const std::string& mode, const std::string& arguments = "", const std::string& environment = "APS5_REPORT=1") {
     const auto command = "cd '" + directory.string() + "' && " + environment + " exec '" + executable.string() + "' --child " + mode + " " + arguments + " 2>/dev/null";
     return std::system(command.c_str());
@@ -1569,7 +1520,6 @@ void LibraryFromSourceTest() {
 }
 
 
-#endif
 
 }
 
@@ -1579,7 +1529,6 @@ int main(int argc, char** argv) {
             Dump(argv[2]);
             return 0;
         }
-#ifndef _WIN32
         const std::string first = argc > 1 ? argv[1] : "";
         if (first == "--child" && argc > 2) {
             const std::string mode = argv[2];
@@ -1650,7 +1599,6 @@ int main(int argc, char** argv) {
             return 3;
         }
         Self = fs::absolute(argv[0]);
-#endif
         Run("toggle", ToggleTests);
         Run("privacy", PrivacyTests);
         Run("serialize", SerializeTests);
@@ -1711,7 +1659,6 @@ int main(int argc, char** argv) {
         Run("recipe-environment", RecipeEnvironmentTest);
         Run("recipe-serialize", RecipeSerializeTest);
         Run("recipe-file", RecipeFileTest);
-#ifndef _WIN32
         Run("child-exit", ChildExitTest);
         Run("child-flag", ChildFlagTest);
         Run("child-library-from-source", LibraryFromSourceTest);
@@ -1722,7 +1669,6 @@ int main(int argc, char** argv) {
         Run("child-missing-function", ChildMissingFunctionTest);
         Run("child-uncaught-missing-function", ChildUncaughtMissingFunctionTest);
         Run("child-terminate-handler-exits", ChildTerminateHandlerExitTest);
-#endif
         std::printf("run report tests: %d passed, %d failed, %d not run\n", passed, failed, notRun);
         if (passed + failed + notRun == 0) {
             std::fputs("no test ran\n", stderr);

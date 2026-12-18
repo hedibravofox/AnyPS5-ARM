@@ -8,13 +8,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -65,14 +58,6 @@ int main() {
     sceKernelSync();
 
     Require(sceKernelChmod_nid_postfix("kernel_sync_probe/read_only.bin", 0644) == 0);
-#ifdef _WIN32
-    const auto exclusive = CreateFileW(ResolvePath_nid_no_patch("kernel_sync_probe/read_only.bin").c_str(), GENERIC_READ, FILE_SHARE_READ,
-        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Require(exclusive != INVALID_HANDLE_VALUE);
-    sceKernelSync();
-
-    CloseHandle(exclusive);
-#endif
     sceKernelSync();
 
     const int synced = sceKernelOpen("kernel_sync_probe/synced.bin", 0x1 | 0x200 | 0x400, 0644);

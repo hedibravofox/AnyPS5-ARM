@@ -9,11 +9,7 @@
 #include <cstring>
 #include <string>
 
-#ifdef _WIN32
-#define CURSOR_TEST_EXPORT [[gnu::dllexport]]
-#else
 #define CURSOR_TEST_EXPORT [[gnu::visibility("default")]]
-#endif
 
 extern "C" [[gnu::noinline]] CURSOR_TEST_EXPORT std::uintptr_t UnwindCursorProbe(int mode);
 extern "C" [[gnu::noinline]] CURSOR_TEST_EXPORT std::uintptr_t UnwindCursorCaller(int mode);
@@ -104,7 +100,7 @@ void CheckInfo(_Unwind_Context& context, std::uintptr_t probe) {
     const auto ip = context.registers[16];
     const auto info = Info(context);
     Require(info.start == probe && info.start < ip && ip < info.end, "getInfo gives the range of the function holding the IP");
-#if defined(__APPLE__) || defined(__SEH__)
+#if defined(__APPLE__)
     const bool compact = info.unwindInfo == 0;
 #else
     const bool compact = false;
@@ -208,11 +204,7 @@ extern "C" std::uintptr_t UnwindCursorCaller(int mode) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#else
     std::signal(SIGABRT, [](int) { std::_Exit(3); });
-#endif
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "get-register") UnwindCursorCaller(GetUnknownRegister);
     else if (mode == "set-register") UnwindCursorCaller(SetUnknownRegister);

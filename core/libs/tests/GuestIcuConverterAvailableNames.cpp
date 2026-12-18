@@ -12,15 +12,8 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -45,29 +38,16 @@ void APS5_VABI Free(void* pointer) { std::free(pointer); }
 void* APS5_VABI Calloc(std::size_t count, std::size_t size) { return std::calloc(count, size); }
 void* APS5_VABI Reallocate(void* pointer, std::size_t size) { return std::realloc(pointer, size); }
 void* APS5_VABI Align(std::size_t alignment, std::size_t size) {
-#ifdef _WIN32
-    return _aligned_malloc(size, alignment);
-#else
     void* result = nullptr;
     return posix_memalign(&result, alignment, size) == 0 ? result : nullptr;
-#endif
 }
 void* APS5_VABI Realign(void* pointer, std::size_t size, std::size_t alignment) {
-#ifdef _WIN32
-    return _aligned_realloc(pointer, size, alignment);
-#else
     void* result = Align(alignment, size);
     std::free(pointer);
     return result;
-#endif
 }
 int APS5_VABI PosixAlign(void** pointer, std::size_t alignment, std::size_t size) {
-#ifdef _WIN32
-    *pointer = _aligned_malloc(size, alignment);
-    return *pointer ? 0 : 12;
-#else
     return posix_memalign(pointer, alignment, size);
-#endif
 }
 
 void CompareEnumerations(UEnumeration* host, UEnumeration* guest, UErrorCode& hostStatus, std::int32_t& guestStatus) {
@@ -134,28 +114,16 @@ void AdapterLifecycle() {
 }
 
 void GuestStatusMemory() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(pages != nullptr, "allocate status pages");
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* mapping = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate status pages");
     auto* pages = static_cast<char*>(mapping);
-#endif
     const std::int32_t success = 0;
     const std::int32_t failure = 1;
     std::memcpy(pages, &success, sizeof(success));
     std::memcpy(pages + 16, &failure, sizeof(failure));
-#ifdef _WIN32
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(pages, pageSize, PAGE_READONLY, &oldProtection) != 0, "protect read-only status page");
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtection) != 0, "protect unreadable status page");
-#else
     Require(mprotect(pages, pageSize, PROT_READ) == 0, "protect read-only status page");
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0, "protect unreadable status page");
-#endif
     auto* readOnlySuccess = reinterpret_cast<std::int32_t*>(pages);
     auto* readOnlyFailure = reinterpret_cast<std::int32_t*>(pages + 16);
     auto* unreadable = reinterpret_cast<std::int32_t*>(pages + pageSize);
@@ -175,11 +143,7 @@ void GuestStatusMemory() {
         RejectsInvalid([&] { ucnv_openAllNames_nid_postfix(readOnlySuccess); }, "read-only changed failure status is rejected");
         Require(errno == 71, "read-only changed status keeps errno");
     }
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, pageSize * 2);
-#endif
 }
 
 }

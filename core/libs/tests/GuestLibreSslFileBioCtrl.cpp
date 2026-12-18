@@ -18,11 +18,7 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <process.h>
-#else
 #include <unistd.h>
-#endif
 
 using LibreSsl::Bio;
 
@@ -63,11 +59,7 @@ void* APS5_VABI Realign(void*, std::size_t, std::size_t) { throw std::logic_erro
 int APS5_VABI PosixAlign(void**, std::size_t, std::size_t) { throw std::logic_error("unexpected aligned allocation"); }
 
 int ProcessId() {
-#ifdef _WIN32
-    return static_cast<int>(_getpid());
-#else
     return static_cast<int>(::getpid());
-#endif
 }
 
 const std::string& GuestPrefix() {

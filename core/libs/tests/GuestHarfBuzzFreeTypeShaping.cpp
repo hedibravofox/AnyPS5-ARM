@@ -24,13 +24,9 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -41,11 +37,7 @@ static void Require(bool condition, std::source_location location = std::source_
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -299,15 +291,6 @@ static void CheckInvalidInputs(const Api& api, const FreeTypeApi& ft, const std:
     rejectsRuntime([&] { api.cachedFace(&forged); });
     rejectsRuntime([&] { api.cachedFace(&mismatchedOwner); });
 
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    const std::size_t pageSize = sysInfo.dwPageSize;
-    auto* guarded = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(guarded != nullptr);
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(guarded + pageSize * 2, pageSize, PAGE_NOACCESS, &oldProtect) != 0);
-#else
     const long rawPageSize = sysconf(_SC_PAGESIZE);
     Require(rawPageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(rawPageSize);
@@ -315,25 +298,16 @@ static void CheckInvalidInputs(const Api& api, const FreeTypeApi& ft, const std:
     Require(mapped != MAP_FAILED);
     auto* guarded = static_cast<unsigned char*>(mapped);
     Require(mprotect(guarded + pageSize * 2, pageSize, PROT_NONE) == 0);
-#endif
     auto* readOnlyOwner = reinterpret_cast<FreeType::GuestFace*>(guarded);
     std::memcpy(readOnlyOwner, validFace->internal, sizeof(FreeType::GuestFace));
     readOnlyOwner->rec.internal = readOnlyOwner;
     FaceGenericState readOnlyGeneric{&readOnlyOwner->rec, 0};
     readOnlyOwner->rec.generic = {&readOnlyGeneric, FinalizeGuestGeneric};
-#ifdef _WIN32
-    Require(VirtualProtect(guarded, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     Require(mprotect(guarded, pageSize, PROT_READ) == 0);
-#endif
     rejectsRuntime([&] { api.cachedFace(&readOnlyOwner->rec); });
     Require(readOnlyGeneric.calls == 0);
     rejectsRuntime([&] { api.cachedFace(reinterpret_cast<FreeType::GuestFaceRec*>(guarded + pageSize * 2 - 8)); });
-#ifdef _WIN32
-    Require(VirtualFree(guarded, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(guarded, pageSize * 3) == 0);
-#endif
 
     const std::array<std::uint16_t, 2> pair{'V', 'a'};
     auto* buffer = api.bufferCreate();
@@ -492,13 +466,8 @@ static void CheckFreeTypeShaping(const Api& api, const FreeTypeApi& ft, const st
 }
 
 static auto OpenModule(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto module = LoadLibraryW(path.c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     return module;
 }
@@ -549,13 +518,8 @@ int main(int argc, char** argv) try {
     CheckFreeTypeShaping(api, ft, fontBytes);
     CheckInvalidInputs(api, ft, fontBytes);
 
-#ifdef _WIN32
-    Require(FreeLibrary(freeType) != 0);
-    Require(FreeLibrary(module) != 0);
-#else
     Require(dlclose(freeType) == 0);
     Require(dlclose(module) == 0);
-#endif
     std::puts("HarfBuzz FreeType shaping checks passed");
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

@@ -5,15 +5,8 @@
 #include <cstdint>
 #include <cstdlib>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <pthread.h>
 #include <sched.h>
-#endif
 
 static constexpr int SCE_OK = 0;
 static constexpr int LONE_YIELDS = 4096;
@@ -23,24 +16,16 @@ static constexpr std::uint64_t YIELD_LIMIT = 100000ull;
 static void Require(bool value) { if (!value) std::abort(); }
 
 static unsigned CurrentHostCpu() {
-#ifdef _WIN32
-    return GetCurrentProcessorNumber();
-#else
     const int cpu = sched_getcpu();
     Require(cpu >= 0 && cpu < CPU_SETSIZE);
     return static_cast<unsigned>(cpu);
-#endif
 }
 
 static bool PinHostThread(unsigned cpu) {
-#ifdef _WIN32
-    return SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR{1} << cpu) != 0;
-#else
     cpu_set_t one;
     CPU_ZERO(&one);
     CPU_SET(cpu, &one);
     return pthread_setaffinity_np(pthread_self(), sizeof(one), &one) == 0;
-#endif
 }
 
 static std::atomic<bool> workerPinned{false};

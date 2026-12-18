@@ -1,9 +1,7 @@
 #include "prx/libSceLibcInternal/include/MathInternals.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestErrno.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include <array>
 #include <cerrno>
 #include <cfloat>
@@ -13,18 +11,8 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -280,35 +268,18 @@ void CheckSqrtx() {
 class ReadOnlyPage {
 public:
     explicit ReadOnlyPage(const Words& words) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        page = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(page != nullptr, "allocate a page");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "query the page size");
         size = static_cast<std::size_t>(pageSize);
         page = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED, "allocate a page");
-#endif
         *static_cast<Words*>(page) = words;
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(page, size, PAGE_READONLY, &previous) != 0, "protect a page");
-#else
         Require(mprotect(page, size, PROT_READ) == 0, "protect a page");
-#endif
     }
     ReadOnlyPage(const ReadOnlyPage&) = delete;
     ReadOnlyPage& operator=(const ReadOnlyPage&) = delete;
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, size);
-#endif
     }
     double* Data() const { return static_cast<double*>(page); }
     const Words& Value() const { return *static_cast<const Words*>(page); }
@@ -322,29 +293,17 @@ private:
 class WritablePage {
 public:
     explicit WritablePage(const Words& words) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        page = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(page != nullptr, "allocate a writable page");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "query the page size");
         size = static_cast<std::size_t>(pageSize);
         page = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED, "allocate a writable page");
-#endif
         *static_cast<Words*>(page) = words;
     }
     WritablePage(const WritablePage&) = delete;
     WritablePage& operator=(const WritablePage&) = delete;
     ~WritablePage() {
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, size);
-#endif
     }
     double* Data() const { return static_cast<double*>(page); }
     const Words& Value() const { return *static_cast<const Words*>(page); }
@@ -438,7 +397,6 @@ void CheckGuestPointers() {
     Require(errno == EINVAL && g_hostWriteHits == 2 && Same(writable.Value(), Words{3.0, 0.0, 0.0, 0.0}),
         "_Xp_addh guards writable words with HostWrite and preserves errno");
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(writable.Data(), writable.Size());
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(writable.Data()), writable.Size())) {
@@ -450,7 +408,6 @@ void CheckGuestPointers() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(writable.Data(), writable.Size());
     }
-#endif
 }
 
 void CheckAliasedWords() {

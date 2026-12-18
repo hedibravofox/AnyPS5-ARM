@@ -12,12 +12,8 @@
 #include <random>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -327,43 +323,22 @@ bool RejectsKeepingErrno(Call call) {
 }
 
 std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     const long size = sysconf(_SC_PAGESIZE);
     return size > 0 ? static_cast<std::size_t>(size) : 4096;
-#endif
 }
 
 char* MapPages(std::size_t bytes) {
-#ifdef _WIN32
-    void* pages = VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(pages != nullptr, "pages are mapped");
-#else
     void* pages = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(pages != MAP_FAILED, "pages are mapped");
-#endif
     return static_cast<char*>(pages);
 }
 
 void Protect(char* page, std::size_t bytes, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, bytes, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0, "a page is protected");
-#else
     Require(mprotect(page, bytes, readable ? PROT_READ : PROT_NONE) == 0, "a page is protected");
-#endif
 }
 
 void UnmapPages(char* pages, std::size_t bytes) {
-#ifdef _WIN32
-    (void)bytes;
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, bytes);
-#endif
 }
 
 void GuestPointers() {

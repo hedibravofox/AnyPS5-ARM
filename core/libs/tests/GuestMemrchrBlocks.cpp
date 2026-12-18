@@ -7,12 +7,8 @@
 #include <random>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition) {
     if (!condition) {
@@ -27,30 +23,16 @@ public:
     unsigned char* data;
     std::size_t size;
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        allocation = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 3, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-        Require(allocation != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(allocation + size, size, PAGE_READWRITE, &previous) != 0);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         size = static_cast<std::size_t>(page);
         allocation = static_cast<unsigned char*>(mmap(nullptr, size * 3, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(allocation != MAP_FAILED);
         Require(mprotect(allocation + size, size, PROT_READ | PROT_WRITE) == 0);
-#endif
         data = allocation + size;
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(allocation, 0, MEM_RELEASE);
-#else
         munmap(allocation, size * 3);
-#endif
     }
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;

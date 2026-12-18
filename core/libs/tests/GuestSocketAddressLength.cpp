@@ -6,12 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -31,13 +27,8 @@ void Require(bool condition, const char* what) {
 bool Fails(long result, int error) { return result == -1 && *__error_nid_postfix() == error; }
 
 const void* UnreadablePage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
-    if (page == nullptr) std::abort();
-#else
     void* page = mmap(nullptr, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (page == MAP_FAILED) std::abort();
-#endif
     return page;
 }
 

@@ -9,16 +9,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <process.h>
-#else
 #include <dlfcn.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -31,22 +23,14 @@ void Require(bool condition, const std::string& message) {
 }
 
 void* Load(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto* module = reinterpret_cast<void*>(LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
-#else
     auto* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr, "cannot load GNM provider " + path.string());
     return module;
 }
 
 void* Symbol(void* module, const char* name) {
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name));
-#else
     auto* address = dlsym(module, name);
-#endif
     Require(address != nullptr, std::string("GNM provider is missing ") + name);
     return address;
 }
@@ -99,11 +83,7 @@ void WriteSfo(const std::filesystem::path& directory, bool neo) {
 class Fixture {
 public:
     explicit Fixture(const std::string& mode) : previous(std::filesystem::current_path()) {
-#ifdef _WIN32
-        const auto pid = _getpid();
-#else
         const auto pid = getpid();
-#endif
         root = std::filesystem::temp_directory_path() / ("gnm_vgt_" + std::to_string(pid));
         const auto metadata = root / "app0" / "sce_sys";
         std::filesystem::create_directories(metadata);

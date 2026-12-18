@@ -22,11 +22,7 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using FreeType::GuestLibrary;
 
@@ -326,11 +322,7 @@ static void Run(const Api& api) {
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name, const char* nid, bool patched) {
     const std::string symbol = patched ? nid : std::string(name) + "_nid_postfix";
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, symbol.c_str());
-#else
     const auto address = dlsym(module, symbol.c_str());
-#endif
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
 }
@@ -339,13 +331,8 @@ int main(int argc, char** argv) {
     Require(argc == 3);
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     Require(patched || std::strcmp(argv[2], "unpatched") == 0);
-#ifdef _WIN32
-    auto module = LoadLibraryW(std::filesystem::path(argv[1]).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     Api api{};
     api.initialize = Import<decltype(api.initialize)>(module, "FT_Init_FreeType", "GNsiLzm4SH8", patched);
@@ -355,9 +342,5 @@ int main(int argc, char** argv) {
     api.newMemoryFace = Import<decltype(api.newMemoryFace)>(module, "FT_New_Memory_Face", "40Wa2neSLM0", patched);
     api.doneFace = Import<decltype(api.doneFace)>(module, "FT_Done_Face", "OgFczHko0w8", patched);
     Run(api);
-#ifdef _WIN32
-    Require(FreeLibrary(module) != 0);
-#else
     Require(dlclose(module) == 0);
-#endif
 }

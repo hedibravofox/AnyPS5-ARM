@@ -20,14 +20,9 @@
 #include <source_location>
 #include <vector>
 
-#ifdef _WIN32
-#include "prx/libkernel/libkernel.hpp"
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using FreeType::GuestBitmap;
 using FreeType::GuestVector;
@@ -41,24 +36,15 @@ static void Require(bool condition, std::source_location location = std::source_
 }
 
 static auto Load(const char* path) {
-#ifdef _WIN32
-    auto module = LoadLibraryW(std::filesystem::path(path).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     return module;
 }
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -76,29 +62,15 @@ struct Api {
 class GuardedTail {
 public:
     explicit GuardedTail(std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED);
         Require(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0);
-#endif
         Require(bytes <= page);
         data = static_cast<unsigned char*>(memory) + page - bytes;
     }
     ~GuardedTail() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     GuardedTail(const GuardedTail&) = delete;
     GuardedTail& operator=(const GuardedTail&) = delete;
@@ -371,87 +343,6 @@ static void CheckInPlaceHost(const Api& api, FreeType::GuestLibrary* library, FT
     CheckInPlace(api, library, nativeLibrary, &target, &offset);
 }
 
-#ifdef _WIN32
-struct KernelApi {
-    decltype(&sceKernelAllocateDirectMemory) allocate;
-    decltype(&sceKernelMapDirectMemory) map;
-    decltype(&sceKernelMprotect) protect;
-    decltype(&sceKernelMunmap) unmap;
-    decltype(&sceKernelReleaseDirectMemory) release;
-};
-
-class GuestPages {
-public:
-    static constexpr std::size_t Page = 0x4000;
-
-    explicit GuestPages(const KernelApi& api) : api(api) {
-        Require(api.allocate(0, 0x7fffffffffll, Page * 3, 0, 0, &physical) == 0);
-        Require(api.map(&mapping, Page * 3, 3, 0, physical, 0) == 0);
-        std::memset(mapping, 0xA5, Page * 3);
-    }
-
-    ~GuestPages() {
-        Require(api.unmap(reinterpret_cast<std::uint64_t>(mapping), Page * 3) == 0);
-        Require(api.release(physical, Page * 3) == 0);
-    }
-
-    template <typename TValue>
-    TValue* At(unsigned page, std::size_t offset = 16) const {
-        return reinterpret_cast<TValue*>(static_cast<unsigned char*>(mapping) + Page * page + offset);
-    }
-
-    void Protect(unsigned page, int protection) const {
-        Require(api.protect(static_cast<unsigned char*>(mapping) + Page * page, Page, protection) == 0);
-        if (protection == 1) {
-            MEMORY_BASIC_INFORMATION information{};
-            Require(VirtualQuery(At<unsigned char>(page), &information, sizeof(information)) == sizeof(information));
-            Require(information.Protect == PAGE_READONLY);
-        }
-    }
-
-    std::vector<unsigned char> Snapshot() const {
-        const auto* bytes = static_cast<const unsigned char*>(mapping);
-        return {bytes, bytes + Page * 3};
-    }
-
-private:
-    const KernelApi& api;
-    std::int64_t physical = 0;
-    void* mapping = nullptr;
-};
-
-static void CheckGuestMemory(const Api& api, const KernelApi& kernel, FreeType::GuestLibrary* library, FT_Library nativeLibrary) {
-    GuestPages pages(kernel);
-    auto* target = pages.At<GuestBitmap>(0);
-    auto* offset = pages.At<GuestVector>(1);
-    auto* pixels = pages.At<unsigned char>(2);
-    std::memset(pixels, 0x40, 8 * 8 * 4);
-    *target = {8, 8, 32, pixels, 256, FT_PIXEL_MODE_BGRA, 0, nullptr};
-    *offset = {0, 512};
-    const Source source = MakeSource(FT_PIXEL_MODE_GRAY, 3, 4, false, 31);
-    for (unsigned page = 0; page < 3; ++page) {
-        pages.Protect(page, 1);
-        const auto before = pages.Snapshot();
-        Require(api.blend(library, &source.guest, {128, 192}, target, offset, {40, 80, 120, 200}) == FT_Err_Invalid_Argument);
-        Require(pages.Snapshot() == before);
-        pages.Protect(page, 3);
-    }
-    pages.Protect(2, 1);
-    GuestBitmap host{};
-    GuestVector hostOffset{};
-    const Source readOnlySource = [&] {
-        Source copy = MakeSource(FT_PIXEL_MODE_BGRA, 2, 2, false, 41);
-        copy.guest.buffer = pixels;
-        copy.guest.pitch = 32;
-        return copy;
-    }();
-    const auto readOnly = pages.Snapshot();
-    Require(api.blend(library, &readOnlySource.guest, {0, 0}, &host, &hostOffset, {9, 9, 9, 255}) == 0 && pages.Snapshot() == readOnly);
-    Require(api.doneBitmap(library, &host) == 0);
-    pages.Protect(2, 3);
-    CheckInPlace(api, library, nativeLibrary, target, offset);
-}
-#endif
 
 int main(int argc, char** argv) {
     Require(argc == 4);
@@ -459,16 +350,6 @@ int main(int argc, char** argv) {
     Require(patched || std::strcmp(argv[3], "unpatched") == 0);
     auto module = Load(argv[1]);
     auto base = Load(argv[2]);
-#ifdef _WIN32
-    auto kernel = Load((std::filesystem::path(argv[2]).parent_path() / "libkernel.prx").string().c_str());
-    const KernelApi kernelApi{
-        Import<decltype(KernelApi::allocate)>(kernel, patched ? "rTXw65xmLIA" : "sceKernelAllocateDirectMemory"),
-        Import<decltype(KernelApi::map)>(kernel, patched ? "L-Q3LEjIbgA" : "sceKernelMapDirectMemory"),
-        Import<decltype(KernelApi::protect)>(kernel, patched ? "vSMAm3cxYTY" : "sceKernelMprotect"),
-        Import<decltype(KernelApi::unmap)>(kernel, patched ? "cQke9UuBQOk" : "sceKernelMunmap"),
-        Import<decltype(KernelApi::release)>(kernel, patched ? "MBuItvba6z8" : "sceKernelReleaseDirectMemory")
-    };
-#endif
     Api api{};
     api.initialize = Import<decltype(api.initialize)>(base, patched ? "GNsiLzm4SH8" : "FT_Init_FreeType_nid_postfix");
     api.doneLibrary = Import<decltype(api.doneLibrary)>(base, patched ? "dH02CpEEcYk" : "FT_Done_FreeType_nid_postfix");
@@ -483,13 +364,6 @@ int main(int argc, char** argv) {
     CheckErrors(api, library, nativeLibrary);
     CheckInPlaceHost(api, library, nativeLibrary);
     CheckGlyphSlotTarget(api, library, nativeLibrary);
-#ifdef _WIN32
-    CheckGuestMemory(api, kernelApi, library, nativeLibrary);
-#endif
     Require(api.doneLibrary(library) == 0 && FT_Done_FreeType(nativeLibrary) == 0);
-#ifdef _WIN32
-    Require(FreeLibrary(base) != 0 && FreeLibrary(module) != 0 && FreeLibrary(kernel) != 0);
-#else
     Require(dlclose(base) == 0 && dlclose(module) == 0);
-#endif
 }

@@ -6,11 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -25,11 +21,7 @@ using UnregisterCodecFn = int (APS5_VABI*)(const void*, std::uint32_t);
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libSceAudiodec.native.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceAudiodec.native\n", name);
         std::abort();

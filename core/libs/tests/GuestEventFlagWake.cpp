@@ -10,12 +10,8 @@
 #include <cstring>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 
@@ -146,16 +142,6 @@ static void RequireCancelOrDeleteReleasesEveryWaiter(bool cancel) {
 class ReadOnlyTimeout {
 public:
     explicit ReadOnlyTimeout(KernelUseconds value) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr);
-        std::memcpy(memory, &value, sizeof(value));
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, size, PAGE_READONLY, &previous) != 0);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         size = static_cast<std::size_t>(page);
@@ -163,15 +149,10 @@ public:
         Require(memory != MAP_FAILED);
         std::memcpy(memory, &value, sizeof(value));
         Require(mprotect(memory, size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyTimeout() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, size);
-#endif
     }
 
     ReadOnlyTimeout(const ReadOnlyTimeout&) = delete;

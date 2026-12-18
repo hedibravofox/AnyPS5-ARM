@@ -9,12 +9,8 @@
 #include <initializer_list>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, int line) {
     if (!condition) {
@@ -189,16 +185,6 @@ static void CheckConfigurationQueries() {
         FcResult initial = FcResultMatch;
         void* page = nullptr;
         std::size_t pageSize = 0;
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Check(page != nullptr);
-        std::memcpy(page, &initial, sizeof(initial));
-        DWORD previous = 0;
-        Check(VirtualProtect(page, pageSize, PAGE_READONLY, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Check(size > 0);
         pageSize = static_cast<std::size_t>(size);
@@ -206,7 +192,6 @@ static void CheckConfigurationQueries() {
         Check(page != MAP_FAILED);
         std::memcpy(page, &initial, sizeof(initial));
         Check(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
         auto* roResult = static_cast<FcResult*>(page);
         auto* badResult = reinterpret_cast<FcResult*>(std::uintptr_t{0x10});
         for (FcResult* target : {badResult, roResult}) {
@@ -223,11 +208,7 @@ static void CheckConfigurationQueries() {
             try { FcFontSort(nullptr, queryPattern, 1, nullptr, target); } catch (const std::runtime_error&) { threw = true; }
             Check(threw && errno == 71);
         }
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, pageSize);
-#endif
     }
     for (FcConfig* config : {static_cast<FcConfig*>(nullptr), FcConfigCreate()}) {
         FcResult matched = FcResultMatch;

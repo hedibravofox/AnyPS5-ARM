@@ -16,13 +16,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -33,10 +28,8 @@ static void Check(bool value, int line) {
 
 #define Require(value) Check((value), __LINE__)
 
-#ifndef _WIN32
 static constexpr int GuestEagain = 35;
 static constexpr int GuestEisdir = 21;
-#endif
 
 template <typename Operation>
 static void CheckPosixFailure(Operation operation, int expectedError, int line) {
@@ -130,20 +123,6 @@ int main() {
     Require(pwrite_nid_disambig1_nid_postfix(descriptor, nullptr, 0, 0) == 0);
     RequirePosixFailure([&] { return pread_nid_postfix(-1, nullptr, 0, 0); }, EBADF);
     RequirePosixFailure([&] { return pwrite_nid_disambig1_nid_postfix(-1, nullptr, 0, 0); }, EBADF);
-#ifdef _WIN32
-    int ends[2]{};
-    Require(::_pipe(ends, 64, _O_BINARY) == 0);
-    errno = EACCES;
-    bool limitDiagnosticPreserved = false;
-    try {
-        write_nid_postfix(ends[1], payload, static_cast<std::int64_t>(std::numeric_limits<unsigned int>::max()) + 1);
-
-    } catch (const std::runtime_error& error) {
-        limitDiagnosticPreserved = std::string(error.what()).find("nbytes exceeds platform limit") != std::string::npos;
-    }
-    Require(limitDiagnosticPreserved && errno == EACCES);
-    Require(::_close(ends[0]) == 0 && ::_close(ends[1]) == 0);
-#endif
     char direct[1]{};
     Require(sceKernelRead(-1, direct, 1) == static_cast<std::int32_t>(0x80020009u));
     Require(sceKernelWrite(-1, direct, 1) == static_cast<std::int32_t>(0x80020009u));
@@ -202,21 +181,6 @@ int main() {
     Require(_read_nid_postfix(capacityDescriptors[0], largeBuffer.data(), largeBuffer.size()) == static_cast<std::int64_t>(largeBuffer.size()));
     Require(largeBuffer == largePayload);
     Require(close_nid_postfix(capacityDescriptors[0]) == 0);
-#ifdef _WIN32
-    constexpr int GuestEpipe = 32;
-    int brokenPipe[2] = {-1, -1};
-    Require(pipe_nid_postfix(brokenPipe) == 0);
-    Require(close_nid_postfix(brokenPipe[0]) == 0);
-    RequirePosixFailure([&] { return write_nid_postfix(brokenPipe[1], pipePayload, 1); }, GuestEpipe);
-    RequirePosixFailure([&] { return _write_nid_postfix(brokenPipe[1], pipePayload, 1); }, GuestEpipe);
-    Require(sceKernelWrite(brokenPipe[1], pipePayload, 1) == static_cast<std::int32_t>(0x80020000u | GuestEpipe));
-    char brokenByte = 'b';
-    const KernelIovec brokenVector{&brokenByte, 1};
-    RequirePosixFailure([&] { return writev_nid_postfix(brokenPipe[1], &brokenVector, 1); }, GuestEpipe);
-    Require(sceKernelWritev(brokenPipe[1], &brokenVector, 1) == static_cast<std::int32_t>(0x80020000u | GuestEpipe));
-    Require(close_nid_postfix(brokenPipe[1]) == 0);
-#endif
-#ifndef _WIN32
     int nonBlockingPipe[2] = {-1, -1};
     Require(pipe_nid_postfix(nonBlockingPipe) == 0);
     const int pipeFlags = fcntl(nonBlockingPipe[0], F_GETFL);
@@ -226,15 +190,12 @@ int main() {
     Require(sceKernelRead(nonBlockingPipe[0], direct, 1) == static_cast<std::int32_t>(0x80020000u | GuestEagain));
     Require(close_nid_postfix(nonBlockingPipe[0]) == 0);
     Require(close_nid_postfix(nonBlockingPipe[1]) == 0);
-#endif
-#ifndef _WIN32
     const std::string rootName = root.string();
     const int directory = open_nid_postfix(rootName.c_str(), SCE_KERNEL_O_RDONLY, 0);
     Require(directory >= 0);
     RequirePosixFailure([&] { return read_nid_postfix(directory, buffer, 1); }, GuestEisdir);
     RequirePosixFailure([&] { return _read_nid_postfix(directory, buffer, 1); }, GuestEisdir);
     Require(close_nid_postfix(directory) == 0);
-#endif
     Require(std::filesystem::remove_all(root) == 2);
     return 0;
 }

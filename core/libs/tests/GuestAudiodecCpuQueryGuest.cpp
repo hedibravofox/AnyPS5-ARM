@@ -12,15 +12,8 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -67,15 +60,6 @@ struct ProtectedRegion {
     std::size_t pageSize;
 
     ProtectedRegion() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        address = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(address != nullptr, "VirtualAlloc failed");
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(address + pageSize, pageSize, PAGE_NOACCESS, &oldProtect) != 0, "guard page protection failed");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "sysconf page size failed");
         pageSize = static_cast<std::size_t>(size);
@@ -83,33 +67,18 @@ struct ProtectedRegion {
         Require(allocation != MAP_FAILED, "mmap failed");
         address = static_cast<std::uint8_t*>(allocation);
         Require(mprotect(address + pageSize, pageSize, PROT_NONE) == 0, "guard page protection failed");
-#endif
     }
 
     void ProtectReadOnly() {
-#ifdef _WIN32
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(address, pageSize, PAGE_READONLY, &oldProtect) != 0, "read-only protection failed");
-#else
         Require(mprotect(address, pageSize, PROT_READ) == 0, "read-only protection failed");
-#endif
     }
 
     void ProtectReadWrite() {
-#ifdef _WIN32
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(address, pageSize, PAGE_READWRITE, &oldProtect) != 0, "read-write protection failed");
-#else
         Require(mprotect(address, pageSize, PROT_READ | PROT_WRITE) == 0, "read-write protection failed");
-#endif
     }
 
     ~ProtectedRegion() {
-#ifdef _WIN32
-        VirtualFree(address, 0, MEM_RELEASE);
-#else
         munmap(address, pageSize * 2);
-#endif
     }
 };
 

@@ -16,14 +16,7 @@
 #include <cstring>
 #include <exception>
 #include <string>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using FreeType::GuestMemoryRec;
 using FreeType::GuestLibrary;
@@ -231,43 +224,19 @@ int main() {
         constexpr std::size_t kArenaBytes = 0x10000;
         auto* const arena = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(kArenaBytes, kArenaBytes));
         REQUIRE(arena != nullptr);
-#ifdef _WIN32
-        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kArenaBytes, nullptr);
-        REQUIRE(section != nullptr);
-        GuestArena::GuestArenaMap_nid_postfix(arena, kArenaBytes, section, 0, PAGE_READWRITE);
-        CloseHandle(section);
-        const bool watchedWrites = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         GuestArena::GuestArenaCommit_nid_postfix(arena, kArenaBytes, 0x04, kArenaBytes);
         const bool watchedWrites = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(arena, kArenaBytes);
         }
-#endif
         const auto collectDirty = [&]() -> bool {
             if (!watchedWrites) {
                 return true;
             }
-#ifdef _WIN32
-            bool any = false;
-            for (;;) {
-                std::array<void*, 64> pages{};
-                std::size_t count = pages.size();
-                REQUIRE(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(arena), kArenaBytes, pages.data(), &count, true));
-                if (count != 0) {
-                    any = true;
-                }
-                if (count < pages.size()) {
-                    break;
-                }
-            }
-            return any;
-#else
             bool dirty = false;
             REQUIRE(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(arena), kArenaBytes,
                 [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty));
             return dirty;
-#endif
         };
         const auto armWatch = [&](void* target) {
             if (!watchedWrites) {
@@ -275,12 +244,7 @@ int main() {
             }
             static_cast<void>(collectDirty());
             REQUIRE(!collectDirty());
-#ifdef _WIN32
-            MEMORY_BASIC_INFORMATION mbi{};
-            REQUIRE(VirtualQuery(target, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY);
-#else
             static_cast<void>(target);
-#endif
         };
         auto* const watchedOut = reinterpret_cast<void**>(arena);
         *watchedOut = nullptr;
@@ -305,11 +269,9 @@ int main() {
         REQUIRE(sceFreeTypeOlAlloc_nid_postfix(&rollbackMemory, 32, watchedOut) == 6);
         REQUIRE(errno == 71 && *watchedOut == nullptr && gLastAllocatedBlock != nullptr && gRollbackFreeCalls == 1 && gLastReleasedBlock == gLastAllocatedBlock);
         GuestArena::GuestArenaSetProtection_nid_postfix(gProtectArenaBase, kArenaBytes, 0x04);
-#ifndef _WIN32
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(arena, kArenaBytes);
         }
-#endif
         GuestArena::GuestArenaReset_nid_postfix(arena, kArenaBytes);
         GuestArena::GuestArenaRelease_nid_postfix(arena, kArenaBytes);
     }
@@ -361,22 +323,12 @@ int main() {
     REQUIRE(FT_Get_Char_Index_nid_postfix(restoredFace, 'A') != 0);
     REQUIRE(FT_Done_Face_nid_postfix(restoredFace) == 0);
 
-#ifdef _WIN32
-    HMODULE prx = GetModuleHandleA("libSceFreeTypeOl.prx");
-    if (!prx) prx = GetModuleHandleA("libSceFreeTypeOl.dll");
-    REQUIRE(prx != nullptr);
-    const auto lookup = [&](const char* nid) {
-        const std::string name = std::string(nid) + "_nid_no_patch_cut";
-        return GetProcAddress(prx, name.c_str()) != nullptr;
-    };
-#else
     void* prx = dlopen(nullptr, RTLD_NOW);
     REQUIRE(prx != nullptr);
     const auto lookup = [&](const char* nid) {
         const std::string name = std::string(nid) + "_nid_no_patch_cut";
         return dlsym(prx, name.c_str()) != nullptr;
     };
-#endif
     REQUIRE(lookup("oM0zMNCfXKM"));
 
     struct ExportCase {

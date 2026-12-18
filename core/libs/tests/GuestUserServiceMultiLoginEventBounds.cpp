@@ -10,13 +10,8 @@
 #include <stdexcept>
 #include <thread>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -43,19 +38,6 @@ public:
     unsigned char* data;
 
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        if (data == nullptr) {
-            std::abort();
-        }
-        DWORD previous = 0;
-        if (VirtualProtect(data + size, size, PAGE_NOACCESS, &previous) == 0) {
-            std::abort();
-        }
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         if (pageSize <= 0) {
             std::abort();
@@ -68,30 +50,17 @@ public:
         if (mprotect(data + size, size, PROT_NONE) != 0) {
             std::abort();
         }
-#endif
     }
 
     void SetFirstPageReadOnly(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        const DWORD protect = readOnly ? PAGE_READONLY : PAGE_READWRITE;
-        if (VirtualProtect(data, size, protect, &previous) == 0) {
-            std::abort();
-        }
-#else
         const int protect = readOnly ? PROT_READ : (PROT_READ | PROT_WRITE);
         if (mprotect(data, size, protect) != 0) {
             std::abort();
         }
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, size * 2);
-#endif
     }
 };
 

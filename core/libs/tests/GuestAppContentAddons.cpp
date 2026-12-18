@@ -47,11 +47,7 @@ NpUnifiedEntitlementLabel MakeLabel(const char* text) {
 }
 
 void SetFolders(const std::string& value) {
-#ifdef _WIN32
-    Require(_putenv_s("ANYPS5_ADDCONT_DIRS", value.c_str()) == 0);
-#else
     Require(::setenv("ANYPS5_ADDCONT_DIRS", value.c_str(), 1) == 0);
-#endif
 }
 
 }
@@ -82,11 +78,7 @@ int main() {
     const auto missing = dlc / "NOTDUMPED0000004";
     const auto unlabelled = dlc / "not a label folder";
     Write(unlabelled / "file.bin", "x");
-#ifdef _WIN32
-    const char separator = ';';
-#else
     const char separator = ':';
-#endif
     SetFolders(expansion.string() + separator + costumes.string() + separator + license.string() + separator + missing.string() + separator +
                unlabelled.string() + separator + expansion.string());
     std::filesystem::current_path(directory);

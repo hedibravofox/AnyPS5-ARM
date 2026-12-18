@@ -9,12 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -37,29 +33,15 @@ static void ReopenWatchedStylePage(std::uintptr_t address, std::size_t) {
     const auto base = reinterpret_cast<std::uintptr_t>(g_watchedStylePage);
     if (address >= base && address < base + g_watchedStylePageSize) {
         ++g_watchedStyleHooks;
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(g_watchedStylePage, g_watchedStylePageSize, PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(g_watchedStylePage, g_watchedStylePageSize, PROT_READ | PROT_WRITE) == 0);
-#endif
     }
     errno = 97;
 }
 
 static void CheckGuestPointers() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = static_cast<std::size_t>(info.dwPageSize);
-    auto* region = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 5, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(region != nullptr);
-    DWORD previous = 0;
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* region = static_cast<unsigned char*>(mmap(nullptr, page * 5, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(region != MAP_FAILED);
-#endif
     auto* roPage = region + page;
     auto* rw2Page = region + page * 2;
     auto* guardPage = region + page * 3;
@@ -67,11 +49,7 @@ static void CheckGuestPointers() {
 
     auto* straddlingInit = reinterpret_cast<FontStyleFrame*>(guardPage - 16);
     std::memset(straddlingInit, 0xAA, 16);
-#ifdef _WIN32
-    Require(VirtualProtect(guardPage, page, PAGE_NOACCESS, &previous) != 0);
-#else
     Require(mprotect(guardPage, page, PROT_NONE) == 0);
-#endif
 
     errno = 81;
     Require(sceFontStyleFrameInit(straddlingInit) == SCE_FONT_ERROR_INVALID_PARAMETER);
@@ -84,28 +62,16 @@ static void CheckGuestPointers() {
     Require(sceFontStyleFrameInit(splitScale) == SCE_FONT_OK);
     splitScale->scaleUnit = 7;
     splitScale->scalePixelW = 11.0f;
-#ifdef _WIN32
-    Require(VirtualProtect(roPage, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(roPage, page, PROT_READ) == 0);
-#endif
     errno = 82;
     Require(sceFontStyleFrameSetScalePixel(splitScale, 32.0f, 16.0f) == SCE_FONT_ERROR_INVALID_PARAMETER);
     Require(errno == 82);
     Require(splitScale->scaleUnit == 7 && Near(splitScale->scalePixelW, 11.0f) && splitScale->flags1 == 0);
 
-#ifdef _WIN32
-    Require(VirtualProtect(roPage, page, PAGE_READWRITE, &previous) != 0);
-#else
     Require(mprotect(roPage, page, PROT_READ | PROT_WRITE) == 0);
-#endif
     auto* splitDpi = reinterpret_cast<FontStyleFrame*>(roPage - offsetof(FontStyleFrame, vDpi));
     Require(sceFontStyleFrameInit(splitDpi) == SCE_FONT_OK);
-#ifdef _WIN32
-    Require(VirtualProtect(roPage, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(roPage, page, PROT_READ) == 0);
-#endif
     errno = 83;
     Require(sceFontStyleFrameSetResolutionDpi(splitDpi, 144, 144) == SCE_FONT_ERROR_INVALID_PARAMETER);
     Require(errno == 83);
@@ -128,11 +94,7 @@ static void CheckGuestPointers() {
 
     auto* watchedFrame = reinterpret_cast<FontStyleFrame*>(watchedPage);
     std::memset(watchedFrame, 0, sizeof(*watchedFrame));
-#ifdef _WIN32
-    Require(VirtualProtect(watchedPage, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(watchedPage, page, PROT_READ) == 0);
-#endif
     g_watchedStylePage = watchedPage;
     g_watchedStylePageSize = page;
     g_watchedStyleHooks = 0;
@@ -141,11 +103,7 @@ static void CheckGuestPointers() {
     Require(sceFontStyleFrameInit(watchedFrame) == SCE_FONT_OK);
     Require(errno == 85 && g_watchedStyleHooks >= 1);
 
-#ifdef _WIN32
-    Require(VirtualProtect(watchedPage, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(watchedPage, page, PROT_READ) == 0);
-#endif
     g_watchedStyleHooks = 0;
     errno = 86;
     Require(sceFontStyleFrameSetScalePixel(watchedFrame, 24.0f, 12.0f) == SCE_FONT_OK);
@@ -162,11 +120,7 @@ static void CheckGuestPointers() {
     Require(errno == 87);
     (void)rw2Page;
 
-#ifdef _WIN32
-    Require(VirtualFree(region, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(region, page * 5) == 0);
-#endif
 }
 
 int main() {

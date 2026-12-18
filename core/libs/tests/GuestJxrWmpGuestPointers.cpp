@@ -14,12 +14,8 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 std::size_t JxrWmpReferenceParameterSize();
@@ -111,14 +107,8 @@ void ExpectThrowsAs(TCall&& call, int line) {
 #define CHECK_THROWS_AS(type, expr) ExpectThrowsAs<type>([&] { expr; }, __LINE__)
 
 void SetPageProtection(void* address, std::size_t size, bool readable, bool writable) {
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    const DWORD protect = !readable ? PAGE_NOACCESS : (writable ? PAGE_READWRITE : PAGE_READONLY);
-    CHECK(VirtualProtect(address, size, protect, &oldProtect) != 0);
-#else
     const int prot = !readable ? PROT_NONE : (writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
     CHECK(mprotect(address, size, prot) == 0);
-#endif
 }
 
 struct ProtectedPages {
@@ -128,21 +118,6 @@ struct ProtectedPages {
     void* boundary = nullptr;
 
     ProtectedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        unmapped = VirtualAlloc(nullptr, pageSize, MEM_RESERVE, PAGE_NOACCESS);
-        CHECK(unmapped != nullptr);
-        readOnly = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        CHECK(readOnly != nullptr);
-        std::memset(readOnly, 0, pageSize);
-        SetPageProtection(readOnly, pageSize, true, false);
-        boundary = VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        CHECK(boundary != nullptr);
-        std::memset(boundary, 0, pageSize * 2);
-        SetPageProtection(static_cast<std::byte*>(boundary) + pageSize, pageSize, false, false);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         unmapped = mmap(nullptr, pageSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(unmapped != MAP_FAILED);
@@ -154,19 +129,12 @@ struct ProtectedPages {
         CHECK(boundary != MAP_FAILED);
         std::memset(boundary, 0, pageSize * 2);
         SetPageProtection(static_cast<std::byte*>(boundary) + pageSize, pageSize, false, false);
-#endif
     }
 
     ~ProtectedPages() {
-#ifdef _WIN32
-        VirtualFree(unmapped, 0, MEM_RELEASE);
-        VirtualFree(readOnly, 0, MEM_RELEASE);
-        VirtualFree(boundary, 0, MEM_RELEASE);
-#else
         munmap(unmapped, pageSize);
         munmap(readOnly, pageSize);
         munmap(boundary, pageSize * 2);
-#endif
     }
 };
 

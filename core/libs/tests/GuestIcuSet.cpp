@@ -10,15 +10,8 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -154,24 +147,13 @@ void RequiresRuntimeErrorKeepingErrno(F call, const char* message) {
 }
 
 void BinaryPropertySetGuestPointers() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr, "allocate status page");
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED, "allocate status page");
-#endif
     const std::int32_t failing = IllegalArgument;
     std::memset(page, 0, pageSize);
     std::memcpy(static_cast<char*>(page) + 16, &failing, sizeof(failing));
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect status page");
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0, "protect status page");
-#endif
     auto* readOnlyZero = static_cast<std::int32_t*>(page);
     auto* readOnlyFailing = reinterpret_cast<std::int32_t*>(static_cast<char*>(page) + 16);
     auto* unmapped = reinterpret_cast<std::int32_t*>(std::uintptr_t{0x10});
@@ -184,11 +166,7 @@ void BinaryPropertySetGuestPointers() {
     Require(u_getBinaryPropertySet_nid_postfix(-1, readOnlyFailing) == nullptr, "read-only incoming error returns immediately");
     Require(u_getBinaryPropertySet_nid_postfix(alphabetic, readOnlyZero) != nullptr, "success does not write the error");
 
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
 }
 
 void SingleCodePoints() {

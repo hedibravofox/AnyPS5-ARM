@@ -19,12 +19,7 @@
 #include <source_location>
 #include <vector>
 
-#ifdef _WIN32
-#include "prx/libkernel/libkernel.hpp"
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -34,24 +29,15 @@ static void Require(bool condition, std::source_location location = std::source_
 }
 
 static auto Load(const char* path) {
-#ifdef _WIN32
-    auto module = LoadLibraryW(std::filesystem::path(path).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     return module;
 }
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -215,102 +201,6 @@ static void CheckAxisFlags(const Api& api) {
     }
 }
 
-#ifdef _WIN32
-struct KernelApi {
-    decltype(&sceKernelAllocateDirectMemory) allocate;
-    decltype(&sceKernelMapDirectMemory) map;
-    decltype(&sceKernelMprotect) protect;
-    decltype(&sceKernelMunmap) unmap;
-    decltype(&sceKernelReleaseDirectMemory) release;
-};
-
-class GuestPages {
-public:
-    static constexpr std::size_t Page = 0x4000;
-
-    explicit GuestPages(const KernelApi& api) : api(api) {
-        Require(api.allocate(0, 0x7fffffffffll, Page * 2, 0, 0, &physical) == 0);
-        Require(api.map(&mapping, Page * 2, 3, 0, physical, 0) == 0);
-        std::memset(mapping, 0xA5, Page * 2);
-    }
-
-    ~GuestPages() {
-        Require(api.unmap(reinterpret_cast<std::uint64_t>(mapping), Page * 2) == 0);
-        Require(api.release(physical, Page * 2) == 0);
-    }
-
-    template <typename TValue>
-    TValue* At(unsigned page, std::size_t offset = 16) const {
-        return reinterpret_cast<TValue*>(static_cast<unsigned char*>(mapping) + Page * page + offset);
-    }
-
-    void Protect(unsigned page, int protection) const {
-        Require(api.protect(static_cast<unsigned char*>(mapping) + Page * page, Page, protection) == 0);
-        if (protection == 1) {
-            MEMORY_BASIC_INFORMATION information{};
-            Require(VirtualQuery(At<unsigned char>(page), &information, sizeof(information)) == sizeof(information));
-            Require(information.Protect == PAGE_READONLY);
-        }
-    }
-
-    std::vector<unsigned char> Snapshot() const {
-        const auto* bytes = static_cast<const unsigned char*>(mapping);
-        return {bytes, bytes + Page * 2};
-    }
-
-private:
-    const KernelApi& api;
-    std::int64_t physical = 0;
-    void* mapping = nullptr;
-};
-
-static void CheckGuestMemory(const Api& api, const KernelApi& kernel) {
-    GuestPages pages(kernel);
-    auto* master = pages.At<MasterBuffer>(0);
-    *master = Master(4);
-    auto* flags = pages.At<std::uint32_t>(1);
-    *flags = 0x5A5A5A5Au;
-    pages.Protect(0, 1);
-    pages.Protect(1, 1);
-    for (const std::uint32_t axis : {0u, 1u, 3u}) {
-        const auto before = pages.Snapshot();
-        Require(api.axisFlags(&master->master, axis, flags) == FT_Err_Invalid_Argument);
-        Require(pages.Snapshot() == before);
-    }
-    const auto before = pages.Snapshot();
-    Require(api.axisFlags(&master->master, 4, flags) == FT_Err_Invalid_Argument && pages.Snapshot() == before);
-    std::uint32_t value = 0;
-    Require(api.axisFlags(&master->master, 3, &value) == 0 && value == 0xFFFFu);
-    pages.Protect(1, 3);
-    Require(api.axisFlags(&master->master, 2, flags) == 0 && *flags == 0x8001u);
-    Require(api.axisFlags(&master->master, 1, flags) == 0 && *flags == FT_VAR_AXIS_FLAG_HIDDEN);
-
-    const auto font = SquareGlyphFont('A', 700);
-    FreeType::GuestLibrary* library = nullptr;
-    FreeType::GuestFaceRec* face = nullptr;
-    FT_Library nativeLibrary = nullptr;
-    FT_Face native = nullptr;
-    Require(api.initialize(&library) == 0 && FT_Init_FreeType(&nativeLibrary) == 0);
-    Require(api.newFace(library, font.data(), static_cast<std::int64_t>(font.size()), 0, &face) == 0);
-    Require(FT_New_Memory_Face(nativeLibrary, font.data(), static_cast<FT_Long>(font.size()), 0, &native) == 0);
-    Require(api.pixelSizes(face, 0, 24) == 0 && FT_Set_Pixel_Sizes(native, 0, 24) == 0);
-    auto* geometry = pages.At<FreeType::GuestVector>(0, 256);
-    pages.Protect(0, 3);
-    geometry[0] = {-48, 0};
-    geometry[1] = {0, 0};
-    geometry[2] = {48, 0};
-    pages.Protect(0, 1);
-    const auto readOnly = pages.Snapshot();
-    Require(api.geometry(library, geometry) == 0);
-    Require(pages.Snapshot() == readOnly);
-    std::array<FT_Vector, 3> vectors{{{-48, 0}, {0, 0}, {48, 0}}};
-    Require(FT_Library_SetLcdGeometry(nativeLibrary, vectors.data()) == 0);
-    Require(RenderGuest(api, face, FT_RENDER_MODE_LCD) == RenderNative(native, FT_RENDER_MODE_LCD));
-    pages.Protect(0, 3);
-    Require(api.doneFace(face) == 0 && FT_Done_Face(native) == 0);
-    Require(api.doneLibrary(library) == 0 && FT_Done_FreeType(nativeLibrary) == 0);
-}
-#endif
 
 int main(int argc, char** argv) {
     Require(argc == 4);
@@ -318,16 +208,6 @@ int main(int argc, char** argv) {
     Require(patched || std::strcmp(argv[3], "unpatched") == 0);
     auto module = Load(argv[1]);
     auto base = Load(argv[2]);
-#ifdef _WIN32
-    auto kernel = Load((std::filesystem::path(argv[2]).parent_path() / "libkernel.prx").string().c_str());
-    const KernelApi kernelApi{
-        Import<decltype(KernelApi::allocate)>(kernel, patched ? "rTXw65xmLIA" : "sceKernelAllocateDirectMemory"),
-        Import<decltype(KernelApi::map)>(kernel, patched ? "L-Q3LEjIbgA" : "sceKernelMapDirectMemory"),
-        Import<decltype(KernelApi::protect)>(kernel, patched ? "vSMAm3cxYTY" : "sceKernelMprotect"),
-        Import<decltype(KernelApi::unmap)>(kernel, patched ? "cQke9UuBQOk" : "sceKernelMunmap"),
-        Import<decltype(KernelApi::release)>(kernel, patched ? "MBuItvba6z8" : "sceKernelReleaseDirectMemory")
-    };
-#endif
     Api api{};
     api.initialize = Import<decltype(api.initialize)>(base, patched ? "GNsiLzm4SH8" : "FT_Init_FreeType_nid_postfix");
     api.doneLibrary = Import<decltype(api.doneLibrary)>(base, patched ? "dH02CpEEcYk" : "FT_Done_FreeType_nid_postfix");
@@ -340,10 +220,5 @@ int main(int argc, char** argv) {
     api.axisFlags = Import<decltype(api.axisFlags)>(module, patched ? "+sDVkl3aAR8" : "+sDVkl3aAR8_nid_no_patch_cut");
     CheckGeometry(api);
     CheckAxisFlags(api);
-#ifdef _WIN32
-    CheckGuestMemory(api, kernelApi);
-    Require(FreeLibrary(base) != 0 && FreeLibrary(module) != 0 && FreeLibrary(kernel) != 0);
-#else
     Require(dlclose(base) == 0 && dlclose(module) == 0);
-#endif
 }

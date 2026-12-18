@@ -8,11 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 extern "C" {
 
@@ -94,15 +90,9 @@ int ExitStatus(TCall call) {
 enum class Variant { Warn, Warnc, Warnx, Err, Errc, Errx, WarnxSkipping };
 
 void APS5_VABI CallVariant(Variant variant, int status, int code, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    if (variant == Variant::WarnxSkipping) (void)__builtin_va_arg(args, int);
-#else
     std::va_list args;
     va_start(args, format);
     if (variant == Variant::WarnxSkipping) (void)va_arg(args, int);
-#endif
     auto* list = reinterpret_cast<VaList*>(args);
     switch (variant) {
     case Variant::Warn: vwarn_nid_postfix(format, list); break;
@@ -113,11 +103,7 @@ void APS5_VABI CallVariant(Variant variant, int status, int code, const char* fo
     case Variant::Errc: verrc_nid_postfix(status, code, format, list);
     case Variant::Errx: verrx_nid_postfix(status, format, list);
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
 }
 
 }

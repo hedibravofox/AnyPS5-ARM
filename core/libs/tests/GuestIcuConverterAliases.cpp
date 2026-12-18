@@ -12,15 +12,8 @@
 #include <string>
 #include <type_traits>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -101,30 +94,18 @@ void Parity() {
 }
 
 void GuestPointers() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 3, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(pages != nullptr, "allocate guest pages");
-#else
     const long configured = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configured > 0 ? configured : 4096);
     void* mapping = mmap(nullptr, pageSize * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate guest pages");
     auto* pages = static_cast<char*>(mapping);
-#endif
     const std::int32_t success = 0;
     const std::int32_t failure = 1;
     std::memcpy(pages, &success, sizeof(success));
     std::memcpy(pages + 16, &failure, sizeof(failure));
     std::memcpy(pages + pageSize - 6, "UTF-8", 6);
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(pages, pageSize, PAGE_READONLY, &previous) != 0, "protect input page");
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "protect guard page");
-#else
     Require(mprotect(pages, pageSize, PROT_READ) == 0, "protect input page");
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0, "protect guard page");
-#endif
     auto* readOnlySuccess = reinterpret_cast<std::int32_t*>(pages);
     auto* readOnlyFailure = reinterpret_cast<std::int32_t*>(pages + 16);
     auto* invalidStatus = reinterpret_cast<std::int32_t*>(std::uintptr_t{0x10});
@@ -160,11 +141,7 @@ void GuestPointers() {
                 "alias-data failure precedes input and output access");
     }
 
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, pageSize * 3);
-#endif
 }
 
 

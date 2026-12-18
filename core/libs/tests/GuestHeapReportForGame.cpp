@@ -6,11 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <process.h>
-#else
 #include <unistd.h>
-#endif
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -31,20 +27,11 @@ static void Require(bool value, const char* message) {
 }
 
 int main() {
-#ifdef _WIN32
-    const unsigned long pid = static_cast<unsigned long>(_getpid());
-#else
     const unsigned long pid = static_cast<unsigned long>(getpid());
-#endif
     const auto path = std::filesystem::temp_directory_path() / ("anyps5-heap-report-" + std::to_string(pid) + ".txt");
     const auto outputPath = std::filesystem::temp_directory_path() / ("anyps5-heap-report-out-" + std::to_string(pid) + ".txt");
-#ifdef _WIN32
-    Require(_wfreopen(path.wstring().c_str(), L"w", stderr) != nullptr, "stderr redirection failed");
-    Require(_wfreopen(outputPath.wstring().c_str(), L"w", stdout) != nullptr, "stdout redirection failed");
-#else
     Require(std::freopen(path.c_str(), "w", stderr) != nullptr, "stderr redirection failed");
     Require(std::freopen(outputPath.c_str(), "w", stdout) != nullptr, "stdout redirection failed");
-#endif
 
     char heapName[] = "SceLibcHeap";
     sceLibcInternalBacktraceForGame_nid_postfix(heapName);

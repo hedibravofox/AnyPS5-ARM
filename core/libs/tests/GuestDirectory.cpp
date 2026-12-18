@@ -15,23 +15,14 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value) { if (!value) std::abort(); }
 
 static const char* UnreadablePage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return static_cast<const char*>(page);
 }
 static std::map<std::string, std::uint32_t> ReadFileNumbers(void* directory) {
@@ -50,18 +41,8 @@ static std::uint32_t FileNumber(const std::filesystem::path& path) {
     return static_cast<std::uint32_t>(status.st_ino);
 }
 static bool CreateLinks(const std::filesystem::path& root) {
-#ifdef _WIN32
-    if (CreateSymbolicLinkW((root / "file-link").c_str(), L"sample.txt", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) == 0) {
-        Require(GetLastError() == ERROR_PRIVILEGE_NOT_HELD);
-        std::fprintf(stderr, "Windows readdir link checks skipped: creating symbolic links needs Developer Mode or administrator rights\n");
-        return false;
-    }
-    Require(CreateSymbolicLinkW((root / "directory-link").c_str(), L"subdirectory",
-        SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0);
-#else
     std::filesystem::create_symlink("sample.txt", root / "file-link");
     std::filesystem::create_directory_symlink("subdirectory", root / "directory-link");
-#endif
     return true;
 }
 int main() {
@@ -96,19 +77,6 @@ int main() {
     Require(std::filesystem::remove(root / "created.txt"));
     changed = ReadFileNumbers(directory);
     Require(changed.count("created.txt") == 0 && changed == fileNumbers);
-#ifdef _WIN32
-    const HANDLE pending = CreateFileW((root / "pending.txt").c_str(), GENERIC_WRITE | DELETE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW, 0, nullptr);
-    Require(pending != INVALID_HANDLE_VALUE);
-    FILE_DISPOSITION_INFO disposition{TRUE};
-    Require(SetFileInformationByHandle(pending, FileDispositionInfo, &disposition, sizeof(disposition)) != 0);
-    FileStat pendingStatus{};
-    Require(lstat_nid_postfix((root / "pending.txt").string().c_str(), &pendingStatus) == -1);
-    changed = ReadFileNumbers(directory);
-    Require(changed.count("pending.txt") == 1 && changed.at("sample.txt") == fileNumbers.at("sample.txt"));
-    Require(CloseHandle(pending) != 0);
-    Require(ReadFileNumbers(directory) == fileNumbers);
-#endif
     Require(entries.at("sample.txt") == 8);
     Require(entries.at("subdirectory") == 4);
     Require(entries.at(".") == 4 && entries.at("..") == 4);
@@ -200,24 +168,10 @@ int main() {
     Require(opendir_nid_postfix((root / "missing").string().c_str()) == nullptr);
     Require(*__error_nid_postfix() == 2);
     const auto symlinkLoop = root / "symlink-loop";
-#ifdef _WIN32
-    if (links) {
-        Require(CreateSymbolicLinkW(symlinkLoop.c_str(), L"symlink-loop", SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0);
-        Require(opendir_nid_postfix(symlinkLoop.string().c_str()) == nullptr);
-        Require(*__error_nid_postfix() == 62);
-        Require(DeleteFileW(symlinkLoop.c_str()) != 0);
-        const auto directoryLoop = root / "directory-loop";
-        Require(CreateSymbolicLinkW(directoryLoop.c_str(), L"directory-loop", SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0);
-        Require(opendir_nid_postfix(directoryLoop.string().c_str()) == nullptr);
-        Require(*__error_nid_postfix() == 62);
-        Require(RemoveDirectoryW(directoryLoop.c_str()) != 0);
-    }
-#else
     std::filesystem::create_symlink("symlink-loop", symlinkLoop);
     Require(opendir_nid_postfix(symlinkLoop.string().c_str()) == nullptr);
     Require(*__error_nid_postfix() == 62);
     Require(std::filesystem::remove(symlinkLoop));
-#endif
     Require(opendir_nid_postfix((root / "sample.txt").string().c_str()) == nullptr);
     Require(*__error_nid_postfix() == 20);
     Require(opendir_nid_postfix("") == nullptr && *__error_nid_postfix() == 2);
@@ -267,12 +221,6 @@ int main() {
     Require(sceKernelRename(nonDirDotDot.c_str(), movedTarget.c_str()) == static_cast<int>(0x80020014u));
     Require(TrimTrailingSeparators_nid_no_patch("/") == "/");
     Require(TrimTrailingSeparators_nid_no_patch("a/b///") == "a/b");
-#ifdef _WIN32
-    Require(TrimTrailingSeparators_nid_no_patch("C:/") == "C:/");
-    Require(TrimTrailingSeparators_nid_no_patch("C:/sub///") == "C:/sub");
-    const std::string utf8UncPath("//\xC3\xA9/sub///");
-    Require(TrimTrailingSeparators_nid_no_patch(utf8UncPath) == "//\xC3\xA9/sub");
-#endif
     std::filesystem::remove_all(root / std::filesystem::path(folder));
     if (links) {
         std::filesystem::remove(root / "file-link");

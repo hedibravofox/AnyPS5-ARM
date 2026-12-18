@@ -21,12 +21,7 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include "prx/libkernel/libkernel.hpp"
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -36,24 +31,15 @@ static void Require(bool condition, std::source_location location = std::source_
 }
 
 static auto Load(const char* path) {
-#ifdef _WIN32
-    auto module = LoadLibraryW(std::filesystem::path(path).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     return module;
 }
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -74,17 +60,6 @@ static FT_Error NativeDummyRequester(FTC_FaceID, FT_Library, FT_Pointer, FT_Face
     return FT_Err_Cannot_Open_Resource;
 }
 
-#ifdef _WIN32
-static bool RefusesAsNotImplemented(const char* function, auto call) {
-    errno = 71;
-    try {
-        call();
-    } catch (const std::runtime_error& error) {
-        return errno == 71 && std::string(error.what()) == std::string(function) + " not implemented";
-    }
-    return false;
-}
-#endif
 
 static void CheckErrors(const Api& api) {
     FreeType::GuestLibrary* library = nullptr;
@@ -259,16 +234,9 @@ static void CheckValidCreationAndCleanup(const Api& api) {
     Require(errno == 71 && manager3 != nullptr && manager3 != sentinel && manager3 != manager1 && manager3 != manager2);
 
     void* largeManager = sentinel;
-#ifdef _WIN32
-    Require(RefusesAsNotImplemented("freetypeLegacyFtcManagerNew_nid_no_patch", [&] {
-        api.createManager(library, 2, 4, 0x100000000ull, GuestDummyRequester, nullptr, &largeManager);
-    }));
-    Require(largeManager == sentinel);
-#else
     errno = 71;
     Require(api.createManager(library, 2, 4, 0x100000000ull, GuestDummyRequester, nullptr, &largeManager) == 0);
     Require(errno == 71 && largeManager != nullptr && largeManager != sentinel);
-#endif
 
     FTC_Manager_Done(nativeManager2);
     FTC_Manager_Done(nativeManager1);
@@ -286,85 +254,6 @@ static void CheckValidCreationAndCleanup(const Api& api) {
     }
 }
 
-#ifdef _WIN32
-struct KernelApi {
-    decltype(&sceKernelAllocateDirectMemory) allocate;
-    decltype(&sceKernelMapDirectMemory) map;
-    decltype(&sceKernelMprotect) protect;
-    decltype(&sceKernelMunmap) unmap;
-    decltype(&sceKernelReleaseDirectMemory) release;
-};
-
-class GuestPages {
-public:
-    static constexpr std::size_t Page = 0x4000;
-
-    explicit GuestPages(const KernelApi& api) : api(api) {
-        Require(api.allocate(0, 0x7fffffffffll, Page * 2, 0, 0, &physical) == 0);
-        Require(api.map(&mapping, Page * 2, 3, 0, physical, 0) == 0);
-        std::memset(mapping, 0xA5, Page * 2);
-    }
-
-    ~GuestPages() {
-        Require(api.unmap(reinterpret_cast<std::uint64_t>(mapping), Page * 2) == 0);
-        Require(api.release(physical, Page * 2) == 0);
-    }
-
-    template <typename TValue>
-    TValue* At(unsigned page, std::size_t offset = 64) const {
-        return reinterpret_cast<TValue*>(static_cast<unsigned char*>(mapping) + Page * page + offset);
-    }
-
-    void Protect(unsigned page, int protection) const {
-        Require(api.protect(static_cast<unsigned char*>(mapping) + Page * page, Page, protection) == 0);
-        if (protection == 1) {
-            MEMORY_BASIC_INFORMATION information{};
-            Require(VirtualQuery(At<unsigned char>(page), &information, sizeof(information)) == sizeof(information));
-            Require(information.Protect == PAGE_READONLY);
-        }
-    }
-
-    std::vector<unsigned char> Snapshot() const {
-        const auto* bytes = static_cast<const unsigned char*>(mapping);
-        return {bytes, bytes + Page * 2};
-    }
-
-private:
-    const KernelApi& api;
-    std::int64_t physical = 0;
-    void* mapping = nullptr;
-};
-
-static void CheckGuestMemory(const Api& api, const KernelApi& kernel) {
-    GuestPages pages(kernel);
-    FreeType::GuestLibrary* library = nullptr;
-    Require(api.initialize(&library) == 0);
-
-    auto* managerOut = pages.At<void*>(1);
-    void* const sentinel = reinterpret_cast<void*>(std::uintptr_t{0xDEAD0001u});
-    *managerOut = sentinel;
-
-    pages.Protect(0, 1);
-    pages.Protect(1, 1);
-    const auto protectedBefore = pages.Snapshot();
-    errno = 73;
-    Require(api.createManager(library, 2, 4, 200000, GuestDummyRequester, nullptr, managerOut) == FT_Err_Invalid_Argument);
-    Require(errno == 73 && *managerOut == sentinel && pages.Snapshot() == protectedBefore);
-
-    pages.Protect(1, 3);
-    void* writableLocal = sentinel;
-    const auto unmodified = pages.Snapshot();
-    errno = 73;
-    Require(api.createManager(library, 2, 4, 200000, GuestDummyRequester, nullptr, &writableLocal) == 0);
-    Require(errno == 73 && writableLocal != nullptr && writableLocal != sentinel && pages.Snapshot() == unmodified);
-
-    errno = 73;
-    Require(api.createManager(library, 3, 6, 300000, GuestDummyRequester, nullptr, managerOut) == 0);
-    Require(errno == 73 && *managerOut != nullptr && *managerOut != sentinel && *managerOut != writableLocal);
-
-    Require(api.doneLibrary(library) == 0);
-}
-#endif
 
 int main(int argc, char** argv) {
     Require(argc == 4);
@@ -372,16 +261,6 @@ int main(int argc, char** argv) {
     Require(patched || std::strcmp(argv[3], "unpatched") == 0);
     auto base = Load(argv[2]);
     auto module = Load(argv[1]);
-#ifdef _WIN32
-    auto kernel = Load((std::filesystem::path(argv[2]).parent_path() / "libkernel.prx").string().c_str());
-    const KernelApi kernelApi{
-        Import<decltype(KernelApi::allocate)>(kernel, patched ? "rTXw65xmLIA" : "sceKernelAllocateDirectMemory"),
-        Import<decltype(KernelApi::map)>(kernel, patched ? "L-Q3LEjIbgA" : "sceKernelMapDirectMemory"),
-        Import<decltype(KernelApi::protect)>(kernel, patched ? "vSMAm3cxYTY" : "sceKernelMprotect"),
-        Import<decltype(KernelApi::unmap)>(kernel, patched ? "cQke9UuBQOk" : "sceKernelMunmap"),
-        Import<decltype(KernelApi::release)>(kernel, patched ? "MBuItvba6z8" : "sceKernelReleaseDirectMemory")
-    };
-#endif
     Api api{};
     api.initialize = Import<decltype(api.initialize)>(base, patched ? "GNsiLzm4SH8" : "FT_Init_FreeType_nid_postfix");
     api.doneLibrary = Import<decltype(api.doneLibrary)>(base, patched ? "dH02CpEEcYk" : "FT_Done_FreeType_nid_postfix");
@@ -390,10 +269,5 @@ int main(int argc, char** argv) {
     CheckErrors(api);
     CheckValidCreationAndCleanup(api);
     CheckRequester(api);
-#ifdef _WIN32
-    CheckGuestMemory(api, kernelApi);
-    Require(FreeLibrary(module) != 0 && FreeLibrary(base) != 0 && FreeLibrary(kernel) != 0);
-#else
     Require(dlclose(module) == 0 && dlclose(base) == 0);
-#endif
 }

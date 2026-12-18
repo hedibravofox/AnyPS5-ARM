@@ -14,16 +14,10 @@
 #include <string>
 #include <stdexcept>
 #include "prx/libkernel/File/include/FileFlags.hpp"
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -34,15 +28,9 @@ static void Require(bool condition, std::source_location location = std::source_
 
 static void RequireCloseOnExec(int fd, bool closeOnExec) {
     Require(fcntl_nid_postfix(fd, 1) == (closeOnExec ? 1 : 0));
-#ifdef _WIN32
-    DWORD handleFlags = 0;
-    Require(GetHandleInformation(reinterpret_cast<HANDLE>(::_get_osfhandle(fd)), &handleFlags));
-    Require(((handleFlags & HANDLE_FLAG_INHERIT) == 0) == closeOnExec);
-#else
     const int nativeFlags = ::fcntl(fd, F_GETFD);
     Require(nativeFlags >= 0);
     Require(((nativeFlags & FD_CLOEXEC) != 0) == closeOnExec);
-#endif
 }
 
 class ProtectedTemporaryMemory {
@@ -51,37 +39,19 @@ public:
     char* data = nullptr;
 
     ProtectedTemporaryMemory() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        data = static_cast<char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr);
-#else
         page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
         data = static_cast<char*>(::mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(data != MAP_FAILED);
-#endif
         Require(page >= 1024);
     }
 
     ~ProtectedTemporaryMemory() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         ::munmap(data, 2 * page);
-#endif
     }
 
     void Protect(unsigned index, bool readable, bool writable) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        const DWORD access = writable ? PAGE_READWRITE : readable ? PAGE_READONLY : PAGE_NOACCESS;
-        Require(VirtualProtect(data + index * page, page, access, &previous) != FALSE);
-#else
         const int access = (readable ? PROT_READ : 0) | (writable ? PROT_WRITE : 0);
         Require(::mprotect(data + index * page, page, access) == 0);
-#endif
     }
 };
 
@@ -193,14 +163,12 @@ int main(int argc, char** argv) {
         RequireCloseOnExec(fd, (flags & closeOnExec) != 0);
         Require((fcntl_nid_postfix(fd, 3) & (SCE_KERNEL_O_APPEND | SCE_KERNEL_O_SYNC)) ==
             (flags & (SCE_KERNEL_O_APPEND | SCE_KERNEL_O_SYNC)));
-#ifndef _WIN32
         const int nativeStatus = ::fcntl(fd, F_GETFL);
         Require(nativeStatus >= 0);
         Require((nativeStatus & O_APPEND) == ((flags & SCE_KERNEL_O_APPEND) ? O_APPEND : 0));
         Require((nativeStatus & O_SYNC) == ((flags & SCE_KERNEL_O_SYNC) ? O_SYNC : 0));
         struct stat temporaryStatus{};
         Require(::fstat(fd, &temporaryStatus) == 0 && (temporaryStatus.st_mode & 0777) == 0600);
-#endif
         Require(write_nid_postfix(fd, "ab", 2) == 2);
         Require(lseek_nid_postfix(fd, 0, SEEK_SET) == 0);
         Require(write_nid_postfix(fd, "c", 1) == 1);
@@ -305,10 +273,8 @@ int main(int argc, char** argv) {
     Require(pattern.starts_with(prefix) && pattern.size() == prefix.size() + 9);
     Require(pattern.substr(prefix.size()).find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == std::string::npos);
     Require(std::filesystem::file_size(ResolvePath_nid_no_patch(pattern.c_str())) == 0);
-#ifndef _WIN32
     struct stat status{};
     Require(::fstat(descriptor, &status) == 0 && (status.st_mode & 0777) == 0600);
-#endif
     const char payload[] = {'a', '\0', '\r', '\n', '\x1a', 'z'};
     Require(write_nid_postfix(descriptor, payload, sizeof(payload)) == sizeof(payload));
     Require(lseek_nid_postfix(descriptor, 0, SEEK_SET) == 0);
@@ -390,18 +356,6 @@ int main(int argc, char** argv) {
     Require(isatty_nid_postfix(socket) == 0 && *__error_nid_postfix() == 25);
     Require(close_nid_postfix(socket) == 0);
     Require(isatty_nid_postfix(socket) == 0 && *__error_nid_postfix() == 9);
-#ifdef _WIN32
-    const int nullDevice = ::_open("NUL", _O_RDWR);
-    Require(nullDevice >= 0);
-    Require(isatty_nid_postfix(nullDevice) == 0 && *__error_nid_postfix() == 25);
-    Require(::_close(nullDevice) == 0);
-    const int console = ::_open("CONIN$", _O_RDONLY);
-    if (console >= 0) {
-        *__error_nid_postfix() = 123;
-        Require(isatty_nid_postfix(console) == 1 && *__error_nid_postfix() == 123);
-        Require(::_close(console) == 0);
-    }
-#else
     const int terminal = ::posix_openpt(O_RDWR | O_NOCTTY);
     Require(terminal >= 0 && ::grantpt(terminal) == 0 && ::unlockpt(terminal) == 0);
     const int slave = ::open(::ptsname(terminal), O_RDWR | O_NOCTTY);
@@ -409,7 +363,6 @@ int main(int argc, char** argv) {
     *__error_nid_postfix() = 123;
     Require(isatty_nid_postfix(slave) == 1 && *__error_nid_postfix() == 123);
     Require(::close(slave) == 0 && ::close(terminal) == 0);
-#endif
     Require(setenv_nid_postfix("WEBKIT_WRAP_SET", "set", 1) == 0);
     char* const variable = getenv_nid_postfix("WEBKIT_WRAP_SET");
     Require(variable != nullptr && std::strcmp(variable, "set") == 0 && __wrap_getenv("WEBKIT_WRAP_SET") == variable);

@@ -1,12 +1,5 @@
 #include "prx/libSceNetCtl/include/NetCtl.hpp"
 #include <cerrno>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <mswsock.h>
-#include <windows.h>
-#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/select.h>
@@ -15,7 +8,6 @@
 #include <sys/resource.h>
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 #ifdef __APPLE__
 #include <net/if.h>
 #include <net/route.h>
@@ -345,29 +337,16 @@ bool Binds(in_addr address) {
     sockaddr_in local{};
     local.sin_family = AF_INET;
     local.sin_addr = address;
-#ifdef _WIN32
-    const SOCKET descriptor = socket(AF_INET, SOCK_DGRAM, 0);
-    Require(descriptor != INVALID_SOCKET);
-    const bool bound = bind(descriptor, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0;
-    closesocket(descriptor);
-#else
     const int descriptor = socket(AF_INET, SOCK_DGRAM, 0);
     Require(descriptor >= 0);
     const bool bound = bind(descriptor, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0;
     close(descriptor);
-#endif
     return bound;
 }
 
-#ifdef _WIN32
-using TestSocket = SOCKET;
-constexpr TestSocket kInvalidSocket = INVALID_SOCKET;
-void CloseTestSocket(TestSocket descriptor) { closesocket(descriptor); }
-#else
 using TestSocket = int;
 constexpr TestSocket kInvalidSocket = -1;
 void CloseTestSocket(TestSocket descriptor) { close(descriptor); }
-#endif
 
 TestSocket OpenTestUdpSocket(sockaddr_in& bound) {
     const TestSocket descriptor = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -377,14 +356,7 @@ TestSocket OpenTestUdpSocket(sockaddr_in& bound) {
     local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     local.sin_port = 0;
     Require(bind(descriptor, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) == 0);
-#ifdef _WIN32
-    BOOL reportUnreachable = FALSE;
-    DWORD returned = 0;
-    Require(WSAIoctl(descriptor, SIO_UDP_CONNRESET, &reportUnreachable, sizeof(reportUnreachable), nullptr, 0, &returned, nullptr, nullptr) == 0);
-    int length = sizeof(bound);
-#else
     socklen_t length = sizeof(bound);
-#endif
     Require(getsockname(descriptor, reinterpret_cast<sockaddr*>(&bound), &length) == 0);
     return descriptor;
 }
@@ -396,11 +368,7 @@ bool WaitReadable(TestSocket descriptor, long timeoutMs) {
     timeval tv{};
     tv.tv_sec = timeoutMs / 1000;
     tv.tv_usec = (timeoutMs % 1000) * 1000;
-#ifdef _WIN32
-    return select(0, &readSet, nullptr, nullptr, &tv) > 0;
-#else
     return select(descriptor + 1, &readSet, nullptr, nullptr, &tv) > 0;
-#endif
 }
 
 void AppendStunAddressAttribute(std::vector<std::uint8_t>& packet, std::uint16_t attrType, std::uint32_t address, std::uint16_t hostPort, bool xorMask) {
@@ -424,11 +392,7 @@ using StunTxId = std::array<std::uint8_t, 12>;
 StunTxId ReceiveStunBindingRequest(TestSocket serverSocket, sockaddr_in& client) {
     Require(WaitReadable(serverSocket, 2000));
     std::uint8_t request[64] = {};
-#ifdef _WIN32
-    int clientLen = sizeof(client);
-#else
     socklen_t clientLen = sizeof(client);
-#endif
     const auto received = recvfrom(serverSocket, reinterpret_cast<char*>(request), sizeof(request), 0,
                                    reinterpret_cast<sockaddr*>(&client), &clientLen);
     Require(received == 20);
@@ -457,11 +421,7 @@ void SendStunBindingResponse(TestSocket serverSocket, const sockaddr_in& client,
     const auto attrLen = static_cast<std::uint16_t>(response.size() - 20);
     response[2] = static_cast<std::uint8_t>(attrLen >> 8);
     response[3] = static_cast<std::uint8_t>(attrLen & 0xFF);
-#ifdef _WIN32
-    const int clientLen = sizeof(client);
-#else
     const socklen_t clientLen = sizeof(client);
-#endif
     const auto sent = sendto(serverSocket, reinterpret_cast<const char*>(response.data()), static_cast<int>(response.size()), 0,
                              reinterpret_cast<const sockaddr*>(&client), clientLen);
     Require(sent == static_cast<int>(response.size()));
@@ -578,33 +538,16 @@ void CheckNatDiscovery(in_addr address) {
     Require(sceNetCtlGetNatInfo(&cachedInfo) == 0);
     Require(cachedInfo.stun_status == 2 && cachedInfo.nat_type == 2 && cachedInfo.mapped_addr == externalIp);
 
-#ifdef _WIN32
-    SYSTEM_INFO systemInfo{};
-    GetSystemInfo(&systemInfo);
-    const std::size_t pageSize = systemInfo.dwPageSize;
-    void* readOnlyPage = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(readOnlyPage != nullptr);
-#else
     const long nativePageSize = sysconf(_SC_PAGESIZE);
     Require(nativePageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(nativePageSize);
     void* readOnlyPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(readOnlyPage != MAP_FAILED);
-#endif
     auto* readOnlyInfo = static_cast<NetCtlNatInfo*>(readOnlyPage);
     *readOnlyInfo = {sizeof(*readOnlyInfo), 99, 99, 0};
-#ifdef _WIN32
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(readOnlyPage, pageSize, PAGE_READONLY, &oldProtection) != 0);
-#else
     Require(mprotect(readOnlyPage, pageSize, PROT_READ) == 0);
-#endif
     Require(sceNetCtlGetNatInfo(readOnlyInfo) == kErrInvalidAddr);
-#ifdef _WIN32
-    Require(VirtualFree(readOnlyPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(readOnlyPage, pageSize) == 0);
-#endif
 
     NetCtlSetStunServers_nid_no_patch(&server1Addr, 1, 1000);
     StunTxId type3Tx1{};
@@ -670,7 +613,6 @@ void CheckNatDiscovery(in_addr address) {
     RecordUniqueTransactionId(seenIds, responseOriginTx);
     Require(!WaitReadable(server2, 300));
 
-#ifndef _WIN32
     rlimit limit{};
     Require(getrlimit(RLIMIT_NOFILE, &limit) == 0);
     const rlimit originalLimit = limit;
@@ -699,7 +641,6 @@ void CheckNatDiscovery(in_addr address) {
     Require(natInfo.stun_status == 2);
     Require(natInfo.nat_type == 1);
     Require(natInfo.mapped_addr == address.s_addr);
-#endif
 
     NetCtlSetStunServers_nid_no_patch(nullptr, 0, 0);
     CloseTestSocket(server1);
@@ -762,10 +703,6 @@ void CheckDefaultRoutes() {
 #endif
 
 int main() {
-#ifdef _WIN32
-    WSADATA data{};
-    Require(WSAStartup(MAKEWORD(2, 2), &data) == 0);
-#endif
 #ifdef __APPLE__
     CheckDefaultRoutes();
 #endif
@@ -784,34 +721,19 @@ int main() {
         constexpr std::size_t kArenaBytes = 0x10000;
         auto* const mapped = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(kArenaBytes, kArenaBytes));
         Require(mapped != nullptr);
-#ifdef _WIN32
-        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kArenaBytes, nullptr);
-        Require(section != nullptr);
-        GuestArena::GuestArenaMap_nid_postfix(mapped, kArenaBytes, section, 0, PAGE_READWRITE);
-        CloseHandle(section);
-        const bool watchedWrites = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         GuestArena::GuestArenaCommit_nid_postfix(mapped, kArenaBytes, 0x04, kArenaBytes);
         const bool watchedWrites = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapped, kArenaBytes);
         }
-#endif
         const auto collectDirty = [&]() -> bool {
             if (!watchedWrites) {
                 return true;
             }
-#ifdef _WIN32
-            std::array<void*, 16> pages{};
-            std::size_t count = pages.size();
-            Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes, pages.data(), &count, true));
-            return count != 0;
-#else
             bool dirty = false;
             Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes,
                 [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty));
             return dirty;
-#endif
         };
         const auto armWatch = [&](void* target) {
             if (!watchedWrites) {
@@ -819,12 +741,7 @@ int main() {
             }
             static_cast<void>(collectDirty());
             Require(!collectDirty());
-#ifdef _WIN32
-            MEMORY_BASIC_INFORMATION mbi{};
-            Require(VirtualQuery(target, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY);
-#else
             static_cast<void>(target);
-#endif
         };
         auto* const watched = reinterpret_cast<int*>(mapped);
         watched[0] = -1;
@@ -847,11 +764,9 @@ int main() {
         Require(sceNetCtlGetStateV6(watched) == kErrInvalidAddr);
         Require(errno == 71);
         GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes, 0x04);
-#ifndef _WIN32
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapped, kArenaBytes);
         }
-#endif
         GuestArena::GuestArenaReset_nid_postfix(mapped, kArenaBytes);
         GuestArena::GuestArenaRelease_nid_postfix(mapped, kArenaBytes);
     }

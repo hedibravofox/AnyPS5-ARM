@@ -8,18 +8,10 @@
 
 #include "prx/libc/include/general/VabiMacros.hpp"
 
-#if defined(_WIN32)
-#include <io.h>
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
-#if defined(_WIN32)
-std::string BacktraceModulePath_nid_no_patch(HMODULE handle, std::size_t initialCapacity);
-#endif
 }
 
 namespace {
@@ -49,31 +41,17 @@ Streams Capture(void (*body)()) {
     std::FILE* outFile = std::tmpfile();
     std::FILE* errFile = std::tmpfile();
     Require(outFile != nullptr && errFile != nullptr, "cannot create capture files");
-#if defined(_WIN32)
-    const int savedOut = _dup(_fileno(stdout));
-    const int savedErr = _dup(_fileno(stderr));
-    _dup2(_fileno(outFile), _fileno(stdout));
-    _dup2(_fileno(errFile), _fileno(stderr));
-#else
     const int savedOut = dup(fileno(stdout));
     const int savedErr = dup(fileno(stderr));
     dup2(fileno(outFile), fileno(stdout));
     dup2(fileno(errFile), fileno(stderr));
-#endif
     body();
     std::fflush(stdout);
     std::fflush(stderr);
-#if defined(_WIN32)
-    _dup2(savedOut, _fileno(stdout));
-    _dup2(savedErr, _fileno(stderr));
-    _close(savedOut);
-    _close(savedErr);
-#else
     dup2(savedOut, fileno(stdout));
     dup2(savedErr, fileno(stderr));
     close(savedOut);
     close(savedErr);
-#endif
     Streams streams{ReadAll(outFile), ReadAll(errFile)};
     std::fclose(outFile);
     std::fclose(errFile);
@@ -96,17 +74,9 @@ std::vector<std::string> Lines(const std::string& text) {
 }
 
 std::string ExecutableName() {
-#if defined(_WIN32)
-    HMODULE module = nullptr;
-    Require(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCSTR>(&ExecutableName), &module) != 0 && module != nullptr,
-            "cannot find the test module");
-    std::string name = BacktraceModulePath_nid_no_patch(module, 1);
-#else
     Dl_info info{};
     Require(dladdr(reinterpret_cast<void*>(&ExecutableName), &info) != 0 && info.dli_fname != nullptr, "cannot find the test module");
     std::string name = info.dli_fname;
-#endif
     if (const auto slash = name.find_last_of("/\\"); slash != std::string::npos) name.erase(0, slash + 1);
     return name;
 }

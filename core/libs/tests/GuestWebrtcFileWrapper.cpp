@@ -69,15 +69,9 @@ void Ownership() {
 
 void WriteFailure() {
     FileStream stream(TemporaryFile::Open());
-#ifdef _WIN32
-    const int descriptor = _dup(_fileno(stream.GetHandle()));
-    Require(descriptor >= 0, "duplicate stream descriptor");
-    auto* native = _fdopen(descriptor, "rb");
-#else
     const int descriptor = dup(fileno(stream.GetHandle()));
     Require(descriptor >= 0, "duplicate stream descriptor");
     auto* native = fdopen(descriptor, "rb");
-#endif
     Require(native != nullptr, "create read-only stream");
     FileStream reader(native);
     WebRtcFileWrapper wrapper{&reader};

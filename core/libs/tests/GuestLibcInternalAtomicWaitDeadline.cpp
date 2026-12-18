@@ -14,11 +14,7 @@
 #include <stdexcept>
 #include <thread>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <time.h>
-#endif
 
 namespace {
 
@@ -34,13 +30,9 @@ void Require(bool condition, const char* message) {
 }
 
 std::uint64_t Clock() {
-#ifdef _WIN32
-    return ::GetTickCount64();
-#else
     struct timespec now{};
     Require(::clock_gettime(CLOCK_MONOTONIC, &now) == 0, "the test's CLOCK_MONOTONIC sample must succeed");
     return static_cast<std::uint64_t>(now.tv_sec) * 1000ULL + static_cast<std::uint64_t>(now.tv_nsec) / 1000000ULL;
-#endif
 }
 
 std::uint64_t Deadline(std::uint64_t timeout) {
@@ -139,25 +131,11 @@ void CheckPosixSpawnSignalAttributes() {
         }
     }
 
-#ifdef _WIN32
-    Require(posix_spawnattr_setflags_nid_postfix(&attributes, 0x01) == 0, "setflags 0x01 must succeed");
-    std::int32_t rejectedProcess = -1;
-    Require(ThrowsRuntimeError([&] {
-        posix_spawn_nid_postfix(&rejectedProcess, program, nullptr, &attributes, childArguments, nullptr);
-    }), "unsupported flag 0x01 must throw on Windows");
-    const GuestSignalSet nonEmptyMask{{1u, 0u, 0u, 0u}};
-    Require(posix_spawnattr_setsigmask_nid_postfix(&attributes, &nonEmptyMask) == 0, "setsigmask with non-empty mask must succeed");
-    Require(posix_spawnattr_setflags_nid_postfix(&attributes, 0x20) == 0, "setflags 0x20 must succeed");
-    Require(ThrowsRuntimeError([&] {
-        posix_spawn_nid_postfix(&rejectedProcess, program, nullptr, &attributes, childArguments, nullptr);
-    }), "non-empty POSIX_SPAWN_SETSIGMASK must throw on Windows");
-#else
     Require(posix_spawnattr_setflags_nid_postfix(&attributes, 0x04) == 0, "setflags 0x04 must succeed");
     std::int32_t rejectedProcess = -1;
     Require(ThrowsRuntimeError([&] {
         posix_spawn_nid_postfix(&rejectedProcess, program, nullptr, &attributes, childArguments, nullptr);
     }), "unsupported flag 0x04 must throw on POSIX");
-#endif
 
     Require(posix_spawnattr_destroy_nid_postfix(&attributes) == 0, "posix_spawnattr_destroy must succeed");
     std::filesystem::remove("app0/eboot.bin", error);
@@ -167,11 +145,7 @@ void CheckPosixSpawnSignalAttributes() {
 } // namespace
 
 int main(int count, char** arguments) {
-#ifdef _WIN32
-    if (count >= 3 && std::strcmp(arguments[2], "spawn-signal-child") == 0) return 43;
-#else
     if (count >= 2 && std::strcmp(arguments[1], "spawn-signal-child") == 0) return 43;
-#endif
     CheckNoDeadline();
     CheckDeadlineSamplesTheClock();
     CheckRemaining();

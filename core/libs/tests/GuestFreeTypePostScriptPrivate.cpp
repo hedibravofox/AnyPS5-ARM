@@ -16,13 +16,9 @@
 #include <source_location>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -36,11 +32,7 @@ static void Require(bool condition, std::source_location location = std::source_
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name, const char* nid, bool patched) {
     const std::string symbol = patched ? nid : std::string(name) + "_nid_postfix";
-#ifdef _WIN32
-    auto address = GetProcAddress(module, symbol.c_str());
-#else
     auto address = dlsym(module, symbol.c_str());
-#endif
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
 }
@@ -118,44 +110,23 @@ static void Compare(const GuestPSPrivate& output, const PS_PrivateRec& native) {
 }
 
 static void CheckOutputProtection(const Api& api, GuestFaceRec* face) {
-#ifdef _WIN32
-    SYSTEM_INFO information;
-    GetSystemInfo(&information);
-    const std::size_t page = information.dwPageSize;
-    auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED);
-#endif
     std::memset(memory, 0xA5, page * 2);
     const std::vector<unsigned char> before(memory, memory + page * 2);
     for (const std::size_t offset : {std::size_t{0}, page - sizeof(GuestPSPrivate) / 2, page}) {
         const bool readOnly = offset == 0;
         void* protectedPage = memory + (readOnly ? 0 : page);
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(protectedPage, page, readOnly ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
         Require(mprotect(protectedPage, page, readOnly ? PROT_READ : PROT_NONE) == 0);
-#endif
         const int error = api.getPrivate(face, reinterpret_cast<GuestPSPrivate*>(memory + offset));
-#ifdef _WIN32
-        Require(VirtualProtect(protectedPage, page, PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(protectedPage, page, PROT_READ | PROT_WRITE) == 0);
-#endif
         Require(error == FT_Err_Invalid_Argument);
         Require(std::memcmp(memory, before.data(), before.size()) == 0);
     }
     auto* writable = reinterpret_cast<GuestPSPrivate*>(memory + page - sizeof(GuestPSPrivate));
     Require(api.getPrivate(face, writable) == 0);
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(memory, page * 2) == 0);
-#endif
 }
 
 static void CheckFont(const Api& api, GuestLibrary* library, FT_Library nativeLibrary, const std::vector<unsigned char>& font, int profile) {
@@ -208,13 +179,8 @@ int main(int argc, char** argv) {
     Require(argc == 3);
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     Require(patched || std::strcmp(argv[2], "unpatched") == 0);
-#ifdef _WIN32
-    auto module = LoadLibraryW(std::filesystem::path(argv[1]).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     Api api{};
     api.initialize = Import<decltype(api.initialize)>(module, "FT_Init_FreeType", "GNsiLzm4SH8", patched);
@@ -235,9 +201,5 @@ int main(int argc, char** argv) {
     for (unsigned profile = 0; profile < 4; ++profile) CheckFont(api, library, nativeLibrary, Type1(profile), static_cast<int>(profile));
     CheckFont(api, library, nativeLibrary, SquareGlyphFont('A', 700), -1);
     Require(api.doneLibrary(library) == 0 && FT_Done_FreeType(nativeLibrary) == 0);
-#ifdef _WIN32
-    Require(FreeLibrary(module) != 0);
-#else
     Require(dlclose(module) == 0);
-#endif
 }

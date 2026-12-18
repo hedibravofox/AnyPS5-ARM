@@ -11,12 +11,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace SceJson2;
 
@@ -95,20 +91,6 @@ struct GuardedBuffer {
     void* readOnly = nullptr;
 
     GuardedBuffer() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE, PAGE_NOACCESS));
-        CHECK(base != nullptr);
-        CHECK(VirtualAlloc(base, pageSize, MEM_COMMIT, PAGE_READWRITE) == base);
-        unmapped = base + pageSize;
-        readOnly = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        CHECK(readOnly != nullptr);
-        std::memset(readOnly, 0, pageSize);
-        DWORD oldProtect = 0;
-        CHECK(VirtualProtect(readOnly, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* region = mmap(nullptr, pageSize * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(region != MAP_FAILED);
@@ -119,17 +101,11 @@ struct GuardedBuffer {
         CHECK(readOnly != MAP_FAILED);
         std::memset(readOnly, 0, pageSize);
         CHECK(mprotect(readOnly, pageSize, PROT_READ) == 0);
-#endif
     }
 
     ~GuardedBuffer() {
-#ifdef _WIN32
-        if (base) VirtualFree(base, 0, MEM_RELEASE);
-        if (readOnly) VirtualFree(readOnly, 0, MEM_RELEASE);
-#else
         if (base) munmap(base, pageSize * 2);
         if (readOnly) munmap(readOnly, pageSize);
-#endif
     }
 };
 

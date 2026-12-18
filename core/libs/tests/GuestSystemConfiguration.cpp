@@ -675,20 +675,16 @@ static void CheckLoadAverageSysctl() {
     LoadAverage load;
     std::memset(&load, 0xaa, sizeof(load));
     length = sizeof(load);
-#ifndef _WIN32
     double before[3]{};
     Require(getloadavg(before, 3) == 3);
-#endif
     Require(sysctl_nid_postfix(mib, 2, &load, &length, nullptr, 0) == 0 && length == sizeof(load) && load.fscale == 2048);
     std::uint8_t padding[4];
     std::memcpy(padding, reinterpret_cast<const std::uint8_t*>(&load) + 12, sizeof(padding));
     Require(padding[0] == 0 && padding[1] == 0 && padding[2] == 0 && padding[3] == 0);
-#ifndef _WIN32
     double after[3]{};
     Require(getloadavg(after, 3) == 3);
     const auto scaled = [](double average) { return static_cast<std::uint32_t>(average * 2048.0 + 0.5); };
     for (int index = 0; index < 3; ++index) Require(load.ldavg[index] == scaled(before[index]) || load.ldavg[index] == scaled(after[index]));
-#endif
     LoadAverage named{};
     length = sizeof(named);
     Require(sysctlbyname_nid_postfix("vm.loadavg", &named, &length, nullptr, 0) == 0 && length == sizeof(named) && named.fscale == 2048);

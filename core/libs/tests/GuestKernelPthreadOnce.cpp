@@ -10,12 +10,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition) {
     if (!condition) {
@@ -30,48 +26,24 @@ static constexpr int POSIX_EINVAL = 22;
 class OnceFaultPages {
 public:
     OnceFaultPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 2 * size, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         size = static_cast<std::size_t>(pageSize);
         memory = static_cast<char*>(mmap(nullptr, 2 * size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + size, size, PROT_NONE) == 0);
-#endif
     }
 
     ~OnceFaultPages() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 2 * size);
-#endif
     }
 
     void ProtectReadOnly() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(memory, size, PROT_READ) == 0);
-#endif
     }
 
     void ProtectReadWrite() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, size, PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(memory, size, PROT_READ | PROT_WRITE) == 0);
-#endif
     }
 
     void* ReadOnly() const { return memory; }

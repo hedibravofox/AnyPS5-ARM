@@ -9,12 +9,8 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value) {
     if (!value) {
@@ -37,22 +33,12 @@ static void Check(std::string_view header, const char* field, std::size_t offset
 }
 
 static void CheckGuardPage() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtection) != 0);
-#else
     const long hostPageSize = sysconf(_SC_PAGESIZE);
     Require(hostPageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(hostPageSize);
     auto* pages = static_cast<char*>(mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     constexpr std::string_view text = "X: abc\r\n\tdef\r\n";
     char* header = pages + pageSize - text.size();
     std::memcpy(header, text.data(), text.size());
@@ -86,21 +72,13 @@ static void CheckGuardPage() {
     std::memcpy(pages + pageSize - longField.size(), longField.data(), longField.size());
     const std::string longHeader = longField + ": yes";
     Check(longHeader, pages + pageSize - longField.size(), 0x1001, "yes", static_cast<int>(longHeader.size()));
-#ifdef _WIN32
-    Require(VirtualProtect(pages, pageSize, PAGE_READONLY, &oldProtection) != 0);
-#else
     Require(mprotect(pages, pageSize, PROT_READ) == 0);
-#endif
     errno = 71;
     Require(sceHttpParseResponseHeader("X: yes", 6, "x", reinterpret_cast<const char**>(pages), &length) == static_cast<int>(0x804321FE));
     Require(errno == 71);
     Require(sceHttpParseResponseHeader("X: yes", 6, "x", &value, reinterpret_cast<std::size_t*>(pages)) == static_cast<int>(0x804321FE));
     Require(errno == 71);
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 2 * pageSize) == 0);
-#endif
 }
 
 int main() {

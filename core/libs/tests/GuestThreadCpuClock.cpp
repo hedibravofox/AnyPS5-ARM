@@ -3,13 +3,6 @@
 #include "prx/libkernel/Time/include/Time.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "SceTypes.hpp"
-#ifdef _WIN32
-#include "prx/libc/include/GuestCpu.hpp"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -135,22 +128,10 @@ static void ProcessClocksNameOnlyTheGuest() {
 }
 
 static bool HostHasInvariantTsc() {
-#ifdef _WIN32
-    return GuestCpu::Cpuid(0x80000000u, 0)[0] >= 0x80000007u && (GuestCpu::Cpuid(0x80000007u, 0)[3] & (1u << 8u)) != 0;
-#else
     return true;
-#endif
 }
 
 static std::int64_t ProcessCpuNanos() {
-#ifdef _WIN32
-    if (HostHasInvariantTsc()) {
-        ULONG64 cycles = 0;
-        Require(QueryProcessCycleTime(GetCurrentProcess(), &cycles) != 0);
-        const std::uint64_t frequency = HostTscFrequency_nid_no_patch();
-        return static_cast<std::int64_t>(cycles / frequency * 1000000000ULL + cycles % frequency * 1000000000ULL / frequency);
-    }
-#endif
     constexpr int processCpuClock = 2;
     return Nanos(processCpuClock);
 }

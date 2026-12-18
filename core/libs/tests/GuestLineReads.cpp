@@ -10,12 +10,8 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -49,21 +45,6 @@ void RegisterAllocator() {
 
 }
 
-#ifdef _WIN32
-namespace {
-std::size_t PageSize() {
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-}
-void* PageAlloc(std::size_t size) { return VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
-bool PageProtect(void* address, std::size_t size, bool writable) {
-    DWORD previous = 0;
-    return VirtualProtect(address, size, writable ? PAGE_READWRITE : PAGE_READONLY, &previous) != 0;
-}
-void PageFree(void* address) { VirtualFree(address, 0, MEM_RELEASE); }
-}
-#else
 namespace {
 std::size_t PageSize() { return static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); }
 void* PageAlloc(std::size_t size) {
@@ -75,7 +56,6 @@ bool PageProtect(void* address, std::size_t size, bool writable) {
 }
 void PageFree(void* address) { munmap(address, PageSize()); }
 }
-#endif
 
 int main(int argc, char** argv) {
     Require(argc == 2);

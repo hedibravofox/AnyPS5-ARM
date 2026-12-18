@@ -6,13 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value, const char* message) {
     if (value) return;
@@ -23,36 +19,19 @@ static void Require(bool value, const char* message) {
 class WorkMemory {
 public:
     explicit WorkMemory(std::size_t size) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = (size + info.dwPageSize - 1) / info.dwPageSize * info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr, "allocate work memory");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "page size");
         const auto page = static_cast<std::size_t>(pageSize);
         bytes = (size + page - 1) / page * page;
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != MAP_FAILED, "allocate work memory");
-#endif
         std::memset(data, 0xA5, bytes);
     }
     ~WorkMemory() {
-#ifdef _WIN32
-        Require(VirtualFree(data, 0, MEM_RELEASE) != 0, "release memory");
-#else
         Require(munmap(data, bytes) == 0, "release memory");
-#endif
     }
     void Protect(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(data, bytes, readOnly ? PAGE_READONLY : PAGE_READWRITE, &previous) != 0, "protect work memory");
-#else
         Require(mprotect(data, bytes, readOnly ? PROT_READ : PROT_READ | PROT_WRITE) == 0, "protect work memory");
-#endif
     }
     void* data = nullptr;
     std::size_t bytes = 0;
@@ -60,23 +39,15 @@ public:
 
 template <typename T>
 static T Resolve(void* module, const char* name) {
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name));
-#else
     auto* address = dlsym(module, name);
-#endif
     Require(address != nullptr, name);
     return reinterpret_cast<T>(address);
 }
 
 int main(int argc, char** argv) {
     Require(argc == 3, "module and raw/nid arguments required");
-#ifdef _WIN32
-    void* module = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-#else
     void* module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr, "load encoder module");
     const bool nid = std::strcmp(argv[2], "nid") == 0;
     const auto query = Resolve<decltype(&scePngEncQueryMemorySize)>(module, nid ? "9030RnBDoh4" : "scePngEncQueryMemorySize");
@@ -109,9 +80,5 @@ int main(int argc, char** argv) {
     Require(std::memcmp(png.data, signature, sizeof(signature)) == 0, "PNG signature");
     Require(erase(handle) == 0, "writable delete succeeds");
     Require(erase(handle) == static_cast<int>(0x80690104), "deleted handle invalidated");
-#ifdef _WIN32
-    Require(FreeLibrary(static_cast<HMODULE>(module)) != 0, "unload module");
-#else
     Require(dlclose(module) == 0, "unload module");
-#endif
 }

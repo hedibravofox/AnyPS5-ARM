@@ -12,12 +12,8 @@
 #include <stdexcept>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -33,42 +29,23 @@ class Pages {
     std::size_t size;
 public:
     Pages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        allocation = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(allocation != nullptr, "allocate pages");
-        DWORD previous;
-        Require(VirtualProtect(allocation + size, size, PAGE_NOACCESS, &previous) != 0, "protect page");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "page size");
         size = static_cast<std::size_t>(page);
         allocation = static_cast<unsigned char*>(mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(allocation != MAP_FAILED, "allocate pages");
         Require(mprotect(allocation + size, size, PROT_NONE) == 0, "protect page");
-#endif
         std::memset(allocation, 0xa5, size);
         char value = 0;
         Require(!GuestCopyIn_nid_no_patch(&value, allocation + size, 1), "qualify unreadable page");
         Require(!GuestCopyOut_nid_no_patch(allocation + size, &value, 1), "qualify unwritable page");
     }
     ~Pages() {
-#ifdef _WIN32
-        Require(VirtualFree(allocation, 0, MEM_RELEASE) != 0, "release pages");
-#else
         Require(munmap(allocation, size * 2) == 0, "release pages");
-#endif
     }
     unsigned char* End() { return allocation + size; }
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(allocation, size, PAGE_READONLY, &previous) != 0, "read-only page");
-#else
         Require(mprotect(allocation, size, PROT_READ) == 0, "read-only page");
-#endif
     }
 };
 

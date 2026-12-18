@@ -11,12 +11,8 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 
 
@@ -140,29 +136,15 @@ void Boundaries() {
 class GuardedPages {
 public:
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size_ = info.dwPageSize;
-        base_ = static_cast<unsigned char*>(VirtualAlloc(nullptr, size_ * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base_ != nullptr, "allocate guarded pages");
-        DWORD previous = 0;
-        Require(VirtualProtect(base_ + size_, size_, PAGE_NOACCESS, &previous) != 0, "protect trailing page");
-#else
         size_ = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapping = mmap(nullptr, size_ * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED, "allocate guarded pages");
         base_ = static_cast<unsigned char*>(mapping);
         Require(mprotect(base_ + size_, size_, PROT_NONE) == 0, "protect trailing page");
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_ * 2);
-#endif
     }
 
     GuardedPages(const GuardedPages&) = delete;

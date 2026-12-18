@@ -1,6 +1,4 @@
-#ifndef _WIN32
 #include "prx/libc/include/general/LogMacros.hpp"
-#endif
 #include "prx/libSceNotification/include/Api.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -13,12 +11,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -33,14 +26,12 @@ std::uint8_t* Pointer(std::string& value) {
     return reinterpret_cast<std::uint8_t*>(value.data());
 }
 
-#ifndef _WIN32
 std::string BannerLog;
 
 int CaptureBannerLine(std::FILE*, const char* text, std::size_t length) {
     BannerLog.append(text, length);
     return 0;
 }
-#endif
 
 void TestSend() {
     std::string message = "Hello from the guest test";
@@ -103,7 +94,6 @@ void TestBanner() {
             "show the persistent banner with an unreadable configuration");
     Require(errno == 71, "unreadable banner configuration changed host errno");
 
-#ifndef _WIN32
     BannerLog.clear();
     LogSink().store(&CaptureBannerLine, std::memory_order_release);
     sceNotificationShowPsButtonPersistentBanner(nullptr);
@@ -111,7 +101,6 @@ void TestBanner() {
     LogSink().store(nullptr, std::memory_order_release);
     Require(BannerLog.find("banner={}") != std::string::npos, "a null banner configuration logs the default object");
     Require(BannerLog.find(config) != std::string::npos, "a non-null banner configuration is logged verbatim");
-#endif
 }
 
 void TestHide() {
@@ -172,25 +161,14 @@ void TestKernelNotificationErrorPaths() {
 void TestKernelNotificationHostStderr() {
     std::FILE* const hostCapture = TemporaryFile::Open();
     Require(hostCapture != nullptr, "open host capture file");
-#ifdef _WIN32
-    const int savedHostStderr = ::_dup(2);
-    Require(savedHostStderr >= 0 && ::_dup2(::_fileno(hostCapture), 2) == 0,
-            "redirect host stderr to capture file");
-#else
     const int savedHostStderr = ::dup(2);
     Require(savedHostStderr >= 0 && ::dup2(::fileno(hostCapture), 2) == 2,
             "redirect host stderr to capture file");
-#endif
 
     int guestPipe[2] = {-1, -1};
     Require(pipe_nid_postfix(guestPipe) == 0, "create guest pipe");
     Require(dup2_nid_postfix(guestPipe[1], 2) == 2, "redirect guest fd 2 onto pipe");
 
-#ifdef _WIN32
-    const HANDLE savedStdErrorHandle = GetStdHandle(STD_ERROR_HANDLE);
-    Require(SetStdHandle(STD_ERROR_HANDLE, INVALID_HANDLE_VALUE) != 0,
-            "invalidate STD_ERROR_HANDLE after preserving host stderr");
-#endif
 
     std::vector<std::uint8_t> request(3120, 0);
     const std::int32_t systemTextType = 5;
@@ -211,12 +189,7 @@ void TestKernelNotificationHostStderr() {
 
     Require(write_nid_postfix(2, "Z", 1) == 1, "write sentinel byte to redirected guest fd 2");
 
-#ifdef _WIN32
-    Require(SetStdHandle(STD_ERROR_HANDLE, savedStdErrorHandle) != 0, "restore STD_ERROR_HANDLE");
-    Require(::_dup2(savedHostStderr, 2) == 0 && ::_close(savedHostStderr) == 0, "restore host stderr");
-#else
     Require(::dup2(savedHostStderr, 2) == 2 && ::close(savedHostStderr) == 0, "restore host stderr");
-#endif
 
     char guestBuf[64]{};
     const auto guestRead = read_nid_postfix(guestPipe[0], guestBuf, sizeof(guestBuf));

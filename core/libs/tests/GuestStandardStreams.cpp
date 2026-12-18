@@ -20,13 +20,8 @@
 #include <atomic>
 #include <thread>
 #include <stdexcept>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 extern "C" {
 
 extern FileStream* __stdinp_nid_postfix;
@@ -40,51 +35,24 @@ extern int _thread_autoinit_dummy_decl_stub_nid_postfix;
 }
 static void Require(bool value) { if (!value) std::abort(); }
 static int APS5_VABI WriteFormatted(FileStream* stream, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfprintf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 static int APS5_VABI PrintStandard(const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vprintf_nid_postfix(format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 static int APS5_VABI FormatString(char* buffer, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vsprintf_nid_postfix(buffer, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 static bool CheckFileBytes(const std::string& filename, const std::string& expected, const char* mode, bool reopen) {
@@ -371,21 +339,11 @@ static void CheckSupplementaryWideCharacters() {
     Require(fgetws_nid_postfix(reinterpret_cast<char16_t*>(0x10), 8, &stream) == nullptr && *__error_nid_postfix() == 22 && ferror_nid_postfix(&stream) != 0);
     Require(fgetwsHostWrites > 0);
     clearerr_nid_postfix(&stream);
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    const std::size_t roSize = sysInfo.dwPageSize;
-    void* const roPage = VirtualAlloc(nullptr, roSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(roPage != nullptr);
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, roSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     const long rawPageSize = sysconf(_SC_PAGESIZE);
     Require(rawPageSize > 0);
     const std::size_t roSize = static_cast<std::size_t>(rawPageSize);
     void* const roPage = mmap(nullptr, roSize, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(roPage != MAP_FAILED);
-#endif
     fgetwsHostWrites = 0;
     *__error_nid_postfix() = 0;
     Require(fgetws_nid_postfix(static_cast<char16_t*>(roPage), 8, &stream) == nullptr && *__error_nid_postfix() == 22 && ferror_nid_postfix(&stream) != 0);
@@ -403,11 +361,7 @@ static void CheckSupplementaryWideCharacters() {
     *__error_nid_postfix() = 71;
     Require(fgetws_nid_postfix(line, 8, &units) == nullptr && fgetwsHostWrites > 0 && errno == 71 && *__error_nid_postfix() == 71 && ferror_nid_postfix(&units) == 0);
     units.Close();
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(roPage, roSize) == 0);
-#endif
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
 
     for (const std::string_view malformed : {"\xC0\x80", "\xE0\x9F\xBF", "\xF0\x8F\xBF\xBF", "\xF4\x90\x80\x80", "\xF8\x88\x80\x80\x80"}) {
@@ -500,15 +454,10 @@ static void CheckRewind() {
     Require(feof_nid_postfix(&stream) == 0 && ferror_nid_postfix(&stream) == 0 && fgetc_nid_postfix(&stream) == 'a');
     stream.Close();
     int pipeEnds[2];
-#ifdef _WIN32
-    Require(_pipe(pipeEnds, 4096, _O_BINARY) == 0 && _write(pipeEnds[1], "pq", 2) == 2 && _close(pipeEnds[1]) == 0);
-    FileStream pipe(_fdopen(pipeEnds[0], "rb"));
-#else
     Require(::pipe(pipeEnds) == 0);
     Require(::write(pipeEnds[1], "pq", 2) == 2);
     ::close(pipeEnds[1]);
     FileStream pipe(::fdopen(pipeEnds[0], "r"));
-#endif
     Require(fgetc_nid_postfix(&pipe) == 'p');
     for (const int origin : {SEEK_SET, SEEK_CUR, SEEK_END}) {
         *__error_nid_postfix() = 0;
@@ -607,11 +556,7 @@ static bool CheckBinaryModes() {
 }
 
 static int DuplicateDescriptor(std::FILE* stream) {
-#ifdef _WIN32
-    return _dup(_fileno(stream));
-#else
     return ::dup(::fileno(stream));
-#endif
 }
 
 static void CheckDescriptorModes(std::FILE* original) {
@@ -628,22 +573,14 @@ static void CheckDescriptorModes(std::FILE* original) {
     Require(descriptor >= 0);
     *__error_nid_postfix() = 0;
     Require(fdopen_nid_postfix(descriptor, "rx") == nullptr && *__error_nid_postfix() == 22);
-#ifdef _WIN32
-    Require(_close(descriptor) == 0);
-#else
     Require(::close(descriptor) == 0);
-#endif
 }
 
 static void CheckDescriptorAppend(std::FILE* original) {
     std::string expected = "retained";
     for (const char* mode : {"a", "ab", "a+", "ae"}) {
         const int descriptor = DuplicateDescriptor(original);
-#ifdef _WIN32
-        Require(descriptor >= 0 && _lseek(descriptor, 2, SEEK_SET) == 2);
-#else
         Require(descriptor >= 0 && ::lseek(descriptor, 2, SEEK_SET) == 2);
-#endif
         auto* wrapped = fdopen_nid_postfix(descriptor, mode);
         Require(wrapped != nullptr && fileno_nid_postfix(wrapped) == descriptor);
         Require(fputc_nid_postfix('+', wrapped) == '+' && fflush_nid_postfix(wrapped) == 0);
@@ -665,28 +602,14 @@ static void CheckDescriptorAccessModes() {
     for (const int access : {0, 1, 2}) {
         for (const char* mode : {"r", "w", "a", "r+", "w+", "a+"}) {
             { std::ofstream output(filename); output << "retained"; }
-#ifdef _WIN32
-            const int descriptor = _open(filename.c_str(), access | _O_BINARY);
-#else
             const int descriptor = ::open(filename.c_str(), access);
-#endif
             Require(descriptor >= 0);
             const int requested = std::strchr(mode, '+') ? 2 : *mode == 'r' ? 0 : 1;
-#ifdef _WIN32
-            const bool incompatible = false;
-            const bool unchecked = access != 2 && access != requested;
-#else
             const bool incompatible = access != 2 && access != requested;
             const bool unchecked = false;
-#endif
-#ifdef _WIN32
-            const auto originalHandle = _get_osfhandle(descriptor);
-            if (incompatible) Require(_lseek(descriptor, 2, SEEK_SET) == 2);
-#else
             const int originalFlags = ::fcntl(descriptor, F_GETFL);
             Require(originalFlags >= 0);
             if (incompatible) Require(::lseek(descriptor, 2, SEEK_SET) == 2);
-#endif
             *__error_nid_postfix() = 0;
             auto* stream = fdopen_nid_postfix(descriptor, mode);
             if (incompatible) {
@@ -694,20 +617,11 @@ static void CheckDescriptorAccessModes() {
                     std::fprintf(stderr, "fdopen access=%d mode=%s returned %p with errno=%d\n", access, mode,
                         static_cast<void*>(stream), *__error_nid_postfix());
                 Require(stream == nullptr && *__error_nid_postfix() == 22);
-#ifdef _WIN32
-                Require(_get_osfhandle(descriptor) == originalHandle && _lseek(descriptor, 0, SEEK_CUR) == 2);
-#else
                 Require(::fcntl(descriptor, F_GETFL) == originalFlags && ::lseek(descriptor, 0, SEEK_CUR) == 2);
-#endif
                 Require(CheckFileBytes(filename, "retained", mode, false));
                 const bool probeAppend = access == 1 && *mode == 'a';
-#ifdef _WIN32
-                if (probeAppend) Require(_write(descriptor, "X", 1) == 1 && _lseek(descriptor, 0, SEEK_CUR) == 3);
-                Require(_close(descriptor) == 0);
-#else
                 if (probeAppend) Require(::write(descriptor, "X", 1) == 1 && ::lseek(descriptor, 0, SEEK_CUR) == 3);
                 Require(::close(descriptor) == 0);
-#endif
                 Require(CheckFileBytes(filename, probeAppend ? "reXained" : "retained", mode, false));
             } else if (unchecked) {
                 Require(stream != nullptr && fileno_nid_postfix(stream) == descriptor);
@@ -727,13 +641,8 @@ static void CheckDescriptorAccessModes() {
             }
         }
     }
-#ifdef _WIN32
-    const int closed = _open(filename.c_str(), _O_RDONLY | _O_BINARY);
-    Require(closed >= 0 && _close(closed) == 0);
-#else
     const int closed = ::open(filename.c_str(), O_RDONLY);
     Require(closed >= 0 && ::close(closed) == 0);
-#endif
     *__error_nid_postfix() = 0;
     Require(fdopen_nid_postfix(closed, "r") == nullptr && *__error_nid_postfix() == 9);
     Require(std::filesystem::remove(filename));
@@ -931,41 +840,8 @@ static void CheckSetvbufSizeLimits() {
     Require(setvbuf_nid_postfix(&unbuffered, nullptr, 2, std::size_t{0x80000000u}) == 0);
     Require(setvbuf_nid_postfix(&unbuffered, nullptr, 2, 1) == 0);
     unbuffered.Close();
-#ifdef _WIN32
-    for (const int mode : {0, 1}) {
-        FileStream stream(TemporaryFile::Open());
-        bool threw = false;
-        try {
-            setvbuf_nid_postfix(&stream, nullptr, mode, std::size_t{0x100000000u});
-        } catch (const std::length_error&) {
-            threw = true;
-        }
-        Require(threw);
-        Require(fputc_nid_postfix('A', &stream) == 'A' && fflush_nid_postfix(&stream) == 0);
-        stream.Close();
-    }
-#endif
 }
 
-#ifdef _WIN32
-static void CheckStandardStreamDeleteSharing() {
-    int index = 0;
-    for (auto* stream : {__stdinp_nid_postfix, __stderrp_nid_postfix}) {
-        const std::string filename = "anyps5-standard-delete-" + std::to_string(index++) + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        auto* const native = stream->GetHandle();
-        const int descriptor = ::_fileno(native);
-        Require(freopen_nid_postfix(filename.c_str(), "w+b", stream) == stream);
-        Require(stream->GetHandle() == native && ::_fileno(stream->GetHandle()) == descriptor);
-        Require(fputc_nid_postfix('A', stream) == 'A' && fflush_nid_postfix(stream) == 0);
-        const std::string renamed = filename + "-moved";
-        std::filesystem::rename(filename, renamed);
-        Require(fputc_nid_postfix('B', stream) == 'B' && fflush_nid_postfix(stream) == 0);
-        Require(std::filesystem::remove(renamed));
-        Require(fseeko_nid_postfix(stream, 0, SEEK_SET) == 0);
-        Require(fgetc_nid_postfix(stream) == 'A' && fgetc_nid_postfix(stream) == 'B');
-    }
-}
-#endif
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--update-stdout") return CheckUpdateStandardOutput();
@@ -993,11 +869,7 @@ int main(int argc, char** argv) {
     Require(original != nullptr);
     std::fputs("retained", original);
     std::fflush(original);
-#ifdef _WIN32
-    const int descriptor = _dup(_fileno(original));
-#else
     const int descriptor = ::dup(::fileno(original));
-#endif
     Require(descriptor >= 0);
     auto* wrapped = fdopen_nid_postfix(descriptor, "r+b");
     Require(wrapped != nullptr && fileno_nid_postfix(wrapped) == descriptor);
@@ -1007,11 +879,7 @@ int main(int argc, char** argv) {
     char contents[32]{};
     Require(fgets_nid_postfix(contents, sizeof(contents), wrapped) == contents && std::strcmp(contents, "retained") == 0);
     Require(fclose_nid_postfix(wrapped) == 0);
-#ifdef _WIN32
-    Require(_close(descriptor) == -1);
-#else
     Require(::close(descriptor) == -1);
-#endif
     CheckDescriptorModes(original);
     CheckDescriptorAppend(original);
     Require(std::fclose(original) == 0);
@@ -1219,15 +1087,6 @@ int main(int argc, char** argv) {
     Require(fgetc_nid_postfix(&scanBinary) == 'b');
     scanBinary.Close();
 
-#ifdef _WIN32
-    FileStream scanSuppressed(TemporaryFile::Open());
-    Require(std::fputs("12", scanSuppressed.GetHandle()) >= 0);
-    std::rewind(scanSuppressed.GetHandle());
-    int suppressedTarget = 321;
-    Require(fscanf_nid_postfix(&scanSuppressed, "%*d%d", &suppressedTarget) == 0 && suppressedTarget == 321);
-    Require(fscanf_nid_postfix(&scanSuppressed, "%*d") == EOF);
-    scanSuppressed.Close();
-#endif
 
     FileStream scanMany(TemporaryFile::Open());
     Require(std::fputs("7 1 2 3 4 5 6 7 8 4294967297 -4294967298 4294967299 abc %!", scanMany.GetHandle()) >= 0);
@@ -1326,37 +1185,5 @@ int main(int argc, char** argv) {
     CheckTryLock();
     CheckUnlockedQueries();
     if (!CheckBinaryModes()) return 1;
-#ifdef _WIN32
-    CheckStandardStreamDeleteSharing();
-    const std::string standardFilename = "anyps5-standard-reopen-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    Require(freopen_nid_postfix(standardFilename.c_str(), "w", __stdoutp_nid_postfix) == __stdoutp_nid_postfix);
-    const HANDLE hostOutput = ::GetStdHandle(STD_OUTPUT_HANDLE);
-    Require(hostOutput != nullptr && hostOutput != INVALID_HANDLE_VALUE);
-    Require(hostOutput != reinterpret_cast<HANDLE>(::_get_osfhandle(::_fileno(stdout))));
-    DWORD handleFlags = 0;
-    Require(::GetHandleInformation(hostOutput, &handleFlags) != 0);
-    constexpr char hostMessage[] = "host stdout preserved\n";
-    DWORD hostWritten = 0;
-    Require(::WriteFile(hostOutput, hostMessage, sizeof(hostMessage) - 1, &hostWritten, nullptr) != 0 && hostWritten == sizeof(hostMessage) - 1);
-    Require(printf_nid_postfix("standard output") == 15 && fflush_nid_postfix(__stdoutp_nid_postfix) == 0);
-    { std::ifstream input(standardFilename, std::ios::binary); std::string contents; std::getline(input, contents);
-      Require(contents == "standard output"); }
-    const std::string movedFilename = standardFilename + "-moved";
-    std::error_code renameError;
-    std::filesystem::rename(standardFilename, movedFilename, renameError);
-    Require(!renameError && !std::filesystem::exists(standardFilename) && std::filesystem::exists(movedFilename));
-    Require(printf_nid_postfix(" continued") == 10 && fflush_nid_postfix(__stdoutp_nid_postfix) == 0);
-    { std::ifstream input(movedFilename, std::ios::binary); std::string contents; std::getline(input, contents);
-      Require(contents == "standard output continued"); }
-    Require(std::filesystem::remove(movedFilename));
-    Require(!std::filesystem::exists(movedFilename));
-    Require(printf_nid_postfix(" after delete") == 13 && fflush_nid_postfix(__stdoutp_nid_postfix) == 0);
-    const std::string exclusiveFilename = "anyps5-standard-exclusive-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    { std::ofstream out(exclusiveFilename, std::ios::binary); out << "existing"; }
-    Require(freopen_nid_postfix(exclusiveFilename.c_str(), "wx", __stdoutp_nid_postfix) == nullptr && *__error_nid_postfix() == 17);
-    Require(std::filesystem::remove(exclusiveFilename));
-    Require(printf_nid_postfix("closed") == -1 && *__error_nid_postfix() == 9);
-    Require(std::fputs("host stdout intact\n", stdout) >= 0 && std::fflush(stdout) == 0);
-#endif
     return 0;
 }

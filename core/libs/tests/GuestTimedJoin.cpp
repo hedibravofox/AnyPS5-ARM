@@ -11,11 +11,7 @@
 #include <cstdlib>
 #include <limits>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static_assert(sizeof(KernelTimespec)==16 && alignof(KernelTimespec)==8 && offsetof(KernelTimespec,tv_nsec)==8);
 
@@ -156,23 +152,13 @@ void Contention(bool cancel) {
 
 int main(int argc,char** argv) {
     Require(argc==2,"expected kernel path");
-#ifdef _WIN32
-    const auto library=LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    Require(library!=nullptr,"load kernel");
-    timedJoin=reinterpret_cast<TimedJoin>(GetProcAddress(library,"pthread_timedjoin_np_nid_postfix"));
-#else
     const auto library=dlopen(argv[1],RTLD_NOW);
     Require(library!=nullptr,"load kernel");
     timedJoin=reinterpret_cast<TimedJoin>(dlsym(library,"pthread_timedjoin_np_nid_postfix"));
-#endif
     Require(timedJoin!=nullptr,"pthread_timedjoin_np export is missing");
     Basic();
     Contention(false);
     Contention(true);
-#ifdef _WIN32
-    Require(FreeLibrary(library)!=0,"release kernel lookup handle");
-#else
     Require(dlclose(library)==0,"release kernel lookup handle");
-#endif
     std::puts("timed join checks passed");
 }

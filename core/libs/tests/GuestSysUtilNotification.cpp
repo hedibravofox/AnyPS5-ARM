@@ -12,11 +12,7 @@
 #include <exception>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -35,13 +31,8 @@ public:
     StandardErrorCapture() : file_(TemporaryFile::Open()) {
         Require(file_ != nullptr, "the capture file could not be opened");
         std::fflush(stderr);
-#ifdef _WIN32
-        saved_ = ::_dup(::_fileno(stderr));
-        Require(saved_ >= 0 && ::_dup2(::_fileno(file_), ::_fileno(stderr)) == 0, "stderr could not be redirected");
-#else
         saved_ = ::dup(::fileno(stderr));
         Require(saved_ >= 0 && ::dup2(::fileno(file_), ::fileno(stderr)) == ::fileno(stderr), "stderr could not be redirected");
-#endif
     }
 
     ~StandardErrorCapture() {
@@ -62,13 +53,8 @@ private:
     void Restore() {
         if (saved_ < 0) return;
         std::fflush(stderr);
-#ifdef _WIN32
-        ::_dup2(saved_, ::_fileno(stderr));
-        ::_close(saved_);
-#else
         ::dup2(saved_, ::fileno(stderr));
         ::close(saved_);
-#endif
         saved_ = -1;
     }
 

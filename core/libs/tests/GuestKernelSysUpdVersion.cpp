@@ -2,11 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -19,11 +15,7 @@ void Require(bool condition, const char* what) {
 }
 
 GetUpdVersionFn Resolve() {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libkernel_sys.prx"), "sceKernelGetUpdVersion"));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, "sceKernelGetUpdVersion");
-#endif
     Require(symbol != nullptr, "sceKernelGetUpdVersion is not exported by libkernel_sys");
     return reinterpret_cast<GetUpdVersionFn>(symbol);
 }

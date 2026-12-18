@@ -7,11 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -22,33 +18,18 @@ static void Check(bool value, int line) {
 #define Require(value) Check((value), __LINE__)
 
 static std::uint8_t* MapPages(std::size_t count) {
-#ifdef _WIN32
-    auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, count * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-#else
     void* mapped = mmap(nullptr, count * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<std::uint8_t*>(mapped);
-#endif
     return pages;
 }
 
 static void Protect(std::uint8_t* page) {
-#ifdef _WIN32
-    DWORD old = 0;
-    Require(VirtualProtect(page, 4096, PAGE_NOACCESS, &old));
-#else
     Require(mprotect(page, 4096, PROT_NONE) == 0);
-#endif
 }
 
 static void Unmap(std::uint8_t* pages, std::size_t count) {
-#ifdef _WIN32
-    (void)count;
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, count * 4096);
-#endif
 }
 
 static void StridedRows() {

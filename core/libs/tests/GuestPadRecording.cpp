@@ -26,12 +26,7 @@ void Require(bool condition, const char* what) {
 }
 
 void SetPath(const char* name, const std::filesystem::path& path) {
-#ifdef _WIN32
-    const std::wstring wide(name, name + std::strlen(name));
-    _wputenv_s(wide.c_str(), path.wstring().c_str());
-#else
     setenv(name, path.string().c_str(), 1);
-#endif
 }
 
 bool ReadRefused() {
@@ -127,11 +122,9 @@ int main() {
     };
     checkAlias(replay);
     checkAlias(hardLink);
-#ifndef _WIN32
     const auto symlink = directory / "symlink.aps5pad";
     std::filesystem::create_symlink(replay, symlink);
     checkAlias(symlink);
-#endif
     std::ofstream(record, std::ios::binary) << "previous recording";
     SetPath("APS5_PAD_RECORD", record);
     std::error_code removed;

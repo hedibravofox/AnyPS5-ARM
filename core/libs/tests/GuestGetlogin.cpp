@@ -11,14 +11,9 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#include <lmcons.h>
-#else
 #include <pwd.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool condition, int line) {
     if (!condition) {
@@ -29,31 +24,12 @@ static void Check(bool condition, int line) {
 #define Require(value) Check((value), __LINE__)
 
 static std::string HostLogin() {
-#ifdef _WIN32
-    wchar_t name[UNLEN + 1];
-    DWORD count = UNLEN + 1;
-    Require(GetUserNameW(name, &count) != 0);
-    std::array<char, UNLEN * 4 + 1> output{};
-    Require(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1,
-        output.data(), static_cast<int>(output.size()), nullptr, nullptr) > 0);
-    return output.data();
-#else
     const passwd* account = ::getpwuid(::geteuid());
     Require(account != nullptr && account->pw_name != nullptr && account->pw_name[0] != '\0');
     return account->pw_name;
-#endif
 }
 
 static char* GuardedPageEnd() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* memory = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr);
-    DWORD previous;
-    Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
     const long nativePageSize = sysconf(_SC_PAGESIZE);
     Require(nativePageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(nativePageSize);
@@ -61,7 +37,6 @@ static char* GuardedPageEnd() {
     Require(allocation != MAP_FAILED);
     auto* memory = static_cast<char*>(allocation);
     Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     return memory + pageSize;
 }
 

@@ -395,24 +395,6 @@ void GuestMapping(Jxr::Stream& stream) {
     for (std::size_t i = 0; i < mappingSize; ++i) {
         Require(bytes[i] == (i < PacketSize ? static_cast<std::uint8_t>(i * 17 + 91) : 0xcc), "guest packet refill changed unexpected bytes");
     }
-#ifdef _WIN32
-    Require(sceKernelMprotect(mapping, mappingSize, 1) == 0, "protect guest packet backing read-only");
-    {
-        GuestArena::HostWrite access(bytes, PacketSize);
-        Require(!access.Open(), "read-only guest packet backing accepted a host write");
-    }
-    Jxr::Stream observedStream = stream;
-    observedStream.read = ObserveRead;
-    io = {7, 19, 13, ~8192, bytes, bytes + PacketSize, &observedStream, 91};
-    const auto initial = io;
-    std::array<std::uint8_t, mappingSize> before;
-    std::copy_n(bytes, mappingSize, before.begin());
-    calls.clear();
-    RequireInvalidArgument([&] { readIS_nid_postfix(nullptr, &io); }, "read-only guest packet backing was not rejected");
-    Require(calls == std::vector<char>({'s'}), "rejected guest packet write invoked the read callback");
-    Require(std::memcmp(&io, &initial, sizeof(io)) == 0 && std::equal(before.begin(), before.end(), bytes), "rejected guest packet write mutated state or backing");
-    Require(sceKernelMprotect(mapping, mappingSize, 3) == 0, "restore writable guest packet backing");
-#endif
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapping), mappingSize) == 0, "unmap guest packet backing");
     Require(sceKernelReleaseDirectMemory(physical, mappingSize) == 0, "release guest packet backing");
 }

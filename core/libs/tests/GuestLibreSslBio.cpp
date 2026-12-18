@@ -24,21 +24,11 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #ifdef ANYPS5_BIO_DYNAMIC
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 #endif
 
 using LibreSsl::Bio;
@@ -78,22 +68,14 @@ decltype(&ERR_peek_error_nid_postfix) peekError;
 decltype(&ERR_get_error_nid_postfix) getError;
 
 void* Load(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto* module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-#else
     auto* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-#endif
     if (!module) throw std::runtime_error("failed to load patched BIO dependency: " + path.string());
     return module;
 }
 
 template<class TFunction>
 void Resolve(TFunction& function, void* module, const char* name) {
-#ifdef _WIN32
-    function = reinterpret_cast<TFunction>(GetProcAddress(static_cast<HMODULE>(module), name));
-#else
     function = reinterpret_cast<TFunction>(dlsym(module, name));
-#endif
     if (!function) throw std::runtime_error(std::string("missing patched BIO dependency: ") + name);
 }
 
@@ -663,29 +645,15 @@ void TestSslMethod() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = static_cast<char*>(VirtualAlloc(nullptr, bytes * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "guarded page allocation");
-        DWORD previous{};
-        Require(VirtualProtect(data + bytes, bytes, PAGE_NOACCESS, &previous) != 0, "guard page protection");
-#else
         bytes = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, bytes * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "guarded page mapping");
         data = static_cast<char*>(mapped);
         Require(mprotect(data + bytes, bytes, PROT_NONE) == 0, "guard page protection");
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes * 2);
-#endif
     }
 
     GuardedPage(const GuardedPage&) = delete;
@@ -952,13 +920,8 @@ void TestFileAndSocket() {
     Require(BIO_free_nid_postfix(closedBio) == 1, "free file BIO around the closed stream");
 
     int descriptors[2]{-1, -1};
-#ifdef _WIN32
-    Require(_pipe(descriptors, 4096, _O_BINARY) == 0, "create non-seekable guest file pipe");
-    std::FILE* writeOnly = _fdopen(descriptors[1], "wb");
-#else
     Require(::pipe(descriptors) == 0, "create non-seekable guest file pipe");
     std::FILE* writeOnly = ::fdopen(descriptors[1], "wb");
-#endif
     Require(writeOnly != nullptr, "wrap pipe writer in host stream");
     FileStream pipeStream(writeOnly);
     Bio* pipeBio = BIO_new_fp_nid_postfix(&pipeStream, 0);
@@ -973,11 +936,7 @@ void TestFileAndSocket() {
     Require(BIO_ctrl_nid_postfix(pipeBio, 1, 0, nullptr) == -1, "file reset preserves non-seekable stream failure");
     Require(BIO_free_nid_postfix(pipeBio) == 1, "free borrowed pipe BIO");
     Require(fclose_nid_postfix(&pipeStream) == 0, "close borrowed pipe writer");
-#ifdef _WIN32
-    Require(_close(descriptors[0]) == 0, "close pipe reader");
-#else
     Require(::close(descriptors[0]) == 0, "close pipe reader");
-#endif
 
     for (const int closeFlag : {0, 1}) {
         Bio* negative = BIO_new_socket_nid_postfix(-1, closeFlag);

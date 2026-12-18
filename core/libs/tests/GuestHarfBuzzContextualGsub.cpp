@@ -21,11 +21,7 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -36,11 +32,7 @@ static void Require(bool condition, std::source_location location = std::source_
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -823,13 +815,8 @@ int main(int argc, char** argv) try {
     Require(argc == 3);
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     Require(patched || std::strcmp(argv[2], "unpatched") == 0);
-#ifdef _WIN32
-    auto module = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     Api api{};
     api.shape = Import<decltype(api.shape)>(module, patched ? "dM3hP4y99rM" : "hb_shape_nid_postfix");
@@ -852,11 +839,7 @@ int main(int argc, char** argv) try {
     api.getLanguageTags = Import<decltype(api.getLanguageTags)>(module, patched ? "HH-sRSNiSaU" : "hb_ot_layout_script_get_language_tags_nid_postfix");
     api.findFeature = Import<decltype(api.findFeature)>(module, patched ? "qos3JIrKrDg" : "hb_ot_layout_language_find_feature_nid_postfix");
     Check(api);
-#ifdef _WIN32
-    Require(FreeLibrary(module) != 0);
-#else
     Require(dlclose(module) == 0);
-#endif
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;

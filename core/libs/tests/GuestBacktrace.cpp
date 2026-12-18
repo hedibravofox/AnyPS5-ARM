@@ -6,12 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#if defined(_WIN32)
-#include <windows.h>
-#include <filesystem>
-#else
 #include <dlfcn.h>
-#endif
 #include <string>
 #include <stdexcept>
 #include <typeinfo>
@@ -19,9 +14,6 @@
 
 extern "C" {
 
-#if defined(_WIN32)
-std::string BacktraceModulePath_nid_no_patch(HMODULE, std::size_t);
-#endif
 }
 
 namespace {
@@ -84,21 +76,10 @@ std::size_t Used(const std::vector<Record>& records) {
 }
 
 [[gnu::noinline]] void CheckBacktrace() {
-#if defined(_WIN32)
-    HMODULE handle = nullptr;
-    Require(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               reinterpret_cast<LPCSTR>(&CheckBacktrace), &handle) != 0 && handle != nullptr,
-            "GetModuleHandleExA of the test failed");
-    std::string executable = BacktraceModulePath_nid_no_patch(handle, 1);
-    const auto slash = executable.find_last_of("/\\");
-    Require(!executable.empty() && slash != std::string::npos, "BacktraceModulePath of the test failed");
-    executable.erase(0, slash + 1);
-#else
     Dl_info self{};
     Require(dladdr(reinterpret_cast<void*>(&CheckBacktrace), &self) != 0 && self.dli_fname != nullptr && self.dli_saddr != nullptr, "dladdr of the test failed");
     std::string executable = self.dli_fname;
     executable.erase(0, executable.find_last_of('/') + 1);
-#endif
 
     int count = -1;
     std::size_t size = 0;
@@ -117,16 +98,9 @@ std::size_t Used(const std::vector<Record>& records) {
     for (std::size_t index = size; index < buffer.size(); ++index) Require(buffer[index] == Fill, "Self wrote past the buffer size");
     for (const auto& record : records) Require(record.reserved == 0 && !record.module.empty(), "record has a nonzero reserved word or no module");
     Require(records.front().module == executable, "first frame is not in the calling module");
-#if defined(_WIN32)
-    const auto address = reinterpret_cast<std::uintptr_t>(handle) + records.front().offset;
-    const auto callerReturn = reinterpret_cast<std::uintptr_t>(handle) + records[1].offset;
-    Require(address > before && address < after, "first frame is not the caller");
-    Require(callerReturn == reinterpret_cast<std::uintptr_t>(__builtin_return_address(0)), "second frame is not the caller of CheckBacktrace");
-#else
     Dl_info caller{};
     const auto address = reinterpret_cast<std::uintptr_t>(self.dli_fbase) + records.front().offset;
     Require(dladdr(reinterpret_cast<void*>(address), &caller) != 0 && caller.dli_saddr == self.dli_saddr, "first frame is not the caller");
-#endif
 
     for (const int limit : {0, 1, 2}) {
         Require(sceLibcBacktraceGetBufferSize_nid_postfix(limit, &count, &size) == 0 && count == limit, "GetBufferSize ignored the frame limit");
@@ -191,25 +165,6 @@ void CheckUnreadableOutputs() {
     for (const auto byte : buffer) Require(byte == Fill, "Self modified buffer when count was unreadable");
 }
 
-#if defined(_WIN32)
-void CheckUnicodeModulePath() {
-    std::wstring source(32768, L'\0');
-    const auto length = GetModuleFileNameW(nullptr, source.data(), static_cast<DWORD>(source.size()));
-    Require(length != 0 && length < source.size(), "cannot locate test executable");
-    const auto directory = std::filesystem::temp_directory_path();
-    wchar_t name[MAX_PATH]{};
-    Require(GetTempFileNameW(directory.c_str(), L"\u96EA", 0, name) != 0, "cannot create temporary module name");
-    const bool copied = CopyFileW(source.c_str(), name, FALSE) != 0;
-    const auto module = copied ? LoadLibraryExW(name, nullptr, DONT_RESOLVE_DLL_REFERENCES) : nullptr;
-    const auto actual = module ? BacktraceModulePath_nid_no_patch(module, 1) : std::string{};
-    if (module) FreeLibrary(module);
-    DeleteFileW(name);
-    Require(module != nullptr, "cannot load temporary module");
-    const auto expected = std::filesystem::path(name).filename().u8string();
-    Require(actual.substr(actual.find_last_of("/\\") + 1) == std::string(expected.begin(), expected.end()),
-            "backtrace module name does not preserve Unicode");
-}
-#endif
 
 void CheckNullArguments() {
     int count = -1;
@@ -331,9 +286,6 @@ void CheckPersonalityEdgeCases() {
 }
 
 int main() {
-#if defined(_WIN32)
-    CheckUnicodeModulePath();
-#endif
     CheckNullArguments();
     CheckBacktrace();
     CheckUnreadableOutputs();

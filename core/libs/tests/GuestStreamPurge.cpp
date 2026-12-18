@@ -8,12 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <io.h>
-#include <fcntl.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -25,11 +20,7 @@ void Require(bool condition, const char* message) {
 }
 
 std::int64_t Position(std::FILE* stream) {
-#ifdef _WIN32
-    return ::_telli64(::_fileno(stream));
-#else
     return ::lseek(::fileno(stream), 0, SEEK_CUR);
-#endif
 }
 
 struct BufferedStream {
@@ -147,15 +138,9 @@ void CheckLineBuffered() {
 
 void CheckPipe() {
     int descriptors[2];
-#ifdef _WIN32
-    Require(::_pipe(descriptors, 4096, _O_BINARY) == 0, "create pipe");
-    auto* native = ::_fdopen(descriptors[0], "rb");
-    Require(::_write(descriptors[1], "abcdef", 6) == 6 && ::_close(descriptors[1]) == 0, "fill pipe and close writer");
-#else
     Require(::pipe(descriptors) == 0, "create pipe");
     auto* native = ::fdopen(descriptors[0], "rb");
     Require(::write(descriptors[1], "abcdef", 6) == 6 && ::close(descriptors[1]) == 0, "fill pipe and close writer");
-#endif
     Require(native != nullptr, "open pipe stream");
     std::array<char, 4096> buffer{};
     Require(std::setvbuf(native, buffer.data(), _IOFBF, buffer.size()) == 0, "buffer pipe input");

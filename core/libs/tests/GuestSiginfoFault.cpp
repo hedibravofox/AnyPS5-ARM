@@ -8,11 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #ifdef __linux__
 #include <chrono>
 #include <csignal>
@@ -132,33 +128,18 @@ static void* readOnlyPage = nullptr;
 static std::atomic<int> calls{0};
 
 static void MakeWritable(void* page) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, PageBytes, PAGE_READWRITE, &previous) != 0);
-#else
     Require(mprotect(page, PageBytes, PROT_READ | PROT_WRITE) == 0);
-#endif
 }
 
 static void* ReadOnlyPage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, PageBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, PageBytes, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return page;
 }
 
 static void* NoAccessPage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, PageBytes, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, PageBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return page;
 }
 

@@ -6,9 +6,6 @@
 #include <cstring>
 #include <vector>
 
-#ifdef _WIN32
-extern "C" void _cairo_mutex_initialize();
-#endif
 
 namespace CairoFontOptionsReference {
 
@@ -28,9 +25,6 @@ int Status(void* context) {
 
 std::vector<unsigned char> Render(const std::array<int, 4>* values, const std::uint64_t* indices,
     const double* positions, int count, int width, int height) {
-#ifdef _WIN32
-    _cairo_mutex_initialize();
-#endif
     cairo_surface_t* surface = aps5_cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
     cairo_t* context = aps5_cairo_create(surface);
     if (values) {

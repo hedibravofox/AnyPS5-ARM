@@ -13,12 +13,8 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -398,41 +394,23 @@ void Ulthreads() {
         std::size_t totalBytes = 0;
 
         explicit GuardedBuffer(const void* firstPageBytes, std::size_t size, bool twoPages, bool readOnlyFirstPage) {
-#ifdef _WIN32
-            SYSTEM_INFO sysInfo{};
-            GetSystemInfo(&sysInfo);
-            if (sysInfo.dwPageSize != 0) pageSize = sysInfo.dwPageSize;
-            totalBytes = twoPages ? pageSize * 2 : pageSize;
-            base = VirtualAlloc(nullptr, totalBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            CHECK(base != nullptr);
-#else
             const long sysPage = sysconf(_SC_PAGESIZE);
             if (sysPage > 0) pageSize = static_cast<std::size_t>(sysPage);
             totalBytes = twoPages ? pageSize * 2 : pageSize;
             base = mmap(nullptr, totalBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             CHECK(base != MAP_FAILED);
-#endif
             if (firstPageBytes != nullptr && size != 0) std::memcpy(base, firstPageBytes, size);
             if (readOnlyFirstPage) ProtectReadOnly(0);
         }
 
         void ProtectReadOnly(std::size_t pageIndex) {
             void* target = static_cast<std::uint8_t*>(base) + pageIndex * pageSize;
-#ifdef _WIN32
-            DWORD oldProtect = 0;
-            CHECK(VirtualProtect(target, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
             CHECK(mprotect(target, pageSize, PROT_READ) == 0);
-#endif
         }
 
         ~GuardedBuffer() {
             if (base == nullptr) return;
-#ifdef _WIN32
-            VirtualFree(base, 0, MEM_RELEASE);
-#else
             munmap(base, totalBytes);
-#endif
         }
     };
 

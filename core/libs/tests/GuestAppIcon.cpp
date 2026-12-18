@@ -93,11 +93,7 @@ void RunCase(const char* self, const char* mode, std::initializer_list<std::pair
         stream.write(content.data(), static_cast<std::streamsize>(content.size()));
     }
     const std::string arguments = "\"" + std::string(self) + "\" " + mode + " \"" + root.string() + "\"";
-#ifdef _WIN32
-    const std::string command = "\"" + arguments + "\"";
-#else
     const std::string command = arguments;
-#endif
     const int status = std::system(command.c_str());
     std::filesystem::remove_all(root);
     Require(status == 0);

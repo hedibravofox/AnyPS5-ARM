@@ -12,14 +12,7 @@
 #include <string>
 #include <system_error>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -29,11 +22,7 @@ static void Check(bool value, int line) {
 }
 #define Require(value) Check((value), __LINE__)
 static unsigned long CurrentProcessId() {
-#ifdef _WIN32
-    return GetCurrentProcessId();
-#else
     return static_cast<unsigned long>(getpid());
-#endif
 }
 static void RemoveDirectoryTree(const std::filesystem::path& path) {
     std::error_code error;
@@ -90,7 +79,6 @@ static void CheckOverrides(const std::string& directory, const std::string& path
     Require(std::filesystem::remove(alias));
 }
 int main() {
-#ifndef _WIN32
     const auto bundle = std::filesystem::absolute("host_bundle.pem");
     const std::string expected = "-----BEGIN CERTIFICATE-----\nMIIBAA==\n-----END CERTIFICATE-----\n"
                                  "-----BEGIN CERTIFICATE-----\r\nMIIBAg==\r\n-----END CERTIFICATE-----\r\n";
@@ -100,7 +88,6 @@ int main() {
                               "-----BEGIN RSA PRIVATE KEY-----\r\nmore-private-key-material\r\n-----END RSA PRIVATE KEY-----\r\n";
     { std::ofstream file(bundle, std::ios::binary | std::ios::trunc); file << input; }
     Require(setenv("SSL_CERT_FILE", bundle.c_str(), 1) == 0);
-#endif
     const std::string directory = std::string("/") + sceKernelGetFsSandboxRandomWord() + "/common/cert";
     const std::string path = directory + "/CA_LIST.cer";
     CheckOverrides(directory, path);
@@ -108,9 +95,7 @@ int main() {
     const auto begin = text.find("-----BEGIN CERTIFICATE-----");
     Require(begin != std::string::npos);
     Require(text.find("-----END CERTIFICATE-----", begin) != std::string::npos);
-#ifndef _WIN32
     Require(text == expected);
-#endif
     Require(ReadStream(path) == text);
     Require(ReadKernel("/system/common/cert/CA_LIST.cer") == text);
     Require(ReadStream("/system/common/cert/CA_LIST.cer") == text);
@@ -171,7 +156,6 @@ int main() {
     Require((std::filesystem::status(cached).permissions() & std::filesystem::perms::owner_write) == std::filesystem::perms::none);
     Require(std::filesystem::symlink_status(conflictTemp).type() == std::filesystem::file_type::not_found);
 
-#ifndef _WIN32
     std::filesystem::permissions(cached, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
     Require(std::filesystem::remove(cached));
     std::filesystem::create_symlink(originalRoot / "nonexistent_ca_target", conflictTemp);
@@ -196,6 +180,5 @@ int main() {
     Require(std::filesystem::is_regular_file(cached));
     Require((std::filesystem::status(cached).permissions() & std::filesystem::perms::owner_write) == std::filesystem::perms::none);
     Require(std::filesystem::symlink_status(conflictTemp).type() == std::filesystem::file_type::not_found);
-#endif
     return 0;
 }

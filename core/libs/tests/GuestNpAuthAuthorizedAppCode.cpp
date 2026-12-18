@@ -61,11 +61,7 @@ int main() {
     Require(sceNpAuthDeleteRequest(requestId) == 0);
     Require(sceNpAuthDeleteRequest(-1) == 0);
 
-#ifdef _WIN32
-    Require(_putenv("APS5_NET_DISCONNECTED=1") == 0);
-#else
     Require(setenv("APS5_NET_DISCONNECTED", "1", 1) == 0);
-#endif
     constexpr auto signedOut = static_cast<int>(0x80550006u);
     const auto offlineRequest = sceNpAuthCreateRequest();
     Require(offlineRequest > 0);

@@ -4,11 +4,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifndef _WIN32
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -80,7 +78,6 @@ void CheckUnexpectedInvocation() {
     _ZSt14set_unexpectedPFvvE_nid_postfix(nullptr);
 }
 
-#ifndef _WIN32
 void CheckUnexpectedTerminatesOnReturn() {
     const pid_t child = fork();
     Require(child >= 0, "fork failed");
@@ -94,16 +91,13 @@ void CheckUnexpectedTerminatesOnReturn() {
     Require(waitpid(child, &status, 0) == child, "waitpid failed");
     Require(WIFEXITED(status) && WEXITSTATUS(status) == 77, "returning unexpected handler falls through to terminate");
 }
-#endif
 
 }
 
 int main() {
     CheckUnexpectedHandlerLifecycle();
     CheckUnexpectedInvocation();
-#ifndef _WIN32
     CheckUnexpectedTerminatesOnReturn();
-#endif
     std::puts("libc internal unexpected tests passed");
     return 0;
 }

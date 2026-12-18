@@ -8,15 +8,8 @@
 #include <array>
 #include <cerrno>
 #include <cstddef>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -248,25 +241,6 @@ int main() {
     Require(sceSaveDataDialogGetStatus() == SAVE_DATA_DIALOG_STATUS_FINISHED, "older-SDK short buffer finishes immediately");
     Require(sceSaveDataDialogTerminate() == 0, "terminate older-SDK buffer dialog");
 
-#ifdef _WIN32
-    Require(sceSaveDataDialogInitialize() == 0, "re-initialize for boundary test");
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    if (pages != nullptr) {
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtect) != 0, "protect guard page");
-        auto* shortParam = reinterpret_cast<SaveDataDialogParamOlderSdk*>(pages + pageSize - sizeof(SaveDataDialogParamOlderSdk));
-        std::memset(shortParam, 0, sizeof(*shortParam));
-        shortParam->size = sizeof(SaveDataDialogParamOlderSdk);
-        shortParam->mode = 1;
-        Require(sceSaveDataDialogOpen(shortParam) == 0, "open with short older-SDK buffer at page boundary");
-        Require(sceSaveDataDialogGetStatus() == SAVE_DATA_DIALOG_STATUS_FINISHED, "short buffer at page boundary finishes");
-        Require(sceSaveDataDialogTerminate() == 0, "terminate short buffer at page boundary");
-        Require(VirtualFree(pages, 0, MEM_RELEASE) != 0, "free guarded pages");
-    }
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     if (pageSize > 0) {
         Require(sceSaveDataDialogInitialize() == 0, "re-initialize for boundary test");
@@ -283,7 +257,6 @@ int main() {
             Require(munmap(pages, static_cast<std::size_t>(pageSize) * 2) == 0, "unmap guarded pages");
         }
     }
-#endif
 
     Require(sceSaveDataDialogInitialize() == 0, "re-initialize for empty selection");
     SaveDataDialogParam emptySelectionParam{};
@@ -308,45 +281,20 @@ int main() {
         constexpr std::size_t kSpan = 2 * kBlock;
         auto* const watched = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(kSpan, kBlock));
         Require(watched != nullptr, "allocate watched savedata dialog pages");
-#ifdef _WIN32
-        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kSpan, nullptr);
-        Require(section != nullptr, "create watched savedata dialog section");
-        GuestArena::GuestArenaMap_nid_postfix(watched, kSpan, section, 0, PAGE_READWRITE);
-        CloseHandle(section);
-        const bool watchedWrites = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         GuestArena::GuestArenaCommit_nid_postfix(watched, kSpan, 0x04, kBlock);
         const bool watchedWrites = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(watched, kSpan);
         }
-#endif
         const auto collectDirty = [&](void* base, std::size_t bytes) -> bool {
             if (!watchedWrites) {
                 return true;
             }
-#ifdef _WIN32
-            bool any = false;
-            for (;;) {
-                std::array<void*, 64> pages{};
-                std::size_t count = pages.size();
-                Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(base), bytes, pages.data(), &count, true),
-                        "collect watched savedata dialog writes");
-                if (count != 0) {
-                    any = true;
-                }
-                if (count < pages.size()) {
-                    break;
-                }
-            }
-            return any;
-#else
             bool dirty = false;
             Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(base), bytes,
                 [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty),
                 "collect watched savedata dialog writes");
             return dirty;
-#endif
         };
         auto* const watchedResult = reinterpret_cast<SaveDataDialogResult*>(watched);
         auto* const watchedDir = reinterpret_cast<SaveDataDirName*>(watched + kBlock);
@@ -356,11 +304,6 @@ int main() {
         if (watchedWrites) {
             static_cast<void>(collectDirty(watched, kSpan));
             Require(!collectDirty(watched, kSpan), "clear watched savedata dialog writes");
-#ifdef _WIN32
-            MEMORY_BASIC_INFORMATION mbi{};
-            Require(VirtualQuery(watchedResult, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY, "arm watched result page");
-            Require(VirtualQuery(watchedDir, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY, "arm watched dir page");
-#endif
         }
         errno = 71;
         Require(sceSaveDataDialogGetResult(watchedResult) == 0, "get result into write-watched result and dir_name");
@@ -378,11 +321,9 @@ int main() {
         Require(errno == 71, "read-only dir_name preserved errno");
         Require(roDirResult.mode == 0 && roDirResult.result == 0 && roDirResult.button_id == 0 && roDirResult.user_data == nullptr, "read-only dir_name leaves result unmutated");
         GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(watchedDir), kBlock, 0x04);
-#ifndef _WIN32
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(watched, kSpan);
         }
-#endif
         GuestArena::GuestArenaReset_nid_postfix(watched, kSpan);
         GuestArena::GuestArenaRelease_nid_postfix(watched, kSpan);
     }

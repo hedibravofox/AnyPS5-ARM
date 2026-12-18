@@ -13,17 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <io.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -101,27 +92,14 @@ void ResetOverflowState(int result, FileStream* stream, const char* payload, std
 }
 
 void ReplaceWithReadOnlyDescriptor(FileStream& stream) {
-#ifdef _WIN32
-    const int descriptor = ::_open("NUL", _O_RDONLY | _O_BINARY);
-    Require(descriptor >= 0 && ::_dup2(descriptor, ::_fileno(stream.GetHandle())) == 0,
-        "stream descriptor replaced with read-only descriptor");
-    Require(::_close(descriptor) == 0, "spare descriptor closed");
-#else
     const int descriptor = ::open("/dev/null", O_RDONLY);
     Require(descriptor >= 0 && ::dup2(descriptor, ::fileno(stream.GetHandle())) >= 0,
         "stream descriptor replaced with read-only descriptor");
     Require(::close(descriptor) == 0, "spare descriptor closed");
-#endif
 }
 
 long ReadDescriptorFromStart(FileStream& stream, char* buffer, std::size_t bytes) {
-#ifdef _WIN32
-    const int fd = ::_fileno(stream.GetHandle());
-    if (::_lseeki64(fd, 0, SEEK_SET) < 0) return -1;
-    return ::_read(fd, buffer, static_cast<unsigned>(bytes));
-#else
     return static_cast<long>(::pread(::fileno(stream.GetHandle()), buffer, bytes, 0));
-#endif
 }
 
 void CheckSyncClosedFile() {
@@ -222,16 +200,6 @@ struct GuardedPages {
     std::size_t pageSize = 4096;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr, "VirtualAlloc guarded pages");
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, PAGE_READONLY, &previous) != 0, "VirtualProtect read-only");
-        Require(VirtualProtect(base + pageSize * 2, pageSize, PAGE_NOACCESS, &previous) != 0, "VirtualProtect guard");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         pageSize = size > 0 ? static_cast<std::size_t>(size) : 4096;
         void* mapped = mmap(nullptr, pageSize * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -239,16 +207,11 @@ struct GuardedPages {
         base = static_cast<unsigned char*>(mapped);
         Require(mprotect(base, pageSize, PROT_READ) == 0, "mprotect read-only");
         Require(mprotect(base + pageSize * 2, pageSize, PROT_NONE) == 0, "mprotect guard");
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 3);
-#endif
     }
 
     unsigned char* ReadOnly() const { return base; }

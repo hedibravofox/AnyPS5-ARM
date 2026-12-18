@@ -7,15 +7,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -260,16 +253,10 @@ void RequiresRuntimeErrorKeepingErrno(TCall call, const char* message) {
 }
 
 void GuestPointers() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* base = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(base != nullptr, "allocate guest pointer pages");
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* mapping = mmap(nullptr, pageSize * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate guest pointer pages");
     auto* base = static_cast<char*>(mapping);
-#endif
     char* pages = base + pageSize;
     char* guard = pages + pageSize;
     char* readOnly = pages + pageSize * 2;
@@ -277,14 +264,8 @@ void GuestPointers() {
     std::memcpy(readOnly, &failing, sizeof(failing));
     std::memset(readOnly + 8, 0, 8);
     std::memcpy(readOnly + 16, "\xf0\x9f\x98\x80", 4);
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(guard, pageSize, PAGE_NOACCESS, &oldProtect) != 0, "protect guard page");
-    Require(VirtualProtect(readOnly, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect read-only page");
-#else
     Require(mprotect(guard, pageSize, PROT_NONE) == 0, "protect guard page");
     Require(mprotect(readOnly, pageSize, PROT_READ) == 0, "protect read-only page");
-#endif
     auto* readOnlyFailing = reinterpret_cast<std::int32_t*>(readOnly);
     auto* readOnlyZero = reinterpret_cast<std::int32_t*>(readOnly + 8);
     auto* readOnlyIterator = reinterpret_cast<UCharIterator*>(readOnly + 8);
@@ -371,11 +352,7 @@ void GuestPointers() {
     uiter_setUTF8_nid_postfix(&noop, nullptr, 0);
     RequiresRuntimeErrorKeepingErrno([&] { noop.setState(&noop, 0, unmappedError); }, "unwritable noop error throws and keeps errno");
 
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, pageSize * 4);
-#endif
 }
 
 }

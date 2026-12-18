@@ -1,9 +1,7 @@
 #include "prx/libSceVdecCore/include/Api.hpp"
 #include "prx/libSceVdecCore/include/Decoder.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "H264Fixture.hpp"
 
 #include <algorithm>
@@ -16,13 +14,9 @@
 #include <cstring>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -50,13 +44,7 @@ void Require(bool condition, const char* message) {
 }
 
 void* Resolve(const char* name) {
-#ifdef _WIN32
-    const HMODULE module = GetModuleHandleA("libSceVdecCore.prx");
-    Require(module != nullptr, "library module");
-    return reinterpret_cast<void*>(GetProcAddress(module, name));
-#else
     return dlsym(RTLD_DEFAULT, name);
-#endif
 }
 
 VdecCoreConfigInfo Config(std::int32_t width, std::int32_t height, std::int32_t horizontalAlign, std::int32_t dpb) {
@@ -576,23 +564,12 @@ void VdecOutputHostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 void CheckGetDecodeOutputHostWrite() {
-#ifdef _WIN32
-    SYSTEM_INFO info {};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-    void* rwPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    void* roPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(rwPage != nullptr && roPage != nullptr, "allocate vdec host-write test pages");
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect readonly vdec page");
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* rwPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     void* roPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(rwPage != MAP_FAILED && roPage != MAP_FAILED, "allocate vdec host-write test pages");
     Require(mprotect(roPage, pageSize, PROT_READ) == 0, "protect readonly vdec page");
-#endif
     void* decoder = CreateAvc(100);
     auto* rwOutput = static_cast<VdecCoreOutputInfo*>(rwPage);
     auto* roOutput = static_cast<VdecCoreOutputInfo*>(roPage);
@@ -617,7 +594,6 @@ void CheckGetDecodeOutputHostWrite() {
     Require(rwOutput->frameWidth == 100 && rwOutput->pictureCount == 0, "empty queue output written");
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(rwPage, pageSize);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(rwPage), pageSize)) {
@@ -633,10 +609,6 @@ void CheckGetDecodeOutputHostWrite() {
     }
     munmap(rwPage, pageSize);
     munmap(roPage, pageSize);
-#else
-    VirtualFree(rwPage, 0, MEM_RELEASE);
-    VirtualFree(roPage, 0, MEM_RELEASE);
-#endif
     Require(sceVdecCoreDeleteDecoder(decoder) == 0, "delete host-write decoder");
 }
 

@@ -6,12 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -26,29 +22,14 @@ void Require(bool condition, int line) {
 class Pages {
 public:
     explicit Pages(std::size_t minimum) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-#else
         const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
         size = ((minimum + page - 1) / page) * page;
-#ifdef _WIN32
-        data = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Check(data);
-#else
         data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Check(data != MAP_FAILED);
-#endif
     }
 
     ~Pages() {
-#ifdef _WIN32
-        Check(VirtualFree(data, 0, MEM_RELEASE) != 0);
-#else
         Check(munmap(data, size) == 0);
-#endif
     }
 
     void ReadOnly() { Protect(false); }
@@ -59,12 +40,7 @@ public:
 
 private:
     void Protect(bool writable) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Check(VirtualProtect(data, size, writable ? PAGE_READWRITE : PAGE_READONLY, &previous) != 0);
-#else
         Check(mprotect(data, size, writable ? PROT_READ | PROT_WRITE : PROT_READ) == 0);
-#endif
     }
 };
 

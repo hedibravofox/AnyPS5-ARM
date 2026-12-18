@@ -13,15 +13,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -36,15 +29,9 @@ void Require(bool condition, std::source_location location = std::source_locatio
 }
 
 std::size_t HostPageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return static_cast<std::size_t>(info.dwPageSize);
-#else
     const long size = ::sysconf(_SC_PAGESIZE);
     Require(size > 0);
     return static_cast<std::size_t>(size);
-#endif
 }
 
 struct GuardedPages {
@@ -52,26 +39,15 @@ struct GuardedPages {
     std::size_t pageSize = 0;
 
     GuardedPages() : pageSize(HostPageSize()) {
-#ifdef _WIN32
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(base != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) != FALSE);
-#else
         void* mapped = ::mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<std::uint8_t*>(mapped);
         Require(::mprotect(base + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         ::munmap(base, pageSize * 2);
-#endif
     }
 
     GuardedPages(const GuardedPages&) = delete;
@@ -83,28 +59,16 @@ struct ReadOnlyPage {
     std::size_t pageSize = 0;
 
     ReadOnlyPage() : pageSize(HostPageSize()) {
-#ifdef _WIN32
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(base != nullptr);
-        std::memset(base, static_cast<unsigned char>(OutputSentinel), pageSize);
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, PAGE_READONLY, &previous) != FALSE);
-#else
         void* mapped = ::mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<std::uint8_t*>(mapped);
         std::memset(base, static_cast<unsigned char>(OutputSentinel), pageSize);
         Require(::mprotect(base, pageSize, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         ::munmap(base, pageSize);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;

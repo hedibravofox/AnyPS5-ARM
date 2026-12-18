@@ -6,12 +6,8 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -20,11 +16,7 @@ void Require(bool condition) {
 }
 
 unsigned long ProcessId() {
-#ifdef _WIN32
-    return GetCurrentProcessId();
-#else
     return static_cast<unsigned long>(getpid());
-#endif
 }
 
 class ScopedWorkDir {
@@ -52,48 +44,24 @@ private:
 class GuardedPages {
 public:
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         pageSize = static_cast<std::size_t>(size);
         memory = static_cast<char*>(mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 2 * pageSize);
-#endif
     }
 
     void ProtectFirstReadOnly() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, pageSize, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(memory, pageSize, PROT_READ) == 0);
-#endif
     }
 
     void ProtectFirstReadWrite() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, pageSize, PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(memory, pageSize, PROT_READ | PROT_WRITE) == 0);
-#endif
     }
 
     char* FirstPage() const { return memory; }

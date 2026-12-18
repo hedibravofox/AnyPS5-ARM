@@ -4,12 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool condition, int line) {
     if (condition) return;
@@ -92,24 +87,12 @@ struct Region {
 
 Region MapAbutting() {
     Region region{};
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    region.pageSize = info.dwPageSize;
-    auto* base = static_cast<unsigned char*>(
-        VirtualAlloc(nullptr, region.pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(base != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(base + region.pageSize, region.pageSize, PAGE_NOACCESS, &previous) != 0);
-    region.memory = base;
-#else
     region.pageSize = 4096;
     auto* base = static_cast<unsigned char*>(
         mmap(nullptr, region.pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(base != MAP_FAILED);
     Require(mprotect(base + region.pageSize, region.pageSize, PROT_NONE) == 0);
     region.memory = base;
-#endif
     region.table = reinterpret_cast<Table*>(static_cast<unsigned char*>(region.memory) + region.pageSize - 0x50);
     return region;
 }

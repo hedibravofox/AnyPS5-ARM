@@ -46,11 +46,7 @@ int main() {
     Write(update / "data" / "level2.pak", "patched level 2");
     Write(update / "data" / "new" / "level3.pak", "new level 3");
     Write(update / "sce_module" / "libgame.prx", "raw update module");
-#ifdef _WIN32
-    Require(_putenv_s("ANYPS5_UPDATE_DIR", update.string().c_str()) == 0);
-#else
     Require(::setenv("ANYPS5_UPDATE_DIR", update.c_str(), 1) == 0);
-#endif
     std::filesystem::current_path(directory / "game");
 
     // The update's files take the place of the game's; the rest still comes from the game.

@@ -17,16 +17,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#ifndef _WIN32
 #include <sys/resource.h>
-#endif
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -50,13 +44,7 @@ void RequireThrows(TCall call, const char* message) {
 }
 
 void* Resolve(const char* name) {
-#ifdef _WIN32
-    const HMODULE module = GetModuleHandleA("libSceAudioPropagation.prx");
-    Require(module != nullptr, "library module");
-    return reinterpret_cast<void*>(GetProcAddress(module, name));
-#else
     return dlsym(RTLD_DEFAULT, name);
-#endif
 }
 
 AudioPropagationSystemMemory Memory() {
@@ -81,11 +69,7 @@ struct ReportProbe {
     double floatingArgument = 0.0;
 };
 
-#ifdef _WIN32
-using TestVaList = __builtin_sysv_va_list;
-#else
 using TestVaList = std::va_list;
-#endif
 
 static_assert(sizeof(TestVaList) == sizeof(AudioPropagation::ReportArguments));
 
@@ -296,19 +280,15 @@ int main() {
     errno = 71;
     RequireThrows<std::invalid_argument>([&] { sceAudioPropagationSystemSetAttributes(system, unreadable, 1); }, "system attributes from an unreadable array");
     Require(errno == 71, "unreadable system attributes changed errno");
-#ifndef _WIN32
     rusage before{};
     getrusage(RUSAGE_SELF, &before);
-#endif
     RequireThrows<std::invalid_argument>([&] { sceAudioPropagationSystemSetAttributes(system, unreadable, 0x10000000u); }, "a huge count from an unreadable array");
-#ifndef _WIN32
     rusage after{};
     getrusage(RUSAGE_SELF, &after);
 #ifdef __APPLE__
     Require(after.ru_maxrss - before.ru_maxrss < 64 * 1024 * 1024, "a huge attribute count sized a buffer before reading");
 #else
     Require(after.ru_maxrss - before.ru_maxrss < 64 * 1024, "a huge attribute count sized a buffer before reading");
-#endif
 #endif
 
     std::uint8_t materialBytes[AudioPropagation::MaterialSize]{};

@@ -12,15 +12,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -32,15 +25,6 @@ void Require(bool condition, const char* message) {
 }
 
 char* GuardedPageEnd() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* memory = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr, "the guarded page was not allocated");
-    DWORD previous;
-    Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "the guard page was not protected");
-#else
     const long nativePageSize = sysconf(_SC_PAGESIZE);
     Require(nativePageSize > 0, "the page size is unknown");
     const std::size_t pageSize = static_cast<std::size_t>(nativePageSize);
@@ -48,7 +32,6 @@ char* GuardedPageEnd() {
     Require(allocation != MAP_FAILED, "the guarded page was not mapped");
     auto* memory = static_cast<char*>(allocation);
     Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0, "the guard page was not protected");
-#endif
     return memory + pageSize;
 }
 

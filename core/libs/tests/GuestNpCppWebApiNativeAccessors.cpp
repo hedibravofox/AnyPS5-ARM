@@ -5,12 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 void Require(bool condition, const char* message) {
@@ -78,18 +74,6 @@ void Check(const Method& method, std::uint8_t* first, std::size_t count, std::ui
 class ProtectedElements {
 public:
     ProtectedElements() {
-#ifdef _WIN32
-        size = 4096;
-        memory = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr, "cannot allocate element page");
-        std::memset(memory, 0, size);
-        DWORD previous = 0;
-        if (!VirtualProtect(memory, size, PAGE_NOACCESS, &previous)) {
-            VirtualFree(memory, 0, MEM_RELEASE);
-            memory = nullptr;
-            throw std::runtime_error("cannot protect element page");
-        }
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "cannot get page size");
         size = static_cast<std::size_t>(pageSize);
@@ -101,15 +85,10 @@ public:
             memory = nullptr;
             throw std::runtime_error("cannot protect element page");
         }
-#endif
     }
 
     ~ProtectedElements() {
-#ifdef _WIN32
-        if (memory != nullptr) VirtualFree(memory, 0, MEM_RELEASE);
-#else
         if (memory != nullptr) munmap(memory, size);
-#endif
     }
 
     void* Data() const { return memory; }

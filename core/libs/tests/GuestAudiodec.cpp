@@ -11,15 +11,8 @@
 #include <stdexcept>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #if defined(__linux__)
 #include <fcntl.h>
@@ -520,27 +513,14 @@ class GuardedPage {
     std::size_t size = 0;
 public:
     GuardedPage() {
-#if defined(_WIN32)
-        SYSTEM_INFO system{};
-        GetSystemInfo(&system);
-        size = system.dwPageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        DWORD previous = 0;
-        Require(base != nullptr && VirtualProtect(base + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapping = mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED);
         base = static_cast<std::uint8_t*>(mapping);
         Require(mprotect(base + size, size, PROT_NONE) == 0);
-#endif
     }
     ~GuardedPage() {
-#if defined(_WIN32)
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size * 2);
-#endif
     }
     std::size_t Size() const { return size; }
     const std::uint8_t* Place(const std::uint8_t* data, std::size_t length) {

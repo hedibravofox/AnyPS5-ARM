@@ -11,18 +11,8 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 struct Case {
     const char* pattern;
@@ -187,39 +177,22 @@ int main() {
         std::size_t pageCount = 0;
 
         explicit MappedPages(std::size_t count) : pageCount(count) {
-#ifdef _WIN32
-            SYSTEM_INFO info{};
-            GetSystemInfo(&info);
-            pageSize = info.dwPageSize != 0 ? static_cast<std::size_t>(info.dwPageSize) : static_cast<std::size_t>(4096);
-            data = static_cast<char*>(VirtualAlloc(nullptr, pageSize * pageCount, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-            Require(data != nullptr);
-#else
             const long value = ::sysconf(_SC_PAGESIZE);
             Require(value > 0);
             pageSize = static_cast<std::size_t>(value);
             void* mapping = ::mmap(nullptr, pageSize * pageCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(mapping != MAP_FAILED);
             data = static_cast<char*>(mapping);
-#endif
         }
 
         ~MappedPages() {
             if (data == nullptr) return;
-#ifdef _WIN32
-            VirtualFree(data, 0, MEM_RELEASE);
-#else
             ::munmap(data, pageSize * pageCount);
-#endif
         }
 
         void ProtectNoAccess(std::size_t pageIndex) {
             Require(pageIndex < pageCount);
-#ifdef _WIN32
-            DWORD previous = 0;
-            Require(VirtualProtect(data + pageIndex * pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
             Require(::mprotect(data + pageIndex * pageSize, pageSize, PROT_NONE) == 0);
-#endif
         }
 
         MappedPages(const MappedPages&) = delete;

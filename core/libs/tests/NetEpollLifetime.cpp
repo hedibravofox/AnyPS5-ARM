@@ -1,19 +1,8 @@
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-static int InterceptPoll(WSAPOLLFD* descriptors, ULONG count, INT timeout);
-#define WSAPoll InterceptPoll
-#else
 #include <poll.h>
 static int InterceptPoll(pollfd* descriptors, nfds_t count, int timeout);
 #define poll InterceptPoll
-#endif
 #include "../prx/libSceNet/Export.cpp"
-#ifdef _WIN32
-#undef WSAPoll
-#else
 #undef poll
-#endif
 #include <future>
 #include <source_location>
 
@@ -31,13 +20,8 @@ struct PollGate {
 
 static std::atomic<PollGate*> pollGate{nullptr};
 
-#ifdef _WIN32
-static int InterceptPoll(WSAPOLLFD* descriptors, ULONG count, INT timeout) {
-    const int result = ::WSAPoll(descriptors, count, timeout);
-#else
 static int InterceptPoll(pollfd* descriptors, nfds_t count, int timeout) {
     const int result = ::poll(descriptors, count, timeout);
-#endif
     if (auto* gate = pollGate.exchange(nullptr)) {
         gate->result = result;
         gate->arrived.set_value();
@@ -48,15 +32,11 @@ static int InterceptPoll(pollfd* descriptors, nfds_t count, int timeout) {
 
 class ReuseSlot {
 public:
-#ifndef _WIN32
     ReuseSlot() : descriptor(::open("/dev/null", O_RDONLY | O_CLOEXEC)) { Require(descriptor >= 0); }
     ~ReuseSlot() { if (descriptor >= 0) ::close(descriptor); }
     void Release() { Require(::close(descriptor) == 0); descriptor = -1; }
 private:
     int descriptor;
-#else
-    void Release() {}
-#endif
 };
 
 static constexpr std::uint64_t OldData = 0x123456789abcdef0;

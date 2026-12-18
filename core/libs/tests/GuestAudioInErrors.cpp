@@ -13,12 +13,8 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -52,11 +48,7 @@ void Require(bool condition, std::source_location location = std::source_locatio
 }
 
 void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 template <typename Call>
@@ -72,16 +64,6 @@ bool Throws(Call call) {
 class GuardPage {
 public:
     GuardPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 3 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-        Require(VirtualProtect(memory + 2 * page, page, PAGE_READONLY, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         page = static_cast<std::size_t>(size);
@@ -89,15 +71,10 @@ public:
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + page, page, PROT_NONE) == 0);
         Require(mprotect(memory + 2 * page, page, PROT_READ) == 0);
-#endif
     }
 
     ~GuardPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 3 * page);
-#endif
     }
 
     GuardPage(const GuardPage&) = delete;

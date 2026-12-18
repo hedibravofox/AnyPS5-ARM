@@ -15,12 +15,8 @@
 #include <thread>
 #include <memory>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static constexpr int CANCEL_ENABLE = 0;
 static constexpr int CANCEL_DISABLE = 1;
@@ -338,17 +334,9 @@ static void DestroyedSignaledCondition(ConditionWaitMode mode, bool recursive, b
     SignaledCondition context;
     context.mode = mode;
     context.cancellationDisabled = cancellationDisabled;
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const auto bytes = static_cast<std::size_t>(system.dwPageSize);
-    context.slot = static_cast<PthreadCond*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(context.slot != nullptr);
-#else
     const auto bytes = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     context.slot = static_cast<PthreadCond*>(mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(context.slot != MAP_FAILED);
-#endif
     *context.slot = nullptr;
     InitializeSignaledCondition(context, recursive);
     const std::weak_ptr<TimedWait::Condition> retained = (*context.slot)->_cv;
@@ -364,11 +352,7 @@ static void DestroyedSignaledCondition(ConditionWaitMode mode, bool recursive, b
     Require(!ConditionRegistered(thread));
     Require(scePthreadCondDestroy(context.slot) == 0);
     Require(!retained.expired());
-#ifdef _WIN32
-    Require(VirtualFree(context.slot, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(context.slot, bytes) == 0);
-#endif
     if (cancel) Require(scePthreadCancel(thread) == 0);
     Require(scePthreadMutexUnlock(&context.mutex) == 0);
     Join(thread, cancel && !cancellationDisabled ? CANCELED : nullptr);

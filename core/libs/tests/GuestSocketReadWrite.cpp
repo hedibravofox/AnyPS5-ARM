@@ -10,9 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifndef _WIN32
 #include <csignal>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -35,9 +33,7 @@ static bool Readable(int descriptor, short accepted = In) {
 }
 
 int main() {
-#ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
-#endif
     const int listener = socket_nid_postfix(2, 1, 0);
     Require(listener >= 0);
     std::array<std::uint8_t, 16> address{16, 2, 0, 0, 127, 0, 0, 1};

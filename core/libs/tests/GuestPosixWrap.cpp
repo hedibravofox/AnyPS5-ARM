@@ -38,7 +38,6 @@ void Require(bool condition, std::source_location location = std::source_locatio
     }
 }
 
-#ifndef _WIN32
 std::string CapturedLog;
 
 int CaptureLogLine(std::FILE*, const char* text, std::size_t length) {
@@ -46,7 +45,6 @@ int CaptureLogLine(std::FILE*, const char* text, std::size_t length) {
     *__error_nid_postfix() = 73;
     return 0;
 }
-#endif
 
 bool Fails(std::int64_t result, int error) {
     return result == -1 && *__error_nid_postfix() == error;
@@ -168,17 +166,13 @@ void TestMmapNpEnomem(const std::string& path) {
     Require(descriptor >= 0);
     void* mapped = mmap_np(nullptr, 16384, 1, 1, descriptor, 0, nullptr);
     Require(mapped != reinterpret_cast<void*>(-1));
-#ifndef _WIN32
     CapturedLog.clear();
     LogSink().store(&CaptureLogLine, std::memory_order_release);
-#endif
     *__error_nid_postfix() = 0;
     void* conflicting = mmap_np(mapped, 16384, 1, 0x91, descriptor, 0, nullptr);
     const int error = *__error_nid_postfix();
-#ifndef _WIN32
     LogSink().store(nullptr, std::memory_order_release);
     Require(CapturedLog.find("sceKernelDebugRaiseException c1=0xa0020405 c2=0x00000000") != std::string::npos);
-#endif
     Require(conflicting == reinterpret_cast<void*>(-1) && error == Enomem);
     Require(static_cast<const char*>(mapped)[16383] == 'p');
     Require(munmap_nid_postfix(mapped, 16384) == 0);

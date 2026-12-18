@@ -15,12 +15,7 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <winioctl.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -152,7 +147,6 @@ void TestRejectsBadArguments() {
     Require(thrown);
 }
 
-#ifndef _WIN32
 void TestSymlinks(const std::filesystem::path& root) {
     std::filesystem::create_symlink(root / "a.txt", root / "link");
     std::filesystem::create_symlink(root / "missing.txt", root / "dangling");
@@ -169,7 +163,6 @@ void TestSymlinks(const std::filesystem::path& root) {
     Require(physical.at("/anyps5-nftw-test/link").first == FtwSl);
     Require(physical.at("/anyps5-nftw-test/dangling").first == FtwSl);
 }
-#endif
 
 }
 
@@ -269,46 +262,11 @@ void TestMountWithinOneFilesystem() {
 }
 
 void DirectoryLink(const std::filesystem::path& link, const std::filesystem::path& target) {
-#ifdef _WIN32
-    Require(std::filesystem::create_directory(link));
-    const auto printName = std::filesystem::absolute(target).make_preferred().wstring();
-    const auto substituteName = L"\\??\\" + printName;
-    struct MountPoint {
-        ULONG tag;
-        USHORT dataLength;
-        USHORT reserved;
-        USHORT substituteOffset;
-        USHORT substituteLength;
-        USHORT printOffset;
-        USHORT printLength;
-        wchar_t names[2048];
-    } data{};
-    Require(substituteName.size() + printName.size() + 2 <= std::size(data.names));
-    data.tag = IO_REPARSE_TAG_MOUNT_POINT;
-    data.substituteLength = static_cast<USHORT>(substituteName.size() * sizeof(wchar_t));
-    data.printOffset = static_cast<USHORT>((substituteName.size() + 1) * sizeof(wchar_t));
-    data.printLength = static_cast<USHORT>(printName.size() * sizeof(wchar_t));
-    data.dataLength = static_cast<USHORT>(8 + data.printOffset + data.printLength + sizeof(wchar_t));
-    std::memcpy(data.names, substituteName.c_str(), data.substituteLength + sizeof(wchar_t));
-    std::memcpy(reinterpret_cast<char*>(data.names) + data.printOffset, printName.c_str(), data.printLength + sizeof(wchar_t));
-    const auto handle = CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    Require(handle != INVALID_HANDLE_VALUE);
-    DWORD returned = 0;
-    const auto result = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, &data, 8 + data.dataLength, nullptr, 0, &returned, nullptr);
-    Require(CloseHandle(handle) != 0);
-    Require(result != 0);
-#else
     std::filesystem::create_directory_symlink(target, link);
-#endif
 }
 
 void RemoveDirectoryLink(const std::filesystem::path& link) {
-#ifdef _WIN32
-    Require(RemoveDirectoryW(link.c_str()) != 0);
-#else
     Require(std::filesystem::remove(link));
-#endif
 }
 
 void TestPhysicalFollowsRootLink(const std::filesystem::path& root) {
@@ -374,15 +332,11 @@ int main() {
         TestChangeDirectory(inside);
         Require(std::filesystem::remove_all(tree) > 0);
     }
-#ifndef _WIN32
     TestSymlinks(root);
-#endif
-#ifndef _WIN32
     std::filesystem::create_symlink(root, root / "d" / "loop");
     g_records.clear();
     Require(nftw_nid_postfix("/anyps5-nftw-test", Recorder, 4, 0) == 0);
     for (const Record& record : g_records) Require(record.path.find("/loop") == std::string::npos);
-#endif
 
     RemovePathAlias_nid_no_patch("/anyps5-nftw-test");
     Require(std::filesystem::remove_all(root) > 0);

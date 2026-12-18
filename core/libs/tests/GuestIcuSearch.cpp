@@ -20,7 +20,6 @@ U_CAPI int32_t U_EXPORT2 u_strcmpCodePointOrder(const UChar* s1, const UChar* s2
 U_CAPI int32_t U_EXPORT2 u_strncmpCodePointOrder(const UChar* s1, const UChar* s2, int32_t n);
 
 
-#ifndef _WIN32
 std::size_t hostAllocationLimit = SIZE_MAX;
 void* operator new(std::size_t bytes) {
     if (bytes > hostAllocationLimit) {
@@ -40,17 +39,12 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
 void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-#endif
 
 template<typename TCall>
 void Capped(TCall call) {
-#ifndef _WIN32
     hostAllocationLimit = 1 << 20;
-#endif
     call();
-#ifndef _WIN32
     hostAllocationLimit = SIZE_MAX;
-#endif
 }
 
 namespace {
@@ -129,18 +123,6 @@ void MappedMemory() {
         Require(u_memmove_nid_postfix(data + 7, data + unitsPerPage, count) == data + 7);
         Require(u_memset_nid_postfix(data + 7, 0xffff, count) == data + 7);
     }
-#ifdef _WIN32
-    for (const auto offset : {std::size_t{7}, unitsPerPage - 2}) {
-        {
-            GuestArena::HostWrite access(data + offset, 4 * sizeof(char16_t));
-            Require(!access.Open());
-        }
-        Throws([&] { u_memmove_nid_postfix(data + offset, data + unitsPerPage + 40, 4); });
-        Require(std::equal(expected.begin(), expected.end(), data));
-        Throws([&] { u_memset_nid_postfix(data + offset, 0xffff, 4); });
-        Require(std::equal(expected.begin(), expected.end(), data));
-    }
-#endif
     Require(std::equal(expected.begin(), expected.end(), data));
     Require(sceKernelMprotect(mapping, page, 3) == 0);
     Require(u_memset_nid_postfix(data + 7, 0xffff, 4) == data + 7);

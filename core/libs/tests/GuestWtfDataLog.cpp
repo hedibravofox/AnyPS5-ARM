@@ -5,9 +5,7 @@
 #include "prx/libc/include/FileStream.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 
 #include <array>
@@ -26,20 +24,9 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#ifdef _WIN32
-#include <io.h>
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -121,19 +108,10 @@ void FlushStream(PrintStream* stream) {
 }
 
 void APS5_VABI Print(PrintStream* stream, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     Entry<Vprintf>(stream, 2)(stream, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
 }
 
 std::string ReadAll(const std::filesystem::path& path) {
@@ -156,15 +134,9 @@ FilePrintStream* Open(const char* name) {
 }
 
 bool HostDescriptorClosed(int descriptor, const std::filesystem::path& path) {
-#ifdef _WIN32
-    static_cast<void>(descriptor);
-    std::error_code error;
-    return std::filesystem::remove(path, error);
-#else
     static_cast<void>(path);
     errno = 0;
     return ::fcntl(descriptor, F_GETFD) == -1 && errno == EBADF;
-#endif
 }
 
 template <typename TCall>
@@ -189,18 +161,10 @@ bool ThrowsInvalidArgument(TCall call) {
 
 template <typename TValue>
 TValue* ReadOnlyCopy(const TValue& value) {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, sizeof(value), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr, "read-only page allocation");
-    std::memcpy(page, &value, sizeof(value));
-    DWORD previous = 0;
-    Require(VirtualProtect(page, sizeof(value), PAGE_READONLY, &previous) != 0, "read-only page protection");
-#else
     void* page = mmap(nullptr, sizeof(value), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED, "read-only page allocation");
     std::memcpy(page, &value, sizeof(value));
     Require(mprotect(page, sizeof(value), PROT_READ) == 0, "read-only page protection");
-#endif
     return static_cast<TValue*>(page);
 }
 
@@ -217,26 +181,14 @@ void CheckVtableLayout() {
 
 std::string CaptureStdout(const std::filesystem::path& path, void (*print)()) {
     std::fflush(stdout);
-#ifdef _WIN32
-    const int saved = ::_dup(::_fileno(stdout));
-    std::FILE* capture = std::fopen(path.string().c_str(), "wb");
-    Require(saved >= 0 && capture != nullptr, "stdout capture setup");
-    Require(::_dup2(::_fileno(capture), ::_fileno(stdout)) == 0, "redirect stdout");
-#else
     const int saved = ::dup(::fileno(stdout));
     std::FILE* capture = std::fopen(path.string().c_str(), "wb");
     Require(saved >= 0 && capture != nullptr, "stdout capture setup");
     Require(::dup2(::fileno(capture), ::fileno(stdout)) >= 0, "redirect stdout");
-#endif
     print();
     std::fflush(stdout);
-#ifdef _WIN32
-    ::_dup2(saved, ::_fileno(stdout));
-    ::_close(saved);
-#else
     ::dup2(saved, ::fileno(stdout));
     ::close(saved);
-#endif
     std::fclose(capture);
     std::string text = ReadAll(path);
     std::error_code error;
@@ -308,9 +260,7 @@ void CheckDeletingDestructor(const std::filesystem::path& directory, const char*
     destroy(stream);
     Require(ReleasedSince(mark, stream), "the deleting destructor frees the stream");
     Require(HostDescriptorClosed(descriptor, path), "the deleting destructor closes the FILE");
-#ifndef _WIN32
     Require(ReadAll(path) == "value=42;2.5;unflushed", "the deleting destructor flushes on close");
-#endif
 }
 
 void DestroyD0Export(FilePrintStream* stream) {
@@ -330,9 +280,7 @@ void CheckCompleteDestructorClosesAdoptedFile(const std::filesystem::path& direc
     destroy(stream);
     Require(!ReleasedSince(mark, stream), "a non-deleting destructor keeps the object");
     Require(HostDescriptorClosed(descriptor, path), "a non-deleting destructor fcloses an adopted FILE");
-#ifndef _WIN32
     Require(ReadAll(path) == std::string("closed by ") + name, "fclose flushes unflushed output");
-#endif
     _ZdlPv_nid_postfix(stream);
 }
 
@@ -442,16 +390,10 @@ void OpenHostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 void CheckOpenHostWriteGuard() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* mapping = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(mapping != nullptr, "allocate open host write page");
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate open host write page");
-#endif
     auto* mappedResult = static_cast<FilePrintStreamPtr*>(mapping);
     mappedResult->pointer = nullptr;
     g_openResultAddr = reinterpret_cast<std::uintptr_t>(mappedResult);
@@ -463,7 +405,6 @@ void CheckOpenHostWriteGuard() {
     Require(g_openResultHits == 2, "FilePrintStream::open enters HostWrite before GuestWritable");
     _ZN3WTF15FilePrintStreamD0Ev(mappedResult->pointer);
     mappedResult->pointer = nullptr;
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping, pageSize);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), pageSize)) {
@@ -478,9 +419,6 @@ void CheckOpenHostWriteGuard() {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping, pageSize);
     }
     munmap(mapping, pageSize);
-#else
-    VirtualFree(mapping, 0, MEM_RELEASE);
-#endif
 }
 
 std::filesystem::path CreateTemporaryDirectory(const std::filesystem::path& root, const std::string& prefix) {

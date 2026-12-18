@@ -2,19 +2,12 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libSceNetCtl/include/NetCtl.hpp"
 #include "prx/libSceNet/include/Net.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <io.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <cerrno>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
 #include "prx/libkernel/File/include/File.hpp"
@@ -161,22 +154,12 @@ static std::string CaptureStdout(TBody body) {
     std::fflush(stdout);
     std::FILE* capture = TemporaryFile::Open();
     Require(capture != nullptr);
-#ifdef _WIN32
-    const int saved = _dup(_fileno(stdout));
-    Require(saved >= 0 && _dup2(_fileno(capture), _fileno(stdout)) == 0);
-#else
     const int saved = dup(fileno(stdout));
     Require(saved >= 0 && dup2(fileno(capture), fileno(stdout)) >= 0);
-#endif
     body();
     std::fflush(stdout);
-#ifdef _WIN32
-    Require(_dup2(saved, _fileno(stdout)) == 0);
-    _close(saved);
-#else
     Require(dup2(saved, fileno(stdout)) >= 0);
     close(saved);
-#endif
     std::string text;
     std::rewind(capture);
     for (int character = std::fgetc(capture); character != EOF; character = std::fgetc(capture)) text.push_back(static_cast<char>(character));
@@ -262,22 +245,12 @@ static std::string CaptureDiagnostic(Diagnostic diagnostic) {
     auto* file = TemporaryFile::Open();
     Require(file != nullptr);
     Require(std::fflush(stdout) == 0);
-#ifdef _WIN32
-    const int output = _fileno(stdout);
-    const int saved = _dup(output);
-    Require(saved >= 0 && _dup2(_fileno(file), output) == 0);
-#else
     const int output = fileno(stdout);
     const int saved = dup(output);
     Require(saved >= 0 && dup2(fileno(file), output) == output);
-#endif
     const int result = diagnostic();
     Require(std::fflush(stdout) == 0);
-#ifdef _WIN32
-    Require(_dup2(saved, output) == 0 && _close(saved) == 0);
-#else
     Require(dup2(saved, output) == output && close(saved) == 0);
-#endif
     Require(result == 0 && std::fseek(file, 0, SEEK_SET) == 0);
     std::string text;
     std::array<char, 256> bytes{};
@@ -945,21 +918,6 @@ static void CheckUnboundDatagramReceive() {
     Require(reply.wait_for(std::chrono::seconds(1)) == std::future_status::ready && reply.get());
     Require(Failed(sceNetBind_nid_postfix(waiting, address.data(), address.size()), 22));
     for (const int descriptor : {waiting, peer}) Require(sceNetSocketClose(descriptor) == 0);
-#ifdef _WIN32
-    for (const bool abort : {true, false}) {
-        const int socket = sceNetSocket("unbound-abort", 2, 2, 17);
-        Require(socket >= 0);
-        auto waiter = std::async(std::launch::async, [socket] {
-            char ignored[4];
-            return sceNetRecvfrom(socket, ignored, sizeof(ignored), 0, nullptr, nullptr);
-        });
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        Require(waiter.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
-        Require((abort ? sceNetSocketAbort(socket, 0) : sceNetSocketClose(socket)) == 0);
-        Require(waiter.wait_for(std::chrono::seconds(1)) == std::future_status::ready && waiter.get() < 0);
-        if (abort) Require(sceNetSocketClose(socket) == 0);
-    }
-#endif
 }
 
 static void CheckUnboundDatagramShutdown() {
@@ -979,18 +937,7 @@ static void CheckUnboundDatagramShutdown() {
     NetIovec in[] = {{buffer, sizeof(buffer)}};
     NetMsghdr receive{source.data(), static_cast<std::uint32_t>(source.size()), in, 1, nullptr, 0, 0};
     Require(sceNetRecvmsg(socket, &receive, 0) == 0 && receive.name_length == 0);
-#ifdef _WIN32
-    std::uint32_t size = source.size();
-    Require(sceNetRecvfrom(socket, buffer, sizeof(buffer), 0, source.data(), &size) == 0 && size == 0);
-#endif
     Require(sceNetSocketClose(socket) == 0);
-#ifdef _WIN32
-    const int empty = sceNetSocket("unbound-empty", 2, 2, 17);
-    Require(empty >= 0);
-    Require(sceNetRecv(empty, buffer, 0, 0) == 0);
-    Require(sceNetRecvfrom(empty, buffer, 0, 0, nullptr, nullptr) == 0);
-    Require(sceNetSocketClose(empty) == 0);
-#endif
 }
 
 static void CheckUnboundDatagramLaterAddress() {
@@ -1054,12 +1001,6 @@ static void CheckEmptyEpoll() {
         sample = std::chrono::steady_clock::now() - start;
         Require(sample >= std::chrono::microseconds(1000));
     }
-#ifdef _WIN32
-    if (std::getenv("APS5_NO_TIMER_RESOLUTION") == nullptr) {
-        std::sort(elapsed.begin(), elapsed.end());
-        Require(elapsed[elapsed.size() / 2] < std::chrono::milliseconds(8));
-    }
-#endif
     Require(sceNetEpollAbort(epoll, 0) == 0);
     Require(Failed(sceNetEpollWait(epoll, &event, 1, 1000), 53));
     Require(sceNetEpollWait(epoll, &event, 1, 0) == 0);
@@ -1433,14 +1374,12 @@ static void CheckConnectTimeoutExpiry() {
     std::uint32_t length = sizeof(value);
     Require(sceNetGetsockopt(pending, 0xffff, 0x1200, &value, &length) == 0 && value == 0);
     Require(sceNetGetsockopt(pending, 0xffff, 0x1007, &value, &length) == 0 && value == 0);
-#ifndef _WIN32
     const int receiveTimeout = 50000;
     Require(sceNetSetsockopt(pending, 0xffff, 0x1106, &receiveTimeout, sizeof(receiveTimeout)) == 0);
     char buffer[8]{};
     const auto start = std::chrono::steady_clock::now();
     Require(Failed(sceNetRecv(pending, buffer, sizeof(buffer), 0), 35));
     Require(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(40));
-#endif
     Require(sceNetSocketClose(pending) == 0);
     for (const int descriptor : queued) Require(sceNetSocketClose(descriptor) == 0);
     Require(sceNetSocketClose(listener) == 0);
@@ -1637,7 +1576,6 @@ static void CheckKernelTimeouts() {
     RequireTimeout(descriptor, 0x1006, 250000);
     Require(sceNetSetsockopt(descriptor, 0xffff, 0x1106, &microseconds, sizeof(microseconds)) == 0);
     RequireTimeout(descriptor, 0x1006, microseconds);
-#ifndef _WIN32
     std::array<std::uint8_t, 16> loopback{16, 2, 0, 0, 127, 0, 0, 1};
     Require(sceNetBind_nid_postfix(descriptor, loopback.data(), loopback.size()) == 0);
     const KernelTimeval brief{0, 50000};
@@ -1646,7 +1584,6 @@ static void CheckKernelTimeouts() {
     const auto start = std::chrono::steady_clock::now();
     Require(Failed(sceNetRecv(descriptor, buffer, sizeof(buffer), 0), 35));
     Require(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(40));
-#endif
     Require(sceNetSocketClose(descriptor) == 0);
 }
 
@@ -1828,13 +1765,11 @@ static void CheckKernelStatusFlags() {
     }
     toggler.join();
     Require(!toggleFailed && keptStable);
-#ifndef _WIN32
     std::shared_ptr<void> owner;
     std::uintptr_t native = 0;
     Require(KernelFindSocketNative_nid_no_patch(toggled, &owner, &native));
     const bool hostNonblocking = (::fcntl(static_cast<int>(native), F_GETFL) & O_NONBLOCK) != 0;
     Require(hostNonblocking == ((fcntl_nid_postfix(toggled, 3) & 4) != 0));
-#endif
     Require(close_nid_postfix(toggled) == 0);
 }
 
@@ -2445,14 +2380,7 @@ static bool ipv6Unavailable = false;
 
 static bool HostIpv6LoopbackUnavailable() {
     const auto hostSocket = ::socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-#ifdef _WIN32
-    if (hostSocket == INVALID_SOCKET) {
-        const int error = WSAGetLastError();
-        return error == WSAEAFNOSUPPORT || error == WSAEPROTONOSUPPORT;
-    }
-#else
     if (hostSocket < 0) return errno == EAFNOSUPPORT || errno == EPROTONOSUPPORT;
-#endif
 
     sockaddr_in6 loopback{};
     loopback.sin6_family = AF_INET6;
@@ -2461,15 +2389,9 @@ static bool HostIpv6LoopbackUnavailable() {
     const char payload = 0;
     const auto sent = ::sendto(hostSocket, &payload, sizeof(payload), 0,
         reinterpret_cast<const sockaddr*>(&loopback), sizeof(loopback));
-#ifdef _WIN32
-    const int error = sent < 0 ? WSAGetLastError() : 0;
-    closesocket(hostSocket);
-    return sent < 0 && (error == WSAEADDRNOTAVAIL || error == WSAENETUNREACH || error == WSAEHOSTUNREACH);
-#else
     const int error = sent < 0 ? errno : 0;
     close(hostSocket);
     return sent < 0 && (error == EADDRNOTAVAIL || error == ENETUNREACH || error == EHOSTUNREACH);
-#endif
 }
 
 static void CheckRejectedAddressText(const char* text) {
@@ -2827,9 +2749,6 @@ static void CheckReceiveAfterShutdown() {
             char buffer[4]{};
             if (how < 0) {
                 Require(sceNetSocketAbort(socket, 0) == 0);
-#ifdef _WIN32
-                Require(sceNetRecv(socket, buffer, sizeof(buffer), 0) < 0);
-#endif
                 continue;
             }
             Require(sceNetShutdown(socket, how) == 0);
@@ -3035,22 +2954,6 @@ static void CheckConnectUnspecified() {
         }
         Require(reachedLoopback && accepted >= 0);
     }
-#ifdef _WIN32
-    const int receiver = sceNetSocket("unspecified-receiver", 2, 2, 17);
-    const int sender = sceNetSocket("unspecified-sender", 2, 2, 17);
-    Require(receiver >= 0 && sender >= 0);
-    std::array<std::uint8_t, 16> address{16, 2, 0, 0, 127, 0, 0, 1};
-    Require(sceNetBind_nid_postfix(receiver, address.data(), address.size()) == 0);
-    std::uint32_t size = address.size();
-    Require(sceNetGetsockname(receiver, address.data(), &size) == 0);
-    std::array<std::uint8_t, 16> unspecified{16, 2, address[2], address[3], 0, 0, 0, 0};
-    const char payload[] = "unspecified";
-    char received[sizeof(payload)]{};
-    const auto sent = sceNetSendto(sender, payload, sizeof(payload), 0, unspecified.data(), unspecified.size());
-    const auto got = sent == sizeof(payload) ? sceNetRecvfrom(receiver, received, sizeof(received), 0, nullptr, nullptr) : -1;
-    for (const int descriptor : {sender, receiver}) Require(sceNetSocketClose(descriptor) == 0);
-    Require(sent == sizeof(payload) && got == sizeof(payload) && std::memcmp(received, payload, sizeof(payload)) == 0);
-#endif
 }
 
 static void CheckSocketError() {
@@ -3508,9 +3411,7 @@ static void CheckDatagramDisconnect() {
     std::array<std::uint8_t, 16> local{};
     size = local.size();
     Require(sceNetGetsockname(dissolved, local.data(), &size) == 0 && local[2] == dissolvedAddress[2] && local[3] == dissolvedAddress[3]);
-#ifndef _WIN32
     Require(local[4] == 0 && local[5] == 0 && local[6] == 0 && local[7] == 0);
-#endif
     const int timeout = 2000000;
     Require(sceNetSetsockopt(dissolved, 0xffff, 0x1106, &timeout, sizeof(timeout)) == 0);
     const char unrelated[] = "unrelated sender";

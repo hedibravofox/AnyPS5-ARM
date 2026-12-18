@@ -13,12 +13,6 @@
 #include <string>
 #include <tuple>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 using namespace SceVideodec2;
 
@@ -81,48 +75,23 @@ int main() {
             constexpr std::size_t kSpan = 2 * kBlock;
             auto* const mapped = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(kSpan, kBlock));
             Require(mapped != nullptr, "allocate videodec2 guest arena");
-#ifdef _WIN32
-            const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kSpan, nullptr);
-            Require(section != nullptr, "create videodec2 section");
-            GuestArena::GuestArenaMap_nid_postfix(mapped, kSpan, section, 0, PAGE_READWRITE);
-            CloseHandle(section);
-            const bool watched = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
             GuestArena::GuestArenaCommit_nid_postfix(mapped, kSpan, 0x04, kBlock);
             const bool watched = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
             if (watched) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapped, kSpan);
-#endif
             auto* const watchedOutput = reinterpret_cast<OutputInfo*>(mapped);
             auto* const watchedFrame = reinterpret_cast<FrameBuffer*>(mapped + kBlock);
             *watchedOutput = OutputInfo{sizeof(OutputInfo), true, true, 9, false, 0x12345678u};
             *watchedFrame = FrameBuffer{sizeof(FrameBuffer), buffer.data(), buffer.size(), true};
             const auto collectDirty = [&]() -> bool {
                 if (!watched) return true;
-#ifdef _WIN32
-                bool dirty = false;
-                for (;;) {
-                    std::array<void*, 64> pages{};
-                    std::size_t count = pages.size();
-                    Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kSpan, pages.data(), &count, true), "collect videodec2 writes");
-                    if (count != 0) dirty = true;
-                    if (count < pages.size()) break;
-                }
-                return dirty;
-#else
                 bool dirty = false;
                 Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kSpan,
                     [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty), "collect videodec2 writes");
                 return dirty;
-#endif
             };
             if (watched) {
                 Require(collectDirty(), "initial videodec2 watch flush");
                 Require(!collectDirty(), "videodec2 watch clear");
-#ifdef _WIN32
-                MEMORY_BASIC_INFORMATION mbi{};
-                Require(VirtualQuery(watchedOutput, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY, "arm videodec2 watched output page");
-                Require(VirtualQuery(watchedFrame, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY, "arm videodec2 watched frame page");
-#endif
             }
             errno = 71;
             Require(sceVideodec2Decode_nid_postfix(handle, &empty, watchedFrame, watchedOutput) == error, "empty decode on watched output failed");
@@ -180,9 +149,7 @@ int main() {
                 Require(!collectDirty(), "straddling unwritable output dirtied watched prefix page");
             }
             GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(watchedFrame), kBlock, 0x04);
-#ifndef _WIN32
             if (watched) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapped, kSpan);
-#endif
             GuestArena::GuestArenaReset_nid_postfix(mapped, kSpan);
             GuestArena::GuestArenaRelease_nid_postfix(mapped, kSpan);
         }

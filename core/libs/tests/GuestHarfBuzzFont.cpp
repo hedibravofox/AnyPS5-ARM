@@ -13,11 +13,7 @@
 #include <limits>
 #include <source_location>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -28,11 +24,7 @@ static void Require(bool condition, std::source_location location = std::source_
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -492,13 +484,8 @@ int main(int argc, char** argv) {
     Require(argc == 3);
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     Require(patched || std::strcmp(argv[2], "unpatched") == 0);
-#ifdef _WIN32
-    auto module = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     Api api{};
 #define LoadExport(field, name, nid) api.field = Import<decltype(api.field)>(module, patched ? nid : #name "_nid_postfix")
@@ -526,9 +513,5 @@ int main(int argc, char** argv) {
     CheckNullLegacy(api);
     CheckLegacyLifetime(api);
     api.destroy(nullptr);
-#ifdef _WIN32
-    Require(FreeLibrary(module) != 0);
-#else
     Require(dlclose(module) == 0);
-#endif
 }

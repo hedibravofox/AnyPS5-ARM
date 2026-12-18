@@ -17,16 +17,8 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -146,17 +138,10 @@ static void WatchedMetadata(FacePair& face) {
         std::puts("FreeType SFNT watched metadata: guest arena unavailable, skipped");
         return;
     }
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::puts("FreeType SFNT watched metadata: write watch unavailable, skipped");
-        return;
-    }
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::puts("FreeType SFNT watched metadata: write watch unavailable, skipped");
         return;
     }
-#endif
     constexpr std::size_t span = 0x10000;
     auto* block = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(span, span));
     GuestArena::GuestArenaCommit_nid_postfix(block, span, 0x04, span);
@@ -165,23 +150,11 @@ static void WatchedMetadata(FacePair& face) {
     constexpr std::uint64_t sentinel = 0xFEDCBA9876543210ull;
     *tag = sentinel;
     *length = sentinel;
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, span);
     Require(GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(block), span));
-#endif
     const auto collect = [&]() {
         WatchedMetadataPages dirty{reinterpret_cast<std::uintptr_t>(tag), reinterpret_cast<std::uintptr_t>(length)};
-#ifdef _WIN32
-        std::array<void*, 32> pages{};
-        std::size_t count = pages.size();
-        Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(block), span, pages.data(), &count, true));
-        for (std::size_t index = 0; index < count; ++index) {
-            const auto begin = reinterpret_cast<std::uintptr_t>(pages[index]);
-            WatchedMetadataPages::Mark(&dirty, begin, begin + 0x1000);
-        }
-#else
         Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(block), span, WatchedMetadataPages::Mark, &dirty));
-#endif
         return dirty;
     };
     const auto expect = [&](bool tagWritten, bool lengthWritten) {
@@ -222,9 +195,7 @@ static void WatchedMetadata(FacePair& face) {
     Require(FT_Sfnt_Table_Info_nid_postfix(nullptr, 0, tag, length) == FT_Err_Invalid_Face_Handle);
     Require(*tag == retainedTag && *length == retainedLength);
     expect(false, false);
-#ifndef _WIN32
     Require(GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, span));
-#endif
     GuestArena::GuestArenaReset_nid_postfix(block, span);
     GuestArena::GuestArenaRelease_nid_postfix(block, span);
     std::puts("FreeType SFNT watched metadata: split outputs, alias and zero-length query recorded");
@@ -305,16 +276,6 @@ int main() {
             std::size_t pageSize = 4096;
 
             GuardedPages() {
-#ifdef _WIN32
-                SYSTEM_INFO info{};
-                GetSystemInfo(&info);
-                pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-                base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-                Require(base != nullptr);
-                DWORD oldProtect = 0;
-                Require(VirtualProtect(base, pageSize, PAGE_READONLY, &oldProtect) != 0);
-                Require(VirtualProtect(base + pageSize * 2, pageSize, PAGE_NOACCESS, &oldProtect) != 0);
-#else
                 const long size = sysconf(_SC_PAGESIZE);
                 pageSize = size > 0 ? static_cast<std::size_t>(size) : 4096;
                 void* mapped = mmap(nullptr, pageSize * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -322,16 +283,11 @@ int main() {
                 base = static_cast<unsigned char*>(mapped);
                 Require(mprotect(base, pageSize, PROT_READ) == 0);
                 Require(mprotect(base + pageSize * 2, pageSize, PROT_NONE) == 0);
-#endif
             }
 
             ~GuardedPages() {
                 if (!base) return;
-#ifdef _WIN32
-                VirtualFree(base, 0, MEM_RELEASE);
-#else
                 munmap(base, pageSize * 3);
-#endif
             }
 
             unsigned char* ReadOnly() const { return base; }

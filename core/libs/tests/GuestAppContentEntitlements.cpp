@@ -34,51 +34,27 @@ static void Require(bool value, const std::source_location location = std::sourc
 }
 
 static void SetEntitlements(const std::filesystem::path& file) {
-#ifdef _WIN32
-    Require(_wputenv_s(L"ANYPS5_ENTITLEMENTS", file.wstring().c_str()) == 0);
-#else
     Require(::setenv("ANYPS5_ENTITLEMENTS", file.c_str(), 1) == 0);
-#endif
 }
 
 struct EntitlementsTestGuard {
     std::filesystem::path root;
-#ifdef _WIN32
-    bool hadEnv{false};
-    std::wstring prevEnv;
-#else
     bool hadEnv{false};
     std::string prevEnv;
-#endif
 
     explicit EntitlementsTestGuard(std::filesystem::path dir) : root(std::move(dir)) {
-#ifdef _WIN32
-        if (const auto* existing = ::_wgetenv(L"ANYPS5_ENTITLEMENTS")) {
-            hadEnv = true;
-            prevEnv = existing;
-        }
-#else
         if (const auto* existing = std::getenv("ANYPS5_ENTITLEMENTS")) {
             hadEnv = true;
             prevEnv = existing;
         }
-#endif
     }
 
     ~EntitlementsTestGuard() {
-#ifdef _WIN32
-        if (hadEnv) {
-            ::_wputenv_s(L"ANYPS5_ENTITLEMENTS", prevEnv.c_str());
-        } else {
-            ::_wputenv_s(L"ANYPS5_ENTITLEMENTS", L"");
-        }
-#else
         if (hadEnv) {
             ::setenv("ANYPS5_ENTITLEMENTS", prevEnv.c_str(), 1);
         } else {
             ::unsetenv("ANYPS5_ENTITLEMENTS");
         }
-#endif
         std::error_code ec;
         std::filesystem::remove_all(root, ec);
     }
@@ -130,14 +106,12 @@ static void CheckEntitlementsIni() {
     Require(entries[0].label == "DLC0000000000001");
     Require(entries[0].target == "addcont0");
 
-#ifndef _WIN32
     Require(::setenv("ANYPS5_ENTITLEMENTS", "", 1) == 0);
     const auto defaultPath = AnyPS5::Entitlements::EntitlementsPath();
     const auto emptyEnvEntries = AnyPS5::Entitlements::ParseEntries();
     if (!std::filesystem::exists(defaultPath, ec)) {
         Require(emptyEnvEntries.empty());
     }
-#endif
 }
 
 static void RequireConfigResolved(const std::source_location location = std::source_location::current()) {

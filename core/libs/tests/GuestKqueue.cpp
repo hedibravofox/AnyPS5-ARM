@@ -16,18 +16,11 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <aclapi.h>
-#include <windows.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <sched.h>
 #endif
 #include <fcntl.h>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 static constexpr int GuestEperm = 1;
 static constexpr int GuestEnoent = 2;
@@ -103,22 +96,7 @@ static void Require(bool value, std::source_location location = std::source_loca
 }
 
 static double ProcessCpuSeconds() {
-#ifdef _WIN32
-    FILETIME creation{};
-    FILETIME exitTime{};
-    FILETIME kernelTime{};
-    FILETIME userTime{};
-    if (GetThreadTimes(GetCurrentThread(), &creation, &exitTime, &kernelTime, &userTime) == 0) return 0.0;
-    ULARGE_INTEGER kernel{};
-    ULARGE_INTEGER user{};
-    kernel.LowPart = kernelTime.dwLowDateTime;
-    kernel.HighPart = kernelTime.dwHighDateTime;
-    user.LowPart = userTime.dwLowDateTime;
-    user.HighPart = userTime.dwHighDateTime;
-    return static_cast<double>(kernel.QuadPart + user.QuadPart) / 10000000.0;
-#else
     return static_cast<double>(std::clock()) / static_cast<double>(CLOCKS_PER_SEC);
-#endif
 }
 
 static KernelEvent Change(std::uintptr_t ident, std::int16_t filter, std::uint16_t flags, std::uint32_t fflags = 0, std::intptr_t data = 0, void* udata = nullptr) {
@@ -232,11 +210,7 @@ static void KsemReadWrite() {
         RequireFailure(Apply(kq, Change(ident, filter, EvDelete)), GuestEnoent);
     }
     Require(ksem_destroy_nid_postfix(id) == 0);
-#ifdef _WIN32
-    Require(_close(0) == 0);
-#else
     Require(::close(0) == 0);
-#endif
     std::intptr_t first = -1;
     Require(ksem_init_nid_postfix(&first, 0) == 0 && first == 0);
     RequireFailure(Apply(kq, Change(0, EvfiltRead, EvAdd)), GuestEinval);
@@ -244,11 +218,7 @@ static void KsemReadWrite() {
     KernelEvent failed[1]{};
     Require(kevent_nid_postfix(kq, &attach, 1, failed, 1, nullptr) == 1);
     Require(failed[0].ident == 0 && failed[0].flags == EvError && failed[0].data == GuestEinval && failed[0].fflags == 0);
-#ifdef _WIN32
-    const int null = _open("NUL", _O_RDONLY);
-#else
     const int null = ::open("/dev/null", O_RDONLY);
-#endif
     Require(null > 0 && dup2_nid_postfix(null, 0) == 0 && close_nid_postfix(null) == 0);
     int value = -1;
     Require(ksem_getvalue_nid_postfix(0, &value) == -1 && *__error_nid_postfix() == GuestEinval);
@@ -670,11 +640,6 @@ static void PipeWrite() {
     Require(write_nid_postfix(pipe[1], "abc", 3) == 3);
     Require(Poll(kq, events, 4) == 1 && events[0].data == empty - 3);
     std::int64_t queued = 3;
-#ifdef _WIN32
-    const std::string fill(static_cast<std::size_t>(empty - queued), 'x');
-    Require(write_nid_postfix(pipe[1], fill.data(), static_cast<std::int64_t>(fill.size())) == static_cast<std::int64_t>(fill.size()));
-    queued += static_cast<std::int64_t>(fill.size());
-#else
     Require(fcntl_nid_postfix(pipe[1], SetStatusFlags, NonBlocking) == 0);
     const std::string chunk(4096, 'x');
     for (;;) {
@@ -685,7 +650,6 @@ static void PipeWrite() {
         }
         queued += written;
     }
-#endif
     Require(queued > PipeAtomic);
     Require(Poll(kq, events, 4) == 0);
     const KernelTimespec limit{5, 0};
@@ -1090,7 +1054,7 @@ static void SocketWriteLowWaterBelowOne() {
     Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd, NoteLowat, 1)) == 0);
     Require(Poll(kq, events, 4) == 0);
     Require(Apply(kq, Change(writer, EvfiltWrite, EvDelete)) == 0);
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__)
     Require(Apply(kq, Change(writer, EvfiltWrite, EvAdd | EvClear, NoteLowat, 0)) == 0);
     Require(Poll(kq, events, 4) == 1 && events[0].ident == writer && events[0].data == 0 && (events[0].flags & EvClear) != 0);
     Require(Poll(kq, events, 4) == 0);
@@ -1180,7 +1144,7 @@ static void SocketShutReadReportsEof() {
     }
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__)
 static void EdgeTriggeredSocketRead() {
     const int kq = kqueue_nid_postfix();
     int pair[2];
@@ -1354,7 +1318,7 @@ static void EdgeTriggeredTcpWriteLowWater() {
     Require(close_nid_postfix(kq) == 0);
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__)
 static void EdgeTriggeredPipeRead() {
     const int kq = kqueue_nid_postfix();
     int pipe[2];
@@ -1584,11 +1548,7 @@ static void RandomDeviceReadWrite() {
     KernelEvent failed[1]{};
     Require(kevent_nid_postfix(kq, &attach, 1, failed, 1, nullptr) == 1);
     Require(failed[0].ident == 0 && failed[0].flags == EvError && failed[0].data == GuestEnodev && failed[0].fflags == 0);
-#ifdef _WIN32
-    const int null = _open("NUL", _O_RDONLY);
-#else
     const int null = ::open("/dev/null", O_RDONLY);
-#endif
     Require(null > 0 && dup2_nid_postfix(null, 0) == 0 && close_nid_postfix(null) == 0);
     Require(close_nid_postfix(random) == 0);
     Require(close_nid_postfix(kq) == 0);
@@ -1708,7 +1668,6 @@ static void FileWatch() {
     Require(std::filesystem::remove(path));
 }
 
-#ifndef _WIN32
 static void RenameAndDeleteWatchedFile() {
     const auto path = TemporaryName("moved");
     const auto renamed = path + "-renamed";
@@ -1727,9 +1686,8 @@ static void RenameAndDeleteWatchedFile() {
     Require(close_nid_postfix(file) == 0);
     Require(close_nid_postfix(kq) == 0);
 }
-#endif
 
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
 static std::uint32_t NotesThrough(int kq, std::uintptr_t ident, std::uint32_t last) {
     std::uint32_t notes = 0;
     KernelEvent events[4]{};
@@ -1799,30 +1757,6 @@ static void DirectoryWatch() {
     Require(std::filesystem::remove_all(path) == 1);
 }
 
-#ifdef _WIN32
-static void LongDirectoryWatch() {
-    const auto root = TemporaryName("long");
-    std::vector<std::string> levels{root};
-    for (int level = 0; level < 5; ++level) levels.push_back(levels.back() + "/" + std::string(60, 'd'));
-    for (const auto& level : levels) Require(mkdir_nid_postfix(level.c_str(), 0755) == 0);
-    const auto& path = levels.back();
-    Require(std::filesystem::absolute(path).native().size() > MAX_PATH);
-    const int directory = open_nid_postfix(path.c_str(), Directory, 0);
-    Require(directory >= 0);
-    const int kq = kqueue_nid_postfix();
-    KernelEvent events[4]{};
-    const auto ident = static_cast<std::uintptr_t>(directory);
-    Require(Apply(kq, Change(ident, EvfiltVnode, EvAdd | EvClear, NoteWrite)) == 0);
-    Require(Poll(kq, events, 4) == 0);
-    const int child = open_nid_postfix((path + "/child.bin").c_str(), ReadWrite | Create, 0644);
-    Require(child >= 0 && close_nid_postfix(child) == 0);
-    Require(Wait(kq, events, 4) == 1 && events[0].ident == ident && (events[0].fflags & NoteWrite) != 0);
-    Require(close_nid_postfix(directory) == 0);
-    Require(close_nid_postfix(kq) == 0);
-    Require(unlink_nid_postfix((path + "/child.bin").c_str()) == 0);
-    for (auto level = levels.rbegin(); level != levels.rend(); ++level) Require(rmdir_nid_postfix(level->c_str()) == 0);
-}
-#endif
 
 static void DeleteWatchedFile() {
     const auto path = TemporaryName("deleted");
@@ -1842,127 +1776,6 @@ static void DeleteWatchedFile() {
     Require(!std::filesystem::exists(path));
 }
 
-#ifdef _WIN32
-static std::string Utf8(const std::wstring& text) {
-    const int size = ::WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    Require(size > 0);
-    std::string narrow(static_cast<std::size_t>(size), '\0');
-    Require(::WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, narrow.data(), size, nullptr, nullptr) == size);
-    narrow.pop_back();
-    return narrow;
-}
-
-static PACL DenyListing(const std::wstring& directory, PSECURITY_DESCRIPTOR& owner) {
-    HANDLE token = nullptr;
-    Require(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token) != FALSE);
-    DWORD size = 0;
-    ::GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-    std::vector<unsigned char> user(size);
-    const BOOL queried = ::GetTokenInformation(token, TokenUser, user.data(), size, &size);
-    ::CloseHandle(token);
-    Require(queried != FALSE);
-    PACL original = nullptr;
-    Require(::GetNamedSecurityInfoW(directory.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, &original, nullptr, &owner) == ERROR_SUCCESS);
-    _EXPLICIT_ACCESS_W denied{};
-    denied.grfAccessPermissions = FILE_LIST_DIRECTORY;
-    denied.grfAccessMode = DENY_ACCESS;
-    denied.grfInheritance = NO_INHERITANCE;
-    denied.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    denied.Trustee.TrusteeType = TRUSTEE_IS_USER;
-    denied.Trustee.ptstrName = static_cast<LPWSTR>(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid);
-    PACL blocked = nullptr;
-    Require(::SetEntriesInAclW(1, &denied, original, &blocked) == ERROR_SUCCESS);
-    const DWORD applied = ::SetNamedSecurityInfoW(const_cast<LPWSTR>(directory.c_str()), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION, nullptr, nullptr, blocked, nullptr);
-    ::LocalFree(blocked);
-    Require(applied == ERROR_SUCCESS);
-    return original;
-}
-
-static void RequireContext(const std::string& message, const std::string& context) {
-    if (message.find(context) == std::string::npos) {
-        std::fprintf(stderr, "the vnode watch error lacks \"%s\": %s\n", context.c_str(), message.c_str());
-        std::abort();
-    }
-}
-
-static void RequireContextInsensitive(std::string message, std::string context) {
-    const auto lower = [](char character) { return static_cast<char>(std::tolower(static_cast<unsigned char>(character))); };
-    std::transform(message.begin(), message.end(), message.begin(), lower);
-    std::transform(context.begin(), context.end(), context.begin(), lower);
-    if (message.find(context) == std::string::npos) {
-        std::fprintf(stderr, "the vnode watch error lacks \"%s\"\n", context.c_str());
-        std::abort();
-    }
-}
-
-static void DropPrivilege(HANDLE token, const wchar_t* name) {
-    TOKEN_PRIVILEGES privileges{};
-    privileges.PrivilegeCount = 1;
-    privileges.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
-    Require(::LookupPrivilegeValueW(nullptr, name, &privileges.Privileges[0].Luid) != FALSE);
-    Require(::AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr) != FALSE);
-}
-
-static void DropBackupPrivileges() {
-    HANDLE token = nullptr;
-    Require(::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token) != FALSE);
-    DropPrivilege(token, L"SeBackupPrivilege");
-    DropPrivilege(token, L"SeRestorePrivilege");
-    Require(::CloseHandle(token) != FALSE);
-}
-
-static std::wstring ResolvedDirectory(const std::wstring& directory) {
-    const HANDLE handle = ::CreateFileW(directory.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    Require(handle != INVALID_HANDLE_VALUE);
-    std::wstring resolved(MAX_PATH, L'\0');
-    DWORD length = ::GetFinalPathNameByHandleW(handle, resolved.data(), static_cast<DWORD>(resolved.size()), FILE_NAME_NORMALIZED);
-    if (length >= resolved.size()) {
-        resolved.resize(length);
-        length = ::GetFinalPathNameByHandleW(handle, resolved.data(), length, FILE_NAME_NORMALIZED);
-    }
-    Require(::CloseHandle(handle) != FALSE);
-    Require(length != 0 && length < resolved.size());
-    resolved.resize(length);
-    if (resolved.starts_with(LR"(\\?\UNC\)")) resolved.replace(0, 8, LR"(\\)");
-    else if (resolved.starts_with(LR"(\\?\)")) resolved.erase(0, 4);
-    return resolved;
-}
-
-static void DeniedParentWatch() {
-    DropBackupPrivileges();
-    const auto path = TemporaryName("denied");
-    Require(mkdir_nid_postfix(path.c_str(), 0755) == 0);
-    const int file = open_nid_postfix((path + "/watched.bin").c_str(), ReadWrite | Create, 0644);
-    Require(file >= 0);
-    PSECURITY_DESCRIPTOR owner = nullptr;
-    const auto directory = std::filesystem::absolute(path).wstring();
-    const auto resolved = ResolvedDirectory(directory);
-    const PACL original = DenyListing(directory, owner);
-    const int kq = kqueue_nid_postfix();
-    KernelEvent events[4]{};
-    const auto ident = static_cast<std::uintptr_t>(file);
-    const std::string message = ThrownMessage([kq, ident] {
-        Apply(kq, Change(ident, EvfiltVnode, EvAdd, NoteWrite));
-    });
-    const DWORD restored = ::SetNamedSecurityInfoW(const_cast<LPWSTR>(directory.c_str()), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION, nullptr, nullptr, original, nullptr);
-    Require(restored == ERROR_SUCCESS);
-    ::LocalFree(owner);
-    RequireContext(message, "parent");
-    RequireContext(message, "error=5");
-    RequireContextInsensitive(message, Utf8(resolved));
-    Require(Apply(kq, Change(ident, EvfiltVnode, EvAdd | EvClear, NoteWrite)) == 0);
-    Require(write_nid_postfix(file, "abc", 3) == 3);
-    Require(Wait(kq, events, 4) == 1 && events[0].ident == ident);
-    Require((events[0].fflags & NoteWrite) != 0);
-    Require(close_nid_postfix(file) == 0);
-    Require(close_nid_postfix(kq) == 0);
-    Require(std::filesystem::remove_all(path) == 2);
-}
-#endif
 
 #ifdef __linux__
 static std::size_t InotifyWatchCount() {
@@ -2075,25 +1888,6 @@ static void PeriodicTimerFiresTwice() {
     Require(close_nid_postfix(kq) == 0);
 }
 
-#ifdef _WIN32
-static void RecycleBinDeleteWatchedFile() {
-    const auto directory = TemporaryName("deleted");
-    std::filesystem::create_directories(directory + "\\$Extend\\$Deleted");
-    const auto path = directory + "\\watched";
-    const int file = open_nid_postfix(path.c_str(), ReadWrite | Create, 0644);
-    Require(file >= 0);
-    const int kq = kqueue_nid_postfix();
-    KernelEvent events[4]{};
-    const auto ident = static_cast<std::uintptr_t>(file);
-    Require(Apply(kq, Change(ident, EvfiltVnode, EvAdd | EvClear, NoteDelete | NoteRename)) == 0);
-    Require(sceKernelRename(path.c_str(), (directory + "\\$Extend\\$Deleted\\moved").c_str()) == SceOk);
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    Require(Poll(kq, events, 4) == 1 && events[0].ident == ident && (events[0].fflags & NoteDelete) != 0);
-    Require(close_nid_postfix(file) == 0);
-    Require(close_nid_postfix(kq) == 0);
-    std::filesystem::remove_all(directory);
-}
-#endif
 
 static void Timeout() {
     const int kq = kqueue_nid_postfix();
@@ -2107,40 +1901,23 @@ static void Timeout() {
 }
 
 static void ReplaceStandardInputWithNull() {
-#ifdef _WIN32
-    const int null = _open("NUL", _O_RDONLY);
-    Require(null >= 0);
-    if (null != 0) {
-        Require(_dup2(null, 0) == 0);
-        Require(_close(null) == 0);
-    }
-#else
     const int null = ::open("/dev/null", O_RDONLY);
     Require(null >= 0);
     if (null != 0) {
         Require(::dup2(null, 0) == 0);
         Require(::close(null) == 0);
     }
-#endif
 }
 
 static bool StandardInputAtEnd() {
     char byte = 0;
-#ifdef _WIN32
-    return _read(0, &byte, 1) == 0;
-#else
     return ::read(0, &byte, 1) == 0;
-#endif
 }
 
 static void StandardInputReplacement() {
     ReplaceStandardInputWithNull();
     Require(StandardInputAtEnd());
-#ifdef _WIN32
-    Require(_close(0) == 0);
-#else
     Require(::close(0) == 0);
-#endif
     ReplaceStandardInputWithNull();
     Require(StandardInputAtEnd());
 }
@@ -2226,7 +2003,7 @@ int main(int argc, char** argv) {
     WatchKqueue();
     SocketPair();
     SocketShutReadReportsEof();
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__)
     EdgeTriggeredSocketRead();
     EdgeTriggeredPipeRead();
 #endif
@@ -2244,25 +2021,16 @@ int main(int argc, char** argv) {
     ClearedKqueue();
     ClearedKqueueRechecksTheWatchedCount();
     FileWatch();
-#ifndef _WIN32
     RenameAndDeleteWatchedFile();
     VnodeOneshotWatchStops();
     PeriodicTimerFiresTwice();
     TimerDisableEnableRearm();
     TimerToggleTakesNewPeriod();
-#endif
-#ifdef _WIN32
-    RecycleBinDeleteWatchedFile();
-#endif
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
     MoveDirectoryEntries();
 #endif
     DirectoryWatch();
     DeleteWatchedFile();
-#ifdef _WIN32
-    LongDirectoryWatch();
-    DeniedParentWatch();
-#endif
     Timeout();
     BadPointersFaultAndBatchesFill();
     ErrorEventsAndChangeBatches();

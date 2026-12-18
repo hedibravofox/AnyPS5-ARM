@@ -9,17 +9,9 @@
 
 extern "C" {
 
-#ifdef _WIN32
-int APS5_VABI ClockTimeWin32ErrorToGuestErrno_nid_no_patch(std::uint32_t error);
-#endif
 
 }
 
-#ifdef _WIN32
-static constexpr std::uint32_t WINDOWS_ERROR_NOACCESS = 998;
-static constexpr std::uint32_t WINDOWS_ERROR_ACCESS_DENIED = 5;
-static constexpr std::uint32_t WINDOWS_ERROR_INVALID_HANDLE = 6;
-#endif
 
 static constexpr int SCE_OK = 0;
 
@@ -114,11 +106,6 @@ static void ProcessClockCountsOtherThreads() {
 }
 
 int main() {
-#ifdef _WIN32
-    Require(ClockTimeWin32ErrorToGuestErrno_nid_no_patch(WINDOWS_ERROR_NOACCESS) == 14);
-    Require(ClockTimeWin32ErrorToGuestErrno_nid_no_patch(WINDOWS_ERROR_ACCESS_DENIED) == 1);
-    Require(ClockTimeWin32ErrorToGuestErrno_nid_no_patch(WINDOWS_ERROR_INVALID_HANDLE) == 5);
-#endif
     KernelTimespec time{-1, -1};
     Require(sceKernelClockGettime(GUEST_CLOCK_THREAD_CPUTIME_ID, &time) == SCE_OK);
     Require(time.tv_sec >= 0 && time.tv_nsec >= 0 && time.tv_nsec < NANOS_PER_SECOND);

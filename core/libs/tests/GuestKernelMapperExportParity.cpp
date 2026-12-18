@@ -5,14 +5,7 @@
 #include <filesystem>
 #include <source_location>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (!value) {
@@ -22,22 +15,14 @@ static void Require(bool value, std::source_location location = std::source_loca
 }
 
 static void* LoadLibraryFile(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto* module = reinterpret_cast<void*>(LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
-#else
     auto* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     return module;
 }
 
 static void* FindSymbol(void* module, const char* name) {
-#ifdef _WIN32
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name));
-#else
     return dlsym(module, name);
-#endif
 }
 
 int main(int argc, char** argv) {

@@ -1,12 +1,7 @@
-#ifdef _WIN32
-#include <winsock2.h>
-#include <windows.h>
-#else
 #include <netinet/in.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #include "SceTypes.hpp"
 #include "prx/libSceHttp2/Transport.hpp"
 #include "prx/libSceHttp2/include/Http2.hpp"
@@ -50,15 +45,9 @@ void APS5_VABI DataCallback(std::int32_t, const void*, std::size_t, std::uint32_
 void APS5_VABI CloseCallback(std::int32_t, const std::uint16_t*, const char*, std::uint32_t, void*) {}
 void APS5_VABI ErrorCallback(std::int32_t, std::int32_t, void*) {}
 
-#ifdef _WIN32
-void CloseSocket(SOCKET socket) {
-    closesocket(socket);
-}
-#else
 void CloseSocket(int socket) {
     close(socket);
 }
-#endif
 
 std::atomic<int> stagedTransportFills{0};
 
@@ -88,40 +77,23 @@ std::int64_t FillStagedTransportRead(int socket, void* data, std::size_t size, i
 }
 
 std::string ServePlainHttpOnce(const std::string& response) {
-#ifdef _WIN32
-    const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    Require(listener != INVALID_SOCKET);
-#else
     const int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Require(listener >= 0);
-#endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
     Require(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
     Require(listen(listener, 8) == 0);
-#ifdef _WIN32
-    int size = sizeof(address);
-#else
     socklen_t size = sizeof(address);
-#endif
     Require(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
     const std::string url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/path";
     std::thread([listener, response] {
-#ifdef _WIN32
-        const SOCKET client = accept(listener, nullptr, nullptr);
-        if (client == INVALID_SOCKET) {
-            CloseSocket(listener);
-            return;
-        }
-#else
         const int client = accept(listener, nullptr, nullptr);
         if (client < 0) {
             CloseSocket(listener);
             return;
         }
-#endif
         std::array<char, 4096> input;
         std::string seen;
         while (seen.find("\r\n\r\n") == std::string::npos) {
@@ -151,24 +123,15 @@ struct ResumedChunkedServer {
 };
 
 ResumedChunkedServer ServeResumedChunkedBodyOnce() {
-#ifdef _WIN32
-    const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    Require(listener != INVALID_SOCKET);
-#else
     const int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Require(listener >= 0);
-#endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
     Require(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
     Require(listen(listener, 8) == 0);
-#ifdef _WIN32
-    int size = sizeof(address);
-#else
     socklen_t size = sizeof(address);
-#endif
     Require(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
     const std::string url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/path";
     const std::string headers = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
@@ -178,21 +141,12 @@ ResumedChunkedServer ServeResumedChunkedBodyOnce() {
     std::promise<void> tailPromise;
     auto tailSent = tailPromise.get_future().share();
     std::thread([listener, headers, chunkHeader, bodyAndTrailer, tail, tailPromise = std::move(tailPromise)]() mutable {
-#ifdef _WIN32
-        const SOCKET client = accept(listener, nullptr, nullptr);
-        if (client == INVALID_SOCKET) {
-            CloseSocket(listener);
-            tailPromise.set_value();
-            return;
-        }
-#else
         const int client = accept(listener, nullptr, nullptr);
         if (client < 0) {
             CloseSocket(listener);
             tailPromise.set_value();
             return;
         }
-#endif
         std::array<char, 4096> input;
         std::string seen;
         while (seen.find("\r\n\r\n") == std::string::npos) {
@@ -228,40 +182,23 @@ ResumedChunkedServer ServeResumedChunkedBodyOnce() {
 }
 
 std::string ServeStalledBodyOnce(const std::string& headers, const std::string& prefix) {
-#ifdef _WIN32
-    const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    Require(listener != INVALID_SOCKET);
-#else
     const int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Require(listener >= 0);
-#endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
     Require(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
     Require(listen(listener, 8) == 0);
-#ifdef _WIN32
-    int size = sizeof(address);
-#else
     socklen_t size = sizeof(address);
-#endif
     Require(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
     const std::string url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/path";
     std::thread([listener, headers, prefix] {
-#ifdef _WIN32
-        const SOCKET client = accept(listener, nullptr, nullptr);
-        if (client == INVALID_SOCKET) {
-            CloseSocket(listener);
-            return;
-        }
-#else
         const int client = accept(listener, nullptr, nullptr);
         if (client < 0) {
             CloseSocket(listener);
             return;
         }
-#endif
         std::array<char, 4096> input;
         std::string seen;
         while (seen.find("\r\n\r\n") == std::string::npos) {
@@ -359,24 +296,15 @@ struct SynchronizedBodyServer {
 };
 
 SynchronizedBodyServer ServeSynchronizedBodyOnce(const std::string& headers, const std::string& body) {
-#ifdef _WIN32
-    const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    Require(listener != INVALID_SOCKET);
-#else
     const int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Require(listener >= 0);
-#endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
     Require(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
     Require(listen(listener, 8) == 0);
-#ifdef _WIN32
-    int size = sizeof(address);
-#else
     socklen_t size = sizeof(address);
-#endif
     Require(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
     const std::string url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/path";
     std::promise<void> bodyPromise;
@@ -384,21 +312,12 @@ SynchronizedBodyServer ServeSynchronizedBodyOnce(const std::string& headers, con
     std::promise<void> sendBodyPromise;
     auto sendBody = sendBodyPromise.get_future().share();
     std::thread([listener, headers, body, sendBody, bodyPromise = std::move(bodyPromise)]() mutable {
-#ifdef _WIN32
-        const SOCKET client = accept(listener, nullptr, nullptr);
-        if (client == INVALID_SOCKET) {
-            CloseSocket(listener);
-            bodyPromise.set_value();
-            return;
-        }
-#else
         const int client = accept(listener, nullptr, nullptr);
         if (client < 0) {
             CloseSocket(listener);
             bodyPromise.set_value();
             return;
         }
-#endif
         std::array<char, 4096> input;
         std::string seen;
         while (seen.find("\r\n\r\n") == std::string::npos) {
@@ -443,24 +362,15 @@ struct BoundaryBodyServer {
 };
 
 BoundaryBodyServer ServeBoundaryBodyOnce(const std::string& headers, const std::string& prefix, const std::string& remainder) {
-#ifdef _WIN32
-    const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    Require(listener != INVALID_SOCKET);
-#else
     const int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Require(listener >= 0);
-#endif
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
     Require(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
     Require(listen(listener, 8) == 0);
-#ifdef _WIN32
-    int size = sizeof(address);
-#else
     socklen_t size = sizeof(address);
-#endif
     Require(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
     const std::string url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/path";
     std::promise<void> bodyPromise;
@@ -470,15 +380,6 @@ BoundaryBodyServer ServeBoundaryBodyOnce(const std::string& headers, const std::
     std::promise<void> sendBodyPromise;
     auto sendBody = sendBodyPromise.get_future().share();
     std::thread([listener, headers, prefix, remainder, sendBody, bodyPromise = std::move(bodyPromise), remainderPromise = std::move(remainderPromise)]() mutable {
-#ifdef _WIN32
-        const SOCKET client = accept(listener, nullptr, nullptr);
-        if (client == INVALID_SOCKET) {
-            CloseSocket(listener);
-            bodyPromise.set_value();
-            remainderPromise.set_value();
-            return;
-        }
-#else
         const int client = accept(listener, nullptr, nullptr);
         if (client < 0) {
             CloseSocket(listener);
@@ -486,7 +387,6 @@ BoundaryBodyServer ServeBoundaryBodyOnce(const std::string& headers, const std::
             remainderPromise.set_value();
             return;
         }
-#endif
         std::array<char, 4096> input;
         std::string seen;
         while (seen.find("\r\n\r\n") == std::string::npos) {
@@ -533,25 +433,14 @@ struct GuestBuffer {
 };
 
 GuestBuffer ReadOnlyTailBuffer(std::size_t writable, std::size_t total) {
-#ifdef _WIN32
-    auto* const base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, total, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(base != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(base + writable, total - writable, PAGE_READONLY, &previous) != 0);
-#else
     auto* const base = static_cast<std::uint8_t*>(mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(base != MAP_FAILED);
     Require(mprotect(base + writable, total - writable, PROT_READ) == 0);
-#endif
     return {base, total};
 }
 
 void ReleaseGuestBuffer(const GuestBuffer& buffer) {
-#ifdef _WIN32
-    Require(VirtualFree(buffer.base, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(buffer.base, buffer.size) == 0);
-#endif
 }
 
 void OversizedSendRequest(int tmpl) {
@@ -680,11 +569,7 @@ int main() {
 
     const int request = sceHttp2CreateRequestWithURL(tmpl, "GET", "https://example.invalid/wait-async", 0);
     Require(request > 0);
-#ifdef _WIN32
-    _putenv("APS5_NET_DISCONNECTED=1");
-#else
     setenv("APS5_NET_DISCONNECTED", "1", 1);
-#endif
     Require(sceHttp2SendRequestAsync(request, nullptr, 0, nullptr, nullptr) == 0);
     RequireErrno(sceHttp2GetStatusCode(request, static_cast<int*>(unmapped)), nullPointer);
     RequireErrno(sceHttp2WaitAsync(request, static_cast<Http2AsyncResult*>(unmapped), nullptr, nullptr), nullPointer);
@@ -694,18 +579,10 @@ int main() {
     Http2AsyncResult completed{};
     Require(sceHttp2WaitAsync(request, &completed, nullptr, nullptr) == 0);
     Require(completed.req_id == request);
-#ifdef _WIN32
-    _putenv("APS5_NET_DISCONNECTED=");
-#else
     unsetenv("APS5_NET_DISCONNECTED");
-#endif
     Require(sceHttp2DeleteRequest(request) == 0);
 
     Require(sceNetInit_nid_postfix() == 0);
-#ifdef _WIN32
-    WSADATA startupData{};
-    Require(WSAStartup(MAKEWORD(2, 2), &startupData) == 0);
-#endif
     UnmappedReadData(tmpl);
     UnmappedSendRequest(tmpl);
     OversizedSendRequest(tmpl);

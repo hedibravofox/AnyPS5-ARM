@@ -15,10 +15,6 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#ifdef _WIN32
-#include <windows.h>
-#include <winioctl.h>
-#endif
 
 namespace {
 
@@ -273,15 +269,7 @@ void CheckEquivalentMounts() {
     const auto casePath = std::filesystem::path("_sd") / "IDENTITY";
     const bool caseAlias = std::filesystem::exists(casePath) && std::filesystem::equivalent(originalPath, casePath, error);
     Check(!error || error == std::errc::no_such_file_or_directory, "case-alias identity check succeeds");
-#ifdef _WIN32
-    error.clear();
-    if (!CreateSymbolicLinkW((std::filesystem::path("_sd") / "linked").c_str(), L"identity",
-            SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
-        error = std::error_code(GetLastError(), std::system_category());
-    }
-#else
     std::filesystem::create_directory_symlink("identity", std::filesystem::path("_sd") / "linked", error);
-#endif
     const bool symlinkAlias = !error;
     Check(caseAlias || symlinkAlias, "a host alias is available to check mount identity");
 
@@ -303,12 +291,7 @@ void CheckEquivalentMounts() {
     if (caseAlias) MountAndCheck("IDENTITY", MountReadWrite, 0u, "case alias after unmount");
     if (symlinkAlias) {
         MountAndCheck("linked", MountReadWrite, 0u, "symlink alias after unmount");
-#ifdef _WIN32
-        error.clear();
-        if (!RemoveDirectoryW((std::filesystem::path("_sd") / "linked").c_str())) error = std::error_code(GetLastError(), std::system_category());
-#else
         std::filesystem::remove(std::filesystem::path("_sd") / "linked", error);
-#endif
         Check(!error, "symlink alias is removed");
     }
 }
@@ -713,70 +696,22 @@ void CheckBackupSwap() {
     Check(ReadText(std::filesystem::path("_sd") / "rotated" / "data.bin") == "rotation 3", "the restore puts back the third backup");
 }
 
-#ifdef _WIN32
-bool Junction(const std::filesystem::path& link, const std::filesystem::path& target) {
-    std::error_code error;
-    if (!std::filesystem::create_directory(link, error)) return false;
-    const auto printName = std::filesystem::absolute(target).make_preferred().wstring();
-    const auto substituteName = L"\\??\\" + printName;
-    struct MountPoint {
-        ULONG tag;
-        USHORT dataLength;
-        USHORT reserved;
-        USHORT substituteOffset;
-        USHORT substituteLength;
-        USHORT printOffset;
-        USHORT printLength;
-        wchar_t names[2048];
-    } data{};
-    if (substituteName.size() + printName.size() + 2 > std::size(data.names)) return false;
-    data.tag = IO_REPARSE_TAG_MOUNT_POINT;
-    data.substituteLength = static_cast<USHORT>(substituteName.size() * sizeof(wchar_t));
-    data.printOffset = static_cast<USHORT>((substituteName.size() + 1) * sizeof(wchar_t));
-    data.printLength = static_cast<USHORT>(printName.size() * sizeof(wchar_t));
-    data.dataLength = static_cast<USHORT>(8 + data.printOffset + data.printLength + sizeof(wchar_t));
-    std::memcpy(data.names, substituteName.c_str(), data.substituteLength + sizeof(wchar_t));
-    std::memcpy(reinterpret_cast<char*>(data.names) + data.printOffset, printName.c_str(), data.printLength + sizeof(wchar_t));
-    const HANDLE handle = CreateFileW(link.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    bool set = false;
-    if (handle != INVALID_HANDLE_VALUE) {
-        DWORD returned = 0;
-        set = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, &data, 8 + data.dataLength, nullptr, 0, &returned, nullptr) != 0;
-        CloseHandle(handle);
-    }
-    if (!set) RemoveDirectoryW(link.c_str());
-    return set;
-}
-#endif
 
 bool LinkDirectory(const std::filesystem::path& link, const std::filesystem::path& target) {
-#ifdef _WIN32
-    return Junction(link, target);
-#else
     std::error_code error;
     std::filesystem::create_directory_symlink(std::filesystem::absolute(target), link, error);
     return !error;
-#endif
 }
 
 bool LinkFile(const std::filesystem::path& link, const std::filesystem::path& target) {
-#ifdef _WIN32
-    return CreateSymbolicLinkW(link.c_str(), std::filesystem::absolute(target).c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
-#else
     std::error_code error;
     std::filesystem::create_symlink(std::filesystem::absolute(target), link, error);
     return !error;
-#endif
 }
 
 void Unlink(const std::filesystem::path& link) {
-#ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(link.c_str());
-    const bool removed = attributes != INVALID_FILE_ATTRIBUTES && ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? RemoveDirectoryW(link.c_str()) != 0 : DeleteFileW(link.c_str()) != 0);
-#else
     std::error_code error;
     const bool removed = std::filesystem::remove(link, error);
-#endif
     Check(removed, "the link " + link.string() + " is removed");
 }
 

@@ -1,12 +1,8 @@
 #include "prx/libSceAjm.native/include/Api.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <array>
 #include <cstddef>
@@ -133,34 +129,17 @@ void TestReadableNonWritableParameterInput() {
     constexpr std::uint8_t Setup[] {5, 'v', 'o', 'r', 'b', 'i', 's', 9, 0, 0xAA, 0xBB, 0xCC};
     std::array<std::uint8_t, 128> output {};
     output.fill(0xEE);
-#ifdef _WIN32
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    const std::size_t page = si.dwPageSize;
-    auto* mem = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(mem != nullptr, "allocate guard pages");
-#else
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* mem = static_cast<unsigned char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(mem != MAP_FAILED, "allocate guard pages");
-#endif
     constexpr std::size_t inputSize = offsetof(WVorbisHeaderPacketParameter, outputSize);
     auto* param = reinterpret_cast<WVorbisHeaderPacketParameter*>(mem + page - inputSize);
     *param = Valid(Setup, sizeof(Setup), output.data(), output.size());
-#ifdef _WIN32
-    DWORD previous;
-    Require(VirtualProtect(mem, page, PAGE_READONLY, &previous) != 0, "protect input page read-only");
-#else
     Require(mprotect(mem, page, PROT_READ) == 0, "protect input page read-only");
-#endif
     Require(sceAjmDecWVorbisCreateHeaderPacket(param) == 0, "a parameter with read-only inputs and writable outputSize succeeds");
     Require(param->outputSize == 56 + sizeof(Setup), "outputSize is written successfully");
     Require(output[0] == 0 && output[1] == 0, "output packet is written");
-#ifdef _WIN32
-    Require(VirtualFree(mem, 0, MEM_RELEASE) != 0, "release guard pages");
-#else
     Require(munmap(mem, 2 * page) == 0, "release guard pages");
-#endif
 }
 
 void TestDanglingOutputRestoresOutputSize() {

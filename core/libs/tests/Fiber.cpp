@@ -11,9 +11,6 @@
 #include <string_view>
 #include <thread>
 #include <xmmintrin.h>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 #ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
@@ -159,22 +156,9 @@ std::size_t DescendHostStack(std::size_t remaining) {
     return frames + 1;
 }
 
-#ifdef _WIN32
-void CheckWindowsHostStack() {
-    const auto* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-    const auto low = reinterpret_cast<std::uintptr_t>(tib->StackLimit);
-    const auto high = reinterpret_cast<std::uintptr_t>(tib->StackBase);
-    const volatile unsigned char marker = 0;
-    const auto frame = reinterpret_cast<std::uintptr_t>(&marker);
-    Require(frame > low && frame < high && high - low >= HostCallContextSize + HostCallStack, "the thread's stack bounds are the fiber's host stack");
-}
-#endif
 
 void APS5_VABI HostCallEntry(std::uint64_t, std::uint64_t) {
     CheckActiveContext(reinterpret_cast<FiberObject*>(&g_hostCallStorage), HostCallContextSize);
-#ifdef _WIN32
-    CheckWindowsHostStack();
-#endif
     Require(g_descendHostStack(HostCallStack) == HostCallStack / HostCallFrameSize, "host call depth");
     std::uint64_t received = 0;
     for (;;) sceFiberReturnToThread(0, &received);
@@ -356,10 +340,6 @@ auto* const g_transition = reinterpret_cast<FiberObject*>(&g_transitionStorage);
 std::uintptr_t g_callerStack = 0;
 std::uint64_t g_contextlessFramePointer = 0;
 unsigned g_contextlessHops = 0;
-#ifdef _WIN32
-void* g_callerBase = nullptr;
-void* g_callerLimit = nullptr;
-#endif
 
 FiberObject* Contextless(unsigned index) {
     return reinterpret_cast<FiberObject*>(&g_contextlessStorage[index]);
@@ -387,10 +367,6 @@ void APS5_VABI ContextlessEntry(std::uint64_t index, std::uint64_t run) {
     const auto address = reinterpret_cast<std::uintptr_t>(&marker);
     Require(address < g_callerStack && g_callerStack - address < 32768, "contextless execution uses calling thread stack");
     _mm_setcsr(_mm_getcsr() ^ 0x8000u);
-#ifdef _WIN32
-    const auto* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-    Require(tib->StackBase == g_callerBase && tib->StackLimit == g_callerLimit, "contextless execution restores thread stack bounds");
-#endif
     if (run == 2) {
         sceFiberSwitch(Contextless(1), 1, nullptr);
     } else if (run == 3) {
@@ -432,11 +408,6 @@ void APS5_VABI TransitionEntry(std::uint64_t, std::uint64_t run) {
 void RunContextlessTransitions() {
     volatile std::uint64_t marker = 0;
     g_callerStack = reinterpret_cast<std::uintptr_t>(&marker);
-#ifdef _WIN32
-    const auto* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-    g_callerBase = tib->StackBase;
-    g_callerLimit = tib->StackLimit;
-#endif
     for (unsigned index = 0; index < 2; ++index) {
         Require(_sceFiberInitializeWithInternalOptionImpl(Contextless(index), "contextless", ContextlessEntry, index, nullptr, 0, nullptr, 0x10, 0) == 0, "initialize contextless transition fiber with size checking");
     }
@@ -456,19 +427,10 @@ void RunContextlessTransitions() {
     std::thread([&] {
         volatile std::uint64_t workerMarker = 0;
         g_callerStack = reinterpret_cast<std::uintptr_t>(&workerMarker);
-#ifdef _WIN32
-        const auto* workerTib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
-        g_callerBase = workerTib->StackBase;
-        g_callerLimit = workerTib->StackLimit;
-#endif
         Require(RunContextless(Contextless(1), 1, &returned) == 0 && returned == 201 && g_contextlessEntries[1] == 4, "contextless fiber restarts on another thread's stack");
     }).join();
     Require(sceFiberFinalize(Contextless(0)) == 0 && sceFiberFinalize(Contextless(1)) == 0 && sceFiberFinalize(g_transition) == 0, "finalize contextless transition fibers");
     g_callerStack = reinterpret_cast<std::uintptr_t>(&marker);
-#ifdef _WIN32
-    g_callerBase = tib->StackBase;
-    g_callerLimit = tib->StackLimit;
-#endif
     for (unsigned index = 0; index < 2; ++index) {
         Require(_sceFiberInitializeImpl_nid_postfix(Contextless(index), "restart loop", ContextlessEntry, index, nullptr, 0, nullptr, 0) == 0, "initialize contextless restart loop");
     }

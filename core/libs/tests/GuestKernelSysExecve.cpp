@@ -53,11 +53,7 @@ void WriteFile(const std::filesystem::path& name, const char* content, std::stre
     file.write(content, bytes);
     file.close();
     Require(file.good(), "failed to write test file");
-#ifndef _WIN32
     std::filesystem::permissions(verbatim, mode);
-#else
-    (void)mode;
-#endif
 }
 
 } // namespace
@@ -141,10 +137,8 @@ int main() {
     for (auto it = deepDirectories.rbegin(); it != deepDirectories.rend(); ++it) {
         std::filesystem::remove(VerbatimPath(*it), cleanupError);
     }
-#ifndef _WIN32
     WriteFile("kernel_execve_unexec.bin", "just data", 9, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write | std::filesystem::perms::group_read | std::filesystem::perms::others_read);
     RequireFailure(_execve_nid_postfix("kernel_execve_unexec.bin", argv, nullptr), GuestEacces, "execve without execute bits did not fail with EACCES");
-#endif
     const std::string oversized(2048, 'a');
     std::vector<std::string> storage;
     storage.reserve(128);

@@ -384,7 +384,7 @@ void RequirePosixSource() {
     RequirePosixUnavailable({{"LANG", "POSIXLY"}}, "the locale \"POSIXLY\" from LANG is not installed", "POSIX prefix without a separator");
 }
 
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
 void RequireRealLangInfo() {
     const auto c = SystemServiceDateTime::ReadLangInfo("C");
     Require(c.available, "the C locale reads");
@@ -499,7 +499,7 @@ int main() {
     RequireResolver();
     RequireNoticeText();
     RequirePosixSource();
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
     RequireRealLangInfo();
 #endif
 #if defined(__APPLE__)

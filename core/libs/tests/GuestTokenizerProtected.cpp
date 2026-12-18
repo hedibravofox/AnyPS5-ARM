@@ -20,22 +20,13 @@ static void Require(bool condition) {
     }
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void ReadOnly(GuardedBuffer& buffer) {
-#ifdef _WIN32
-    DWORD previous;
-    Require(VirtualProtect(buffer.At(1), 1, PAGE_READONLY, &previous) != 0);
-#else
     const long page = sysconf(_SC_PAGESIZE);
     Require(page > 0);
     Require(mprotect(buffer.At(1) + 1 - page, static_cast<std::size_t>(page), PROT_READ) == 0);
-#endif
 }
 
 static void CheckStrsepFaults() {

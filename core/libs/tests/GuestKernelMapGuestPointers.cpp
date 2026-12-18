@@ -7,15 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <source_location>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -32,39 +25,20 @@ void Require(bool condition, std::source_location location = std::source_locatio
 }
 
 std::size_t HostPageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 void** UnmappedSlot() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, HostPageSize(), MEM_RESERVE, PAGE_NOACCESS);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, HostPageSize(), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return static_cast<void**>(page);
 }
 
 void** ReadOnlySlot(void* value) {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, HostPageSize(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-    *static_cast<void**>(page) = value;
-    DWORD old = 0;
-    Require(VirtualProtect(page, HostPageSize(), PAGE_READONLY, &old) != 0);
-#else
     void* page = mmap(nullptr, HostPageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
     *static_cast<void**>(page) = value;
     Require(mprotect(page, HostPageSize(), PROT_READ) == 0);
-#endif
     return static_cast<void**>(page);
 }
 

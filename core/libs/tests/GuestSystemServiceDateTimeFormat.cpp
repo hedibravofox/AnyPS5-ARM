@@ -21,11 +21,7 @@ void Require(bool value, const char* what) {
 }
 
 void Set(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value != nullptr ? value : "") == 0, "environment change");
-#else
     Require((value != nullptr ? ::setenv(name, value, 1) : ::unsetenv(name)) == 0, "environment change");
-#endif
 }
 
 #ifdef __linux__

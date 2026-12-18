@@ -10,16 +10,8 @@
 #include <limits>
 #include <stdexcept>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, int line) {
     if (condition) return;
@@ -548,18 +540,6 @@ static void GuestPointerChecks() {
     void* roPage = nullptr;
     void* guardedPages = nullptr;
     std::size_t pageSize = 0;
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    pageSize = info.dwPageSize;
-    roPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    CHECK(roPage != nullptr);
-    DWORD previous = 0;
-    CHECK(VirtualProtect(roPage, pageSize, PAGE_READONLY, &previous) != 0);
-    guardedPages = VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    CHECK(guardedPages != nullptr);
-    CHECK(VirtualProtect(static_cast<char*>(guardedPages) + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
     const long size = sysconf(_SC_PAGESIZE);
     CHECK(size > 0);
     pageSize = static_cast<std::size_t>(size);
@@ -569,7 +549,6 @@ static void GuestPointerChecks() {
     guardedPages = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(guardedPages != MAP_FAILED);
     CHECK(mprotect(static_cast<char*>(guardedPages) + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     auto* guardedBase = static_cast<char*>(guardedPages);
     auto* noAccessPage = guardedBase + pageSize;
     auto* badString = reinterpret_cast<const char*>(std::uintptr_t{0x10});
@@ -684,13 +663,8 @@ static void GuestPointerChecks() {
     EXPECT_REJECTED(FcPatternAddCharSet(pattern, "charset", badCharSet));
     EXPECT_REJECTED(FcFontRenderPrepare(nullptr, badPattern, pattern));
     EXPECT_REJECTED(FcFontRenderPrepare(nullptr, pattern, badPattern));
-#ifdef _WIN32
-    VirtualFree(guardedPages, 0, MEM_RELEASE);
-    VirtualFree(roPage, 0, MEM_RELEASE);
-#else
     munmap(guardedPages, pageSize * 2);
     munmap(roPage, pageSize);
-#endif
     FcPatternDestroy_nid_postfix(pattern);
 }
 

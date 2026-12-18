@@ -12,11 +12,7 @@
 #include <stdexcept>
 #include <vector>
 #include <type_traits>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -37,19 +33,11 @@ int APS5_VABI TestPosixAlign(void** pointer, std::size_t, std::size_t size) {
     return *pointer ? 0 : 12;
 }
 
-#ifdef _WIN32
-HMODULE g_library = nullptr;
-#else
 void* g_library = nullptr;
-#endif
 
 template<typename TFunction>
 TFunction Export(const char* name) {
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(g_library, name));
-#else
     void* address = dlsym(g_library, name);
-#endif
     Require(address != nullptr, name);
     return reinterpret_cast<TFunction>(address);
 }
@@ -345,15 +333,8 @@ void CheckWideMoneyPutConstruction() {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     Require(argc == 2, "expected the libSceLibcInternal path");
-#ifdef _WIN32
-    g_library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-#else
     g_library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-#endif
     Require(g_library != nullptr, "load libSceLibcInternal");
     const std::array<void*, 10> api{
         reinterpret_cast<void*>(&TestAllocate), reinterpret_cast<void*>(&TestFree),

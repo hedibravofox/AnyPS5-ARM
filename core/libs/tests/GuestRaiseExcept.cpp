@@ -10,12 +10,8 @@
 #include <stdexcept>
 #include <thread>
 #include <xmmintrin.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <csignal>
 #include <dlfcn.h>
-#endif
 
 using Raise = int (APS5_VABI*)(int);
 Raise raiseFlags;
@@ -126,32 +122,12 @@ void Threads() {
     a.join(); b.join();
 }
 
-#ifdef _WIN32
-DWORD expectedException;
-unsigned expectedFlag;
-LONG CALLBACK Trap(EXCEPTION_POINTERS* exception) {
-    const auto code=exception->ExceptionRecord->ExceptionCode;
-    const auto& state=exception->ContextRecord->FltSave;
-    const auto active=state.StatusWord & ~state.ControlWord & 0x3f;
-    const bool denormalCode=expectedFlag==2 && code==EXCEPTION_FLT_INVALID_OPERATION;
-    if ((code==expectedException || denormalCode) && active==expectedFlag) std::_Exit(0);
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-#else
 void Trap(int) { std::_Exit(0); }
-#endif
 
 void CheckTrap(unsigned bit) {
     Require(bit<6,"trap bit");
     if (!HostKeepsSseTraps()) { std::fprintf(stderr,"feraiseexcept: the host keeps no unmasked floating-point exception\n"); std::exit(77); }
-#ifdef _WIN32
-    constexpr DWORD codes[]{EXCEPTION_FLT_INVALID_OPERATION,EXCEPTION_FLT_DENORMAL_OPERAND,EXCEPTION_FLT_DIVIDE_BY_ZERO,EXCEPTION_FLT_OVERFLOW,EXCEPTION_FLT_UNDERFLOW,EXCEPTION_FLT_INEXACT_RESULT};
-    expectedException=codes[bit];
-    expectedFlag=1u<<bit;
-    Require(AddVectoredExceptionHandler(1,Trap)!=nullptr,"install trap handler");
-#else
     Require(std::signal(SIGFPE,Trap)!=SIG_ERR,"install trap handler");
-#endif
     auto state=Read();
     state.x87[0]=(state.x87[0]|0x3f)&~(1u<<bit);
     state.x87[1]&=~0xffu;
@@ -163,22 +139,12 @@ void CheckTrap(unsigned bit) {
 
 int main(int argc,char** argv) {
     Require(argc==2 || argc==3,"expected library path and optional trap bit");
-#ifdef _WIN32
-    const auto library=LoadLibraryW(ArgumentPath(argv,1).c_str());
-    Require(library!=nullptr,"load libc");
-    raiseFlags=reinterpret_cast<Raise>(GetProcAddress(library,"feraiseexcept_nid_postfix"));
-#else
     const auto library=dlopen(argv[1],RTLD_NOW);
     Require(library!=nullptr,"load libc");
     raiseFlags=reinterpret_cast<Raise>(dlsym(library,"feraiseexcept_nid_postfix"));
-#endif
     Require(raiseFlags!=nullptr,"feraiseexcept export is missing");
     if (argc==3) CheckTrap(static_cast<unsigned>(std::atoi(argv[2])));
     Flags(); DifferentMasks(); Threads();
-#ifdef _WIN32
-    Require(FreeLibrary(library)!=0,"release lookup handle");
-#else
     Require(dlclose(library)==0,"release lookup handle");
-#endif
     std::puts("feraiseexcept checks passed");
 }

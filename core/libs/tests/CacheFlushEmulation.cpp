@@ -197,40 +197,7 @@ void DeclinesOtherInstructions() {
     }
 }
 
-#ifdef _WIN32
-void AdvancesTheContext() {
-    const auto registers = Registers();
-    const auto base = Line(0) - 0x10000;
-    const auto stream = Build(registers, base);
-    CONTEXT context{};
-    DWORD64* const slots[16] = {&context.Rax, &context.Rcx, &context.Rdx, &context.Rbx, &context.Rsp, &context.Rbp, &context.Rsi, &context.Rdi, &context.R8, &context.R9, &context.R10, &context.R11, &context.R12, &context.R13, &context.R14, &context.R15};
-    for (unsigned i = 0; i < 16; ++i) *slots[i] = registers.gpr[i];
-    context.Rip = base;
-    context.EFlags = 0x203;
-    for (std::size_t i = 0; i < stream.Forms.size(); ++i) {
-        CONTEXT before;
-        std::memcpy(&before, &context, sizeof(context));
-        const auto offset = static_cast<std::size_t>(context.Rip - base);
-        Check(offset == stream.Starts[i], std::string(stream.Forms[i].Name) + ": the context is not at the instruction");
-        std::uint64_t flushed = 0;
-        if (!cache_flush::EmulateContext(stream.Code.data() + offset, stream.Code.size() - offset, context, nullptr, &flushed)) {
-            Check(false, std::string(stream.Forms[i].Name) + ": the context emulation declined it");
-            return;
-        }
-        Check(flushed == stream.Forms[i].Address, std::string(stream.Forms[i].Name) + ": the context emulation flushed the wrong address");
-        CONTEXT expected;
-        std::memcpy(&expected, &before, sizeof(before));
-        expected.Rip += stream.Forms[i].Encoding.size();
-        Check(std::memcmp(&expected, &context, sizeof(context)) == 0, std::string(stream.Forms[i].Name) + ": the context changed beyond Rip");
-    }
-    Check(context.Rip == base + stream.Code.size(), "Rip did not end after the stream");
-    const Bytes ud2 = {0x0F, 0x0B};
-    CONTEXT before;
-    std::memcpy(&before, &context, sizeof(context));
-    Check(!cache_flush::EmulateContext(ud2.data(), ud2.size(), context), "ud2 was emulated on the context");
-    Check(std::memcmp(&before, &context, sizeof(context)) == 0, "a declined instruction changed the context");
-}
-#elif defined(__linux__)
+#if defined(__linux__)
 // The context's RIP walks the stream in memory, as after a fault at each instruction.
 void AdvancesTheContext() {
     const auto registers = Registers();

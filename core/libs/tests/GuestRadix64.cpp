@@ -10,18 +10,8 @@
 #include <cstring>
 #include <limits>
 #include <thread>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, int line) {
     if (!condition) {
@@ -317,17 +307,6 @@ static void CheckBufferCapacity() {
 }
 
 static void CheckFaultAtomicityAndWraparound() {
-#ifdef _WIN32
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    const std::size_t pageSize = si.dwPageSize;
-    Check(pageSize > 0);
-    void* region = VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Check(region != nullptr);
-    char* pageEnd = static_cast<char*>(region) + pageSize;
-    DWORD oldProtect = 0;
-    Check(VirtualProtect(pageEnd, pageSize, PAGE_NOACCESS, &oldProtect) != 0);
-#else
     const long rawPageSize = sysconf(_SC_PAGESIZE);
     Check(rawPageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(rawPageSize);
@@ -335,7 +314,6 @@ static void CheckFaultAtomicityAndWraparound() {
     Check(region != MAP_FAILED);
     char* pageEnd = static_cast<char*>(region) + pageSize;
     Check(mprotect(pageEnd, pageSize, PROT_NONE) == 0);
-#endif
 
     pageEnd[-1] = '~';
     Check(l64a_r_nid_postfix(2001, pageEnd - 1, 3) == -1);
@@ -351,11 +329,7 @@ static void CheckFaultAtomicityAndWraparound() {
     Check(l64a_r_nid_postfix(2001, pageEnd - 3, 3) == 0);
     Check(pageEnd[-3] == 'F' && pageEnd[-2] == 'T' && pageEnd[-1] == '\0');
 
-#ifdef _WIN32
-    Check(VirtualFree(region, 0, MEM_RELEASE) != 0);
-#else
     Check(munmap(region, pageSize * 2) == 0);
-#endif
 
     errno = 73;
     Check(a64l_nid_postfix(reinterpret_cast<const char*>(UINTPTR_MAX)) == 0 && errno == 73);

@@ -12,14 +12,9 @@
 #include <stdexcept>
 #include <source_location>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifndef _WIN32
 static std::size_t failHostAllocationOfSize = 0;
 static std::size_t hostAllocationLimit = SIZE_MAX;
 void* operator new(std::size_t bytes) {
@@ -42,7 +37,6 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
 void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-#endif
 
 using Bn = Bignum;
 using BnCtx = BignumContext;
@@ -112,29 +106,15 @@ static void Print() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, bytes * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr);
-        DWORD previous{};
-        Require(VirtualProtect(data + bytes, bytes, PAGE_NOACCESS, &previous) != 0);
-#else
         bytes = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, bytes * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         data = static_cast<unsigned char*>(mapped);
         Require(mprotect(data + bytes, bytes, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes * 2);
-#endif
     }
 
     template <typename T>
@@ -144,12 +124,7 @@ public:
     }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0);
-#endif
     }
 
 private:
@@ -207,18 +182,14 @@ static void CheckGuestPointers() {
         Bn* stored = page.Tail<Bn>(&tail, sizeof(tail));
         Require(Printed(stored) == "2A");
         std::uint64_t* shortLimbs = page.Tail<std::uint64_t>(limbs, sizeof(limbs));
-#ifndef _WIN32
         hostAllocationLimit = 1 << 20;
-#endif
         Bn oversized{shortLimbs, 0x7FFFFFFF, 1, 0, 2};
         Rejects([&] { BN_print_nid_postfix(nullptr, &oversized); });
         Bn oversizedUnmapped{reinterpret_cast<std::uint64_t*>(0x10), 0x7FFFFFFF, 1, 0, 2};
         Rejects([&] { BN_print_nid_postfix(nullptr, &oversizedUnmapped); });
         Bn wrapping{reinterpret_cast<std::uint64_t*>(UINTPTR_MAX - 7), 2, 2, 0, 2};
         Rejects([&] { BN_print_nid_postfix(nullptr, &wrapping); });
-#ifndef _WIN32
         hostAllocationLimit = SIZE_MAX;
-#endif
         Bn shortTop{shortLimbs, 2, 2, 0, 2};
         Rejects([&] { BN_print_nid_postfix(nullptr, &shortTop); });
     }
@@ -394,7 +365,6 @@ static void CheckFault(Operation operation, bool provided, std::size_t stage, bo
     Require(heapBlocks == std::array<HeapBlock, 16>{});
 }
 
-#ifndef _WIN32
 static void CheckHostAllocationFault(bool provided, bool freeThrows) {
     ResetTracking();
     Bn* const original = provided ? BN_new_nid_postfix() : nullptr;
@@ -431,7 +401,6 @@ static void CheckNothrowAllocationFault() {
     Require(!ctx && consumed && callocCalls == 0);
     Require(heapBlocks == std::array<HeapBlock, 16>{});
 }
-#endif
 
 static void CleanupFailures() {
     const std::array<void*, 10> api{
@@ -439,12 +408,10 @@ static void CleanupFailures() {
         reinterpret_cast<void*>(TestReallocate), reinterpret_cast<void*>(TestAlign), reinterpret_cast<void*>(TestRealign),
         reinterpret_cast<void*>(TestPosixAlign)};
     ApplicationHeapRegister_nid_no_patch(api.data());
-#ifndef _WIN32
     CheckHostAllocationFault(false, false);
     CheckHostAllocationFault(false, true);
     CheckHostAllocationFault(true, false);
     CheckNothrowAllocationFault();
-#endif
     ResetTracking();
     BnCtx* const ctx = BN_CTX_new_nid_postfix();
     Require(ctx != nullptr);

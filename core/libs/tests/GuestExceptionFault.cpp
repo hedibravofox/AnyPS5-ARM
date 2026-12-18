@@ -12,9 +12,6 @@
 #include <cstring>
 #include <string>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <chrono>
 #include <csignal>
 #include <spawn.h>
@@ -27,7 +24,6 @@
 #endif
 
 extern char** environ;
-#endif
 
 struct RegisterState {
     std::uint8_t vectorIn[32];
@@ -269,21 +265,11 @@ static void* unprotectPage = nullptr;
 alignas(16) static std::uint64_t jumpBuffer[16];
 
 static void MakeWritable(void* page) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, PageBytes, PAGE_READWRITE, &previous) != 0);
-#else
     Require(mprotect(page, PageBytes, PROT_READ | PROT_WRITE) == 0);
-#endif
 }
 
 static void MarkHandled() {
-#ifdef _WIN32
-    DWORD written = 0;
-    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), HandledMarker, static_cast<DWORD>(std::strlen(HandledMarker)), &written, nullptr);
-#else
     Require(write(STDOUT_FILENO, HandledMarker, std::strlen(HandledMarker)) == static_cast<ssize_t>(std::strlen(HandledMarker)));
-#endif
 }
 
 static void Check(int signum, void* context, const Expected& want) {
@@ -354,23 +340,13 @@ static void Arm(Mode next, const Expected& want) {
 }
 
 static void* Pages(std::size_t bytes, bool writable) {
-#ifdef _WIN32
-    void* pages = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, writable ? PAGE_READWRITE : PAGE_READONLY);
-    Require(pages != nullptr);
-#else
     void* pages = mmap(nullptr, bytes, writable ? PROT_READ | PROT_WRITE : PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(pages != MAP_FAILED);
-#endif
     return pages;
 }
 
 static void FreePages(void* pages, std::size_t bytes) {
-#ifdef _WIN32
-    (void)bytes;
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, bytes) == 0);
-#endif
 }
 
 static void TestRead() {
@@ -519,12 +495,8 @@ static void TestFixAndReturn() {
 }
 
 static int RemoveAndReturnChild() {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#else
     const rlimit noCore{0, 0};
     setrlimit(RLIMIT_CORE, &noCore);
-#endif
     Require(sceKernelInstallExceptionHandler(GUEST_SIGSEGV, reinterpret_cast<void*>(&Handler)) == 0);
     Arm(Mode::Remove, {GUEST_SIGSEGV, T_PAGEFLT, NullAddress, Address(FaultTestReadSite), 0});
     FaultTestRead(NullAddress);
@@ -538,46 +510,6 @@ static void ReportChild(unsigned long code, const std::string& output) {
 
 static void TestRemoveAndReturn(const char* self) {
     std::string output;
-#ifdef _WIN32
-    (void)self;
-    SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
-    HANDLE readEnd = nullptr;
-    HANDLE writeEnd = nullptr;
-    Require(CreatePipe(&readEnd, &writeEnd, &attributes, 0) != 0);
-    Require(SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0) != 0);
-    wchar_t path[MAX_PATH]{};
-    Require(GetModuleFileNameW(nullptr, path, MAX_PATH) != 0);
-    std::wstring command = L"\"" + std::wstring(path) + L"\" remove-and-return";
-    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING, 0, nullptr);
-    Require(nul != INVALID_HANDLE_VALUE);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = nul;
-    startup.hStdOutput = writeEnd;
-    startup.hStdError = writeEnd;
-    PROCESS_INFORMATION child{};
-    Require(CreateProcessW(path, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &child) != 0);
-    CloseHandle(writeEnd);
-    CloseHandle(nul);
-    std::thread reader([&] {
-        char buffer[64];
-        DWORD bytes = 0;
-        while (ReadFile(readEnd, buffer, sizeof(buffer), &bytes, nullptr) != 0 && bytes != 0) output.append(buffer, bytes);
-    });
-    const DWORD waited = WaitForSingleObject(child.hProcess, ChildTimeoutSeconds * 1000);
-    if (waited != WAIT_OBJECT_0) TerminateProcess(child.hProcess, 1);
-    reader.join();
-    if (waited != WAIT_OBJECT_0) ReportChild(waited, output);
-    Require(waited == WAIT_OBJECT_0);
-    DWORD code = 0;
-    Require(GetExitCodeProcess(child.hProcess, &code) != 0);
-    if (code != static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION)) ReportChild(code, output);
-    Require(code == static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION));
-    CloseHandle(readEnd);
-    CloseHandle(child.hThread);
-    CloseHandle(child.hProcess);
-#else
     int pipeEnds[2];
     Require(pipe(pipeEnds) == 0);
     posix_spawn_file_actions_t actions;
@@ -611,7 +543,6 @@ static void TestRemoveAndReturn(const char* self) {
     ssize_t bytes = 0;
     while ((bytes = read(pipeEnds[0], buffer, sizeof(buffer))) > 0) output.append(buffer, static_cast<std::size_t>(bytes));
     close(pipeEnds[0]);
-#endif
     const auto first = output.find(HandledMarker);
     if (first == std::string::npos || output.find(HandledMarker, first + 1) != std::string::npos) ReportChild(0, output);
     Require(first != std::string::npos && output.find(HandledMarker, first + 1) == std::string::npos);

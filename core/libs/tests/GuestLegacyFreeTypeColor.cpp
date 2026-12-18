@@ -1,16 +1,9 @@
 #include "prx/libfreetype/libfreetype.hpp"
 #include "prx/libSceFreeType/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
-#else
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_COLOR_H
@@ -153,16 +146,10 @@ int main() {
     Require(errno == 71);
 
     {
-#ifdef _WIN32
-        const std::size_t pageSize = 4096;
-        void* mapping = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(mapping != nullptr);
-#else
         const long configuredPageSize = sysconf(_SC_PAGESIZE);
         const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
         void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED);
-#endif
         auto* base = static_cast<char*>(mapping);
         auto* mappedGlyph = reinterpret_cast<std::uint32_t*>(base);
         auto* mappedColor = reinterpret_cast<std::uint32_t*>(base + 64);
@@ -189,7 +176,6 @@ int main() {
         Require(errno == 71);
         Require(g_glyphHits == 1 && g_colorHits == 1 && g_iterHits == 2);
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping, pageSize);
             if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), pageSize)) {
@@ -205,9 +191,6 @@ int main() {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping, pageSize);
         }
         munmap(mapping, pageSize);
-#else
-        VirtualFree(mapping, 0, MEM_RELEASE);
-#endif
     }
 
     Require(FT_Done_Face_nid_postfix(guest) == 0 && FT_Done_Face(native) == 0);

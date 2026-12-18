@@ -5,11 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -71,19 +67,11 @@ bool CheckField(Setter setter, const Field& field) {
 
 int main(int argc, char** argv) {
     if (argc != 2) return 1;
-#ifdef _WIN32
-    const auto module = LoadLibraryA(argv[1]);
-#else
     const auto module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     if (!module) return 1;
     for (const auto& field : Fields) {
-#ifdef _WIN32
-        const auto setter = reinterpret_cast<Setter>(GetProcAddress(module, field.symbol));
-#else
         const auto setter = reinterpret_cast<Setter>(dlsym(module, field.symbol));
-#endif
         if (!setter || !CheckField(setter, field)) {
             std::fprintf(stderr, "session request field %s failed\n", field.symbol);
             return 1;

@@ -100,17 +100,9 @@ bool CheckLinuxTimerSlackBoundaries() {
 #endif
 
 bool IsRunnerPreempted() {
-#ifdef _WIN32
-    char skip[8]{};
-    const DWORD len = GetEnvironmentVariableA("APS5_SKIP_TIMING_TESTS", skip, sizeof(skip));
-    if (len > 0 && skip[0] != '0') {
-        return true;
-    }
-#else
     if (const char* skip = std::getenv("APS5_SKIP_TIMING_TESTS"); skip != nullptr && skip[0] != '\0' && skip[0] != '0') {
         return true;
     }
-#endif
     const auto probeStart = std::chrono::steady_clock::now();
     auto prev = probeStart;
     std::chrono::nanoseconds maxGap{0};
@@ -225,7 +217,6 @@ int main() {
         }
     }
 
-#if !defined(_WIN32)
     if (!CheckMedianSleepBound(
             "PreciseSleepUs(50)",
             std::chrono::microseconds(50),
@@ -233,7 +224,6 @@ int main() {
             [] { PreciseSleepUs(50); })) {
         return 1;
     }
-#endif
 
     if (!CheckMedianSleepBound(
             "PreciseSleepUntil(+50us)",
@@ -283,19 +273,6 @@ int main() {
         return 1;
     }
 
-#ifdef _WIN32
-    for (const HANDLE badHandle : {static_cast<HANDLE>(nullptr), GetCurrentProcess()}) {
-        const auto start = std::chrono::steady_clock::now();
-        LARGE_INTEGER counter;
-        QueryPerformanceCounter(&counter);
-        PreciseSleepFromCounterWithTimer(counter, 10000ULL, badHandle, true);
-        const auto elapsed = std::chrono::steady_clock::now() - start;
-        if (elapsed < std::chrono::microseconds(1000)) {
-            std::cerr << "PreciseSleepFromCounterWithTimer fallback returned early\n";
-            return 1;
-        }
-    }
-#endif
 
 #ifdef __APPLE__
     {

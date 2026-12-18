@@ -45,11 +45,7 @@ void WriteFile(const std::filesystem::path& name, const char* content, std::stre
     file.write(content, bytes);
     file.close();
     Require(file.good(), "failed to write test file");
-#ifndef _WIN32
     std::filesystem::permissions(verbatim, mode);
-#else
-    (void)mode;
-#endif
 }
 
 } // namespace
@@ -121,11 +117,9 @@ int main() {
     for (auto it = deepDirectories.rbegin(); it != deepDirectories.rend(); ++it) {
         std::filesystem::remove(VerbatimPath(*it), deepError);
     }
-#ifndef _WIN32
     WriteFile("bin/kernel_execvpe_refused.bin", "plain", 5, static_cast<std::filesystem::perms>(plainRead));
     RequireFailure(_execvpe_nid_postfix("kernel_execvpe_refused.bin", argv, nullptr), GuestEacces, "execvpe without execute bits did not report EACCES after the search");
     std::filesystem::remove("bin/kernel_execvpe_refused.bin");
-#endif
     std::filesystem::create_directory("usr");
     std::filesystem::create_directory("usr/bin");
     WriteFile("usr/bin/kernel_execvpe_data.bin", plainBody, sizeof(plainBody) - 1, static_cast<std::filesystem::perms>(fullExecute));

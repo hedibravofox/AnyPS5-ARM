@@ -7,13 +7,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -47,18 +43,6 @@ void Check(SetSpeed setSpeed, unsigned char* attributes, std::uint32_t speed) {
 
 int main(int argc, char** argv) {
     Require(argc == 2, "expected the kernel library path");
-#ifdef _WIN32
-    const auto library = LoadLibraryA(argv[1]);
-    Require(library != nullptr, "could not load libkernel");
-    const auto setSpeed = reinterpret_cast<SetSpeed>(GetProcAddress(library, "cfsetspeed_nid_postfix"));
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr, "could not allocate boundary fixture");
-    DWORD previous = 0;
-    Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0, "could not protect boundary fixture");
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     Require(library != nullptr, "could not load libkernel");
     const auto setSpeed = reinterpret_cast<SetSpeed>(dlsym(library, "cfsetspeed_nid_postfix"));
@@ -68,7 +52,6 @@ int main(int argc, char** argv) {
     auto* memory = static_cast<unsigned char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED, "could not allocate boundary fixture");
     Require(mprotect(memory + page, page, PROT_NONE) == 0, "could not protect boundary fixture");
-#endif
     Require(setSpeed != nullptr, "export is missing");
     for (const auto speed : {0u, 1u, 50u, 9600u, 115200u, 0x12345678u, 0x80000000u, 0xffffffffu}) {
         alignas(8) std::array<unsigned char, 60> bytes;
@@ -89,12 +72,7 @@ int main(int argc, char** argv) {
         threw = true;
     }
     Require(threw, "null pointer must be rejected explicitly");
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0, "could not free boundary fixture");
-    FreeLibrary(library);
-#else
     Require(munmap(memory, 2 * page) == 0, "could not free boundary fixture");
     dlclose(library);
-#endif
     return 0;
 }

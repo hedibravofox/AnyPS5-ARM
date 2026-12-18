@@ -10,9 +10,6 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 extern "C" {
 void* JxrPostMake_nid_no_patch(std::uint32_t seed, std::int32_t zeros, std::int32_t extreme, std::int32_t flat);
@@ -175,91 +172,6 @@ void TestBlocks() {
                    "postProcBlock differs from jxrlib");
 }
 
-#ifdef _WIN32
-class GuestPages {
-public:
-    static constexpr std::size_t Page = 0x4000;
-    static constexpr std::size_t Pages = 4;
-
-    GuestPages() {
-        Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, Page * Pages, 0, 0, &physical) == 0, "allocate");
-        Require(sceKernelMapDirectMemory(&mapping, Page * Pages, 3, 0, physical, 0) == 0, "map");
-        Require(GuestArena::GuestArenaContains_nid_postfix(mapping, Page * Pages), "guest mapping");
-    }
-
-    ~GuestPages() {
-        Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapping), Page * Pages) == 0, "unmap");
-        Require(sceKernelReleaseDirectMemory(physical, Page * Pages) == 0, "release");
-    }
-
-    unsigned char* At(std::size_t page) const { return static_cast<unsigned char*>(mapping) + Page * page; }
-
-    void Protect(std::size_t first, std::size_t count, int protection) const {
-        Require(sceKernelMprotect(At(first), Page * count, protection) == 0, "protect");
-        if (protection != 1) return;
-        MEMORY_BASIC_INFORMATION information{};
-        Require(VirtualQuery(At(first), &information, sizeof(information)) == sizeof(information), "query");
-        Require(information.Protect == PAGE_READONLY, "read-only page");
-    }
-
-    template<typename TAction>
-    void Reject(TAction action, const char* message) const {
-        const std::vector<unsigned char> before(At(0), At(Pages));
-        RequireInvalidArgument(action, message);
-        Require(std::memcmp(At(0), before.data(), before.size()) == 0, message);
-    }
-
-private:
-    std::int64_t physical = 0;
-    void* mapping = nullptr;
-};
-
-void TestReadOnlyOutputs() {
-    const std::size_t caseBytes = JxrPostCaseBytes_nid_no_patch();
-    const std::size_t pixelBytes = JxrPostPixelBytes_nid_no_patch();
-    Require(caseBytes <= GuestPages::Page * 3 && pixelBytes <= GuestPages::Page, "case fits four pages");
-    Pair pair(9000, 0, false, true);
-    GuestPages pages;
-    void* post = pages.At(0);
-    JxrPostCopyTo_nid_no_patch(post, pair.guest);
-    auto* pixels = reinterpret_cast<std::int32_t*>(pages.At(3));
-    std::memcpy(pixels, JxrPostPixels_nid_no_patch(pair.guest, 0) - PixelOrigin, pixelBytes);
-    std::int32_t* previous = pixels + PixelOrigin;
-    std::int32_t* current = pixels + 3 * PixelOrigin + PixelOrigin;
-    void* table = JxrPostTable_nid_no_patch(post);
-    pages.Protect(0, GuestPages::Pages, 1);
-    pages.Reject([&] { slideOneMBRow_nid_postfix(table, 3, Width, 1, 1); }, "slideOneMBRow on a read-only table");
-    pages.Reject([&] { updatePostProcInfo_nid_postfix(table, current, 2, 1); }, "updatePostProcInfo on a read-only row");
-    pages.Reject([&] { postProcMB_nid_postfix(table, previous, current, 2, 1, 100); }, "postProcMB on read-only data");
-    pages.Reject([&] { postProcBlock_nid_postfix(table, previous, current, 2, 1, 100); },
-                 "postProcBlock on read-only pixels");
-    pages.Protect(0, 3, 3);
-    pages.Reject([&] { postProcMB_nid_postfix(table, previous, current, 2, 1, 100); }, "postProcMB on read-only pixels");
-    pages.Reject([&] { postProcBlock_nid_postfix(table, previous, current, 2, 1, 100); },
-                 "postProcBlock on read-only pixels");
-    updatePostProcInfo_nid_postfix(table, current, 2, 1);
-    JxrPostReferenceUpdate_nid_no_patch(pair.native, 2, 1);
-    pages.Protect(0, 3, 1);
-    pages.Protect(3, 1, 3);
-    pages.Reject([&] { postProcMB_nid_postfix(table, previous, current, 2, 1, 100); }, "postProcMB on read-only rows");
-    pages.Reject([&] { updatePostProcInfo_nid_postfix(table, current, 3, 1); }, "updatePostProcInfo on read-only rows");
-    pages.Reject([&] { slideOneMBRow_nid_postfix(table, 3, Width, 1, 0); }, "slideOneMBRow on read-only rows");
-    postProcBlock_nid_postfix(table, previous, current, 2, 1, 100);
-    JxrPostReferenceBlock_nid_no_patch(pair.native, 2, 1, 100);
-    pages.Protect(0, 3, 3);
-    postProcMB_nid_postfix(table, previous, current, 3, 1, 100);
-    JxrPostReferenceMB_nid_no_patch(pair.native, 3, 1, 100);
-    Require(std::memcmp(pixels, JxrPostPixels_nid_no_patch(pair.native, 0) - PixelOrigin, pixelBytes) == 0,
-            "pixels after write access is restored");
-    JxrPostCopyTo_nid_no_patch(pair.guest, pair.native);
-    std::memcpy(JxrPostPixels_nid_no_patch(pair.guest, 0) - PixelOrigin, pixels, pixelBytes);
-    void* rows = JxrPostClone_nid_no_patch(post);
-    Require(rows != nullptr, "allocation");
-    std::memcpy(JxrPostPixels_nid_no_patch(rows, 0) - PixelOrigin, pixels, pixelBytes);
-    Require(JxrPostEqual_nid_no_patch(rows, pair.native) != 0, "rows after write access is restored");
-    std::free(rows);
-}
-#endif
 
 } // namespace
 
@@ -268,8 +180,5 @@ int main() {
     TestUpdate();
     TestMacroblocks();
     TestBlocks();
-#ifdef _WIN32
-    TestReadOnlyOutputs();
-#endif
     return 0;
 }

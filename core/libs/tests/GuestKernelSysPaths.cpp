@@ -19,20 +19,9 @@
 #include <source_location>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <winioctl.h>
-#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
-#endif
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #ifdef __linux__
 #include <csignal>
 #include <sched.h>
@@ -47,61 +36,25 @@ static void Require(bool value, std::source_location location = std::source_loca
     }
 }
 
-#ifdef _WIN32
-static void RemoveLinks(const std::filesystem::path& root) {
-    std::vector<std::filesystem::path> links;
-    for (auto entry = std::filesystem::recursive_directory_iterator(root); entry != std::filesystem::recursive_directory_iterator(); ++entry) {
-        const DWORD attributes = GetFileAttributesW(entry->path().c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-            links.push_back(entry->path());
-            entry.disable_recursion_pending();
-        }
-    }
-    for (const auto& path : links) {
-        const DWORD attributes = GetFileAttributesW(path.c_str());
-        Require((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? RemoveDirectoryW(path.c_str()) != FALSE : DeleteFileW(path.c_str()) != FALSE);
-    }
-}
-#endif
 
 static std::error_code MakeLink(const std::filesystem::path& target, const std::filesystem::path& link, bool directory) {
     std::error_code error;
-#ifdef _WIN32
-    const DWORD flags = (directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
-    if (!CreateSymbolicLinkW(link.c_str(), target.c_str(), flags)) error.assign(static_cast<int>(GetLastError()), std::system_category());
-#else
     if (directory) std::filesystem::create_directory_symlink(target, link, error);
     else std::filesystem::create_symlink(target, link, error);
-#endif
     return error;
 }
 
 static void* LoadLibraryFile(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto* module = reinterpret_cast<void*>(LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
-#else
     auto* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
-#ifdef _WIN32
-    std::wstring loaded(32768, L'\0');
-    const auto length = GetModuleFileNameW(static_cast<HMODULE>(module), loaded.data(), static_cast<DWORD>(loaded.size()));
-    Require(length != 0 && length < loaded.size());
-    loaded.resize(length);
-    Require(std::filesystem::equivalent(path, std::filesystem::path(loaded)));
-#endif
     return module;
 }
 
 template <typename Function>
 static Function LoadFunction(void* module, const char* name, bool patched, const char* unpatched = nullptr) {
     const auto symbol = patched ? Nid::ComputeNid(name, "") : unpatched ? std::string(unpatched) : std::string(name) + "_nid_postfix";
-#ifdef _WIN32
-    const auto function = reinterpret_cast<Function>(reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), symbol.c_str())));
-#else
     const auto function = reinterpret_cast<Function>(dlsym(module, symbol.c_str()));
-#endif
     if (!function) std::fprintf(stderr, "Missing symbol %s\n", symbol.c_str());
     Require(function != nullptr);
     return function;
@@ -152,34 +105,15 @@ int main(int argc, char** argv) {
         Require(query((root / "data" / "child").string().c_str(), &out.value) == -1 && *error() == 20);
         Require(query(path.c_str(), nullptr) == -1 && *error() == 14);
         Require(query(path.c_str(), reinterpret_cast<KernelStatfs*>(1)) == -1 && *error() == 14);
-#ifdef _WIN32
-        SYSTEM_INFO system{};
-        GetSystemInfo(&system);
-        const auto page = static_cast<std::size_t>(system.dwPageSize);
-        auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != FALSE);
-#else
         const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         auto* memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory, page, PROT_READ) == 0);
-#endif
         Require(query(path.c_str(), reinterpret_cast<KernelStatfs*>(memory)) == -1 && *error() == 14);
-#ifdef _WIN32
-        Require(VirtualProtect(memory, page, PAGE_READWRITE, &previous) != FALSE);
-        Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != FALSE);
-#else
         Require(mprotect(memory, page, PROT_READ | PROT_WRITE) == 0);
         Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
         Require(query(path.c_str(), reinterpret_cast<KernelStatfs*>(memory + page - sizeof(KernelStatfs) / 2)) == -1 && *error() == 14);
-#ifdef _WIN32
-        Require(VirtualFree(memory, 0, MEM_RELEASE) != FALSE);
-#else
         Require(munmap(memory, page * 2) == 0);
-#endif
 
     } else if (test == "futimesat") {
         const auto update = LoadFunction<int (APS5_VABI*)(int, const char*, const KernelTimeval*)>(sys, "futimesat", patched);
@@ -212,12 +146,6 @@ int main(int argc, char** argv) {
         const auto readAt = LoadFunction<std::int64_t (APS5_VABI*)(int, const char*, char*, std::size_t)>(sys, "readlinkat", patched);
         Require(std::filesystem::create_directory(root / "end"));
         const std::error_code setupError = MakeLink("end", root / "p33", true);
-#ifdef _WIN32
-        if (setupError.value() == ERROR_PRIVILEGE_NOT_HELD || setupError == std::errc::permission_denied) {
-            std::fputs("SKIP: Windows symbolic-link privileges unavailable\n", stderr);
-            skipped = true;
-        } else
-#endif
         {
             Require(!setupError);
             for (int index = 32; index > 0; --index)
@@ -301,40 +229,9 @@ int main(int argc, char** argv) {
         const auto link = LoadFunction<int (APS5_VABI*)(const char*, int, const char*)>(sys, "symlinkat", patched);
         *error() = 71;
         const int result = link("data", base, "link");
-#ifdef _WIN32
-        if (result == -1 && *error() == 1) {
-            std::fputs("SKIP: Windows symbolic-link privileges unavailable\n", stderr);
-            skipped = true;
-        } else
-#endif
         {
             Require(result == 0);
-#ifdef _WIN32
-            const auto handle = CreateFileW((root / "link").c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-            Require(handle != INVALID_HANDLE_VALUE);
-            std::array<std::byte, MAXIMUM_REPARSE_DATA_BUFFER_SIZE> data{};
-            DWORD size = 0;
-            const BOOL read = DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(), static_cast<DWORD>(data.size()), &size, nullptr);
-            Require(CloseHandle(handle) != FALSE);
-            Require(read != FALSE);
-            struct Header {
-                ULONG tag;
-                USHORT dataLength, reserved, substituteOffset, substituteLength, printOffset, printLength;
-                ULONG flags;
-            } header{};
-            static_assert(sizeof(Header) == 20);
-            Require(size >= sizeof(header));
-            std::memcpy(&header, data.data(), sizeof(header));
-            Require(header.tag == IO_REPARSE_TAG_SYMLINK && (header.flags & 1) != 0);
-            Require(header.dataLength == size - 8);
-            const auto begin = sizeof(header) + header.substituteOffset;
-            Require(begin <= size && header.substituteLength <= size - begin);
-            Require(header.substituteLength == 4 * sizeof(wchar_t));
-            Require(std::memcmp(data.data() + begin, L"data", header.substituteLength) == 0);
-#else
             Require(std::filesystem::read_symlink(root / "link") == "data");
-#endif
             std::ifstream stream(root / "link");
             std::string contents;
             stream >> contents;
@@ -364,9 +261,6 @@ int main(int argc, char** argv) {
         Require(false);
     }
     Require(close(file) == 0 && close(base) == 0);
-#ifdef _WIN32
-    RemoveLinks(root);
-#endif
     std::filesystem::remove_all(root);
     return skipped ? 77 : 0;
 }

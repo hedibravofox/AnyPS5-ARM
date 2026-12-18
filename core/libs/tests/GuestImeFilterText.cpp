@@ -2,9 +2,7 @@
 #include "SceTypes.hpp"
 #include "prx/libSceIme/include/ImeFilterText.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
@@ -14,12 +12,8 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -134,23 +128,12 @@ void ImeHostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 void CheckFilterTextHostWrite() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-    void* rwPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    void* roPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(rwPage != nullptr && roPage != nullptr, "allocate ime host-write test pages");
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect readonly ime page");
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* rwPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     void* roPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(rwPage != MAP_FAILED && roPage != MAP_FAILED, "allocate ime host-write test pages");
     Require(mprotect(roPage, pageSize, PROT_READ) == 0, "protect readonly ime page");
-#endif
     auto* rwDst = static_cast<char16_t*>(rwPage);
     auto* rwCount = reinterpret_cast<int32_t*>(static_cast<unsigned char*>(rwPage) + 64);
     auto* roDst = static_cast<char16_t*>(roPage);
@@ -189,7 +172,6 @@ void CheckFilterTextHostWrite() {
 
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(rwPage, pageSize);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(rwPage), pageSize)) {
@@ -205,10 +187,6 @@ void CheckFilterTextHostWrite() {
     }
     munmap(rwPage, pageSize);
     munmap(roPage, pageSize);
-#else
-    VirtualFree(rwPage, 0, MEM_RELEASE);
-    VirtualFree(roPage, 0, MEM_RELEASE);
-#endif
 }
 
 }

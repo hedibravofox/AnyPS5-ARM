@@ -14,12 +14,7 @@
 #include <source_location>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include "ProcessParametersFixture.hpp"
 #include <dlfcn.h>
 #elif defined(__APPLE__)
@@ -39,9 +34,6 @@ std::array<std::byte, 256> lastFreedBytes{};
 alignas(16) std::array<std::byte, 0x40> process{};
 alignas(16) std::array<std::byte, 0x38> libc{};
 alignas(16) std::array<std::byte, 0x78> replacement{};
-#ifdef _WIN32
-[[gnu::section(".proctst"), gnu::used]] alignas(4) std::uint32_t processParameterMetadata[2]{};
-#endif
 std::size_t lastSize = 0;
 std::size_t lastAlignment = 0;
 unsigned posixCalls = 0;
@@ -60,29 +52,7 @@ void require(bool condition, std::source_location location = std::source_locatio
 }
 
 void installProcessParameters(bool present = true) {
-#ifdef _WIN32
-    auto* image = reinterpret_cast<std::byte*>(GetModuleHandleW(nullptr));
-    require(image != nullptr);
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image);
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-    auto* sections = IMAGE_FIRST_SECTION(nt);
-    IMAGE_SECTION_HEADER* target = nullptr;
-    for (unsigned index = 0; index < nt->FileHeader.NumberOfSections; ++index) {
-        if (std::memcmp(sections[index].Name, ".proctst", 8) == 0) {
-            target = &sections[index];
-            break;
-        }
-    }
-    require(target != nullptr);
-    processParameterMetadata[0] = present ? static_cast<std::uint32_t>(process.data() - image) : 0;
-    processParameterMetadata[1] = present ? static_cast<std::uint32_t>(process.size()) : 0;
-    DWORD oldProtect = 0;
-    require(VirtualProtect(target, sizeof(*target), PAGE_READWRITE, &oldProtect) != 0);
-    std::memcpy(target->Name, ".procpar", 8);
-    target->Misc.VirtualSize = sizeof(processParameterMetadata);
-    DWORD restored = 0;
-    VirtualProtect(target, sizeof(*target), oldProtect, &restored);
-#elif defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
     require(ProcessParametersFixture::Install(process.data(), process.size()));
 #endif
 }
@@ -314,23 +284,6 @@ int main(int argc, char** argv) {
         require(initializes == 1);
         return 0;
     }
-#ifdef _WIN32
-    if (argc > 1 && std::strcmp(argv[1], "none") == 0) {
-        installProcessParameters(false);
-        auto* pointer = static_cast<unsigned char*>(_Znwm_nid_postfix(40));
-        require(pointer != nullptr && pointer != reinterpret_cast<unsigned char*>(storage.data()) && lastSize == 0 && initializes == 0);
-        const auto* parameters = static_cast<const unsigned char*>(ApplicationProcessParameters_nid_no_patch());
-        require(parameters != nullptr);
-        for (std::size_t offset = 0; offset < 0x40; ++offset) require(parameters[offset] == 0);
-        std::memset(pointer, 0x6b, 40);
-        _ZdlPv_nid_postfix(pointer);
-        void* aligned = nullptr;
-        require(posix_memalign_nid_postfix(&aligned, 64, 100) == 0 && aligned != nullptr && reinterpret_cast<std::uintptr_t>(aligned) % 64 == 0);
-        require(posixCalls == 0);
-        ApplicationHeapFree_nid_no_patch(aligned);
-        return 0;
-    }
-#endif
     if (argc > 1 && std::strcmp(argv[1], "default") == 0) {
         std::array<void*, 10> partial{};
         partial[0] = reinterpret_cast<void*>(&allocate);

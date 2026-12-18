@@ -1,13 +1,8 @@
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <netdb.h>
 #include <csignal>
-#endif
 
 #include "SceTypes.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -158,11 +153,7 @@ public:
         if (mode != Mode::NoAlpn) Require(mbedtls_ssl_conf_alpn_protocols(&config, IsHttp1() ? Http1Protocols : Protocols) == 0, "server ALPN");
         Require(mbedtls_net_bind(&listener, "127.0.0.1", "0", MBEDTLS_NET_PROTO_TCP) == 0, "server bind");
         sockaddr_in address{};
-#ifdef _WIN32
-        int size = sizeof(address);
-#else
         socklen_t size = sizeof(address);
-#endif
         Require(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0, "server port");
         port = ntohs(address.sin_port);
         worker = std::thread([this] { Serve(); });
@@ -436,11 +427,7 @@ private:
     }
 
     void CloseAfterDrain(mbedtls_net_context& client) {
-#ifdef _WIN32
-        shutdown(static_cast<SOCKET>(client.fd), SD_SEND);
-#else
         shutdown(client.fd, SHUT_WR);
-#endif
         std::array<unsigned char, 4096> drain;
         while (mbedtls_net_poll(&client, MBEDTLS_NET_POLL_READ, 2000) > 0 && mbedtls_net_recv(&client, drain.data(), drain.size()) > 0) {}
     }
@@ -529,11 +516,7 @@ private:
         if (mode == Mode::Http11ResponseReset) {
             const linger option{1, 0};
             Require(setsockopt(client.fd, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&option), sizeof(option)) == 0, "server reset option");
-#ifdef _WIN32
-            closesocket(static_cast<SOCKET>(std::exchange(client.fd, -1)));
-#else
             close(std::exchange(client.fd, -1));
-#endif
             return;
         }
         if (mode == Mode::Http11HeadersClose) { write("HTTP/1.1 200 OK\r\nContent-"); return; }
@@ -2161,26 +2144,6 @@ void EarlyResponse(int ssl, Mode mode) {
     Require(server.Negotiated(), "early final h2 ALPN");
 }
 
-#ifdef _WIN32
-void FirstNetworkRequest(int ssl) {
-    WSADATA data{};
-    Require(WSAStartup(MAKEWORD(2, 2), &data) == 0, "reserve refused endpoint startup");
-    const SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    Require(listener != INVALID_SOCKET, "reserve refused endpoint socket");
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    Require(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "reserve refused endpoint bind");
-    int size = sizeof(address);
-    Require(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0, "reserve refused endpoint port");
-    Require(closesocket(listener) == 0 && WSACleanup() == 0, "return to uninitialized Winsock");
-    addrinfo* addresses = nullptr;
-    Require(getaddrinfo("localhost", nullptr, nullptr, &addresses) == WSANOTINITIALISED && !addresses, "DNS starts without Winsock");
-    Client client(ssl, 1, 1);
-    client.Create("https://localhost:" + std::to_string(ntohs(address.sin_port)) + "/");
-    Require(sceHttp2SendRequest(client.request, nullptr, 0) == static_cast<int>(0x8041013d), "first network request resolves and reaches refused endpoint");
-}
-#endif
 
 void HostNotFound(int ssl) {
     Client client(ssl);
@@ -2195,11 +2158,7 @@ void Refused(int ssl) {
     mbedtls_net_init(&listener);
     Require(mbedtls_net_bind(&listener, "127.0.0.1", "0", MBEDTLS_NET_PROTO_TCP) == 0, "refused bind");
     sockaddr_in address{};
-#ifdef _WIN32
-    int size = sizeof(address);
-#else
     socklen_t size = sizeof(address);
-#endif
     Require(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0, "refused port");
     const auto url = "https://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/";
     mbedtls_net_free(&listener);
@@ -2617,9 +2576,7 @@ void AuthenticationStatuses(int ssl) {
 }
 
 int main(int argc, char** argv) {
-#ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
-#endif
     Require(ProcessParametersFixture::Install(g_process.data(), g_process.size()), "process parameters");
     SetCompiledSdk(0x13590001);
     Require(sceNetInit_nid_postfix() == 0, "net init");
@@ -2651,10 +2608,6 @@ int main(int argc, char** argv) {
     } else if (argc == 2 && std::string_view(argv[1]) == "--early") {
         for (const auto mode : {Mode::EarlyFinal, Mode::EarlyReset, Mode::EarlyEmpty, Mode::EarlyLarge}) EarlyResponse(ssl, mode);
         Failure(ssl, Mode::EarlyResetIncomplete);
-#ifdef _WIN32
-    } else if (argc == 2 && std::string_view(argv[1]) == "--dns-first") {
-        FirstNetworkRequest(ssl);
-#endif
     } else if (argc == 2 && std::string_view(argv[1]) == "--http1-gzip") {
         Http1Gzip(ssl);
     } else if (argc == 2 && std::string_view(argv[1]) == "--strip-gzip-headers") {

@@ -9,10 +9,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifndef _WIN32
 #include <langinfo.h>
 #include <locale.h>
-#endif
 
 namespace {
 
@@ -56,7 +54,6 @@ void CheckDateConversions(const GuestTm& time) {
 }
 
 void CheckHostDateConversions(const GuestTm& time) {
-#ifndef _WIN32
     locale_t host = newlocale(LC_TIME_MASK, "", static_cast<locale_t>(0));
     if (host == static_cast<locale_t>(0)) {
         std::fprintf(stderr, "host date check: newlocale failed\n");
@@ -85,9 +82,6 @@ void CheckHostDateConversions(const GuestTm& time) {
         correct = false;
     }
     unsetenv("ANYPS5_TIME_FORMAT");
-#else
-    (void)time;
-#endif
 }
 
 void CheckAsctime(const char* name, const GuestTm& time, const char* expected) {

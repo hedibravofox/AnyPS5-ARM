@@ -18,13 +18,7 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-extern "C" _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
-#else
 #include <sys/mman.h>
-#endif
 
 static void Require(bool value, int line) {
     if (!value) {
@@ -40,61 +34,15 @@ static void DeleteAio(std::int32_t id) {
 }
 
 static void* MapReadOnlyPage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY);
-    Check(page != nullptr);
-#else
     void* page = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Check(page != MAP_FAILED);
-#endif
     return page;
 }
 
 static void UnmapReadOnlyPage(void* page) {
-#ifdef _WIN32
-    Check(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Check(munmap(page, 4096) == 0);
-#endif
 }
 
-#ifdef _WIN32
-static int g_parameterReports = 0;
-static void CountParameterReport(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, std::uintptr_t) {
-    ++g_parameterReports;
-}
-static void CheckBadPositionedDescriptors() {
-    const auto file = std::filesystem::path("anyps5-aio-bad-descriptor-" +
-        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    { std::ofstream stream(file, std::ios::binary); stream << "data"; Check(static_cast<bool>(stream)); }
-    const int closed = sceKernelOpen(file.string().c_str(), SCE_KERNEL_O_RDWR, 0);
-    Check(closed >= 0 && sceKernelClose(closed) == 0);
-    const auto previous = _set_thread_local_invalid_parameter_handler(CountParameterReport);
-    for (int descriptor : {-1, closed}) {
-        for (std::size_t count : {std::size_t{0}, std::size_t{1}}) {
-            char buffer = 'x';
-            Check(sceKernelPread(descriptor, &buffer, count, 0) == SCE_KERNEL_ERROR_EBADF);
-            Check(sceKernelPwrite(descriptor, &buffer, count, 0) == SCE_KERNEL_ERROR_EBADF);
-            for (bool write : {false, true}) {
-                KernelAioResult result{-1, 0};
-                KernelAioRwRequest request{0, count, &buffer, &result, descriptor};
-                std::int32_t id = 0;
-                Check((write ? sceKernelAioSubmitWriteCommands(&request, 1, 1, &id)
-                             : sceKernelAioSubmitReadCommands(&request, 1, 1, &id)) == 0);
-                Check(result.state == 3 && result.return_value == SCE_KERNEL_ERROR_EBADF);
-                std::int32_t removed = -1;
-                Check(sceKernelAioDeleteRequest(id, &removed) == 0);
-            }
-            Check(buffer == 'x');
-            Check(g_parameterReports == 0);
-        }
-    }
-    Check(::_get_osfhandle(closed) == -1);
-    Check(g_parameterReports == 1);
-    Check(_set_thread_local_invalid_parameter_handler(previous) == CountParameterReport);
-    Check(std::filesystem::remove(file));
-}
-#endif
 static std::array<KernelAioResult, 2> g_completionResults;
 static std::array<unsigned, 2> g_completionWrites;
 
@@ -183,12 +131,6 @@ static void CheckCompletionWrites() {
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "completion-writes") == 0) { CheckCompletionWrites(); return 0; }
-#ifdef _WIN32
-    if (argc > 1 && std::strcmp(argv[1], "bad-descriptors") == 0) {
-        CheckBadPositionedDescriptors();
-        return 0;
-    }
-#endif
     const auto root = std::filesystem::path("anyps5-aio-test-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     Check(std::filesystem::create_directory(root));

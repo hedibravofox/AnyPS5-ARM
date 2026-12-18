@@ -10,12 +10,8 @@
 #include <cstring>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" std::uintptr_t _ZTVSt5ctypeIcE_nid_postfix[14];
 
@@ -172,22 +168,12 @@ void CheckClassicTables() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(memory + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         size = static_cast<std::size_t>(pageSize);
         memory = static_cast<char*>(mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + size, size, PROT_NONE) == 0);
-#endif
         Require(size >= 4096);
     }
 
@@ -195,23 +181,14 @@ public:
     GuardedPage& operator=(const GuardedPage&) = delete;
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, size * 2);
-#endif
     }
 
     char* Data() { return memory; }
     char* End() { return memory + size; }
 
     void SetWritable(bool writable) {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(memory, size, writable ? PAGE_READWRITE : PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(memory, size, writable ? PROT_READ | PROT_WRITE : PROT_READ) == 0);
-#endif
     }
 
 private:

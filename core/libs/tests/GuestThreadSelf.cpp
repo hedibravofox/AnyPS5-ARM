@@ -8,16 +8,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#ifndef _WIN32
 #include <signal.h>
 #include <time.h>
-#endif
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 static bool StackContains(Pthread thread, const void* address) {
     PthreadAttr attr = nullptr;
@@ -42,7 +34,6 @@ static constexpr std::intptr_t WorkerRetval = 0x1234;
 
 static void Require(bool value) { if (!value) std::abort(); }
 
-#ifndef _WIN32
 // A write-watch fault is only delivered to a thread that has SIGSEGV and SIGBUS open.
 static bool FaultSignalsOpen() {
     sigset_t mask;
@@ -70,7 +61,6 @@ static void CheckFaultSignalsStayOpen() {
     nanosleep(&pause, nullptr);
     Require(FaultSignalsOpen());
 }
-#endif
 
 static void RequireGuestObject(Pthread thread) {
     Require(GuestArena::GuestAddressOffset != 0 || reinterpret_cast<std::uintptr_t>(thread) < (std::uintptr_t{1} << 40));
@@ -78,73 +68,6 @@ static void RequireGuestObject(Pthread thread) {
     Require(mutation.Covers(thread, sizeof(std::int64_t)));
 }
 
-#ifdef _WIN32
-static constexpr std::uintptr_t GuestPage = 0x4000;
-static constexpr int GuestProtNone = 0;
-static constexpr int GuestProtReadWrite = 3;
-
-static void ReportedStack(Pthread thread, std::uintptr_t* begin, std::uintptr_t* end) {
-    PthreadAttr attr = nullptr;
-    Require(scePthreadAttrInit(&attr) == SCE_OK && scePthreadAttrGet(thread, &attr) == SCE_OK);
-    void* stack = nullptr;
-    size_t size = 0;
-    Require(scePthreadAttrGetstackaddr(&attr, &stack) == SCE_OK && scePthreadAttrGetstacksize(&attr, &size) == SCE_OK);
-    scePthreadAttrDestroy(&attr);
-
-    *begin = reinterpret_cast<std::uintptr_t>(stack);
-    *end = *begin + size;
-}
-
-static void RequireGuardable(std::uintptr_t begin, std::uintptr_t end) {
-    Require(begin % GuestPage == 0 && end - begin >= GuestPage);
-    for (auto cursor = begin; cursor < end;) {
-        MEMORY_BASIC_INFORMATION memory{};
-        Require(VirtualQuery(reinterpret_cast<const void*>(cursor), &memory, sizeof(memory)) == sizeof(memory));
-        Require(memory.State == MEM_COMMIT && memory.Protect == PAGE_READWRITE);
-        cursor = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-    }
-    auto* lowest = reinterpret_cast<void*>(begin);
-    Require(mprotect_nid_postfix(lowest, GuestPage, GuestProtReadWrite) == 0);
-    Require(mprotect_nid_postfix(lowest, GuestPage, GuestProtNone) == 0);
-    Require(mprotect_nid_postfix(lowest, GuestPage, GuestProtReadWrite) == 0);
-}
-
-static void RequireGuardableStack(Pthread thread) {
-    std::uintptr_t begin = 0;
-    std::uintptr_t end = 0;
-    ReportedStack(thread, &begin, &end);
-    RequireGuardable(begin, end);
-}
-
-static DWORD WINAPI DefaultSizeHostThread(void*) {
-    int local = 0;
-    void* start = nullptr;
-    void* end = nullptr;
-    Require(sceKernelIsStack(&local, &start, &end) == SCE_OK);
-    RequireGuardable(reinterpret_cast<std::uintptr_t>(start), reinterpret_cast<std::uintptr_t>(end));
-    RequireGuardableStack(scePthreadSelf());
-    RequireGuestObject(scePthreadSelf());
-    return 0;
-}
-
-static DWORD WINAPI PartlyCommittedHostThread(void*) {
-    ULONG_PTR low = 0;
-    ULONG_PTR high = 0;
-    GetCurrentThreadStackLimits(&low, &high);
-    std::uintptr_t begin = 0;
-    std::uintptr_t end = 0;
-    ReportedStack(scePthreadSelf(), &begin, &end);
-    Require(begin == low && end == high);
-    return 0;
-}
-
-static void RunHostThread(LPTHREAD_START_ROUTINE routine, SIZE_T committed) {
-    const HANDLE thread = CreateThread(nullptr, committed, routine, nullptr, 0, nullptr);
-    Require(thread != nullptr);
-    Require(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
-    Require(CloseHandle(thread) != 0);
-}
-#endif
 
 static std::int64_t ThreadIdField(Pthread thread) {
     std::int64_t tid = 0;
@@ -201,11 +124,6 @@ int main() {
     Require(pthread_getthreadid_np_nid_postfix() == static_cast<int>(mainTid));
     int local = 0;
     Require(StackContains(mainSelf, &local));
-#ifdef _WIN32
-    RequireGuardableStack(mainSelf);
-    RunHostThread(DefaultSizeHostThread, 0);
-    RunHostThread(PartlyCommittedHostThread, 0x10000);
-#endif
     Require(scePthreadJoin(mainSelf, nullptr) == SCE_KERNEL_ERROR_EDEADLK);
     Require(pthread_join_nid_postfix(mainSelf, nullptr) == GUEST_EDEADLK);
     Require(scePthreadDetach(mainSelf) == SCE_KERNEL_ERROR_EINVAL);
@@ -258,8 +176,6 @@ int main() {
 
     Require(scePthreadGetname(mainSelf, name) == SCE_OK && name[0] == '\0');
     pthread_set_name_np_nid_postfix(nullptr, "ignored");
-#ifndef _WIN32
     CheckFaultSignalsStayOpen();
-#endif
 
 }

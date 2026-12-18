@@ -945,7 +945,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
     const auto& x86 = instruction.x86;
     if (EmitX87(instruction) || EmitStringCompare(instruction)) return;
     const bool loop = id == X86_INS_LOOP || id == X86_INS_LOOPE || id == X86_INS_LOOPNE;
-    if (const auto condition = ConditionOf(id); condition != Condition::None || loop) {
+    if (const auto condition = ConditionOf(id); condition != Condition::None || loop || id == X86_INS_XBEGIN) {
         if (IsConditionalJump(id)) {
             llvm::Value* loopTaken = nullptr;
             if (loop) {
@@ -955,6 +955,10 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
                 loopTaken = builder.CreateICmpNE(count, builder.getInt64(0));
                 if (id == X86_INS_LOOPE) loopTaken = builder.CreateAnd(loopTaken, GetFlag(Zf));
                 if (id == X86_INS_LOOPNE) loopTaken = builder.CreateAnd(loopTaken, builder.CreateNot(GetFlag(Zf)));
+            }
+            if (id == X86_INS_XBEGIN) {
+                SetGpr64(Rax, builder.getInt64(0));
+                loopTaken = builder.getTrue();
             }
             const auto target = *instruction.DirectTarget();
             auto* fallthrough = NewBlock("fallthrough");
@@ -968,7 +972,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
                 builder.SetInsertPoint(taken);
                 TailCall(target);
             }
-            BranchIf(loop ? loopTaken : Test(condition), taken, fallthrough);
+            BranchIf(loopTaken != nullptr ? loopTaken : Test(condition), taken, fallthrough);
             builder.SetInsertPoint(fallthrough);
             return;
         }
@@ -981,9 +985,13 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         return;
     }
     switch (id) {
-    case X86_INS_NOP: case X86_INS_ENDBR64: case X86_INS_PAUSE: case X86_INS_CLDEMOTE:
+    case X86_INS_NOP: case X86_INS_ENDBR64: case X86_INS_PAUSE: case X86_INS_CLDEMOTE: case X86_INS_XABORT:
     case X86_INS_BNDLDX: case X86_INS_BNDSTX: case X86_INS_BNDCL: case X86_INS_BNDCU: case X86_INS_BNDCN: case X86_INS_BNDMK: case X86_INS_BNDMOV:
     case X86_INS_PREFETCH: case X86_INS_PREFETCHW: case X86_INS_PREFETCHT0: case X86_INS_PREFETCHT1: case X86_INS_PREFETCHT2: case X86_INS_PREFETCHNTA: case X86_INS_PREFETCHWT1:
+        return;
+    case X86_INS_XTEST:
+        for (const auto flag : {Cf, Pf, Af, Sf, Of}) SetFlag(flag, builder.getFalse());
+        SetFlag(Zf, builder.getTrue());
         return;
     case X86_INS_LFENCE: case X86_INS_MFENCE: case X86_INS_SFENCE:
         builder.CreateFence(llvm::AtomicOrdering::SequentiallyConsistent);
@@ -1149,7 +1157,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         builder.CreateCall(cpuidRuntime, {state});
         return;
     case X86_INS_UD2: case X86_INS_INT3: case X86_INS_HLT: case X86_INS_INT: case X86_INS_INT1: case X86_INS_INTO:
-    case X86_INS_STI: case X86_INS_CLI: case X86_INS_WBINVD: case X86_INS_INVD:
+    case X86_INS_STI: case X86_INS_CLI: case X86_INS_WBINVD: case X86_INS_INVD: case X86_INS_XEND:
         Trap(trapRuntime, instruction.address);
         return;
     case X86_INS_STOSB: case X86_INS_STOSW: case X86_INS_STOSD: case X86_INS_STOSQ:

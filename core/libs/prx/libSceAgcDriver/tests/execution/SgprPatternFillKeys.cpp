@@ -121,7 +121,7 @@ void Submit(const std::vector<std::uint32_t>& data, std::uint32_t groups) {
 
 class FillHold {
 public:
-    FillHold() : hold(ActiveDevice()) {}
+    FillHold() : hold(ActiveRecorder()) {}
     FillHold(const FillHold&) = delete;
     FillHold& operator=(const FillHold&) = delete;
 
@@ -156,11 +156,11 @@ public:
     }
 
 private:
-    static VkDevice ActiveDevice() {
+    static const AgcDriver::Graphics::Recorder& ActiveRecorder() {
         std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
         const auto* recorder = AgcDriver::Graphics::Recorder::Active();
         Require(recorder != nullptr, "no active recorder holds the fill on the GPU");
-        return recorder->Device();
+        return *recorder;
     }
 
     BatchHold hold;

@@ -2,7 +2,6 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_TESTS_BATCHHOLD_HPP
 
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
-#include <SDL_loadso.h>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -12,16 +11,7 @@
 
 class BatchHold {
 public:
-    explicit BatchHold(VkDevice holdDevice) : device(holdDevice) {
-#if defined(__APPLE__)
-        constexpr const char* libraryName = "libvulkan.1.dylib";
-#else
-        constexpr const char* libraryName = "libvulkan.so.1";
-#endif
-        library.reset(SDL_LoadObject(libraryName));
-        if (library == nullptr) throw std::runtime_error("batch hold: cannot load Vulkan");
-        resolve = reinterpret_cast<PFN_vkGetDeviceProcAddr>(SDL_LoadFunction(library.get(), "vkGetDeviceProcAddr"));
-        if (resolve == nullptr) throw std::runtime_error("batch hold: cannot resolve vkGetDeviceProcAddr");
+    explicit BatchHold(const AgcDriver::Graphics::Recorder& recorder) : device(recorder.Device()), resolve(recorder.DeviceProc()) {
         const auto createSemaphore = function<PFN_vkCreateSemaphore>("vkCreateSemaphore");
         destroySemaphore = function<PFN_vkDestroySemaphore>("vkDestroySemaphore");
         signalSemaphore = reinterpret_cast<PFN_vkSignalSemaphore>(resolve(device, "vkSignalSemaphoreKHR"));
@@ -69,7 +59,6 @@ private:
     }
 
     VkDevice device = VK_NULL_HANDLE;
-    std::unique_ptr<void, decltype(&SDL_UnloadObject)> library{nullptr, &SDL_UnloadObject};
     PFN_vkGetDeviceProcAddr resolve = nullptr;
     PFN_vkDestroySemaphore destroySemaphore = nullptr;
     PFN_vkSignalSemaphore signalSemaphore = nullptr;

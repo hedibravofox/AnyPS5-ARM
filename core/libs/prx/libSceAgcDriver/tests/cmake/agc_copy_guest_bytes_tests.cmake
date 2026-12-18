@@ -7,7 +7,6 @@ target_include_directories(agc_copy_guest_bytes_tests PRIVATE
 )
 target_link_libraries(agc_copy_guest_bytes_tests PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_copy_guest_bytes_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_copy_guest_bytes_tests)
 
 if(BUILD_TESTING)
     agc_add_default_test(agc_copy_guest_bytes_tests)

@@ -16,11 +16,6 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include "SDL_syswm.h"
-#include <windows.h>
-#include <commctrl.h>
-#endif
 
 namespace {
 
@@ -90,9 +85,6 @@ private:
     SDL_Window* window;
 };
 
-#ifdef _WIN32
-constexpr UINT_PTR DisplayWindowSubclassId = 0x41505335u;
-#endif
 
 }
 
@@ -247,66 +239,18 @@ void DisplayWindow::UpdateTitle() {
 }
 
 void DisplayWindow::installSubclass() {
-#ifdef _WIN32
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    require(SDL_GetWindowWMInfo(window, &info) == SDL_TRUE, SDL_GetError());
-    require(info.subsystem == SDL_SYSWM_WINDOWS, "unsupported window subsystem");
-    const auto attached = SetWindowSubclass(info.info.win.window, reinterpret_cast<SUBCLASSPROC>(&DisplayWindow::windowProc), DisplayWindowSubclassId, reinterpret_cast<DWORD_PTR>(this));
-    require(attached != FALSE, "SetWindowSubclass failed");
-#endif
 }
 
 void DisplayWindow::removeSubclass() noexcept {
-#ifdef _WIN32
-    if (window == nullptr) return;
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (SDL_GetWindowWMInfo(window, &info) != SDL_TRUE) return;
-    if (info.subsystem != SDL_SYSWM_WINDOWS) return;
-    RemoveWindowSubclass(info.info.win.window, reinterpret_cast<SUBCLASSPROC>(&DisplayWindow::windowProc), DisplayWindowSubclassId);
-#endif
 }
 
 void DisplayWindow::applyAspectRatio(void* hwnd, std::uintptr_t edge, void* rect) const {
-#ifdef _WIN32
-    if (AgcDriver::PresentationStretches_nid_postfix()) return;
-    require(aspectWidth != 0 && aspectHeight != 0, "source extent must be non-zero during resize");
-    RECT windowBounds{};
-    RECT clientBounds{};
-    require(GetWindowRect(static_cast<HWND>(hwnd), &windowBounds) != FALSE, "GetWindowRect failed");
-    require(GetClientRect(static_cast<HWND>(hwnd), &clientBounds) != FALSE, "GetClientRect failed");
-    const auto frameWidth = (windowBounds.right - windowBounds.left) - (clientBounds.right - clientBounds.left);
-    const auto frameHeight = (windowBounds.bottom - windowBounds.top) - (clientBounds.bottom - clientBounds.top);
-    require(frameWidth >= 0 && frameHeight >= 0, "invalid window frame extent");
-    auto* bounds = static_cast<RECT*>(rect);
-    const auto clientWidth = bounds->right - bounds->left - frameWidth;
-    const auto clientHeight = bounds->bottom - bounds->top - frameHeight;
-    require(clientWidth > 0 && clientHeight > 0, "resized client extent must be positive");
-    if (edge == WMSZ_TOP || edge == WMSZ_BOTTOM) {
-        const auto width = AgcDriver::ComputeWidthForHeight_nid_postfix(aspectWidth, aspectHeight, static_cast<std::uint32_t>(clientHeight));
-        bounds->right = bounds->left + static_cast<LONG>(width) + frameWidth;
-        return;
-    }
-    const auto height = AgcDriver::ComputeHeightForWidth_nid_postfix(aspectWidth, aspectHeight, static_cast<std::uint32_t>(clientWidth));
-    if (edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT) bounds->top = bounds->bottom - static_cast<LONG>(height) - frameHeight;
-    else bounds->bottom = bounds->top + static_cast<LONG>(height) + frameHeight;
-#else
     static_cast<void>(hwnd);
     static_cast<void>(edge);
     static_cast<void>(rect);
-#endif
 }
 
 std::intptr_t DisplayWindow::windowProc(void* hwnd, unsigned int message, std::uintptr_t wParam, std::intptr_t lParam, std::uintptr_t subclassId, std::uintptr_t referenceData) {
-#ifdef _WIN32
-    static_cast<void>(subclassId);
-    if (message == WM_SIZING) {
-        reinterpret_cast<const DisplayWindow*>(referenceData)->applyAspectRatio(hwnd, wParam, reinterpret_cast<void*>(lParam));
-        return TRUE;
-    }
-    return DefSubclassProc(static_cast<HWND>(hwnd), message, static_cast<WPARAM>(wParam), static_cast<LPARAM>(lParam));
-#else
     static_cast<void>(hwnd);
     static_cast<void>(message);
     static_cast<void>(wParam);
@@ -314,5 +258,4 @@ std::intptr_t DisplayWindow::windowProc(void* hwnd, unsigned int message, std::u
     static_cast<void>(subclassId);
     static_cast<void>(referenceData);
     return 0;
-#endif
 }

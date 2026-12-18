@@ -7,16 +7,9 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "DepthFastClearHarness.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -44,11 +37,6 @@ constexpr std::size_t PlaneTexels = static_cast<std::size_t>(PlaneWidth) * Plane
 alignas(256) std::array<std::byte, PlaneTexels * 4u> Colors{};
 
 void* AllocateBlocks(std::size_t bytes) {
-#ifdef _WIN32
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block);
-    if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-    Require(block != nullptr, "cannot allocate the depth and stencil planes");
-#else
     void* raw = mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(raw != MAP_FAILED, "cannot map the depth and stencil planes");
     const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -57,7 +45,6 @@ void* AllocateBlocks(std::size_t bytes) {
     if (aligned + bytes != begin + bytes + Block) munmap(reinterpret_cast<void*>(aligned + bytes), begin + Block - aligned);
     void* block = reinterpret_cast<void*>(aligned);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-#endif
     GuestAllocations::Mutation().Add(block, bytes, true, true, true);
     return block;
 }

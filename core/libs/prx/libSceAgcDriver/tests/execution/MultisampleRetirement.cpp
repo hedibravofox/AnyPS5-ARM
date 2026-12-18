@@ -6,14 +6,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -70,18 +63,12 @@ PFN_vkCmdCopyImage realCopyImage = nullptr;
 [[noreturn]] void FailViewOutlivesImage() {
     std::fputs("an MSAA image would be destroyed before one of its views; stopping\n", stderr);
     std::fflush(stderr);
-#ifdef _WIN32
-    TerminateProcess(GetCurrentProcess(), 1);
-#endif
     std::_Exit(1);
 }
 
 [[noreturn]] void FailPendingImage() {
     std::fputs("an unsubmitted MSAA image would be destroyed; stopping without submitting it\n", stderr);
     std::fflush(stderr);
-#ifdef _WIN32
-    TerminateProcess(GetCurrentProcess(), 1);
-#endif
     std::_Exit(1);
 }
 
@@ -211,23 +198,14 @@ void AwaitImages(std::size_t limit, const std::string& what) {
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        data = VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE, PAGE_NOACCESS);
-        Require(data != nullptr, "cannot reserve the MSAA guest block");
-#else
         data = mmap(nullptr, BlockBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != MAP_FAILED, "cannot reserve the MSAA guest block");
-#endif
         Map();
     }
 
     ~GuestBlock() {
         if (mapped) Unmap();
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, BlockBytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -235,11 +213,7 @@ public:
 
     void Map() {
         Require(!mapped, "the MSAA guest block is already mapped");
-#ifdef _WIN32
-        Require(VirtualAlloc(data, BlockBytes, MEM_COMMIT, PAGE_READWRITE) == data, "cannot commit the MSAA guest block");
-#else
         Require(mmap(data, BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == data, "cannot map the MSAA guest block");
-#endif
         GuestAllocations::Mutation().Add(data, BlockBytes, true, true, true);
         mapped = true;
     }
@@ -248,11 +222,7 @@ public:
         Require(mapped, "the MSAA guest block is not mapped");
         GuestAllocations::Mutation().Unmap(data, BlockBytes, [&](const void* begin, std::size_t bytes, const void*, bool last) {
             Require(begin == data && bytes == BlockBytes && last, "the MSAA allocation was not released as one range");
-#ifdef _WIN32
-            Require(VirtualFree(data, BlockBytes, MEM_DECOMMIT) != 0, "cannot decommit the MSAA guest block");
-#else
             Require(mmap(data, BlockBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == data, "cannot unmap the MSAA guest block");
-#endif
         });
         mapped = false;
         RequireNoMultisampleTarget(Address(), BlockBytes, "the released guest range");

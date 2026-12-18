@@ -11,10 +11,6 @@ if(BUILD_TESTING)
                 add_test(NAME ${sdwaUnaryF16Test} COMMAND agc_driver_sdwa_unary_f16_bytes_tests ${sdwaUnaryF16Index} ${sdwaUnaryF16Wave} ${sdwaUnaryF16SourceMode})
                 set_tests_properties(${sdwaUnaryF16Test} PROPERTIES
                         ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-                if(WIN32)
-                    set_tests_properties(${sdwaUnaryF16Test} PROPERTIES ENVIRONMENT_MODIFICATION
-                            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-                endif()
             endforeach()
         endforeach()
     endforeach()

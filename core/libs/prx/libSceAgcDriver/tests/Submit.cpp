@@ -32,9 +32,6 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 static_assert(sizeof(Packet) == 16);
 static_assert(offsetof(Packet, addr) == 0);
@@ -1324,29 +1321,6 @@ int main(int argc, char** argv) {
         straddling[65] = 0xbf810000;
         const auto straddled = AgcDriver::DriverDetail::ReadRawShader(reinterpret_cast<std::uintptr_t>(straddling.data()));
         check(straddled->code.size() == 66 && straddled->code[64] == 0xfa000000, "raw compute stopped at a memory instruction across its first read window");
-#ifdef _WIN32
-        auto* mapping = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        check(mapping != nullptr, "cannot allocate raw compute boundary test");
-        DWORD protection = 0;
-        check(VirtualProtect(mapping + 1024, 4096, PAGE_NOACCESS, &protection) != 0, "cannot protect raw compute boundary");
-        auto* boundedCode = mapping + 1024 - 64;
-        std::fill_n(boundedCode, 64, 0xbf800000u);
-        const auto boundedAddress = reinterpret_cast<std::uintptr_t>(boundedCode);
-        const auto unterminated = expectFailure([&] { AgcDriver::DriverDetail::ReadRawShader(boundedAddress); });
-        boundedCode[63] = 0xbf810000;
-        const auto bounded = AgcDriver::DriverDetail::ReadRawShader(boundedAddress);
-        check(VirtualProtect(mapping + 1024, 4096, PAGE_READWRITE, &protection) != 0, "cannot extend raw compute mapping");
-        boundedCode[63] = 0xbf800000;
-        boundedCode[64] = 0xbf810000;
-        const auto extended = AgcDriver::DriverDetail::ReadRawShader(boundedAddress);
-        check(extended != bounded && extended->code.size() == 65, "raw compute reused code before its end changed");
-        check(VirtualProtect(mapping + 1024, 4096, PAGE_NOACCESS, &protection) != 0, "cannot revoke cached raw compute tail");
-        check(!expectFailure([&] { AgcDriver::DriverDetail::ReadRawShader(boundedAddress); }).empty(), "raw compute reused an inaccessible cached tail");
-        check(VirtualProtect(mapping, 4096, PAGE_NOACCESS, &protection) != 0, "cannot revoke cached raw compute code");
-        check(!expectFailure([&] { AgcDriver::DriverDetail::ReadRawShader(boundedAddress); }).empty(), "raw compute reused inaccessible cached code");
-        check(VirtualFree(mapping, 0, MEM_RELEASE) != 0, "cannot release raw compute boundary test");
-        check(!unterminated.empty() && bounded->code.size() == 64, "raw compute crossed inaccessible memory or missed its last instruction");
-#endif
         testProgramSnapshots();
         testRawGraphicsRanges();
         testProgramWorkgroupUse();

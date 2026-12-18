@@ -7,19 +7,6 @@
 #include <optional>
 #include <string>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <system_error>
-#ifndef SIO_UDP_CONNRESET
-#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
-#endif
-#else
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
@@ -28,98 +15,12 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-#endif
 
 namespace RemotePad::Net {
 
 using Handle = std::intptr_t;
 constexpr Handle None = -1;
 
-#ifdef _WIN32
-
-constexpr bool StampsArrivals = false;
-
-inline SOCKET native(Handle handle) {
-    return static_cast<SOCKET>(handle);
-}
-
-inline std::string LastError() {
-    return std::system_category().message(::WSAGetLastError());
-}
-
-inline Handle OpenUdp() {
-    static const int started = [] {
-        WSADATA data{};
-        return ::WSAStartup(MAKEWORD(2, 2), &data);
-    }();
-    if (started != 0) {
-        ::WSASetLastError(started);
-        return None;
-    }
-    const SOCKET opened = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (opened == INVALID_SOCKET) return None;
-    BOOL report = FALSE;
-    DWORD returned = 0;
-    ::WSAIoctl(opened, SIO_UDP_CONNRESET, &report, sizeof(report), nullptr, 0, &returned, nullptr, nullptr);
-    return static_cast<Handle>(opened);
-}
-
-inline bool StampArrivals(Handle) {
-    return true;
-}
-
-inline std::optional<std::uint16_t> BindLoopback(Handle handle) {
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    int length = sizeof(address);
-    if (::bind(native(handle), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-        ::getsockname(native(handle), reinterpret_cast<sockaddr*>(&address), &length) != 0) {
-        return std::nullopt;
-    }
-    return ntohs(address.sin_port);
-}
-
-inline bool MakeNonBlocking(Handle handle) {
-    u_long nonBlocking = 1;
-    return ::ioctlsocket(native(handle), FIONBIO, &nonBlocking) == 0;
-}
-
-inline bool SetReceiveTimeout(Handle handle, std::chrono::milliseconds timeout) {
-    const DWORD milliseconds = static_cast<DWORD>(timeout.count());
-    return ::setsockopt(native(handle), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds)) == 0;
-}
-
-inline std::optional<std::size_t> Receive(Handle handle, std::uint8_t* buffer, std::size_t size, std::optional<std::int64_t>& arrivedMicros) {
-    arrivedMicros.reset();
-    while (true) {
-        const int got = ::recv(native(handle), reinterpret_cast<char*>(buffer), static_cast<int>(size), 0);
-        if (got >= 0) return static_cast<std::size_t>(got);
-        const int error = ::WSAGetLastError();
-        if (error == WSAEMSGSIZE) return size;
-        if (error == WSAECONNRESET) continue;
-        return std::nullopt;
-    }
-}
-
-inline std::int64_t WallMicros() {
-    return 0;
-}
-
-inline bool SendTo(Handle handle, const std::uint8_t* bytes, std::size_t size, std::uint16_t port) {
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(port);
-    const int sent = ::sendto(native(handle), reinterpret_cast<const char*>(bytes), static_cast<int>(size), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-    return sent >= 0 && static_cast<std::size_t>(sent) == size;
-}
-
-inline void Close(Handle handle) {
-    ::closesocket(native(handle));
-}
-
-#else
 
 constexpr bool StampsArrivals = true;
 
@@ -204,7 +105,6 @@ inline void Close(Handle handle) {
     ::close(static_cast<int>(handle));
 }
 
-#endif
 
 }
 

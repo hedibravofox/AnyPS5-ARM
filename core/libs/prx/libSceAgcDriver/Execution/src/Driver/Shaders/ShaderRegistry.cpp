@@ -44,13 +44,6 @@
 #include <limits>
 #include <atomic>
 #include <pthread.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <process.h>
-#endif
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -1668,28 +1661,10 @@ void* RunParallelWorker(void* argument) {
     return nullptr;
 }
 
-#ifdef _WIN32
-unsigned __stdcall RunParallelWindowsWorker(void* argument) {
-    RunParallelWorker(argument);
-    return 0;
-}
-#endif
 
 void RunParallel(std::size_t count, const std::function<void(std::size_t)>& work) {
     ParallelRun run{work, count};
     const auto helpers = std::min<std::size_t>(count, std::max(1u, std::thread::hardware_concurrency() / 2u)) - (count != 0 ? 1u : 0u);
-#ifdef _WIN32
-    std::vector<HANDLE> threads;
-    for (std::size_t index = 0; index < helpers; ++index) {
-        const auto thread = _beginthreadex(nullptr, static_cast<unsigned>(ParallelStackBytes), &RunParallelWindowsWorker, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-        if (thread != 0) threads.push_back(reinterpret_cast<HANDLE>(thread));
-    }
-    RunParallelWorker(&run);
-    for (const auto thread : threads) {
-        WaitForSingleObject(thread, INFINITE);
-        CloseHandle(thread);
-    }
-#else
     std::vector<pthread_t> threads;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -1701,7 +1676,6 @@ void RunParallel(std::size_t count, const std::function<void(std::size_t)>& work
     pthread_attr_destroy(&attributes);
     RunParallelWorker(&run);
     for (const auto thread : threads) pthread_join(thread, nullptr);
-#endif
 }
 
 }
@@ -2520,36 +2494,13 @@ private:
         if (found != last) owned.erase(found);
     }
 
-#ifdef _WIN32
-    struct Worker {
-        HANDLE handle;
-        unsigned id;
-    };
-
-    static void Join(const Worker& worker) {
-        if (worker.id != GetCurrentThreadId()) WaitForSingleObject(worker.handle, INFINITE);
-        CloseHandle(worker.handle);
-    }
-#else
     using Worker = pthread_t;
 
     static void Join(Worker worker) {
         if (!pthread_equal(worker, pthread_self())) pthread_join(worker, nullptr);
     }
-#endif
 
     explicit RegistrationPreparePool(unsigned count) {
-#ifdef _WIN32
-        for (unsigned index = 0; index < count; ++index) {
-            unsigned id = 0;
-            const auto thread = _beginthreadex(nullptr, static_cast<unsigned>(StackBytes), &RegistrationPreparePool::WindowsMain, this, STACK_SIZE_PARAM_IS_A_RESERVATION, &id);
-            if (thread != 0) {
-                workers.push_back({reinterpret_cast<HANDLE>(thread), id});
-                ++threads;
-                liveWorkers.fetch_add(1, std::memory_order_acq_rel);
-            }
-        }
-#else
         pthread_attr_t attributes;
         pthread_attr_init(&attributes);
         pthread_attr_setstacksize(&attributes, StackBytes);
@@ -2562,16 +2513,9 @@ private:
             }
         }
         pthread_attr_destroy(&attributes);
-#endif
         budgetedLimit = std::max(1u, threads / 2u);
     }
 
-#ifdef _WIN32
-    static unsigned __stdcall WindowsMain(void* argument) {
-        Main(argument);
-        return 0;
-    }
-#endif
 
     static void* Main(void* argument) {
         Libc::SetHostMxcsr();

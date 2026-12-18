@@ -1,11 +1,3 @@
-#ifdef _WIN32
-#include <cstdio>
-
-int main() {
-    std::puts("draw allocations: skipped, the driver allocates through its own operator new in a DLL that this census cannot interpose");
-    return 77;
-}
-#else
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
@@ -479,4 +471,3 @@ int main() {
         return 1;
     }
 }
-#endif

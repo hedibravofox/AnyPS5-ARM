@@ -12,9 +12,6 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -89,12 +86,6 @@ int main(int argc, char** argv) {
             RunBench(std::stoi(argv[2]));
             return 0;
         }
-#ifdef _WIN32
-        if (argc == 2 && std::string_view(argv[1]) == "--tls-expansion") {
-            for (int taken = 0; taken < 64; ++taken) if (TlsAlloc() >= 64) break;
-            Require(ProfileCounter::ThreadSlot() < ProfileCounter::Slots, "no slot from an expansion TLS index");
-        }
-#endif
         for (const std::size_t threads : {1u, 2u, 4u, 16u, 20u}) CheckSums(threads);
         CheckTake();
         std::puts("profile counter tests passed");

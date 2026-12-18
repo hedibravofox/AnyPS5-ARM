@@ -24,12 +24,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -41,11 +35,7 @@ constexpr std::uint32_t Clear = 0x11223344u;
 constexpr std::size_t MemoryBytes = 65536;
 
 std::byte* allocateMemory() {
-#ifdef _WIN32
-    auto* memory = static_cast<std::byte*>(VirtualAlloc(nullptr, MemoryBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* memory = static_cast<std::byte*>(std::aligned_alloc(MemoryBytes, MemoryBytes));
-#endif
     if (memory == nullptr) throw std::runtime_error("pipelined metadata pass: cannot allocate the surface memory");
     std::memset(memory, 0, MemoryBytes);
     return memory;
@@ -119,13 +109,8 @@ void expectEliminated(const std::string& what) {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "1");
-    _putenv_s("APS5_DRAW_PIPELINE", "1");
-#else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
     setenv("APS5_DRAW_PIPELINE", "1", 1);
-#endif
     try {
         {
             const auto device = OpenVulkanTestDevice();

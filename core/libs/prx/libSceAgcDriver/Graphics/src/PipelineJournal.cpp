@@ -25,14 +25,10 @@
 #include <thread>
 #include <type_traits>
 #include <zstd.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 #ifdef __APPLE__
 #include <pthread.h>
 #include <sys/qos.h>
@@ -408,78 +404,39 @@ std::uint64_t configured(const char* name, std::uint64_t fallback, std::uint64_t
 // interleave and neither cuts a record the other is writing. Taken before the journal's mutex,
 // never while holding it.
 bool replaceFile(const std::filesystem::path& temporary, const std::filesystem::path& target) {
-#ifdef _WIN32
-    return ::MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
     std::error_code error;
     std::filesystem::rename(temporary, target, error);
     return !error;
-#endif
 }
 
 class FileLock {
 public:
     explicit FileLock(const std::filesystem::path& path) {
-#ifdef _WIN32
-        handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) return;
-        OVERLAPPED overlapped{};
-        if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlapped)) {
-            CloseHandle(handle);
-            handle = INVALID_HANDLE_VALUE;
-        }
-#else
         descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (descriptor >= 0 && ::flock(descriptor, LOCK_EX) != 0) {
             ::close(descriptor);
             descriptor = -1;
         }
-#endif
     }
 
     ~FileLock() {
-#ifdef _WIN32
-        if (handle == INVALID_HANDLE_VALUE) return;
-        OVERLAPPED overlapped{};
-        UnlockFileEx(handle, 0, 1, 0, &overlapped);
-        CloseHandle(handle);
-#else
         if (descriptor < 0) return;
         ::flock(descriptor, LOCK_UN);
         ::close(descriptor);
-#endif
     }
 
     FileLock(const FileLock&) = delete;
     FileLock& operator=(const FileLock&) = delete;
 
-#ifdef _WIN32
-    bool Held() const { return handle != INVALID_HANDLE_VALUE; }
-#else
     bool Held() const { return descriptor >= 0; }
-#endif
 
 private:
-#ifdef _WIN32
-    HANDLE handle = INVALID_HANDLE_VALUE;
-#else
     int descriptor = -1;
-#endif
 };
 
 class JournalFile {
 public:
     explicit JournalFile(const std::filesystem::path& path) {
-#ifdef _WIN32
-        handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
-        LARGE_INTEGER length{};
-        if (handle != INVALID_HANDLE_VALUE && GetFileSizeEx(handle, &length) && length.QuadPart >= 0) {
-            size = static_cast<std::uint64_t>(length.QuadPart);
-        } else if (handle != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle);
-            handle = INVALID_HANDLE_VALUE;
-        }
-#else
         descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         struct stat status{};
         if (descriptor >= 0 && ::fstat(descriptor, &status) == 0 && status.st_size >= 0) {
@@ -488,51 +445,24 @@ public:
             ::close(descriptor);
             descriptor = -1;
         }
-#endif
     }
 
     ~JournalFile() {
-#ifdef _WIN32
-        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
-#else
         if (descriptor >= 0) ::close(descriptor);
-#endif
     }
 
     JournalFile(const JournalFile&) = delete;
     JournalFile& operator=(const JournalFile&) = delete;
 
-#ifdef _WIN32
-    [[nodiscard]] bool Open() const { return handle != INVALID_HANDLE_VALUE; }
-#else
     [[nodiscard]] bool Open() const { return descriptor >= 0; }
-#endif
     [[nodiscard]] std::uint64_t Size() const { return size; }
 
     bool Read(std::uint64_t offset, std::span<std::byte> bytes) const {
         for (std::size_t done = 0; done < bytes.size();) {
             const auto position = offset + done;
-#ifdef _WIN32
-            struct ReadEvent {
-                HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-                ~ReadEvent() {
-                    if (event != nullptr) CloseHandle(event);
-                }
-            };
-            auto& completion = HostThreadLocal<ReadEvent, ReadEvent>();
-            if (completion.event == nullptr) return false;
-            OVERLAPPED at{};
-            at.Offset = static_cast<DWORD>(position);
-            at.OffsetHigh = static_cast<DWORD>(position >> 32u);
-            at.hEvent = completion.event;
-            DWORD count = 0;
-            if (!ReadFile(handle, bytes.data() + done, static_cast<DWORD>(std::min<std::size_t>(bytes.size() - done, MAXDWORD)), nullptr, &at) && GetLastError() != ERROR_IO_PENDING) return false;
-            if (!GetOverlappedResult(handle, &at, &count, TRUE) || count == 0) return false;
-#else
             const auto count = ::pread(descriptor, bytes.data() + done, bytes.size() - done, static_cast<off_t>(position));
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) return false;
-#endif
             done += static_cast<std::size_t>(count);
         }
         return true;
@@ -544,11 +474,7 @@ public:
     }
 
 private:
-#ifdef _WIN32
-    HANDLE handle = INVALID_HANDLE_VALUE;
-#else
     int descriptor = -1;
-#endif
     std::uint64_t size = 0;
 };
 
@@ -913,12 +839,6 @@ private:
         const char* off = std::getenv("APS5_NO_PIPELINE_JOURNAL");
         if ((off != nullptr && std::strcmp(off, "0") != 0) || !ShaderRecompiler::ShaderDiskCache::Enabled()) return;
         auto directory = ShaderRecompiler::ShaderDiskCache::EntryDirectory();
-#ifdef _WIN32
-        std::error_code error;
-        const auto native = ShaderRecompiler::NativeCachePath_nid_no_patch(directory, error);
-        if (error) throw std::filesystem::filesystem_error("cannot resolve the pipeline journal directory", directory, error);
-        directory = native;
-#endif
         path = directory / "pipelines.journal";
         lockPath = directory / "pipelines.journal.lock";
         maxBytes = configured("APS5_PIPELINE_JOURNAL_MAX_MIB", 1024u, std::numeric_limits<std::uint64_t>::max() >> 20u) << 20u;
@@ -1408,9 +1328,7 @@ public:
 
 private:
     void run() {
-#ifdef _WIN32
-        if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)) std::fprintf(stderr, "[pipeline-journal] replay thread priority not lowered (error %lu)\n", GetLastError());
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         if (const int error = pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); error != 0) std::fprintf(stderr, "[pipeline-journal] replay thread priority not lowered (error %d)\n", error);
 #endif
         std::call_once(loadOnce, [&] {

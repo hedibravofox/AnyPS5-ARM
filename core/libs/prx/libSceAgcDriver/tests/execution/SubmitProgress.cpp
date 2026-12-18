@@ -12,9 +12,6 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 constexpr auto CompletionDeadline = std::chrono::seconds(20);
@@ -49,11 +46,7 @@ int main() {
     void* block = nullptr;
     try {
         auto device = OpenVulkanTestDevice(); if (!device) return VulkanTestSkipped; device.reset();
-#ifdef _WIN32
-        block = VirtualAlloc(nullptr, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         block = std::aligned_alloc(65536, 65536);
-#endif
         Require(block != nullptr, "cannot allocate submit-progress guest memory");
         std::memset(block, 0, 65536);
         GuestAllocations::Mutation().Add(block, 65536, true, true, true);
@@ -141,11 +134,7 @@ int main() {
         Require(*neighbor == 0xabcdef12u, "pending progress work damaged neighboring guest bytes");
         AgcDriverShutdown_nid_postfix();
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

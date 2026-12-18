@@ -18,7 +18,6 @@ target_link_libraries(agc_driver_target_memo_tests PRIVATE
 )
 
 set_target_properties(agc_driver_target_memo_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_driver_target_memo_tests)
 
 if(BUILD_TESTING)
     agc_add_default_test(agc_driver_target_memo_tests)
@@ -31,9 +30,6 @@ if(BUILD_TESTING)
         set_tests_properties(agc_driver_target_memo_${mode} PROPERTIES
                 TIMEOUT 30 SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                 ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PROFILE_DRAW=1")
-        if(WIN32)
-            set_tests_properties(agc_driver_target_memo_${mode} PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endif()
     endforeach()
     set_property(TEST agc_driver_target_memo_verify APPEND PROPERTY ENVIRONMENT APS5_VERIFY_TARGET_MEMO=1 APS5_VERIFY_PASS_ATTACHMENTS=1)
     set_tests_properties(agc_driver_target_memo_verify PROPERTIES FAIL_REGULAR_EXPRESSION "differ from the full lookup")
@@ -53,9 +49,6 @@ if(BUILD_TESTING)
                 set_tests_properties(${test} PROPERTIES FAIL_REGULAR_EXPRESSION "differ from the full lookup")
             else()
                 set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT APS5_NO_PASS_ATTACHMENT_MEMO=1)
-            endif()
-            if(WIN32)
-                set_tests_properties(${test} PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
             endif()
         endforeach()
     endforeach()
@@ -78,9 +71,6 @@ if(BUILD_TESTING)
                 ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PROFILE_DRAW=1;${extra}"
                 PASS_REGULAR_EXPRESSION "memo order: pass attachment memo ${pass}, target memo ${target}.*target state memo tests passed"
                 FAIL_REGULAR_EXPRESSION "differ from the full lookup")
-        if(WIN32)
-            set_tests_properties(${test} PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endif()
     endforeach()
     add_test(NAME agc_driver_target_memo_recipe_views COMMAND agc_driver_target_memo_tests --r3 recipe-views)
     add_test(NAME agc_driver_multisample_color_recipe COMMAND agc_driver_target_memo_tests --r3 multisample-recipe)
@@ -91,12 +81,7 @@ if(BUILD_TESTING)
     set_tests_properties(agc_driver_target_memo_recipe_views PROPERTIES
             PASS_REGULAR_EXPRESSION "recipe views: pass attachment memo on.*target state memo tests passed"
             FAIL_REGULAR_EXPRESSION "differ from the full lookup")
-    if(WIN32)
-        set_tests_properties(agc_driver_multisample_color_recipe agc_driver_target_memo_recipe_views PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
-    if(NOT WIN32)
-        add_test(NAME agc_driver_target_memo_watched_imports COMMAND agc_driver_target_memo_tests)
-        set_tests_properties(agc_driver_target_memo_watched_imports PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-                ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PROFILE_DRAW=1;APS5_WRITE_WATCH_IMPORTS=watch;APS5_NO_PASS_ATTACHMENT_MEMO=1")
-    endif()
+    add_test(NAME agc_driver_target_memo_watched_imports COMMAND agc_driver_target_memo_tests)
+    set_tests_properties(agc_driver_target_memo_watched_imports PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PROFILE_DRAW=1;APS5_WRITE_WATCH_IMPORTS=watch;APS5_NO_PASS_ATTACHMENT_MEMO=1")
 endif()

@@ -23,12 +23,8 @@
 #include <thread>
 #include <tuple>
 #include <utility>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <unistd.h>
 extern char** environ;
-#endif
 #ifdef __linux__
 #include "prx/libc/include/specifics/linux/HostMapping.hpp"
 #include <sys/uio.h>
@@ -67,9 +63,7 @@ std::string jsonString(std::string_view text) {
 }
 
 std::vector<std::pair<std::string, std::string>> captureEnvironment() {
-#ifdef _WIN32
-    char** entries = _environ;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     char** entries = *_NSGetEnviron();
 #else
     char** entries = environ;
@@ -144,13 +138,8 @@ std::uint64_t contentHash(std::span<const std::byte> bytes) {
 
 FrameRecorder* FrameRecorder::Active() {
     static FrameRecorder* const recorder = []() -> FrameRecorder* {
-#ifdef _WIN32
-        const wchar_t* directory = _wgetenv(L"APS5_FRAME_CAPTURE");
-        const wchar_t* trigger = _wgetenv(L"APS5_FRAME_CAPTURE_TRIGGER");
-#else
         const char* directory = std::getenv("APS5_FRAME_CAPTURE");
         const char* trigger = std::getenv("APS5_FRAME_CAPTURE_TRIGGER");
-#endif
         if (directory == nullptr || *directory == 0) return nullptr;
         const auto atBoundary = readNumber(std::getenv("APS5_FRAME_CAPTURE_AT_FLIP"), 0);
         const auto frames = readNumber(std::getenv("APS5_FRAME_CAPTURE_FRAMES"), DefaultFrames);
@@ -739,43 +728,7 @@ std::string FrameRecorder::header() const {
 }
 
 std::vector<FrameRecorder::Range> FrameRecorder::committedRanges() {
-#ifdef _WIN32
-    std::uintptr_t base = 0;
-    std::size_t size = 0;
-    GuestArena::GuestArenaRange_nid_postfix(&base, &size);
-    if (size == 0) throw std::runtime_error("frame capture: the guest arena is not reserved");
-    std::vector<Range> result;
-    for (const auto& allocation : GuestAllocations::GuestAllocationsAcquireAll_nid_postfix()) {
-        if (!allocation->readable && !allocation->gpu) continue;
-        const auto first = allocation->address;
-        const auto end = first + allocation->bytes;
-        const auto firstRange = result.size();
-        const bool host = first < base || end > base + size;
-        const auto access = (allocation->readable ? FrameRangeAccess::Readable : 0u) | (allocation->writable ? FrameRangeAccess::Writable : 0u) | (allocation->gpu ? FrameRangeAccess::Gpu : 0u);
-        for (auto address = first; address < end;) {
-            MEMORY_BASIC_INFORMATION info{};
-            if (VirtualQuery(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(address)), &info, sizeof(info)) == 0) throw std::runtime_error("frame capture: VirtualQuery failed inside the guest arena");
-            const auto regionEnd = std::min<std::uint64_t>(end, reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize);
-            if (info.State == MEM_COMMIT) {
-                Range range;
-                range.address = address;
-                range.bytes = regionEnd - address;
-                range.protection = info.Protect;
-                range.access = access;
-                const auto page = info.Protect & 0xffu;
-                range.readable = (info.Protect & PAGE_GUARD) == 0 && (page == PAGE_READONLY || page == PAGE_READWRITE || page == PAGE_WRITECOPY || page == PAGE_EXECUTE_READ || page == PAGE_EXECUTE_READWRITE || page == PAGE_EXECUTE_WRITECOPY);
-                if (host) range.kind = FrameRangeKind::Host;
-                else if (info.Type == MEM_PRIVATE) range.kind = GuestMemory::Watched(range.address, static_cast<std::size_t>(range.bytes)) ? FrameRangeKind::Watched : FrameRangeKind::Unwatched;
-                else range.kind = FrameRangeKind::Section;
-                auto& last = result.empty() ? range : result.back();
-                if (result.size() > firstRange && last.address + last.bytes == range.address && last.kind == range.kind && last.protection == range.protection && last.readable == range.readable && last.access == range.access) last.bytes += range.bytes;
-                else result.push_back(range);
-            }
-            address = regionEnd;
-        }
-    }
-    return result;
-#elif defined(__linux__)
+#if defined(__linux__)
     std::uintptr_t base = 0;
     std::size_t size = 0;
     GuestArena::GuestArenaRange_nid_postfix(&base, &size);

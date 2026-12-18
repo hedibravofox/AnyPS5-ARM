@@ -5,12 +5,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -46,11 +40,7 @@ alignas(256) constexpr std::array<std::uint32_t, 7> StoreGlobalCode{0x7e000208u,
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, BlockBytes));
-#endif
         Require(block != nullptr, "read-only lease writer: cannot allocate the guest block");
         std::fill(Words(), Words() + BlockBytes / 4u, Initial);
         Words()[LoadedOffset / 4u] = Loaded;
@@ -59,11 +49,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

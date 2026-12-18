@@ -74,20 +74,12 @@ public:
     enum class Edge { None, Open, Close };
 
     static bool TriggerConfigured() {
-#ifdef _WIN32
-        return _wgetenv(L"APS5_TRACE_TRIGGER_FILE") != nullptr;
-#else
         return std::getenv("APS5_TRACE_TRIGGER_FILE") != nullptr;
-#endif
     }
 
     static std::optional<TraceWindow> FromEnvironment() {
         auto window = Parse(std::getenv("APS5_TRACE_FRAMES"), std::getenv("APS5_TRACE_SECONDS"));
-#ifdef _WIN32
-        const auto* trigger = _wgetenv(L"APS5_TRACE_TRIGGER_FILE");
-#else
         const auto* trigger = std::getenv("APS5_TRACE_TRIGGER_FILE");
-#endif
         if (trigger != nullptr) {
             if (trigger[0] == 0 || !window)
                 throw std::invalid_argument("APS5_TRACE_TRIGGER_FILE requires a nonempty path and APS5_TRACE_FRAMES or APS5_TRACE_SECONDS");
@@ -1001,21 +993,13 @@ public:
     static std::uint64_t OwnedDrawUnbound();
 
     static void Allocated(AllocationPool pool, std::uint64_t bytes) noexcept {
-#ifdef _WIN32
-        if (bytes != 0 && Recording()) AddAllocation(pool, bytes, false);
-#else
         static_cast<void>(pool);
         static_cast<void>(bytes);
-#endif
     }
 
     static void Freed(AllocationPool pool, std::uint64_t bytes) noexcept {
-#ifdef _WIN32
-        if (bytes != 0 && Recording()) AddAllocation(pool, bytes, true);
-#else
         static_cast<void>(pool);
         static_cast<void>(bytes);
-#endif
     }
 
     static Allocations AllocationTotals();

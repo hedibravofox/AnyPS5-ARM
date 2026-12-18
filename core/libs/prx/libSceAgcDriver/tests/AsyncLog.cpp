@@ -14,17 +14,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/resource.h>
-#endif
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -53,29 +43,16 @@ std::string ReadFile(const std::filesystem::path& path) {
 }
 
 void ClearLogEnvironment() {
-#ifdef _WIN32
-    _putenv("APS5_LOG_SYNC=");
-    _putenv("APS5_LOG_TIMESTAMPS=");
-#else
     unsetenv("APS5_LOG_SYNC");
     unsetenv("APS5_LOG_TIMESTAMPS");
-#endif
 }
 
 void LockStream(std::FILE* file) {
-#ifdef _WIN32
-    _lock_file(file);
-#else
     flockfile(file);
-#endif
 }
 
 void UnlockStream(std::FILE* file) {
-#ifdef _WIN32
-    _unlock_file(file);
-#else
     funlockfile(file);
-#endif
 }
 
 class HeldStream {
@@ -245,19 +222,10 @@ constexpr int ChildLines = 50;
 
 [[noreturn]] void EndChild(const std::string& mode, const char* output) {
     const auto path = std::filesystem::temp_directory_path() / output;
-#ifdef _WIN32
-    std::FILE* file = _wfopen(path.c_str(), L"wb");
-#else
     std::FILE* file = std::fopen(path.c_str(), "wb");
-#endif
     Check(file != nullptr, "child output file");
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#else
     const rlimit noCore{0, 0};
     setrlimit(RLIMIT_CORE, &noCore);
-#endif
 #ifdef __linux__
     prctl(PR_SET_DUMPABLE, 0);
 #endif
@@ -277,14 +245,10 @@ constexpr int ChildLines = 50;
         if (mode != "blocked") held.Release();
     });
     if (mode == "terminate") std::terminate();
-#ifdef _WIN32
-    if (mode == "fault") RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
-#else
     if (mode == "raise") {
         std::raise(SIGABRT);
         std::_Exit(0);
     }
-#endif
     std::abort();
 }
 
@@ -294,18 +258,9 @@ std::string Quote(const std::string& text) {
 
 void LinesSurviveEnd(const std::string& self, const std::string& mode) {
     const auto output = std::filesystem::temp_directory_path() / ("aps5-async-log-" + mode + "-" + std::to_string(Clock::now().time_since_epoch().count()) + ".txt");
-#ifdef _WIN32
-    (void)self;
-    std::wstring executable(32768, L'\0');
-    executable.resize(GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size())));
-    const std::wstring command = L"\"\"" + executable + L"\" child " + std::filesystem::path(mode).wstring() + L" \"" + output.filename().wstring() + L"\"\"";
-    const auto start = Clock::now();
-    const int status = _wsystem(command.c_str());
-#else
     const std::string command = Quote(self) + " child " + mode + " " + Quote(output.filename().string());
     const auto start = Clock::now();
     const int status = std::system(command.c_str());
-#endif
     const auto lived = Clock::now() - start;
     std::error_code error;
     const bool started = std::filesystem::exists(output, error);
@@ -333,11 +288,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::strcmp(argv[1], "fatal") == 0) {
             LinesSurviveEnd(argv[0], "abort");
             LinesSurviveEnd(argv[0], "terminate");
-#ifdef _WIN32
-            LinesSurviveEnd(argv[0], "fault");
-#else
             LinesSurviveEnd(argv[0], "raise");
-#endif
             LinesSurviveEnd(argv[0], "blocked");
             return 0;
         }

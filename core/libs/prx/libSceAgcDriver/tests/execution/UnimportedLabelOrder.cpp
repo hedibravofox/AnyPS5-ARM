@@ -7,12 +7,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
 #include <SDL_loadso.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -40,11 +34,7 @@ class GuestBlock {
 public:
     explicit GuestBlock(bool isolated = false) {
         const std::size_t reserved = isolated ? 3 * BlockBytes : BlockBytes;
-#ifdef _WIN32
-        allocation = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, reserved, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         allocation = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, reserved));
-#endif
         Require(allocation != nullptr, "unimported label order: cannot allocate the guest block");
         block = isolated ? allocation + BlockBytes : allocation;
         std::memset(block, 0, BlockBytes);
@@ -53,11 +43,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(allocation, 0, MEM_RELEASE);
-#else
         std::free(allocation);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -75,9 +61,7 @@ private:
 class SubmitGate {
 public:
     explicit SubmitGate(AgcDriver::VulkanDevice& device) : device(device) {
-#ifdef _WIN32
-        library.reset(SDL_LoadObject("vulkan-1.dll"));
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library.reset(SDL_LoadObject("libvulkan.1.dylib"));
 #else
         library.reset(SDL_LoadObject("libvulkan.so.1"));

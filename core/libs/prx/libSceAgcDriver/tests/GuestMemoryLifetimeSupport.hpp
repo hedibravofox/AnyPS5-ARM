@@ -15,9 +15,7 @@ static inline bool GuestMemoryLifetimeHasHostImports(VkDevice device) {
         std::puts("skipped, host imports are disabled by APS5_NO_HOST_IMPORT");
         return false;
     }
-#ifdef _WIN32
-    constexpr const char* libraryName = "vulkan-1.dll";
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     constexpr const char* libraryName = "libvulkan.1.dylib";
 #else
     constexpr const char* libraryName = "libvulkan.so.1";

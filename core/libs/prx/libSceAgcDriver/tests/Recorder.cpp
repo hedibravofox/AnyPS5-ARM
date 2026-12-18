@@ -68,18 +68,9 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #endif
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <io.h>
-#include <windows.h>
-#include <psapi.h>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include <functional>
 #include <algorithm>
 #include <array>
@@ -146,51 +137,7 @@ bool collectMappingHistoryTests() {
 }
 
 bool partialWatchRestorationTests() {
-#ifdef _WIN32
-    constexpr std::size_t bytes = 131072;
-    constexpr std::size_t page = 4096;
-    constexpr std::size_t restoredOffset = 4 * page;
-    constexpr std::size_t restoredBytes = 4 * page;
-    if (!AgcDriver::GuestMemory::WriteWatched()) return false;
-    auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-    if (memory == nullptr) return false;
-    GuestArena::GuestArenaCommit_nid_postfix(memory, bytes, PAGE_READWRITE, restoredBytes);
-    struct Cleanup {
-        std::uint8_t* memory;
-        ~Cleanup() { ReleaseWatched(memory, bytes); }
-    } cleanup{memory};
-    const auto address = reinterpret_cast<std::uint64_t>(memory);
-    AgcDriver::GuestMemory::Unwatch(address, 65536);
-    Require(!AgcDriver::GuestMemory::Watched(address, page), "the partial remap fixture was not excluded");
-    memory[page] = 0x22;
-    AgcDriver::GuestMemory::MarkWritten(address + page, 1);
-    Require(AgcDriver::GuestMemory::UntrackedHint(address + page, 1) != 0, "the excluded remap fixture has no driver hint");
-    GuestArena::GuestArenaReset_nid_postfix(memory + restoredOffset, restoredBytes);
-    GuestArena::GuestArenaCommit_nid_postfix(memory + restoredOffset, restoredBytes, PAGE_READWRITE, restoredBytes);
-    Require(AgcDriver::GuestMemory::Watched(address + restoredOffset, restoredBytes), "a partial private remap did not restore its write watch");
-    Require(!AgcDriver::GuestMemory::Watched(address, restoredOffset), "a partial remap restored an excluded prefix");
-    Require(!AgcDriver::GuestMemory::Watched(address + restoredOffset + restoredBytes, page), "a partial remap restored an excluded suffix");
-    Require(AgcDriver::GuestMemory::UntrackedHint(address + page, 1) == 0, "a partial remap retained a stale driver hint");
-    std::memset(memory + restoredOffset, 0x33, restoredBytes);
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    const auto generation = AgcDriver::GuestMemory::CollectWrites(address + restoredOffset, restoredBytes);
-    Require(generation != 0, "the private remap has no collected CPU write history");
-    memory[restoredOffset + page] = 0x44;
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    Require(AgcDriver::GuestMemory::CollectWrites(address + restoredOffset, restoredBytes) != 0, "the private remap stopped collecting CPU writes");
-    Require(!AgcDriver::GuestMemory::UnchangedSince(address + restoredOffset, restoredBytes, generation), "the private remap hid a genuine CPU write");
-    GuestArena::GuestArenaReset_nid_postfix(memory, restoredBytes);
-    GuestArena::GuestArenaCommit_nid_postfix(memory, restoredBytes, PAGE_READWRITE, restoredBytes);
-    Require(AgcDriver::GuestMemory::Watched(address, restoredBytes), "the first private pages did not regain coverage");
-    Require(!AgcDriver::GuestMemory::Watched(address + 12 * page, page), "restoring the first pages restored an excluded tail");
-    memory[12 * page] = 0x55;
-    AgcDriver::GuestMemory::MarkWritten(address + 12 * page, 1);
-    AgcDriver::GuestMemory::Unwatch(address + 12 * page, page);
-    Require(AgcDriver::GuestMemory::UntrackedHint(address + 12 * page, 1) == 0, "excluding a partially watched block invented a write-watch hint");
-    return true;
-#else
     return false;
-#endif
 }
 
 std::optional<std::size_t> selectDevice(std::span<const VkPhysicalDeviceProperties> devices, std::string_view request) {
@@ -220,145 +167,20 @@ std::optional<std::size_t> selectDevice(std::span<const VkPhysicalDeviceProperti
 }
 
 bool hintMappingHistoryTests() {
-#ifdef _WIN32
-    constexpr std::size_t bytes = 131072;
-    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(bytes, 65536));
-    if (memory == nullptr) return false;
-    GuestAllocations::Mutation().Add(memory, bytes, true, true, false);
-    struct Cleanup {
-        std::uint8_t* memory;
-        ~Cleanup() {
-            GuestAllocations::Mutation().Remove(memory);
-            ReleaseWatched(memory, bytes);
-        }
-    } cleanup{memory};
-    const auto address = reinterpret_cast<std::uint64_t>(memory);
-    std::memset(memory, 0x11, bytes);
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    AgcDriver::GuestMemory::Unwatch(address, bytes);
-    const auto before = AgcDriver::GuestMemory::UntrackedHint(address, bytes);
-    Require(before != 0, "the hint mapping fixture has no write hint");
-    Require(AgcDriver::GuestMemory::UntrackedHint(address, bytes) == before, "an unchanged hint range advanced its history");
-    memory[4096] = 0x22;
-    GuestAllocations::Mutation().Remove(memory);
-    GuestAllocations::Mutation().Add(memory, bytes, true, true, false);
-    const auto after = AgcDriver::GuestMemory::UntrackedHint(address, bytes);
-    Require(after > before, "a cached hint walk hid a CPU store across allocation replacement");
-    Require(memory[4096] == 0x22 && memory[bytes - 4096] == 0x11, "collecting replacement hints changed guest bytes");
-    GuestAllocations::Mutation().Remove(memory);
-    GuestAllocations::Mutation().Add(memory, bytes, true, true, false);
-    Require(AgcDriver::GuestMemory::UntrackedHint(address, bytes) == after, "allocation replacement invented a CPU write hint");
-    return true;
-#else
     return false;
-#endif
 }
 
 bool hintPartialBlockStoreTests() {
-#ifdef _WIN32
-    constexpr std::size_t bytes = 131072;
-    constexpr std::size_t page = 4096;
-    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(bytes, 65536));
-    if (memory == nullptr) return false;
-    GuestAllocations::Mutation().Add(memory, bytes, true, true, false);
-    struct Cleanup {
-        std::uint8_t* memory;
-        ~Cleanup() {
-            GuestAllocations::Mutation().Remove(memory);
-            ReleaseWatched(memory, bytes);
-        }
-    } cleanup{memory};
-    const auto address = reinterpret_cast<std::uint64_t>(memory);
-    std::memset(memory, 0x11, bytes);
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    const auto before = AgcDriver::GuestMemory::CollectWrites(address + 8 * page, page);
-    Require(before != 0, "the watched page has no collected write history");
-    AgcDriver::GuestMemory::Unwatch(address, 6 * page);
-    Require(!AgcDriver::GuestMemory::Watched(address, 6 * page) && AgcDriver::GuestMemory::Watched(address + 6 * page, 10 * page), "the partial-block import did not exclude only its own pages");
-    memory[8 * page] = 0x22;
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    Require(AgcDriver::GuestMemory::UntrackedHint(address + 4 * page, 6 * page) != 0, "a range across the import's end has no untracked hint");
-    Require(AgcDriver::GuestMemory::CollectWrites(address + 8 * page, page) != 0, "the watched page past the import stopped collecting CPU writes");
-    Require(!AgcDriver::GuestMemory::UnchangedSince(address + 8 * page, page, before), "a hint walk across a partial-block import consumed a CPU store to a watched page");
-    Require(memory[8 * page] == 0x22, "the hint walk changed guest bytes");
-    return true;
-#else
     return false;
-#endif
 }
 
 bool sharedBlockRewatchTests() {
-#ifdef _WIN32
-    constexpr std::size_t bytes = 131072;
-    constexpr std::size_t page = 4096;
-    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(bytes, 65536));
-    if (memory == nullptr) return false;
-    GuestAllocations::Mutation().Add(memory, bytes, true, true, false);
-    struct Cleanup {
-        std::uint8_t* memory;
-        ~Cleanup() {
-            GuestAllocations::Mutation().Remove(memory);
-            ReleaseWatched(memory, bytes);
-        }
-    } cleanup{memory};
-    const auto address = reinterpret_cast<std::uint64_t>(memory);
-    std::memset(memory, 0x11, bytes);
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    AgcDriver::GuestMemory::Unwatch(address, 6 * page);
-    AgcDriver::GuestMemory::Unwatch(address + 8 * page, 4 * page);
-    Require(!AgcDriver::GuestMemory::Watched(address, 6 * page) && !AgcDriver::GuestMemory::Watched(address + 8 * page, 4 * page), "two imports in one block were not both excluded");
-    Require(AgcDriver::GuestMemory::Watched(address + 6 * page, 2 * page) && AgcDriver::GuestMemory::Watched(address + 12 * page, 4 * page), "two imports in one block excluded pages outside both");
-    const auto before = AgcDriver::GuestMemory::CollectWrites(address + 6 * page, page);
-    Require(before != 0, "the page between the imports has no collected write history");
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> first{{{address, address + 6 * page}}};
-    AgcDriver::GuestMemory::Rewatch(first);
-    Require(AgcDriver::GuestMemory::Watched(address, 8 * page), "settling the first import did not return its pages to the write watch");
-    for (std::size_t index = 8; index < 12; ++index) Require(!AgcDriver::GuestMemory::Watched(address + index * page, page), "settling the first import returned a page of the second import in its block to the write watch");
-    Require(!AgcDriver::GuestMemory::Watched(address, 16 * page), "settling one import proved its whole shared block watched");
-    memory[6 * page] = 0x22;
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    Require(AgcDriver::GuestMemory::CollectWrites(address + 6 * page, page) != 0 && !AgcDriver::GuestMemory::UnchangedSince(address + 6 * page, page, before), "a CPU store between the imports was lost after the first import settled");
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> second{{{address + 8 * page, address + 12 * page}}};
-    AgcDriver::GuestMemory::Rewatch(second);
-    Require(AgcDriver::GuestMemory::Watched(address, 16 * page), "settling both imports did not return their shared block to the write watch");
-    Require(memory[6 * page] == 0x22, "rewatching changed guest bytes");
-    return true;
-#else
     return false;
-#endif
 }
 
 bool interiorWatchedDriverWriteTests(bool complete) {
-#ifdef _WIN32
-    constexpr std::size_t bytes = 131072;
-    constexpr std::size_t page = 4096;
-    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(bytes, 65536));
-    if (memory == nullptr) return false;
-    GuestAllocations::Mutation().Add(memory, bytes, true, true, false);
-    struct Cleanup {
-        std::uint8_t* memory;
-        ~Cleanup() {
-            GuestAllocations::Mutation().Remove(memory);
-            ReleaseWatched(memory, bytes);
-        }
-    } cleanup{memory};
-    const auto address = reinterpret_cast<std::uint64_t>(memory);
-    std::memset(memory, 0x11, bytes);
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    AgcDriver::GuestMemory::Unwatch(address, 6 * page);
-    AgcDriver::GuestMemory::Unwatch(address + 12 * page, 4 * page);
-    Require(!AgcDriver::GuestMemory::Watched(address, 6 * page) && !AgcDriver::GuestMemory::Watched(address + 12 * page, 4 * page), "both ends of the block were not excluded");
-    Require(AgcDriver::GuestMemory::Watched(address + 6 * page, 6 * page), "the pages between the excluded ends are not watched");
-    const auto before = AgcDriver::GuestMemory::CollectWrites(address + 8 * page, page);
-    Require(before != 0, "the watched interior page has no collected write history");
-    if (complete) AgcDriver::GuestMemory::MarkWritten(address, 16 * page);
-    else AgcDriver::GuestMemory::MarkPossiblyWritten(address, 16 * page);
-    Require(!AgcDriver::GuestMemory::UnchangedSince(address + 8 * page, page, before), complete ? "a complete driver write across a block with both ends excluded was not recorded on its watched interior page" : "a possible driver write across a block with both ends excluded was not recorded on its watched interior page");
-    return true;
-#else
     (void)complete;
     return false;
-#endif
 }
 
 void gpuTimingKeyTests() {
@@ -425,9 +247,7 @@ void deviceSelectionTests() {
 class Device {
 public:
     explicit Device(bool settleOnOtherFamily = false) {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");
@@ -494,22 +314,6 @@ public:
             settle.pQueuePriorities = &priority;
             constexpr std::uint32_t noSettleFamily = UINT32_MAX;
             std::uint32_t settleFamily = noSettleFamily;
-#ifdef _WIN32
-            if (!settleOnOtherFamily && families[family].queueCount >= 2) {
-                queue.queueCount = 2;
-                queue.pQueuePriorities = priorities;
-                settleFamily = family;
-            } else {
-                const auto copies = [&](std::uint32_t index) { return index != family && families[index].queueCount != 0 && (families[index].queueFlags & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) != 0; };
-                for (std::uint32_t index = 0; index < families.size() && settleFamily == noSettleFamily; ++index) {
-                    if (copies(index) && (families[index].queueFlags & (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) == 0) settleFamily = index;
-                }
-                for (std::uint32_t index = 0; index < families.size() && settleFamily == noSettleFamily; ++index) {
-                    if (copies(index)) settleFamily = index;
-                }
-                settle.queueFamilyIndex = settleFamily;
-            }
-#endif
             VkPhysicalDeviceFeatures enabled{};
             enabled.shaderInt64 = VK_TRUE;
             graphics = (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
@@ -662,15 +466,6 @@ public:
             pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
             pool.queueFamilyIndex = family;
             Check(context.Function<PFN_vkCreateCommandPool>("vkCreateCommandPool")(context.device, &pool, nullptr, &context.pool), "vkCreateCommandPool");
-#ifdef _WIN32
-            if (settleFamily != noSettleFamily) {
-                context.Function<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(context.device, settleFamily, settleFamily == family ? 1 : 0, &context.settleQueue);
-                pool.queueFamilyIndex = settleFamily;
-                Check(context.Function<PFN_vkCreateCommandPool>("vkCreateCommandPool")(context.device, &pool, nullptr, &context.settlePool), "vkCreateCommandPool settle");
-                context.settleFamily = settleFamily;
-                context.settleQueueMutex = &settleMutex;
-            }
-#endif
         } catch (...) {
             release();
             throw;
@@ -1981,24 +1776,14 @@ public:
         std::fflush(stderr);
         file = TemporaryFile::Open();
         Require(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
 
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -2749,11 +2534,7 @@ void storeRunTests(const Device& device, Recorder& recorder) {
         return;
     }
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the store test block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -2829,1152 +2610,6 @@ void storeRunTests(const Device& device, Recorder& recorder) {
 
 std::atomic<std::uint64_t> multisampleUseWalks{0};
 
-#ifdef _WIN32
-bool deferredSettleTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    const auto& context = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    constexpr std::size_t settledBytes = std::size_t{1} << 20;
-    if (context.hostImportAlignment == 0 || context.hostImportAlignment > unit || context.settleQueue == VK_NULL_HANDLE || !WriteWatched()) {
-        std::cout << "host imports within 64 KiB, a settle queue or write watching unavailable: deferred settles not tested\n";
-        return false;
-    }
-    const auto registerRange = [](void* block, std::size_t bytes) {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(block, bytes, true, true, true);
-    };
-    const auto unregisterRange = [](void* block) {
-        GuestAllocations::Mutation mutation;
-        mutation.Remove(block);
-    };
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(context);
-    void* large = AllocateWatched(settledBytes, unit);
-    void* spacer = AllocateWatched(unit, unit);
-    void* small = AllocateWatched(unit, unit);
-    struct Release {
-        void* large;
-        void* spacer;
-        void* small;
-        ~Release() {
-            ReleaseWatched(large, settledBytes);
-            ReleaseWatched(spacer, unit);
-            ReleaseWatched(small, unit);
-        }
-    } release{large, spacer, small};
-    const auto largeAddress = reinterpret_cast<std::uint64_t>(large);
-    Require(reinterpret_cast<std::uint64_t>(small) != largeAddress + settledBytes && reinterpret_cast<std::uint64_t>(small) + unit != largeAddress, "(d) the 64 KiB block is next to the 1 MiB block, so their imports would join");
-    registerRange(large, settledBytes);
-    const auto* settled = HostImportFor(context, largeAddress, settledBytes);
-    Require(settled != nullptr, "(d) the 1 MiB import was refused");
-    if (settled->unwatched) {
-        std::cout << "this device compares every Windows import: deferred settles not tested\n";
-        unregisterRange(large);
-        HostImportFor(context, largeAddress, settledBytes);
-        return false;
-    }
-    {
-        constexpr std::size_t pairBytes = 2 * unit;
-        void* pair = AllocateWatched(pairBytes, unit);
-        struct ReleasePair {
-            void* pair;
-            ~ReleasePair() { ReleaseWatched(pair, pairBytes); }
-        } releasePair{pair};
-        const auto pairAddress = reinterpret_cast<std::uint64_t>(pair);
-        registerRange(pair, pairBytes);
-        const auto* pairImport = HostImportFor(context, pairAddress, pairBytes);
-        Require(pairImport != nullptr && !pairImport->unwatched && Watched(pairAddress, pairBytes), "(d) a 128 KiB import did not settle at the import");
-        unregisterRange(pair);
-        HostImportFor(context, pairAddress, pairBytes);
-    }
-    {
-        constexpr std::size_t pairBytes = 2 * unit;
-        void* pair = AllocateWatched(pairBytes, unit);
-        struct ReleasePair {
-            void* pair;
-            ~ReleasePair() { ReleaseWatched(pair, pairBytes); }
-        } releasePair{pair};
-        const auto pairAddress = reinterpret_cast<std::uint64_t>(pair);
-        auto queueless = context;
-        queueless.settleQueue = VK_NULL_HANDLE;
-        queueless.settleQueueMutex = nullptr;
-        const auto settledBefore = HostImportsSettled();
-        const auto submittedBefore = HostImportSettles().submitted;
-        registerRange(pair, pairBytes);
-        const auto* pairImport = HostImportFor(queueless, pairAddress, pairBytes);
-        Require(pairImport != nullptr && pairImport->unwatched && !Watched(pairAddress, pairBytes), "(d) a 128 KiB import through a context with no settle queue was not left compared");
-        HostImportFor(queueless, pairAddress, pairBytes);
-        Require(HostImportsSettled() == settledBefore && HostImportSettles().submitted == submittedBefore, "(d) an import through a context with no settle queue was settled");
-        unregisterRange(pair);
-        HostImportFor(queueless, pairAddress, pairBytes);
-    }
-    const auto address = reinterpret_cast<std::uint64_t>(small);
-    std::memset(small, 0x11, unit);
-    registerRange(small, unit);
-    const auto poll = [&](const std::function<bool()>& done) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!done() && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            HostImportFor(context, address, unit);
-        }
-        return done();
-    };
-    const auto* import = HostImportFor(context, address, unit);
-    Require(import != nullptr && import->unwatched && !Watched(address, unit), "(d) a 64 KiB import was not compared at first");
-    Require(poll([&] { return Watched(address, unit); }), "(d) a 64 KiB import did not return to the write watch after its settle");
-    const auto* back = HostImportFor(context, address, unit);
-    Require(back == import && !back->unwatched, "(d) the import back in the write watch is still marked compared");
-    BumpCollectEpoch();
-    const auto collected = CollectWrites(address, unit);
-    Require(collected != 0, "(d) the import back in the write watch is not collected");
-    static_cast<volatile std::uint8_t*>(small)[4096] = 0x22;
-    CollectWritesUncached(address, unit);
-    Require(!UnchangedSince(address, unit, collected), "(d) a CPU store after the import returned to the write watch was missed");
-    gpu.unlock();
-    const auto beforeRounds = HostImportSettles();
-    for (int round = 0; round < 64; ++round) {
-        unregisterRange(small);
-        registerRange(small, unit);
-        const auto* again = HostImportFor(context, address, unit);
-        Require(again != nullptr && again->unwatched && !Watched(address, unit), "(d) a 64 KiB buffer mapped again off the device lock was not imported compared");
-    }
-    const auto afterRounds = HostImportSettles();
-    Require(afterRounds.submitted == beforeRounds.submitted && afterRounds.waited == beforeRounds.waited, "(d) importing 64 KiB buffers off the device lock submitted or waited for a settle");
-    gpu.lock();
-    const auto beforeLocked = HostImportSettles();
-    for (int round = 0; round < 64; ++round) {
-        unregisterRange(small);
-        registerRange(small, unit);
-        const auto* again = HostImportFor(context, address, unit);
-        Require(again != nullptr && again->unwatched && !Watched(address, unit), "(d) a 64 KiB buffer mapped again under the device lock was not imported compared");
-    }
-    const auto afterLocked = HostImportSettles();
-    Require(afterLocked.submitted == beforeLocked.submitted && afterLocked.waited == beforeLocked.waited, "(d) mapping a 64 KiB buffer again under the device lock, with no lookup between, submitted or waited for a settle");
-    Require(poll([&] { return Watched(address, unit); }), "(d) the last buffer mapped again did not return to the write watch");
-    unregisterRange(small);
-    registerRange(small, unit);
-    Require(HostImportFor(context, address, unit) != nullptr, "(d) a buffer mapped again after it returned to the write watch was not imported");
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    HostImportFor(context, address, unit);
-    unregisterRange(small);
-    registerRange(small, unit);
-    const auto* replaced = HostImportFor(context, address, unit);
-    Require(replaced != nullptr && replaced->unwatched, "(d) a buffer mapped again while its settle may be in flight was not imported");
-    Require(poll([&] { return Watched(address, unit); }), "(d) the buffer mapped again while its settle was in flight did not return to the write watch");
-    unregisterRange(large);
-    registerRange(large, unit);
-    const auto* piece = HostImportFor(context, largeAddress, unit);
-    Require(piece != nullptr && piece->unwatched, "(d) the first 64 KiB of the large block was not imported compared");
-    unregisterRange(large);
-    registerRange(large, settledBytes);
-    const auto* whole = HostImportFor(context, largeAddress, settledBytes);
-    Require(whole != nullptr && whole->bytes == settledBytes, "(d) the large block mapped whole again was not imported whole");
-    Require(poll([&] { return Watched(largeAddress, settledBytes); }), "(d) a settled import over a piece that had left the write watch did not return to it");
-    SetHostImportDeferredSettles(false);
-    unregisterRange(small);
-    registerRange(small, unit);
-    const auto* kept = HostImportFor(context, address, unit);
-    Require(kept != nullptr && kept->unwatched, "(d) with deferred settles off, a 64 KiB buffer mapped again was not imported compared");
-    for (int round = 0; round < 20; ++round) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        HostImportFor(context, address, unit);
-    }
-    const bool stayed = !Watched(address, unit);
-    SetHostImportDeferredSettles(true);
-    Require(stayed, "(d) with deferred settles off, a 64 KiB import returned to the write watch");
-    unregisterRange(small);
-    unregisterRange(large);
-    HostImportFor(context, address, unit);
-    std::cout << "deferred settle tests passed\n";
-    return true;
-}
-
-bool settledImportsWatchPrivate(const Context& context) {
-    using namespace AgcDriver::GuestMemory;
-    constexpr std::size_t settledBytes = std::size_t{1} << 20;
-    void* large = AllocateWatched(settledBytes, 65536);
-    const auto address = reinterpret_cast<std::uint64_t>(large);
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(large, settledBytes, true, true, true);
-    }
-    const auto* settled = HostImportFor(context, address, settledBytes);
-    const bool watched = settled != nullptr && !settled->unwatched;
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Remove(large);
-    }
-    HostImportFor(context, address, settledBytes);
-    ReleaseWatched(large, settledBytes);
-    Require(settled != nullptr, "the 1 MiB import was refused");
-    return watched;
-}
-
-bool settleFirstUseRaced(const Context& context, int copies) {
-    using namespace AgcDriver::GuestMemory;
-    constexpr std::size_t unit = 65536;
-    void* small = AllocateWatched(unit, unit);
-    struct Release {
-        void* small;
-        ~Release() { ReleaseWatched(small, unit); }
-    } release{small};
-    const auto address = reinterpret_cast<std::uint64_t>(small);
-    std::memset(small, 0x11, unit);
-    Recorder recorder(context);
-    recorder.Activate();
-    Buffer scratch(context, unit, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(small, unit, true, true, true);
-    }
-    const auto* import = HostImportFor(context, address, unit);
-    Require(import != nullptr && import->unwatched && !Watched(address, unit), "(f) a 64 KiB import was not compared at first");
-    const auto commands = recorder.Commands();
-    for (int copy = 0; copy < copies; ++copy) {
-        RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        CopyBuffer(context, commands, import->buffer, 0, scratch.Handle(), 0, unit);
-    }
-    recorder.Submit();
-    const auto submittedAt = std::chrono::steady_clock::now();
-    const auto deadline = submittedAt + std::chrono::seconds(5);
-    std::uint64_t collected = 0;
-    bool returned = false;
-    auto returnedAt = submittedAt;
-    while (!returned && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        HostImportFor(context, address, unit);
-        if (Watched(address, unit)) {
-            returnedAt = std::chrono::steady_clock::now();
-            BumpCollectEpoch();
-            collected = CollectWrites(address, unit);
-            returned = true;
-        }
-    }
-    recorder.Reap();
-    const bool racing = returned && recorder.InFlightBatches() != 0;
-    while (recorder.InFlightBatches() != 0 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::microseconds(200));
-        recorder.Reap();
-    }
-    const auto reapedAt = std::chrono::steady_clock::now();
-    recorder.Sync();
-    CollectWritesUncached(address, unit);
-    const bool unchanged = returned && UnchangedSince(address, unit, collected);
-    const auto since = [&](std::chrono::steady_clock::time_point at) { return std::chrono::duration<double, std::milli>(at - submittedAt).count(); };
-    std::cout << "(f) settled import back in the write watch " << since(returnedAt) << " ms after " << copies << " main-queue copies of it were submitted, copies reaped by " << since(reapedAt) << " ms; driver marks after its return=" << !unchanged << '\n';
-    Require(returned, "(f) a settled import did not return to the write watch");
-    Require(unchanged, "(f) the driver marked a settled import's pages after its settle read completed while earlier main-queue copies of it ran");
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Remove(small);
-    }
-    HostImportFor(context, address, unit);
-    return racing;
-}
-
-bool settleWriteOrderTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    const auto& context = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    if (context.hostImportAlignment == 0 || context.hostImportAlignment > unit || context.settleQueue == VK_NULL_HANDLE || !WriteWatched()) {
-        std::cout << "host imports within 64 KiB, a settle queue or write watching unavailable: settle write order not tested\n";
-        return false;
-    }
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(context);
-    if (!settledImportsWatchPrivate(context)) {
-        std::cout << "this device compares every Windows import: settle write order not tested\n";
-        return false;
-    }
-    void* block = AllocateWatched(unit, unit);
-    struct Release {
-        void* block;
-        ~Release() { ReleaseWatched(block, unit); }
-    } release{block};
-    const auto address = reinterpret_cast<std::uint64_t>(block);
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(block, unit, true, true, true);
-    }
-    Recorder recorder(context);
-    recorder.Activate();
-    const auto* import = HostImportFor(context, address, unit);
-    Require(import != nullptr && import->unwatched, "the write-order import was not initially compared");
-    const auto fill = [&](std::uint32_t value) {
-        const auto commands = recorder.Commands();
-        RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        context.Function<PFN_vkCmdFillBuffer>("vkCmdFillBuffer")(commands, import->buffer, HostImportOffset(*import, address), unit, value);
-        RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-        recorder.NotePendingWrite(address, unit);
-        recorder.Submit();
-    };
-    const auto before = HostImportSettles().submitted;
-    fill(0x22222222u);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (HostImportSettles().submitted == before && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        Require(HostImportFor(context, address, unit) == import, "the write-order import changed while settling");
-    }
-    Require(HostImportSettles().submitted > before, "the write-order import did not submit a settle");
-    fill(0x33333333u);
-    recorder.Sync();
-    while (!Watched(address, unit) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        HostImportFor(context, address, unit);
-    }
-    Require(Watched(address, unit), "the write-order import did not return to the write watch");
-    const auto* bytes = static_cast<const std::uint8_t*>(block);
-    Require(std::all_of(bytes, bytes + unit, [](std::uint8_t value) { return value == 0x33; }), "the GPU store after the settle did not preserve its bytes");
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Remove(block);
-    }
-    HostImportFor(context, address, unit);
-    std::cout << "settle read between main-queue GPU writes passed\n";
-    return true;
-}
-
-struct SettleWaitFailure {
-    PFN_vkGetDeviceProcAddr resolve;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkResult result = VK_SUCCESS;
-    std::uint64_t timeout = 0;
-    unsigned waits = 0;
-    unsigned destroys = 0;
-    unsigned frees = 0;
-};
-
-SettleWaitFailure* settleWaitFailure = nullptr;
-
-VKAPI_ATTR VkResult VKAPI_CALL settleWaitForFences(VkDevice device, std::uint32_t count, const VkFence* fences, VkBool32 all, std::uint64_t timeout) {
-    auto& failure = *settleWaitFailure;
-    if (failure.result != VK_SUCCESS) {
-        failure.timeout = timeout;
-        ++failure.waits;
-        return failure.result;
-    }
-    return reinterpret_cast<PFN_vkWaitForFences>(failure.resolve(device, "vkWaitForFences"))(device, count, fences, all, timeout);
-}
-
-VKAPI_ATTR void VKAPI_CALL settleDestroyBuffer(VkDevice device, VkBuffer buffer, const VkAllocationCallbacks* allocator) {
-    auto& failure = *settleWaitFailure;
-    if (buffer == failure.buffer) ++failure.destroys;
-    reinterpret_cast<PFN_vkDestroyBuffer>(failure.resolve(device, "vkDestroyBuffer"))(device, buffer, allocator);
-}
-
-VKAPI_ATTR void VKAPI_CALL settleFreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
-    auto& failure = *settleWaitFailure;
-    if (memory == failure.memory) ++failure.frees;
-    reinterpret_cast<PFN_vkFreeMemory>(failure.resolve(device, "vkFreeMemory"))(device, memory, allocator);
-}
-
-PFN_vkVoidFunction VKAPI_CALL settleWaitDeviceProc(VkDevice device, const char* name) {
-    if (std::strcmp(name, "vkWaitForFences") == 0) return reinterpret_cast<PFN_vkVoidFunction>(settleWaitForFences);
-    if (std::strcmp(name, "vkDestroyBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(settleDestroyBuffer);
-    if (std::strcmp(name, "vkFreeMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(settleFreeMemory);
-    return settleWaitFailure->resolve(device, name);
-}
-
-bool settleWaitFailureTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    auto context = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    if (context.hostImportAlignment == 0 || context.hostImportAlignment > unit || context.settleQueue == VK_NULL_HANDLE || !WriteWatched()) return false;
-    std::lock_guard gpu(GpuMutex());
-    PrepareImportWatch(context);
-    if (!settledImportsWatchPrivate(context)) return false;
-    ClearHostImports(context.device);
-    SettleWaitFailure failure{context.deviceProc};
-    settleWaitFailure = &failure;
-    context.deviceProc = settleWaitDeviceProc;
-    context.functions = nullptr;
-    void* block = AllocateWatched(unit, unit);
-    Require(block != nullptr, "no watched block for settle wait failure");
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(block, unit, true, true, true);
-    }
-    struct Release {
-        Context& context;
-        SettleWaitFailure& failure;
-        void* block;
-        ~Release() {
-            failure.result = VK_SUCCESS;
-            ClearHostImports(context.device);
-            {
-                GuestAllocations::Mutation mutation;
-                mutation.Remove(block);
-            }
-            ReleaseWatched(block, unit);
-            settleWaitFailure = nullptr;
-        }
-    } release{context, failure, block};
-    const auto address = reinterpret_cast<std::uint64_t>(block);
-    const auto* import = HostImportFor(context, address, unit);
-    Require(import != nullptr && import->unwatched, "wait failure import was not initially compared");
-    failure.buffer = import->buffer;
-    failure.memory = import->memory;
-    const auto before = HostImportSettles().submitted;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (HostImportSettles().submitted == before && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        HostImportFor(context, address, unit);
-    }
-    Require(HostImportSettles().submitted > before, "wait failure did not submit a settle");
-    Check(context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device), "vkDeviceWaitIdle before settle failure");
-    for (const auto result : {VK_TIMEOUT, VK_ERROR_DEVICE_LOST}) {
-        failure.result = result;
-        const auto waits = failure.waits;
-        std::string error;
-        try {
-            ClearHostImports(context.device);
-        } catch (const std::runtime_error& caught) {
-            error = caught.what();
-        }
-        failure.result = VK_SUCCESS;
-        Require(failure.waits == waits + 1 && failure.timeout > 0 && failure.timeout <= 60'000'000'000ull, "settle retirement did not use a bounded fence wait");
-        Require(error == "AGC graphics: vkWaitForFences (settle batch): Vulkan result " + std::to_string(result), "settle retirement did not propagate its Vulkan failure");
-        Require(failure.destroys == 0 && failure.frees == 0 && HostImportCovers(context, address, unit), "failed settle wait released its host import");
-    }
-    ClearHostImports(context.device);
-    Require(failure.destroys == 1 && failure.frees == 1, "successful settle retirement did not release the retained import exactly once");
-    std::cout << "bounded settle wait preserves imports on timeout and device loss; successful retry releases once\n";
-    return true;
-}
-
-bool settleFirstUseTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    const auto& context = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    if (context.hostImportAlignment == 0 || context.hostImportAlignment > unit || context.settleQueue == VK_NULL_HANDLE || !WriteWatched()) {
-        std::cout << "host imports within 64 KiB, a settle queue or write watching unavailable: the first use of a settled import not tested\n";
-        return false;
-    }
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(context);
-    if (!settledImportsWatchPrivate(context)) {
-        std::cout << "this device compares every Windows import: the first use of a settled import not tested\n";
-        return false;
-    }
-    Require(!settleFirstUseRaced(context, 4096), "(f) the import returned to the write watch while its earlier main-queue reads were still in flight");
-    std::cout << "settled import first use ordering tests passed\n";
-    return true;
-}
-
-PFN_vkGetDeviceProcAddr settleFenceResolve = nullptr;
-
-VKAPI_ATTR VkResult VKAPI_CALL settleFenceNotReady(VkDevice, VkFence) {
-    return VK_NOT_READY;
-}
-
-PFN_vkVoidFunction VKAPI_CALL settleFenceHeldProc(VkDevice device, const char* name) {
-    if (std::strcmp(name, "vkGetFenceStatus") == 0) return reinterpret_cast<PFN_vkVoidFunction>(settleFenceNotReady);
-    return settleFenceResolve(device, name);
-}
-
-bool settleEarlierImportTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    const auto& context = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    constexpr int copies = 4096;
-    if (context.hostImportAlignment == 0 || context.hostImportAlignment > unit || context.settleQueue == VK_NULL_HANDLE || !WriteWatched()) {
-        std::cout << "host imports within 64 KiB, a settle queue or write watching unavailable: an earlier import's first use after a settled import's return not tested\n";
-        return false;
-    }
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(context);
-    if (!settledImportsWatchPrivate(context)) {
-        std::cout << "this device compares every Windows import: an earlier import's first use after a settled import's return not tested\n";
-        return false;
-    }
-    void* pair = AllocateWatched(2 * unit, unit);
-    struct Release {
-        void* pair;
-        ~Release() {
-            SetHostImportRangeWindow(std::uint64_t{64} << 20u);
-            ReleaseWatched(pair, 2 * unit);
-        }
-    } release{pair};
-    const auto address = reinterpret_cast<std::uint64_t>(pair);
-    std::memset(pair, 0x11, 2 * unit);
-    Recorder recorder(context);
-    recorder.Activate();
-    Buffer scratch(context, unit, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    SetHostImportRangeWindow(unit);
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(pair, 2 * unit, true, true, true);
-    }
-    const auto* earlier = HostImportFor(context, address, 16);
-    Require(earlier != nullptr && earlier->base == address && earlier->bytes == unit && earlier->unwatched, "(e) the first window of the range was not imported compared");
-    const auto commands = recorder.Commands();
-    for (int copy = 0; copy < copies; ++copy) {
-        RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        CopyBuffer(context, commands, earlier->buffer, 0, scratch.Handle(), 0, unit);
-    }
-    settleFenceResolve = context.deviceProc;
-    auto unsettled = context;
-    unsettled.deviceProc = settleFenceHeldProc;
-    unsettled.functions = nullptr;
-    const auto* whole = HostImportFor(unsettled, address + unit - 16, 32);
-    Require(whole != nullptr && whole->base == address && whole->bytes == 2 * unit && whole->unwatched, "(e) an access across the windows did not replace the first window's import");
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!Watched(address, 2 * unit) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        HostImportFor(context, address + unit - 16, 32);
-    }
-    Require(Watched(address, 2 * unit), "(e) the range's import did not return to the write watch");
-    Require(recorder.Recording(), "(e) the earlier import's copies were submitted before the range's import returned to the write watch");
-    BumpCollectEpoch();
-    const auto collected = CollectWrites(address, 2 * unit);
-    const auto submittedAt = std::chrono::steady_clock::now();
-    recorder.Sync();
-    const auto syncedAt = std::chrono::steady_clock::now();
-    CollectWritesUncached(address, 2 * unit);
-    const bool unchanged = UnchangedSince(address, 2 * unit, collected);
-    std::cout << "(e) the range's import back in the write watch before the replaced window's first use ran (" << std::chrono::duration<double, std::milli>(syncedAt - submittedAt).count() << " ms of copies after it); driver marks after its return=" << !unchanged << '\n';
-    Require(unchanged, "(e) the driver marked the pages of a settled import while a replaced import of them ran its first use");
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Remove(pair);
-    }
-    HostImportFor(context, address, 16);
-    std::cout << "earlier import first use tests passed\n";
-    return true;
-}
-
-bool settleRetireTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    const auto& context = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    constexpr int rounds = 64;
-    if (context.hostImportAlignment == 0 || context.hostImportAlignment > unit || context.settleQueue == VK_NULL_HANDLE || !WriteWatched()) {
-        std::cout << "host imports within 64 KiB, a settle queue or write watching unavailable: imports retired during their settle read not tested\n";
-        return false;
-    }
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(context);
-    if (!settledImportsWatchPrivate(context)) {
-        std::cout << "this device compares every Windows import: imports retired during their settle read not tested\n";
-        return false;
-    }
-    void* pair = AllocateWatched(2 * unit, unit);
-    struct Release {
-        void* pair;
-        ~Release() {
-            SetHostImportRangeWindow(std::uint64_t{64} << 20u);
-            ReleaseWatched(pair, 2 * unit);
-        }
-    } release{pair};
-    const auto address = reinterpret_cast<std::uint64_t>(pair);
-    std::memset(pair, 0x11, 2 * unit);
-    const auto registerPair = [&] {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(pair, 2 * unit, true, true, true);
-    };
-    const auto unregisterPair = [&] {
-        GuestAllocations::Mutation mutation;
-        mutation.Remove(pair);
-    };
-    Recorder recorder(context);
-    recorder.Activate();
-    SetHostImportRangeWindow(unit);
-    registerPair();
-    const auto before = HostImportSettles();
-    for (int round = 0; round < rounds; ++round) {
-        const auto* cell = HostImportFor(context, address, 16);
-        Require(cell != nullptr && cell->base == address && cell->bytes == unit && cell->unwatched, "(r) the first window of the range was not imported compared");
-        std::this_thread::sleep_for(std::chrono::microseconds(150));
-        HostImportFor(context, address, 16);
-        const auto* grown = HostImportFor(context, address + unit - 16, 32);
-        Require(grown != nullptr && grown->base == address && grown->bytes == 2 * unit, "(r) an access across the windows did not replace the first window's import");
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        HostImportFor(context, address + unit - 16, 32);
-        recorder.Sync();
-        recorder.FlushDeferredReleases();
-        unregisterPair();
-        registerPair();
-    }
-    const auto after = HostImportSettles();
-    const auto* last = HostImportFor(context, address + unit - 16, 32);
-    Require(last != nullptr && last->bytes == 2 * unit && last->unwatched, "(r) the range was not imported whole and compared after the rounds");
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!Watched(address, 2 * unit) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        HostImportFor(context, address + unit - 16, 32);
-    }
-    const bool back = Watched(address, 2 * unit);
-    std::cout << "(r) " << rounds << " window imports replaced after their settle read was submitted: " << after.parked - before.parked << " while the read ran, " << after.waited - before.waited << " waits, " << after.unmapWaits - before.unmapWaits << " unmaps waited for a read\n";
-    Require(after.waited == before.waited, "(r) replacing an import during its settle read waited for the read");
-    Require(after.parked != before.parked, "(r) no import was replaced while its settle read ran");
-    Require(back, "(r) the import that replaced the windows did not return to the write watch");
-    recorder.Sync();
-    recorder.FlushDeferredReleases();
-    unregisterPair();
-    HostImportFor(context, address, 16);
-    std::cout << "imports retired during their settle read tests passed\n";
-    return true;
-}
-
-bool settleStorageImageTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    const auto& base = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    constexpr std::array<std::uint8_t, 4> red{255, 0, 0, 255};
-    if (base.hostImportAlignment == 0 || base.hostImportAlignment > unit || base.settleQueue == VK_NULL_HANDLE || !WriteWatched()) {
-        std::cout << "host imports within 64 KiB, a settle queue or write watching unavailable: a settled import under a storage image not tested\n";
-        return false;
-    }
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(base);
-    if (!settledImportsWatchPrivate(base)) {
-        std::cout << "this device compares every Windows import: a settled import under a storage image not tested\n";
-        return false;
-    }
-    const auto run = [&](bool cpuStore) {
-        const char* label = cpuStore ? "(ii)" : "(i)";
-        void* block = AllocateWatched(unit, unit);
-        Require(block != nullptr, std::string(label) + " no watched block although write watching is on");
-        struct Release {
-            void* block;
-            ~Release() { ReleaseWatched(block, unit); }
-        } release{block};
-        const auto address = reinterpret_cast<std::uint64_t>(block);
-        std::memset(block, 0x5a, unit);
-        {
-            GuestAllocations::Mutation mutation;
-            mutation.Add(block, unit, true, true, true);
-        }
-        TextureDetiler detiler(base);
-        auto context = base;
-        context.detiler = &detiler;
-        GuestTextureResource resource{};
-        resource.baseAddress = address;
-        resource.width = 128;
-        resource.height = 128;
-        resource.mipCount = 1;
-        resource.tileMode = TextureTileMode::kR64KBX;
-        resource.dimension = TextureDimension::k2D;
-        resource.format = 56;
-        resource.dstSelX = 4;
-        resource.dstSelY = 5;
-        resource.dstSelZ = 6;
-        resource.dstSelW = 7;
-        Require(DescribeSurface(resource).guestBytes == unit, std::string(label) + " unexpected surface size");
-        Require(Watched(address, unit) && ExistingHostImportFor(context, address, unit) == nullptr, std::string(label) + " the block was imported or out of the write watch before the image was made");
-        Recorder recorder(context);
-        recorder.Activate();
-        const auto before = HostImportSettles();
-        const auto confirmsBefore = StorageTexture::RewatchedConfirms();
-        {
-            auto image = StorageTexture::Create(context, detiler, resource, 0);
-            const auto* import = ExistingHostImportFor(context, address, unit);
-            Require(import != nullptr && import->unwatched && !Watched(address, unit), std::string(label) + " the image's first upload did not import its block compared");
-            if (cpuStore) std::memset(block, 0x11, unit);
-            const auto decided = [&] {
-                const auto now = HostImportSettles();
-                return now.rewatched != before.rewatched || now.keptCompared != before.keptCompared;
-            };
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (!decided() && std::chrono::steady_clock::now() < deadline) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                HostImportFor(context, address, unit);
-            }
-            Require(decided(), std::string(label) + " the settle read of the image's import did not finish");
-            const auto after = HostImportSettles();
-            const bool returned = Watched(address, unit);
-            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            const VkClearColorValue value{{1.0f, 0.0f, 0.0f, 1.0f}};
-            const auto commands = recorder.Commands();
-            recorder.Keep(image);
-            RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-            context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(commands, image->Image(), VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
-            RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-            image->MarkDirty();
-            image->Refresh();
-            image->WriteBack();
-            recorder.Submit();
-            device.WaitQueue();
-            recorder.Sync();
-            std::vector<std::byte> read(unit);
-            AgcDriver::GuestMemory::Read(address, read);
-            std::size_t redTexels = 0;
-            std::size_t storedTexels = 0;
-            for (std::size_t at = 0; at < unit; at += 4) {
-                bool isRed = true;
-                for (std::size_t c = 0; c < 4; ++c) isRed = isRed && std::to_integer<std::uint8_t>(read[at + c]) == red[c];
-                if (isRed) ++redTexels;
-                bool isStored = true;
-                for (std::size_t c = 0; c < 4; ++c) isStored = isStored && std::to_integer<std::uint8_t>(read[at + c]) == 0x11;
-                if (isStored) ++storedTexels;
-            }
-            const auto confirms = StorageTexture::RewatchedConfirms() - confirmsBefore;
-            std::cout << label << " the image's import " << (returned ? "returned to the write watch" : "stayed compared") << " after its settle read (" << after.rewatched - before.rewatched << " back in the write watch, " << after.keptCompared - before.keptCompared << " kept compared, " << confirms << " rewatched blocks proved unchanged); after the image's GPU clear " << redTexels << " of " << unit / 4 << " texels are red and " << storedTexels << " hold the CPU's store\n";
-            Require(returned && after.keptCompared == before.keptCompared, std::string(label) + " the settled import under a live storage image did not return to the write watch");
-            if (cpuStore) {
-                Require(storedTexels == unit / 4, std::string(label) + " the CPU's store while the import was compared was lost: " + std::to_string(unit / 4 - storedTexels) + " texels differ");
-            } else {
-                Require(redTexels == unit / 4, std::string(label) + " the refresh after the image's GPU results dropped " + std::to_string(unit / 4 - redTexels) + " of " + std::to_string(unit / 4) + " texels: the import's return to the write watch was taken for a CPU store");
-            }
-        }
-        recorder.Sync();
-        recorder.FlushDeferredReleases();
-        {
-            GuestAllocations::Mutation mutation;
-            mutation.Remove(block);
-        }
-        HostImportFor(context, address, unit);
-    };
-    run(false);
-    run(true);
-    std::cout << "a settled import under a storage image tests passed\n";
-    return true;
-}
-
-bool rewatchUnderImageTests(const Device& device) {
-    using namespace AgcDriver::GuestMemory;
-    const auto& base = device.GetContext();
-    constexpr std::size_t block = 65536;
-    constexpr std::size_t size = 32 * block;
-    constexpr std::array<std::uint8_t, 4> red{255, 0, 0, 255};
-    if (base.hostImportAlignment == 0 || base.hostImportAlignment > block || !WriteWatched()) {
-        std::cout << "host imports within 64 KiB or write watching unavailable: a block rewatched under a storage image not tested\n";
-        return false;
-    }
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(base);
-    if (!settledImportsWatchPrivate(base)) {
-        std::cout << "this device compares every Windows import: a block rewatched under a storage image not tested\n";
-        return false;
-    }
-    const auto run = [&](bool cpuStore) {
-        const std::string label = cpuStore ? "(ii)" : "(i)";
-        void* memory = AllocateWatched(size, block);
-        Require(memory != nullptr, label + " no watched block although write watching is on");
-        struct Release {
-            void* memory;
-            ~Release() { ReleaseWatched(memory, size); }
-        } release{memory};
-        const auto address = reinterpret_cast<std::uint64_t>(memory);
-        std::memset(memory, 0x5a, size);
-        {
-            GuestAllocations::Mutation mutation;
-            mutation.Add(memory, size, true, true, true);
-        }
-        TextureDetiler detiler(base);
-        auto context = base;
-        context.detiler = &detiler;
-        GuestTextureResource resource{};
-        resource.baseAddress = address;
-        resource.width = 512;
-        resource.height = 1024;
-        resource.mipCount = 1;
-        resource.tileMode = TextureTileMode::kR64KBX;
-        resource.dimension = TextureDimension::k2D;
-        resource.format = 56;
-        resource.dstSelX = 4;
-        resource.dstSelY = 5;
-        resource.dstSelZ = 6;
-        resource.dstSelW = 7;
-        Require(DescribeSurface(resource).guestBytes == size, label + " unexpected surface size");
-        Recorder recorder(context);
-        recorder.Activate();
-        const auto confirmsBefore = StorageTexture::RewatchedConfirms();
-        {
-            auto image = StorageTexture::Create(context, detiler, resource, 0);
-            Require(Watched(address, size), label + " the image's memory is not write-watched after its upload");
-            Unwatch(address, block);
-            if (cpuStore) std::memset(memory, 0x11, block);
-            const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> ranges{{{address, address + block}}};
-            Rewatch(ranges);
-            Require(Watched(address, size), label + " the first block did not return to the write watch");
-            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            const VkClearColorValue value{{1.0f, 0.0f, 0.0f, 1.0f}};
-            const auto commands = recorder.Commands();
-            recorder.Keep(image);
-            RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-            context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(commands, image->Image(), VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
-            RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-            image->MarkDirty();
-            image->Refresh();
-            image->WriteBack();
-            recorder.Submit();
-            device.WaitQueue();
-            recorder.Sync();
-            std::vector<std::byte> read(size);
-            AgcDriver::GuestMemory::Read(address, read);
-            const auto texelIs = [&](std::size_t at, const std::array<std::uint8_t, 4>& bytes) {
-                for (std::size_t c = 0; c < 4; ++c) {
-                    if (std::to_integer<std::uint8_t>(read[at + c]) != bytes[c]) return false;
-                }
-                return true;
-            };
-            std::size_t firstRed = 0;
-            std::size_t firstStored = 0;
-            std::size_t restRed = 0;
-            for (std::size_t at = 0; at < size; at += 4) {
-                const bool isRed = texelIs(at, red);
-                if (at < block) {
-                    if (isRed) ++firstRed;
-                    if (texelIs(at, {0x11, 0x11, 0x11, 0x11})) ++firstStored;
-                } else if (isRed) {
-                    ++restRed;
-                }
-            }
-            const auto confirms = StorageTexture::RewatchedConfirms() - confirmsBefore;
-            std::cout << label << " after the GPU clear: first block " << firstRed << " red and " << firstStored << " the CPU's of " << block / 4 << " texels, other blocks " << restRed << " red of " << (size - block) / 4 << "; " << confirms << " rewatched blocks proved unchanged\n";
-            Require(restRed == (size - block) / 4, label + " the GPU clear did not reach the blocks the rewatch left alone");
-            if (cpuStore) {
-                Require(firstStored == block / 4, label + " the CPU's store while the first block was out of the write watch was lost: " + std::to_string(block / 4 - firstStored) + " texels differ");
-            } else {
-                Require(firstRed == block / 4, label + " the rewatch of the first block was taken for a CPU store over the image's results: " + std::to_string(block / 4 - firstRed) + " texels lost");
-                Require(confirms != 0, label + " no rewatched block was proved unchanged");
-            }
-        }
-        recorder.Sync();
-        recorder.FlushDeferredReleases();
-        {
-            GuestAllocations::Mutation mutation;
-            mutation.Remove(memory);
-        }
-        HostImportFor(context, address, size);
-    };
-    run(false);
-    run(true);
-    std::cout << "a block rewatched under a storage image tests passed\n";
-    return true;
-}
-
-bool settleInitialDccTests(const Device& device, bool ordered = false) {
-    using namespace AgcDriver::GuestMemory;
-    struct ResetObservationHook {
-        ~ResetObservationHook() { SetObservationHookForTest(nullptr); }
-    } resetObservationHook;
-    if (ordered) {
-        SetObservationHookForTest(+[](int point) {
-            if (point == 1) multisampleUseWalks.fetch_add(1, std::memory_order_relaxed);
-        });
-    }
-    const auto& base = device.GetContext();
-    constexpr std::size_t unit = 65536;
-    constexpr std::size_t tail = 0x4000;
-    if ((base.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT) == 0 || !device.Graphics() || base.hostImportAlignment == 0 || base.hostImportAlignment > tail || base.settleQueue == VK_NULL_HANDLE || !WriteWatched()) {
-        std::cout << "4x color targets, graphics, host imports within 16 KiB, a settle queue or write watching unavailable: an initial multisampled DCC import over a pending settle not tested\n";
-        return false;
-    }
-    {
-        std::lock_guard gpu(GpuMutex());
-        PrepareImportWatch(base);
-        if (!settledImportsWatchPrivate(base)) {
-            std::cout << "this device compares every Windows import: an initial multisampled DCC import over a pending settle not tested\n";
-            return false;
-        }
-    }
-    std::cout << "write watch: Windows private imports stay watched after a settle read; imports under 1 MiB wait for a deferred settle\n";
-    for (const std::size_t count : {256u, 257u, 1025u}) {
-        const auto bytes = count * unit;
-        auto* block = static_cast<std::uint8_t*>(AllocateWatched(bytes, unit));
-        Require(block != nullptr, "(m) cannot allocate adjacent pending imports");
-        const auto address = reinterpret_cast<std::uint64_t>(block);
-        struct Release {
-            const Context& context;
-            std::uint8_t* block;
-            std::size_t bytes;
-            std::size_t registered = 0;
-            ~Release() {
-                {
-                    GuestAllocations::Mutation mutation;
-                    for (std::size_t index = 0; index < registered; ++index) mutation.Remove(block + index * unit);
-                }
-                HostImportFor(context, reinterpret_cast<std::uint64_t>(block), unit);
-                SetHostImportWindow(0);
-                ReleaseWatched(block, bytes);
-            }
-        } release{base, block, bytes};
-        std::memset(block, 0x11, bytes);
-        SetHostImportWindow(unit);
-        {
-            GuestAllocations::Mutation mutation;
-            for (std::size_t index = 0; index < count; ++index) {
-                mutation.Add(block + index * unit, unit, true, true, true);
-                ++release.registered;
-            }
-        }
-        for (std::size_t index = 0; index < count; ++index) {
-            const auto at = address + index * unit;
-            const auto* import = HostImportFor(base, at, unit);
-            Require(import != nullptr && import->base == at && import->bytes == unit && import->unwatched,
-                    "(m) an adjacent 64 KiB import did not start with its settle pending");
-        }
-        {
-            std::lock_guard gpu(GpuMutex());
-            Require(!Watched(address, bytes), "(m) adjacent pending imports were already watched");
-            const auto before = HostImportSettles();
-            Require(WatchedAfterSettle(base, address, bytes),
-                    "(m) one synchronous settle left part of " + std::to_string(count) + " adjacent imports unwatched");
-            const auto after = HostImportSettles();
-            BumpCollectEpoch();
-            const auto collected = CollectWrites(address, bytes);
-            Require(collected != 0, "(m) adjacent settled imports were not collected");
-            static_cast<volatile std::uint8_t*>(block)[bytes - 1] = 0x22;
-            CollectWritesUncached(address, bytes);
-            Require(!UnchangedSince(address, bytes, collected), "(m) a CPU write after the final import settled was missed");
-            std::cout << "(m) " << count << " adjacent pending imports settled: " << after.submitted - before.submitted << " reads submitted\n";
-        }
-    }
-    TextureDetiler detiler(base);
-    auto context = base;
-    context.detiler = &detiler;
-    Recorder recorder(context);
-    recorder.Activate();
-    enum class Case { Pending, PartialBlock, ComparedNeighbour, DeferredOff, UnwatchedKeys, PendingFmask, PendingFmaskAlone };
-    const auto run = [&](Case kind, std::uint32_t height) {
-        const bool fmaskAlone = kind == Case::PendingFmaskAlone;
-        const bool eightSamples = kind == Case::PendingFmask || fmaskAlone;
-        if (eightSamples && (!base.storageImageMultisample || (base.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_8_BIT) == 0)) {
-            std::cout << "(m) 8x color or multisampled storage images unavailable: an initial FMASK import over a pending settle not tested\n";
-            return;
-        }
-        const bool partial = kind == Case::PartialBlock || kind == Case::ComparedNeighbour;
-        ColorTarget target{};
-        target.extent = {128, height};
-        target.surfaceExtent = target.extent;
-        target.format = VK_FORMAT_R8G8B8A8_UNORM;
-        target.elementBytes = 4;
-        target.samples = eightSamples ? 8 : 4;
-        target.tileMode = ColorTileMode::RenderTarget;
-        target.dccPipeAligned = true;
-        const auto colorBytes = static_cast<std::size_t>(MultisampledColorBytes(target));
-        const auto dccBytes = MultisampledDccBytes(target);
-        const auto importBytes = colorBytes + (partial ? tail : unit);
-        const auto reserved = (importBytes + unit - 1) & ~(unit - 1);
-        const auto fmaskBytes = static_cast<std::size_t>(target.extent.width) * target.extent.height * 4u;
-        const auto fmaskReserved = (fmaskBytes + unit - 1) & ~(unit - 1);
-        const auto regionBytes = unit + reserved + unit + (kind == Case::UnwatchedKeys ? unit : eightSamples ? fmaskReserved + unit : 0);
-        auto* region = static_cast<std::uint8_t*>(AllocateWatched(regionBytes, unit));
-        void* block = region != nullptr ? region + unit : nullptr;
-        void* keys = region != nullptr && kind == Case::UnwatchedKeys ? region + unit + reserved + unit : nullptr;
-        void* fmask = region != nullptr && eightSamples ? region + unit + reserved + unit : nullptr;
-        const auto destBytes = static_cast<std::size_t>(target.extent.width) * target.extent.height * 4u;
-        void* dest = VirtualAlloc(nullptr, destBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(block != nullptr && dest != nullptr && (kind != Case::UnwatchedKeys || keys != nullptr) && (!eightSamples || fmask != nullptr), "(m) cannot allocate the target");
-        const auto address = reinterpret_cast<std::uint64_t>(block);
-        const auto neighbour = address + importBytes + tail;
-        const auto describe = [](const HostImport* found, std::uint64_t at, std::size_t bytes) {
-            char text[256];
-            if (found == nullptr) std::snprintf(text, sizeof(text), ": no import of 0x%llx+0x%zx, watched %d", static_cast<unsigned long long>(at), bytes, Watched(at, bytes) ? 1 : 0);
-            else std::snprintf(text, sizeof(text), ": import 0x%llx+0x%llx, unwatched %d, settled on demand %d, for 0x%llx+0x%zx, watched %d", static_cast<unsigned long long>(found->base), static_cast<unsigned long long>(found->bytes), found->unwatched ? 1 : 0, found->settleOnDemand ? 1 : 0, static_cast<unsigned long long>(at), bytes, Watched(at, bytes) ? 1 : 0);
-            return std::string(text);
-        };
-        struct Release {
-            const Context& context;
-            Recorder& recorder;
-            void* region;
-            std::size_t regionBytes;
-            void* block;
-            void* keys;
-            void* fmask;
-            void* dest;
-            std::size_t reserved;
-            std::uint64_t neighbour;
-            ~Release() {
-                {
-                    std::lock_guard gpu(GpuMutex());
-                    recorder.Sync();
-                    ClearMultisampleTargets(context.device);
-                    ClearCachedTextures(context.device);
-                    recorder.FlushDeferredReleases();
-                }
-                {
-                    GuestAllocations::Mutation mutation;
-                    mutation.Remove(block);
-                    mutation.Remove(dest);
-                    if (keys != nullptr) mutation.Remove(keys);
-                    if (fmask != nullptr) mutation.Remove(fmask);
-                    if (neighbour < reinterpret_cast<std::uint64_t>(block) + reserved) mutation.Remove(reinterpret_cast<void*>(neighbour));
-                }
-                HostImportFor(context, reinterpret_cast<std::uint64_t>(block), 16);
-                SetHostImportDeferredSettles(true);
-                ReleaseWatched(region, regionBytes);
-                VirtualFree(dest, 0, MEM_RELEASE);
-            }
-        } release{context, recorder, region, regionBytes, block, keys, fmask, dest, reserved, kind == Case::ComparedNeighbour ? neighbour : std::numeric_limits<std::uint64_t>::max()};
-        target.address = address;
-        target.surfaceAddress = address;
-        target.bytes = colorBytes;
-        target.dccAddress = kind == Case::UnwatchedKeys ? reinterpret_cast<std::uint64_t>(keys) : address + colorBytes;
-        std::memset(block, 0, importBytes);
-        std::memset(reinterpret_cast<void*>(target.dccAddress), 0xc0, dccBytes);
-        std::memset(dest, 0x5a, destBytes);
-        if (fmask != nullptr) {
-            target.cmaskAddress = target.dccAddress + ((dccBytes + 4095) & ~std::size_t{4095});
-            target.cmaskBytes = CmaskBytes(target.extent.width, target.extent.height);
-            target.cmaskFastClear = true;
-            target.fmaskAddress = reinterpret_cast<std::uint64_t>(fmask);
-            Require(target.cmaskAddress + target.cmaskBytes <= address + importBytes, "(m) the CMASK does not fit the target's import");
-            std::memset(reinterpret_cast<void*>(target.cmaskAddress), 0xcc, static_cast<std::size_t>(target.cmaskBytes));
-            std::memset(fmask, 0x11, fmaskBytes);
-        }
-        {
-            GuestAllocations::Mutation mutation;
-            mutation.Add(block, importBytes, true, true, true);
-            mutation.Add(dest, destBytes, true, true, true);
-            if (keys != nullptr) mutation.Add(keys, unit, true, true, true);
-            if (fmask != nullptr) mutation.Add(fmask, fmaskBytes, true, true, true);
-            if (kind == Case::ComparedNeighbour) mutation.Add(reinterpret_cast<void*>(neighbour), reserved - (importBytes + tail), true, true, true);
-        }
-        if (kind == Case::UnwatchedKeys) Unwatch(target.dccAddress, dccBytes);
-        if (kind == Case::DeferredOff) SetHostImportDeferredSettles(false);
-        if (kind == Case::ComparedNeighbour) {
-            const auto* other = HostImportFor(context, neighbour, reserved - (importBytes + tail));
-            Require(other != nullptr && other->unwatched && !Watched(neighbour, reserved - (importBytes + tail)), "(m) the import sharing the target's last 64 KiB block was not compared" + describe(other, neighbour, reserved - (importBytes + tail)));
-        }
-        if (fmask != nullptr && !fmaskAlone) {
-            const auto* fmaskImport = HostImportFor(context, target.fmaskAddress, fmaskBytes);
-            Require(fmaskImport != nullptr && fmaskImport->base == target.fmaskAddress && fmaskImport->bytes == fmaskBytes && fmaskImport->unwatched && !Watched(target.fmaskAddress, fmaskBytes), "(m) the FMASK's import was not compared at first" + describe(fmaskImport, target.fmaskAddress, fmaskBytes));
-        }
-        const auto* import = HostImportFor(context, address, importBytes);
-        Require(import != nullptr && import->base == address && import->bytes == importBytes && import->unwatched && !Watched(address, importBytes), "(m) the target's import of " + std::to_string(importBytes) + " bytes was not compared at first" + describe(import, address, importBytes));
-        HostImportSettleCounts quiet{};
-        if (fmaskAlone) {
-            {
-                std::lock_guard gpu(GpuMutex());
-                const auto start = HostImportSettles();
-                Require(WatchedAfterSettle(context, address, importBytes), "(m) the target's import did not settle before the FMASK's import" + describe(ExistingHostImportFor(context, address, importBytes), address, importBytes));
-                const auto settledTarget = HostImportSettles();
-                Require(settledTarget.submitted > start.submitted && settledTarget.rewatched > start.rewatched, "(m) the target's import returned to the write watch without a settle read");
-            }
-            const std::array<std::pair<std::uint64_t, std::size_t>, 3> planes{{{address, colorBytes}, {target.dccAddress, dccBytes}, {target.cmaskAddress, static_cast<std::size_t>(target.cmaskBytes)}}};
-            for (const auto& [at, bytes] : planes) {
-                const auto* covering = ExistingHostImportFor(context, at, bytes);
-                Require(Watched(at, bytes) && (covering == nullptr || !covering->unwatched), "(m) a color, DCC or CMASK plane is not watched before the FMASK's import" + describe(covering, at, bytes));
-            }
-            quiet = HostImportSettles();
-            const auto* fmaskImport = HostImportFor(context, target.fmaskAddress, fmaskBytes);
-            Require(fmaskImport != nullptr && fmaskImport->base == target.fmaskAddress && fmaskImport->bytes == fmaskBytes && fmaskImport->unwatched && !fmaskImport->settleOnDemand && !Watched(target.fmaskAddress, fmaskBytes), "(m) the FMASK's import is not compared with its deferred settle wanted" + describe(fmaskImport, target.fmaskAddress, fmaskBytes));
-        }
-        std::unique_lock gpu(GpuMutex());
-        if (partial) {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            for (int round = 0; round < 20 || (kind == Case::PartialBlock && !Watched(address, importBytes) && std::chrono::steady_clock::now() < deadline); ++round) {
-                gpu.unlock();
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                gpu.lock();
-                HostImportFor(context, address, importBytes);
-            }
-            if (kind == Case::PartialBlock) Require(Watched(address, importBytes), "(m) a deferred settle did not return an import of whole and partial 64 KiB blocks to the write watch" + describe(ExistingHostImportFor(context, address, importBytes), address, importBytes));
-            else Require(!Watched(address, importBytes), "(m) a deferred settle returned an import that shares its last 64 KiB block with a compared import to the write watch");
-        }
-        const auto before = HostImportSettles();
-        Require(!fmaskAlone || before.submitted == quiet.submitted, "(m) a settle read was submitted between the FMASK's import and the target's first use");
-        if (ordered) multisampleUseWalks.store(0, std::memory_order_relaxed);
-        std::string refusal;
-        try {
-            Require(MultisampleTargetView(context, target) != VK_NULL_HANDLE, "(m) the multisampled DCC target has no view");
-        } catch (const std::exception& error) {
-            refusal = error.what();
-        }
-        const auto firstUseWalks = ordered ? multisampleUseWalks.load(std::memory_order_relaxed) : 0;
-        const auto after = HostImportSettles();
-        const auto* settled = ExistingHostImportFor(context, address, importBytes);
-        const char* name = kind == Case::Pending ? "a pending settle" : kind == Case::PartialBlock ? "an import of whole and partial 64 KiB blocks" : kind == Case::ComparedNeighbour ? "a compared import in its last 64 KiB block" : kind == Case::DeferredOff ? "deferred settles off" : kind == Case::UnwatchedKeys ? "explicitly unwatched DCC keys" : kind == Case::PendingFmask ? "an eight-sample target whose color and FMASK imports both have pending settles" : "an eight-sample target whose FMASK alone has a pending settle";
-        std::cout << "(m) initial DCC over " << name << " (import " << importBytes << " bytes): " << (refusal.empty() ? "accepted" : refusal) << "; " << after.submitted - before.submitted << " settle reads submitted, " << after.rewatched - before.rewatched << " back in the write watch\n";
-        if (kind == Case::ComparedNeighbour || kind == Case::DeferredOff || kind == Case::UnwatchedKeys) {
-            Require(refusal.find("initial multisampled DCC contents require watched guest memory") != std::string::npos, std::string("(m) an initial multisampled DCC import over ") + name + " was not refused: " + refusal);
-            Require(kind == Case::UnwatchedKeys || !Watched(address, importBytes), std::string("(m) ") + name + " returned the target's import to the write watch");
-            Require(kind != Case::UnwatchedKeys || (Watched(address, importBytes) && !Watched(target.dccAddress, dccBytes)), "(m) the refusal over explicitly unwatched DCC keys did not come from the keys" + describe(settled, address, importBytes));
-            return;
-        }
-        Require(refusal.empty(), std::string("(m) an initial multisampled DCC import over ") + name + " was refused: " + refusal);
-        Require(!ordered || firstUseWalks != 0, std::string("(m) the first ordered use over ") + name + " reused another caller's observation");
-        if (ordered) {
-            multisampleUseWalks.store(0, std::memory_order_relaxed);
-            Require(MultisampleTargetView(context, target) != VK_NULL_HANDLE, std::string("(m) the repeated multisampled DCC target over ") + name + " has no view");
-            Require(multisampleUseWalks.load(std::memory_order_relaxed) == 0, std::string("(m) the repeated ordered use over ") + name + " walked its own unchanged observations again");
-        }
-        Require(!fmaskAlone || (after.submitted - before.submitted == 1 && after.rewatched - before.rewatched == 1), "(m) the first use over a pending FMASK settle alone submitted " + std::to_string(after.submitted - before.submitted) + " settle reads, not the FMASK's alone");
-        const bool settledBefore = kind == Case::PartialBlock;
-        Require((settledBefore ? after.submitted == before.submitted : after.submitted > before.submitted && after.rewatched > before.rewatched) && Watched(address, importBytes) && settled != nullptr && !settled->unwatched, std::string("(m) the initial DCC import over ") + name + " did not settle the import and return it to the write watch");
-        if (fmask != nullptr) {
-            const auto* settledFmask = ExistingHostImportFor(context, target.fmaskAddress, fmaskBytes);
-            Require(Watched(target.fmaskAddress, fmaskBytes) && settledFmask != nullptr && !settledFmask->unwatched, "(m) the FMASK's import did not settle back into the write watch" + describe(settledFmask, target.fmaskAddress, fmaskBytes));
-        }
-        ColorTarget destination{};
-        destination.address = reinterpret_cast<std::uint64_t>(dest);
-        destination.surfaceAddress = destination.address;
-        destination.extent = target.extent;
-        destination.surfaceExtent = target.extent;
-        destination.format = VK_FORMAT_R8G8B8A8_UNORM;
-        destination.elementBytes = 4;
-        destination.bytes = destBytes;
-        destination.samples = 1;
-        destination.tileMode = ColorTileMode::RenderTarget;
-        RunColorMetadataPass(context, {ColorMetadataPass::Mode::Resolve, {destination}, target});
-        recorder.Submit();
-        device.WaitQueue();
-        recorder.Sync();
-        std::vector<std::uint32_t> resolved(destBytes / 4);
-        AgcDriver::GuestMemory::Read(destination.address, std::as_writable_bytes(std::span(resolved)));
-        Require(std::ranges::all_of(resolved, [](std::uint32_t word) { return word == 0xffffffffu; }), std::string("(m) the target made over ") + name + " did not start from its DCC fast clear");
-        BumpCollectEpoch();
-        if (fmask != nullptr) {
-            const auto collectedFmask = CollectWrites(target.fmaskAddress, fmaskBytes);
-            Require(collectedFmask != 0, "(m) the settled FMASK import is not collected");
-            static_cast<volatile std::uint8_t*>(fmask)[0] = 0x22;
-            std::string fmaskReuse;
-            try {
-                MultisampleTargetView(context, target);
-            } catch (const std::exception& error) {
-                fmaskReuse = error.what();
-            }
-            Require(fmaskReuse.find("writes to a resident native FMASK are not implemented") != std::string::npos, "(m) the resident target missed the CPU store to its FMASK: " + fmaskReuse);
-            return;
-        }
-        const auto collected = CollectWrites(address, importBytes);
-        Require(collected != 0, "(m) the settled import is not collected");
-        static_cast<volatile std::uint8_t*>(block)[importBytes - 1] = 0x77;
-        static_cast<volatile std::uint8_t*>(block)[colorBytes] = 0x00;
-        CollectWritesUncached(address, importBytes);
-        Require(!UnchangedSince(address + importBytes - 1, 1, collected) && !UnchangedSince(address + colorBytes, 1, collected), "(m) a CPU store after the initial DCC import was missed");
-        std::string reuse;
-        try {
-            MultisampleTargetView(context, target);
-        } catch (const std::exception& error) {
-            reuse = error.what();
-        }
-        Require(reuse.find("writes to a resident multisampled DCC target or its metadata are not implemented") != std::string::npos, "(m) the resident target missed the CPU store to its DCC keys: " + reuse);
-    };
-    run(Case::Pending, 128);
-    run(Case::PartialBlock, 384);
-    run(Case::ComparedNeighbour, 384);
-    run(Case::DeferredOff, 128);
-    run(Case::UnwatchedKeys, 128);
-    run(Case::PendingFmask, 128);
-    run(Case::PendingFmaskAlone, 128);
-    std::cout << "initial multisampled DCC over a pending settle tests passed\n";
-    return true;
-}
-
-bool settleInitialDccCommitterTests(const Device& device) {
-    bool passed = false;
-    std::exception_ptr failure;
-    auto& committer = AgcDriver::DriverDetail::DrawPipeline::Queue0();
-    committer.Enqueue(AgcDriver::DriverDetail::DrawPipeline::CommitKind::Draw, [&] {
-        try {
-            AgcDriver::GuestMemory::BumpCollectEpoch();
-            Require(AgcDriver::GuestMemory::CollectEpoch() != 0, "the initial DCC committer fixture has no collect epoch");
-            passed = settleInitialDccTests(device, true);
-        } catch (...) {
-            failure = std::current_exception();
-        }
-    }, {}, 0, {}, {}, true);
-    committer.Drain(AgcDriver::DriverDetail::DrawPipeline::DrainReason::Submission);
-    committer.Stop();
-    if (failure) std::rethrow_exception(failure);
-    return passed;
-}
-#endif
 
 bool multisampleUseCollectTests(const Device& device) {
     using namespace AgcDriver::GuestMemory;
@@ -4103,11 +2738,7 @@ void remappedImportTests(const Device& device) {
         return;
     }
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the remap test block");
     const auto address = reinterpret_cast<std::uint64_t>(block);
     {
@@ -4151,11 +2782,7 @@ bool windowedImportRefreshTests(const Device& device) {
         return false;
     }
     constexpr std::size_t bytes = 5 * window;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(unit, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the windowed import refresh block");
     const auto first = (reinterpret_cast<std::uint64_t>(block) + window - 1) / window * window;
     auto* a = reinterpret_cast<void*>(first);
@@ -4176,11 +2803,7 @@ bool windowedImportRefreshTests(const Device& device) {
             }
             HostImportFor(context, first, unit);
             SetHostImportWindow(0);
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } cleanup{context, block, registered, first};
     const auto add = [&](void* range) {
@@ -4225,18 +2848,10 @@ void hostImportRetirementTests(const Device& device) {
     constexpr std::size_t UnitBytes = 2 * 65536;
     constexpr std::size_t AllocationBytes = 4 * UnitBytes;
     constexpr std::size_t CopyBytes = 256;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, AllocationBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(UnitBytes, AllocationBytes);
-#endif
     Require(block != nullptr, "cannot allocate the host import retirement block");
     const auto release = [](void* pointer) {
-#ifdef _WIN32
-        VirtualFree(pointer, 0, MEM_RELEASE);
-#else
         std::free(pointer);
-#endif
     };
     std::unique_ptr<void, decltype(release)> allocation(block, release);
     auto* memory = static_cast<std::byte*>(block);
@@ -4341,372 +2956,6 @@ void hostImportRetirementTests(const Device& device) {
     Require(preservedEveryRecorder, "unlocked mapping changed recorder batches");
     std::cout << "Host import retirement locking and GPU readback tests passed\n";
 }
-#ifdef _WIN32
-void secondMappingImportTests(const Device& device) {
-    const auto& context = device.GetContext();
-    if (context.hostImportAlignment == 0) {
-        std::cout << "host imports unavailable: imports after a second mapping not tested\n";
-        return;
-    }
-    constexpr std::size_t bytes = 65536;
-    constexpr std::size_t page = 16384;
-    struct Release {
-        void* mapping = nullptr;
-        void* alias = nullptr;
-        std::int64_t physical = -1;
-        ~Release() {
-            if (alias != nullptr) sceKernelMunmap(reinterpret_cast<std::uint64_t>(alias), page);
-            if (mapping != nullptr) sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapping), bytes);
-            if (physical >= 0) sceKernelReleaseDirectMemory(physical, bytes);
-        }
-    } release;
-    Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, bytes, bytes, 0, &release.physical) == 0, "allocate the second mapping test backing");
-    Require(sceKernelMapDirectMemory(&release.mapping, bytes, 0x33, 0, release.physical, bytes) == 0, "map the second mapping test backing");
-    const auto address = reinterpret_cast<std::uint64_t>(release.mapping);
-    if (HostImportFor(context, address, bytes) == nullptr) {
-        std::cout << "host import of singly mapped direct memory refused: imports after a second mapping not tested\n";
-        return;
-    }
-    const auto first = HostImportSerial(context, address, bytes, true);
-    Require(first != 0 && HostImportSerial(context, address, bytes, true) == first, "singly mapped direct memory lost its import");
-    Require(sceKernelMapDirectMemory(&release.alias, page, 0x33, 0, release.physical, page) == 0, "map the first page a second time");
-    Require(HostImportFor(context, address, bytes) != nullptr, "direct memory was not imported again after a second mapping of its first page");
-    const auto second = HostImportSerial(context, address, bytes, true);
-    Require(second != 0 && second != first, "the import of direct memory whose pages were replaced was kept");
-    HostImportFor(context, address, bytes);
-}
-
-void requireImportServesGuest(const Context& context, Recorder& recorder, const HostImport& import, std::uint64_t begin, std::uint64_t end, std::uint32_t salt, const std::string& what) {
-    using namespace AgcDriver::GuestMemory;
-    constexpr std::size_t page = 4096;
-    constexpr std::size_t probe = 256;
-    const auto bytes = static_cast<std::size_t>(end - begin);
-    Require(begin >= import.base && end <= import.base + import.bytes, what + " is not inside its import");
-    const auto collected = CollectWritesUncached(begin, bytes);
-    const bool watched = Watched(begin, bytes);
-    Require(!watched || collected != 0, what + " is watched but cannot collect writes");
-    if (watched) {
-        Require(UnchangedSinceCollected(begin, page, collected) && UnchangedSinceCollected(end - page, page, collected), what + " reports writes nobody made");
-    } else {
-        Require(collected == 0, what + " collects writes without being watched");
-        const auto generation = WriteGeneration();
-        Require(UntrackedHint(begin, bytes) == 0 && !UnchangedSince(begin, bytes, generation), what + " provides an unchanged or untracked-hint proof without a write watch");
-        std::vector<void*> compared(bytes / page);
-        auto count = compared.size();
-        GuestArena::GuestArenaComparedPages_nid_no_patch(begin, bytes, compared.data(), &count);
-        Require(count == compared.size(), what + " left the write watch without compared shared pages");
-        for (std::size_t index = 0; index < count; ++index) {
-            Require(compared[index] == reinterpret_cast<void*>(begin + index * page), what + " has an unexpected compared shared page");
-            MEMORY_BASIC_INFORMATION memory{};
-            Require(VirtualQuery(compared[index], &memory, sizeof(memory)) == sizeof(memory) && memory.State == MEM_COMMIT, what + " has an inaccessible compared shared page");
-            const auto protection = memory.Protect & 0xff;
-            Require(protection == PAGE_READWRITE || protection == PAGE_EXECUTE_READWRITE, what + " has a compared shared page that is not writable");
-        }
-    }
-    auto* first = reinterpret_cast<std::byte*>(begin);
-    auto* last = reinterpret_cast<std::byte*>(end - page);
-    for (std::size_t index = 0; index < probe; ++index) {
-        first[index] = static_cast<std::byte>((index * 7u + salt) & 0xffu);
-        last[index] = static_cast<std::byte>((index * 13u + salt * 5u + 1u) & 0xffu);
-    }
-    if (watched) Require(!UnchangedSinceCollected(begin, page, collected) && !UnchangedSinceCollected(end - page, page, collected), "a CPU store into " + what + " was not collected");
-    Buffer readback(context, 2 * probe, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    const auto commands = recorder.Commands();
-    RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    CopyBuffer(context, commands, import.buffer, begin - import.base, readback.Handle(), 0, probe);
-    CopyBuffer(context, commands, import.buffer, end - page - import.base, readback.Handle(), probe, probe);
-    RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
-    recorder.Sync();
-    readback.Invalidate();
-    const auto seen = readback.Bytes();
-    Require(std::equal(first, first + probe, seen.begin()) && std::equal(last, last + probe, seen.begin() + probe), "the GPU reads other bytes than the guest's through " + what);
-}
-
-int reimportBench(const Device& device) {
-    const auto& context = device.GetContext();
-    if (context.hostImportAlignment == 0 || context.settleQueue == VK_NULL_HANDLE || !AgcDriver::GuestMemory::WriteWatched()) {
-        std::cout << "skipped, the re-import bench requires host imports, a settle queue and write watching\n";
-        return 77;
-    }
-    constexpr std::size_t bytes = 1126ull << 20u;
-    constexpr std::size_t step = 1440ull << 10u;
-    constexpr std::size_t guard = 16ull << 10u;
-    constexpr std::size_t inside = 256ull << 20u;
-    constexpr std::size_t moves = 5;
-    constexpr std::size_t page = 4096;
-    constexpr std::size_t alignment = 2ull << 20u;
-    constexpr std::size_t requiredImportBytes = bytes + inside;
-    const auto availableImportBytes = HostImportBudgetRemaining(context);
-    if (availableImportBytes < requiredImportBytes) {
-        std::cout << "skipped, the re-import bench needs " << (requiredImportBytes >> 20u) << " MiB of simultaneous host imports; the current budget has " << (availableImportBytes >> 20u) << " MiB available\n";
-        return 77;
-    }
-    struct Release {
-        void* mapping = nullptr;
-        std::int64_t physical = -1;
-        ~Release() {
-            if (mapping != nullptr) sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapping), bytes);
-            if (physical >= 0) sceKernelReleaseDirectMemory(physical, bytes);
-        }
-    };
-    enum class Cut : std::uint8_t { Head, Tail, Inside };
-    struct Pattern {
-        Cut cut;
-        const char* name;
-        const char* moving;
-    };
-    constexpr std::array<Pattern, 3> patterns{{
-        {Cut::Head, "head", "the head loses GPU access 1440 KiB at a time"},
-        {Cut::Tail, "tail", "the tail loses GPU access 1440 KiB at a time"},
-        {Cut::Inside, "inside", "a 16 KiB page inside the kept side loses all access, 256 MiB in and then 1440 KiB above the one before"},
-    }};
-    const auto milliseconds = [](std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to) { return std::chrono::duration<double, std::milli>(to - from).count(); };
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(context);
-    Recorder recorder(context);
-    recorder.Activate();
-    const auto cleanup = [&] {
-        if (!gpu.owns_lock()) gpu.lock();
-        recorder.Sync();
-        recorder.FlushDeferredReleases();
-        ClearHostImports(context.device);
-    };
-    std::uint32_t salt = 0;
-    const auto measure = [&](const Pattern& pattern) {
-        Release release;
-        Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, bytes, alignment, 0, &release.physical) == 0, "allocate the re-import bench backing");
-        Require(sceKernelMapDirectMemory(&release.mapping, bytes, 0x33, 0, release.physical, alignment) == 0, "map the re-import bench backing");
-        const auto address = reinterpret_cast<std::uint64_t>(release.mapping);
-        auto* memory = static_cast<std::byte*>(release.mapping);
-        for (std::size_t offset = 0; offset < bytes; offset += 4 * page) std::memset(memory + offset, 0x5a, 64);
-        std::cout << "re-import bench, " << pattern.name << " cuts: " << (bytes >> 20u) << " MiB of singly mapped direct memory at 0x" << std::hex << address << std::dec << ", watched=" << AgcDriver::GuestMemory::Watched(address, bytes) << ", 1 of 4 pages nonzero, " << pattern.moving << '\n';
-        gpu.lock();
-        auto begin = address;
-        auto end = address + bytes;
-        std::size_t again = 0;
-        double slowest = 0;
-        for (std::size_t move = 0; move <= moves; ++move) {
-            double moveMs = 0;
-            std::uint64_t smaller = 0;
-            std::uint64_t smallerEnd = 0;
-            if (move != 0) {
-                std::uint64_t from = 0;
-                std::uint64_t to = 0;
-                if (pattern.cut == Cut::Head) {
-                    from = begin;
-                    to = begin = from + step;
-                } else if (pattern.cut == Cut::Tail) {
-                    to = end;
-                    from = end = to - step;
-                } else {
-                    from = move == 1 ? address + inside : begin + step;
-                    to = from + guard;
-                    smaller = begin;
-                    smallerEnd = from;
-                    begin = to;
-                }
-                gpu.unlock();
-                const auto moving = std::chrono::steady_clock::now();
-                Require(sceKernelMprotect(reinterpret_cast<void*>(from), static_cast<std::size_t>(to - from), pattern.cut == Cut::Inside ? 0 : 0x03) == 0, "cut the re-import bench range");
-                moveMs = milliseconds(moving, std::chrono::steady_clock::now());
-                gpu.lock();
-            }
-            const auto started = std::chrono::steady_clock::now();
-            const auto* import = HostImportFor(context, begin, static_cast<std::size_t>(end - begin));
-            const auto imported = std::chrono::steady_clock::now();
-            Require(import != nullptr && import->base == begin && import->base + import->bytes == end, "the re-import bench range was not imported whole");
-            const char* kind = import->alias != nullptr ? "through a shared alias" : import->unwatched ? "compared" : "settled and watched";
-            const bool kept = import->memoryBase == address && import->pinnedBytes == bytes;
-            if (move != 0) {
-                again += kept ? 0 : 1;
-                slowest = std::max(slowest, milliseconds(started, imported));
-            }
-            double smallerMs = 0;
-            if (smallerEnd != smaller) {
-                const auto importing = std::chrono::steady_clock::now();
-                Require(HostImportFor(context, smaller, static_cast<std::size_t>(smallerEnd - smaller)) != nullptr, "the smaller side of a cut inside the re-import bench range was not imported");
-                smallerMs = milliseconds(importing, std::chrono::steady_clock::now());
-            }
-            const auto syncing = std::chrono::steady_clock::now();
-            recorder.Sync();
-            recorder.FlushDeferredReleases();
-            const auto synced = std::chrono::steady_clock::now();
-            std::printf("re-import %s %zu: %.1f MiB at +%.2f MiB, %s, %s, cut %.2f ms, import %.2f ms", pattern.name, move, static_cast<double>(end - begin) / 1048576.0, static_cast<double>(begin - address) / 1048576.0, kind, move == 0 ? "first import" : kept ? "kept" : "imported again", moveMs, milliseconds(started, imported));
-            if (smallerEnd != smaller) std::printf(", smaller side %.2f MiB imported in %.2f ms", static_cast<double>(smallerEnd - smaller) / 1048576.0, smallerMs);
-            std::printf(", recorder sync after it %.2f ms, %.1f MiB imported in all\n", milliseconds(syncing, synced), static_cast<double>(HostImportLiveBytes()) / 1048576.0);
-            std::fflush(stdout);
-        }
-        const auto* tail = HostImportFor(context, begin, static_cast<std::size_t>(end - begin));
-        Require(tail != nullptr && tail->base == begin && tail->base + tail->bytes == end, "the re-import bench lost the import of its kept side");
-        requireImportServesGuest(context, recorder, *tail, begin, end, ++salt, std::string("the kept side after the ") + pattern.name + " cuts");
-        std::printf("re-import bench, %s cuts: the kept side was imported again after %zu of %zu cuts, slowest import after a cut %.2f ms; write tracking sees its CPU stores and the GPU reads them through its buffer\n", pattern.name, again, moves, slowest);
-        cleanup();
-        gpu.unlock();
-        return again;
-    };
-    std::string importedAgain;
-    gpu.unlock();
-    try {
-        for (const auto& pattern : patterns) {
-            if (measure(pattern) != 0) importedAgain += std::string(importedAgain.empty() ? "" : ", ") + pattern.name;
-        }
-    } catch (...) {
-        cleanup();
-        throw;
-    }
-    gpu.lock();
-    Require(importedAgain == "head, tail, inside", "a cut kept memory imported across the changed host range instead of importing the remaining side again: " + importedAgain);
-    std::printf("re-import bench: every cut at the head, at the tail and inside the range retired the original import before importing the remaining side\n");
-    return 0;
-}
-
-int hostImportCutTests(const Device& device) {
-    const auto& context = device.GetContext();
-    if (context.hostImportAlignment == 0 || context.settleQueue == VK_NULL_HANDLE || !AgcDriver::GuestMemory::WriteWatched()) {
-        std::cout << "skipped, the host import cut tests require host imports, a settle queue and write watching\n";
-        return 77;
-    }
-    constexpr std::size_t bytes = 32ull << 20u;
-    constexpr std::size_t run = 2ull << 20u;
-    constexpr std::size_t guard = 16ull << 10u;
-    constexpr std::size_t page = 4096;
-    constexpr std::size_t inside = 6ull << 20u;
-    struct Case {
-        const char* name;
-        std::size_t offset;
-        std::size_t length;
-        bool unmap;
-        std::size_t kept;
-        std::size_t keptEnd;
-        std::size_t smaller;
-        std::size_t smallerEnd;
-    };
-    constexpr std::array<Case, 5> cases{{
-        {"a page made inaccessible inside the import, nearer its start", inside + guard, guard, false, inside + 2 * guard, bytes, 0, inside + guard},
-        {"a page made inaccessible inside the import, nearer its end", bytes - inside - 2 * guard, guard, false, 0, bytes - inside - 2 * guard, bytes - inside - guard, bytes},
-        {"an unmap of a 2 MiB run inside the import", inside, run, true, inside + run, bytes, 0, inside},
-        {"an unmap of the import's first 2 MiB run", 0, run, true, run, bytes, 0, 0},
-        {"an unmap of 1440 KiB at the start of the import's first 2 MiB run", 0, 1440ull << 10u, true, 1440ull << 10u, bytes, 0, 0},
-    }};
-    struct Backing {
-        void* mapping = nullptr;
-        std::int64_t physical = -1;
-        std::size_t hole = 0;
-        std::size_t holeBytes = 0;
-        ~Backing() {
-            auto* memory = static_cast<std::byte*>(mapping);
-            if (memory != nullptr && hole != 0) sceKernelMunmap(reinterpret_cast<std::uint64_t>(memory), hole);
-            if (memory != nullptr && hole + holeBytes < bytes) sceKernelMunmap(reinterpret_cast<std::uint64_t>(memory + hole + holeBytes), bytes - hole - holeBytes);
-            if (physical >= 0) sceKernelReleaseDirectMemory(physical, bytes);
-        }
-    };
-    std::unique_lock gpu(GpuMutex());
-    PrepareImportWatch(context);
-    Recorder recorder(context);
-    recorder.Activate();
-    const auto cleanup = [&] {
-        if (!gpu.owns_lock()) gpu.lock();
-        recorder.Sync();
-        recorder.FlushDeferredReleases();
-        ClearHostImports(context.device);
-    };
-    std::uint32_t salt = 0;
-    const auto check = [&](const Case& test) {
-        const std::string name = test.name;
-        Backing backing;
-        Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, bytes, run, 0, &backing.physical) == 0, "allocate the host import cut test backing");
-        Require(sceKernelMapDirectMemory(&backing.mapping, bytes, 0x33, 0, backing.physical, run) == 0, "map the host import cut test backing");
-        const auto address = reinterpret_cast<std::uint64_t>(backing.mapping);
-        auto* memory = static_cast<std::byte*>(backing.mapping);
-        for (std::size_t offset = 0; offset < bytes; offset += page) std::memset(memory + offset, static_cast<int>(0x40u + (offset / page) % 64u), 64);
-        gpu.lock();
-        const auto* whole = HostImportFor(context, address, bytes);
-        Require(whole != nullptr && whole->base == address && whole->bytes == bytes && whole->alias == nullptr && !whole->unwatched, name + ": the range was not imported whole, settled and watched");
-        auto* cut = memory + test.offset;
-        gpu.unlock();
-        if (test.unmap) {
-            Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(cut), test.length) == 0, name + ": the unmap failed");
-            backing.hole = test.offset;
-            backing.holeBytes = test.length;
-        } else {
-            Require(sceKernelMprotect(cut, test.length, 0) == 0, name + ": the protection failed");
-        }
-        gpu.lock();
-        const auto begin = address + test.kept;
-        const auto end = address + test.keptEnd;
-        const auto* kept = HostImportFor(context, begin, static_cast<std::size_t>(end - begin));
-        Require(kept != nullptr && kept->base == begin && kept->base + kept->bytes == end, name + ": the larger side is not imported whole");
-        Require(kept->memoryBase == begin && kept->pinnedBytes == end - begin, "the side of " + name + " is served from the import that pinned the changed host range");
-        requireImportServesGuest(context, recorder, *kept, begin, end, ++salt, "the larger side of " + name);
-        if (test.smallerEnd != test.smaller) {
-            const auto* smaller = HostImportFor(context, address + test.smaller, test.smallerEnd - test.smaller);
-            Require(smaller != nullptr && smaller->base == address + test.smaller && smaller->bytes == test.smallerEnd - test.smaller && smaller->memoryBase == address + test.smaller && smaller->pinnedBytes == test.smallerEnd - test.smaller, "the smaller side of " + name + " is not imported apart from the larger one");
-            requireImportServesGuest(context, recorder, *smaller, address + test.smaller, address + test.smallerEnd, ++salt, "the smaller side of " + name);
-            Require(HostImportFor(context, begin, static_cast<std::size_t>(end - begin)) == kept && kept->memoryBase == begin && kept->pinnedBytes == end - begin, "importing the smaller side of " + name + " replaced the safe import of the larger one");
-        }
-        if (test.unmap) {
-            gpu.unlock();
-            void* again = cut;
-            Require(sceKernelMapDirectMemory(&again, test.length, 0x33, 0x10, backing.physical + static_cast<std::int64_t>(test.offset), guard) == 0 && again == cut, name + ": the pages could not be mapped again");
-            backing.hole = 0;
-            backing.holeBytes = 0;
-            gpu.lock();
-            const auto from = reinterpret_cast<std::uint64_t>(cut);
-            promoteThroughBuild(context);
-            const auto* remapped = HostImportFor(context, address, bytes);
-            Require(remapped != nullptr && remapped->base == address && remapped->bytes == bytes, name + ": the range mapped again is not imported whole");
-            Require(remapped->memoryBase == address && remapped->pinnedBytes == bytes, "after " + name + " the pages mapped again are served from the import that pinned the old ones");
-            requireImportServesGuest(context, recorder, *remapped, from, from + test.length, ++salt, "the pages mapped again after " + name);
-            requireImportServesGuest(context, recorder, *remapped, begin, end, ++salt, "the larger side after " + name + " and a new mapping");
-        }
-        cleanup();
-        gpu.unlock();
-        std::cout << "host import after cut: " << name << ": the changed import was retired before the remaining range was imported, and the GPU and write tracking see the guest's bytes" << (test.unmap ? ", also after the pages were mapped again" : "") << '\n';
-    };
-    const auto remapWhileTrimmed = [&] {
-        const std::string name = "an unmap and a new mapping of the retained side while the old import is retired";
-        Backing backing;
-        Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, bytes, run, 0, &backing.physical) == 0, "allocate the host import cut test backing");
-        Require(sceKernelMapDirectMemory(&backing.mapping, bytes, 0x33, 0, backing.physical, run) == 0, "map the host import cut test backing");
-        const auto address = reinterpret_cast<std::uint64_t>(backing.mapping);
-        auto* memory = static_cast<std::byte*>(backing.mapping);
-        for (std::size_t offset = 0; offset < bytes; offset += page) std::memset(memory + offset, static_cast<int>(0x40u + (offset / page) % 64u), 64);
-        gpu.lock();
-        const auto* whole = HostImportFor(context, address, bytes);
-        Require(whole != nullptr && whole->base == address && whole->bytes == bytes && whole->alias == nullptr && !whole->unwatched, name + ": the range was not imported whole, settled and watched");
-        gpu.unlock();
-        Require(sceKernelMprotect(memory, run, 0x03) == 0, name + ": the protection of the head failed");
-        Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(memory + run), bytes - run) == 0, name + ": the unmap of the kept side failed");
-        backing.hole = run;
-        backing.holeBytes = bytes - run;
-        void* again = memory + run;
-        Require(sceKernelMapDirectMemory(&again, bytes - run, 0x33, 0x10, backing.physical + static_cast<std::int64_t>(run), guard) == 0 && again == memory + run, name + ": the kept side could not be mapped again");
-        backing.hole = 0;
-        backing.holeBytes = 0;
-        gpu.lock();
-        const auto begin = address + run;
-        const auto end = address + bytes;
-        const auto* remapped = HostImportFor(context, begin, static_cast<std::size_t>(end - begin));
-        Require(remapped != nullptr && remapped->base == begin && remapped->base + remapped->bytes == end, name + ": the pages mapped again are not imported whole");
-        requireImportServesGuest(context, recorder, *remapped, begin, end, ++salt, "the pages mapped again after " + name);
-        Require(remapped->memoryBase == begin && remapped->pinnedBytes == end - begin, "after " + name + " the pages mapped again are served from the import that pinned the old ones");
-        cleanup();
-        gpu.unlock();
-        std::cout << "host import cut: " << name << ": the pages mapped again were imported again and the GPU and write tracking see the guest's bytes\n";
-    };
-    gpu.unlock();
-    try {
-        for (const auto& test : cases) check(test);
-        remapWhileTrimmed();
-    } catch (...) {
-        cleanup();
-        throw;
-    }
-    gpu.lock();
-    std::cout << "Host import cut lifetime tests passed\n";
-    return 0;
-}
-#endif
 
 void movedMetadataTests(const Device& device, Recorder& recorder) {
     const auto& base = device.GetContext();
@@ -4718,11 +2967,7 @@ void movedMetadataTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t surfaceBytes = side * side * 4;
     constexpr std::size_t keyCount = surfaceBytes / 256;
     constexpr std::size_t bytes = surfaceBytes + 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the moved metadata block");
     auto* texels = static_cast<std::uint8_t*>(block);
     auto* firstKeys = texels + surfaceBytes;
@@ -4813,11 +3058,7 @@ void viewPastLastMipTests(const Device& device, Recorder& recorder) {
     }
     constexpr std::uint32_t side = 256;
     constexpr std::size_t bytes = 0x60000;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the past-last-mip block");
     auto* texels = static_cast<std::uint8_t*>(block);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -4897,11 +3138,7 @@ void resourceReadTests(const Device& device, Recorder& recorder) {
         return;
     }
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the test block");
     std::memset(block, 0x11, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -5046,11 +3283,7 @@ bool bdaStagingTests(const Device& device, Recorder& recorder) {
     }
     constexpr std::size_t bytes = 4u << 20u;
     constexpr std::size_t allocationBytes = bytes + 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, allocationBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, allocationBytes);
-#endif
     Require(block != nullptr, "cannot allocate the test block");
     std::memset(block, 0x11, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -5319,11 +3552,7 @@ bool readWrittenStagingTests(const Device& device, Recorder& recorder) {
         return false;
     }
     constexpr std::size_t bytes = 40u << 20u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the test block");
     std::memset(block, 0x11, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -5415,32 +3644,18 @@ bool sparseRunImportTests(const Device& device, bool copied) {
                 for (std::size_t index = 0; index < mapped; ++index) mutation.Remove(guest + index * unit);
             }
             SetHostImportWindow(0);
-#ifdef _WIN32
-            if (area != nullptr) VirtualFree(area, 0, MEM_RELEASE);
-#else
             if (area != nullptr) munmap(area, heap + unit);
-#endif
         }
     } state{context};
-#ifdef _WIN32
-    state.area = VirtualAlloc(nullptr, heap, MEM_RESERVE, PAGE_NOACCESS);
-    Require(state.area != nullptr, "cannot reserve the sparse run heap");
-    state.guest = static_cast<std::uint8_t*>(state.area);
-#else
     void* area = mmap(nullptr, heap + unit, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(area != MAP_FAILED, "cannot reserve the sparse run heap");
     state.area = area;
     state.guest = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(area) + unit - 1) & ~std::uintptr_t{unit - 1});
-#endif
     auto* guest = state.guest;
     const auto address = reinterpret_cast<std::uint64_t>(guest);
     const auto map = [&] {
         auto* piece = guest + state.mapped * unit;
-#ifdef _WIN32
-        Require(VirtualAlloc(piece, unit, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot map a piece of the sparse run heap");
-#else
         Require(mprotect(piece, unit, PROT_READ | PROT_WRITE) == 0, "cannot map a piece of the sparse run heap");
-#endif
         for (std::size_t at = 0; at < unit; ++at) piece[at] = static_cast<std::uint8_t>((state.mapped * unit + at) * 7u + 3u);
         GuestAllocations::Mutation mutation;
         mutation.Add(piece, unit, true, true, true);
@@ -5794,11 +4009,7 @@ void misalignedSnapshotTests(const Device& device, Recorder& recorder) {
         return;
     }
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the misaligned snapshot block");
     auto* guest = static_cast<std::uint8_t*>(block);
     for (std::size_t at = 0; at < bytes; ++at) guest[at] = static_cast<std::uint8_t>(at * 7u + 3u);
@@ -6399,24 +4610,16 @@ void drawSnapshotCapTests(const Device& device, Recorder& recorder) {
     const auto& context = device.GetContext();
     const char* previous = std::getenv("APS5_DRAW_SNAPSHOT_MAX_MIB");
     const std::string saved = previous != nullptr ? previous : "";
-#ifdef _WIN32
-    Require(_putenv_s("APS5_DRAW_SNAPSHOT_MAX_MIB", "1") == 0, "cannot set snapshot cap");
-#else
     Require(setenv("APS5_DRAW_SNAPSHOT_MAX_MIB", "1", 1) == 0, "cannot set snapshot cap");
-#endif
     struct RestoreCap {
         const char* previous;
         std::string saved;
         ~RestoreCap() {
-#ifdef _WIN32
-            _putenv_s("APS5_DRAW_SNAPSHOT_MAX_MIB", saved.c_str());
-#else
             if (previous != nullptr) {
                 setenv("APS5_DRAW_SNAPSHOT_MAX_MIB", saved.c_str(), 1);
             } else {
                 unsetenv("APS5_DRAW_SNAPSHOT_MAX_MIB");
             }
-#endif
         }
     } restore{previous, saved};
     constexpr std::size_t bytes = 3 * 1024 * 1024;
@@ -6498,19 +4701,11 @@ void drawSnapshotCapTests(const Device& device, Recorder& recorder) {
         Require(inPlace[0] == std::byte{0x33} && std::all_of(inPlace, inPlace + largeBytes, [](std::byte value) { return value == std::byte{0x33}; }), "in-place bound input did not observe CPU write");
         std::memset(block, 0x11, bytes);
         snapshotRecorder.Sync();
-#ifdef _WIN32
-        Require(_putenv_s("APS5_DRAW_SNAPSHOT_MAX_MIB", "64") == 0, "cannot raise snapshot cap");
-#else
         Require(setenv("APS5_DRAW_SNAPSHOT_MAX_MIB", "64", 1) == 0, "cannot raise snapshot cap");
-#endif
         const auto again = resources.PrepareDrawBindings(snapshotRecorder);
         Require(again != nullptr && again->snapshots.size() == 1 && again->snapshots[0].address == smallAddress, "built resources read the draw snapshot cap again instead of keeping the one they were built with");
         snapshotRecorder.Sync();
-#ifdef _WIN32
-        Require(_putenv_s("APS5_DRAW_SNAPSHOT_MAX_MIB", "1") == 0, "cannot restore snapshot cap");
-#else
         Require(setenv("APS5_DRAW_SNAPSHOT_MAX_MIB", "1", 1) == 0, "cannot restore snapshot cap");
-#endif
     }
     const auto firstAddress = address + 4096;
     constexpr std::size_t firstBytes = 600 * 1024;
@@ -7013,23 +5208,13 @@ void ownedDrawInputTests(const Device& device, Recorder& recorder) {
     using Use = Recorder::SnapshotUse;
     constexpr std::size_t bytes = 2 * 65536;
     constexpr std::size_t size = 256;
-#ifdef _WIN32
-    void* block = AllocateWatched(bytes, bytes);
-    Require(block != nullptr, "owned draw inputs need a write-watched arena fixture");
-    constexpr bool reusable = true;
-#else
     void* block = std::aligned_alloc(bytes, bytes);
     Require(block != nullptr, "cannot allocate the untracked draw input fixture");
     constexpr bool reusable = false;
-#endif
     struct Release {
         void* block;
         ~Release() {
-#ifdef _WIN32
-            ReleaseWatched(block, bytes);
-#else
             std::free(block);
-#endif
         }
     } release{block};
     auto context = device.GetContext();
@@ -7070,12 +5255,6 @@ void ownedDrawInputTests(const Device& device, Recorder& recorder) {
     Require(stored.owned.words.empty() != reusable, "arming an owned draw input waited for a kept one after an invalidation");
     keep(stored);
     Require(copy().reused == reusable, "the copy after a CPU store was not kept");
-#ifdef _WIN32
-    recorder.KeepDrawSnapshot(address, size, 1, 1, first.buffer, Use::Index32);
-    Require(recorder.OwnedDrawInputEntries() == 0, "replacing an owned input with a tracked one stayed counted");
-    keep(copy());
-    Require(recorder.OwnedDrawInputEntries() == 1, "an owned input was not kept after a tracked replacement");
-#endif
     MarkWritten(address + 128, 4);
     const auto marked = copy();
     Require(!marked.reused, "an owned input outlived an untracked GPU stamp");
@@ -7107,30 +5286,6 @@ void ownedDrawInputTests(const Device& device, Recorder& recorder) {
         mutation.Remove(other);
     }
     Require(!copy().reused, "an owned input outlived a registry mutation");
-#ifdef _WIN32
-    const auto beforeCollect = copy();
-    keep(beforeCollect);
-    std::array<void*, bytes / 4096> pages{};
-    auto count = pages.size();
-    Require(GuestArena::GuestArenaCollectWrites_nid_postfix(address, bytes, pages.data(), &count, true), "the clearing collect failed");
-    Require(!copy().reused, "an owned input outlived a clearing collect");
-    const auto beforeProtection = copy();
-    keep(beforeProtection);
-    GuestArena::GuestArenaSetProtection_nid_postfix(address, bytes, PAGE_READWRITE);
-    Require(!copy().reused, "an owned input outlived a protection notification");
-    const auto beforeReset = copy();
-    keep(beforeReset);
-    GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-    std::memset(block, 0x29, bytes);
-    Unwatch(address, bytes);
-    Require(!copy().reused, "an owned input outlived a mapping replacement");
-    GuestArena::GuestArenaPinWritable_nid_postfix(block, bytes);
-    const auto pinned = copy();
-    keep(pinned);
-    Require(!copy().reused, "a pinned input acquired an owned proof");
-    GuestArena::GuestArenaUnpinWritable_nid_postfix(block, bytes);
-#endif
     const auto vertex = copy(Use::Vertex);
     keep(vertex, Use::Vertex);
     Require(copy(Use::Vertex).reused == reusable, "the vertex copy was not kept");
@@ -7151,34 +5306,6 @@ void ownedDrawInputTests(const Device& device, Recorder& recorder) {
         Require(!copy().reused, "the disabled owned input path reused a copy");
         RuntimeSwitches::Assign(*disabled, false);
     }
-#ifdef _WIN32
-    if (std::getenv("TEST_OWNED_EVICT") != nullptr) {
-        constexpr std::uint64_t fakeBase = 0x1000000000ull;
-        for (std::size_t i = 0; i < Recorder::DrawInputEntries; ++i)
-            recorder.KeepDrawSnapshot(fakeBase + i * 65536, size, 1, 1, first.buffer, Use::Index32);
-        Require(recorder.OwnedDrawInputEntries() == 0, "evicted owned inputs stayed counted");
-        const auto freshOwned = copy();
-        Require(!freshOwned.reused && !freshOwned.owned.words.empty(), "eviction fixture did not arm an owned draw input");
-        keep(freshOwned);
-    }
-#endif
-#ifdef _WIN32
-    const auto crossing = copy(Use::Index32, 256, 65536 - 128);
-    Require(!crossing.reused && crossing.owned.words.size() == 2, "a draw input spanning two blocks did not arm both");
-    KeepDrawInput(&recorder, address + 65536 - 128, crossing, Use::Index32, 0);
-    Require(copy(Use::Index32, 256, 65536 - 128).reused, "a two-block owned input was not reused");
-    constexpr std::size_t windowAt = 8192;
-    constexpr std::size_t windowBytes = 1024;
-    constexpr std::size_t windowFrom = 512;
-    const auto* windowGuest = static_cast<const std::byte*>(block) + windowAt;
-    const auto windowed = CopyDrawInput(context, &recorder, address + windowAt, windowBytes, 1, Use::Vertex, windowFrom);
-    Require(!windowed.reused && !windowed.owned.words.empty() && std::memcmp(windowed.buffer->Bytes().data() + windowFrom, windowGuest + windowFrom, windowBytes - windowFrom) == 0, "a windowed vertex input was not armed as an owned copy");
-    KeepDrawInput(&recorder, address + windowAt, windowed, Use::Vertex, 0);
-    const auto inside = CopyDrawInput(context, &recorder, address + windowAt, windowBytes, 1, Use::Vertex, windowFrom + 64);
-    Require(inside.reused && inside.buffer == windowed.buffer, "an owned vertex window was not reused by a draw that starts inside it");
-    const auto below = CopyDrawInput(context, &recorder, address + windowAt, windowBytes, 1, Use::Vertex);
-    Require(!below.reused && std::memcmp(below.buffer->Bytes().data(), windowGuest, windowBytes) == 0, "an owned vertex window served a draw that starts below it");
-#endif
     const auto paddedAddress = address + 32768u;
     const auto padded = CopyDrawInput(context, &recorder, paddedAddress, 80u, 1u, Use::Vertex, 0, false, 0, 96u);
     Require(!padded.reused && padded.guestBytes == 80u && padded.buffer->Bytes().size() == 96u &&
@@ -7215,14 +5342,10 @@ bool drawInputHolds(const Context& context, Recorder& recorder, const std::share
 }
 
 bool DmaBufDeviceOpens() {
-#ifdef _WIN32
-    return true;
-#else
     const int fd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
     if (fd < 0) return false;
     close(fd);
     return true;
-#endif
 }
 
 void vertexWindowMirrorTests(const Device& device) {
@@ -8322,11 +6445,7 @@ bool untrackedForgetTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t surfaceBytes = side * side * 4;
     constexpr std::size_t otherBytes = 65536;
     const auto allocate = [](std::size_t bytes) -> void* {
-#ifdef _WIN32
-        return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         return std::aligned_alloc(65536, bytes);
-#endif
     };
     void* block = allocate(surfaceBytes);
     void* other = allocate(otherBytes);
@@ -8397,9 +6516,6 @@ bool untrackedForgetTests(const Device& device, Recorder& recorder) {
         image->Refresh();
         Require(StorageTexture::UntrackedCompares() == compares + 1, "forgetting the surface's own memory left its comparison memo standing");
     }
-#ifdef _WIN32
-    VirtualFree(other, 0, MEM_RELEASE);
-#endif
     std::cout << "untracked comparison memo: ok\n";
     return true;
 }
@@ -8422,11 +6538,7 @@ void storageRefreshTests(const Device& device, Recorder& recorder, bool watched)
             return;
         }
     } else {
-#ifdef _WIN32
-        block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         block = std::aligned_alloc(65536, bytes);
-#endif
     }
     Require(block != nullptr, "cannot allocate the storage refresh block");
     auto* texels = static_cast<std::uint8_t*>(block);
@@ -8581,14 +6693,12 @@ bool addressShadowTests(const Device& device, Recorder& recorder) {
         return false;
     }
     const auto decided = PrepareImportWatch(base);
-#ifndef _WIN32
     const auto probe = ProbeImportWriteProtection(base);
     if (probe.failure != nullptr || probe.writtenAtImport != 0 || probe.writtenAfterSubmit != 0) {
         std::cout << "skipped, the device reports watched host memory written when it imports or reads it\n";
         return false;
     }
     SetImportWatch(base, ImportWatch::Watch);
-#endif
     struct Restore {
         const Context& context;
         ImportWatch decided;
@@ -8725,7 +6835,6 @@ bool hookClearAccessTests(const Device& device, Recorder& recorder) {
         return false;
     }
     const auto decided = PrepareImportWatch(base);
-#ifndef _WIN32
     const auto probe = ProbeImportWriteProtection(base);
     if (probe.failure != nullptr || probe.writtenAtImport != 0 || probe.writtenAfterSubmit != 0 || probe.writtenAfterFill != 0) {
         std::cout << "skipped, the device reports watched host memory written when it imports, reads or writes it\n";
@@ -8736,7 +6845,6 @@ bool hookClearAccessTests(const Device& device, Recorder& recorder) {
         return false;
     }
     SetImportWatch(base, ImportWatch::Watch);
-#endif
     struct Restore {
         const Context& context;
         ImportWatch decided;
@@ -8906,12 +7014,6 @@ bool PageInaccessible(const void* page) {
     Require(false, "cannot read the protection of a page");
     return false;
 }
-#elif defined(_WIN32)
-bool PageInaccessible(const void* page) {
-    MEMORY_BASIC_INFORMATION memory{};
-    Require(VirtualQuery(page, &memory, sizeof(memory)) == sizeof(memory), "cannot read the protection of a page");
-    return memory.State == MEM_COMMIT && (memory.Protect & 0xff) == PAGE_NOACCESS;
-}
 #endif
 
 bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
@@ -9037,13 +7139,8 @@ bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
     settle();
     const auto held = static_cast<std::size_t>(std::count(memory + offset, memory + offset + layout.guestBytes, std::uint8_t{0x3c}));
     Require(held == 32u * 32u * 4u, "the label readback did not publish the small tiled image");
-#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
-#ifdef _WIN32
-    if (!base.readTrapsOverHostPointerImports) std::cout << "small tiled label read traps skipped, this driver keeps label read traps off host pointer imports\n";
-    if (std::getenv("APS5_NO_LABEL_READ_TRAP") == nullptr && base.readTrapsOverHostPointerImports) {
-#else
+#if defined(__APPLE__) || defined(__linux__)
     if (std::getenv("APS5_NO_LABEL_READ_TRAP") == nullptr) {
-#endif
         const auto rewriteImage = [&](const std::shared_ptr<StorageTexture>& target, std::uint32_t extent, std::uint8_t value) {
             auto source = std::make_shared<Buffer>(context, extent * extent * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             std::fill(source->Bytes().begin(), source->Bytes().end(), std::byte{value});
@@ -9098,11 +7195,7 @@ bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
         GpuMutex().lock();
         Require(fresh, "a read while a trapped image waited for its store did not see the stored results");
 
-#ifdef _WIN32
-        const std::uint64_t page = 4096;
-#else
         const auto page = static_cast<std::uint64_t>(::getpagesize());
-#endif
         auto linearA = resource;
         linearA.baseAddress = address + 0xd0000;
         linearA.width = 8;
@@ -9163,15 +7256,6 @@ bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
         rewriteImage(outerImage, 256u, 0x70);
         StorageTexture::StoreReadbackBeforeLabel("readback before label");
         settle();
-#ifdef _WIN32
-        rewriteImage(outerImage, 256u, 0x71);
-        rewriteImage(innerImage, 8u, 0x72);
-        StorageTexture::StoreReadbackBeforeLabel("readback before label");
-        Require(!PageInaccessible(innerBytes) && StorageTexture::FindPending(inner.baseAddress, static_cast<std::size_t>(innerLayout.guestBytes)) == nullptr, "a label trapped a small image that shares a write-back block with a pending large tiled one");
-        settle();
-        outerImage->Flush();
-        settle();
-#else
         rewriteImage(outerImage, 256u, 0x71);
         rewriteImage(innerImage, 8u, 0x72);
         StorageTexture::StoreReadbackBeforeLabel("readback before label");
@@ -9193,16 +7277,10 @@ bool smallTiledShadowLabelTests(const Device& device, Recorder& recorder) {
         outerImage->Flush();
         settle();
         Require(!PageInaccessible(innerBytes) && innerHolds(0x77), "evicting a large image did not store the trapped image inside it first");
-#endif
         rewriteImage(innerImage, 8u, 0x78);
         StorageTexture::StoreReadbackBeforeLabel("readback before label");
         Require(PageInaccessible(innerBytes), "a label did not trap the small image after the large one was evicted");
-#ifdef _WIN32
-        static_cast<void>(readUnlocked([&] { return innerHolds(0x78); }));
-        Require(!PageInaccessible(innerBytes) && StorageTexture::FindPending(inner.baseAddress, static_cast<std::size_t>(innerLayout.guestBytes)) == nullptr, "a read of a trapped image inside an evicted large one did not resolve its trap");
-#else
         Require(readUnlocked([&] { return innerHolds(0x78); }), "a read of a trapped image inside an evicted large one did not see its results");
-#endif
     }
 #endif
     auto large = resource;
@@ -9242,14 +7320,12 @@ bool completionStoreShadowTests(const Device& device, Recorder& recorder) {
         return false;
     }
     const auto decided = PrepareImportWatch(base);
-#ifndef _WIN32
     const auto probe = ProbeImportWriteProtection(base);
     if (probe.failure != nullptr || probe.writtenAtImport != 0 || probe.writtenAfterSubmit != 0) {
         std::cout << "skipped, the device reports watched host memory written when it imports or reads it\n";
         return false;
     }
     SetImportWatch(base, ImportWatch::Watch);
-#endif
     struct Restore {
         const Context& context;
         ImportWatch decided;
@@ -9466,11 +7542,7 @@ void hostImportUnmapTests(const Device& device, Recorder& recorder) {
     const auto alignment = static_cast<std::size_t>(std::max<VkDeviceSize>(65536u, context.hostImportAlignment));
     constexpr std::size_t RequestedBytes = 17u << 20u;
     const auto bytes = ((RequestedBytes + alignment - 1u) / alignment) * alignment;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(alignment, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the host import unmap block");
     struct Block {
         void* address;
@@ -9478,11 +7550,7 @@ void hostImportUnmapTests(const Device& device, Recorder& recorder) {
         bool registered = true;
         bool released = false;
         void Release() {
-#ifdef _WIN32
-            Require(VirtualFree(address, 0, MEM_RELEASE) != 0, "cannot release the host import unmap block");
-#else
             std::free(address);
-#endif
             released = true;
         }
         ~Block() {
@@ -9495,11 +7563,7 @@ void hostImportUnmapTests(const Device& device, Recorder& recorder) {
                 }
             }
             if (!released) {
-#ifdef _WIN32
-                VirtualFree(address, 0, MEM_RELEASE);
-#else
                 std::free(address);
-#endif
             }
         }
     } allocation{block, bytes};
@@ -9550,18 +7614,10 @@ void parkedImportUnmapTests(const Device& device) {
     }
     const auto alignment = static_cast<std::size_t>(std::max<VkDeviceSize>(65536u, context.hostImportAlignment));
     const auto bytes = alignment * 4u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(alignment, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the parked import unmap block");
     const auto release = [&] {
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     };
     const auto address = reinterpret_cast<std::uint64_t>(block);
     {
@@ -9616,18 +7672,10 @@ void windowImportUnmapTests(const Device& device) {
     const auto alignment = static_cast<std::size_t>(std::max<VkDeviceSize>(65536u, context.hostImportAlignment));
     const auto window = alignment * 2u;
     const auto bytes = window * 4u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(alignment, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the window import unmap block");
     const auto release = [&] {
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     };
     const auto address = reinterpret_cast<std::uint64_t>(block);
     {
@@ -9674,24 +7722,6 @@ void windowImportUnmapTests(const Device& device) {
 void importWatchTests(const Device& device) {
     using namespace AgcDriver::GuestMemory;
     const auto& context = device.GetContext();
-#ifdef _WIN32
-    Require(PrepareImportWatch(context) == ImportWatch::Unwatch, "Windows host imports stayed watched by default");
-    std::cout << "import watch decisions: Windows host imports through views use comparisons\n";
-    if (context.hostImportAlignment == 0 || !WriteWatched()) {
-        std::cout << "host imports or write watching unavailable: the Windows import probe not tested\n";
-        return;
-    }
-    if (context.settleQueue == VK_NULL_HANDLE || context.settleQueueMutex == nullptr) {
-        Require(PrepareImportWatch(context) == ImportWatch::Unwatch, "(w) a device without a settle queue kept host imports watched");
-        std::cout << "no settle queue: the Windows import probe skipped\n";
-        return;
-    }
-    const auto probe = ProbeImportWriteProtection(context);
-    Require(probe.failure == nullptr, std::string("(w) the Windows import probe failed at ") + (probe.failure != nullptr ? probe.failure : "") + " (" + std::to_string(static_cast<int>(probe.result)) + ")");
-    std::cout << "Windows import probe: " << probe.writtenAtImport << " of " << probe.pages << " scratch pages reported written at the import, " << probe.writtenDuringSettle << " by its 4-byte settle read, " << probe.writtenAfterSettle << " after it, " << probe.writtenAfterSubmit << " after a full GPU read, " << probe.writtenAfterSecondSubmit << " after a second, " << probe.writtenAfterFill << " after a GPU write, " << probe.writtenByCpu << " after a CPU store\n";
-    Require(probe.writtenByCpu != 0, "(w) a CPU store into a host-imported MEM_WRITE_WATCH range was not collected");
-    Require(probe.writtenAfterSettle == 0 || PrepareImportWatch(context) == ImportWatch::Unwatch, "(w) a settled import kept reporting writes and stayed watched");
-#else
     if (context.hostImportAlignment == 0 || !WriteWatched()) {
         std::cout << "host imports or write watching unavailable: import watch decisions not tested\n";
         return;
@@ -9791,16 +7821,10 @@ void importWatchTests(const Device& device) {
         HostImportFor(context, address, bytes);
         ReleaseWatched(block, bytes);
     }
-#endif
 }
 
 void staleGenerationTests(const Device& device, Recorder& recorder) {
     const auto& base = device.GetContext();
-#ifdef _WIN32
-    static_cast<void>(recorder);
-    static_cast<void>(base);
-    std::cout << "a range leaving the watch: Linux write watch only\n";
-#else
     if (base.hostImportAlignment == 0) {
         std::cout << "host imports unavailable: a range leaving the watch not tested\n";
         return;
@@ -9903,14 +7927,8 @@ void staleGenerationTests(const Device& device, Recorder& recorder) {
         for (std::size_t i = 0; i < surfaceBytes; ++i) Require(texels[i] == expected[i % 4], "(s) results pending when their memory left the watch did not reach it");
     }
     recorder.Sync();
-#endif
 }
 
-#ifdef _WIN32
-bool FailPendingCollect(std::uintptr_t, std::size_t, void (*)(void*, std::uintptr_t, std::uintptr_t), void*) {
-    return false;
-}
-#endif
 
 bool refreshAfterUnwatchedCpuWriteTests(const Device& device, Recorder& recorder) {
     const auto& base = device.GetContext();
@@ -10049,9 +8067,7 @@ bool pendingAfterLeavingWatchTests(const Device& device, Recorder& recorder) {
     enum class Write { None, AfterPending, BeforePending, UnwatchedFullClear, UnwatchedPartialWrite, BeforeUnwatch, UnwatchedWithoutHook, PendingWithoutHook, UnprovenUnwatch, LateUnwatchedWrite, LateBeforeUnwatch, LateWithoutHook, LateUnproven };
     for (const std::uint32_t side : {256u, 1024u})
     for (const auto write : {Write::None, Write::AfterPending, Write::BeforePending, Write::UnwatchedFullClear, Write::UnwatchedPartialWrite, Write::BeforeUnwatch, Write::UnwatchedWithoutHook, Write::PendingWithoutHook, Write::UnprovenUnwatch, Write::LateUnwatchedWrite, Write::LateBeforeUnwatch, Write::LateWithoutHook, Write::LateUnproven}) {
-#ifndef _WIN32
         if (write == Write::UnprovenUnwatch || write == Write::LateUnproven) continue;
-#endif
         const std::size_t surfaceBytes = static_cast<std::size_t>(side) * side * 4;
         const std::size_t units = surfaceBytes / unit;
         const std::size_t lastUnit = units - 1;
@@ -10129,14 +8145,7 @@ bool pendingAfterLeavingWatchTests(const Device& device, Recorder& recorder) {
                 for (std::size_t i = 0; i < 4096; ++i) memory[(units - 2) * unit + i] = pattern(i);
             };
             const bool onPath = AgcDriver::GuestMemory::Watched(address, surfaceBytes) && HostImportFor(context, address, surfaceBytes) != nullptr;
-#ifdef _WIN32
-            if (!onPath) {
-                std::cout << "the image's host import left its memory unwatched: results pending after a block left the watch not tested\n";
-                return false;
-            }
-#else
             Require(onPath, "(p) " + what + ": the image is not on the path under test");
-#endif
             Require(!image->GuestSnapshotValid(), "(p) " + what + ": the upload left saved guest bytes while its memory was watched");
             const auto cpuUnit = [](std::size_t i) { return i % 4 == 0 ? static_cast<std::uint8_t>(0x11) : static_cast<std::uint8_t>(i * 131u + 7u); };
             if (write == Write::BeforeUnwatch) {
@@ -10144,13 +8153,6 @@ bool pendingAfterLeavingWatchTests(const Device& device, Recorder& recorder) {
             }
             const auto unwatchLast = [&] {
                 if (write == Write::UnprovenUnwatch || write == Write::LateUnproven) {
-#ifdef _WIN32
-                    struct Unhook {
-                        ~Unhook() { AgcDriver::GuestMemory::SetFreshCollectHook(nullptr); }
-                    } unhook;
-                    AgcDriver::GuestMemory::SetFreshCollectHook(&FailPendingCollect);
-                    Require(AgcDriver::GuestMemory::MarkWritten(address + lastUnit * unit, 4) == 0, "(p) " + what + ": the failed collect produced trusted stamps");
-#endif
                 } else if (write == Write::UnwatchedWithoutHook || write == Write::PendingWithoutHook || write == Write::LateWithoutHook) {
                     struct Rehook {
                         ~Rehook() { AgcDriver::GuestMemory::SetUnwatchHook(&StorageTexture::SaveBeforeUnwatch); }
@@ -11370,11 +9372,7 @@ void writeBackPaddingTests(const Device& device, Recorder& recorder, bool watche
                 return;
             }
         } else {
-#ifdef _WIN32
-            block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
             block = std::aligned_alloc(65536, bytes);
-#endif
         }
         Require(block != nullptr, "cannot allocate the write-back padding block");
         auto* memory = static_cast<std::uint8_t*>(block);
@@ -11539,11 +9537,7 @@ void splitWriteBackTests(const Device& device, Recorder& recorder) {
         std::size_t texelCount = 0;
         for (const auto& mip : geometry.mips) texelCount += static_cast<std::size_t>(mip.width) * mip.height;
         const auto bytes = (static_cast<std::size_t>(test.offset) + surfaceBytes + 65535) / 65536 * 65536 + 65536;
-#ifdef _WIN32
-        void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         void* block = std::aligned_alloc(65536, bytes);
-#endif
         Require(block != nullptr, "cannot allocate the split write-back block");
         auto* memory = static_cast<std::uint8_t*>(block);
         for (std::size_t i = 0; i < bytes; ++i) memory[i] = pattern(i);
@@ -11572,11 +9566,7 @@ void splitWriteBackTests(const Device& device, Recorder& recorder) {
                     if (second != nullptr) mutation.Remove(second);
                 }
                 HostImportFor(context, address, bytes);
-#ifdef _WIN32
-                VirtualFree(block, 0, MEM_RELEASE);
-#else
                 std::free(block);
-#endif
             }
         } unregister{base, block, blockAddress, bytes, test.twoAllocations ? static_cast<void*>(memory + test.split) : nullptr};
         Require(HostImportFor(base, address, surfaceBytes) == nullptr, std::string(test.name) + ": one import covers both ranges");
@@ -11686,11 +9676,7 @@ void dccMipWriteBackTests(const Device& device, Recorder& recorder) {
         const auto keysOffset = (surfaceBytes + 65535) / 65536 * 65536;
         const auto keyBytes = DccKeyBytes(surfaceBytes);
         const auto bytes = (keysOffset + keyBytes + 65535) / 65536 * 65536;
-#ifdef _WIN32
-        void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         void* block = std::aligned_alloc(65536, bytes);
-#endif
         Require(block != nullptr, "cannot allocate the DCC mip chain block");
         auto* memory = static_cast<std::uint8_t*>(block);
         for (std::size_t i = 0; i < bytes; ++i) memory[i] = pattern(i);
@@ -11710,11 +9696,7 @@ void dccMipWriteBackTests(const Device& device, Recorder& recorder) {
                     mutation.Remove(block);
                 }
                 HostImportFor(context, reinterpret_cast<std::uint64_t>(block), bytes);
-#ifdef _WIN32
-                VirtualFree(block, 0, MEM_RELEASE);
-#else
                 std::free(block);
-#endif
             }
         } unregister{base, block, bytes};
         TextureDetiler detiler(base);
@@ -11806,11 +9788,7 @@ void writeBackBlockTests(const Device& device, Recorder& recorder) {
         resource.dstSelW = 7;
         const auto surfaceBytes = static_cast<std::size_t>(DescribeSurface(resource).guestBytes);
         Require(surfaceBytes == (4u << 20u) && test.offset + surfaceBytes <= test.registeredEnd, std::string(test.name) + ": the surface does not fit its pieces");
-#ifdef _WIN32
-        void* reserved = VirtualAlloc(nullptr, 2 * window, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         void* reserved = std::aligned_alloc(window, 2 * window);
-#endif
         Require(reserved != nullptr, "cannot allocate the write-back block");
         auto* memory = static_cast<std::uint8_t*>(reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(reserved) + window - 1) / window * window));
         for (std::size_t i = 0; i < window; ++i) memory[i] = pattern(i);
@@ -11868,11 +9846,7 @@ void writeBackBlockTests(const Device& device, Recorder& recorder) {
             Require(std::chrono::steady_clock::now() < deadline, std::string(test.name) + ": the image is still in the live registry when its memory is released");
             std::this_thread::yield();
         }
-#ifdef _WIN32
-        VirtualFree(reserved, 0, MEM_RELEASE);
-#else
         std::free(reserved);
-#endif
     }
     if (!failures.empty()) throw std::runtime_error("write-back blocks:\n" + failures);
     std::cout << "write-back blocks: ok\n";
@@ -11905,11 +9879,7 @@ void importSegmentMemoTests(const Device& device, Recorder& recorder) {
     resource.dstSelW = 7;
     const auto surfaceBytes = static_cast<std::size_t>(DescribeSurface(resource).guestBytes);
     Require(surfaceBytes == (4u << 20u) && offset + surfaceBytes <= registeredEnd, "import segment memo: the surface does not fit its pieces");
-#ifdef _WIN32
-    void* reserved = VirtualAlloc(nullptr, 2 * window, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* reserved = std::aligned_alloc(window, 2 * window);
-#endif
     Require(reserved != nullptr, "cannot allocate the import segment memo block");
     auto* memory = static_cast<std::uint8_t*>(reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(reserved) + window - 1) / window * window));
     std::memset(memory, 0x5a, window);
@@ -11990,11 +9960,7 @@ void importSegmentMemoTests(const Device& device, Recorder& recorder) {
     }
     ClearHostImports(base.device);
     recorder.Sync();
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     std::free(reserved);
-#endif
     if (!failures.empty()) throw std::runtime_error("import segment memo:\n" + failures);
     std::cout << "import segment memo: ok\n";
 }
@@ -12026,11 +9992,7 @@ bool flushWaitMipChainTests(const Device& device, Recorder& recorder) {
     const auto keysOffset = (surfaceBytes + 65535) / 65536 * 65536;
     const auto keyBytes = DccKeyBytes(surfaceBytes);
     const auto bytes = (keysOffset + keyBytes + 65535) / 65536 * 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, what + "cannot allocate the block");
     auto* memory = static_cast<std::uint8_t*>(block);
     std::memset(memory, 0, keysOffset);
@@ -12074,11 +10036,7 @@ bool flushWaitMipChainTests(const Device& device, Recorder& recorder) {
         mutation.Remove(block);
     }
     ClearHostImports(base.device);
-#ifdef _WIN32
-    VirtualFree(block, 0, MEM_RELEASE);
-#else
     std::free(block);
-#endif
     Require(waited, what + "a flush of the first unit did not complete the batch of a writer over another pending unit, which a write-back of a DCC image with more than one mip may store");
     std::cout << "flush wait over a DCC mip chain: ok\n";
     return true;
@@ -12142,23 +10100,8 @@ void uploadBlockTests(const Device& device, Recorder& recorder) {
         resource.dstSelW = 7;
         const auto surfaceBytes = static_cast<std::size_t>(DescribeSurface(resource).guestBytes);
         Require(surfaceBytes == (4u << 20u) && test.offset + surfaceBytes <= test.registeredEnd, std::string(test.name) + ": the surface does not fit its pieces");
-#ifdef _WIN32
-        const bool resident = test.uniformHead;
-        void* reserved = nullptr;
-        HANDLE section = nullptr;
-        if (resident) {
-            reserved = GuestArena::GuestArenaAllocate_nid_postfix(2 * window, window);
-            Require(reserved != nullptr, "cannot reserve the resident upload block");
-            section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, static_cast<DWORD>(2 * window), nullptr);
-            Require(section != nullptr, "cannot create the resident upload block");
-            GuestArena::GuestArenaMapDirect_nid_postfix(reserved, 2 * window, section, 0, PAGE_READWRITE);
-        } else {
-            reserved = VirtualAlloc(nullptr, 2 * window, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        }
-#else
         const bool resident = false;
         void* reserved = std::aligned_alloc(window, 2 * window);
-#endif
         Require(reserved != nullptr, "cannot allocate the upload block");
         auto* memory = static_cast<std::uint8_t*>(reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(reserved) + window - 1) / window * window));
         for (std::size_t i = 0; i < window; ++i) memory[i] = pattern(i);
@@ -12217,18 +10160,7 @@ void uploadBlockTests(const Device& device, Recorder& recorder) {
         }
         ClearHostImports(base.device);
         recorder.Sync();
-#ifdef _WIN32
-        if (resident) {
-            GuestArena::GuestArenaReset_nid_postfix(reserved, 2 * window);
-            GuestArena::GuestArenaRelease_nid_postfix(reserved, 2 * window);
-            GuestArena::GuestArenaForgetSection_nid_postfix(section);
-            CloseHandle(section);
-        } else {
-            VirtualFree(reserved, 0, MEM_RELEASE);
-        }
-#else
         std::free(reserved);
-#endif
     }
     if (!failures.empty()) throw std::runtime_error("upload blocks:\n" + failures);
     std::cout << "upload blocks: ok\n";
@@ -12424,11 +10356,7 @@ void singlePassTests(const Device& device, Recorder& recorder, bool watched) {
             if (watched) {
                 block = AllocateWatched(bytes, 65536);
             } else {
-#ifdef _WIN32
-                block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
                 block = std::aligned_alloc(65536, bytes);
-#endif
             }
             if (block == nullptr) {
                 std::cout << "no write watching: single-pass storage moves in watched memory not tested\n";
@@ -12461,11 +10389,7 @@ void singlePassTests(const Device& device, Recorder& recorder, bool watched) {
                     }
                     HostImportFor(context, address, bytes);
                     if (watched) ReleaseWatched(block, bytes);
-#ifdef _WIN32
-                    else VirtualFree(block, 0, MEM_RELEASE);
-#else
                     else std::free(block);
-#endif
                 }
             } unregister{base, block, address, bytes, watched};
             if (HostImportFor(base, address, bytes) == nullptr) {
@@ -13037,13 +10961,11 @@ bool pendingKeyRefreshTests(const Device& device, Recorder& recorder) {
         return false;
     }
     const auto decided = PrepareImportWatch(base);
-#ifndef _WIN32
     const auto probe = ProbeImportWriteProtection(base);
     if (probe.failure != nullptr || probe.writtenAfterSubmit != 0) {
         std::cout << "the device reports watched host memory written after a GPU read: refreshes over a pending key store not tested\n";
         return false;
     }
-#endif
     SetImportWatch(base, ImportWatch::Watch);
     struct Restore {
         const Context& context;
@@ -13205,12 +11127,6 @@ bool repeatedNeighbourStoreTests(const Device& device, Recorder& recorder) {
     const auto pattern = [](std::size_t i) { return static_cast<std::uint8_t>(i * 131u + 7u); };
     bool ran = false;
     for (const bool imported : {false, true}) {
-#ifdef _WIN32
-        if (imported) {
-            std::cout << "repeated neighbour stores over a watched host import: Linux write watch only\n";
-            continue;
-        }
-#endif
         if (imported && base.hostImportAlignment == 0) {
             std::cout << "host imports unavailable: repeated neighbour stores over a watched host import not tested\n";
             continue;
@@ -13420,12 +11336,6 @@ void unchangedCpuStampTests(const Device& device, Recorder& recorder) {
     constexpr std::array<std::uint8_t, 4> red{255, 0, 0, 255};
     const auto pattern = [](std::size_t i) { return static_cast<std::uint8_t>(i * 131u + 7u); };
     for (const bool imported : {false, true}) {
-#ifdef _WIN32
-        if (imported) {
-            std::cout << "unchanged CPU stamps over a watched host import: Linux write watch only\n";
-            continue;
-        }
-#endif
         if (imported && base.hostImportAlignment == 0) {
             std::cout << "host imports unavailable: unchanged CPU stamps over a watched host import not tested\n";
             continue;
@@ -14124,10 +12034,6 @@ void keptUnitSettleTests(const Device& device, Recorder& recorder) {
 
 void settledBaselineTests(const Device& device, Recorder& recorder) {
     const auto& base = device.GetContext();
-#ifdef _WIN32
-    std::cout << "generation baseline over a pending store: Linux write watch only\n";
-    return;
-#endif
     if (base.hostImportAlignment == 0) {
         std::cout << "host imports unavailable: generation baseline over a pending store not tested\n";
         return;
@@ -14205,11 +12111,6 @@ void settledBaselineTests(const Device& device, Recorder& recorder) {
 void importWindowTests(const Device& device, Recorder& recorder) {
     using namespace AgcDriver::GuestMemory;
     const auto& base = device.GetContext();
-#ifdef _WIN32
-    static_cast<void>(recorder);
-    static_cast<void>(base);
-    std::cout << "the import window: Linux write watch only\n";
-#else
     if (base.hostImportAlignment == 0) {
         std::cout << "host imports unavailable: the import window not tested\n";
         return;
@@ -14327,7 +12228,6 @@ void importWindowTests(const Device& device, Recorder& recorder) {
         Require(WrittenSince(address + 65536, 65536, stored) && !WrittenSince(address, 65536, stored), "(w) a CPU store after the import window is not reported as one");
     }
     recorder.Sync();
-#endif
 }
 
 void queuedWriteGroupTests() {
@@ -14718,11 +12618,7 @@ bool pendingKeyStoreTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t surfaceBytes = 65536;
     constexpr std::size_t keyCount = surfaceBytes / 256;
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the pending key store block");
     auto* keys = static_cast<std::uint8_t*>(block);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -14774,23 +12670,14 @@ bool pendingKeyStoreTests(const Device& device, Recorder& recorder) {
     recorder.NotePendingFill(address, keyCount / 2, 0x00);
     Require(CurrentDccKeys(address, surfaceBytes) == DccKeys::Mixed && recorder.PendingWriteOverlaps(address, keyCount), "a pending 0000 fill over half of uncompressed keys did not read as mixed without a wait");
     recorder.Sync();
-#ifdef _WIN32
-    auto* edgeBlock = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * bytes, MEM_RESERVE, PAGE_NOACCESS));
-    Require(edgeBlock != nullptr && VirtualAlloc(edgeBlock, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot reserve the key block past committed memory");
-#else
     void* edgeMapping = mmap(nullptr, 2 * bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(edgeMapping != MAP_FAILED && mprotect(edgeMapping, bytes, PROT_READ | PROT_WRITE) == 0, "cannot reserve the key block past committed memory");
     auto* edgeBlock = static_cast<std::uint8_t*>(edgeMapping);
-#endif
     const auto edge = reinterpret_cast<std::uint64_t>(edgeBlock) + bytes - keyCount / 2;
     Require(!AgcDriver::GuestMemory::Accessible(reinterpret_cast<const void*>(edge), keyCount), "keys past the end of committed memory read as accessible");
     recorder.NotePendingFill(edge, keyCount / 2, 0x40);
     Require(CurrentDccKeys(edge, surfaceBytes) == DccKeys::Unreadable && !recorder.PendingWriteOverlaps(edge, keyCount), "keys running past the end of committed memory, with a pending fill over their committed half, were not read as unreadable after a wait");
-#ifdef _WIN32
-    VirtualFree(edgeBlock, 0, MEM_RELEASE);
-#else
     munmap(edgeBlock, 2 * bytes);
-#endif
     constexpr std::uint64_t displayBytes = 15u * 9u * 65536u;
     constexpr std::size_t consoleKeys = 49152;
     const auto displayKeys = DccKeyCount(TextureTileMode::kR64KBX, 4, 1920, 1080, displayBytes);
@@ -14817,17 +12704,8 @@ bool shadowedKeyStoreTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t bytes = 2 * unit;
     constexpr std::size_t surfaceBytes = 65536;
     constexpr std::size_t keyCount = surfaceBytes / 256;
-#ifdef _WIN32
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, unit);
-    Require(block != nullptr, "cannot reserve the shadowed key block");
-    const auto section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, static_cast<DWORD>(bytes), nullptr);
-    Require(section != nullptr, "cannot create the shadowed key block");
-    GuestArena::GuestArenaMap_nid_postfix(block, bytes, section, 0, PAGE_READWRITE);
-    CloseHandle(section);
-#else
     void* block = AllocateWatched(bytes, unit);
     Require(block != nullptr, "cannot allocate the shadowed key block");
-#endif
     struct Release {
         void* block;
         ~Release() { ReleaseWatched(block, bytes); }
@@ -14914,11 +12792,7 @@ void sampleDumpTests(const Device& device, Recorder& recorder) {
         return;
     }
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the occlusion counter block");
     auto* words = static_cast<std::uint64_t*>(block);
     constexpr std::uint64_t untouched = 0xaaaaaaaaaaaaaaaaull;
@@ -15443,11 +13317,7 @@ void cmaskPassTests(const Device& device, Recorder& recorder) {
     context.detiler = &detiler;
     constexpr std::size_t surfaceBytes = 256 * 256 * 4;
     constexpr std::size_t bytes = surfaceBytes + 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the CMASK pass block");
     const auto address = reinterpret_cast<std::uint64_t>(block);
     {
@@ -15463,11 +13333,7 @@ void cmaskPassTests(const Device& device, Recorder& recorder) {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } release{context, block};
     Require(HostImportFor(context, address, bytes) == nullptr, "CMASK copy-path test imported its memory");
@@ -15521,11 +13387,7 @@ void metadataPassTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t surfaceBytes = side * side * 4;
     constexpr std::size_t keyCount = surfaceBytes / 256;
     constexpr std::size_t bytes = surfaceBytes + 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the metadata pass block");
     auto* texels = static_cast<std::uint8_t*>(block);
     auto* keys = texels + surfaceBytes;
@@ -15707,11 +13569,7 @@ void imageMemoTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t bytes = 2 * 65536;
     void* block = AllocateWatched(bytes, 65536);
     const bool watched = block != nullptr;
-#ifdef _WIN32
-    if (!watched) block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     if (!watched) block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the image memo block");
     auto* first = static_cast<std::uint8_t*>(block);
     auto* second = first + 65536;
@@ -15771,11 +13629,7 @@ void imageMemoTests(const Device& device, Recorder& recorder) {
     kept.clear();
     ClearCachedTextures(context.device);
     if (watched) ReleaseWatched(block, bytes);
-#ifdef _WIN32
-    else VirtualFree(block, 0, MEM_RELEASE);
-#else
     else std::free(block);
-#endif
 }
 
 // A template's data buffers refreshed by words from a patched compiled result (a data-only hit)
@@ -15830,11 +13684,7 @@ void multisampleGuestAccessTests(const Device& device, Recorder& recorder) {
     constexpr std::uint32_t side = 64;
     constexpr std::size_t targetBytes = 65536u;
     constexpr std::size_t bytes = 5u * 65536u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the multisampled target block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -15852,11 +13702,7 @@ void multisampleGuestAccessTests(const Device& device, Recorder& recorder) {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } unregister{base, block};
     TextureDetiler detiler(base);
@@ -16290,11 +14136,7 @@ void repeatStorageGuardTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t surfaceBytes = side * side * 4;
     constexpr std::size_t targetBytes = 65536u;
     constexpr std::size_t bytes = surfaceBytes + 2u * targetBytes;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the repeated storage surface block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -16312,11 +14154,7 @@ void repeatStorageGuardTests(const Device& device, Recorder& recorder) {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } unregister{base, block};
     TextureDetiler detiler(base);
@@ -16390,11 +14228,7 @@ void oneFragmentFmaskGuardTests(const Device& device) {
     }
     constexpr std::uint32_t side = 64;
     constexpr std::size_t bytes = 3u * 65536u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the one-fragment FMASK block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -16412,11 +14246,7 @@ void oneFragmentFmaskGuardTests(const Device& device) {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } unregister{base, block};
     TextureDetiler detiler(base);
@@ -16494,11 +14324,7 @@ void msaaClearPassTests(const Device& device, Recorder& recorder, ColorMetadataP
     constexpr std::size_t cmaskBytes = 4096u;
     constexpr std::size_t destBytes = targetBytes;
     constexpr std::size_t bytes = 5u * 65536u + cmaskBytes + 2u * destBytes;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, (bytes + 65535u) & ~std::size_t{65535u});
-#endif
     Require(block != nullptr, "cannot allocate the " + name + " block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -16519,11 +14345,7 @@ void msaaClearPassTests(const Device& device, Recorder& recorder, ColorMetadataP
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } unregister{base, block};
     TextureDetiler detiler(base);
@@ -16593,11 +14415,7 @@ void metadataPassOverMultisampleMemoryTests(const Device& device, Recorder& reco
     constexpr std::size_t targetBytes = 65536u;
     constexpr std::size_t cmaskBytes = 4096u;
     constexpr std::size_t bytes = 5u * 65536u + 2u * cmaskBytes;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, (bytes + 65535u) & ~std::size_t{65535u});
-#endif
     Require(block != nullptr, "cannot allocate the metadata pass reuse block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -16618,11 +14436,7 @@ void metadataPassOverMultisampleMemoryTests(const Device& device, Recorder& reco
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } unregister{base, block};
     TextureDetiler detiler(base);
@@ -16686,11 +14500,7 @@ void tiledResolveTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t targetBytes = side * side * 4u;
     constexpr std::size_t sourceBytes = targetBytes * 4u;
     constexpr std::size_t bytes = targetBytes + sourceBytes + 65536u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the tiled resolve block");
     const auto address = reinterpret_cast<std::uint64_t>(block);
     {
@@ -16707,11 +14517,7 @@ void tiledResolveTests(const Device& device, Recorder& recorder) {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } release{context, block};
     ColorTarget source{};
@@ -16777,11 +14583,7 @@ void depthSurfaceProofTests(const Device& device, Recorder& recorder) {
     }
     constexpr std::uint32_t side = 64;
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the depth surface block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -16799,11 +14601,7 @@ void depthSurfaceProofTests(const Device& device, Recorder& recorder) {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(block);
             }
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     } unregister{base, block};
     TextureDetiler detiler(base);
@@ -17396,20 +15194,11 @@ bool snapshotReadIntoStagingTests(const Device& device, Recorder& recorder) {
         Surface(const Surface&) = delete;
         Surface& operator=(const Surface&) = delete;
         explicit Surface(std::size_t size, std::size_t holeBegin = 0, std::size_t holeEnd = 0) : bytes((size + unit - 1) / unit * unit) {
-#ifdef _WIN32
-            data = static_cast<std::uint8_t*>(holeBegin < holeEnd ? GuestArena::GuestArenaAllocate_nid_postfix(bytes, unit) : AllocateWatched(bytes, unit));
-#else
             data = static_cast<std::uint8_t*>(AllocateWatched(bytes, unit));
-#endif
             Require(data != nullptr, "cannot allocate a watched surface for the staging snapshot test");
             if (holeBegin < holeEnd) {
-#ifdef _WIN32
-                GuestArena::GuestArenaCommit_nid_postfix(data, holeBegin, PAGE_READWRITE, holeBegin);
-                GuestArena::GuestArenaCommit_nid_postfix(data + holeEnd, bytes - holeEnd, PAGE_READWRITE, bytes - holeEnd);
-#else
                 GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data + holeBegin, holeEnd - holeBegin);
                 Require(mmap(data + holeBegin, holeEnd - holeBegin, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot leave the centre of the staging snapshot surface uncommitted");
-#endif
                 Require(!AgcDriver::GuestMemory::Accessible(data + holeBegin, holeEnd - holeBegin) && AgcDriver::GuestMemory::Watched(Address(), holeBegin) && AgcDriver::GuestMemory::Watched(Address() + holeEnd, bytes - holeEnd), "the staging snapshot surface is not watched around its uncommitted centre");
             }
             GuestAllocations::Mutation().Add(data, bytes, true, true, true);
@@ -18305,19 +16094,12 @@ bool vertexTargetRangeTests(const Device& device, Recorder& recorder, bool impor
 }
 
 std::uint64_t processPrivateBytes() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS_EX counters{};
-    counters.cb = sizeof(counters);
-    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) return 0;
-    return counters.PrivateUsage;
-#else
     std::ifstream status("/proc/self/status");
     std::string line;
     while (std::getline(status, line)) {
         if (line.rfind("RssAnon:", 0) == 0) return std::stoull(line.substr(8)) * 1024u;
     }
     return 0;
-#endif
 }
 
 // What one graphics pipeline the store keeps costs: `count` pipelines, each with its own fragment
@@ -18491,13 +16273,7 @@ struct PipelineCacheFileProbe {
 void pipelineCacheHeaderTests(const Device& device) {
     const auto root = std::filesystem::temp_directory_path() / ("aps5-pipeline-header-test-" + std::to_string(std::random_device{}()));
     Require(root.native().size() < 225, "the pipeline cache header test requires a temporary root shorter than 225 characters");
-#ifdef _WIN32
-    std::error_code cleanupError;
-    const auto cleanupRoot = ShaderRecompiler::NativeCachePath_nid_no_patch(root, cleanupError);
-    Require(!cleanupError, "the pipeline cache header test could not resolve its cleanup directory");
-#else
     const auto& cleanupRoot = root;
-#endif
     struct RemoveDirectory {
         std::filesystem::path directory;
         ~RemoveDirectory() {
@@ -18516,13 +16292,8 @@ void pipelineCacheHeaderTests(const Device& device) {
     }
     const auto versionDirectory = directory / version;
     Require(versionDirectory.native().size() >= 220 && versionDirectory.native().size() <= 249, "the pipeline cache directory is not between 220 and 249 characters");
-#ifdef _WIN32
-    _putenv_s("ANYPS5_NO_SHADER_CACHE", "0");
-    _wputenv_s(L"ANYPS5_SHADER_CACHE_DIR", directory.c_str());
-#else
     setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
     setenv("ANYPS5_SHADER_CACHE_DIR", directory.string().c_str(), 1);
-#endif
     auto context = device.GetContext();
     PipelineCacheFileProbe probe(context);
     PipelineCache cache(context, device.Properties());
@@ -18538,32 +16309,6 @@ void pipelineCacheHeaderTests(const Device& device) {
     Require(probe.creations.load() == creations, "an unchanged long-path pipeline cache was reloaded for an idle save");
     std::vector<std::byte> after;
     Require(ShaderRecompiler::ReadWholeFile(files.front(), after) && after == stored, "an idle save changed the long pipeline cache file");
-#ifdef _WIN32
-    std::error_code lockError;
-    const auto lockNative = ShaderRecompiler::NativeCachePath_nid_no_patch(files.front(), lockError);
-    Require(!lockError, "could not resolve long cache path");
-    struct FileLockGuard {
-        HANDLE handle = INVALID_HANDLE_VALUE;
-        ~FileLockGuard() {
-            if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
-        }
-    } lockGuard{CreateFileW(lockNative.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
-    Require(lockGuard.handle != INVALID_HANDLE_VALUE, "could not lock pipeline cache file");
-    std::string capturedStderr;
-    {
-        StderrCapture capture;
-        PipelineCache lockedCache(context, device.Properties());
-        lockedCache.SaveNow();
-        capturedStderr = capture.Finish();
-    }
-    Require(capturedStderr.find("cannot read") != std::string::npos, "an unreadable long pipeline cache file did not report the cannot read diagnostic");
-    if (lockGuard.handle != INVALID_HANDLE_VALUE) {
-        CloseHandle(lockGuard.handle);
-        lockGuard.handle = INVALID_HANDLE_VALUE;
-    }
-    std::vector<std::byte> retained;
-    Require(ShaderRecompiler::ReadWholeFile(files.front(), retained) && retained == stored, "an unreadable long pipeline cache file was overwritten");
-#endif
     std::cout << "long-path pipeline cache header reused without reloading\n";
 }
 
@@ -18577,13 +16322,8 @@ int pipelineCacheFileTests(const Device& device) {
             std::filesystem::remove_all(directory, error);
         }
     } removeDirectory{directory};
-#ifdef _WIN32
-    _putenv_s("ANYPS5_NO_SHADER_CACHE", "0");
-    _wputenv_s(L"ANYPS5_SHADER_CACHE_DIR", directory.wstring().c_str());
-#else
     setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
     setenv("ANYPS5_SHADER_CACHE_DIR", directory.string().c_str(), 1);
-#endif
     const auto properties = device.Properties();
     struct Objects {
         const Context& context;
@@ -18754,11 +16494,7 @@ int pipelineCacheFileTests(const Device& device) {
         Require(holds(reloaded.Handle(), 1), "an invalid cache header was not replaced by the unchanged cache object");
     }
     {
-#ifdef _WIN32
-        _putenv_s("ANYPS5_NO_SHADER_CACHE", "1");
-#else
         setenv("ANYPS5_NO_SHADER_CACHE", "1", 1);
-#endif
         PipelineCache emptyPath(context, properties);
         build(emptyPath.Handle(), 0);
         StderrCapture capture;
@@ -18766,11 +16502,7 @@ int pipelineCacheFileTests(const Device& device) {
         const auto output = capture.Finish();
         Require(output.find("cannot write") == std::string::npos, "an empty cache path attempted to write to disk");
         Require(holds(emptyPath.Handle(), 0), "an empty cache path failed to retain in-memory pipelines");
-#ifdef _WIN32
-        _putenv_s("ANYPS5_NO_SHADER_CACHE", "0");
-#else
         setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
-#endif
     }
     {
         PipelineCache busy(context, properties);
@@ -18871,11 +16603,7 @@ void keysFillTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t surfaceBytes = side * side * 4;
     constexpr std::size_t keyCount = surfaceBytes / 256;
     constexpr std::size_t bytes = surfaceBytes + 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the key fill block");
     auto* texels = static_cast<std::uint8_t*>(block);
     auto* keys = texels + surfaceBytes;
@@ -18963,11 +16691,7 @@ void keysFillTests(const Device& device, Recorder& recorder) {
         Require(image->FilledKeys() == DccKeys::Uncompressed, "the image cleared by a refresh still holds the fill");
         draw({{0.0f, 0.0f, 1.0f, 1.0f}});
         Require(fill(0x00) == 1, "a second 0000 key fill did not cover the surface");
-#ifdef _WIN32
-        _putenv_s("APS5_KEYS_FILL_CLEAR", "1");
-#else
         setenv("APS5_KEYS_FILL_CLEAR", "1", 1);
-#endif
         Require(StorageTexture::ClearByKeysFill(keysAddress, keyCount, 0x00) == 1, "a 0000 key fill did not clear the surface at once");
         Require(holds({0, 0, 0, 0}), "a key fill cleared at once left results made before it");
         draw({{0.0f, 1.0f, 0.0f, 1.0f}});
@@ -19011,11 +16735,7 @@ bool discardPendingCoveredTests(const Device& device, Recorder& recorder) {
     constexpr std::size_t unit = 65536;
     constexpr std::size_t surfaceBytes = 4 * unit;
     constexpr std::size_t bytes = 2 * surfaceBytes;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(unit, bytes);
-#endif
     Require(block != nullptr && reinterpret_cast<std::uint64_t>(block) % unit == 0, "cannot allocate the proven-overwrite discard block");
     auto* memory = static_cast<std::uint8_t*>(block);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -19176,12 +16896,10 @@ bool clearHandOverTests(const Device& device, Recorder& recorder, bool watched) 
     constexpr std::size_t bytes = surfaceA + 65536;
     static_assert(surfaceB <= surfaceA && keyCount <= bytes - surfaceA, "B lies over the first units of A, and B's DCC keys follow A inside the block");
     const auto decided = PrepareImportWatch(base);
-#ifndef _WIN32
     if (watched && decided == ImportWatch::Unwatch) {
         std::cout << "host imports are compared on this device: " << what << " not tested\n";
         return false;
     }
-#endif
     void* block = nullptr;
     if (watched) {
         block = AllocateWatched(bytes, 65536);
@@ -19190,11 +16908,7 @@ bool clearHandOverTests(const Device& device, Recorder& recorder, bool watched) 
             return false;
         }
     } else {
-#ifdef _WIN32
-        block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         block = std::aligned_alloc(65536, bytes);
-#endif
     }
     Require(block != nullptr && reinterpret_cast<std::uint64_t>(block) % 65536 == 0, "cannot allocate the clear-key hand-over block");
     if (watched) SetImportWatch(base, ImportWatch::Watch);
@@ -19491,11 +17205,7 @@ bool denormalClearTests(const Device& device, Recorder& recorder) {
     }
     constexpr std::uint32_t side = 64;
     constexpr std::size_t bytes = 65536;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the denormal clear block");
     std::memset(block, 0x55, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -19822,147 +17532,6 @@ void pipelineLibraryTests(const Device& device) {
     std::cout << "Pipeline library reuse tests passed\n";
 }
 
-#ifdef _WIN32
-namespace StorageCpuSnapshotTest {
-constexpr std::uint32_t Side = 256;
-constexpr std::uint32_t Format32UInt = 20;
-constexpr std::uint32_t TileR64KBX = 0x1b;
-constexpr std::uint32_t Type2D = 9;
-constexpr std::size_t SurfaceBytes = std::size_t{Side} * Side * 4u;
-constexpr std::size_t BlockBytes = 12 * SurfaceBytes;
-
-class Block {
-public:
-    explicit Block(const Context& context, bool watched = false) : context(context), watched(watched) {
-        if (watched) {
-            memory = GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536);
-            const auto section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, BlockBytes, nullptr);
-            Require(section != nullptr, "cannot allocate the shared texture section");
-            try { GuestArena::GuestArenaMap_nid_postfix(memory, BlockBytes, section, 0, PAGE_READWRITE); }
-            catch (...) { CloseHandle(section); throw; }
-            CloseHandle(section);
-        } else memory = VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr, "cannot allocate the texture block");
-        std::memset(memory, 0x5a, BlockBytes);
-        GuestAllocations::Mutation().Add(memory, BlockBytes, true, true, true);
-    }
-
-    ~Block() {
-        ClearCachedTextures(context.device);
-        GuestAllocations::Mutation().Remove(memory);
-        HostImportFor(context, Surface(0), BlockBytes);
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(memory, BlockBytes);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, BlockBytes);
-        } else VirtualFree(memory, 0, MEM_RELEASE);
-    }
-
-    std::uint64_t Surface(std::size_t surface) const { return reinterpret_cast<std::uint64_t>(memory) + surface * SurfaceBytes; }
-
-private:
-    const Context& context;
-    bool watched;
-    void* memory = nullptr;
-};
-
-std::array<std::uint32_t, 8> Descriptor(std::uint64_t address, std::uint32_t side = Side) {
-    return {
-        static_cast<std::uint32_t>(address >> 8u),
-        static_cast<std::uint32_t>((address >> 40u) & 0xffu) | (Format32UInt << 20u) | (((side - 1u) & 3u) << 30u),
-        ((side - 1u) >> 2u) | ((side - 1u) << 14u),
-        0xfacu | (TileR64KBX << 20u) | (Type2D << 28u),
-        0u,
-        0u,
-        0u,
-        0u,
-    };
-}
-
-GuestTextureResource Resource(std::uint64_t address, std::uint32_t side = Side) {
-    const auto words = Descriptor(address, side);
-    return DecodeTextureResource(words);
-}
-
-void Run(Context context) {
-    TextureDetiler detiler(context);
-    context.detiler = &detiler;
-    for (const bool watched : {true, false}) {
-        Block block(context, watched);
-        const auto address = block.Surface(0);
-        Require(AgcDriver::GuestMemory::Watched(address, SurfaceBytes) == watched, "snapshot fixture has the wrong write tracking");
-        Require(HostImportFor(context, address, SurfaceBytes) != nullptr, "snapshot fixture requires a host import");
-        Require(AgcDriver::GuestMemory::Watched(address, SurfaceBytes) == watched, "host import changed the fixture's write tracking");
-        auto image = StorageTexture::Create(context, *context.detiler, Resource(address), 0);
-        const auto expectedBytes = watched ? 0u : SurfaceBytes;
-        Require(image->OriginalSnapshotBytes() == expectedBytes, "watched GPU-direct upload retained an unnecessary CPU surface snapshot");
-        const auto readPixel = [&] {
-            Buffer result(context, 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-            CommandBatch batch(context);
-            RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-            VkBufferImageCopy copy{};
-            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            copy.imageExtent = {1, 1, 1};
-            context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(batch.Handle(), image->Image(), VK_IMAGE_LAYOUT_GENERAL, result.Handle(), 1, &copy);
-            RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
-            batch.SubmitAndWait();
-            result.Invalidate();
-            std::uint32_t pixel = 0;
-            std::memcpy(&pixel, result.Bytes().data(), sizeof(pixel));
-            return pixel;
-        };
-        Require(readPixel() == 0x5a5a5a5au, "snapshot upload returned incorrect GPU texels");
-        std::memset(reinterpret_cast<void*>(address), 0x6b, SurfaceBytes);
-        image->Refresh();
-        Require(readPixel() == 0x6b6b6b6bu, "snapshot refresh missed a CPU write");
-        Require(image->OriginalSnapshotBytes() == expectedBytes, "watched refresh allocated a CPU surface snapshot");
-        {
-            CommandBatch batch(context);
-            RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-            VkClearColorValue clear{};
-            clear.uint32[0] = 0x7c7c7c7cu;
-            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(batch.Handle(), image->Image(), VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
-            batch.SubmitAndWait();
-        }
-        image->MarkDirty();
-        image->WriteBack();
-        std::uint32_t pixel = 0;
-        AgcDriver::GuestMemory::ReadCommitted(address, std::as_writable_bytes(std::span(&pixel, 1)));
-        Require(pixel == 0x7c7c7c7cu, "snapshot write-back lost GPU texels");
-        Require(image->OriginalSnapshotBytes() == expectedBytes, "GPU-direct write-back allocated a CPU surface snapshot");
-        if (watched) {
-            AgcDriver::GuestMemory::Unwatch(address, SurfaceBytes);
-            Require(!AgcDriver::GuestMemory::Watched(address, SurfaceBytes), "snapshot fixture is still write-watched");
-            std::memset(reinterpret_cast<void*>(address), 0x8d, SurfaceBytes);
-            image->Refresh();
-            Require(image->OriginalSnapshotBytes() == SurfaceBytes, "unwatched refresh did not allocate its comparison snapshot");
-            Require(readPixel() == 0x8d8d8d8du, "unwatched refresh returned incorrect GPU texels");
-        }
-        image.reset();
-        Context cpu = context;
-        cpu.hostImportAlignment = 0;
-        image = StorageTexture::Create(cpu, *context.detiler, Resource(address), 0);
-        Require(image->OriginalSnapshotBytes() == SurfaceBytes, "CPU upload has no guest-byte snapshot");
-        const auto expectedPixel = watched ? 0x8d8d8d8du : 0x7c7c7c7cu;
-        Require(readPixel() == expectedPixel, "CPU upload returned incorrect GPU texels");
-        {
-            CommandBatch batch(context);
-            VkClearColorValue clear{};
-            clear.uint32[0] = 0x9e9e9e9eu;
-            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-            context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(batch.Handle(), image->Image(), VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
-            batch.SubmitAndWait();
-        }
-        image->MarkDirty();
-        image->WriteBack();
-        AgcDriver::GuestMemory::ReadCommitted(address, std::as_writable_bytes(std::span(&pixel, 1)));
-        Require(pixel == 0x9e9e9e9eu, "CPU write-back lost guest texels");
-        std::printf("%s snapshot fixture: direct %zu bytes, CPU fallback %zu bytes\n", watched ? "watched" : "unwatched", expectedBytes, image->OriginalSnapshotBytes());
-    }
-}
-}
-#endif
 
 namespace UnwatchScopeTest {
 constexpr std::size_t Unit = 65536;
@@ -20527,44 +18096,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && (std::string_view(argv[1]) == "--settle-initial-dcc-only" || std::string_view(argv[1]) == "--settle-initial-dcc-committer-only")) {
-#ifdef _WIN32
-            return (std::string_view(argv[1]) == "--settle-initial-dcc-committer-only" ? settleInitialDccCommitterTests(device) : settleInitialDccTests(device)) ? 0 : 77;
-#else
             std::cout << "skipped, the device has no deferred settle of host imports: imports under 1 MiB wait for one only on Windows\n";
             return 77;
-#endif
         }
-#ifdef _WIN32
-        if (argc == 2 && std::string_view(argv[1]) == "--host-import-lifetime-other-family-only") {
-            if (device.GetContext().settleFamily == device.GetContext().queueFamily) {
-                std::cout << "skipped, no other queue family to settle imports on\n";
-                return 77;
-            }
-            return RunHostImportLifetimeTests(device.GetContext());
-        }
-        if (argc == 2 && (std::string_view(argv[1]) == "--deferred-settle-only" || std::string_view(argv[1]) == "--deferred-settle-other-family-only")) {
-            if (std::string_view(argv[1]) == "--deferred-settle-other-family-only" && device.GetContext().settleFamily == device.GetContext().queueFamily) {
-                std::cout << "skipped, no other queue family to settle imports on\n";
-                return 77;
-            }
-            return deferredSettleTests(device) ? 0 : 77;
-        }
-        if (argc == 2 && (std::string_view(argv[1]) == "--settle-write-order-only" || std::string_view(argv[1]) == "--settle-write-order-other-family-only")) {
-            if (std::string_view(argv[1]) == "--settle-write-order-other-family-only" && device.GetContext().settleFamily == device.GetContext().queueFamily) {
-                std::cout << "skipped, no other queue family to settle imports on\n";
-                return 77;
-            }
-            return settleWriteOrderTests(device) ? 0 : 77;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--settle-wait-failure-only") return settleWaitFailureTests(device) ? 0 : 77;
-        if (argc == 2 && std::string_view(argv[1]) == "--settle-first-use-only") return settleFirstUseTests(device) ? 0 : 77;
-        if (argc == 2 && std::string_view(argv[1]) == "--settle-earlier-import-only") return settleEarlierImportTests(device) ? 0 : 77;
-        if (argc == 2 && std::string_view(argv[1]) == "--settle-retire-only") return settleRetireTests(device) ? 0 : 77;
-        if (argc == 2 && std::string_view(argv[1]) == "--settle-storage-image-only") return settleStorageImageTests(device) ? 0 : 77;
-        if (argc == 2 && std::string_view(argv[1]) == "--rewatch-under-image-only") return rewatchUnderImageTests(device) ? 0 : 77;
-        if (argc == 2 && std::string_view(argv[1]) == "--reimport-bench") return reimportBench(device);
-        if (argc == 2 && std::string_view(argv[1]) == "--host-import-cut-only") return hostImportCutTests(device);
-#endif
         if (argc == 2 && std::string_view(argv[1]) == "--windowed-import-refresh-only") return windowedImportRefreshTests(device) ? 0 : 77;
         if (argc == 2 && std::string_view(argv[1]) == "--host-import-retirement-only") {
             const auto alignment = device.GetContext().hostImportAlignment;
@@ -20626,18 +18160,6 @@ int main(int argc, char** argv) {
             smallElementDetileTests(device);
             return 0;
         }
-#ifdef _WIN32
-        if (argc == 2 && std::string_view(argv[1]) == "--storage-cpu-snapshot-only") {
-            if (device.GetContext().hostImportAlignment == 0) {
-                Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "storage snapshot test requires host imports");
-                std::cout << "skipped, host imports unavailable\n";
-                return 77;
-            }
-            StorageCpuSnapshotTest::Run(device.GetContext());
-            std::cout << "Storage CPU snapshot tests passed\n";
-            return 0;
-        }
-#endif
         std::cout << "host imports " << (PrepareImportWatch(device.GetContext()) == ImportWatch::Unwatch ? "are compared" : "stay watched") << '\n';
         const bool boundStaging = argc == 2 && std::string_view(argv[1]) == "--bda-staging-bound-only";
         if (boundStaging) {
@@ -20896,13 +18418,11 @@ int main(int argc, char** argv) {
                 std::cout << "skipped, unit shadows or host imports are unavailable\n";
                 return 77;
             }
-#ifndef _WIN32
             if (const auto probe = AgcDriver::Graphics::ProbeImportWriteProtection(device.GetContext()); probe.failure != nullptr || probe.writtenAfterSubmit != 0) {
                 if (probe.failure != nullptr) std::cout << "skipped, the host import probe failed at " << probe.failure << " (" << static_cast<int>(probe.result) << ")\n";
                 else std::cout << "skipped, the device reports " << probe.writtenAfterSubmit << " of " << probe.pages << " host-imported pages written after a GPU read, so a forced watch of the import reads its submissions as CPU stores\n";
                 return 77;
             }
-#endif
             idlePublishWaitTests(device, recorder);
             return 0;
         }
@@ -21068,17 +18588,6 @@ int main(int argc, char** argv) {
             if (traceOwned) AgcDriver::PerformanceTrace::Present(1, 1, nullptr);
             ownedDrawInputTests(device, recorder);
             if (traceOwned) {
-#ifdef _WIN32
-                const auto threads = AgcDriver::PerformanceTrace::ThreadTotals();
-                Require(threads.has_value(), "cannot collect owned draw trace totals");
-                std::map<std::string, std::uint64_t> counts;
-                for (const auto& thread : *threads) for (const auto& total : thread.totals) {
-                    if (std::string_view(total.scope).starts_with("OwnedDraw.")) counts[total.scope] += total.count;
-                }
-                Require(counts["OwnedDraw.arm_attempt"] == counts["OwnedDraw.arm_success"] + counts["OwnedDraw.arm_refused"] && counts["OwnedDraw.arm_refused"] != 0 && counts["OwnedDraw.arm_success"] != 0 && counts["OwnedDraw.reused"] != 0 && counts["OwnedDraw.invalidated"] != 0, "owned draw trace missed decisions");
-                Require(counts["OwnedDraw.proof_check"] >= counts["OwnedDraw.arena_check"] && counts["OwnedDraw.arena_check"] != 0 && counts["OwnedDraw.check_blocks_requested"] > counts["OwnedDraw.arena_check"] && counts["OwnedDraw.arm_blocks_requested"] > counts["OwnedDraw.arm_attempt"], "owned draw trace missed proof or block counts");
-                if (std::getenv("TEST_OWNED_EVICT") != nullptr) Require(counts["OwnedDraw.evicted_other_by_owned"] != 0 && counts["OwnedDraw.evicted_other"] != 0, "owned insertion did not count its eviction of a non-owned input");
-#endif
                 if (std::getenv("TEST_OWNED_UNBOUND") != nullptr) {
                     const auto before = AgcDriver::PerformanceTrace::OwnedDrawUnbound();
                     std::thread unbound([] { AgcDriver::PerformanceTrace::CountOwnedDraw("OwnedDraw.test_unbound"); });
@@ -21189,12 +18698,6 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-#ifdef _WIN32
-        if (argc == 2 && std::string_view(argv[1]) == "--host-import-second-mapping-only") {
-            secondMappingImportTests(device);
-            return 0;
-        }
-#endif
         readTrackingTests(device, recorder);
         unfinishedGuestTouchTests(device, recorder);
         readListTests(device, recorder);
@@ -21257,9 +18760,6 @@ int main(int argc, char** argv) {
         storeRunTests(device, recorder);
         queuedWriteGroupTests();
         remappedImportTests(device);
-#ifdef _WIN32
-        secondMappingImportTests(device);
-#endif
         movedMetadataTests(device, recorder);
         viewPastLastMipTests(device, recorder);
         keysFillTests(device, recorder);

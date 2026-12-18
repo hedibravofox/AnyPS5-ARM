@@ -1,7 +1,6 @@
 add_test_executable(agc_float32_flush_control_tests EXCLUDE_FROM_ALL tests/Float32FlushControl.cpp)
 target_include_directories(agc_float32_flush_control_tests PRIVATE ${LIBS_INCLUDE_DIR} ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR})
 set_target_properties(agc_float32_flush_control_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_float32_flush_control_tests)
 
 if(BUILD_TESTING)
     set_target_properties(agc_float32_flush_control_tests PROPERTIES EXCLUDE_FROM_ALL OFF)

@@ -67,11 +67,7 @@ void CheckDump(const std::string& path, const RecompileResult& result) {
 int main() {
     std::string path;
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_DUMP_SPIRV", "all");
-#else
         if (setenv("APS5_DUMP_SPIRV", "all", 1) != 0) throw std::runtime_error("cannot set APS5_DUMP_SPIRV");
-#endif
         const std::span<const std::uint32_t> code(NarrowConstantStoreFixture::Code);
         const std::array<MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
         const std::array<std::uint32_t, 2> userData{0x10000u, 0u};

@@ -7,23 +7,13 @@
 #include "ShaderCacheDirectory.hpp"
 #include "ThreadOwned.hpp"
 #include "Optimization/ResourceMaterializer.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
-#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 #include "ShaderCacheSourceVersion.hpp"
 #include "prx/libc/include/RemoveTree.hpp"
 #include <algorithm>
@@ -51,21 +41,6 @@ namespace ShaderRecompiler {
 std::filesystem::path ShaderCacheDirectory() {
     const char* disabled = std::getenv("ANYPS5_NO_SHADER_CACHE");
     if (disabled != nullptr && *disabled != '\0' && std::strcmp(disabled, "0") != 0) return {};
-#ifdef _WIN32
-    const wchar_t* directory = _wgetenv(L"ANYPS5_SHADER_CACHE_DIR");
-    if (directory != nullptr && *directory != L'\0') return std::filesystem::path(directory);
-    std::wstring executable(MAX_PATH, L'\0');
-    for (;;) {
-        const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (length == 0) return {};
-        if (length < executable.size()) {
-            executable.resize(length);
-            break;
-        }
-        executable.resize(executable.size() * 2);
-    }
-    return std::filesystem::path(executable).parent_path() / "shader_cache";
-#else
     const char* directory = std::getenv("ANYPS5_SHADER_CACHE_DIR");
     if (directory != nullptr && *directory != '\0') return std::filesystem::path(directory);
     std::error_code error;
@@ -80,7 +55,6 @@ std::filesystem::path ShaderCacheDirectory() {
 #endif
     if (error) return {};
     return executable.parent_path() / "shader_cache";
-#endif
 }
 
 }
@@ -229,11 +203,7 @@ public:
     MappedFile(const MappedFile&) = delete;
     MappedFile& operator=(const MappedFile&) = delete;
     ~MappedFile() {
-#ifdef _WIN32
-        UnmapViewOfFile(data);
-#else
         munmap(const_cast<void*>(data), size);
-#endif
     }
 
     [[nodiscard]] std::span<const std::byte> Bytes() const { return {static_cast<const std::byte*>(data), size}; }
@@ -244,30 +214,6 @@ private:
 };
 
 std::shared_ptr<const MappedFile> MapFile(const std::filesystem::path& path) {
-#ifdef _WIN32
-    std::error_code error;
-    const auto filename = NativeCachePath_nid_no_patch(path, error);
-    if (error) return nullptr;
-    const HANDLE file = CreateFileW(filename.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return nullptr;
-    LARGE_INTEGER length{};
-    if (!GetFileSizeEx(file, &length) || length.QuadPart <= 0 || static_cast<unsigned long long>(length.QuadPart) > std::numeric_limits<std::size_t>::max()) {
-        CloseHandle(file);
-        return nullptr;
-    }
-    const HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(file);
-    if (mapping == nullptr) return nullptr;
-    const void* data = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-    CloseHandle(mapping);
-    if (data == nullptr) return nullptr;
-    try {
-        return std::make_shared<const MappedFile>(data, static_cast<std::size_t>(length.QuadPart));
-    } catch (...) {
-        UnmapViewOfFile(data);
-        throw;
-    }
-#else
     const int descriptor = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (descriptor < 0) return nullptr;
     struct stat status{};
@@ -281,7 +227,6 @@ std::shared_ptr<const MappedFile> MapFile(const std::filesystem::path& path) {
         munmap(data, static_cast<std::size_t>(status.st_size));
         throw;
     }
-#endif
 }
 static_assert(sizeof(FileHeader) == 48 && std::is_trivially_copyable_v<FileHeader>);
 
@@ -1696,12 +1641,7 @@ private:
         };
         for (const auto& candidate : PrebuiltCachePaths(root)) {
             std::error_code error;
-#ifdef _WIN32
-            const auto path = NativeCachePath_nid_no_patch(candidate, error);
-            if (error) continue;
-#else
             const auto& path = candidate;
-#endif
             if (std::filesystem::is_regular_file(path, error)) { addPack(path); continue; }
             if (!std::filesystem::is_directory(path, error)) continue;
             bool loose = false;
@@ -1868,48 +1808,22 @@ private:
     }
 
     static std::optional<std::chrono::system_clock::time_point> lastWriteTime(const std::filesystem::path& path) {
-#ifdef _WIN32
-        WIN32_FILE_ATTRIBUTE_DATA data{};
-        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return std::nullopt;
-        const auto ticks = static_cast<std::int64_t>((static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime);
-        const std::chrono::duration<std::int64_t, std::ratio<1, 10000000>> sinceEpoch(ticks - 116444736000000000LL);
-        return std::chrono::system_clock::time_point(std::chrono::duration_cast<std::chrono::system_clock::duration>(sinceEpoch));
-#else
         std::error_code error;
         const auto written = std::filesystem::last_write_time(path, error);
         if (error) return std::nullopt;
         return std::chrono::time_point_cast<std::chrono::system_clock::duration>(std::chrono::file_clock::to_sys(written));
-#endif
     }
 
     static void refreshWriteTime(const std::filesystem::path& path) {
-#ifdef _WIN32
-        const HANDLE file = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return;
-        FILETIME now{};
-        GetSystemTimePreciseAsFileTime(&now);
-        static_cast<void>(SetFileTime(file, nullptr, nullptr, &now));
-        CloseHandle(file);
-#else
         std::error_code error;
         std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), error);
-#endif
     }
 
     void housekeeping() {
         std::error_code error;
-#ifdef _WIN32
-        const auto cacheRoot = NativeCachePath_nid_no_patch(root, error);
-        if (error) return;
-#else
         const auto& cacheRoot = root;
-#endif
         const auto active = cacheRoot / directory.filename();
         std::filesystem::create_directories(active, error);
-#ifdef _WIN32
-        const auto attributes = GetFileAttributesW(active.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return;
-#endif
         const auto stamp = active / "last-used";
         std::ofstream(stamp, std::ios::binary | std::ios::trunc).close();
         refreshWriteTime(stamp);
@@ -2212,14 +2126,10 @@ void ReleaseMapped(const SharedSpirv& spirv) noexcept {
     if (!spirv.Mapped()) return;
     const auto words = spirv.Words();
     if (words.empty()) return;
-#ifdef _WIN32
-    VirtualUnlock(const_cast<std::uint32_t*>(words.data()), words.size_bytes());
-#else
     const auto page = static_cast<std::uintptr_t>(sysconf(_SC_PAGESIZE));
     const auto first = reinterpret_cast<std::uintptr_t>(words.data());
     const auto begin = first / page * page;
     madvise(reinterpret_cast<void*>(begin), first + words.size_bytes() - begin, MADV_DONTNEED);
-#endif
 }
 
 void Shutdown() {

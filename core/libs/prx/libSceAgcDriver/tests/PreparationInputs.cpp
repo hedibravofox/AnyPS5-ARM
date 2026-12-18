@@ -17,11 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <process.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -33,11 +29,7 @@ void Require(bool condition, const char* message) {
 }
 
 void SetEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value) == 0, "cannot set test environment");
-#else
     Require(value != nullptr ? setenv(name, value, 1) == 0 : unsetenv(name) == 0, "cannot set test environment");
-#endif
 }
 
 std::vector<std::filesystem::path> Inputs(std::uint64_t address) {
@@ -104,11 +96,7 @@ struct Directory {
     std::filesystem::path previous = std::filesystem::current_path();
     std::filesystem::path path;
     Directory() {
-#ifdef _WIN32
-        const auto process = _getpid();
-#else
         const auto process = getpid();
-#endif
         path = std::filesystem::temp_directory_path() / ("anyps5-prepare-input-" + std::to_string(process) + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         Require(std::filesystem::create_directory(path), "cannot create isolated capture directory");
         std::filesystem::current_path(path);
@@ -156,10 +144,8 @@ int main(int argc, char** argv) {
         Directory directory;
         SetEnvironment("APS5_DUMP_PREPARE_INPUTS", mode == "disabled" ? "" : "1");
         SetEnvironment("APS5_DUMP_SHADERS", mode == "selected" ? "12340000" : mode == "failure" ? "1" : mode == "failure-only" ? "failed" : "");
-#ifndef _WIN32
         if (mode == "disabled") SetEnvironment("APS5_DUMP_PREPARE_INPUTS", nullptr);
         if (mode != "selected" && mode != "failure" && mode != "failure-only") SetEnvironment("APS5_DUMP_SHADERS", nullptr);
-#endif
         unsigned expected = 0;
         if (mode == "write-failure") {
             WriteFailure();

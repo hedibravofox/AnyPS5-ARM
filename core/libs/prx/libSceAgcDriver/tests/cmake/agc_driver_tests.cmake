@@ -16,7 +16,6 @@ target_link_libraries(agc_driver_tests PRIVATE
 )
 
 set_target_properties(agc_driver_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_driver_tests)
 
 if(BUILD_TESTING)
     add_test(NAME agc_driver_readonly_resummarize COMMAND agc_driver_tests --readonly-resummarize)
@@ -25,16 +24,8 @@ if(BUILD_TESTING)
     set_tests_properties(agc_driver_eop_interrupts PROPERTIES TIMEOUT 60)
     add_test(NAME agc_driver_wait_producer_chain COMMAND agc_driver_tests --wait-producer-chain)
     set_tests_properties(agc_driver_wait_producer_chain PROPERTIES TIMEOUT 30)
-    if(WIN32)
-        set_tests_properties(agc_driver_readonly_resummarize agc_driver_eop_interrupts agc_driver_wait_producer_chain PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
     add_test(NAME agc_driver_small_copy_sync COMMAND agc_driver_tests --small-copy-sync)
     set_tests_properties(agc_driver_small_copy_sync PROPERTIES TIMEOUT 30 ENVIRONMENT "APS5_COPY_SYNC=1" SKIP_RETURN_CODE 77)
-    if(WIN32)
-        set_tests_properties(agc_driver_small_copy_sync PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
     agc_add_default_test(agc_driver_tests)
     # agc_driver checks the inline DMA_DATA paths (copies into host memory syncing their source); the
     # pipelined ones, on by default on macOS, have agc_pipelined_dma.
@@ -56,8 +47,4 @@ if(BUILD_TESTING)
             --unset=APS5_TRACE_FRAMES --unset=APS5_TRACE_SECONDS --unset=APS5_TRACE_SUMMARY_EVERY
             $<TARGET_FILE:agc_driver_draw_pipeline_trace_tests> finisher-disabled)
     set_tests_properties(agc_driver_draw_finisher_trace_disabled PROPERTIES ENVIRONMENT "APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=8" SKIP_RETURN_CODE 77 TIMEOUT 30)
-    if(WIN32)
-        set_tests_properties(agc_driver_draw_pipeline_trace_disabled agc_driver_draw_finisher_trace agc_driver_draw_finisher_trace_disabled PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()

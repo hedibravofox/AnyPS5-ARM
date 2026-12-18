@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -102,10 +95,6 @@ void DispatchImageWrite(std::uint8_t* texels) {
 class GuestSurface {
 public:
     GuestSurface() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(SurfaceBytes, Alignment));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, SurfaceBytes, PAGE_READWRITE, SurfaceBytes);
-#else
         void* mapped = mmap(nullptr, SurfaceBytes + Alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -115,7 +104,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, SurfaceBytes);
         }
-#endif
         Require(block != nullptr, "pipelined flush read order: cannot allocate the guest surface");
         std::memset(block, 0, SurfaceBytes);
         GuestAllocations::Mutation mutation;
@@ -127,13 +115,8 @@ public:
             GuestAllocations::Mutation mutation;
             mutation.Remove(block);
         }
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, SurfaceBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, SurfaceBytes);
-#else
         munmap(block, SurfaceBytes);
         if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, SurfaceBytes);
-#endif
     }
 
     GuestSurface(const GuestSurface&) = delete;
@@ -215,7 +198,7 @@ void TestCommitterFlushesPastFutureQueuedRead() {
 void TestMultisampledSingleClearDrainsDrawPipeline() {
     constexpr std::uintptr_t FixedBase = 0x20f7f0000ull;
     constexpr std::size_t FixedBytes = 65536;
-#if defined(_WIN32) || !defined(MAP_FIXED_NOREPLACE)
+#if !defined(MAP_FIXED_NOREPLACE)
     constexpr std::uint32_t ReadWriteProtection = 0x04;
     auto* mapped = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocateFromHint_nid_postfix(FixedBase, FixedBytes, FixedBytes));
     Require(mapped == reinterpret_cast<std::uint8_t*>(FixedBase), "pipelined flush read order: the guest arena did not place the multisampled clear's descriptor block at its fixed address");
@@ -232,7 +215,7 @@ void TestMultisampledSingleClearDrainsDrawPipeline() {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(base);
             }
-#if defined(_WIN32) || !defined(MAP_FIXED_NOREPLACE)
+#if !defined(MAP_FIXED_NOREPLACE)
             GuestArena::GuestArenaReset_nid_postfix(base, bytes);
             GuestArena::GuestArenaRelease_nid_postfix(base, bytes);
 #else
@@ -285,11 +268,7 @@ void TestMultisampledSingleClearDrainsDrawPipeline() {
 
 int main() {
     if (std::getenv("APS5_PIPELINED_DRAWS") == nullptr) {
-#ifdef _WIN32
-        _putenv_s("APS5_PIPELINED_DRAWS", "32");
-#else
         setenv("APS5_PIPELINED_DRAWS", "32", 1);
-#endif
     }
     try {
         {

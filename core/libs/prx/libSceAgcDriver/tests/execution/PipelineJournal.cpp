@@ -18,17 +18,9 @@
 #include "ShaderDiskCache.hpp"
 #include "Optimization/ResourceProgram.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-#endif
 #include <array>
 #include <utility>
 #include <bit>
@@ -86,14 +78,6 @@ std::span<const std::uint32_t> Program(const std::array<float, 4>& color) {
 class Block {
 public:
     explicit Block(std::size_t bytes) : bytes(bytes), watched(AgcDriver::GuestMemory::WriteWatched()) {
-#ifdef _WIN32
-        if (watched) {
-            data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes));
-            GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-        } else {
-            data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         if (watched) {
             void* raw = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(raw != MAP_FAILED, "cannot map the guest block");
@@ -106,7 +90,6 @@ public:
         } else {
             data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
         }
-#endif
         Require(data != nullptr, "cannot allocate the guest block");
         GuestAllocations::Mutation mutation;
         mutation.Add(data, bytes, true, true, true);
@@ -118,21 +101,12 @@ public:
             GuestAllocations::Mutation mutation;
             mutation.Remove(data);
         }
-#ifdef _WIN32
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-        } else {
-            VirtualFree(data, 0, MEM_RELEASE);
-        }
-#else
         if (watched) {
             munmap(data, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         } else {
             std::free(data);
         }
-#endif
     }
 
     Block(const Block&) = delete;
@@ -311,11 +285,7 @@ void KeepVulkanDriversLoaded() {
 }
 
 void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 struct Totals {
@@ -828,19 +798,12 @@ void OversizedRecordKeepsTheJournal() {
 }
 
 std::uint64_t PeakResidentBytes() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS counters{};
-    counters.cb = sizeof(counters);
-    Require(K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)) != 0, "the process memory counters could not be read");
-    return static_cast<std::uint64_t>(counters.PeakWorkingSetSize);
-#else
     rusage usage{};
     Require(getrusage(RUSAGE_SELF, &usage) == 0, "the process resource usage could not be read");
 #ifdef __APPLE__
     return static_cast<std::uint64_t>(usage.ru_maxrss);
 #else
     return static_cast<std::uint64_t>(usage.ru_maxrss) * 1024u;
-#endif
 #endif
 }
 

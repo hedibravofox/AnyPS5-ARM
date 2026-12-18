@@ -5,11 +5,7 @@
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "tests/TemporaryFile.hpp"
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -597,13 +593,8 @@ public:
         std::fflush(stderr);
         file = TemporaryFile::Open();
         Require(file != nullptr, "cannot open stderr capture");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        Require(saved >= 0 && _dup2(_fileno(file), _fileno(stderr)) == 0, "cannot redirect stderr");
-#else
         saved = dup(fileno(stderr));
         Require(saved >= 0 && dup2(fileno(file), fileno(stderr)) >= 0, "cannot redirect stderr");
-#endif
     }
 
     ~StderrCapture() {
@@ -612,13 +603,8 @@ public:
 
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         std::array<char, 4096> buffer{};

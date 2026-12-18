@@ -11,14 +11,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "FixtureDeviceSelection.hpp"
 #include <SDL_loadso.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -93,9 +86,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL CountingDeviceProc(VkDevice device, con
 class Device {
 public:
     Device() {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");
@@ -203,10 +194,6 @@ private:
 class WatchedBlock {
 public:
     WatchedBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, BlockBytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -217,20 +204,14 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
         }
-#endif
         Require(block != nullptr, "depth plane guest layers: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
 
     ~WatchedBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, BlockBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, BlockBytes);
-#else
         munmap(block, BlockBytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, BlockBytes);
-#endif
     }
 
     WatchedBlock(const WatchedBlock&) = delete;
@@ -246,9 +227,6 @@ private:
 class SparseLayers {
 public:
     SparseLayers() {
-#ifdef _WIN32
-        memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(GuestArena::GuestArenaHighestFree_nid_no_patch(BlockBytes, 65536), BlockBytes, 65536));
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* raw = mmap(nullptr, BlockBytes + alignment, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(raw != MAP_FAILED, "cannot reserve sparse depth layers");
@@ -257,39 +235,24 @@ public:
         if (aligned != begin) munmap(raw, aligned - begin);
         if (aligned + BlockBytes != begin + BlockBytes + alignment) munmap(reinterpret_cast<void*>(aligned + BlockBytes), begin + alignment - aligned);
         memory = reinterpret_cast<std::uint8_t*>(aligned);
-#endif
         Require(memory != nullptr, "cannot reserve sparse depth layers");
     }
 
     ~SparseLayers() {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(memory, BlockBytes);
-        GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address(), BlockBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(memory, BlockBytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, BlockBytes);
         munmap(memory, BlockBytes);
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address(), BlockBytes);
-#endif
     }
 
     void Commit(std::size_t offset, std::size_t bytes) {
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(memory + offset, bytes, PAGE_READWRITE, 65536);
-#else
         Require(mmap(memory + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot commit sparse depth layer pages");
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory + offset, bytes);
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address() + offset, bytes);
     }
 
     void DecommitGuestLayer() {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(memory + LayerBytes, LayerBytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory + LayerBytes, LayerBytes);
         Require(mmap(memory + LayerBytes, LayerBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot decommit sparse depth layer pages");
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address() + LayerBytes, LayerBytes);
     }
 
@@ -676,11 +639,7 @@ void RunCubeArrayGather(const Context& base, const WatchedBlock& block) {
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_DEPTH_PLANE_COPY_MIB", "1");
-#else
         setenv("APS5_DEPTH_PLANE_COPY_MIB", "1", 1);
-#endif
         if (!AgcDriver::GuestMemory::WriteWatched()) {
             std::puts("skipped, guest memory has no write watch");
             return Skipped;

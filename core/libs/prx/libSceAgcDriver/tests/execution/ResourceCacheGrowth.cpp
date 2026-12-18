@@ -6,14 +6,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -46,10 +39,6 @@ constexpr std::array<std::uint32_t, 7> StoreCode{0xf4080100u, 0xfa000000u, 0xbf8
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, BlockBytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -60,7 +49,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
         }
-#endif
         Require(block != nullptr, "resource cache growth: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
@@ -148,11 +136,7 @@ void BoundComesBackDown(const GuestBlock& block) {
 }
 
 void UseTheResourceCacheOnEveryDispatch() {
-#ifdef _WIN32
-    _putenv_s("APS5_NO_DISPATCH_RECIPE", "1");
-#else
     setenv("APS5_NO_DISPATCH_RECIPE", "1", 1);
-#endif
 }
 
 }

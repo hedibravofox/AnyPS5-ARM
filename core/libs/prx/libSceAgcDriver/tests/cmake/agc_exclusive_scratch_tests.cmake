@@ -5,7 +5,6 @@ target_include_directories(agc_exclusive_scratch_tests PRIVATE
 )
 target_link_libraries(agc_exclusive_scratch_tests PRIVATE shader_recompiler_agc_driver libc)
 set_target_properties(agc_exclusive_scratch_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_exclusive_scratch_tests)
 
 if(BUILD_TESTING)
     agc_add_default_test(agc_exclusive_scratch_tests)

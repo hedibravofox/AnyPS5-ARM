@@ -5,14 +5,7 @@
 #include "VulkanTestDevice.hpp"
 #include "FixtureDeviceSelection.hpp"
 #include <SDL_loadso.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -40,9 +33,7 @@ constexpr std::array<std::uint32_t, 3> Patterns{0x11223344u, 0x8899aabbu, 0x5566
 class Device {
 public:
     Device() {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");
@@ -138,22 +129,14 @@ private:
 class GuestPages {
 public:
     explicit GuestPages(bool committed) {
-#ifdef _WIN32
-        memory = static_cast<std::byte*>(VirtualAlloc(nullptr, ReservedBytes, MEM_RESERVE, PAGE_NOACCESS));
-#else
         const auto block = mmap(nullptr, ReservedBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (block != MAP_FAILED) memory = static_cast<std::byte*>(block);
-#endif
         Require(memory != nullptr, "cannot reserve sparse guest pages");
         try {
             for (std::size_t page = 0; page < Patterns.size(); ++page) {
                 if (page == 1 && !committed) continue;
                 auto* begin = memory + page * PageBytes;
-#ifdef _WIN32
-                Require(VirtualAlloc(begin, PageBytes, MEM_COMMIT, PAGE_READWRITE) == begin, "cannot commit sparse guest page");
-#else
                 Require(mprotect(begin, PageBytes, PROT_READ | PROT_WRITE) == 0, "cannot commit sparse guest page");
-#endif
                 for (std::size_t offset = 0; offset < PageBytes; offset += sizeof(std::uint32_t)) std::memcpy(begin + offset, &Patterns[page], sizeof(std::uint32_t));
             }
         } catch (...) {
@@ -169,11 +152,7 @@ public:
 
 private:
     void release() noexcept {
-#ifdef _WIN32
-        if (memory != nullptr) VirtualFree(memory, 0, MEM_RELEASE);
-#else
         if (memory != nullptr) munmap(memory, ReservedBytes);
-#endif
         memory = nullptr;
     }
 

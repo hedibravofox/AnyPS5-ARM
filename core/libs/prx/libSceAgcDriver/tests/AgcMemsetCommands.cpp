@@ -11,15 +11,8 @@
 #include <span>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -85,19 +78,11 @@ void boundaries() {
 }
 
 std::byte* ReadableThenUnmapped(std::size_t& pageSize) {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    pageSize = info.dwPageSize;
-    auto* pages = static_cast<std::byte*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE, PAGE_NOACCESS));
-    check(pages != nullptr && VirtualAlloc(pages, pageSize, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot map the guard pages");
-#else
     pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapping = mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     check(mapping != MAP_FAILED, "cannot map the guard pages");
     auto* pages = static_cast<std::byte*>(mapping);
     check(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0, "cannot protect the guard page");
-#endif
     return pages;
 }
 

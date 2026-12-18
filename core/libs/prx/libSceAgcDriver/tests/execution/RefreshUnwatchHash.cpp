@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -92,10 +85,6 @@ void Store(const void* texels) {
 class WatchedBlock {
 public:
     explicit WatchedBlock(std::size_t size) : bytes(size) {
-#ifdef _WIN32
-        data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block));
-        if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-#else
         void* mapped = mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -105,20 +94,14 @@ public:
             data = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(data, bytes);
         }
-#endif
         Require(data != nullptr, "refresh unwatch hash: cannot allocate a watched block");
         GuestAllocations::Mutation().Add(data, bytes, true, true, true);
     }
 
     ~WatchedBlock() {
         GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-#else
         munmap(data, bytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
-#endif
     }
 
     WatchedBlock(const WatchedBlock&) = delete;

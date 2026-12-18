@@ -9,12 +9,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -262,11 +256,7 @@ AgcDriver::Graphics::ColorTarget Target(std::byte* memory) {
 class GuestSurface {
 public:
     explicit GuestSurface(std::size_t bytes) {
-#ifdef _WIN32
-        block = static_cast<std::byte*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::byte*>(std::aligned_alloc(65536, bytes));
-#endif
         Require(block != nullptr, "cannot allocate the color target");
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);
         std::memset(block, Kept, bytes);
@@ -274,11 +264,7 @@ public:
 
     ~GuestSurface() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestSurface(const GuestSurface&) = delete;

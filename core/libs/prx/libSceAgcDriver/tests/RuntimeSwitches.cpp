@@ -17,12 +17,8 @@ void Require(bool condition, const std::string& message) {
 }
 
 void SetEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value != nullptr ? value : "");
-#else
     if (value != nullptr) setenv(name, value, 1);
     else unsetenv(name);
-#endif
 }
 
 std::string Refusal(const char* ab, const char* start = "", const char* settle = "") {

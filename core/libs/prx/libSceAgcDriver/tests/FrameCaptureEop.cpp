@@ -30,12 +30,7 @@
 #include <utility>
 #include <vector>
 #include "tests/TemporaryFile.hpp"
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace AgcDriver::DriverDetail {
 
@@ -174,21 +169,13 @@ void submitRewindFrame(std::byte* block, std::size_t frame, const Output& output
 }
 
 std::filesystem::path captureDirectory() {
-#ifdef _WIN32
-    const wchar_t* directory = _wgetenv(L"APS5_FRAME_CAPTURE");
-#else
     const char* directory = std::getenv("APS5_FRAME_CAPTURE");
-#endif
     check(directory != nullptr && *directory != 0, "APS5_FRAME_CAPTURE is not set");
     return directory;
 }
 
 std::filesystem::path triggerPath() {
-#ifdef _WIN32
-    const wchar_t* trigger = _wgetenv(L"APS5_FRAME_CAPTURE_TRIGGER");
-#else
     const char* trigger = std::getenv("APS5_FRAME_CAPTURE_TRIGGER");
-#endif
     return trigger == nullptr ? std::filesystem::path() : std::filesystem::path(trigger);
 }
 
@@ -565,13 +552,8 @@ std::string capturedStandardError(Function function) {
     std::fflush(stderr);
     std::FILE* const captured = TemporaryFile::Open();
     check(captured != nullptr, "could not open a temporary file for standard error");
-#ifdef _WIN32
-    const int saved = ::_dup(::_fileno(stderr));
-    check(saved >= 0 && ::_dup2(::_fileno(captured), ::_fileno(stderr)) == 0, "could not redirect standard error");
-#else
     const int saved = ::dup(::fileno(stderr));
     check(saved >= 0 && ::dup2(::fileno(captured), ::fileno(stderr)) == ::fileno(stderr), "could not redirect standard error");
-#endif
     std::exception_ptr failure;
     try {
         function();
@@ -579,11 +561,7 @@ std::string capturedStandardError(Function function) {
         failure = std::current_exception();
     }
     std::fflush(stderr);
-#ifdef _WIN32
-    const bool restored = ::_dup2(saved, ::_fileno(stderr)) == 0 && ::_close(saved) == 0;
-#else
     const bool restored = ::dup2(saved, ::fileno(stderr)) == ::fileno(stderr) && ::close(saved) == 0;
-#endif
     std::rewind(captured);
     std::string text;
     char buffer[4096];

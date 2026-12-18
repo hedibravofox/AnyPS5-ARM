@@ -4,12 +4,6 @@
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ExecutionHelpers.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -74,11 +68,7 @@ struct Row {
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, GuestBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(GuestBytes, GuestBytes));
-#endif
         Require(block != nullptr, "flat apertures: cannot allocate the guest block");
         std::memset(block, 0, GuestBytes);
         GuestAllocations::Mutation().Add(block, GuestBytes, true, true, true);

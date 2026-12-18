@@ -5,12 +5,8 @@
 #include <cstdlib>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestPtr.hpp"
@@ -40,13 +36,8 @@ struct ScopedHostWriteHook {
 };
 
 VideoOutColorSpaceConversionSettings* AllocateSettings() {
-#ifdef _WIN32
-    void* memory = VirtualAlloc(nullptr, sizeof(VideoOutColorSpaceConversionSettings), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    return static_cast<VideoOutColorSpaceConversionSettings*>(memory);
-#else
     void* memory = mmap(nullptr, sizeof(VideoOutColorSpaceConversionSettings), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return memory == MAP_FAILED ? nullptr : static_cast<VideoOutColorSpaceConversionSettings*>(memory);
-#endif
 }
 
 void Require(bool condition, const char* message) {

@@ -1,11 +1,7 @@
 #include "prx/libSceGLSlimVSH/libSceGLSlimVSH.hpp"
 #include <cstdio>
 #include <cstdlib>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -36,11 +32,7 @@ int main() {
     Require(eglQuerySurface_nid_postfix(display, surface, 0x3028, nullptr) == 0);
     Require(eglGetError_nid_postfix() == 0x300c);
 
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY);
-#else
     void* page = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-#endif
     Require(page != nullptr);
     value = -1;
     Require(eglQuerySurface_nid_postfix(display, surface, 0x3057, static_cast<EGLint*>(page)) == 0);
@@ -61,10 +53,6 @@ int main() {
     Require(eglInitialize_nid_postfix(display, &major, static_cast<EGLint*>(page)) == 0);
     Require(eglGetError_nid_postfix() == 0x300c);
 
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, 4096);
-#endif
     return 0;
 }

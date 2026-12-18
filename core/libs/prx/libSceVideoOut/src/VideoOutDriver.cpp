@@ -431,10 +431,6 @@ VideoOutDriver::VideoOutDriver() {
     OnMainThread([] {
         SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
         SDL_SetHint(SDL_HINT_IME_SUPPORT_EXTENDED_TEXT, "1");
-#ifdef _WIN32
-        SDL_SetHintWithPriority(SDL_HINT_DIRECTINPUT_ENABLED, "0", SDL_HINT_DEFAULT);
-        if (std::getenv("APS5_NO_WGI") != nullptr) SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_WGI, "0", SDL_HINT_DEFAULT);
-#endif
 #ifdef __linux__
         if (HeadlessMode()) SDL_setenv("SDL_VIDEODRIVER", "offscreen", 1);
         else SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");

@@ -10,12 +10,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -210,11 +204,7 @@ AllocationCounts ReferenceStorageChurn() {
 std::filesystem::path TraceDirectory() {
     const auto directory = std::filesystem::temp_directory_path() / ("aps5-device-allocations-" + std::to_string(Clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(directory);
-#ifdef _WIN32
-    Check(_wputenv_s(L"APS5_TRACE_DIR", directory.c_str()) == 0, "could not set the trace directory");
-#else
     Check(setenv("APS5_TRACE_DIR", directory.c_str(), 1) == 0, "could not set the trace directory");
-#endif
     return directory;
 }
 
@@ -237,11 +227,7 @@ int Unrecorded() {
 class GuestBlock {
 public:
     explicit GuestBlock(std::uint64_t size) : bytes(size) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(64 * KiB, bytes));
-#endif
         Check(block != nullptr, "cannot allocate a guest block");
         std::memset(block, 0, bytes);
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);
@@ -249,11 +235,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -351,11 +333,7 @@ int Window() {
 }
 
 std::uint32_t* NewBlock() {
-#ifdef _WIN32
-    auto* block = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* block = static_cast<std::uint32_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
     Check(block != nullptr, "cannot allocate a staged block");
     std::memset(block, 0, BlockBytes);
     GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);

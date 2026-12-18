@@ -39,12 +39,6 @@ int run(int argc, TChar** argv) {
 
 }
 
-#ifdef _WIN32
-int wmain(int argc, wchar_t** argv) {
-    return run(argc, argv);
-}
-#else
 int main(int argc, char** argv) {
     return run(argc, argv);
 }
-#endif

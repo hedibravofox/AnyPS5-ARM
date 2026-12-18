@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ImageTableAbi.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -49,10 +42,6 @@ constexpr std::size_t AllocationBytes = 2 * BlockBytes;
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t bytes = AllocationBytes) : bytes(bytes) {
-#ifdef _WIN32
-        data = GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes);
-        if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-#else
         void* mapped = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -62,7 +51,6 @@ public:
             data = reinterpret_cast<void*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(data, bytes);
         }
-#endif
         Require(data != nullptr, "cannot allocate tracked image memory");
         std::memset(data, 0, bytes);
         GuestAllocations::Mutation().Add(data, bytes, true, true, true);
@@ -70,13 +58,8 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         munmap(data, bytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

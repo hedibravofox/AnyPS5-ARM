@@ -10,14 +10,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -106,10 +99,6 @@ void Forms(AgcDriver::VulkanDevice& device) {
 
 std::span<std::uint32_t> GuestOutput() {
     std::uint8_t* block = nullptr;
-#ifdef _WIN32
-    block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
-    if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
     constexpr std::uintptr_t alignment = 65536;
     void* mapped = mmap(nullptr, BlockBytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapped != MAP_FAILED) {
@@ -120,7 +109,6 @@ std::span<std::uint32_t> GuestOutput() {
         block = reinterpret_cast<std::uint8_t*>(aligned);
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
     }
-#endif
     Require(block != nullptr, "cannot allocate the guest block for the output");
     GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     return {reinterpret_cast<std::uint32_t*>(block), OutputWords};
@@ -211,13 +199,8 @@ void Dispatches() {
 }
 
 void Oversized() {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_SKIP_REFUSED_DISPATCHES", "1") == 0, "cannot set APS5_SKIP_REFUSED_DISPATCHES");
-    Require(_putenv_s("APS5_MAX_COMPUTE_SPIRV_WORDS", "1") == 0, "cannot set APS5_MAX_COMPUTE_SPIRV_WORDS");
-#else
     Require(setenv("APS5_SKIP_REFUSED_DISPATCHES", "1", 1) == 0, "cannot set APS5_SKIP_REFUSED_DISPATCHES");
     Require(setenv("APS5_MAX_COMPUTE_SPIRV_WORDS", "1", 1) == 0, "cannot set APS5_MAX_COMPUTE_SPIRV_WORDS");
-#endif
     Require(AgcDriver::DriverDetail::SkipRefusedDispatches() && AgcDriver::DriverDetail::MaxComputeSpirvWords() == 1u, "the oversized check runs with an earlier APS5_MAX_COMPUTE_SPIRV_WORDS");
     auto output = GuestOutput();
     AgcDriver::Graphics::RuntimeSwitches::Assign(RuntimeSwitch::WindowSelects, false);

@@ -9,12 +9,7 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -113,7 +108,6 @@ void testInvalidPlan(const std::filesystem::path& root) {
     checkThrows([&] { AgcDriverTools::FilterFrameCapture(source, existing, alias); }, "filtering overwrote an existing destination");
 }
 
-#ifndef _WIN32
 void testDanglingSymlinkDestination(const std::filesystem::path& root) {
     const auto source = root / "source";
     const auto destination = root / "dangling-output";
@@ -127,7 +121,6 @@ void testDanglingSymlinkDestination(const std::filesystem::path& root) {
     check(!error && status.type() == std::filesystem::file_type::symlink, "filtering removed a pre-existing dangling output symlink");
     check(!std::filesystem::exists(missingTarget), "filtering created the dangling symlink target");
 }
-#endif
 
 void testPlanReader(const std::filesystem::path& root) {
     const auto path = root / "capture.plan";
@@ -344,9 +337,7 @@ int main() {
     testCallFilter(root);
     testChunkFilter(root);
     testInvalidPlan(root);
-#ifndef _WIN32
     testDanglingSymlinkDestination(root);
-#endif
     testPlanReader(root);
     std::filesystem::remove_all(root);
     std::puts("frame capture filter tests passed");

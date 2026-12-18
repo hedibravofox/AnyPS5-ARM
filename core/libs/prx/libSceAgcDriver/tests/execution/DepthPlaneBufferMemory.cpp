@@ -6,14 +6,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "DepthFastClearHarness.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -46,10 +39,6 @@ constexpr std::uint32_t LoadThreads = 32;
 constexpr std::size_t ColorBytes = static_cast<std::size_t>(Width) * Height * 4u;
 
 void* AllocateWatched(std::size_t bytes) {
-#ifdef _WIN32
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block);
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
     void* raw = mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(raw != MAP_FAILED, "cannot map the depth plane block");
     const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -58,7 +47,6 @@ void* AllocateWatched(std::size_t bytes) {
     if (aligned + bytes != begin + bytes + Block) munmap(reinterpret_cast<void*>(aligned + bytes), begin + Block - aligned);
     void* block = reinterpret_cast<void*>(aligned);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-#endif
     GuestAllocations::Mutation().Add(block, bytes, true, true, true);
     return block;
 }

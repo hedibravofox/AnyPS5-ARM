@@ -8,13 +8,9 @@ target_include_directories(agc_memory_budget_tests PRIVATE
 )
 target_link_libraries(agc_memory_budget_tests PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_memory_budget_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_memory_budget_tests)
 
 set(agcMemoryBudgetEnvironment
         "APS5_TEXTURE_CACHE_MIB=unset:" "APS5_TEXTURE_BUDGET_DEMAND=unset:" "APS5_STAGING_POOL_MIB=unset:" "APS5_UNIT_SHADOW_MIB=unset:")
-if(WIN32)
-    list(APPEND agcMemoryBudgetEnvironment "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-endif()
 
 add_test(NAME agc_memory_budget COMMAND agc_memory_budget_tests)
 set_tests_properties(agc_memory_budget PROPERTIES TIMEOUT 30

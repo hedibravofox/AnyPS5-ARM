@@ -12,12 +12,6 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #ifdef __linux__
 #include <dirent.h>
 #include <execinfo.h>
@@ -88,12 +82,8 @@ public:
     GuestBlock() {
         block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
         if (block != nullptr) {
-#ifdef _WIN32
-            GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
             GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, 0x04, BlockBytes);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
-#endif
         }
         Require(block != nullptr, "image table cache bounds: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -523,33 +513,11 @@ void VouchUnderQueuedDraws(const GuestBlock& block) {
 }
 
 void SetBudgets() {
-#ifdef _WIN32
-    _putenv_s("APS5_RESOURCE_CACHE_TABLE_ELEMENTS", "8192");
-    _putenv_s("APS5_DISPATCH_CACHE_BYTES", "16777216");
-    _putenv_s("APS5_DRAW_CACHE_BYTES", "16777216");
-#else
     setenv("APS5_RESOURCE_CACHE_TABLE_ELEMENTS", "8192", 1);
     setenv("APS5_DISPATCH_CACHE_BYTES", "16777216", 1);
     setenv("APS5_DRAW_CACHE_BYTES", "16777216", 1);
-#endif
 }
 
-#ifdef _WIN32
-bool WindowsImportsStayWatchedThroughReads(const AgcDriver::Graphics::Context& context) {
-    if (context.hostImportAlignment == 0) return true;
-    const auto probe = AgcDriver::Graphics::ProbeImportWriteProtection(context);
-    if (probe.failure == nullptr && probe.writtenAfterSubmit == 0) return true;
-    if (probe.failure != nullptr) {
-        std::printf("skipped, the host import probe failed at %s (%d)\n", probe.failure, static_cast<int>(probe.result));
-    } else {
-        std::printf(
-            "skipped, host imports on this device report %u of %u pages written at the import and "
-            "%u after a GPU read, so a watched imported table cannot be vouched for\n",
-            probe.writtenAtImport, probe.pages, probe.writtenAfterSubmit);
-    }
-    return false;
-}
-#else
 bool ImportsStayWatchedThroughReads(const AgcDriver::Graphics::Context& context) {
     if (context.hostImportAlignment == 0) return true;
     const auto probe = AgcDriver::Graphics::ProbeImportWriteProtection(context);
@@ -558,7 +526,6 @@ bool ImportsStayWatchedThroughReads(const AgcDriver::Graphics::Context& context)
     else std::printf("skipped, the device reports %u of %u host-imported pages written after a GPU read, so a watched imported table cannot be vouched for\n", probe.writtenAfterSubmit, probe.pages);
     return false;
 }
-#endif
 
 }
 
@@ -570,12 +537,7 @@ int main(int argc, char** argv) {
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
-#ifdef _WIN32
-            if (argc == 2 && std::string(argv[1]) == "--vouched-lookups" &&
-                !WindowsImportsStayWatchedThroughReads(device->graphicsContext())) return VulkanTestSkipped;
-#else
             if (argc == 2 && std::string(argv[1]) == "--vouched-lookups" && !ImportsStayWatchedThroughReads(device->graphicsContext())) return VulkanTestSkipped;
-#endif
         }
         GuestBlock block;
         Prepare(block);

@@ -238,11 +238,7 @@ void Check(const std::function<bool(std::uint32_t, std::uint32_t)>& drawn, const
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_PROFILE_DRAW", "1");
-#else
         setenv("APS5_PROFILE_DRAW", "1", 1);
-#endif
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const VkStencilOpState replace{VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xffu, 0xffu, Reference};

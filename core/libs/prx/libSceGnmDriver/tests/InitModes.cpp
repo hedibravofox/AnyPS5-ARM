@@ -12,11 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -24,23 +20,13 @@ class StraddlingBuffer {
 public:
     static constexpr std::size_t Half = 0x10000;
     StraddlingBuffer() {
-#ifdef _WIN32
-        base_ = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, Half * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        DWORD previous = 0;
-        if (!base_ || !VirtualProtect(base_ + Half, Half, PAGE_NOACCESS, &previous)) throw std::runtime_error("could not map a straddling buffer");
-#else
         void* mapped = mmap(nullptr, Half * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped == MAP_FAILED) throw std::runtime_error("could not map a straddling buffer");
         base_ = static_cast<std::uint8_t*>(mapped);
         if (mprotect(base_ + Half, Half, PROT_NONE) != 0) throw std::runtime_error("could not protect a straddling buffer");
-#endif
     }
     ~StraddlingBuffer() {
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, Half * 2);
-#endif
     }
     StraddlingBuffer(const StraddlingBuffer&) = delete;
     StraddlingBuffer& operator=(const StraddlingBuffer&) = delete;
@@ -183,11 +169,7 @@ void TestQueries(bool neo) {
 
 int RunSelf(const std::filesystem::path& program, const char* mode) {
     const std::string arguments = "\"" + program.string() + "\" " + mode;
-#ifdef _WIN32
-    return std::system(("\"" + arguments + "\"").c_str());
-#else
     return std::system(arguments.c_str());
-#endif
 }
 
 }

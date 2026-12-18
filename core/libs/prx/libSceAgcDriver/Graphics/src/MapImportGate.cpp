@@ -85,11 +85,7 @@ void Backoff(std::uint32_t round) {
         return;
     }
     const auto shift = std::min<std::uint32_t>(round - 16, 6);
-#ifdef _WIN32
-    PreciseSleepUs(16u << shift);
-#else
     std::this_thread::sleep_for(std::chrono::microseconds(16u << shift));
-#endif
 }
 
 }

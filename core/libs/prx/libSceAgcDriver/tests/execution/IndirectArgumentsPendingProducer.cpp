@@ -7,12 +7,6 @@
 #include "prx/libSceAgcDriver/Submit/include/Acb.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -160,9 +154,7 @@ ShaderRecompiler::RecompileResult Recompile(AgcDriver::VulkanDevice& device, Slo
 class ProducerSubmissionGate {
 public:
     explicit ProducerSubmissionGate(AgcDriver::VulkanDevice& device) : device(device) {
-#ifdef _WIN32
-        constexpr const char* libraryName = "vulkan-1.dll";
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         constexpr const char* libraryName = "libvulkan.1.dylib";
 #else
         constexpr const char* libraryName = "libvulkan.so.1";
@@ -351,11 +343,7 @@ int main(int argc, char** argv) {
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         device.reset();
-#ifdef _WIN32
-        auto* block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, GuestBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         auto* block = static_cast<std::uint8_t*>(std::aligned_alloc(GuestBytes, GuestBytes));
-#endif
         Require(block != nullptr, "cannot allocate guest memory");
         GuestAllocations::Mutation().Add(block, GuestBytes, true, true, true);
         auto* slots = new (block) Slot[Variants.size()];

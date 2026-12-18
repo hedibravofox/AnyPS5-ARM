@@ -229,14 +229,7 @@ void Driver::run(std::uint32_t id) noexcept {
                     return idleStore && id == 0 && Graphics::StorageTexture::AnyPending() && allQueuesIdle() && !completionsPending();
                 };
                 const auto poll = [&](const auto& done) {
-#ifdef _WIN32
-                    lock.unlock();
-                    PollSleep();
-                    lock.lock();
-                    return done();
-#else
                     return changed.wait_for(lock, std::chrono::milliseconds(1), done);
-#endif
                 };
 
                 bool resumeIdleStore = false;

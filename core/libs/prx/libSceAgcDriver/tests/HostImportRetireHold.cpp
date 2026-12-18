@@ -3,9 +3,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -228,11 +225,7 @@ struct Heap {
     bool second = false;
 
     Heap() {
-#ifdef _WIN32
-        base = static_cast<std::byte*>(VirtualAlloc(nullptr, 4 * RangeBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         base = static_cast<std::byte*>(std::aligned_alloc(Alignment, 4 * RangeBytes));
-#endif
         if (base == nullptr) throw std::runtime_error("cannot allocate the test heap");
         GuestAllocations::Mutation mutation;
         mutation.Add(base, RangeBytes, true, true, true);
@@ -256,11 +249,7 @@ struct Heap {
             if (first) mutation.Remove(base);
         } catch (...) {
         }
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         std::free(base);
-#endif
     }
 };
 
@@ -572,12 +561,8 @@ void ParkedImportsStayPinned() {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_RELEASE_ON_UNLOCK", "1");
-#else
     setenv("APS5_RELEASE_ON_UNLOCK", "1", 1);
     setenv("APS5_WRITE_WATCH_IMPORTS", "unwatch", 1);
-#endif
     try {
         WindowPromotionOutlivesTheHold();
         IdleRetireOutlivesTheHold();

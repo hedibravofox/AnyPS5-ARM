@@ -5,98 +5,11 @@
 #include <exception>
 #include <stdexcept>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace AgcDriver {
 
 namespace {
 
-#ifdef _WIN32
-
-constexpr UINT Latin1Codepage = 28591;
-
-struct Decoded {
-    std::wstring text;
-    UINT codepage;
-};
-
-std::wstring decodeWide(const std::string& text, const UINT codepage) {
-    if (text.empty()) return {};
-    const auto flags = codepage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
-    const auto count = ::MultiByteToWideChar(codepage, flags, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (count <= 0) return {};
-    std::wstring out(static_cast<std::size_t>(count), L'\0');
-    ::MultiByteToWideChar(codepage, flags, text.data(), static_cast<int>(text.size()), out.data(), count);
-    return out;
-}
-
-std::string encodeNarrow(const std::wstring& text, const UINT codepage) {
-    if (text.empty()) return {};
-    const int count = ::WideCharToMultiByte(codepage, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-    if (count <= 0) return {};
-    std::string out(static_cast<std::size_t>(count), '\0');
-    ::WideCharToMultiByte(codepage, 0, text.data(), static_cast<int>(text.size()), out.data(), count, nullptr, nullptr);
-    return out;
-}
-
-Decoded decodeText(const std::string& text) {
-    if (text.empty()) return {{}, CP_UTF8};
-    const UINT codepages[] = {CP_UTF8, CP_ACP};
-    for (const auto codepage : codepages) {
-        auto wide = decodeWide(text, codepage);
-        if (!wide.empty() && encodeNarrow(wide, codepage) == text) return {std::move(wide), codepage};
-    }
-    return {decodeWide(text, Latin1Codepage), Latin1Codepage};
-}
-
-bool nameCharacter(wchar_t value) {
-    if (value == L'_') return true;
-    if (value < 0x80) return std::isalnum(static_cast<unsigned char>(value)) != 0;
-    WORD type = 0;
-    if (!::GetStringTypeW(CT_CTYPE1, &value, 1, &type)) return false;
-    return (type & (C1_ALPHA | C1_DIGIT)) != 0;
-}
-
-std::size_t findWideName(const std::wstring& text, const std::wstring& name, std::size_t cursor) {
-    for (std::size_t at = cursor; at + name.size() <= text.size(); ++at)
-        if (::CompareStringOrdinal(text.c_str() + at, static_cast<int>(name.size()), name.c_str(), static_cast<int>(name.size()), TRUE) == CSTR_EQUAL) return at;
-    return std::wstring::npos;
-}
-
-std::wstring replaceNames(std::wstring text, const std::vector<std::string>& names, const UINT codepage) {
-    for (const auto& name : names) {
-        if (name.empty()) continue;
-        const auto decoded = decodeWide(name, codepage);
-        if (decoded.empty()) continue;
-        std::wstring result;
-        std::size_t cursor = 0;
-        for (;;) {
-            const auto found = findWideName(text, decoded, cursor);
-            if (found == std::wstring::npos) break;
-            const auto end = found + decoded.size();
-            const bool before = found == 0 || !nameCharacter(text[found - 1]);
-            const bool after = end == text.size() || !nameCharacter(text[end]);
-            result.append(text, cursor, found - cursor);
-            if (before && after) result += L"<redacted>";
-            else result.append(text, found, decoded.size());
-            cursor = end;
-        }
-        result.append(text, cursor, std::wstring::npos);
-        text = std::move(result);
-    }
-    return text;
-}
-
-std::string replaceNames(std::string text, const std::vector<std::string>& names) {
-    const auto decoded = decodeText(text);
-    const auto encoded = encodeNarrow(replaceNames(decoded.text, names, decoded.codepage), decoded.codepage);
-    if (encoded.empty() && !text.empty()) return text;
-    return encoded;
-}
-
-#else
 
 bool nameCharacter(unsigned char value) {
     return std::isalnum(value) != 0 || value == '_';
@@ -128,7 +41,6 @@ std::string replaceNames(std::string text, const std::vector<std::string>& names
     return text;
 }
 
-#endif
 
 bool hardwareAddress(const std::string& token) {
     if (token.size() != 17) return false;
@@ -275,25 +187,6 @@ HostShaderCacheFacts MeasureShaderCache(const std::filesystem::path& directory) 
     if (!facts.present) return facts;
     std::uint64_t bytes = 0;
     std::uint64_t entries = 0;
-#ifdef _WIN32
-    std::vector<std::filesystem::path> pending{directory};
-    while (!pending.empty() && entries <= MaxCacheEntries) {
-        const auto current = std::move(pending.back());
-        pending.pop_back();
-        WIN32_FIND_DATAW data{};
-        const HANDLE find = ::FindFirstFileExW((current / L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-        if (find == INVALID_HANDLE_VALUE) continue;
-        do {
-            const std::wstring_view name(data.cFileName);
-            if (name == L"." || name == L"..") continue;
-            if (++entries > MaxCacheEntries) break;
-            if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue;
-            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) pending.push_back(current / name);
-            else bytes += (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32u) | data.nFileSizeLow;
-        } while (::FindNextFileW(find, &data));
-        ::FindClose(find);
-    }
-#else
     std::filesystem::recursive_directory_iterator walk(directory, std::filesystem::directory_options::skip_permission_denied, error);
     for (; !error && walk != std::filesystem::recursive_directory_iterator(); walk.increment(error)) {
         if (++entries > MaxCacheEntries) break;
@@ -303,7 +196,6 @@ HostShaderCacheFacts MeasureShaderCache(const std::filesystem::path& directory) 
             if (!sizeError) bytes += size;
         }
     }
-#endif
     facts.sizeMiB = bytes / (1024 * 1024);
     return facts;
 }

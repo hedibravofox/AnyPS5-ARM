@@ -8,9 +8,6 @@
 #include <stdexcept>
 #include <system_error>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <cerrno>
 #include <sys/utsname.h>
 #ifdef __APPLE__
@@ -18,39 +15,22 @@
 #endif
 #include <unistd.h>
 extern char** environ;
-#endif
 
 namespace AgcDriver {
 
 namespace {
 
 std::string operatingSystem() {
-#ifdef _WIN32
-    using QueryVersion = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-    static const auto query = reinterpret_cast<QueryVersion>(reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")));
-    RTL_OSVERSIONINFOW version{};
-    version.dwOSVersionInfoSize = sizeof(version);
-    if (query == nullptr || query(&version) != 0) throw std::runtime_error("RtlGetVersion failed");
-    return "Windows " + std::to_string(version.dwMajorVersion) + "." + std::to_string(version.dwMinorVersion) + "." + std::to_string(version.dwBuildNumber);
-#else
     utsname name{};
     if (::uname(&name) != 0) throw std::system_error(errno, std::generic_category(), "uname");
     return std::string(name.sysname) + " " + name.release + " " + name.machine;
-#endif
 }
 
 std::uint64_t physicalMemoryMiB() {
-#ifdef _WIN32
-    MEMORYSTATUSEX status{};
-    status.dwLength = sizeof(status);
-    if (::GlobalMemoryStatusEx(&status) == 0) throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "GlobalMemoryStatusEx");
-    return status.ullTotalPhys / (1024 * 1024);
-#else
     const long pages = ::sysconf(_SC_PHYS_PAGES);
     const long size = ::sysconf(_SC_PAGE_SIZE);
     if (pages <= 0 || size <= 0) throw std::system_error(errno, std::generic_category(), "sysconf physical memory");
     return static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(size) / (1024 * 1024);
-#endif
 }
 
 std::string cpuModel() {
@@ -100,9 +80,7 @@ HostShaderCacheFacts shaderCache() {
 
 std::vector<std::string> environmentEntries() {
     std::vector<std::string> entries;
-#ifdef _WIN32
-    char** variables = _environ;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     // macOS declares no environ for libraries: the crt keeps it behind _NSGetEnviron.
     char** variables = *_NSGetEnviron();
 #else
@@ -118,16 +96,10 @@ std::string variable(const char* name) {
 }
 
 std::vector<std::string> redactions() {
-#ifdef _WIN32
-    const auto user = variable("USERNAME");
-    const auto host = variable("COMPUTERNAME");
-    const auto home = variable("USERPROFILE");
-#else
     const auto user = variable("USER").empty() ? variable("LOGNAME") : variable("USER");
     char buffer[256]{};
     const auto host = ::gethostname(buffer, sizeof buffer - 1) == 0 ? std::string(buffer) : std::string();
     const auto home = variable("HOME");
-#endif
     return HostRedactionNames(user, host, home);
 }
 

@@ -13,7 +13,6 @@ target_link_libraries(agc_driver_flip_tests PRIVATE
 )
 
 set_target_properties(agc_driver_flip_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_driver_flip_tests)
 
 if(BUILD_TESTING)
     agc_add_default_test(agc_driver_flip_tests)
@@ -24,8 +23,4 @@ if(BUILD_TESTING)
     set_tests_properties(agc_driver_worker_failure_log PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77 TIMEOUT 20)
     add_test(NAME agc_driver_flip_compute COMMAND agc_driver_flip_tests compute)
     set_tests_properties(agc_driver_flip_compute PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77)
-    if(WIN32)
-        set_tests_properties(agc_driver_flip_compute agc_driver_present_mode agc_driver_cpu_flip_ready_order agc_driver_worker_failure_log PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()

@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -72,14 +65,6 @@ std::array<std::uint32_t, 4> VertexBuffer(const void* data, std::uint32_t stride
 class GuestBuffer {
 public:
     explicit GuestBuffer(bool registered, std::size_t bytes = BufferBytes) : registered(registered), bytes(bytes), watched(registered && AgcDriver::GuestMemory::WriteWatched()) {
-#ifdef _WIN32
-        if (watched) {
-            block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-            if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-        } else {
-            block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         if (watched) {
             constexpr std::uintptr_t alignment = 65536;
             void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -93,7 +78,6 @@ public:
         } else {
             block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, bytes));
         }
-#endif
         Require(block != nullptr, "recorded kept bytes: cannot allocate a guest buffer");
         std::memset(block, 0, bytes);
         if (registered) GuestAllocations::Mutation().Add(block, bytes, true, true, true);
@@ -104,21 +88,12 @@ public:
             AgcDriver::Graphics::StorageTexture::FlushPending(AddressOf(block), bytes, nullptr, "test release");
             GuestAllocations::Mutation().Remove(block);
         }
-#ifdef _WIN32
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-        } else {
-            VirtualFree(block, 0, MEM_RELEASE);
-        }
-#else
         if (watched) {
             munmap(block, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, bytes);
         } else {
             std::free(block);
         }
-#endif
     }
 
     GuestBuffer(const GuestBuffer&) = delete;

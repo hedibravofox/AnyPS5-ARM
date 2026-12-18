@@ -27,22 +27,10 @@
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
-#ifndef _WIN32
 #include <unistd.h>
-#endif
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <pdh.h>
-#include <psapi.h>
-#else
 #include <sys/resource.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
-#endif
 #endif
 
 namespace AgcDriver {
@@ -633,12 +621,7 @@ std::optional<OverlayMemory> ReadVramBudget(const Graphics::Context& context) {
 }
 
 std::optional<std::uint64_t> ReadProcessPrivateBytes() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS_EX counters{};
-    counters.cb = sizeof(counters);
-    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)) == 0) return std::nullopt;
-    return static_cast<std::uint64_t>(counters.PrivateUsage);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     // The footprint Activity Monitor shows: the process's own resident and compressed memory.
     task_vm_info_data_t info{};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
@@ -676,33 +659,6 @@ std::optional<OverlayMemory> ParseCommitCharge(std::string_view meminfo) {
 }
 
 std::optional<OverlayMemory> ReadCommitCharge() {
-#ifdef _WIN32
-    struct CommitCounters {
-        PDH_HQUERY query = nullptr;
-        PDH_HCOUNTER committed = nullptr;
-        PDH_HCOUNTER limit = nullptr;
-        bool ready = PdhOpenQueryW(nullptr, 0, &query) == ERROR_SUCCESS
-            && PdhAddEnglishCounterW(query, L"\\Memory\\Committed Bytes", 0, &committed) == ERROR_SUCCESS
-            && PdhAddEnglishCounterW(query, L"\\Memory\\Commit Limit", 0, &limit) == ERROR_SUCCESS;
-    };
-    static CommitCounters counters;
-    static std::mutex mutex;
-    if (counters.ready) {
-        const std::lock_guard lock(mutex);
-        PDH_FMT_COUNTERVALUE committed{};
-        PDH_FMT_COUNTERVALUE limit{};
-        if (PdhCollectQueryData(counters.query) == ERROR_SUCCESS
-            && PdhGetFormattedCounterValue(counters.committed, PDH_FMT_LARGE, nullptr, &committed) == ERROR_SUCCESS
-            && PdhGetFormattedCounterValue(counters.limit, PDH_FMT_LARGE, nullptr, &limit) == ERROR_SUCCESS
-            && committed.largeValue > 0 && limit.largeValue > 0)
-            return OverlayMemory{static_cast<std::uint64_t>(committed.largeValue), static_cast<std::uint64_t>(limit.largeValue)};
-    }
-    PERFORMANCE_INFORMATION information{};
-    information.cb = sizeof(information);
-    if (K32GetPerformanceInfo(&information, sizeof(information)) == 0) return std::nullopt;
-    const auto page = static_cast<std::uint64_t>(information.PageSize);
-    return OverlayMemory{static_cast<std::uint64_t>(information.CommitTotal) * page, static_cast<std::uint64_t>(information.CommitLimit) * page};
-#else
     std::FILE* meminfo = std::fopen("/proc/meminfo", "r");
     if (meminfo == nullptr) return std::nullopt;
     std::string text;
@@ -710,34 +666,19 @@ std::optional<OverlayMemory> ReadCommitCharge() {
     for (std::size_t read = 0; (read = std::fread(block, 1, sizeof(block), meminfo)) != 0;) text.append(block, read);
     std::fclose(meminfo);
     return ParseCommitCharge(text);
-#endif
 }
 
 std::optional<std::uint64_t> ReadPageFaults() {
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS counters{};
-    counters.cb = sizeof(counters);
-    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)) == 0) return std::nullopt;
-    return static_cast<std::uint64_t>(counters.PageFaultCount);
-#else
     rusage usage{};
     if (getrusage(RUSAGE_SELF, &usage) != 0) return std::nullopt;
     return static_cast<std::uint64_t>(usage.ru_minflt) + static_cast<std::uint64_t>(usage.ru_majflt);
-#endif
 }
 
 std::optional<std::uint64_t> ReadPhysicalMemoryBytes() {
-#ifdef _WIN32
-    MEMORYSTATUSEX status{};
-    status.dwLength = sizeof(status);
-    if (::GlobalMemoryStatusEx(&status) == 0) return std::nullopt;
-    return static_cast<std::uint64_t>(status.ullTotalPhys);
-#else
     const auto pages = ::sysconf(_SC_PHYS_PAGES);
     const auto pageSize = ::sysconf(_SC_PAGESIZE);
     if (pages <= 0 || pageSize <= 0) return std::nullopt;
     return static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(pageSize);
-#endif
 }
 
 std::int32_t OverlayScale(VkExtent2D extent, const OverlayContent& content, std::int32_t requested) {

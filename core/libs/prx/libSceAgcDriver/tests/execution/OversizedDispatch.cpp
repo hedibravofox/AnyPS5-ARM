@@ -5,12 +5,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -53,11 +47,7 @@ constexpr std::array<std::uint32_t, 4> Pattern{0x11111111u, 0x22222222u, 0x33333
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t dwords) : Bytes(dwords * sizeof(std::uint32_t)) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, Bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(256, Bytes));
-#endif
         Require(block != nullptr, "oversized dispatch: cannot allocate the guest block");
         Clear();
         GuestAllocations::Mutation().Add(block, Bytes, true, true, true);
@@ -65,11 +55,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

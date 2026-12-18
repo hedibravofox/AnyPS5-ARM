@@ -46,11 +46,7 @@ void Hold(Gate& gate, std::uint64_t address, std::size_t bytes) {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "1");
-#else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
-#endif
     try {
         alignas(256) static std::array<std::uint64_t, 2> pending{};
         alignas(256) static std::array<std::uint64_t, 2> elsewhere{};

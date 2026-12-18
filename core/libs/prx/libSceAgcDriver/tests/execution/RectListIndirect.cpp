@@ -223,17 +223,9 @@ void IndirectRectListsDrawAsDirectOnes(bool indexedOnTheGpu) {
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_PROFILE_DRAW", "1");
-#else
         setenv("APS5_PROFILE_DRAW", "1", 1);
-#endif
 #ifndef ANYPS5_SETTLED_RECORDS
-#ifdef _WIN32
-        _putenv_s("APS5_NO_SETTLED_INDIRECT_READ", "1");
-#else
         setenv("APS5_NO_SETTLED_INDIRECT_READ", "1", 1);
-#endif
 #endif
         bool indexedOnTheGpu = true;
         {

@@ -12,22 +12,14 @@
 #include <mutex>
 #include <system_error>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <cerrno>
 #include <sys/utsname.h>
 #include <unistd.h>
-#endif
-#if defined(_MSC_VER) && !defined(__clang__)
-#include <intrin.h>
-#elif defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
 #endif
 
-#ifndef _WIN32
 extern char** environ;
-#endif
 
 namespace AgcDriver {
 
@@ -104,39 +96,18 @@ std::filesystem::path traceDirectory() {
 }
 
 std::uint64_t processId() {
-#ifdef _WIN32
-    return GetCurrentProcessId();
-#else
     return static_cast<std::uint64_t>(::getpid());
-#endif
 }
 
 std::string operatingSystem() {
-#ifdef _WIN32
-    using QueryVersion = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-    static const auto query = reinterpret_cast<QueryVersion>(reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")));
-    RTL_OSVERSIONINFOW version{};
-    version.dwOSVersionInfoSize = sizeof(version);
-    if (query == nullptr || query(&version) != 0) throw std::runtime_error("RtlGetVersion failed");
-    return "Windows " + std::to_string(version.dwMajorVersion) + "." + std::to_string(version.dwMinorVersion) + "." + std::to_string(version.dwBuildNumber);
-#else
     utsname name{};
     if (::uname(&name) != 0) throw std::system_error(errno, std::generic_category(), "uname");
     return std::string(name.sysname) + " " + name.release;
-#endif
 }
 
 std::optional<std::string> processorName() {
     std::array<std::uint32_t, 12> words{};
-#if defined(_MSC_VER) && !defined(__clang__)
-    int registers[4]{};
-    __cpuid(registers, static_cast<int>(0x80000000u));
-    if (static_cast<std::uint32_t>(registers[0]) < 0x80000004u) return std::nullopt;
-    for (unsigned leaf = 0; leaf < 3; ++leaf) {
-        __cpuid(registers, static_cast<int>(0x80000002u + leaf));
-        std::memcpy(words.data() + leaf * 4, registers, sizeof registers);
-    }
-#elif defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__)
     if (__get_cpuid_max(0x80000000u, nullptr) < 0x80000004u) return std::nullopt;
     for (unsigned leaf = 0; leaf < 3; ++leaf) {
         unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
@@ -157,17 +128,10 @@ std::optional<std::string> processorName() {
 }
 
 std::uint64_t memoryMiB() {
-#ifdef _WIN32
-    MEMORYSTATUSEX status{};
-    status.dwLength = sizeof(status);
-    if (::GlobalMemoryStatusEx(&status) == 0) throw std::system_error(static_cast<int>(::GetLastError()), std::system_category(), "GlobalMemoryStatusEx");
-    return status.ullTotalPhys / (1024 * 1024);
-#else
     const long pages = ::sysconf(_SC_PHYS_PAGES);
     const long size = ::sysconf(_SC_PAGE_SIZE);
     if (pages <= 0 || size <= 0) throw std::system_error(errno, std::generic_category(), "sysconf physical memory");
     return static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(size) / (1024 * 1024);
-#endif
 }
 
 const std::optional<TraceHost>& host() {
@@ -185,11 +149,7 @@ std::optional<TraceTitle> title() {
 }
 
 std::vector<std::pair<std::string, std::string>> environment() {
-#ifdef _WIN32
-    char** entries = _environ;
-#else
     char** entries = environ;
-#endif
     std::vector<std::pair<std::string, std::string>> result;
     for (; entries != nullptr && *entries != nullptr; ++entries) {
         const std::string_view entry = *entries;
@@ -317,9 +277,6 @@ Allocations PerformanceTrace::FlushInterval(Clock::time_point now, std::uint32_t
     auto summary = identity(width, height, device);
     summary.ownedDrawUnbound = OwnedDrawUnbound() - state.intervalOwnedUnbound;
     const auto allocations = AllocationTotals();
-#ifdef _WIN32
-    summary.allocations = AllocationsSince(allocations, state.intervalAllocations);
-#endif
     summary.window = state.interval->Describe();
     summary.firstPresent = state.intervalFirstPresent;
     summary.gpuBusyMs = VulkanDevice::PresentCounts().gpuBusyMs - state.intervalGpuBusy;
@@ -404,9 +361,6 @@ void PerformanceTrace::Present(std::uint32_t width, std::uint32_t height, const 
     if (edge != TraceWindow::Edge::Close) return;
     state.windowOpen = false;
     buffering.store(false, std::memory_order_relaxed);
-#ifdef _WIN32
-    const auto windowAllocations = AllocationTotals();
-#endif
     recording.store(state.interval.has_value(), std::memory_order_relaxed);
 
     std::vector<TraceThread::Snapshot> snapshots;
@@ -427,9 +381,6 @@ void PerformanceTrace::Present(std::uint32_t width, std::uint32_t height, const 
     const auto process = processId();
     auto summary = identity(width, height, device);
     summary.ownedDrawUnbound = OwnedDrawUnbound() - state.windowOwnedUnbound;
-#ifdef _WIN32
-    summary.allocations = AllocationsSince(windowAllocations, state.windowAllocations);
-#endif
     summary.window = state.window->Describe();
     summary.firstPresent = state.firstPresent;
     summary.gpuBusyMs = VulkanDevice::PresentCounts().gpuBusyMs - state.gpuBusyAtOpen;

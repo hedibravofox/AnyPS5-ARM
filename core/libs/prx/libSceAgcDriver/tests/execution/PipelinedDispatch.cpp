@@ -10,12 +10,6 @@
 #include "DepthFastClearHarness.hpp"
 #include "TargetAddressWindow.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -51,11 +45,7 @@ constexpr std::uint32_t DispatchOpcode = 0x15;
 constexpr std::size_t BlockBytes = 65536;
 
 std::uint32_t* NewBlock(bool gpu = false) {
-#ifdef _WIN32
-    auto* block = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* block = static_cast<std::uint32_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
     if (block == nullptr) throw std::runtime_error("pipelined dispatch: cannot allocate a guest block");
     std::memset(block, 0, BlockBytes);
     GuestAllocations::Mutation().Add(block, BlockBytes, true, true, gpu);
@@ -71,11 +61,7 @@ std::uint32_t* TargetB = nullptr;
 
 void NewTargetPair() {
     constexpr std::size_t regionBytes = 3u * BlockBytes;
-#ifdef _WIN32
-    auto* region = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, regionBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* region = static_cast<std::uint32_t*>(std::aligned_alloc(BlockBytes, regionBytes));
-#endif
     if (region == nullptr) throw std::runtime_error("pipelined dispatch: cannot allocate contiguous target blocks");
     std::memset(region, 0, regionBytes);
     GuestAllocations::Mutation().Add(region, regionBytes, true, true, false);
@@ -275,11 +261,7 @@ std::string Describe(const Handling& handling) {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "1");
-#else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
-#endif
     try {
         {
             const auto probe = OpenVulkanTestDevice();

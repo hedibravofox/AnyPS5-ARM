@@ -12,11 +12,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -84,27 +80,16 @@ constexpr std::size_t Page = 4096;
 class Fixture {
 public:
     explicit Fixture(std::size_t bytes) : bytes(bytes), pattern(Pattern(bytes)) {
-#ifdef _WIN32
-        source = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-        Require(source != nullptr, "cannot reserve the digest fixture");
-        GuestArena::GuestArenaCommit_nid_postfix(source, bytes, PAGE_READWRITE, bytes);
-#else
         void* mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "cannot map the digest fixture");
         source = static_cast<std::byte*>(mapped);
-#endif
         { GuestAllocations::Mutation mutation; mutation.Add(source, bytes, true, true, false); }
         Fill();
     }
 
     ~Fixture() {
         { GuestAllocations::Mutation mutation; mutation.Remove(source); }
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(source, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(source, bytes);
-#else
         munmap(source, bytes);
-#endif
     }
 
     Fixture(const Fixture&) = delete;
@@ -125,15 +110,9 @@ public:
         Require(AgcDriver::GuestMemory::Accessible(source, bytes), "the digest fixture is not readable");
     }
 
-#ifdef _WIN32
-    void Release(std::size_t offset) { Require(VirtualFree(source + offset, Page, MEM_DECOMMIT), "cannot release a fixture page"); }
-    void Restore(std::size_t offset) { Require(VirtualAlloc(source + offset, Page, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot restore a fixture page"); }
-    void AfterRelease() {}
-#else
     void Release(std::size_t offset) { Require(mmap(source + offset, Page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) != MAP_FAILED, "cannot release a fixture page"); }
     void Restore(std::size_t offset) { Require(mmap(source + offset, Page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot restore a fixture page"); }
     void AfterRelease() { Forget(); }
-#endif
     std::uint64_t Address() const { return reinterpret_cast<std::uintptr_t>(source); }
 
     std::size_t bytes;

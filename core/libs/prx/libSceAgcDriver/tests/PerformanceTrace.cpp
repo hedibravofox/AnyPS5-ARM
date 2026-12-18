@@ -121,19 +121,11 @@ void WindowEnvironment() {
         std::filesystem::remove_all(*path, error);
     });
     const auto marker = directory / std::filesystem::path(u8"scene-\u00e9-\u6f22.ready");
-#ifdef _WIN32
-    using Text = std::wstring;
-    const std::array names{L"APS5_TRACE_FRAMES", L"APS5_TRACE_SECONDS", L"APS5_TRACE_TRIGGER_FILE"};
-    const auto get = [](const auto* name) { return _wgetenv(name); };
-    const auto set = [](const auto* name, const wchar_t* value) { return _wputenv_s(name, value != nullptr ? value : L""); };
-    const Text frameSpec = L"0:1";
-#else
     using Text = std::string;
     const std::array names{"APS5_TRACE_FRAMES", "APS5_TRACE_SECONDS", "APS5_TRACE_TRIGGER_FILE"};
     const auto get = [](const auto* name) { return std::getenv(name); };
     const auto set = [](const auto* name, const char* value) { return value != nullptr ? setenv(name, value, 1) : unsetenv(name); };
     const Text frameSpec = "0:1";
-#endif
     std::array<std::optional<Text>, 3> saved;
     for (std::size_t index = 0; index < names.size(); ++index)
         if (const auto* value = get(names[index])) saved[index] = value;
@@ -823,32 +815,6 @@ void GzipFile() {
 }
 
 void Directory() {
-#ifdef _WIN32
-    const auto* previous = _wgetenv(L"APS5_TRACE_DIR");
-    struct Restore {
-        std::optional<std::wstring> value;
-        ~Restore() { _wputenv_s(L"APS5_TRACE_DIR", value ? value->c_str() : L""); }
-    } restore{previous != nullptr ? std::optional<std::wstring>(previous) : std::nullopt};
-    Check(_wputenv_s(L"APS5_TRACE_DIR", L"") == 0, "clearing the trace directory failed");
-    Check(AgcDriver::TraceFile::Directory() == std::filesystem::path(L"."), "the default trace directory changed");
-    Check(_wputenv_s(L"APS5_TRACE_DIR", L"trace-output") == 0, "setting an ASCII trace directory failed");
-    Check(AgcDriver::TraceFile::Directory() == std::filesystem::path(L"trace-output"), "the ASCII trace directory changed");
-    const auto expected = std::filesystem::temp_directory_path() / (L"aps5-trace-\u2122-\u65e5\u672c\u8a9e-" + std::to_wstring(Clock::now().time_since_epoch().count()));
-    Check(_wputenv_s(L"APS5_TRACE_DIR", expected.c_str()) == 0, "setting a Unicode trace directory failed");
-    const auto directory = AgcDriver::TraceFile::Directory();
-    Check(directory == expected, "the Unicode trace directory was not preserved");
-    std::filesystem::create_directories(directory);
-    struct Remove {
-        std::filesystem::path path;
-        ~Remove() { std::error_code error; std::filesystem::remove_all(path, error); }
-    } remove{directory};
-    AgcDriver::TraceFile::AppendLine(directory / "aps5-summary.jsonl", "{\"presents\":1}\n");
-    AgcDriver::TraceFile::WriteGzip(directory / "aps5-trace.json.gz", "{\"traceEvents\":[]}");
-    std::ifstream summary(expected / "aps5-summary.jsonl", std::ios::binary);
-    const std::string written((std::istreambuf_iterator<char>(summary)), std::istreambuf_iterator<char>());
-    Check(written == "{\"presents\":1}\n", "the summary was not written in the Unicode directory");
-    Check(std::filesystem::file_size(expected / "aps5-trace.json.gz") > 18, "the trace was not written in the Unicode directory");
-#endif
 }
 
 void AppendLines() {

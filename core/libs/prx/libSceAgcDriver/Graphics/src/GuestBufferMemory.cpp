@@ -26,9 +26,6 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "prx/libc/include/general/AtomicSharedPtr.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <fcntl.h>
 #ifdef __APPLE__
 struct udmabuf_create {
@@ -62,7 +59,6 @@ constexpr unsigned long UDMABUF_CREATE_LIST = 0;
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 #include <array>
 #include <vector>
 #include <span>
@@ -309,27 +305,6 @@ struct EvictingRefusal {
     bool immediate;
 };
 
-#ifdef _WIN32
-constexpr std::size_t settleBatchCount = 4;
-constexpr std::uint32_t settleBatchCopies = 256;
-
-struct SettleBatch {
-    VkCommandBuffer commands = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
-    std::vector<std::uint64_t> bases;
-    std::vector<VkBuffer> aliases;
-    std::vector<std::shared_ptr<RetiredImport>> retired;
-    bool busy = false;
-};
-
-enum class SettlePhase : std::uint8_t { Wanted, Submitted, Settled };
-
-struct PendingSettle {
-    SettlePhase phase = SettlePhase::Wanted;
-    std::size_t batch = 0;
-    VkDevice device = VK_NULL_HANDLE;
-};
-#endif
 
 struct ImportSettle {
     VkBuffer settleTarget = VK_NULL_HANDLE;
@@ -339,12 +314,6 @@ struct ImportSettle {
     PFN_vkDestroyFence destroyFence = nullptr;
     PFN_vkDestroyBuffer settleDestroyBuffer = nullptr;
     PFN_vkFreeMemory settleFreeMemory = nullptr;
-#ifdef _WIN32
-    PFN_vkWaitForFences waitForFences = nullptr;
-    VkBuffer batchTarget = VK_NULL_HANDLE;
-    VkDeviceMemory batchMemory = VK_NULL_HANDLE;
-    std::array<SettleBatch, settleBatchCount> batches{};
-#endif
 };
 
 const bool importsLockOrderChecked = MapImportGate::LockOrderChecked();
@@ -445,18 +414,6 @@ struct HostImports {
     bool dmaBufImportsCoherent = true;
     bool watchPrivateImports = false;
     std::map<VkDevice, ImportSettle> settles;
-#ifdef _WIN32
-    std::map<std::uint64_t, PendingSettle> pendingSettles;
-    std::vector<std::uint64_t> settleWanted;
-    std::vector<std::uint64_t> settleReady;
-    std::chrono::steady_clock::time_point settlePolled{};
-    std::uint64_t settlesSubmitted = 0;
-    std::uint64_t settlesWaited = 0;
-    std::uint64_t settlesRewatched = 0;
-    std::uint64_t settlesKeptCompared = 0;
-    std::uint64_t settlesParked = 0;
-    std::uint64_t settleUnmapWaits = 0;
-#endif
     std::uint64_t useCounter = 0;
     std::uint64_t buildFloor = 0;
     std::uint64_t frameFloor = 0;
@@ -523,56 +480,6 @@ void bumpEpoch(HostImports& state) {
     importSetChanged();
 }
 
-#ifdef _WIN32
-void waitSettleBatch(const ImportSettle& settle, VkDevice device, const SettleBatch& batch) {
-    if (batch.busy && settle.waitForFences != nullptr) Check(settle.waitForFences(device, 1, &batch.fence, VK_TRUE, 60'000'000'000ull), "vkWaitForFences (settle batch)");
-}
-
-bool settleBatchRunning(const ImportSettle& settle, VkDevice device, const SettleBatch& batch) {
-    return batch.busy && settle.waitForFences != nullptr && settle.waitForFences(device, 1, &batch.fence, VK_TRUE, 0) == VK_TIMEOUT;
-}
-
-SettleBatch* forgetSettle(HostImports& state, std::uint64_t base) {
-    const auto found = state.pendingSettles.find(base);
-    if (found == state.pendingSettles.end()) return nullptr;
-    SettleBatch* running = nullptr;
-    if (const auto settle = state.settles.find(found->second.device); found->second.phase == SettlePhase::Submitted && settle != state.settles.end()) {
-        auto& batch = settle->second.batches[found->second.batch];
-        if (batch.busy) running = &batch;
-    }
-    state.pendingSettles.erase(found);
-    return running;
-}
-
-void drainSettles(HostImports& state) {
-    for (auto& [device, settle] : state.settles) {
-        for (auto& batch : settle.batches) {
-            waitSettleBatch(settle, device, batch);
-            for (const auto alias : batch.aliases) settle.settleDestroyBuffer(device, alias, nullptr);
-            batch.aliases.clear();
-            batch.retired.clear();
-            batch.bases.clear();
-            batch.busy = false;
-        }
-    }
-    state.pendingSettles.clear();
-    state.settleWanted.clear();
-    state.settleReady.clear();
-}
-
-void releaseSettleBatches(VkDevice device, ImportSettle& settle) {
-    for (auto& batch : settle.batches) {
-        waitSettleBatch(settle, device, batch);
-        for (const auto alias : batch.aliases) settle.settleDestroyBuffer(device, alias, nullptr);
-        if (batch.fence != VK_NULL_HANDLE) settle.destroyFence(device, batch.fence, nullptr);
-        batch = SettleBatch{};
-    }
-    if (settle.batchTarget != VK_NULL_HANDLE) settle.settleDestroyBuffer(device, settle.batchTarget, nullptr);
-    if (settle.batchMemory != VK_NULL_HANDLE) MemoryAccounting::Free(settle.settleFreeMemory, device, settle.batchMemory);
-    settle.batchTarget = VK_NULL_HANDLE;
-    settle.batchMemory = VK_NULL_HANDLE;
-}
-#endif
 
 void countImportFreed(const HostImport& entry) noexcept {
     if (entry.memory != VK_NULL_HANDLE) AgcDriver::PerformanceTrace::Freed(AgcDriver::AllocationPool::HostImport, entry.bytes);
@@ -582,12 +489,8 @@ void destroyImport(const Context& context, const HostImport& entry) {
     context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, entry.buffer, nullptr);
     countImportFreed(entry);
     MemoryAccounting::Free(context, entry.memory);
-#ifdef _WIN32
-    GuestArena::GuestArenaUnmapAlias_nid_postfix(entry.alias);
-#endif
 }
 
-#ifndef _WIN32
 void discardFailedImport(const Context& context, HostImport& entry) {
     if (entry.buffer != VK_NULL_HANDLE || entry.memory != VK_NULL_HANDLE) destroyImport(context, entry);
     entry.buffer = VK_NULL_HANDLE;
@@ -597,7 +500,6 @@ void discardFailedImport(const Context& context, HostImport& entry) {
     entry.chunk.reset();
     entry.dmaBuf = false;
 }
-#endif
 
 using ImportNode = std::map<std::uint64_t, HostImport>::node_type;
 
@@ -613,9 +515,6 @@ struct RetiredImport {
         destroyBuffer(device, entry.buffer, nullptr);
         countImportFreed(entry);
         MemoryAccounting::Free(freeMemory, device, entry.memory);
-#ifdef _WIN32
-        GuestArena::GuestArenaUnmapAlias_nid_postfix(entry.alias);
-#endif
         if (!pinned) return;
         retiredPinnedBytes.fetch_sub(entry.pinnedBytes, std::memory_order_acq_rel);
         if (entry.label) retiredLabelBytes.fetch_sub(entry.pinnedBytes, std::memory_order_acq_rel);
@@ -679,9 +578,6 @@ bool retireFreesAtOnce(bool hold) {
 std::atomic<std::uint64_t> retiredImports{0};
 
 void retireImport(VkDevice device, HostImports& state, std::map<std::uint64_t, HostImport>::iterator it, const GuestAllocations::Lease& lease, bool hold = true) {
-#ifdef _WIN32
-    auto* reading = forgetSettle(state, it->first);
-#endif
     state.pendingImports.erase(it->first);
     // Results shadowed for the import reach its (old) buffer first where the memory is still a
     // readable registered range (the import retires because its registration vanished or changed
@@ -692,13 +588,6 @@ void retireImport(VkDevice device, HostImports& state, std::map<std::uint64_t, H
     state.liveBytes -= it->second.pinnedBytes;
     if (it->second.label) state.labelBytes -= std::min(state.labelBytes, it->second.pinnedBytes);
     auto holder = std::make_shared<RetiredImport>(state.device, state.destroyBuffer, state.freeMemory, state.imports.extract(it));
-#ifdef _WIN32
-    if (reading != nullptr) {
-        holder->Pin();
-        reading->retired.push_back(holder);
-        ++state.settlesParked;
-    }
-#endif
     if (retireFreesAtOnce(hold)) return;
     auto* recorder = Recorder::Active();
     if (hold) {
@@ -730,31 +619,7 @@ bool releaseParkedImports(HostImports& state, std::uint64_t begin, std::uint64_t
     return !released.empty();
 }
 
-#ifdef _WIN32
-bool releaseSettleRetired(HostImports& state, std::uint64_t begin, std::uint64_t end) {
-    std::vector<std::shared_ptr<RetiredImport>> released;
-    {
-        std::lock_guard lock(state.mutex);
-        for (auto& [device, settle] : state.settles) {
-            for (auto& batch : settle.batches) {
-                const bool overlaps = std::any_of(batch.retired.begin(), batch.retired.end(), [&](const std::shared_ptr<RetiredImport>& holder) { return holdsRangeOver(holder->node.mapped(), begin, end); });
-                if (!overlaps) continue;
-                if (settleBatchRunning(settle, device, batch)) {
-                    ++state.settleUnmapWaits;
-                    waitSettleBatch(settle, device, batch);
-                }
-                for (const auto alias : batch.aliases) settle.settleDestroyBuffer(device, alias, nullptr);
-                batch.aliases.clear();
-                for (auto& holder : batch.retired) released.push_back(std::move(holder));
-                batch.retired.clear();
-            }
-        }
-    }
-    return !released.empty();
-}
-#endif
 
-#ifndef _WIN32
 struct ImportFamilies {
     std::array<std::uint32_t, 3> indices{};
     std::uint32_t count = 0;
@@ -774,7 +639,6 @@ void shareDmaBufImport(const Context& context, VkBufferCreateInfo& info, ImportF
     info.queueFamilyIndexCount = concurrent ? families.count : 0u;
     info.pQueueFamilyIndices = concurrent ? families.indices.data() : nullptr;
 }
-#endif
 
 VkResult createImportBuffer(const Context& context, VkExternalMemoryHandleTypeFlagBits handleType, VkDeviceSize size, VkBuffer* buffer) {
     const VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, static_cast<VkExternalMemoryHandleTypeFlags>(handleType)};
@@ -817,10 +681,8 @@ const char* bindImport(const Context& context, HostImport& entry, VkExternalMemo
     // INDIRECT_BUFFER: DISPATCH_INDIRECT group counts are read in place (VulkanDevice::DispatchIndirect).
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-#ifndef _WIN32
     ImportFamilies families;
     if (handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) shareDmaBufImport(context, info, families, false);
-#endif
     VkBuffer buffer = VK_NULL_HANDLE;
     if (const auto result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &buffer); result != VK_SUCCESS) return failed("vkCreateBuffer", result);
     entry.buffer = buffer;
@@ -865,7 +727,6 @@ const char* createHostPointerImport(const Context& context, HostImport& entry, V
     return bindImport(context, entry, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, &import, pointer.memoryTypeBits, allocated, failure, true);
 }
 
-#ifndef _WIN32
 int udmabufDevice() {
 #ifdef __APPLE__
     return -1;
@@ -932,9 +793,7 @@ const char* createDmaBufImport(const Context& context, HostImport& entry, int fi
     entry.dmaBuf = step == nullptr;
     return step;
 }
-#endif
 
-#ifndef _WIN32
 constexpr std::uint64_t ImportChunkBytes = std::uint64_t{64} << 20u;
 constexpr VkBufferUsageFlags ChunkImportUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
 constexpr std::uint64_t SparseBlockBytes = 65536;
@@ -1193,9 +1052,7 @@ bool createSparseDmaBufImport(const Context& context, HostImport& entry, int fil
     entry.lead = lead;
     return true;
 }
-#endif
 
-#ifndef _WIN32
 // The shared-backing resolver hands out a duplicated descriptor, so this function owns it on every
 // exit. Neither import path below consumes it: a udmabuf holds its own reference to the memfd, so
 // without closing the duplicate here every imported buffer leaks one descriptor.
@@ -1241,19 +1098,13 @@ const char* createSharedBackingImport(const Context& context, HostImport& entry,
     failure = VK_ERROR_INVALID_EXTERNAL_HANDLE;
     return "shared backing runs";
 }
-#endif
 
 const char* createImport(const Context& context, HostImport& entry, VkResult& failure, bool dmaBufFallback) {
     const char* step = createHostPointerImport(context, entry, failure);
-#ifndef _WIN32
     if (step != nullptr && dmaBufFallback && context.dmaBufImport) step = createSharedBackingImport(context, entry, failure);
-#else
-    static_cast<void>(dmaBufFallback);
-#endif
     return step;
 }
 
-#ifndef _WIN32
 enum class ImportWatchRequest : std::uint8_t { Probe, Watch, Unwatch };
 
 ImportWatchRequest importWatchRequest() {
@@ -1266,34 +1117,17 @@ ImportWatchRequest importWatchRequest() {
     }();
     return request;
 }
-#endif
 
 bool importsStale(const Context& context, const HostImports& state);
 
 constexpr std::uint64_t settleFloorBytes = 0x100000;
 constexpr std::uint64_t writeWatchBlockBytes = 0x10000;
-#ifdef _WIN32
-constexpr std::uint64_t settleBlockBytes = writeWatchBlockBytes;
-constexpr std::uint64_t settlePageBytes = 0x1000;
-std::uint64_t PrivateSettleFloorBytes() {
-    static const std::uint64_t bytes = [] {
-        const char* text = std::getenv("APS5_SETTLE_FLOOR_KIB");
-        return text != nullptr ? std::strtoull(text, nullptr, 10) << 10u : settleBlockBytes + 1;
-    }();
-    return bytes;
-}
-constexpr auto settlePollPeriod = std::chrono::microseconds(100);
-std::atomic<bool> deferredSettles{std::getenv("APS5_NO_DEFERRED_SETTLES") == nullptr};
-#endif
 
 ImportSettle& settleFor(const Context& context, HostImports& state) {
     auto& settle = state.settles[context.device];
     settle.destroyFence = context.Function<PFN_vkDestroyFence>("vkDestroyFence");
     settle.settleDestroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
     settle.settleFreeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
-#ifdef _WIN32
-    settle.waitForFences = context.Function<PFN_vkWaitForFences>("vkWaitForFences");
-#endif
     return settle;
 }
 
@@ -1340,18 +1174,6 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
     VkBuffer source = entry.buffer;
     VkBuffer alias = VK_NULL_HANDLE;
     const auto run = [&]() -> const char* {
-#ifdef _WIN32
-        if (context.settleFamily != context.queueFamily) {
-            VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-            external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-            VkBufferCreateInfo aliasInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &external};
-            aliasInfo.size = std::min<VkDeviceSize>(entry.bytes, 65536);
-            aliasInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-            if ((result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &aliasInfo, nullptr, &alias)) != VK_SUCCESS) return "vkCreateBuffer (settle alias)";
-            if ((result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, alias, entry.memory, 0)) != VK_SUCCESS) return "vkBindBufferMemory (settle alias)";
-            source = alias;
-        }
-#endif
         if ((result = context.Function<PFN_vkResetFences>("vkResetFences")(context.device, 1, &settle.settleFence)) != VK_SUCCESS) return "vkResetFences (settle)";
         if ((result = context.Function<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")(settle.settleCommands, 0)) != VK_SUCCESS) return "vkResetCommandBuffer (settle)";
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1364,9 +1186,6 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &settle.settleCommands;
         if ((result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.settleQueue, 1, &submit, settle.settleFence)) != VK_SUCCESS) return "vkQueueSubmit (settle)";
-#ifdef _WIN32
-        ++state.settlesWaited;
-#endif
         if ((result = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &settle.settleFence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences (settle)";
         return nullptr;
     };
@@ -1377,262 +1196,9 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
     return step;
 }
 
-#ifdef _WIN32
-const char* prepareSettleBatch(const Context& context, ImportSettle& settle, SettleBatch& batch, VkResult& result) {
-    if (settle.batchTarget == VK_NULL_HANDLE) {
-        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        info.size = VkDeviceSize{settleBatchCount} * settleBatchCopies * 4u;
-        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if ((result = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer")(context.device, &info, nullptr, &settle.batchTarget)) != VK_SUCCESS) {
-            settle.batchTarget = VK_NULL_HANDLE;
-            return "vkCreateBuffer (settle batch)";
-        }
-        VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, settle.batchTarget, &requirements);
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
-        if ((result = MemoryAccounting::Allocate(context, allocation, "host import batch", &settle.batchMemory)) != VK_SUCCESS || (result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, settle.batchTarget, settle.batchMemory, 0)) != VK_SUCCESS) {
-            context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, settle.batchTarget, nullptr);
-            if (settle.batchMemory != VK_NULL_HANDLE) MemoryAccounting::Free(context, settle.batchMemory);
-            settle.batchTarget = VK_NULL_HANDLE;
-            settle.batchMemory = VK_NULL_HANDLE;
-            return "the settle batch target";
-        }
-    }
-    if (batch.commands == VK_NULL_HANDLE) {
-        VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        allocate.commandPool = context.pool;
-        allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocate.commandBufferCount = 1;
-        if ((result = context.Function<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(context.device, &allocate, &batch.commands)) != VK_SUCCESS) {
-            batch.commands = VK_NULL_HANDLE;
-            return "vkAllocateCommandBuffers (settle batch)";
-        }
-    }
-    if (batch.fence == VK_NULL_HANDLE) {
-        const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if ((result = context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &fenceInfo, nullptr, &batch.fence)) != VK_SUCCESS) {
-            batch.fence = VK_NULL_HANDLE;
-            return "vkCreateFence (settle batch)";
-        }
-    }
-    return nullptr;
-}
-
-void dropWantedSettles(HostImports& state) {
-    for (const auto base : state.settleWanted) {
-        if (const auto settle = state.pendingSettles.find(base); settle != state.pendingSettles.end() && settle->second.phase == SettlePhase::Wanted) state.pendingSettles.erase(settle);
-    }
-    state.settleWanted.clear();
-}
-
-void submitSettleBatch(const Context& context, HostImports& state) {
-    if (state.settleWanted.empty()) return;
-    auto& deviceSettle = settleFor(context, state);
-    const auto free = std::find_if(deviceSettle.batches.begin(), deviceSettle.batches.end(), [](const SettleBatch& batch) { return !batch.busy; });
-    if (free == deviceSettle.batches.end()) return;
-    const auto index = static_cast<std::size_t>(free - deviceSettle.batches.begin());
-    auto& batch = *free;
-    std::unique_lock queueLock(*context.settleQueueMutex);
-    VkResult result = VK_SUCCESS;
-    const auto destroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
-    const auto fail = [&](const char* step) {
-        for (const auto alias : batch.aliases) destroyBuffer(context.device, alias, nullptr);
-        batch.aliases.clear();
-        for (const auto base : batch.bases) state.pendingSettles.erase(base);
-        batch.bases.clear();
-        dropWantedSettles(state);
-        std::fprintf(stderr, "[gpu] settling host imports under %llu KiB without waiting failed at %s (%d); they stay compared\n", static_cast<unsigned long long>(PrivateSettleFloorBytes() >> 10u), step, static_cast<int>(result));
-    };
-    if (const char* step = prepareSettleBatch(context, deviceSettle, batch, result)) return fail(step);
-    if ((result = context.Function<PFN_vkResetFences>("vkResetFences")(context.device, 1, &batch.fence)) != VK_SUCCESS) return fail("vkResetFences (settle batch)");
-    if ((result = context.Function<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")(batch.commands, 0)) != VK_SUCCESS) return fail("vkResetCommandBuffer (settle batch)");
-    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if ((result = context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(batch.commands, &begin)) != VK_SUCCESS) return fail("vkBeginCommandBuffer (settle batch)");
-    const auto copy = context.Resolved(&DeviceFunctions::cmdCopyBuffer, "vkCmdCopyBuffer");
-    RecordMemoryBarrier(context, batch.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-    std::size_t consumed = 0;
-    for (; consumed < state.settleWanted.size() && batch.bases.size() < settleBatchCopies; ++consumed) {
-        const auto base = state.settleWanted[consumed];
-        const auto settle = state.pendingSettles.find(base);
-        if (settle == state.pendingSettles.end() || settle->second.phase != SettlePhase::Wanted) continue;
-        const auto import = state.imports.find(base);
-        if (import == state.imports.end() || !import->second.unwatched) {
-            state.pendingSettles.erase(settle);
-            continue;
-        }
-        const VkBufferCopy region{0, (VkDeviceSize{index} * settleBatchCopies + batch.bases.size()) * 4u, 4};
-        copy(batch.commands, import->second.buffer, deviceSettle.batchTarget, 1, &region);
-        settle->second = PendingSettle{SettlePhase::Submitted, index, context.device};
-        batch.bases.push_back(base);
-    }
-    state.settleWanted.erase(state.settleWanted.begin(), state.settleWanted.begin() + static_cast<std::ptrdiff_t>(consumed));
-    RecordMemoryBarrier(context, batch.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_WRITE_BIT);
-    if ((result = context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(batch.commands)) != VK_SUCCESS) return fail("vkEndCommandBuffer (settle batch)");
-    if (batch.bases.empty()) return;
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &batch.commands;
-    if ((result = context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submit, batch.fence)) != VK_SUCCESS) return fail("vkQueueSubmit (settle batch)");
-    batch.busy = true;
-    state.settlesSubmitted += batch.bases.size();
-}
-
-void reapSettleBatches(const Context& context, HostImports& state) {
-    const auto found = state.settles.find(context.device);
-    if (found == state.settles.end()) return;
-    auto& deviceSettle = found->second;
-    const auto status = context.Resolved(&DeviceFunctions::getFenceStatus, "vkGetFenceStatus");
-    for (std::size_t index = 0; index < deviceSettle.batches.size(); ++index) {
-        auto& batch = deviceSettle.batches[index];
-        if (!batch.busy) continue;
-        const auto result = status(context.device, batch.fence);
-        if (result == VK_NOT_READY) continue;
-        for (const auto base : batch.bases) {
-            const auto settle = state.pendingSettles.find(base);
-            if (settle == state.pendingSettles.end() || settle->second.phase != SettlePhase::Submitted || settle->second.batch != index || settle->second.device != context.device) continue;
-            if (result != VK_SUCCESS) {
-                state.pendingSettles.erase(settle);
-                continue;
-            }
-            settle->second.phase = SettlePhase::Settled;
-            state.settleReady.push_back(base);
-        }
-        for (const auto alias : batch.aliases) deviceSettle.settleDestroyBuffer(context.device, alias, nullptr);
-        batch.aliases.clear();
-        batch.retired.clear();
-        batch.bases.clear();
-        batch.busy = false;
-    }
-}
-
-bool comparedImportShares(const HostImports& state, std::uint64_t own, std::uint64_t begin, std::uint64_t end) {
-    const auto shares = [&](const HostImport& entry) { return entry.unwatched && entry.memoryBase < end && begin < entry.memoryBase + entry.pinnedBytes; };
-    for (const auto& [base, entry] : state.imports) {
-        if (base != own && shares(entry)) return true;
-    }
-    for (const auto& [device, list] : state.parked) {
-        for (const auto& retired : list) {
-            if (shares(retired->node.mapped())) return true;
-        }
-    }
-    return false;
-}
-
-void rewatchSettledImports(HostImports& state) {
-    if (state.settleReady.empty()) return;
-    std::vector<std::uint64_t> bases;
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
-    for (const auto base : state.settleReady) {
-        const auto settle = state.pendingSettles.find(base);
-        if (settle == state.pendingSettles.end() || settle->second.phase != SettlePhase::Settled) continue;
-        state.pendingSettles.erase(settle);
-        const auto import = state.imports.find(base);
-        if (import == state.imports.end() || !import->second.unwatched) continue;
-        const auto first = base & ~(settleBlockBytes - 1);
-        const auto stop = (base + import->second.bytes + settleBlockBytes - 1) & ~(settleBlockBytes - 1);
-        if ((first != base || stop != base + import->second.bytes) && comparedImportShares(state, base, first, stop)) continue;
-        const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> span{{{first, stop}}};
-        static const bool keepUnderImages = std::getenv("APS5_NO_REWATCH_UNDER_IMAGES") != nullptr;
-        if (keepUnderImages && StorageTexture::AnyLiveOverlaps(span)) {
-            ++state.settlesKeptCompared;
-            continue;
-        }
-        if (DepthSurfacePendingResultsOverlap(first, stop - first)) {
-            ++state.settlesKeptCompared;
-            continue;
-        }
-        bases.push_back(base);
-        ranges.emplace_back(base & ~(settlePageBytes - 1), (base + import->second.bytes + settlePageBytes - 1) & ~(settlePageBytes - 1));
-    }
-    state.settleReady.clear();
-    if (ranges.empty()) return;
-    GuestMemory::Rewatch(ranges);
-    for (const auto base : bases) {
-        const auto import = state.imports.find(base);
-        if (import == state.imports.end() || !GuestMemory::Watched(base, static_cast<std::size_t>(import->second.bytes))) continue;
-        import->second.unwatched = false;
-        ++state.settlesRewatched;
-    }
-}
-
-void settleUnwatchedImports(const Context& context, HostImports& state) {
-    if (state.pendingSettles.empty() || importsStale(context, state) || context.settleQueue == VK_NULL_HANDLE || context.settleQueueMutex == nullptr || !GuestMemory::GpuMutex().HeldByThisThread()) return;
-    const auto now = std::chrono::steady_clock::now();
-    if (now - state.settlePolled < settlePollPeriod) return;
-    state.settlePolled = now;
-    reapSettleBatches(context, state);
-    rewatchSettledImports(state);
-    submitSettleBatch(context, state);
-}
-
-void settleImportsNow(const Context& context, HostImports& state, std::uint64_t begin, std::uint64_t end) {
-    if (context.settleQueue == VK_NULL_HANDLE || context.settleQueueMutex == nullptr || !GuestMemory::GpuMutex().HeldByThisThread()) return;
-    std::vector<std::uint64_t> needed;
-    auto it = state.imports.lower_bound(begin);
-    if (it != state.imports.begin()) --it;
-    for (; it != state.imports.end() && it->first < end; ++it) {
-        auto& entry = it->second;
-        if (entry.base + entry.bytes <= begin || !entry.unwatched) continue;
-        auto settle = state.pendingSettles.find(it->first);
-        if (settle == state.pendingSettles.end()) {
-            if (!entry.settleOnDemand || !deferredSettles.load(std::memory_order_relaxed)) continue;
-            entry.settleOnDemand = false;
-            settle = state.pendingSettles.insert_or_assign(it->first, PendingSettle{}).first;
-        }
-        if (settle->second.phase == SettlePhase::Wanted) {
-            std::erase(state.settleWanted, it->first);
-            state.settleWanted.insert(state.settleWanted.begin(), it->first);
-        }
-        needed.push_back(it->first);
-    }
-    if (needed.empty()) return;
-    auto& deviceSettle = settleFor(context, state);
-    const auto wanted = [&] {
-        return std::any_of(needed.begin(), needed.end(), [&](std::uint64_t base) {
-            const auto settle = state.pendingSettles.find(base);
-            return settle != state.pendingSettles.end() && settle->second.phase == SettlePhase::Wanted;
-        });
-    };
-    while (wanted()) {
-        if (std::all_of(deviceSettle.batches.begin(), deviceSettle.batches.end(), [](const SettleBatch& batch) { return batch.busy; })) {
-            for (const auto& batch : deviceSettle.batches) waitSettleBatch(deviceSettle, context.device, batch);
-            reapSettleBatches(context, state);
-        }
-        submitSettleBatch(context, state);
-    }
-    for (const auto base : needed) {
-        const auto settle = state.pendingSettles.find(base);
-        if (settle != state.pendingSettles.end() && settle->second.phase == SettlePhase::Submitted && settle->second.device == context.device) waitSettleBatch(deviceSettle, context.device, deviceSettle.batches[settle->second.batch]);
-    }
-    reapSettleBatches(context, state);
-    rewatchSettledImports(state);
-}
-#endif
 
 void decideImportWatch(const Context& context, HostImports& state) {
     if (state.watchDevice == context.device) return;
-#ifdef _WIN32
-    state.watchDevice = context.device;
-    state.unwatchImports = true;
-    state.unwatchDmaBufImports = false;
-    state.watchPrivateImports = false;
-    state.dmaBufSelected = false;
-    if (context.hostImportAlignment == 0 || !GuestMemory::WriteWatched()) return;
-    if (context.settleQueue == VK_NULL_HANDLE || context.settleQueueMutex == nullptr) {
-        std::fprintf(stderr, "[write-watch] Windows direct host imports use comparisons (no second queue to settle imports on); separate shared aliases retain guest write tracking\n");
-        return;
-    }
-    const auto probe = ProbeImportWriteProtection(context);
-    if (probe.failure != nullptr) {
-        std::fprintf(stderr, "[write-watch] host imports of write-watched memory keep the write watch: unknown (probe failed at %s, %d); direct host imports use comparisons, separate shared aliases retain guest write tracking\n", probe.failure, static_cast<int>(probe.result));
-        return;
-    }
-    state.watchPrivateImports = probe.writtenAfterSettle == 0 && probe.writtenAfterSubmit == 0 && probe.writtenAfterSecondSubmit == 0 && probe.writtenAfterFill == 0 && probe.writtenByCpu != 0;
-    std::fprintf(stderr, "[write-watch] host imports of write-watched memory keep the write watch: %s (%u of %u scratch pages reported written at the import, %u by its 4-byte settle read, %u after it, %u after a full GPU read, %u after a second, %u after a GPU write, %u after a CPU store); direct host imports of private memory %s, separate shared aliases retain guest write tracking\n", state.watchPrivateImports ? "yes" : "no", probe.writtenAtImport, probe.pages, probe.writtenDuringSettle, probe.writtenAfterSettle, probe.writtenAfterSubmit, probe.writtenAfterSecondSubmit, probe.writtenAfterFill, probe.writtenByCpu, state.watchPrivateImports ? "are settled and stay watched" : "use comparisons");
-#else
 #ifdef __APPLE__
     // Imported ranges stay watched: compared instead (APS5_WRITE_WATCH_IMPORTS=unwatch), CPU stores into
     // them are not stamped, and a later write-back of GPU results overwrote what the title wrote there
@@ -1700,14 +1266,8 @@ void decideImportWatch(const Context& context, HostImports& state) {
     state.dmaBufImportsCoherent = dmaBuf.staleAfterFill == 0;
     std::fprintf(stderr, "[write-watch] dma-buf imports keep write protection: %s (%u of %u scratch pages written after a GPU read, %u after a GPU write, %u after the import, %u seen after a CPU store, %u stale after a GPU store over CPU writes); imported ranges %s%s\n", state.unwatchDmaBufImports ? "no" : "yes", dmaBuf.writtenAfterSubmit, dmaBuf.pages, dmaBuf.writtenAfterFill, dmaBuf.writtenAtImport, dmaBuf.writtenByCpu, dmaBuf.staleAfterFill, state.unwatchDmaBufImports ? "are compared" : "stay watched", state.dmaBufImportsCoherent ? "" : "; dma-buf imports are not CPU-coherent and are not used");
     state.dmaBufSelected = state.unwatchImports && !state.unwatchDmaBufImports && state.dmaBufImportsCoherent;
-#endif
 }
 
-#ifdef _WIN32
-bool settlesPrivateImports(const Context& context, const HostImports& state) {
-    return state.watchPrivateImports && context.settleQueue != VK_NULL_HANDLE && context.settleQueueMutex != nullptr;
-}
-#endif
 
 struct ImportWatching {
     bool settled = false;
@@ -1717,53 +1277,12 @@ struct ImportWatching {
 
 ImportWatching importWatching(const Context& context, HostImports& state, bool alias, bool writable, std::uint64_t bytes) {
     decideImportWatch(context, state);
-#ifdef _WIN32
-    const bool settled = !alias && settlesPrivateImports(context, state) && writable && bytes >= PrivateSettleFloorBytes();
-    const bool watched = alias || !state.unwatchImports || settled;
-    return {settled, watched, watched};
-#else
     static_cast<void>(alias);
     static_cast<void>(writable);
     static_cast<void>(bytes);
     return {false, !state.unwatchImports, !state.unwatchDmaBufImports};
-#endif
 }
 
-#ifdef _WIN32
-struct ImportPages {
-    bool committed = true;
-    bool writable = true;
-    bool readOnly = true;
-    bool shared = true;
-    MEMORY_BASIC_INFORMATION refused{};
-};
-
-bool writableProtection(std::uint32_t protection) {
-    protection &= 0xffu;
-    return protection == PAGE_READWRITE || protection == PAGE_EXECUTE_READWRITE || protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_WRITECOPY;
-}
-
-ImportPages importPages(std::uint64_t base, std::uint64_t bytes, bool opening = false) {
-    ImportPages pages;
-    for (std::uint64_t cursor = base; cursor < base + bytes;) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &info, sizeof(info)) == 0 || info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
-            pages.committed = false;
-            return pages;
-        }
-        const auto protection = info.Protect & 0xffu;
-        const bool pageWritable = (info.Type == MEM_PRIVATE || info.Type == MEM_IMAGE) && writableProtection(protection);
-        const bool pageReadOnly = (info.Type != MEM_MAPPED || (info.AllocationProtect & 0xffu) == PAGE_READONLY) && (protection == PAGE_READONLY || protection == PAGE_EXECUTE_READ);
-        if (!pageReadOnly) pages.readOnly = false;
-        if (info.Type != MEM_MAPPED) pages.shared = false;
-        if (info.Type != MEM_MAPPED && !pageWritable && !pageReadOnly && pages.refused.BaseAddress == nullptr) pages.refused = info;
-        if (!pageWritable) pages.writable = false;
-        if (opening && !pages.writable && !pages.shared) return pages;
-        cursor = reinterpret_cast<std::uint64_t>(info.BaseAddress) + info.RegionSize;
-    }
-    return pages;
-}
-#endif
 
 std::shared_ptr<const GuestAllocations::Range> leasedRangeOwner(const GuestAllocations::Lease& lease, std::uint64_t base) {
     const auto found = std::lower_bound(lease.begin(), lease.end(), base, [](const auto& range, std::uint64_t value) { return range->address < value; });
@@ -1786,16 +1305,8 @@ struct ImportRun {
 bool importStaysWatched(const Context& context, HostImports& state, const ImportRun& run) {
     if (std::any_of(run.ranges.begin(), run.ranges.end(), [](const auto& range) { return !range->HostWritable(); })) return false;
     if (!GuestMemory::Watched(run.base, static_cast<std::size_t>(run.bytes))) return false;
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION first{};
-    if (!importWatching(context, state, false, true, run.bytes).hostPointer && (VirtualQuery(reinterpret_cast<const void*>(run.base), &first, sizeof(first)) == 0 || first.Type != MEM_MAPPED)) return false;
-    const auto pages = importPages(run.base, run.bytes, true);
-    if (!pages.committed || (!pages.writable && !pages.shared)) return false;
-    return importWatching(context, state, !pages.writable, pages.writable, run.bytes).hostPointer;
-#else
     const auto watching = importWatching(context, state, false, true, run.bytes);
     return sharedBacked(context, run.base, run.bytes) ? watching.dmaBuf && (watching.hostPointer || state.dmaBufSelected) : watching.hostPointer;
-#endif
 }
 
 bool continuesRun(const GuestAllocations::Range& before, const GuestAllocations::Range& after) {
@@ -2103,15 +1614,9 @@ std::uint64_t retireLeastRecent(const Context& context, HostImports& state, cons
 }
 
 std::uint64_t queryPhysicalMemoryBytes() {
-#ifdef _WIN32
-    MEMORYSTATUSEX status{};
-    status.dwLength = sizeof(status);
-    return GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
-#else
     const auto pages = sysconf(_SC_PHYS_PAGES);
     const auto pageSize = sysconf(_SC_PAGESIZE);
     return pages > 0 && pageSize > 0 ? static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(pageSize) : 0;
-#endif
 }
 
 std::uint64_t physicalMemoryBytes() {
@@ -2369,9 +1874,6 @@ struct ImportConstruction {
         if (entry.buffer != VK_NULL_HANDLE) destroyBuffer(device, entry.buffer, nullptr);
         countImportFreed(entry);
         if (entry.memory != VK_NULL_HANDLE) MemoryAccounting::Free(freeMemory, device, entry.memory);
-#ifdef _WIN32
-        GuestArena::GuestArenaUnmapAlias_nid_postfix(entry.alias);
-#endif
     }
     VkDevice device;
     PFN_vkDestroyBuffer destroyBuffer;
@@ -2384,9 +1886,6 @@ void ensurePinWaiter();
 
 const HostImport* importAllocation(const Context& context, HostImports& state, std::uint64_t address, const GuestAllocations::Lease& lease, ImportRequester requester, std::uint64_t end = 0, bool evict = true, std::uint64_t largest = std::numeric_limits<std::uint64_t>::max()) {
     ensurePinWaiter();
-#ifdef _WIN32
-    settleUnwatchedImports(context, state);
-#endif
     const bool fresh = !importsStale(context, state);
     if (fresh && end != 0) {
         if (const auto* current = findImport(state, address, end)) return current;
@@ -2552,11 +2051,7 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
         state.evictingRefusals.erase(remembered);
     }
     if (requester == ImportRequester::ColorTarget) {
-#ifdef _WIN32
-        const auto commits = GuestArena::GuestArenaCommitGeneration_nid_postfix();
-#else
         const std::uint64_t commits = 0;
-#endif
         const auto watches = GuestMemory::UnwatchSerial();
         const std::pair key{base, bytes};
         if (const auto refused = state.gateRefusals.find(key); refused != state.gateRefusals.end() && refused->second.commits == commits && refused->second.watches == watches && sameRun(refused->second, run)) return nullptr;
@@ -2662,56 +2157,13 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
         if (!joined) oweGrowth(context, state, lease, base, bytes, GrowthBlock::Failed, budget);
         return nullptr;
     };
-#ifdef _WIN32
-    // Drivers pin imported pages, so every page must be committed and accessible.
-    const GuestArena::HostImportAccess importAccess(reinterpret_cast<void*>(base), static_cast<std::size_t>(bytes));
-    const auto pages = importPages(base, bytes);
-    if (!pages.committed) return failedImport();
-    const bool writable = pages.writable;
-    if (!writable && pages.readOnly) return failedImport();
-    if (!writable) {
-        if (pages.refused.BaseAddress != nullptr) {
-            char text[256];
-            std::snprintf(text, sizeof(text), "AGC graphics: host import of 0x%llx+0x%llx: memory at 0x%llx (type 0x%lx, protection 0x%lx) is neither read-write, read-only nor a shared mapping", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), reinterpret_cast<unsigned long long>(pages.refused.BaseAddress), pages.refused.Type, pages.refused.Protect);
-            throw std::runtime_error(text);
-        }
-        if (stepDown && !pages.shared) {
-            state.failedBlocks.insert_or_assign(std::pair{base, bytes}, ImportFailure{base, bytes, GuestAllocations::Mapped(entry.ranges.begin(), entry.ranges.end())});
-            return importAllocation(context, state, address, lease, requester, end, evict);
-        }
-        std::erase_if(state.gateRefusals, [&](const auto& refusal) { return refusal.first.first < base + bytes && base < refusal.first.first + refusal.first.second; });
-        bool boundsRefused = false;
-        try {
-            entry.alias = entry.ranges.size() == 1
-                ? GuestArena::GuestArenaMapAliasForImport_nid_no_patch(static_cast<std::uintptr_t>(base), static_cast<std::size_t>(bytes), &boundsRefused)
-                : GuestArena::GuestArenaMapAlias_nid_postfix(static_cast<std::uintptr_t>(base), static_cast<std::size_t>(bytes));
-        } catch (const std::runtime_error&) {
-            if (entry.ranges.size() == 1) {
-                if (!boundsRefused) throw;
-                return failedImport();
-            }
-            return joined ? failedImport() : failedBlockImport();
-        }
-        if (entry.alias == nullptr) return nullptr;
-    }
-#else
     if (!GuestMemory::Accessible(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes), true)) return failedImport();
-#endif
     VkResult result = VK_SUCCESS;
     const char* step = nullptr;
-#ifdef _WIN32
-    const auto watching = importWatching(context, state, entry.alias != nullptr, writable, bytes);
-    const bool settled = watching.settled;
-#else
     const auto watching = importWatching(context, state, false, true, bytes);
-#endif
     const bool watchedHostPointer = watching.hostPointer;
     const bool watchedDmaBuf = watching.dmaBuf;
-#ifndef _WIN32
     const bool dmaBufOnly = state.dmaBufSelected && sharedBacked(context, base, bytes);
-#else
-    constexpr bool dmaBufOnly = false;
-#endif
     static constexpr const char* readTrapped = "read-trapped pages";
     if (!dmaBufOnly) step = readTrapped;
     if (!dmaBufOnly) GuestMemory::ImportWatched(base, bytes, [&] {
@@ -2725,17 +2177,9 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
 #ifdef __APPLE__
         GuestWriteWatch::GuestWriteWatchCloseImport_nid_postfix(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes));
 #endif
-#ifdef _WIN32
-        if (step == nullptr && settled && (step = settleImport(context, state, entry, result)) != nullptr) {
-            destroyImport(context, entry);
-            entry.buffer = VK_NULL_HANDLE;
-            entry.memory = VK_NULL_HANDLE;
-        }
-#endif
         return step == nullptr;
     }, watchedHostPointer);
     if (step == readTrapped) return nullptr;
-#ifndef _WIN32
     if (dmaBufOnly) {
         const bool hostFallback = GuestArena::GuestArenaSharedBackingHostFallback_nid_no_patch(static_cast<std::uintptr_t>(base), static_cast<std::size_t>(bytes));
         GuestMemory::ImportWatched(base, bytes, [&] {
@@ -2791,12 +2235,8 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
             std::fprintf(stderr, "[gpu] settled the dma-buf import of 0x%llx+0x%llx on the settle queue in %.2f ms\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         }
     }
-#endif
     entry.unwatched = step == nullptr && !(entry.dmaBuf ? watchedDmaBuf : watchedHostPointer);
     if (step != nullptr) {
-#ifdef _WIN32
-        GuestArena::GuestArenaUnmapAlias_nid_postfix(std::exchange(entry.alias, nullptr));
-#endif
         std::fprintf(stderr, "[gpu] host import of 0x%llx+0x%llx failed at %s (%d); falling back to copies, requested by %s\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), step, static_cast<int>(result), ImportRequesterName(requester));
         const bool exhausted = result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
         if (std::string_view(step) == "vkAllocateMemory") {
@@ -2807,16 +2247,6 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
                 std::fprintf(stderr, "[gpu] host import budget lowered to the %.1f MiB pinned after vkAllocateMemory failed %s\n", pinnedTotal(state) / 1048576.0, state.allocationFailures >= 3 ? "3 times in a row" : "within an eighth of the budget");
             }
         }
-#ifdef _WIN32
-        static const bool trace = std::getenv("APS5_TRACE_HOST_IMPORT") != nullptr;
-        for (std::uint64_t cursor = base; trace && cursor < base + bytes;) {
-            MEMORY_BASIC_INFORMATION info{};
-            if (VirtualQuery(reinterpret_cast<const void*>(cursor), &info, sizeof(info)) == 0) break;
-            const auto regionEnd = reinterpret_cast<std::uint64_t>(info.BaseAddress) + info.RegionSize;
-            std::fprintf(stderr, "[gpu]   0x%llx+0x%llx state 0x%lx protect 0x%lx type 0x%lx allocation 0x%llx\n", static_cast<unsigned long long>(cursor), static_cast<unsigned long long>(std::min(regionEnd, base + bytes) - cursor), info.State, info.Protect, info.Type, reinterpret_cast<unsigned long long>(info.AllocationBase));
-            cursor = regionEnd;
-        }
-#else
         static const bool trace = std::getenv("APS5_TRACE_HOST_IMPORT") != nullptr;
         if (std::FILE* maps = trace ? std::fopen("/proc/self/maps", "r") : nullptr) {
             char line[512];
@@ -2828,7 +2258,6 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
             }
             std::fclose(maps);
         }
-#endif
         return failedImport();
     }
     if (requester == ImportRequester::ColorTarget && !GuestMemory::Watched(base, static_cast<std::size_t>(bytes))) return failedImport();
@@ -2862,18 +2291,6 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     entry.joined = joined;
     entry.lastUse = ++state.useCounter;
     state.pendingImports.insert(base);
-#ifdef _WIN32
-    if (deferredSettles.load(std::memory_order_relaxed) && entry.alias == nullptr && settlesPrivateImports(context, state) && writable) {
-        if (entry.unwatched) {
-            state.pendingSettles.insert_or_assign(base, PendingSettle{});
-            state.settleWanted.push_back(base);
-        } else if (base % settleBlockBytes == 0 && bytes % settleBlockBytes == 0 && settled && !GuestMemory::Watched(base, static_cast<std::size_t>(bytes))) {
-            entry.unwatched = true;
-            state.pendingSettles.insert_or_assign(base, PendingSettle{SettlePhase::Settled, 0});
-            state.settleReady.push_back(base);
-        }
-    }
-#endif
     const auto [placed, added] = state.imports.emplace(base, entry);
     if (added) {
         ++state.inserted;
@@ -2932,9 +2349,6 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> changedSpans(std::vector<Re
 // guest addresses. Walks the imports only when the registry changed since the last walk.
 void refreshImports(const Context& context, HostImports& state, const GuestAllocations::Lease& lease) {
     if (state.device != context.device) {
-#ifdef _WIN32
-        drainSettles(state);
-#endif
         while (!state.imports.empty()) {
             auto node = state.imports.extract(state.imports.begin());
             if (state.device != VK_NULL_HANDLE && state.destroyBuffer != nullptr && state.freeMemory != nullptr) {
@@ -2943,9 +2357,6 @@ void refreshImports(const Context& context, HostImports& state, const GuestAlloc
                 state.parked[state.device].push_back(std::move(parked));
                 continue;
             }
-#ifdef _WIN32
-            GuestArena::GuestArenaUnmapAlias_nid_postfix(node.mapped().alias);
-#endif
         }
         state.liveBytes = 0;
         state.labelBytes = 0;
@@ -4499,11 +3910,6 @@ void reportMirrors() {
         heapBytes = state.heapBytes;
     }
     AgcDriver::ProfilePrint_nid_no_patch("[buffers] image mirrors: %zu ranges (%.1f MiB, %zu writable, %zu heap %.1f MiB), %llu address-based builds served, %llu descriptor sub-ranges bound, %llu sparse heaps bound, %llu rebuilds, %llu refreshes: %llu blocks compared, %llu copied, %llu refresh syncs; heap refills %llu, unwatched heaps %llu, %llu heap mirrors evicted for budget, %llu heap mirrors released for imports (%.1f MiB)\n", count, bytes / 1048576.0, writable, heaps, heapBytes / 1048576.0, static_cast<unsigned long long>(state.builds), static_cast<unsigned long long>(state.subranges), static_cast<unsigned long long>(state.sparseBinds), static_cast<unsigned long long>(state.rebuilds), static_cast<unsigned long long>(state.refreshes), static_cast<unsigned long long>(state.blocksCompared), static_cast<unsigned long long>(state.blocksCopied), static_cast<unsigned long long>(state.syncs), static_cast<unsigned long long>(state.heapRefills), static_cast<unsigned long long>(state.heapUnwatched), static_cast<unsigned long long>(state.evictions), static_cast<unsigned long long>(state.heapImported), state.heapImportedBytes / 1048576.0);
-#ifdef _WIN32
-    auto& imports = Imports();
-    std::lock_guard importsLock(imports.mutex);
-    if (imports.settlesSubmitted != 0 || imports.settlesWaited != 0 || !imports.settles.empty()) AgcDriver::ProfilePrint_nid_no_patch("[buffers] host imports under %llu KiB: %llu settle reads submitted, %llu back in the write watch, %llu kept compared under a storage image, %llu retired during their read (%llu unmaps waited for it), %zu pending; %llu larger imports settled inside their window\n", static_cast<unsigned long long>(PrivateSettleFloorBytes() >> 10u), static_cast<unsigned long long>(imports.settlesSubmitted), static_cast<unsigned long long>(imports.settlesRewatched), static_cast<unsigned long long>(imports.settlesKeptCompared), static_cast<unsigned long long>(imports.settlesParked), static_cast<unsigned long long>(imports.settleUnmapWaits), imports.settles.size(), static_cast<unsigned long long>(imports.settlesWaited));
-#endif
 }
 
 // Deferred lease release. The lease an address-based build takes (AcquireRegistered) is dropped by its
@@ -4636,9 +4042,6 @@ bool WaitForLeasesAndImports(std::uintptr_t address, std::size_t bytes) {
         auto& imports = Imports();
         if (releaseParkedImports(imports, address, end)) retiredImport = true;
         if (retireImportsOver(imports, address, end)) retiredImport = true;
-#ifdef _WIN32
-        if (releaseSettleRetired(imports, address, end)) retiredImport = true;
-#endif
         if (retiredImport && recorder != nullptr && !recorder->Idle()) {
             Recorder::CountSync(4);
             recorder->Sync();
@@ -4696,9 +4099,6 @@ bool WaitForLeasesAndImports(std::uintptr_t address, std::size_t bytes) {
                 drained = true;
             }
         }
-#ifdef _WIN32
-        if (releaseSettleRetired(imports, address, end)) retiredImport = true;
-#endif
     }
     auto& state = Leases();
     std::lock_guard lock(state.mutex);
@@ -4901,14 +4301,7 @@ void ClearHostImports(VkDevice device) {
     std::lock_guard lock(state.mutex);
     state.parked.erase(device);
     state.importedAtMap.clear();
-#ifdef _WIN32
-    if (device == state.device) drainSettles(state);
-#endif
     if (const auto found = state.settles.find(device); found != state.settles.end()) {
-#ifdef _WIN32
-        releaseSettleBatches(device, found->second);
-        std::erase_if(state.pendingSettles, [device](const auto& settle) { return settle.second.phase == SettlePhase::Submitted && settle.second.device == device; });
-#endif
         const auto& settle = found->second;
         if (settle.settleFence != VK_NULL_HANDLE) settle.destroyFence(device, settle.settleFence, nullptr);
         if (settle.settleTarget != VK_NULL_HANDLE) settle.settleDestroyBuffer(device, settle.settleTarget, nullptr);
@@ -4926,9 +4319,6 @@ void ClearHostImports(VkDevice device) {
         state.destroyBuffer(state.device, entry.buffer, nullptr);
         countImportFreed(entry);
         MemoryAccounting::Free(state.freeMemory, state.device, entry.memory);
-#ifdef _WIN32
-        GuestArena::GuestArenaUnmapAlias_nid_postfix(entry.alias);
-#endif
     }
     state.imports.clear();
     rewatchRetired(state, std::move(unwatched));
@@ -5041,49 +4431,15 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
     if (import.buffer != VK_NULL_HANDLE) destroyImport(context, import);
 }
 
-#ifndef _WIN32
 bool collectWriteWatch(std::uint64_t base, std::uint64_t bytes, std::uint32_t& pages) {
     pages = 0;
     return GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(static_cast<std::uintptr_t>(base), static_cast<std::size_t>(bytes), [](void* count, std::uintptr_t begin, std::uintptr_t end) { *static_cast<std::uint32_t*>(count) += static_cast<std::uint32_t>((end - begin) / 4096); }, &pages);
 }
-#endif
 
 }
 
 ImportProbe ProbeImportWriteProtection(const Context& context) {
     ImportProbe probe;
-#ifdef _WIN32
-    if (context.hostImportAlignment == 0) {
-        probe.failure = "host import support";
-        return probe;
-    }
-    constexpr std::uint64_t page = 4096;
-    const std::uint64_t alignment = std::max<std::uint64_t>(context.hostImportAlignment, page);
-    const std::uint64_t bytes = (4096 * page + alignment - 1) / alignment * alignment;
-    probe.pages = static_cast<std::uint32_t>(bytes / page);
-    void* raw = VirtualAlloc(nullptr, static_cast<SIZE_T>(bytes + alignment), MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
-    if (raw == nullptr) {
-        probe.failure = "VirtualAlloc";
-        return probe;
-    }
-    const auto base = (reinterpret_cast<std::uint64_t>(raw) + alignment - 1) / alignment * alignment;
-    auto* scratch = reinterpret_cast<volatile std::uint8_t*>(base);
-    for (std::uint64_t offset = 0; offset < bytes; offset += page) scratch[offset] = 1;
-    std::vector<void*> written(static_cast<std::size_t>(bytes / page));
-    const auto collect = [&](std::uint32_t& pages) {
-        ULONG_PTR count = written.size();
-        DWORD granularity = 0;
-        if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, reinterpret_cast<void*>(base), static_cast<SIZE_T>(bytes), written.data(), &count, &granularity) != 0) return false;
-        pages = static_cast<std::uint32_t>(count);
-        return true;
-    };
-    std::uint32_t touched = 0;
-    if (!collect(touched)) probe.failure = "GetWriteWatch";
-    else if (context.settleQueue == VK_NULL_HANDLE || context.settleQueueMutex == nullptr) probe.failure = "the settle queue";
-    else runImportProbe(context, base, bytes, [&](HostImport& import, VkResult& result) { return createImport(context, import, result, false); }, collect, probe, [&](HostImport& import, VkResult& result) { return settleImport(context, Imports(), import, result); });
-    VirtualFree(raw, 0, MEM_RELEASE);
-    return probe;
-#else
     if (context.hostImportAlignment == 0) {
         probe.failure = "host import support";
         return probe;
@@ -5107,16 +4463,11 @@ ImportProbe ProbeImportWriteProtection(const Context& context) {
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<const void*>(base), bytes);
     munmap(raw, bytes + alignment);
     return probe;
-#endif
 }
 
 ImportProbe ProbeDmaBufImportWriteProtection(const Context& context) {
     ImportProbe probe;
-#ifdef _WIN32
-    static_cast<void>(context);
-    probe.failure = "the Linux write watch";
-    return probe;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     static_cast<void>(context);
     probe.failure = "dma-buf import support";
     return probe;
@@ -5299,11 +4650,7 @@ std::uint64_t AddressCopyCounters::Limit() {
 }
 
 void SetHostImportDeferredSettles(bool enabled) {
-#ifdef _WIN32
-    deferredSettles.store(enabled, std::memory_order_relaxed);
-#else
     static_cast<void>(enabled);
-#endif
 }
 
 std::uint64_t HostImportBudget(const VkPhysicalDeviceMemoryProperties& memory, const std::uint64_t physicalBytes) {
@@ -5391,13 +4738,7 @@ void ReportHostImports() {
 }
 
 HostImportSettleCounts HostImportSettles() {
-#ifdef _WIN32
-    auto& state = Imports();
-    std::lock_guard lock(state.mutex);
-    return {state.settlesSubmitted, state.settlesWaited, state.settlesRewatched, state.settlesParked, state.settleUnmapWaits, state.settlesKeptCompared};
-#else
     return {};
-#endif
 }
 
 std::uint64_t HostImportsSettled() {
@@ -5409,9 +4750,6 @@ const HostImport* HostImportFor(const Context& context, std::uint64_t address, s
     ensurePinWaiter();
     auto& state = Imports();
     std::lock_guard lock(state.mutex);
-#ifdef _WIN32
-    settleUnwatchedImports(context, state);
-#endif
     // A hit is only valid while the registry has not changed since the imports were reconciled.
     if (!importsStale(context, state) || refreshedFromLoggedChanges(context, state)) {
         if (const auto* entry = findImport(state, address, address + bytes)) return entry;
@@ -5445,9 +4783,6 @@ const HostImport* HostImportJoinedFor(const Context& context, std::uint64_t addr
     ensurePinWaiter();
     auto& state = Imports();
     std::lock_guard lock(state.mutex);
-#ifdef _WIN32
-    settleUnwatchedImports(context, state);
-#endif
     const auto end = address + bytes;
     if (!importsStale(context, state) || refreshedFromLoggedChanges(context, state)) {
         if (const auto* entry = findImport(state, address, end)) return entry;
@@ -5491,41 +4826,15 @@ std::vector<HostImportCopy> ExistingHostImportCopies(const Context& context, std
 }
 
 bool WatchedAfterSettle(const Context& context, std::uint64_t address, std::size_t bytes) {
-#ifdef _WIN32
-    if (context.hostImportAlignment != 0 && bytes != 0 && bytes <= std::numeric_limits<std::uint64_t>::max() - address && GuestMemory::GpuMutex().HeldByThisThread()) {
-        ensurePinWaiter();
-        auto& state = Imports();
-        std::lock_guard lock(state.mutex);
-        if (importsStale(context, state)) {
-            const auto lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
-            refreshImports(context, state, lease);
-        }
-        settleImportsNow(context, state, address, address + bytes);
-    }
-#endif
     return GuestMemory::Watched(address, bytes);
 }
 
 void SettleOwnImports(const Context& context, std::uint64_t address, std::size_t bytes) {
-#ifdef _WIN32
-    if (context.hostImportAlignment == 0 || bytes == 0 || bytes > std::numeric_limits<std::uint64_t>::max() - address || !GuestMemory::GpuMutex().HeldByThisThread()) return;
-    ensurePinWaiter();
-    auto& state = Imports();
-    std::lock_guard lock(state.mutex);
-    if (state.device != context.device) return;
-    if (importsStale(context, state)) {
-        const auto lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
-        refreshImports(context, state, lease);
-    }
-    settleImportsNow(context, state, address, address + bytes);
-#else
     static_cast<void>(context);
     static_cast<void>(address);
     static_cast<void>(bytes);
-#endif
 }
 
-#ifndef _WIN32
 namespace {
 
 bool privateAnonymousReadWrite(std::uint64_t begin, std::uint64_t end) {
@@ -5575,7 +4884,6 @@ bool privateAnonymousReadWrite(std::uint64_t begin, std::uint64_t end) {
 }
 
 }
-#endif
 
 std::shared_ptr<HostImport> UnregisteredHostImport(const Context& context, std::uint64_t address, std::size_t bytes) {
     const auto alignment = context.hostImportAlignment;
@@ -5583,18 +4891,7 @@ std::shared_ptr<HostImport> UnregisteredHostImport(const Context& context, std::
     const auto base = address / alignment * alignment;
     const auto end = (address + bytes + alignment - 1) / alignment * alignment;
     if (const auto range = GuestAllocations::GuestAllocationsLookup_nid_postfix(static_cast<std::uintptr_t>(base), true); range != nullptr && range->address < end) return nullptr;
-#ifdef _WIN32
-    const void* allocation = nullptr;
-    for (std::uint64_t cursor = base; cursor < end;) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &info, sizeof(info)) == 0 || info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || info.Protect != PAGE_READWRITE) return nullptr;
-        if (allocation == nullptr) allocation = info.AllocationBase;
-        if (info.AllocationBase != allocation) return nullptr;
-        cursor = reinterpret_cast<std::uint64_t>(info.BaseAddress) + info.RegionSize;
-    }
-#else
     if (!privateAnonymousReadWrite(base, end)) return nullptr;
-#endif
     std::map<std::uint64_t, HostImport> made;
     auto& entry = made.emplace(base, HostImport{base, end - base, VK_NULL_HANDLE, VK_NULL_HANDLE, 0}).first->second;
     VkResult failure = VK_SUCCESS;
@@ -5749,18 +5046,11 @@ bool HostImportOverlaps(const Context& context, std::uint64_t address, std::size
 }
 
 bool ComparedHostImportCovers(const Context& context, std::uint64_t address, std::size_t bytes) {
-#ifdef _WIN32
-    static_cast<void>(context);
-    static_cast<void>(address);
-    static_cast<void>(bytes);
-    return false;
-#else
     if (context.hostImportAlignment == 0 || bytes == 0 || bytes > std::numeric_limits<std::uint64_t>::max() - address) return false;
     auto& state = Imports();
     std::lock_guard lock(state.mutex);
     const auto* import = state.device == context.device ? peekImport(state, address, address + bytes) : nullptr;
     return import != nullptr && import->unwatched;
-#endif
 }
 
 GuestBufferMemory::GuestBufferMemory(const Context& context) : context(context) {}

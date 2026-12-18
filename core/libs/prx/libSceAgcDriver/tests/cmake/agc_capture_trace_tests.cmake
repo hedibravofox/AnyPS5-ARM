@@ -2,7 +2,6 @@ if(BUILD_TESTING)
     add_test_executable(agc_capture_trace_tests tests/CaptureTrace.cpp)
     target_include_directories(agc_capture_trace_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(agc_capture_trace_tests PRIVATE libc)
-    configure_windows_unwind(agc_capture_trace_tests)
     set(agcCaptureTraceDirectory ${CMAKE_CURRENT_BINARY_DIR}/capture_trace_tests)
     foreach(mode stop-unused stop-drains)
         string(REPLACE "-" "_" testMode "${mode}")
@@ -55,47 +54,12 @@ if(BUILD_TESTING)
     set_tests_properties(agc_capture_trace_queue_drop_cumulative PROPERTIES ENVIRONMENT "APS5_CAPTURE_TRACE=1;APS5_CAPTURE_TRACE_PATH=${agcCaptureTraceQueueCumulativePath}" WORKING_DIRECTORY "${agcCaptureTraceDirectory}/queue-cumulative" TIMEOUT 15)
     add_test(NAME agc_capture_trace_disabled COMMAND agc_capture_trace_tests disabled)
     set_tests_properties(agc_capture_trace_disabled PROPERTIES WORKING_DIRECTORY "${agcCaptureTraceDirectory}/disabled")
-    if(WIN32)
-        add_library(agc_capture_trace_unload_fixture SHARED tests/CaptureTraceUnload.cpp)
-        set_target_properties(agc_capture_trace_unload_fixture PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
-        target_include_directories(agc_capture_trace_unload_fixture PRIVATE ${LIBS_INCLUDE_DIR})
-        target_link_libraries(agc_capture_trace_unload_fixture PRIVATE libc)
-        configure_windows_unwind(agc_capture_trace_unload_fixture)
-        add_dependencies(agc_capture_trace_tests agc_capture_trace_unload_fixture)
-        file(MAKE_DIRECTORY "${agcCaptureTraceDirectory}/dll-shutdown")
-        foreach(mode unpaired-surrogate-writes unpaired-surrogate-open-failure)
-            string(REPLACE "-" "_" testMode "${mode}")
-            file(MAKE_DIRECTORY "${agcCaptureTraceDirectory}/${mode}")
-            add_test(NAME agc_capture_trace_${testMode} COMMAND agc_capture_trace_tests ${mode})
-            set_tests_properties(agc_capture_trace_${testMode} PROPERTIES ENVIRONMENT "APS5_CAPTURE_TRACE=1"
-                WORKING_DIRECTORY "${agcCaptureTraceDirectory}/${mode}"
-                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endforeach()
-        add_test(NAME agc_capture_trace_dll_shutdown COMMAND agc_capture_trace_tests dll-shutdown $<TARGET_FILE:agc_capture_trace_unload_fixture>)
-        set_tests_properties(agc_capture_trace_dll_shutdown PROPERTIES TIMEOUT 15
-                ENVIRONMENT "APS5_CAPTURE_TRACE=1;APS5_CAPTURE_TRACE_PATH=${agcCaptureTraceDirectory}/dll-shutdown/trace.log")
-        add_test(NAME agc_capture_trace_dll_process_exit COMMAND "${CMAKE_COMMAND}"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CaptureTraceProcessExit.cmake"
-                "$<TARGET_FILE:agc_capture_trace_tests>" "$<TARGET_FILE:agc_capture_trace_unload_fixture>" "${agcCaptureTraceDirectory}")
-        set_tests_properties(agc_capture_trace_dll_process_exit PROPERTIES TIMEOUT 15)
-        set_tests_properties(agc_capture_trace_path_default agc_capture_trace_path_empty
-                agc_capture_trace_path_explicit agc_capture_trace_explicit_writes
-                agc_capture_trace_prefix_matching agc_capture_trace_prefix_writes
-                agc_capture_trace_default_writes agc_capture_trace_open_failure agc_capture_trace_best_effort_overflow agc_capture_trace_format_overflow agc_capture_trace_queue_drop agc_capture_trace_queue_drop_shutdown agc_capture_trace_queue_drop_cumulative
-                agc_capture_trace_disabled agc_capture_trace_stop_unused agc_capture_trace_stop_drains
-                agc_capture_trace_dll_shutdown agc_capture_trace_dll_process_exit PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 
     add_test_executable(agc_capture_trace_failure_tests tests/CaptureTraceFailure.cpp)
     target_include_directories(agc_capture_trace_failure_tests PRIVATE ${LIBS_INCLUDE_DIR})
-    if(MINGW)
-        target_compile_options(agc_capture_trace_failure_tests PRIVATE -fasynchronous-unwind-tables)
-    endif()
     add_test_executable(agc_capture_trace_runtime_failure_tests tests/CaptureTraceFailure.cpp)
     target_include_directories(agc_capture_trace_runtime_failure_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(agc_capture_trace_runtime_failure_tests PRIVATE libc)
-    configure_windows_unwind(agc_capture_trace_runtime_failure_tests)
     foreach(mode IN ITEMS write flush)
         add_test(NAME agc_capture_trace_${mode}_failure
             COMMAND "${CMAKE_COMMAND}"
@@ -107,9 +71,5 @@ if(BUILD_TESTING)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/CaptureTraceFailure.cmake"
                 "$<TARGET_FILE:agc_capture_trace_runtime_failure_tests>" "${mode}" "${agcCaptureTraceDirectory}")
         set_tests_properties(agc_capture_trace_${mode}_failure_runtime PROPERTIES TIMEOUT 20)
-        if(WIN32)
-            set_tests_properties(agc_capture_trace_${mode}_failure_runtime PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endif()
     endforeach()
 endif()

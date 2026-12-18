@@ -9,14 +9,7 @@
 #include "Recompiler.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -68,14 +61,10 @@ alignas(256) constexpr std::array<std::uint32_t, 8> Records{3, 1, 0, 0, 3, 1, Cl
 class LowBlock {
 public:
     LowBlock() {
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
         data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
-#ifdef _WIN32
-        if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         constexpr std::uint32_t ReadWriteProtection = 0x04;
         if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, BlockBytes, ReadWriteProtection, BlockBytes);
-#endif
 #else
 #ifdef ANYPS5_ENABLE_ASAN
         constexpr std::uintptr_t FirstHint = 0x60000000;
@@ -98,7 +87,7 @@ public:
         if (data == nullptr) return;
         AgcDriver::Graphics::StorageTexture::FlushPending(Address(), BlockBytes, nullptr, "test release");
         GuestAllocations::Mutation().Remove(data);
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
         GuestArena::GuestArenaReset_nid_postfix(data, BlockBytes);
         GuestArena::GuestArenaRelease_nid_postfix(data, BlockBytes);
 #else

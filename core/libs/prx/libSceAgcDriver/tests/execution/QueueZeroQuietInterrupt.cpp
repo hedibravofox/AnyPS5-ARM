@@ -83,11 +83,7 @@ std::vector<std::uint32_t> StoreCommands(const std::uint32_t* texels) {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_NO_OPPORTUNISTIC_REAP", "1");
-#else
     setenv("APS5_NO_OPPORTUNISTIC_REAP", "1", 1);
-#endif
     try {
         {
             const auto device = OpenVulkanTestDevice();

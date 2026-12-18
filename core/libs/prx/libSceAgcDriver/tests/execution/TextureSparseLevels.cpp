@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -110,10 +103,6 @@ std::size_t ResidentBytes(const MipChain& mips) {
 class GuestBlock {
 public:
     GuestBlock(const MipChain& mips, std::size_t committed) : bytes(BlockBytes(mips)), committed(committed), padding(Padding(mips)) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockAlignment));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, committed, PAGE_READWRITE, committed);
-#else
         void* mapped = mmap(nullptr, bytes + BlockAlignment, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -124,7 +113,6 @@ public:
             Require(mprotect(block, committed, PROT_READ | PROT_WRITE) == 0, "sparse texture levels: cannot commit the resident levels");
             if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, committed);
         }
-#endif
         Require(block != nullptr, "sparse texture levels: cannot allocate the guest block");
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block), bytes);
         GuestAllocations::Mutation().Add(block, committed, true, true, true);
@@ -133,12 +121,8 @@ public:
     void Commit(std::size_t through) {
         Require(through > committed && through <= bytes && through % PageBytes == 0, "sparse texture levels: the newly committed range does not end on a page past the committed one");
         const auto added = through - committed;
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(block + committed, added, PAGE_READWRITE, added);
-#else
         Require(mprotect(block + committed, added, PROT_READ | PROT_WRITE) == 0, "sparse texture levels: cannot commit a streamed level");
         if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block + committed, added);
-#endif
         GuestAllocations::Mutation().Remove(block);
         committed = through;
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block), bytes);
@@ -147,13 +131,8 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-#else
         munmap(block, bytes);
         if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, committed);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

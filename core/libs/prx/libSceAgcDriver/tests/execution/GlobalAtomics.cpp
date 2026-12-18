@@ -3,12 +3,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -286,11 +280,7 @@ constexpr std::array<Row, 208> Rows{{
 class GuestBlock {
 public:
     explicit GuestBlock(bool writable) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
         Require(block != nullptr, "global atomics: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, writable, true);
     }

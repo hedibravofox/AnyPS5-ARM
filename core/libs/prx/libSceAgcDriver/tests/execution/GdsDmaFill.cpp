@@ -7,12 +7,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -59,11 +53,7 @@ void check(bool condition, const std::string& what) {
 }
 
 std::uint8_t* GuestBlock() {
-#ifdef _WIN32
-    auto* block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, BlockBytes));
-#endif
     check(block != nullptr, "cannot allocate a guest block");
     std::memset(block, 0, BlockBytes);
     GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -139,11 +129,7 @@ void ExpectGds(std::uint8_t* readBack, std::uint32_t value, const char* what) {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "1");
-#else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
-#endif
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;

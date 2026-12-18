@@ -23,17 +23,7 @@
 #include <tuple>
 #include <utility>
 #include <vector>
-#ifdef APS5_AGC_ALLOCATION_COUNT
-#include "AllocationCounter.hpp"
-#endif
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -871,13 +861,7 @@ void TestUntrackedHtileDriverStore(const Context& context) {
 }
 
 void TestRepeatedDepthViewAllocations(const Context& context) {
-#if defined(__GLIBC__) || defined(APS5_AGC_ALLOCATION_COUNT)
-#ifdef APS5_AGC_ALLOCATION_COUNT
-    BeginAllocationCount_nid_no_patch();
-    AllocateForCount_nid_no_patch(2048);
-    const auto controlAllocations = EndAllocationCount_nid_no_patch();
-    Require(controlAllocations == 1, "the AGC allocation counter must observe a known allocation inside the driver");
-#endif
+#if defined(__GLIBC__)
     ClearDepthSurfaces(context.device);
     constexpr VkExtent2D extent{256, 256};
     DepthTarget target{0xa4000000, 0xa5000000, extent, VK_FORMAT_D32_SFLOAT_S8_UINT, 1.0f, 0};
@@ -887,19 +871,11 @@ void TestRepeatedDepthViewAllocations(const Context& context) {
     Require(view != VK_NULL_HANDLE, "a mirrorable depth and stencil surface must render");
     draw();
     const auto images = createdImages.size();
-#ifdef APS5_AGC_ALLOCATION_COUNT
-    BeginAllocationCount_nid_no_patch();
-#else
     countedAllocations = 0;
     countingAllocations = true;
-#endif
     VkImageView repeated = VK_NULL_HANDLE;
     for (int index = 0; index < 16; ++index) repeated = draw();
-#ifdef APS5_AGC_ALLOCATION_COUNT
-    const auto countedAllocations = EndAllocationCount_nid_no_patch();
-#else
     countingAllocations = false;
-#endif
     Require(repeated == view && createdImages.size() == images, "a repeated draw into a resident depth surface must reuse its image and view");
     Require(countedAllocations == 0, "a repeated draw into a resident depth surface allocated " + std::to_string(countedAllocations) + " times over 16 draws: its view resolution must not rebuild per-surface geometry");
     ClearDepthSurfaces(context.device);
@@ -934,15 +910,9 @@ void ForgetFixturePages(std::uintptr_t address, std::size_t bytes) {
 void TestReadOnlyStalePlaneFlush(const Context& context) {
     ClearDepthSurfaces(context.device);
     constexpr std::size_t bytes = 1024 * 1024;
-#ifdef _WIN32
-    const auto release = [](void* pointer) { VirtualFree(pointer, 0, MEM_RELEASE); };
-    std::unique_ptr<void, decltype(release)> mapping(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY), release);
-    Require(mapping != nullptr, "cannot map a read-only depth plane");
-#else
     const auto release = [](void* pointer) { munmap(pointer, bytes); };
     std::unique_ptr<void, decltype(release)> mapping(mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), release);
     Require(mapping.get() != MAP_FAILED, "cannot map a read-only depth plane");
-#endif
     const auto address = (reinterpret_cast<std::uintptr_t>(mapping.get()) + 65535u) & ~std::uintptr_t{65535u};
     ForgetFixturePages(reinterpret_cast<std::uintptr_t>(mapping.get()), bytes);
     constexpr VkExtent2D extent{256, 256};
@@ -975,23 +945,13 @@ void TestPartiallyResidentPlanes(const Context& context) {
     ClearDepthSurfaces(context.device);
     constexpr std::size_t bytes = 2 * 1024 * 1024;
     constexpr std::size_t hole = 65536;
-#ifdef _WIN32
-    const auto release = [](void* pointer) { VirtualFree(pointer, 0, MEM_RELEASE); };
-    std::unique_ptr<void, decltype(release)> mapping(VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS), release);
-    Require(mapping != nullptr, "cannot reserve partially resident depth planes");
-#else
     const auto release = [](void* pointer) { munmap(pointer, bytes); };
     std::unique_ptr<void, decltype(release)> mapping(mmap(nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0), release);
     Require(mapping.get() != MAP_FAILED, "cannot reserve partially resident depth planes");
-#endif
     const auto base = (reinterpret_cast<std::uintptr_t>(mapping.get()) + hole - 1u) & ~std::uintptr_t{hole - 1u};
     ForgetFixturePages(reinterpret_cast<std::uintptr_t>(mapping.get()), bytes);
     const auto commit = [&](std::uintptr_t address, std::size_t length) {
-#ifdef _WIN32
-        Require(VirtualAlloc(reinterpret_cast<void*>(address), length, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot map a partially resident depth page");
-#else
         Require(mprotect(reinterpret_cast<void*>(address), length, PROT_READ | PROT_WRITE) == 0, "cannot map a partially resident depth page");
-#endif
         ForgetFixturePages(address, length);
     };
     constexpr VkExtent2D extent{256, 256};
@@ -1037,11 +997,6 @@ void TestPartiallyResidentPlanes(const Context& context) {
 struct GuestBlock {
     explicit GuestBlock(std::size_t size) : bytes(size) {
         constexpr std::size_t block = 65536;
-#ifdef _WIN32
-        data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, block));
-        Require(data != nullptr, "cannot allocate guest memory");
-        GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-#else
         void* raw = mmap(nullptr, bytes + block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(raw != MAP_FAILED, "cannot map guest memory");
         const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -1050,7 +1005,6 @@ struct GuestBlock {
         if (aligned + bytes != begin + bytes + block) munmap(reinterpret_cast<void*>(aligned + bytes), begin + block - aligned);
         data = reinterpret_cast<std::uint8_t*>(aligned);
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(data, bytes);
-#endif
         GuestAllocations::Mutation().Add(data, bytes, true, true, true);
     }
     ~GuestBlock() {
@@ -1059,13 +1013,8 @@ struct GuestBlock {
             GuestAllocations::Mutation mutation;
             mutation.Remove(data);
         }
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         munmap(data, bytes);
-#endif
     }
     GuestBlock(const GuestBlock&) = delete;
     GuestBlock& operator=(const GuestBlock&) = delete;

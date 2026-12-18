@@ -6,14 +6,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -38,16 +31,11 @@ constexpr std::size_t BlockBytes = 65536;
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         void* mapped = mmap(nullptr, BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             block = static_cast<std::uint8_t*>(mapped);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
         }
-#endif
         Require(block != nullptr, "dispatch differing value sets: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
@@ -116,13 +104,8 @@ void AlternatingValueSets(const GuestBlock& block) {
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_PROFILE_DRAW", "1");
-        _putenv_s("APS5_DISPATCH_VARIANTS", "1");
-#else
         setenv("APS5_PROFILE_DRAW", "1", 1);
         setenv("APS5_DISPATCH_VARIANTS", "1", 1);
-#endif
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;

@@ -17,7 +17,6 @@ target_link_libraries(agc_driver_cmask_fast_clear_tests PRIVATE
 )
 
 set_target_properties(agc_driver_cmask_fast_clear_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_driver_cmask_fast_clear_tests)
 
 if(BUILD_TESTING)
     agc_add_default_test(agc_driver_cmask_fast_clear_tests)

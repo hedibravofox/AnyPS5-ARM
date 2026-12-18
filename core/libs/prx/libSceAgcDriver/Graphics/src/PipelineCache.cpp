@@ -20,12 +20,6 @@
 #include <span>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace AgcDriver::Graphics {
 
@@ -52,11 +46,6 @@ struct HostMemory {
 };
 
 HostMemory hostMemory() {
-#ifdef _WIN32
-    MEMORYSTATUSEX status{};
-    status.dwLength = sizeof(status);
-    if (GlobalMemoryStatusEx(&status)) return {status.ullAvailPhys, status.ullTotalPhys};
-#endif
     return {};
 }
 
@@ -73,17 +62,6 @@ std::uint64_t saveReserveBytes(const HostMemory& memory) {
     return value.has_value() ? *value : std::min(LargestDefaultReserveBytes, memory.installed / 16u);
 }
 
-#ifdef _WIN32
-std::optional<std::size_t> mappedSaveFromBytes() {
-    const char* text = std::getenv("APS5_PIPELINE_CACHE_MAPPED_SAVE_MB");
-    if (text != nullptr && std::strcmp(text, "off") == 0) return std::nullopt;
-    return setting("APS5_PIPELINE_CACHE_MAPPED_SAVE_MB", text, 20u, 1u);
-}
-
-std::size_t saveWindowBytes() {
-    return setting("APS5_PIPELINE_CACHE_SAVE_WINDOW_KIB", std::getenv("APS5_PIPELINE_CACHE_SAVE_WINDOW_KIB"), 10u, 2u).value_or(std::uint64_t{64} << 20u);
-}
-#endif
 
 std::mutex& pathMutex(const std::filesystem::path& path) {
     struct Registry {
@@ -166,12 +144,7 @@ PipelineCache::File PipelineCache::readFile() const {
     }
     if (!ShaderRecompiler::ReadWholeFile(path, file.contents)) {
         std::error_code error;
-#ifdef _WIN32
-        const auto native = ShaderRecompiler::NativeCachePath_nid_no_patch(path, error);
-        const bool exists = !error && std::filesystem::exists(native, error);
-#else
         const bool exists = std::filesystem::exists(path, error);
-#endif
         file.state = exists || error ? FileState::Unreadable : FileState::Missing;
         return file;
     }
@@ -217,22 +190,9 @@ PipelineCache::File PipelineCache::readFile() const {
 
 std::optional<PipelineCache::FileHeader> PipelineCache::readHeader() const {
     if (path.empty()) return std::nullopt;
-#ifdef _WIN32
-    std::error_code error;
-    const auto native = ShaderRecompiler::NativeCachePath_nid_no_patch(path, error);
-    if (error) return std::nullopt;
-    const auto file = CreateFileW(native.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return std::nullopt;
-    struct Close { HANDLE file; ~Close() { CloseHandle(file); } } close{file};
-    FileHeader header{};
-    DWORD readBytes = 0;
-    if (!ReadFile(file, &header, sizeof(header), &readBytes, nullptr) || readBytes != sizeof(header)) return std::nullopt;
-#else
     std::ifstream file(path, std::ios::binary);
     FileHeader header{};
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header))) return std::nullopt;
-#endif
     if (header.magic != FileMagic || header.format != FileFormat) return std::nullopt;
     return header;
 }
@@ -339,9 +299,6 @@ void PipelineCache::save(bool final, bool waitForPipelines) try {
     std::size_t size = 0;
     std::vector<std::byte> file;
     std::byte* contents = nullptr;
-#ifdef _WIN32
-    std::unique_ptr<MappedCacheFile> mapped;
-#endif
     {
         auto synchronizationLock = source == cache ? snapshot() : PipelineCacheSynchronization::SnapshotLock{};
         if (source == cache && !synchronizationLock.owns_lock()) {
@@ -370,17 +327,6 @@ void PipelineCache::save(bool final, bool waitForPipelines) try {
             if (now >= due && nextReport.compare_exchange_strong(due, now + 60, std::memory_order_relaxed)) std::fprintf(stderr, "[pipeline-cache] not saving %.1f KiB now: the host has %.0f MiB of memory free, the save would hold %.0f MiB and %.0f MiB are to stay free (APS5_PIPELINE_CACHE_SAVE_FREE_MB); %llu saves put off so far\n", static_cast<double>(size) / 1024.0, static_cast<double>(memory.available) / 1048576.0, static_cast<double>(held) / 1048576.0, static_cast<double>(reserve) / 1048576.0, static_cast<unsigned long long>(postponed));
             return false;
         };
-#ifdef _WIN32
-        if (const auto from = mappedSaveFromBytes(); from.has_value() && size >= *from) {
-            const auto window = saveWindowBytes();
-            if (!affordable(window != 0 && window < size / 4 ? 4 * static_cast<std::uint64_t>(window) : size)) return;
-            std::error_code error;
-            const auto native = ShaderRecompiler::NativeCachePath_nid_no_patch(path, error);
-            if (!error) mapped = MappedCacheFile::Create(native, sizeof(FileHeader) + size, window, [](std::function<void()> body) { return Libc::StartHostThread(std::move(body)); });
-            if (mapped != nullptr) contents = mapped->Data();
-            else std::fprintf(stderr, "[pipeline-cache] cannot map a new file beside %s; saving from a buffer\n", path.string().c_str());
-        }
-#endif
         if (contents == nullptr) {
             if (!affordable(size)) return;
             file.resize(sizeof(FileHeader) + size);
@@ -399,19 +345,6 @@ void PipelineCache::save(bool final, bool waitForPipelines) try {
     const FileHeader header{FileMagic, FileFormat, size, ShaderRecompiler::HashBytes(std::span<const std::byte>(contents + sizeof(FileHeader), size))};
     std::memcpy(contents, &header, sizeof(header));
     bool throughMapping = false;
-#ifdef _WIN32
-    if (mapped != nullptr) {
-        mappedWindows.fetch_add(mapped->WindowsOpened(), std::memory_order_relaxed);
-        if (const auto failures = mapped->ReleaseFailures(); failures != 0) std::fprintf(stderr, "[pipeline-cache] %llu parts of the mapped file could not be written out or dropped from the working set while the driver filled it\n", static_cast<unsigned long long>(failures));
-        if (!mapped->Commit(sizeof(FileHeader) + size)) {
-            std::fprintf(stderr, "[pipeline-cache] cannot write %s\n", path.string().c_str());
-            return;
-        }
-        mapped.reset();
-        mappedSaves.fetch_add(1, std::memory_order_relaxed);
-        throughMapping = true;
-    }
-#endif
     if (!throughMapping) {
         file.resize(sizeof(FileHeader) + size);
         if (!ShaderRecompiler::WriteFileAtomically(path, file)) {

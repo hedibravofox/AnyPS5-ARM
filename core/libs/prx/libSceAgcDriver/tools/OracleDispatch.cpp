@@ -1,11 +1,5 @@
 #include "OracleDispatch.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -27,22 +21,14 @@ std::size_t AlignUp(std::size_t value, std::size_t alignment) {
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t size) : size(size) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockAlignment, size));
-#endif
         if (block == nullptr) throw std::runtime_error("cannot allocate the guest block of " + std::to_string(size) + " bytes");
         GuestAllocations::Mutation().Add(block, size, true, true, true);
     }
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

@@ -6,14 +6,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -81,10 +74,6 @@ void Write(std::uint8_t* texels) {
 class GuestSurface {
 public:
     explicit GuestSurface(bool split) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(SurfaceBytes, Alignment));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, SurfaceBytes, PAGE_READWRITE, SurfaceBytes);
-#else
         void* mapped = mmap(nullptr, SurfaceBytes + Alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -94,7 +83,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, SurfaceBytes);
         }
-#endif
         Require(block != nullptr, "storage write-back overhang: cannot allocate the guest surface");
         std::memset(block, 0, AllocationBytes);
         std::memset(block + AllocationBytes, Sentinel, SurfaceBytes - AllocationBytes);
@@ -114,13 +102,8 @@ public:
             mutation.Remove(block);
             if (split) mutation.Remove(block + AllocationBytes);
         }
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, SurfaceBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, SurfaceBytes);
-#else
         munmap(block, SurfaceBytes);
         if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, SurfaceBytes);
-#endif
     }
 
     GuestSurface(const GuestSurface&) = delete;

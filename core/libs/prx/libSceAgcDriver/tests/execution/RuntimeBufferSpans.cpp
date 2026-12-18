@@ -5,12 +5,7 @@
 #include "VulkanTestDevice.hpp"
 #include "tests/TemporaryFile.hpp"
 #include <spirv/unified1/spirv.hpp>
-#ifdef _WIN32
-#include <windows.h>
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -36,22 +31,14 @@ constexpr std::uint32_t Guard = 0xdeadbeefu;
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        data = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, TotalBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         data = static_cast<std::uint32_t*>(std::aligned_alloc(BlockBytes, TotalBytes));
-#endif
         Require(data != nullptr, "runtime buffer spans: cannot allocate guest memory");
         for (std::size_t offset = 0; offset < TotalBytes; offset += BlockBytes) GuestAllocations::Mutation().Add(reinterpret_cast<std::byte*>(data) + offset, BlockBytes, true, true, true);
     }
 
     ~GuestBlock() {
         for (std::size_t offset = 0; offset < TotalBytes; offset += BlockBytes) GuestAllocations::Mutation().Remove(reinterpret_cast<std::byte*>(data) + offset);
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         std::free(data);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -67,13 +54,8 @@ public:
     StderrCapture() : file(TemporaryFile::Open()) {
         Require(file != nullptr, "runtime buffer spans: cannot capture diagnostics");
         std::fflush(stderr);
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        Require(saved >= 0 && _dup2(_fileno(file), _fileno(stderr)) == 0, "runtime buffer spans: cannot redirect stderr");
-#else
         saved = dup(fileno(stderr));
         Require(saved >= 0 && dup2(fileno(file), fileno(stderr)) >= 0, "runtime buffer spans: cannot redirect stderr");
-#endif
     }
 
     ~StderrCapture() {
@@ -97,13 +79,8 @@ private:
     void Restore() {
         if (saved < 0) return;
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         saved = -1;
     }
 

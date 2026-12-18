@@ -11,14 +11,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using AgcDriver::DisplayBuffer;
 using AgcDriver::Graphics::DccKeys;
@@ -122,24 +115,14 @@ GuestTextureResource Surface(std::uint32_t width, std::uint32_t height, std::uin
 }
 
 std::uint8_t* ReserveKeys(std::size_t writable, std::size_t reserved) {
-#ifdef _WIN32
-    auto* block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, reserved, MEM_RESERVE, PAGE_NOACCESS));
-    if (block == nullptr || VirtualAlloc(block, writable, MEM_COMMIT, PAGE_READWRITE) == nullptr) return nullptr;
-#else
     void* mapped = mmap(nullptr, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapped == MAP_FAILED || mprotect(mapped, writable, PROT_READ | PROT_WRITE) != 0) return nullptr;
     auto* block = static_cast<std::uint8_t*>(mapped);
-#endif
     return block;
 }
 
 void ReleaseKeys(std::uint8_t* block, std::size_t reserved) {
-#ifdef _WIN32
-    static_cast<void>(reserved);
-    VirtualFree(block, 0, MEM_RELEASE);
-#else
     munmap(block, reserved);
-#endif
 }
 
 void KeyCountTests() {

@@ -14,8 +14,4 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60
         SKIP_REGULAR_EXPRESSION "recorded draw stage groups: Vulkan unavailable"
         FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD")
-    if(WIN32)
-        set_tests_properties(agc_driver_draw_recapture_on_change_inline agc_driver_draw_recapture_on_change_finisher agc_driver_dispatch_recapture_on_change_items agc_driver_recorded_draw_stage_groups PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()

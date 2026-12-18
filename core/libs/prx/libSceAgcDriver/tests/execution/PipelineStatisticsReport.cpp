@@ -16,11 +16,7 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace AgcDriver {
 
@@ -38,15 +34,9 @@ class StderrCapture {
 public:
     StderrCapture() : path(std::filesystem::temp_directory_path() / ("aps5_pipeline_statistics_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt")) {
         std::fflush(stderr);
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        Require(saved >= 0, "cannot save stderr");
-        Require(_wfreopen(path.wstring().c_str(), L"wb", stderr) != nullptr, "cannot redirect stderr");
-#else
         saved = dup(fileno(stderr));
         Require(saved >= 0, "cannot save stderr");
         Require(std::freopen(path.c_str(), "wb", stderr) != nullptr, "cannot redirect stderr");
-#endif
     }
 
     ~StderrCapture() {
@@ -68,13 +58,8 @@ private:
     void restore() {
         if (saved < 0) return;
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         saved = -1;
     }
 
@@ -231,11 +216,7 @@ int main() {
     try {
         CheckParser();
         std::puts("pipeline statistics: the parser accepts intact two-executable reports and rejects split, lost, interleaved and incomplete ones");
-#ifdef _WIN32
-        Require(_putenv_s("APS5_PIPELINE_STATS", "1") == 0, "cannot set APS5_PIPELINE_STATS");
-#else
         Require(setenv("APS5_PIPELINE_STATS", "1", 1) == 0, "cannot set APS5_PIPELINE_STATS");
-#endif
         const auto device = OpenDevice();
         if (!device) return VulkanTestSkipped;
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);

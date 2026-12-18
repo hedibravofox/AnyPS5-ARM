@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
 #include "tests/CommandLineArgument.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -121,10 +114,6 @@ void Register(Header& header, const std::uint32_t* code, std::size_t bytes, std:
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, BlockBytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -135,7 +124,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
         }
-#endif
         Require(block != nullptr, "lazy resolved ABI: cannot allocate the guest block");
         std::memset(block, 0, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -295,13 +283,8 @@ struct Synthetic {
 class ProgramArena {
 public:
     explicit ProgramArena(std::size_t size) : bytes((size + 65535u) & ~std::size_t{65535}) {
-#ifdef _WIN32
-        base = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-        if (base != nullptr) GuestArena::GuestArenaCommit_nid_postfix(base, bytes, PAGE_READWRITE, bytes);
-#else
         void* mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         base = mapped != MAP_FAILED ? static_cast<std::uint8_t*>(mapped) : nullptr;
-#endif
         Require(base != nullptr, "lazy resolved ABI: cannot allocate the program arena");
         GuestAllocations::Mutation().Add(base, bytes, true, true, true);
     }
@@ -349,19 +332,11 @@ constexpr std::uint32_t Programs = 4;
 constexpr std::uint32_t Drawn = 2;
 
 void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 void ClearEnvironment(const char* name) {
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
     unsetenv(name);
-#endif
 }
 
 void Settle(std::span<const Synthetic> programs) {
@@ -607,18 +582,10 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(cache);
             SetEnvironment("LAZY_RESOLVED_ABI_REFERENCE", reference.string());
             SetEnvironment("ANYPS5_NO_SHADER_CACHE", "0");
-#ifdef _WIN32
-            _wputenv_s(L"ANYPS5_SHADER_CACHE_DIR", cache.c_str());
-#else
             SetEnvironment("ANYPS5_SHADER_CACHE_DIR", cache.string());
-#endif
             SetEnvironment("APS5_NO_PIPELINE_JOURNAL", "1");
             ClearEnvironment("APS5_LAZY_SHADER_PREPARE");
-#ifdef _WIN32
-            const int status = _wsystem((L"\"" + ArgumentPath(argv, 0).native() + L"\" --eager-reference").c_str());
-#else
             const int status = std::system(("\"" + std::string(argv[0]) + "\" --eager-reference").c_str());
-#endif
             Require(status == 0, "lazy resolved ABI: the eager reference process failed");
             cached = CacheFiles(cache);
             Require(!cached.empty(), "lazy resolved ABI: the eager reference process wrote no shader cache files");

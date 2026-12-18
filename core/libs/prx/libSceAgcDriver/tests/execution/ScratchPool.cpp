@@ -467,13 +467,8 @@ void RunEviction(AgcDriver::VulkanDevice& device) {
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_SCRATCH_POOL_MIB", "1");
-        _putenv_s("APS5_SCRATCH_POOL_TOTAL_MIB", "1");
-#else
         setenv("APS5_SCRATCH_POOL_MIB", "1", 1);
         setenv("APS5_SCRATCH_POOL_TOTAL_MIB", "1", 1);
-#endif
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const bool wave64 = device->Target().subgroupSize >= 32u;

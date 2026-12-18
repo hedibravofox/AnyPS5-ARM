@@ -246,11 +246,7 @@ void SatisfiedWaitDrainsOverlappingQueuedWork() {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "1");
-#else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
-#endif
     try {
         {
             const auto device = OpenVulkanTestDevice();

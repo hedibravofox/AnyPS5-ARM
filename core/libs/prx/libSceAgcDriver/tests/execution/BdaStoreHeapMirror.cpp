@@ -9,16 +9,8 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -70,22 +62,14 @@ alignas(256) constexpr std::array<std::uint32_t, 9> PagesCode{0x3402008c, 0x3804
 class OutputBlock {
 public:
     OutputBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, Block, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint32_t*>(std::aligned_alloc(Block, Block));
-#endif
         Require(block != nullptr, "BDA store heap mirror: cannot allocate the output block");
         GuestAllocations::Mutation().Add(block, Block, true, true, true);
     }
 
     ~OutputBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     OutputBlock(const OutputBlock&) = delete;
@@ -100,18 +84,10 @@ private:
 class GuestHeap {
 public:
     explicit GuestHeap(bool writable, std::span<const std::pair<std::uint64_t, std::uint64_t>> runs = {}, std::uint64_t bytes = HeapBytes) : bytes(bytes) {
-#ifdef _WIN32
-        raw = GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block);
-        Require(raw != nullptr, "BDA store heap mirror: cannot allocate the guest heap");
-        base = static_cast<std::uint8_t*>(raw);
-        if (runs.empty()) GuestArena::GuestArenaCommit_nid_postfix(raw, bytes, PAGE_READWRITE, bytes);
-        for (const auto& [begin, end] : runs) GuestArena::GuestArenaCommit_nid_postfix(base + begin, end - begin, PAGE_READWRITE, Block);
-#else
         raw = mmap(nullptr, bytes + Block, runs.empty() ? PROT_READ | PROT_WRITE : PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         Require(raw != MAP_FAILED, "BDA store heap mirror: cannot map the guest heap");
         base = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(raw) + Block - 1) / Block * Block);
         for (const auto& [begin, end] : runs) Require(mprotect(base + begin, end - begin, PROT_READ | PROT_WRITE) == 0, "BDA store heap mirror: cannot commit a run of the sparse guest heap");
-#endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base, bytes);
         GuestAllocations::Mutation().Add(base, bytes, true, writable, true);
     }
@@ -119,12 +95,7 @@ public:
     ~GuestHeap() {
         GuestAllocations::Mutation().Remove(base);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, bytes);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(raw, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(raw, bytes);
-#else
         munmap(raw, bytes + Block);
-#endif
     }
 
     GuestHeap(const GuestHeap&) = delete;
@@ -169,24 +140,14 @@ public:
         std::fflush(stderr);
         file = std::tmpfile();
         Require(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
 
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -723,11 +684,7 @@ int main(int argc, char** argv) {
         const bool storePagesDefault = argc > 1 && std::string_view(argv[1]) == "--store-pages-default";
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-#ifdef _WIN32
-        const bool watched = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         const bool watched = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
-#endif
         if (!watched) {
             std::puts("skipped, no guest write watch: heap mirrors need one");
             return VulkanTestSkipped;

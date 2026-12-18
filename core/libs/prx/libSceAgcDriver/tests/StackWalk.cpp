@@ -152,11 +152,7 @@ void ReturnColumn32() {
     Stack stack;
     stack.words[10] = 0x4321;
     auto registers = Registers(section.Function(), stack.At(10), 0);
-#ifdef _WIN32
-    Check(frames.Unwind(registers, true, stack.Reader()) == Step::Stepped && registers[16] == 0x4321 && registers[7] == stack.At(11), "the MinGW return column was not read");
-#else
     Check(frames.Unwind(registers, true, stack.Reader()) == Step::NoRecord, "a return column above 16 was accepted");
-#endif
 }
 
 void Collapsed() {

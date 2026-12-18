@@ -14,25 +14,15 @@
 #include <system_error>
 #include <vector>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <sys/stat.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
 std::atomic<bool> requested{false};
 
 std::filesystem::path directory() {
-#ifdef _WIN32
-    const wchar_t* configured = _wgetenv(L"ANYPS5_SCREENSHOTS");
-#else
     const char* configured = std::getenv("ANYPS5_SCREENSHOTS");
-#endif
     if (configured != nullptr && configured[0] != 0) return configured;
     const std::unique_ptr<char, decltype(&SDL_free)> basePath(SDL_GetBasePath(), SDL_free);
     if (!basePath) throw std::runtime_error(std::string("Screenshot: cannot locate the executable: ") + SDL_GetError());
@@ -41,11 +31,7 @@ std::filesystem::path directory() {
 
 bool triggered() {
     static const std::filesystem::path trigger = [] {
-#ifdef _WIN32
-        const wchar_t* configured = _wgetenv(L"APS5_SCREENSHOT_TRIGGER");
-#else
         const char* configured = std::getenv("APS5_SCREENSHOT_TRIGGER");
-#endif
         return configured == nullptr ? std::filesystem::path{} : std::filesystem::path(configured);
     }();
     if (trigger.empty()) return false;
@@ -67,32 +53,19 @@ bool triggered() {
 std::string localTimestamp() {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
-#ifdef _WIN32
-    if (localtime_s(&local, &now) != 0) throw std::runtime_error("Screenshot: cannot read the local time");
-#else
     if (localtime_r(&now, &local) == nullptr) throw std::runtime_error("Screenshot: cannot read the local time");
-#endif
     char text[32];
     if (std::strftime(text, sizeof(text), "%Y%m%d-%H%M%S", &local) == 0) throw std::runtime_error("Screenshot: cannot format the local time");
     return text;
 }
 
 int createExclusive(const std::filesystem::path& path) {
-#ifdef _WIN32
-    return ::_wopen(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
-#else
     return ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-#endif
 }
 
 bool writeAll(int descriptor, const std::uint8_t* data, std::size_t size) {
     while (size != 0) {
-#ifdef _WIN32
-        const unsigned int chunk = size > INT_MAX ? INT_MAX : static_cast<unsigned int>(size);
-        const int written = ::_write(descriptor, data, chunk);
-#else
         const auto written = ::write(descriptor, data, size);
-#endif
         if (written < 0 && errno == EINTR) continue;
         if (written <= 0) return false;
         data += written;
@@ -102,11 +75,7 @@ bool writeAll(int descriptor, const std::uint8_t* data, std::size_t size) {
 }
 
 bool closeFile(int descriptor) {
-#ifdef _WIN32
-    return ::_close(descriptor) == 0;
-#else
     return ::close(descriptor) == 0;
-#endif
 }
 
 std::filesystem::path writeUnusedPng(const std::filesystem::path& folder, const std::string& stem, const std::vector<std::uint8_t>& png) {

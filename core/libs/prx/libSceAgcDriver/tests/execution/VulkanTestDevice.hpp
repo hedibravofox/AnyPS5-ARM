@@ -9,10 +9,8 @@
 #include <cstdlib>
 #include <exception>
 #include <memory>
-#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 constexpr int VulkanTestSkipped = 77;
 
@@ -32,14 +30,10 @@ inline std::unique_ptr<AgcDriver::VulkanDevice> OpenVulkanTestDevice() {
 }
 
 inline bool SharedMemoryReachableByGpuStores() {
-#ifdef _WIN32
-    return true;
-#else
     const int fd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
     if (fd < 0) return false;
     close(fd);
     return true;
-#endif
 }
 
 inline bool SkipWithoutSharedMemoryStores() {

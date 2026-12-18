@@ -6,11 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -23,15 +19,9 @@ void Require(bool condition, const char* message) {
 using SizeFunction = int (APS5_VABI*)(void);
 
 SizeFunction LoadSizeFunction(const char* path) {
-#ifdef _WIN32
-    const auto library = LoadLibraryA(path);
-    Require(library != nullptr, "the library did not load");
-    return reinterpret_cast<SizeFunction>(GetProcAddress(library, "jajhf-Gi3AI_nid_no_patch_cut"));
-#else
     const auto library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     Require(library != nullptr, "the library did not load");
     return reinterpret_cast<SizeFunction>(dlsym(library, "jajhf-Gi3AI_nid_no_patch_cut"));
-#endif
 }
 
 }

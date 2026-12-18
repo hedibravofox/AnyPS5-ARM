@@ -17,11 +17,7 @@
 #include <span>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -161,13 +157,8 @@ public:
         file = std::tmpfile();
         Require(file != nullptr, "cannot capture packed table shader faults");
         std::fflush(stderr);
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
 
     ~Capture() {
@@ -176,13 +167,8 @@ public:
 
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         std::array<char, 4096> buffer{};

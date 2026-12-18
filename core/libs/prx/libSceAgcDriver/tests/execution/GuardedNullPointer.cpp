@@ -13,19 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -90,23 +79,13 @@ public:
         std::fflush(stderr);
         file = TemporaryFile::Open();
         Require(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -198,12 +177,8 @@ void RequireWords(const Outcome& outcome, std::uint32_t lanes, std::uint32_t ins
 void RunDirectRootTests(AgcDriver::VulkanDevice& device) {
     const auto valid = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Data.data()));
     void* reserved = nullptr;
-#ifdef _WIN32
-    reserved = VirtualAlloc(nullptr, 65536, MEM_RESERVE, PAGE_NOACCESS);
-#else
     reserved = mmap(nullptr, 65536, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) reserved = nullptr;
-#endif
     Require(reserved != nullptr, "direct root: cannot reserve an inaccessible range");
     const auto unmapped = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reserved));
     const auto taken = Run(device, DirectRootCode, valid, 1u, 1u, 0u, true);
@@ -229,22 +204,14 @@ void RunDirectRootTests(AgcDriver::VulkanDevice& device) {
     Require(!Faulted(skipped) && skipped.poisoned == 0u && skipped.cacheable, "direct root: an inaccessible skipped load faulted, was poisoned or left the caches:\n" + skipped.log);
     RequireWords(skipped, 0u, 0u, "direct root: an inaccessible skipped load");
     std::puts("direct root: inaccessible skipped load wrote the default");
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     munmap(reserved, 65536);
-#endif
 }
 
 void RunTests(AgcDriver::VulkanDevice& device) {
     const auto valid = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Data.data()));
     void* reserved = nullptr;
-#ifdef _WIN32
-    reserved = VirtualAlloc(nullptr, 65536, MEM_RESERVE, PAGE_NOACCESS);
-#else
     reserved = mmap(nullptr, 65536, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) reserved = nullptr;
-#endif
     Require(reserved != nullptr, "cannot reserve an inaccessible range");
     const auto unmapped = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reserved));
 
@@ -308,11 +275,7 @@ void RunTests(AgcDriver::VulkanDevice& device) {
     Require(!Faulted(descriptorZero) && descriptorZero.poisoned == 0u && descriptorZero.cacheable && descriptorZero.pipelineVariantId == descriptorNull.pipelineVariantId, "guarded pointer: a zero V# read from mapped memory faulted, or its pipeline variant differs from a V# zeroed by poison:\n" + descriptorZero.log);
     RequireWords(descriptorZero, Lanes, 0u, "guarded pointer: a buffer read through a zero V#");
 
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     munmap(reserved, 65536);
-#endif
 }
 
 }

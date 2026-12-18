@@ -31,15 +31,8 @@
 #include <string>
 #include <system_error>
 #include <thread>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <pthread.h>
 #include <sys/mman.h>
-#endif
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/Driver/DriverMemory.hpp"
 #endif
@@ -88,10 +81,7 @@ std::atomic<bool> driverMemoryMapped{false};
 
 void MapDriverMemory() {
     void* mapped;
-#ifdef _WIN32
-    mapped = reinterpret_cast<void*>(DriverMemoryAddress);
-    GuestArena::GuestArenaCommit_nid_postfix(mapped, DriverMemoryBytes, PAGE_READWRITE, DriverMemoryBytes);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     // macOS has no MAP_FIXED_NOREPLACE; a plain address hint does not replace another mapping. If the
     // block cannot be placed at its address, FS table calls stay unlinked instead of failing the driver.
     mapped = mmap(reinterpret_cast<void*>(DriverMemoryAddress), DriverMemoryBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -117,20 +107,13 @@ void MapDriverMemory() {
     auto* slot = reinterpret_cast<std::uint64_t*>(FsTableAddress);
     slot[0] = (FsRoutineTableAddress & 0xffffffffffffull) | 16ull << 48u;
     slot[1] = FsTableDword3 << 32u | FsRoutineRecords;
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapped, DriverMemoryBytes);
-#endif
     GuestAllocations::Mutation mutation;
     mutation.Add(mapped, DriverMemoryBytes, true, true, true);
     driverMemoryMapped.store(true, std::memory_order_release);
 }
 
 bool StackHoldsImport() {
-#ifdef _WIN32
-    ULONG_PTR low = 0;
-    ULONG_PTR high = 0;
-    GetCurrentThreadStackLimits(&low, &high);
-#else
     struct Bounds {
         std::uintptr_t low = 0;
         std::uintptr_t high = 0;
@@ -155,7 +138,6 @@ bool StackHoldsImport() {
     thread_local const Bounds bounds;
     const auto low = bounds.low;
     const auto high = bounds.high;
-#endif
     const auto frame = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
     return frame >= low && frame < high && frame - low >= InlineImportStackBytes;
 }

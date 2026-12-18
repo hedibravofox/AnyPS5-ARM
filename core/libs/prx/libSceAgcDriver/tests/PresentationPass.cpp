@@ -45,9 +45,7 @@ constexpr std::uint64_t Bgr10Pq = 0x8100070400000000ull;
 class Device {
 public:
     Device() {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");

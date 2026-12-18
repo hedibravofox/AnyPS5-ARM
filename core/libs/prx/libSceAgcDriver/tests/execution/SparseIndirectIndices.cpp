@@ -14,15 +14,8 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -47,15 +40,6 @@ alignas(256) std::array<std::uint32_t, 4> CountDescriptor{};
 class SparseIndices {
 public:
     SparseIndices() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<std::byte*>(VirtualAlloc(nullptr, ReservationBytes, MEM_RESERVE, PAGE_NOACCESS));
-        Require(memory != nullptr, "index reservation failed");
-        Require(VirtualAlloc(memory, page, MEM_COMMIT, PAGE_READWRITE) == memory, "first index page commit failed");
-        Require(VirtualAlloc(memory + 2 * page, page, MEM_COMMIT, PAGE_READWRITE) == memory + 2 * page, "last index page commit failed");
-#else
         const auto hostPage = sysconf(_SC_PAGESIZE);
         Require(hostPage > 0, "host page size is unavailable");
         page = static_cast<std::size_t>(hostPage);
@@ -64,15 +48,10 @@ public:
         memory = static_cast<std::byte*>(allocation);
         Require(mprotect(memory, page, PROT_READ | PROT_WRITE) == 0, "first index page commit failed");
         Require(mprotect(memory + 2 * page, page, PROT_READ | PROT_WRITE) == 0, "last index page commit failed");
-#endif
     }
 
     ~SparseIndices() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, ReservationBytes);
-#endif
     }
 
     SparseIndices(const SparseIndices&) = delete;

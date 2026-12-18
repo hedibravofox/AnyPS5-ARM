@@ -2,11 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -18,16 +14,10 @@ static void Check(bool value, int line) {
 #define Require(value) Check((value), __LINE__)
 
 static char* MapPageBeforeHole() {
-#ifdef _WIN32
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    DWORD old = 0;
-    Require(pages != nullptr && VirtualProtect(pages + 4096, 4096, PAGE_NOACCESS, &old));
-#else
     void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<char*>(mapped);
     Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
-#endif
     return pages;
 }
 
@@ -80,10 +70,6 @@ int main() {
 
     Require(eglDestroySurface_nid_postfix(display, surface) == 1);
     Require(eglDestroyContext_nid_postfix(display, context) == 1);
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, 8192);
-#endif
     return 0;
 }

@@ -69,11 +69,7 @@ int main() {
     const auto path = std::filesystem::temp_directory_path() / ("aps5-skip-shader-file-" + Hex(&FirstOutput) + ".txt");
     try {
         List(path, "# listed\n" + Hex(First.data()) + "\n");
-#ifdef _WIN32
-        Require(_wputenv_s(L"APS5_SKIP_SHADER_FILE", path.c_str()) == 0, "cannot set APS5_SKIP_SHADER_FILE");
-#else
         Require(setenv("APS5_SKIP_SHADER_FILE", path.string().c_str(), 1) == 0, "cannot set APS5_SKIP_SHADER_FILE");
-#endif
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) {

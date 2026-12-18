@@ -5,14 +5,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -92,9 +85,6 @@ void Store(const std::uint32_t* texels, std::span<const std::uint32_t> code) {
 }
 
 std::uint32_t* MapSurface() {
-#ifdef _WIN32
-    return static_cast<std::uint32_t*>(VirtualAlloc(nullptr, SurfaceBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     void* mapped = mmap(nullptr, SurfaceBytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapped == MAP_FAILED) return nullptr;
     const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -102,15 +92,10 @@ std::uint32_t* MapSurface() {
     if (aligned != begin) munmap(mapped, aligned - begin);
     if (aligned != begin + Block) munmap(reinterpret_cast<void*>(aligned + SurfaceBytes), begin + Block - aligned);
     return reinterpret_cast<std::uint32_t*>(aligned);
-#endif
 }
 
 void ReleaseSurface(std::uint32_t* texels) {
-#ifdef _WIN32
-    VirtualFree(texels, 0, MEM_RELEASE);
-#else
     munmap(texels, SurfaceBytes);
-#endif
 }
 
 bool Holds(const std::uint32_t* texels, std::uint32_t value) {

@@ -14,17 +14,7 @@
 #include <span>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -67,31 +57,19 @@ std::array<std::uint32_t, 4> Buffer(const void* base, std::uint32_t bytes) {
 }
 
 std::byte* Reserve() {
-#ifdef _WIN32
-    auto* base = static_cast<std::byte*>(VirtualAlloc(nullptr, ReservedBytes, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS));
-#else
     auto* mapped = mmap(nullptr, ReservedBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     auto* base = mapped == MAP_FAILED ? nullptr : static_cast<std::byte*>(mapped);
-#endif
     Require(base != nullptr, "image table cache: cannot reserve an inaccessible range");
     return base;
 }
 
 void Commit(std::byte* page) {
-#ifdef _WIN32
-    const bool committed = VirtualAlloc(page, PageBytes, MEM_COMMIT, PAGE_READWRITE) == page;
-#else
     const bool committed = mprotect(page, PageBytes, PROT_READ | PROT_WRITE) == 0;
-#endif
     Require(committed, "image table cache: cannot commit a page");
 }
 
 void Release(std::byte* base) {
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, ReservedBytes);
-#endif
 }
 
 struct Captured {

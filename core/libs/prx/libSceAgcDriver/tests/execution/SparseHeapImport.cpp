@@ -8,14 +8,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -54,22 +47,14 @@ alignas(256) constexpr std::array<std::uint32_t, 7> CopyCode{0x34060082, 0xe0301
 class OutputBlock {
 public:
     explicit OutputBlock(std::uint64_t bytes = Block) : bytes(bytes) {
-#ifdef _WIN32
-        block = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint32_t*>(std::aligned_alloc(Block, (bytes + Block - 1) / Block * Block));
-#endif
         Require(block != nullptr, "sparse heap import: cannot allocate the output block");
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);
     }
 
     ~OutputBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     OutputBlock(const OutputBlock&) = delete;
@@ -85,15 +70,9 @@ private:
 class SparseHeap {
 public:
     SparseHeap(bool writable, std::uint64_t committed) : writable(writable), committed(committed) {
-#ifdef _WIN32
-        base = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(HeapBytes, Block));
-        Require(base != nullptr, "sparse heap import: cannot reserve the guest heap");
-        GuestArena::GuestArenaCommit_nid_postfix(base, committed, PAGE_READWRITE, Block);
-#else
         base = static_cast<std::uint8_t*>(mmap(nullptr, HeapBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
         Require(base != MAP_FAILED, "sparse heap import: cannot reserve the guest heap");
         Require(mprotect(base, committed, PROT_READ | PROT_WRITE) == 0, "sparse heap import: cannot commit the guest heap");
-#endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base, HeapBytes);
         GuestAllocations::Mutation().Add(base, committed, true, writable, true);
     }
@@ -104,23 +83,14 @@ public:
             mutation.Remove(base);
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, HeapBytes);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(base, HeapBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(base, HeapBytes);
-#else
         munmap(base, HeapBytes);
-#endif
     }
 
     SparseHeap(const SparseHeap&) = delete;
     SparseHeap& operator=(const SparseHeap&) = delete;
 
     void Commit(std::uint64_t bytes) {
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(base + committed, bytes - committed, PAGE_READWRITE, Block);
-#else
         Require(mprotect(base + committed, bytes - committed, PROT_READ | PROT_WRITE) == 0, "sparse heap import: cannot grow the guest heap");
-#endif
         GuestAllocations::Mutation mutation;
         mutation.Remove(base);
         mutation.Add(base, bytes, true, writable, true);
@@ -367,11 +337,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-#ifdef _WIN32
-        const bool watched = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         const bool watched = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
-#endif
         if (!watched) {
             std::puts("skipped, no guest write watch: sparse heap imports need one");
             return VulkanTestSkipped;

@@ -266,46 +266,6 @@ void RunGuestAllocationTests() {
         });
     }
     Require(GuestAllocations::GuestAllocationsAcquire_nid_postfix().empty(), "unmapped fragments remain registered");
-#ifdef _WIN32
-    static std::byte imageProbe{};
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.RegisterMainImage();
-        mutation.RegisterMainImage();
-    }
-    const auto imageAddress = reinterpret_cast<std::uintptr_t>(&imageProbe);
-    std::uint64_t allocationAddress = 0;
-    std::size_t imageRangeCount = 0;
-    {
-        const auto lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
-        imageRangeCount = lease.size();
-        const auto found = std::find_if(lease.begin(), lease.end(), [&](const auto& range) { return imageAddress >= range->address && imageAddress - range->address < range->bytes; });
-        Require(found != lease.end() && (*found)->writable && !(*found)->releasable, "main image registration is missing or releasable");
-        Require(std::none_of(lease.begin(), lease.end(), [](const auto& range) { return !range->releasable && range->gpu; }), "main image registered as GPU-mapped");
-        allocationAddress = (*found)->allocationAddress;
-        GuestAllocations::Mutation mutation;
-        bool applied = false;
-        reject([&] { mutation.Protect(&imageProbe, 1, true, false, true, [&] { applied = true; }); });
-        Require(!applied, "pinned image protection changed");
-    }
-    {
-        GuestAllocations::Mutation mutation;
-        reject([&] { mutation.Find(reinterpret_cast<void*>(allocationAddress)); });
-        reject([&] { mutation.Remove(reinterpret_cast<void*>(allocationAddress)); });
-        bool applied = false;
-        reject([&] { mutation.Unmap(&imageProbe, 1, [&](const void*, std::size_t, const void*, bool) { applied = true; }); });
-        Require(!applied, "image memory was unmapped");
-        reject([&] { mutation.Protect(&imageProbe, 1, true, false, true, [] { throw std::runtime_error("host protection failure"); }); });
-    }
-    Require(GuestAllocations::GuestAllocationsAcquire_nid_postfix().size() == imageRangeCount, "failed image protection changed registry ranges");
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Protect(&imageProbe, 1, true, true, true, [] {});
-        bool applied = false;
-        reject([&] { mutation.Unmap(&imageProbe, 1, [&](const void*, std::size_t, const void*, bool) { applied = true; }); });
-        Require(!applied, "split image memory became releasable");
-    }
-#endif
 }
 
 void RunUnmappedGapTests() {
@@ -409,34 +369,6 @@ void RunUnmappedGapTests() {
 }
 
 void RunVanishedPageReadTests() {
-#ifdef _WIN32
-    namespace GuestMemory = AgcDriver::GuestMemory;
-    Require(GuestArena::GuestArenaAvailable_nid_postfix(), "released-page read fixture needs the guest arena");
-    constexpr std::size_t page = 4096;
-    constexpr std::uint32_t ReadWriteProtection = 0x04;
-    auto* block = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(2 * page, page));
-    const auto address = reinterpret_cast<std::uintptr_t>(block);
-    GuestArena::GuestArenaCommit_nid_postfix(block, page, ReadWriteProtection, page);
-    GuestArena::GuestArenaCommit_nid_postfix(block + page, page, ReadWriteProtection, page);
-    std::memset(block, 0x5a, 2 * page);
-    Require(GuestMemory::Accessible(block, 2 * page), "committed arena test pages are not readable");
-    GuestArena::GuestArenaReset_nid_postfix(block + page, page);
-    std::array<std::byte, 2 * page> read{};
-    read.fill(std::byte{0xff});
-    GuestMemory::ReadCommitted(address, read);
-    const auto filled = [](std::span<const std::byte> bytes, std::byte value) { return std::all_of(bytes.begin(), bytes.end(), [&](std::byte byte) { return byte == value; }); };
-    Require(filled(std::span(read).first(page), std::byte{0x5a}) && filled(std::span(read).subspan(page), std::byte{0}), "a committed read of a page released after it was checked did not read it as uncommitted");
-    std::array<std::byte, 2 * page> expected{};
-    std::fill(expected.begin(), expected.begin() + page, std::byte{0x5a});
-    std::fill(expected.begin() + page, expected.end(), std::byte{0x77});
-    Require(GuestMemory::EqualsCommitted(address, expected), "a committed compare of a page released after it was checked did not skip it");
-    expected[page - 1] = std::byte{0};
-    Require(!GuestMemory::EqualsCommitted(address, expected), "a committed compare missed a difference before a page released after it was checked");
-    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(address, 2 * page);
-    GuestArena::GuestArenaReset_nid_postfix(block, page);
-    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(address, 2 * page);
-    GuestArena::GuestArenaRelease_nid_postfix(block, 2 * page);
-#endif
 }
 
 void RunPageBlockTests() {

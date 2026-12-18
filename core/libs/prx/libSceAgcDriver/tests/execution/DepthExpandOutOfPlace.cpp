@@ -13,14 +13,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -127,25 +120,15 @@ RegisteredShader PixelShader{};
 bool WatchedBlocks = false;
 
 std::uint8_t* NewWatchedBlock(std::size_t bytes) {
-#ifdef _WIN32
-    auto* block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block));
-    Require(block != nullptr, "depth expand: cannot allocate a write-watched guest block");
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
     void* raw = mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(raw != MAP_FAILED, "depth expand: cannot map a write-watched guest block");
     auto* block = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(raw) + Block - 1) & ~std::uintptr_t{Block - 1});
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-#endif
     return block;
 }
 
 std::uint8_t* AllocateBlock(std::size_t bytes) {
-#ifdef _WIN32
-    auto* block = WatchedBlocks ? NewWatchedBlock(bytes) : static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* block = WatchedBlocks ? NewWatchedBlock(bytes) : static_cast<std::uint8_t*>(std::aligned_alloc(Block, bytes));
-#endif
     Require(block != nullptr, "depth expand: cannot allocate a guest block");
     std::memset(block, 0, bytes);
     return block;
@@ -159,14 +142,9 @@ std::uint8_t* NewBlock(std::size_t bytes) {
 
 std::uint8_t* NewIsolatedBlock(std::size_t bytes) {
     const auto span = bytes + 3u * Block;
-#ifdef _WIN32
-    auto* raw = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, span, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(raw != nullptr, "depth expand: cannot allocate an isolated guest block");
-#else
     void* mapped = mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED, "depth expand: cannot map an isolated guest block");
     auto* raw = static_cast<std::uint8_t*>(mapped);
-#endif
     auto* block = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(raw) + 2u * Block - 1u) & ~std::uintptr_t{Block - 1});
     std::memset(block, 0, bytes);
     GuestAllocations::Mutation().Add(block, bytes, true, true, true);

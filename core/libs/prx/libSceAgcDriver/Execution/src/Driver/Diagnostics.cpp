@@ -74,11 +74,7 @@ void ReloadSkippedShaders(const std::filesystem::path& path) {
 bool SkippedShader(std::uint64_t address) {
     static const std::uint64_t single = [] { const char* text = std::getenv("APS5_SKIP_SHADER"); return text ? std::strtoull(text, nullptr, 16) : 0ull; }();
     static const std::optional<std::filesystem::path> file = [] {
-#ifdef _WIN32
-        const wchar_t* configured = _wgetenv(L"APS5_SKIP_SHADER_FILE");
-#else
         const char* configured = std::getenv("APS5_SKIP_SHADER_FILE");
-#endif
         return configured != nullptr ? std::optional<std::filesystem::path>(configured) : std::nullopt;
     }();
     if (address == 0) return false;

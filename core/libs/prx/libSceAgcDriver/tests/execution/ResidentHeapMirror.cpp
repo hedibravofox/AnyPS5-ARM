@@ -10,14 +10,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -84,22 +77,14 @@ alignas(256) constexpr std::array<std::uint32_t, 7> CopyCode{0x34060082, 0xe0301
 class OutputBlock {
 public:
     OutputBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, Block, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint32_t*>(std::aligned_alloc(Block, Block));
-#endif
         Require(block != nullptr, "resident heap mirror: cannot allocate the output block");
         GuestAllocations::Mutation().Add(block, Block, true, true, true);
     }
 
     ~OutputBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     OutputBlock(const OutputBlock&) = delete;
@@ -115,13 +100,6 @@ class GuestHeap {
 public:
     explicit GuestHeap(bool writable, std::uint64_t ranges = 1, std::uint64_t rangeBytes = HeapBytes, void* at = nullptr) : ranges(ranges), rangeBytes(rangeBytes) {
         const auto bytes = rangeBytes * ranges;
-#ifdef _WIN32
-        raw = at == nullptr ? GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block)
-                            : GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(reinterpret_cast<std::uintptr_t>(at), bytes, Block);
-        Require(raw != nullptr && (at == nullptr || raw == at), "resident heap mirror: cannot allocate the guest heap");
-        GuestArena::GuestArenaCommit_nid_postfix(raw, bytes, PAGE_READWRITE, bytes);
-        base = static_cast<std::uint8_t*>(raw);
-#else
 #ifdef __APPLE__
         mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(at);
         raw = at == nullptr ? mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
@@ -131,7 +109,6 @@ public:
 #endif
         Require(raw != MAP_FAILED && (at == nullptr || raw == at), "resident heap mirror: cannot map the guest heap");
         base = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(raw) + Block - 1) / Block * Block);
-#endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base, bytes);
         GuestAllocations::Mutation mutation;
         for (std::uint64_t range = 0; range < ranges; ++range) mutation.Add(base + range * rangeBytes, rangeBytes, true, writable, true);
@@ -143,12 +120,7 @@ public:
             for (std::uint64_t range = 0; range < ranges; ++range) mutation.Remove(base + range * rangeBytes);
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, rangeBytes * ranges);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(raw, rangeBytes * ranges);
-        GuestArena::GuestArenaRelease_nid_postfix(raw, rangeBytes * ranges);
-#else
         munmap(raw, rangeBytes * ranges + Block);
-#endif
     }
 
     GuestHeap(const GuestHeap&) = delete;
@@ -844,11 +816,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-#ifdef _WIN32
-        const bool watched = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         const bool watched = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
-#endif
         if (!watched) {
             std::puts("skipped, no guest write watch: heap mirrors need one");
             return VulkanTestSkipped;

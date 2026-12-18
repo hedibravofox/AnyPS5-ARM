@@ -20,14 +20,7 @@
 #include "TexelFetch.hpp"
 #include "VulkanTestDevice.hpp"
 #include <SDL_loadso.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -131,9 +124,7 @@ void deviceSelectionTests() {
 class Device {
 public:
     explicit Device(bool enableStorageImageMultisample = true) {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");
@@ -196,22 +187,6 @@ public:
             settle.pQueuePriorities = &priority;
             constexpr std::uint32_t noSettleFamily = UINT32_MAX;
             std::uint32_t settleFamily = noSettleFamily;
-#ifdef _WIN32
-            if (families[family].queueCount >= 2) {
-                queue.queueCount = 2;
-                queue.pQueuePriorities = priorities;
-                settleFamily = family;
-            } else {
-                const auto copies = [&](std::uint32_t index) { return index != family && families[index].queueCount != 0 && (families[index].queueFlags & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) != 0; };
-                for (std::uint32_t index = 0; index < families.size() && settleFamily == noSettleFamily; ++index) {
-                    if (copies(index) && (families[index].queueFlags & (VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT)) == 0) settleFamily = index;
-                }
-                for (std::uint32_t index = 0; index < families.size() && settleFamily == noSettleFamily; ++index) {
-                    if (copies(index)) settleFamily = index;
-                }
-                settle.queueFamilyIndex = settleFamily;
-            }
-#endif
             VkPhysicalDeviceFeatures supported{};
             function<PFN_vkGetPhysicalDeviceFeatures>("vkGetPhysicalDeviceFeatures")(context.physical, &supported);
             VkPhysicalDeviceFeatures enabled{};
@@ -254,15 +229,6 @@ public:
             pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
             pool.queueFamilyIndex = family;
             Check(context.Function<PFN_vkCreateCommandPool>("vkCreateCommandPool")(context.device, &pool, nullptr, &context.pool), "vkCreateCommandPool");
-#ifdef _WIN32
-            if (settleFamily != noSettleFamily) {
-                context.Function<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(context.device, settleFamily, settleFamily == family ? 1 : 0, &context.settleQueue);
-                pool.queueFamilyIndex = settleFamily;
-                Check(context.Function<PFN_vkCreateCommandPool>("vkCreateCommandPool")(context.device, &pool, nullptr, &context.settlePool), "vkCreateCommandPool settle");
-                context.settleFamily = settleFamily;
-                context.settleQueueMutex = &settleMutex;
-            }
-#endif
         } catch (...) {
             release();
             throw;
@@ -308,11 +274,7 @@ private:
 class Block {
 public:
     explicit Block(const Context& context) : context(context) {
-#ifdef _WIN32
-        memory = VirtualAlloc(nullptr, AllocationBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         memory = std::aligned_alloc(65536, AllocationBytes);
-#endif
         Require(memory != nullptr, "cannot allocate the texture block");
         std::memset(memory, 0x5a, BlockBytes);
         GuestAllocations::Mutation().Add(memory, BlockBytes, true, true, true);
@@ -322,11 +284,7 @@ public:
         ClearCachedTextures(context.device);
         GuestAllocations::Mutation().Remove(memory);
         HostImportFor(context, Surface(0), BlockBytes);
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         std::free(memory);
-#endif
     }
 
     std::uint64_t Surface(std::size_t surface) const { return reinterpret_cast<std::uint64_t>(memory) + surface * SurfaceBytes; }
@@ -339,10 +297,6 @@ private:
 class WatchedSurface {
 public:
     explicit WatchedSurface(const Context& context, std::size_t bytes = SurfaceBytes) : context(context), span(bytes) {
-#ifdef _WIN32
-        memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-        if (memory != nullptr) GuestArena::GuestArenaCommit_nid_postfix(memory, bytes, PAGE_READWRITE, bytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -353,7 +307,6 @@ public:
             memory = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory, bytes);
         }
-#endif
         Require(memory != nullptr, "cannot allocate the watched surface");
         Require(AgcDriver::GuestMemory::Watched(Address(), bytes), "the watched surface is not write-watched");
         std::memset(memory, 0x5a, bytes);
@@ -364,13 +317,8 @@ public:
     ~WatchedSurface() {
         ClearCachedTextures(context.device);
         GuestAllocations::Mutation().Remove(memory);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(memory, span);
-        GuestArena::GuestArenaRelease_nid_postfix(memory, span);
-#else
         munmap(memory, span);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, span);
-#endif
     }
 
     WatchedSurface(const WatchedSurface&) = delete;
@@ -395,12 +343,8 @@ public:
     ~PartialSurface() {
         ClearCachedTextures(context.device);
         GuestAllocations::Mutation().Remove(memory);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(memory, span);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, span);
         munmap(memory, span);
-#endif
         GuestArena::GuestArenaRelease_nid_postfix(memory, span);
     }
 
@@ -408,12 +352,8 @@ public:
     PartialSurface& operator=(const PartialSurface&) = delete;
 
     void Commit(std::size_t offset, std::size_t bytes, std::uint8_t fill) {
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(memory + offset, bytes, PAGE_READWRITE, bytes);
-#else
         Require(mmap(memory + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot commit a page of the partial surface");
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory + offset, bytes);
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(memory + offset), bytes);
         std::memset(memory + offset, fill, bytes);
     }
@@ -721,9 +661,6 @@ bool lookupChangedTests(Context context) {
     Require(first->SampledTextures().front() == bound, "the audit changed the bound texture");
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     Require(first->Revalidate(shader, &report) && report.path == ShaderResources::ProofPath::Fast && !report.audited, "a proof past the audit interval took the full walk although no host import changed since the last one");
-#ifdef _WIN32
-    Require(GuestArena::GuestArenaAllocate_nid_postfix(SurfaceBytes, 65536) != nullptr, "cannot reserve the gap before the unrelated surface");
-#endif
     WatchedSurface unrelated(context);
     std::memset(reinterpret_cast<void*>(unrelated.Address()), 0x33, SurfaceBytes);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -1778,15 +1715,9 @@ constexpr std::uint32_t SplitViewSide = 512;
 class SplitSurface {
 public:
     explicit SplitSurface(const Context& context) : context(context) {
-#ifdef _WIN32
-        reserved = VirtualAlloc(nullptr, SplitBytes + JoinWindow, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(reserved != nullptr, "cannot allocate the split surface");
-        base = (reinterpret_cast<std::uintptr_t>(reserved) + JoinWindow - 1u) & ~(JoinWindow - 1u);
-#else
         reserved = std::aligned_alloc(JoinWindow, SplitBytes);
         Require(reserved != nullptr, "cannot allocate the split surface");
         base = reinterpret_cast<std::uintptr_t>(reserved);
-#endif
         std::memset(reinterpret_cast<void*>(base), 0x5a, SplitBytes);
         for (const auto& [offset, bytes] : Pieces()) GuestAllocations::Mutation().Add(reinterpret_cast<void*>(base + offset), bytes, true, true, true);
     }
@@ -1795,11 +1726,7 @@ public:
         ClearCachedTextures(context.device);
         for (const auto& [offset, bytes] : Pieces()) GuestAllocations::Mutation().Remove(reinterpret_cast<void*>(base + offset));
         HostImportFor(context, base, SplitBytes);
-#ifdef _WIN32
-        VirtualFree(reserved, 0, MEM_RELEASE);
-#else
         std::free(reserved);
-#endif
     }
 
     SplitSurface(const SplitSurface&) = delete;
@@ -2013,11 +1940,7 @@ int main(int argc, char** argv) {
         const bool memory = argc > 1 && std::string(argv[1]) == "memory";
         const std::string mode = argc > 1 ? argv[1] : "";
         if (mode == "collect-refusals" || mode == "pending-fail-count" || mode.starts_with("lookup-memo-proofs")) {
-#ifdef _WIN32
-            _putenv_s("APS5_PROFILE_DRAW", "1");
-#else
             setenv("APS5_PROFILE_DRAW", "1", 1);
-#endif
         }
         if (mode == "device-selection-cpu") {
             deviceSelectionTests();
@@ -2027,13 +1950,8 @@ int main(int argc, char** argv) {
         const bool disableStorageImageMultisample = mode == "without-storage-image-multisample";
         const bool recover = mode == "recover-sampled" || mode == "recover-storage" || mode == "recover-srgb" || mode == "recover-repack";
         const bool largeSurfaces = recover || mode == "surface-import";
-#ifdef _WIN32
-        if (!memory && mode != "budget-report-age") _putenv_s("APS5_TEXTURE_CACHE_MIB", largeSurfaces ? "16" : "1");
-        if (std::getenv("APS5_TEMPLATE_AUDIT_MS") == nullptr) _putenv_s("APS5_TEMPLATE_AUDIT_MS", "250");
-#else
         if (!memory && mode != "budget-report-age") setenv("APS5_TEXTURE_CACHE_MIB", largeSurfaces ? "16" : "1", 1);
         setenv("APS5_TEMPLATE_AUDIT_MS", "250", 0);
-#endif
         std::unique_ptr<Device> device;
         try {
             device = std::make_unique<Device>(!disableStorageImageMultisample);

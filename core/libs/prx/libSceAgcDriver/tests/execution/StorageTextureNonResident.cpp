@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -102,21 +95,11 @@ void Dispatch(const std::uint32_t* texels, std::span<const std::uint32_t> code) 
 
 void Protect(std::uint32_t* texels, bool committed) {
     GuestAllocations::Mutation().Protect(texels, SurfaceBytes, committed, committed, committed, committed, [&] {
-#ifdef _WIN32
-        DWORD prior = 0;
-        Require(VirtualProtect(texels, SurfaceBytes, committed ? PAGE_READWRITE : PAGE_NOACCESS, &prior) != 0, "non-resident storage texture: cannot change the surface's protection");
-#else
         Require(mprotect(texels, SurfaceBytes, committed ? PROT_READ | PROT_WRITE : PROT_NONE) == 0, "non-resident storage texture: cannot change the surface's protection");
-#endif
     });
 }
 
 std::uint32_t* MapSurface() {
-#ifdef _WIN32
-    auto* texels = static_cast<std::uint32_t*>(GuestArena::GuestArenaAllocate_nid_postfix(SurfaceBytes, Block));
-    if (texels != nullptr) GuestArena::GuestArenaCommit_nid_postfix(texels, SurfaceBytes, PAGE_READWRITE, SurfaceBytes);
-    return texels;
-#else
     void* mapped = mmap(nullptr, SurfaceBytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapped == MAP_FAILED) return nullptr;
     const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -126,17 +109,11 @@ std::uint32_t* MapSurface() {
     auto* texels = reinterpret_cast<std::uint32_t*>(aligned);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(texels, SurfaceBytes);
     return texels;
-#endif
 }
 
 void ReleaseSurface(std::uint32_t* texels) {
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(texels, SurfaceBytes);
-    GuestArena::GuestArenaRelease_nid_postfix(texels, SurfaceBytes);
-#else
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(texels, SurfaceBytes);
     munmap(texels, SurfaceBytes);
-#endif
 }
 
 void RequireOutput(std::uint32_t expected, const std::string& what) {

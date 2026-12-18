@@ -90,7 +90,7 @@ void testMemoryOrder(const std::filesystem::path& directory) {
 }
 
 void testReusedMemory(const std::filesystem::path& directory) {
-#if defined(_WIN32) || defined(__linux__)
+#if defined(__linux__)
     constexpr std::size_t Size = 2 * FrameCaptureWriter::BlockBytes;
     auto* bytes = allocate(Size);
     auto* cpu = allocate(FrameCaptureWriter::BlockBytes, false);
@@ -486,32 +486,7 @@ void testHostNeighbors(const std::filesystem::path& directory) {
 }
 
 void testHostOrder(const std::filesystem::path& directory) {
-#ifdef _WIN32
-    constexpr std::size_t Granularity = 64u * 1024u;
-    constexpr std::size_t Page = 4096u;
-    void* region = VirtualAlloc(nullptr, 4 * Granularity, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS);
-    check(region != nullptr, "host region reservation failed");
-    const auto low = address(region);
-    const auto high = low + 2 * Granularity;
-    std::uintptr_t base = 0;
-    std::size_t arenaSize = 0;
-    GuestArena::GuestArenaRange_nid_postfix(&base, &arenaSize);
-    FrameCaptureWriter writer(directory);
-    writer.WriteRange(high, Page, FrameRangeKind::Host, ReadWrite, FrameRangeAccess::Readable | FrameRangeAccess::Writable);
-    writer.WriteRange(low, Page, FrameRangeKind::Host, ReadWrite, FrameRangeAccess::Readable | FrameRangeAccess::Writable);
-    writer.Finish("{\"arena_base\":" + std::to_string(base) + "}");
-    const FrameCaptureReader reader(directory);
-    check(VirtualFree(region, 0, MEM_RELEASE) != 0, "host region release failed");
-    const auto skipped = restoreMemory(reader);
-    check(skipped.bytes == 0, "a host range listed after a higher one was skipped");
-    for (const auto page : {low, high}) {
-        MEMORY_BASIC_INFORMATION info{};
-        check(VirtualQuery(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(page)), &info, sizeof(info)) != 0, "host range query failed");
-        check(info.State == MEM_COMMIT, "a host range listed in descending order is not committed");
-    }
-#else
     static_cast<void>(directory);
-#endif
 }
 
 void testUnwatched() {
@@ -816,43 +791,6 @@ void testComparedUnwatchRace() {
     if (changed.empty()) throw std::runtime_error("the CPU store to a page that left the write watch while its compare entry was being checked was not reported");
 }
 
-#ifdef _WIN32
-bool consumeWrites(std::uintptr_t begin, std::size_t bytes, void (*written)(void*, std::uintptr_t, std::uintptr_t), void* context) {
-    std::vector<void*> pages(256);
-    auto count = pages.size();
-    if (!GuestArena::GuestArenaCollectWrites_nid_postfix(begin, bytes, pages.data(), &count, true)) return false;
-    for (std::size_t index = 0; index < count; ++index) {
-        const auto page = reinterpret_cast<std::uintptr_t>(pages[index]);
-        written(context, page, page + 4096);
-    }
-    return true;
-}
-
-void testFreshNote(const std::filesystem::path& directory) {
-    constexpr std::size_t Size = 1u << 20;
-    constexpr std::size_t Page = 4096;
-    auto* bytes = allocate(Size);
-    std::fill_n(bytes, Size, std::byte{0});
-    auto* block = bytes + 2 * FrameCaptureWriter::BlockBytes;
-    auto* recorder = AgcDriver::FrameRecorder::Active();
-    check(recorder != nullptr, "frame recorder is disabled");
-    recorder->FrameBoundary();
-    recorder->Suspend([] {});
-    struct FreshHookReset {
-        ~FreshHookReset() { AgcDriver::GuestMemory::SetFreshCollectHook(nullptr); }
-    } reset;
-    AgcDriver::GuestMemory::SetFreshCollectHook(&consumeWrites);
-    *(block + Page) = std::byte{0x6b};
-    AgcDriver::GuestMemory::MarkWritten(address(block + 3 * Page), 16);
-    AgcDriver::GuestMemory::SetFreshCollectHook(nullptr);
-    recorder->Suspend([] {});
-    recorder->Suspend([] {});
-    recorder->FrameBoundary();
-    const FrameCaptureReader reader(directory);
-    const auto held = lastDeltaByte(reader, block + Page);
-    if (held != std::byte{0x6b}) throw std::runtime_error("the last memory delta holding the page has byte " + std::to_string(static_cast<int>(held)) + ", not the 107 the CPU stored before a fresh collect noted the page");
-}
-#endif
 
 std::uintptr_t mockHandles = 1;
 std::map<VkFence, bool> mockFences;
@@ -1242,14 +1180,10 @@ void testShaderCode(const std::filesystem::path& directory, bool host, std::stri
     auto* shader = reinterpret_cast<Shader*>(bytes);
     auto* code = bytes + (1u << 19) + 256;
     constexpr std::size_t CodeBytes = 3 * FrameCaptureWriter::BlockBytes;
-#if defined(_WIN32) || defined(__linux__)
+#if defined(__linux__)
     if (host) {
-#ifdef _WIN32
-        auto* memory = static_cast<std::byte*>(VirtualAlloc(nullptr, CodeBytes + 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         void* mapped = mmap(nullptr, CodeBytes + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         auto* memory = mapped != MAP_FAILED ? static_cast<std::byte*>(mapped) : nullptr;
-#endif
         check(memory != nullptr, "host shader allocation failed");
         if (!prologue) {
             GuestAllocations::Mutation mutation;
@@ -1275,10 +1209,7 @@ void testShaderCode(const std::filesystem::path& directory, bool host, std::stri
     std::vector<std::byte> expectedHeader(sizeof(Shader));
     std::memcpy(expectedHeader.data(), shader, expectedHeader.size());
     if (readOnly) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        check(VirtualProtect(hostMemory, CodeBytes + 4096, PAGE_READONLY, &previous) != 0, "cannot protect host shader pages");
-#elif defined(__linux__)
+#if defined(__linux__)
         check(mprotect(hostMemory, CodeBytes + 4096, PROT_READ) == 0, "cannot protect host shader pages");
 #endif
     }
@@ -1407,11 +1338,7 @@ void testColdPipelines() {
     configureEnvironment(options);
     const auto* warm = std::getenv("APS5_HEADLESS_PIPELINE_CACHE");
     check(warm != nullptr && std::string_view(warm) == "1", "warm replay did not enable the pipeline cache");
-#ifdef _WIN32
-    _putenv_s("APS5_HEADLESS_PIPELINE_CACHE", "0");
-#else
     setenv("APS5_HEADLESS_PIPELINE_CACHE", "0", 1);
-#endif
     options.coldPipelines = true;
     configureEnvironment(options);
     check(std::getenv("APS5_HEADLESS_PIPELINE_CACHE") == nullptr, "cold replay kept a present zero pipeline cache setting");
@@ -1615,10 +1542,6 @@ int main(int argc, char** argv) {
         else if (mode == "store_window") testStoreWindow(directory);
         else if (mode == "store_window_unwritten") testStoreWindowUnwritten(directory);
         else if (mode == "store_window_stopped") testStoreWindowStopped(directory);
-#ifdef _WIN32
-        else if (mode == "fresh_note") testFreshNote(directory);
-        else if (mode == "host_order") testHostOrder(directory);
-#endif
         else if (mode == "gpu_write_before_delta") testGpuWriteBeforeDelta(directory);
         else if (mode == "calls_v1") testVersionOneRefused(directory);
         else if (mode == "trace_window") testTraceWindow(directory);

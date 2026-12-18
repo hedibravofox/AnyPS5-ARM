@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -67,10 +60,6 @@ constexpr std::array<std::uint32_t, 25> Code{
 class GuestBlock {
 public:
     GuestBlock(std::size_t bytes, bool gpu) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -81,7 +70,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
         }
-#endif
         Require(block != nullptr, "lookup log: cannot allocate a guest block");
         std::memset(block, 0, bytes);
         GuestAllocations::Mutation().Add(block, bytes, true, true, gpu);
@@ -196,13 +184,8 @@ void RunTests(const AgcDriver::VulkanDevice& device) {
 }
 
 int main() {
-#ifdef _WIN32
-    if (std::getenv("APS5_TEMPLATE_AUDIT_MS") == nullptr) _putenv_s("APS5_TEMPLATE_AUDIT_MS", "0");
-    _putenv_s("APS5_TABLE_INDEX", "0");
-#else
     setenv("APS5_TEMPLATE_AUDIT_MS", "0", 0);
     setenv("APS5_TABLE_INDEX", "0", 1);
-#endif
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;

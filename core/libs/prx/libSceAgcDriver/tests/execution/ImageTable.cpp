@@ -24,19 +24,8 @@
 #include <span>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -565,23 +554,13 @@ public:
         std::fflush(stderr);
         file = TemporaryFile::Open();
         Require(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -1068,12 +1047,8 @@ void RunTests(AgcDriver::VulkanDevice& device) {
     Require(Zeros(selected), "image table: a faulting access did not sample zeros");
 
     void* reserved = nullptr;
-#ifdef _WIN32
-    reserved = VirtualAlloc(nullptr, 65536, MEM_RESERVE, PAGE_NOACCESS);
-#else
     reserved = mmap(nullptr, 65536, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) reserved = nullptr;
-#endif
     Require(reserved != nullptr, "cannot reserve an inaccessible range");
     const auto unmappedImage = Image(reserved, Format32Float);
     SetRecord(8, PointClamp, unmappedImage);
@@ -1084,21 +1059,12 @@ void RunTests(AgcDriver::VulkanDevice& device) {
     const auto unmappedUsed = Run(device, TableCode, 1, Lanes, 64);
     Require(Faulted(unmappedUsed) && unmappedUsed.log.find("rejected by the driver") != std::string::npos && unmappedUsed.log.find("is not mapped") != std::string::npos && Zeros(unmappedUsed), "image table: an entry whose surface is not mapped was bound instead of faulting when selected:\n" + unmappedUsed.log);
     SetRecord(8, PointClamp, floatImage);
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     munmap(reserved, 65536);
-#endif
 
     void* tail = nullptr;
-#ifdef _WIN32
-    tail = VirtualAlloc(nullptr, 131072, MEM_RESERVE, PAGE_NOACCESS);
-    Require(tail == nullptr || VirtualAlloc(static_cast<std::byte*>(tail) + 65536, 65536, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot commit the second half of a reserved range");
-#else
     tail = mmap(nullptr, 131072, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (tail == MAP_FAILED) tail = nullptr;
     Require(tail == nullptr || mprotect(static_cast<std::byte*>(tail) + 65536, 65536, PROT_READ | PROT_WRITE) == 0, "cannot commit the second half of a reserved range");
-#endif
     Require(tail != nullptr, "cannot reserve a range with an inaccessible first half");
     auto baseUnmappedImage = Image(tail, Format32Float);
     baseUnmappedImage[2] = (baseUnmappedImage[2] & ~(0x3fffu << 14u)) | (511u << 14u);
@@ -1110,11 +1076,7 @@ void RunTests(AgcDriver::VulkanDevice& device) {
     const auto baseUnmappedUsed = Run(device, TableCode, 1, Lanes, 64);
     Require(Faulted(baseUnmappedUsed) && baseUnmappedUsed.log.find("rejected by the driver") != std::string::npos && baseUnmappedUsed.log.find("is not mapped at its base address") != std::string::npos && Zeros(baseUnmappedUsed), "image table: an entry whose base address is not mapped, with a mapped page later in its surface, was bound instead of faulting when selected:\n" + baseUnmappedUsed.log);
     SetRecord(8, PointClamp, floatImage);
-#ifdef _WIN32
-    VirtualFree(tail, 0, MEM_RELEASE);
-#else
     munmap(tail, 131072);
-#endif
 
     const auto srgbImage = Image(UintTexels.data(), Format8_8Srgb);
     SetRecord(9, PointClamp, srgbImage);
@@ -2928,22 +2890,14 @@ void RunSharedSamplerTests(AgcDriver::VulkanDevice& device, const std::string& m
 
 void RunIndirectThreadDimensionTests(AgcDriver::VulkanDevice& device) {
     constexpr std::size_t ArgumentBytes = 1u << 20u;
-#ifdef _WIN32
-    auto* arguments = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, ArgumentBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* arguments = static_cast<std::uint32_t*>(std::aligned_alloc(ArgumentBytes, ArgumentBytes));
-#endif
     Require(arguments != nullptr, "image table thread dimensions: cannot allocate the argument block");
     struct Registration {
         void* data;
         Registration(void* data, std::size_t bytes) : data(data) { GuestAllocations::Mutation().Add(data, bytes, true, true, true); }
         ~Registration() {
             GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-            VirtualFree(data, 0, MEM_RELEASE);
-#else
             std::free(data);
-#endif
         }
     } registered(arguments, ArgumentBytes);
     SetClassRecords();
@@ -3023,11 +2977,7 @@ void RunGraphicsTests(AgcDriver::VulkanDevice& device) {
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_SRGB_SHADER_DECODE", "1");
-#else
         setenv("APS5_SRGB_SHADER_DECODE", "1", 1);
-#endif
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         if (argc == 2 && std::strcmp(argv[1], "--nested") == 0) {

@@ -18,14 +18,7 @@
 #include "SpirvBackend/SpirvModule.hpp"
 #include "VulkanTestDevice.hpp"
 #include <SDL_loadso.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -112,9 +105,7 @@ alignas(256) constexpr std::array<std::uint32_t, 36> ArraySampleCode{
 class Device {
 public:
     Device() {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");
@@ -240,23 +231,15 @@ public:
     ReservedSurface& operator=(const ReservedSurface&) = delete;
 
     void Commit(std::size_t offset, std::size_t bytes) {
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(block + offset, bytes, PAGE_READWRITE, bytes);
-#else
         Require(mmap(block + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot commit a page");
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block + offset, bytes);
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
         for (std::size_t page = 0; page < bytes; page += 4096) static_cast<void>(static_cast<volatile const std::uint8_t*>(block)[offset + page]);
     }
 
     void Decommit(std::size_t offset, std::size_t bytes) {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block + offset, bytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block + offset, bytes);
         Require(mmap(block + offset, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot decommit a page");
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
     }
 
@@ -389,106 +372,7 @@ void LargeTracked(const Context& context, ReservedSurface& surface, std::size_t 
     surface.Decommit(0, committedBytes);
 }
 
-#ifdef _WIN32
-void UntrackedHint(const Context& context, ReservedSurface& surface) {
-    const auto address = surface.Address();
-    const auto words = Descriptor(address);
-    surface.Commit(0, SurfaceBytes);
-    std::memset(surface.Data(), 0x5a, SurfaceBytes);
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    AgcDriver::GuestMemory::Unwatch(address, SurfaceBytes);
-    Require(!AgcDriver::GuestMemory::Watched(address, SurfaceBytes) && AgcDriver::GuestMemory::UntrackedHint(address, SurfaceBytes) != 0, "the surface did not leave the write watch with an untracked hint");
-    surfaceBegin = address;
-    surfaceEnd = address + SurfaceBytes;
-    std::shared_ptr<Texture> previous;
-    const auto sample = [&](const std::string& when, bool compared, bool same) {
-        AgcDriver::GuestMemory::BumpCollectEpoch();
-        surfaceReads = 0;
-        auto texture = CachedSampledTexture(context, words);
-        Require(texture != nullptr && !texture->ViewsStorageImage(), "the untracked surface was not sampled through a snapshot " + when);
-        const auto reads = surfaceReads.load();
-        if (compared && reads == 0) throw std::runtime_error("the cached snapshot of the untracked surface was not compared with guest memory " + when);
-        if (!compared && reads != 0) throw std::runtime_error("the cached snapshot of the untracked surface was compared with guest memory " + when + " although its untracked hint did not move (" + std::to_string(reads) + " reads)");
-        if (previous != nullptr && same != (texture == previous)) throw std::runtime_error(std::string("sampling the untracked surface ") + when + (same ? " replaced the snapshot" : " kept the stale snapshot"));
-        previous = texture;
-    };
-    AgcDriver::GuestMemory::SetFlushHook(&CountReads);
-    try {
-        sample("at its first use", true, false);
-        for (int epoch = 0; epoch < 50; ++epoch) sample("in a collect epoch without a store", false, true);
-        surface.Data()[0x100] = 0x11;
-        sample("after a CPU write", true, false);
-        sample("after the re-read of the written block", false, true);
-        auto* stored = static_cast<volatile std::uint8_t*>(surface.Data()) + 2 * BlockBytes + 0x40;
-        *stored = *stored;
-        sample("after a CPU store of the bytes already there", true, true);
-        sample("after the compare that followed that store", false, true);
-        AgcDriver::GuestMemory::MarkWritten(address + 0x200, 4);
-        sample("after a driver store", true, true);
-        sample("after the compare that followed the driver store", false, true);
-    } catch (...) {
-        AgcDriver::GuestMemory::SetFlushHook(nullptr);
-        throw;
-    }
-    AgcDriver::GuestMemory::SetFlushHook(nullptr);
-}
-#endif
 
-#ifdef _WIN32
-void ComparedShared(const Context& context) {
-    constexpr std::uint32_t side = 128;
-    constexpr std::size_t bytes = 2 * BlockBytes;
-    constexpr std::uint32_t before = 0x5a5a5a5au;
-    constexpr std::uint32_t stored = 0x13579bdfu;
-    struct Direct {
-        std::uint8_t* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(2 * bytes, BlockBytes));
-        HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, bytes, nullptr);
-        bool registered = false;
-        ~Direct() {
-            if (registered) GuestAllocations::Mutation().Remove(memory);
-            if (memory != nullptr) {
-                GuestArena::GuestArenaReset_nid_postfix(memory, 2 * bytes);
-                GuestArena::GuestArenaRelease_nid_postfix(memory, 2 * bytes);
-            }
-            if (section == nullptr) return;
-            GuestArena::GuestArenaForgetSection_nid_postfix(section);
-            CloseHandle(section);
-        }
-    } direct;
-    Require(direct.memory != nullptr && direct.section != nullptr, "compared shared snapshot: cannot create the direct memory");
-    GuestArena::GuestArenaForgetSection_nid_postfix(direct.section);
-    GuestArena::GuestArenaMapDirect_nid_postfix(direct.memory, bytes, direct.section, 0, PAGE_READWRITE);
-    GuestAllocations::Mutation().Add(direct.memory, bytes, true, true, true);
-    direct.registered = true;
-    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(direct.memory));
-    std::fill_n(reinterpret_cast<std::uint32_t*>(direct.memory), bytes / sizeof(std::uint32_t), before);
-    Require(AgcDriver::GuestMemory::Watched(address, bytes), "compared shared snapshot: the direct memory is not watched");
-    AgcDriver::GuestMemory::Unwatch(address, BlockBytes);
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> imported{{{address, address + BlockBytes}}};
-    AgcDriver::GuestMemory::Rewatch(imported);
-    Require(AgcDriver::GuestMemory::Watched(address, BlockBytes), "compared shared snapshot: the rewatched block is not watched");
-    const auto words = Descriptor(address, side);
-    Require(DescribeSurface(DecodeTextureResource(words)).guestBytes == BlockBytes, "compared shared snapshot: the descriptor does not describe the rewatched block");
-    const auto lookup = [&] {
-        AgcDriver::GuestMemory::BumpCollectEpoch();
-        return CachedSampledTexture(context, words);
-    };
-    const auto cached = lookup();
-    Require(cached != nullptr && !cached->ViewsStorageImage(), "compared shared snapshot: the rewatched block was not sampled through a snapshot");
-    Require(lookup() == cached, "compared shared snapshot: the unchanged rewatched block did not reuse its snapshot");
-    const auto initial = FetchTexels(context, *cached, side);
-    Require(std::all_of(initial.begin(), initial.end(), [](std::uint32_t texel) { return texel == before; }), "compared shared snapshot: the GPU did not read the cached texels");
-    GuestArena::GuestArenaMapDirect_nid_postfix(direct.memory + bytes, bytes, direct.section, 0, PAGE_READWRITE);
-    *reinterpret_cast<volatile std::uint32_t*>(direct.memory) = stored;
-    const auto fresh = lookup();
-    Require(fresh != nullptr && fresh != cached, "the first lookup after a CPU store into shared compared memory returned the snapshot cached before the sharing");
-    const auto texels = FetchTexels(context, *fresh, side);
-    Require(texels.front() == stored, "the GPU read the old texel on the first lookup after a CPU store into shared compared memory");
-    Require(std::all_of(texels.begin() + 1, texels.end(), [](std::uint32_t texel) { return texel == before; }), "the GPU read texels the CPU store into shared compared memory did not write");
-    Require(lookup() == fresh, "the snapshot of shared compared memory was not reused after its compare");
-    ClearCachedTextures(context.device);
-}
-#endif
 
 void PendingStores(const Context& context, ReservedSurface& surface) {
     const auto address = surface.Address();
@@ -848,10 +732,6 @@ std::vector<std::vector<std::uint32_t>> ReferenceSamples(AgcDriver::VulkanDevice
 }
 
 int SampleDecommittedPage() {
-#ifdef _WIN32
-    std::puts("skipped, a 4 KiB page inside a committed slab cannot be decommitted on Windows, where the guest arena does not release part of a 64 KiB host allocation");
-    return Skipped;
-#endif
     const auto device = OpenVulkanTestDevice();
     if (!device) return Skipped;
     const CommittedCase layout{"the volume with a page decommitted in a committed slab"};
@@ -951,20 +831,12 @@ int main(int argc, char** argv) {
                 LargeTracked(context, surface, BlockBytes);
             } else if (argc == 2 && std::string_view(argv[1]) == "--pending-stores") PendingStores(context, surface);
             else if (argc == 2 && std::string_view(argv[1]) == "--compared-shared") {
-#ifdef _WIN32
-                ComparedShared(context);
-#else
                 std::puts("skipped, only Windows direct memory is compared once shared");
                 return Skipped;
-#endif
             }
             else if (argc == 2 && std::string_view(argv[1]) == "--untracked-hint") {
-#ifdef _WIN32
-                UntrackedHint(context, surface);
-#else
                 std::puts("skipped, only Windows host imports leave the write watch with a hint");
                 return Skipped;
-#endif
             } else Run(context, surface);
             ClearCachedTextures(context.device);
         }

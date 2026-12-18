@@ -17,14 +17,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -42,10 +35,6 @@ alignas(256) constexpr std::array<std::uint32_t, 11> WriteCode{
 class GuestSurface {
 public:
     GuestSurface() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(SurfaceBytes, SurfaceBytes));
-        GuestArena::GuestArenaCommit_nid_postfix(block, SurfaceBytes, PAGE_READWRITE, SurfaceBytes);
-#else
         void* mapped = mmap(nullptr, SurfaceBytes * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "idle store read: cannot allocate the guest surface");
         const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -55,7 +44,6 @@ public:
         if (tail != 0) munmap(reinterpret_cast<void*>(aligned + SurfaceBytes), tail);
         block = reinterpret_cast<std::uint8_t*>(aligned);
         if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, SurfaceBytes);
-#endif
         GuestAllocations::Mutation mutation;
         mutation.Add(block, SurfaceBytes, true, true, true);
     }
@@ -65,13 +53,8 @@ public:
             GuestAllocations::Mutation mutation;
             mutation.Remove(block);
         }
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, SurfaceBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, SurfaceBytes);
-#else
         munmap(block, SurfaceBytes);
         if (AgcDriver::GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, SurfaceBytes);
-#endif
     }
 
     GuestSurface(const GuestSurface&) = delete;

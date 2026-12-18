@@ -9,12 +9,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -142,36 +136,20 @@ void testInvalidDst() {
         constexpr std::size_t kArenaBytes = 0x10000;
         void* const page = GuestArena::GuestArenaAllocate_nid_postfix(kArenaBytes, kArenaBytes);
         check(page != nullptr, "allocating write-watched page failed");
-#ifdef _WIN32
-        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kArenaBytes, nullptr);
-        check(section != nullptr, "creating write-watched section failed");
-        GuestArena::GuestArenaMap_nid_postfix(page, kArenaBytes, section, 0, PAGE_READWRITE);
-        CloseHandle(section);
-        const bool watchedWrites = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         GuestArena::GuestArenaCommit_nid_postfix(page, kArenaBytes, 0x04, kArenaBytes);
         const bool watchedWrites = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(page, kArenaBytes);
         }
-#endif
         const auto collectDirty = [&]() -> bool {
             if (!watchedWrites) {
                 return true;
             }
-#ifdef _WIN32
-            std::array<void*, 16> pages{};
-            std::size_t count = pages.size();
-            check(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(page), kArenaBytes, pages.data(), &count, true),
-                  "collecting write-watched writes failed");
-            return count != 0;
-#else
             bool dirty = false;
             check(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(page), kArenaBytes,
                 [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty),
                 "collecting write-watched writes failed");
             return dirty;
-#endif
         };
         const auto armWatch = [&](void* target) {
             if (!watchedWrites) {
@@ -179,12 +157,7 @@ void testInvalidDst() {
             }
             static_cast<void>(collectDirty());
             check(!collectDirty(), "write-watched page was still dirty");
-#ifdef _WIN32
-            MEMORY_BASIC_INFORMATION mbi{};
-            check(VirtualQuery(target, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY, "arming write-watched page failed");
-#else
             static_cast<void>(target);
-#endif
         };
         auto* const watchedDst = static_cast<Shader**>(page);
         *watchedDst = nullptr;
@@ -214,11 +187,9 @@ void testInvalidDst() {
               roBinary.shader.sh_registers == roOriginalSh && roBinary.registers[0].value == roOriginalLo,
               "read-only dst mutated header, destination, or registered shader");
         GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(page), kArenaBytes, 0x04);
-#ifndef _WIN32
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(page, kArenaBytes);
         }
-#endif
         GuestArena::GuestArenaReset_nid_postfix(page, kArenaBytes);
         GuestArena::GuestArenaRelease_nid_postfix(page, kArenaBytes);
     }

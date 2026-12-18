@@ -62,13 +62,8 @@ Shape Translated(ShaderStageKind stage, std::vector<std::uint32_t> code) {
 int main() {
     const char* rule = std::getenv("COST_RULE_CASE");
     const bool configuration = rule != nullptr && (std::strcmp(rule, "defaults") == 0 || std::strcmp(rule, "override") == 0);
-#ifdef _WIN32
-    _putenv_s("APS5_NAN_SPECULATION", "1");
-    if (!configuration) _putenv_s("APS5_NAN_SPECULATION_MIN", "1");
-#else
     setenv("APS5_NAN_SPECULATION", "1", 1);
     if (!configuration) setenv("APS5_NAN_SPECULATION_MIN", "1", 1);
-#endif
     try {
         constexpr std::uint32_t AddF32 = 0x06020300u;
         const auto fail = [](const char* message) {

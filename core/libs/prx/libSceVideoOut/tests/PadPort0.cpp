@@ -25,12 +25,8 @@ void Require(bool condition, const char* message) {
 }
 
 void SetPort0State(const char* value) {
-#ifdef _WIN32
-    _putenv_s("ANYPS5_PAD_PORT0_STATE", value == nullptr ? "" : value);
-#else
     if (value == nullptr) unsetenv("ANYPS5_PAD_PORT0_STATE");
     else setenv("ANYPS5_PAD_PORT0_STATE", value, 1);
-#endif
 }
 
 bool User0LoggedIn() {
@@ -162,13 +158,8 @@ void CheckWatchReloadClearsLatchedKeyboard(DisplayWindow& window) {
         Require(file.good(), "write temporary input mapping");
     };
     write("ToggleActions = Cross\n");
-#ifdef _WIN32
-    Require(_wputenv_s(L"ANYPS5_INPUT_CONFIG", config.c_str()) == 0, "set input mapping path");
-    Require(_putenv_s("ANYPS5_INPUT_WATCH", "1") == 0, "enable input mapping watch");
-#else
     Require(setenv("ANYPS5_INPUT_CONFIG", config.c_str(), 1) == 0, "set input mapping path");
     Require(setenv("ANYPS5_INPUT_WATCH", "1", 1) == 0, "enable input mapping watch");
-#endif
     SetPort0State(nullptr);
     {
         PadInput pad;
@@ -186,13 +177,8 @@ void CheckWatchReloadClearsLatchedKeyboard(DisplayWindow& window) {
         SendKey(pad, window, SDL_KEYUP, SDL_SCANCODE_RETURN);
         Require(!CrossPressed(), "the new non-toggle mapping releases Cross");
     }
-#ifdef _WIN32
-    _wputenv_s(L"ANYPS5_INPUT_CONFIG", L"");
-    _putenv_s("ANYPS5_INPUT_WATCH", "");
-#else
     unsetenv("ANYPS5_INPUT_CONFIG");
     unsetenv("ANYPS5_INPUT_WATCH");
-#endif
     std::filesystem::remove(config);
 }
 

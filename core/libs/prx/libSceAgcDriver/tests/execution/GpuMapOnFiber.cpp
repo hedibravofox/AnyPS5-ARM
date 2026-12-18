@@ -4,12 +4,6 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -74,11 +68,7 @@ void APS5_VABI MapOnFiber(std::uint64_t, std::uint64_t) {
 
 void ReleaseMapping() {
     if (Mapping == nullptr) return;
-#ifdef _WIN32
-    VirtualFree(Mapping, 0, MEM_RELEASE);
-#else
     std::free(Mapping);
-#endif
     Mapping = nullptr;
 }
 
@@ -112,11 +102,7 @@ int main() {
     try {
         if (!OpenVulkanTestDevice()) return VulkanTestSkipped;
         RegisterVertexShader();
-#ifdef _WIN32
-        Mapping = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, MappingBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         Mapping = static_cast<std::uint8_t*>(std::aligned_alloc(65536, MappingBytes));
-#endif
         Require(Mapping != nullptr, "GPU mapping on a fiber: cannot allocate the mapped memory");
         std::memset(Mapping, 0, MappingBytes);
         const auto onHostStack = MapOnFiberWithContext(HostStackContextBytes);
@@ -129,11 +115,7 @@ int main() {
         ReleaseMapping();
         Require(onHostStack.used <= FiberStackLimit, "GPU mapping on a fiber with a host stack used " + std::to_string(onHostStack.used) + " bytes of the fiber's context, more than " + std::to_string(FiberStackLimit) + ": the import of the mapped memory ran on it");
         Require(onContext.used <= FiberStackLimit, "GPU mapping on a fiber running on its context used " + std::to_string(onContext.used) + " bytes of it, more than " + std::to_string(FiberStackLimit) + ": the import of the mapped memory ran on it");
-#ifdef _WIN32
-        Require(onHostStack.threads == 0, "GPU mapping on a fiber with a host stack started " + std::to_string(onHostStack.threads) + " host threads for its import instead of importing on the fiber's host stack");
-#else
         Require(onHostStack.threads == 1, "GPU mapping on a fiber with a host stack started " + std::to_string(onHostStack.threads) + " host threads for its import instead of one");
-#endif
         Require(onContext.threads == 1, "GPU mapping on a fiber running on its context started " + std::to_string(onContext.threads) + " host threads for its import instead of one");
         Require(onThread == 0, "GPU mapping on an ordinary thread started " + std::to_string(onThread) + " host threads for its import instead of importing on its own stack");
         std::cout << "A GPU mapping made on a fiber used " << onHostStack.used << " bytes of its context with a host stack and " << onContext.used << " running on the context\n";

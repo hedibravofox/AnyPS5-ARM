@@ -1,4 +1,4 @@
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -20,9 +20,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace AgcDriver {
 
@@ -39,11 +36,7 @@ void Check(bool condition, const char* message) {
 }
 
 void RemoveEnvironmentVariable(const char* name) {
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
     unsetenv(name);
-#endif
 }
 
 bool FileExists(const std::filesystem::path& path) {
@@ -73,11 +66,7 @@ bool WaitForRecord(const std::filesystem::path& path, const std::string& record)
 }
 
 std::filesystem::path RequiredPathVariable() {
-#ifdef _WIN32
-    const wchar_t* configured = _wgetenv(L"APS5_CAPTURE_TRACE_PATH");
-#else
     const char* configured = std::getenv("APS5_CAPTURE_TRACE_PATH");
-#endif
     Check(configured != nullptr && configured[0] != 0,
           "this case requires a non-empty APS5_CAPTURE_TRACE_PATH");
     return configured;
@@ -90,11 +79,7 @@ void PathDefault() {
 }
 
 void PathEmpty() {
-#ifdef _WIN32
-    const wchar_t* configured = _wgetenv(L"APS5_CAPTURE_TRACE_PATH");
-#else
     const char* configured = std::getenv("APS5_CAPTURE_TRACE_PATH");
-#endif
     Check(configured != nullptr && configured[0] == 0,
           "this case requires an empty APS5_CAPTURE_TRACE_PATH");
     Check(AgcDriver::CaptureTracePath() == "capture-trace.log",
@@ -116,38 +101,6 @@ void ExplicitWrites() {
     RemoveFile(configured);
 }
 
-#ifdef _WIN32
-std::filesystem::path UnpairedSurrogatePath(const std::filesystem::path& directory) {
-    const auto path = directory / std::wstring{L't', L'r', L'a', L'c', L'e', L'-', wchar_t(0xD800), L'.', L'l', L'o', L'g'};
-    Check(_wputenv_s(L"APS5_CAPTURE_TRACE_PATH", path.c_str()) == 0, "cannot set APS5_CAPTURE_TRACE_PATH");
-    return path;
-}
-
-void UnpairedSurrogateWrites() {
-    const auto configured = UnpairedSurrogatePath(std::filesystem::current_path());
-    RemoveFile(configured);
-    Check(AgcDriver::CaptureTrace::Enabled(), "APS5_CAPTURE_TRACE must enable capture tracing");
-    AgcDriver::CaptureTrace::Log("capture-trace-surrogate label=%d", 5);
-    Check(WaitForRecord(configured, "capture-trace-surrogate label=5"),
-          "a native path with an unpaired surrogate did not receive the capture record");
-    RemoveFile(configured);
-}
-
-void UnpairedSurrogateOpenFailure() {
-    const auto configured = UnpairedSurrogatePath(std::filesystem::current_path() / "missing");
-    Check(!FileExists(configured.parent_path()), "the trace path parent must not exist");
-    Check(AgcDriver::CaptureTrace::Enabled(), "APS5_CAPTURE_TRACE must enable capture tracing");
-    bool threw = false;
-    try {
-        AgcDriver::CaptureTrace::Log("capture-trace-surrogate-failure label=%d", 6);
-    } catch (const std::exception& error) {
-        threw = true;
-        std::cerr << "unexpected exception: " << error.what() << '\n';
-    }
-    Check(!threw, "an unopenable native trace path must not throw from Log");
-    Check(!FileExists(configured), "an unopenable native trace path must not create the requested file");
-}
-#endif
 
 void StopUnused() {
     const auto configured = RequiredPathVariable();
@@ -169,34 +122,6 @@ void StopDrains() {
     Check(ReadFile(configured) == contents, "a repeated stop or a late record changed the completed trace");
 }
 
-#ifdef _WIN32
-void DllShutdown(const char* modulePath, bool processExit = false) {
-    const auto configured = RequiredPathVariable();
-    HMODULE module = LoadLibraryA(modulePath);
-    Check(module != nullptr, "the capture trace DLL could not be loaded");
-    const auto record = reinterpret_cast<void (*)()>(GetProcAddress(module, "CaptureTraceRecord"));
-    const auto stop = reinterpret_cast<void (*)()>(GetProcAddress(module, "CaptureTraceStop"));
-    Check(record != nullptr && stop != nullptr, "the capture trace DLL is missing its test entry points");
-    record();
-    stop();
-    stop();
-    if (processExit) {
-        const auto prepare = reinterpret_cast<bool (*)()>(GetProcAddress(module, "CaptureTracePrepareProcessExit"));
-        Check(prepare != nullptr && prepare(), "the capture trace DLL could not prepare its process-exit receipt");
-        ExitProcess(0);
-    }
-    Check(FreeLibrary(module) != 0, "the stopped capture trace DLL could not be unloaded");
-    std::istringstream lines(ReadFile(configured));
-    std::string line;
-    for (unsigned i = 0; i < 32; ++i) {
-        Check(static_cast<bool>(std::getline(lines, line)) && line.ends_with(" unload-record item=" + std::to_string(i)),
-              "DLL shutdown lost or reordered a queued record");
-    }
-    Check(static_cast<bool>(std::getline(lines, line)) && line.ends_with(" capture-trace-summary dropped=0"),
-          "DLL shutdown lost its summary");
-    Check(!std::getline(lines, line), "DLL shutdown wrote extra records or a second summary");
-}
-#endif
 
 void DefaultWrites() {
     RemoveEnvironmentVariable("APS5_CAPTURE_TRACE_PATH");
@@ -552,12 +477,6 @@ int main(int argc, char** argv) {
         else if (mode == "explicit-writes") ExplicitWrites();
         else if (mode == "stop-unused") StopUnused();
         else if (mode == "stop-drains") StopDrains();
-#ifdef _WIN32
-        else if (mode == "dll-shutdown" && argc == 3) DllShutdown(argv[2]);
-        else if (mode == "dll-process-exit" && argc == 3) DllShutdown(argv[2], true);
-        else if (mode == "unpaired-surrogate-writes") UnpairedSurrogateWrites();
-        else if (mode == "unpaired-surrogate-open-failure") UnpairedSurrogateOpenFailure();
-#endif
         else if (mode == "default-writes") DefaultWrites();
         else if (mode == "open-failure") OpenFailure();
         else if (mode == "best-effort-overflow") BestEffortOverflow();

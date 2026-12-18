@@ -11,7 +11,6 @@ target_link_libraries(agc_performance_overlay_statistics_tests PRIVATE
         libc
 )
 set_target_properties(agc_performance_overlay_statistics_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_performance_overlay_statistics_tests)
 
 add_test_executable(agc_keyboard_overlay_tests EXCLUDE_FROM_ALL
         tests/KeyboardOverlay.cpp
@@ -27,7 +26,6 @@ target_link_libraries(agc_keyboard_overlay_tests PRIVATE
         libc
 )
 set_target_properties(agc_keyboard_overlay_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_keyboard_overlay_tests)
 
 add_test_executable(agc_pad_status_overlay_tests EXCLUDE_FROM_ALL
         tests/PadStatusOverlay.cpp
@@ -42,7 +40,6 @@ target_link_libraries(agc_pad_status_overlay_tests PRIVATE
         libc
 )
 set_target_properties(agc_pad_status_overlay_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_pad_status_overlay_tests)
 
 add_test_executable(agc_performance_overlay_tests EXCLUDE_FROM_ALL
         tests/PerformanceOverlay.cpp
@@ -58,7 +55,6 @@ target_link_libraries(agc_performance_overlay_tests PRIVATE
         libc
 )
 set_target_properties(agc_performance_overlay_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_performance_overlay_tests)
 set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/tests/PerformanceOverlay.cpp APPEND PROPERTY COMPILE_DEFINITIONS VK_ENABLE_BETA_EXTENSIONS)
 
 if(BUILD_TESTING)
@@ -76,9 +72,6 @@ if(BUILD_TESTING)
         string(REGEX REPLACE "^([a-z]+):(.*)$" "\\1" padStatusName "${padStatusCase}")
         string(REGEX REPLACE "^([a-z]+):(.*)$" "\\2" padStatusValue "${padStatusCase}")
         set(padStatusModification "ANYPS5_PAD_STATUS=${padStatusValue}")
-        if(WIN32)
-            list(APPEND padStatusModification "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endif()
         set_tests_properties(agc_pad_status_overlay_${padStatusName} PROPERTIES ENVIRONMENT_MODIFICATION "${padStatusModification}")
     endforeach()
     add_test(NAME agc_performance_overlay COMMAND agc_performance_overlay_tests)
@@ -88,9 +81,5 @@ if(BUILD_TESTING)
     set_tests_properties(agc_performance_overlay_device_selection_cpu PROPERTIES TIMEOUT 30)
     if(ANYPS5_ENABLE_ASAN)
         set_tests_properties(agc_performance_overlay PROPERTIES TIMEOUT 120)
-    endif()
-    if(WIN32)
-        set_tests_properties(agc_performance_overlay_statistics agc_performance_overlay_statistics_configured_trace_count agc_keyboard_overlay agc_pad_status_overlay agc_performance_overlay agc_performance_overlay_device_selection agc_performance_overlay_device_selection_cpu PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
     endif()
 endif()

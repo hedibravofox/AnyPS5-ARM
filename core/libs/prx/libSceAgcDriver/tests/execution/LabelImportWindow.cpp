@@ -3,12 +3,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -37,11 +31,7 @@ constexpr std::uint64_t LabelLimitBytes = std::uint64_t{16} << 20u;
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t bytes) : bytes(bytes) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes + WindowBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(WindowBytes, bytes + WindowBytes));
-#endif
         Require(block != nullptr, "label import window: cannot allocate the guest block");
         std::memset(block, 0, bytes + WindowBytes);
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);
@@ -49,11 +39,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

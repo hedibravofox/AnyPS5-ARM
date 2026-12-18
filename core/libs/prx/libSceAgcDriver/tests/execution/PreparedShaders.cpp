@@ -43,23 +43,11 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#define HOST_DUP _dup
-#define HOST_DUP2 _dup2
-#define HOST_CLOSE _close
-#define HOST_FILENO _fileno
-#else
 #include <unistd.h>
 #define HOST_DUP dup
 #define HOST_DUP2 dup2
 #define HOST_CLOSE close
 #define HOST_FILENO fileno
-#endif
 
 namespace {
 
@@ -221,11 +209,7 @@ void DumpSelection(AgcDriver::VulkanDevice& device) {
     const char* previous = std::getenv("APS5_DUMP_SHADERS");
     const std::string saved = previous != nullptr ? previous : "";
     const auto setCapture = [](const char* value) {
-#ifdef _WIN32
-        Require(_putenv_s("APS5_DUMP_SHADERS", value) == 0, "cannot set shader capture");
-#else
         Require(setenv("APS5_DUMP_SHADERS", value, 1) == 0, "cannot set shader capture");
-#endif
     };
     const auto written = [](const std::string& name) {
         const bool exists = std::ifstream(name, std::ios::binary).is_open();
@@ -249,11 +233,7 @@ void DumpSelection(AgcDriver::VulkanDevice& device) {
     setCapture("12345cafe,not-an-address");
     Require(AgcDriver::DriverDetail::Driver::dumpRequest(0xfeedfaceull, request, "_unlisted") == otherPath, "a value that is not an address list did not dump every program");
     Require(written(otherPath), "a value that is not an address list did not write the request");
-#ifdef _WIN32
-    Require(_putenv_s("APS5_DUMP_SHADERS", saved.c_str()) == 0, "cannot restore shader capture");
-#else
     Require((previous != nullptr ? setenv("APS5_DUMP_SHADERS", saved.c_str(), 1) : unsetenv("APS5_DUMP_SHADERS")) == 0, "cannot restore shader capture");
-#endif
 }
 
 void FailureCapture(AgcDriver::VulkanDevice& device) {
@@ -274,22 +254,14 @@ void FailureCapture(AgcDriver::VulkanDevice& device) {
     const std::string capturePath = "shader_12345cafe.req";
     std::remove(path.c_str());
     std::remove(capturePath.c_str());
-#ifdef _WIN32
-    Require(_putenv_s("APS5_DUMP_SHADERS", "") == 0, "cannot disable shader capture");
-#else
     Require(unsetenv("APS5_DUMP_SHADERS") == 0, "cannot disable shader capture");
-#endif
     std::ostringstream prefix;
     prefix << "shader 0x" << std::hex << request.shader.codeAddress << " stage " << static_cast<unsigned>(request.shader.stage) << ": ";
     const auto diagnosed = failure([&] { static_cast<void>(AgcDriver::DriverDetail::PrepareShaderWithDiagnostics(request)); });
     Require(diagnosed.rfind(prefix.str(), 0) == 0, "diagnosed failure names no shader address and stage");
     Require(diagnosed.substr(prefix.str().size()) == expected, "diagnosed failure changed the reason");
     Require(!std::ifstream(path, std::ios::binary).is_open(), "disabled shader capture created a request");
-#ifdef _WIN32
-    Require(_putenv_s("APS5_DUMP_SHADERS", "1") == 0, "cannot enable shader capture");
-#else
     Require(setenv("APS5_DUMP_SHADERS", "1", 1) == 0, "cannot enable shader capture");
-#endif
     const auto actual = failure([&] { static_cast<void>(AgcDriver::DriverDetail::PrepareShaderWithDiagnostics(request)); });
     std::ostringstream dumpedPrefix;
     dumpedPrefix << "shader 0x" << std::hex << request.shader.codeAddress << " stage " << static_cast<unsigned>(request.shader.stage) << " (" << path << "): ";
@@ -320,20 +292,12 @@ void FailureCapture(AgcDriver::VulkanDevice& device) {
     Require(retriedText.str() == RequestSerializer{}.Serialize(request), "retried dump file contents do not match serialized request");
     const char* previousSkipLimit = std::getenv("APS5_SKIP_REQUEST_DUMPS");
     const std::string savedSkipLimit = previousSkipLimit != nullptr ? previousSkipLimit : "";
-#ifdef _WIN32
-    Require(_putenv_s("APS5_SKIP_REQUEST_DUMPS", "-1") == 0, "cannot set uncapped skip dumps");
-#else
     Require(setenv("APS5_SKIP_REQUEST_DUMPS", "-1", 1) == 0, "cannot set uncapped skip dumps");
-#endif
     const auto skipLogPath = std::filesystem::temp_directory_path() / ("aps5_skip_report_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt");
     std::fflush(stderr);
     const int savedStderr = HOST_DUP(HOST_FILENO(stderr));
     Require(savedStderr >= 0, "stderr could not be saved");
-#ifdef _WIN32
-    Require(_wfreopen(skipLogPath.wstring().c_str(), L"wb", stderr) != nullptr, "stderr could not be redirected");
-#else
     Require(std::freopen(skipLogPath.c_str(), "wb", stderr) != nullptr, "stderr could not be redirected");
-#endif
     try {
         AgcDriver::DriverDetail::Driver::reportSkip("draw", "test plain skip");
         AgcDriver::DriverDetail::Driver::reportSkip("draw", "test plain skip");
@@ -348,11 +312,7 @@ void FailureCapture(AgcDriver::VulkanDevice& device) {
     std::fflush(stderr);
     HOST_DUP2(savedStderr, HOST_FILENO(stderr));
     HOST_CLOSE(savedStderr);
-#ifdef _WIN32
-    Require((previousSkipLimit != nullptr ? _putenv_s("APS5_SKIP_REQUEST_DUMPS", savedSkipLimit.c_str()) : _putenv_s("APS5_SKIP_REQUEST_DUMPS", "")) == 0, "cannot restore skip dump limit");
-#else
     Require((previousSkipLimit != nullptr ? setenv("APS5_SKIP_REQUEST_DUMPS", savedSkipLimit.c_str(), 1) : unsetenv("APS5_SKIP_REQUEST_DUMPS")) == 0, "cannot restore skip dump limit");
-#endif
     std::string capturedSkips;
     {
         std::ifstream skipFile(skipLogPath, std::ios::binary);
@@ -365,11 +325,7 @@ void FailureCapture(AgcDriver::VulkanDevice& device) {
     Require(capturedSkips.find("[gpu] skipped draw: test plain skip\n") != std::string::npos, "first plain skip was not output to stderr");
     Require(capturedSkips.find("[gpu] skipped dispatch: test request skip\nRecompileRequest:\nshader dump test data\n") != std::string::npos, "uncapped request skip was not output to stderr");
     Require(capturedSkips.find("[gpu] skipped draw: test plain skip\n") == capturedSkips.rfind("[gpu] skipped draw: test plain skip\n"), "duplicate plain skip was output multiple times");
-#ifdef _WIN32
-    Require(_putenv_s("APS5_DUMP_SHADERS", saved.c_str()) == 0, "cannot restore shader capture");
-#else
     Require((previous != nullptr ? setenv("APS5_DUMP_SHADERS", saved.c_str(), 1) : unsetenv("APS5_DUMP_SHADERS")) == 0, "cannot restore shader capture");
-#endif
     std::ifstream file(path, std::ios::binary);
     std::ostringstream text;
     text << file.rdbuf();
@@ -1118,19 +1074,11 @@ void LazyRegistration() {
         Require(state.deferred && state.entries.empty(), "lazy registration prepared the shader before its first dispatch");
     }
     constexpr std::size_t outputBytes = 65536;
-#ifdef _WIN32
-    auto* allocation = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, outputBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* allocation = static_cast<std::uint8_t*>(std::aligned_alloc(outputBytes, outputBytes));
-#endif
     Require(allocation != nullptr, "cannot allocate lazy shader test output");
     const auto release = [](std::uint8_t* block) {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     };
     const std::unique_ptr<std::uint8_t, decltype(release)> ownedOutput(allocation, release);
     const std::span output(allocation, outputBytes);
@@ -1239,24 +1187,14 @@ public:
         std::fflush(stderr);
         file = TemporaryFile::Open();
         Require(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
     std::string Finish() {
         AgcDriver::FlushAsyncLog_nid_no_patch();
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -1485,11 +1423,7 @@ public:
     static constexpr std::size_t BlockBytes = 65536;
 
     explicit NarrowStoreOutputs(std::size_t blocks) : bytes(blocks * BlockBytes) {
-#ifdef _WIN32
-        allocation = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         allocation = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
-#endif
         Require(allocation != nullptr, "cannot allocate the dispatch outputs");
         GuestAllocations::Mutation().Add(allocation, bytes, true, true, true);
         std::fill_n(allocation, bytes, NarrowConstantStoreFixture::Fill);
@@ -1500,11 +1434,7 @@ public:
 
     ~NarrowStoreOutputs() {
         GuestAllocations::Mutation().Remove(allocation);
-#ifdef _WIN32
-        VirtualFree(allocation, 0, MEM_RELEASE);
-#else
         std::free(allocation);
-#endif
     }
 
     std::uint8_t* Block(std::size_t index) const {
@@ -1752,11 +1682,7 @@ void AbiDeferredVertexInputs() {
 }
 
 void AbiDeferredRectanglePairs() {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_NO_FRAGMENT_SHADER_BARYCENTRIC", "1") == 0, "cannot emulate per-vertex inputs");
-#else
     Require(setenv("APS5_NO_FRAGMENT_SHADER_BARYCENTRIC", "1", 1) == 0, "cannot emulate per-vertex inputs");
-#endif
     static AbiHeader front;
     DescribeFront(front);
     static AbiHeader pixel;
@@ -2163,11 +2089,6 @@ void DispatchAheadPrewarm() {
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        HANDLE diagnosticError = nullptr;
-        Require(DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_ERROR_HANDLE), GetCurrentProcess(), &diagnosticError, 0, FALSE, DUPLICATE_SAME_ACCESS) != 0, "cannot retain the native stderr handle");
-        Require(SetStdHandle(STD_ERROR_HANDLE, diagnosticError) != 0, "cannot retain native diagnostics during stderr capture");
-#endif
         const std::string_view abiMode = argc == 2 ? argv[1] : "";
         const bool abiDeferred = abiMode == "--abi-deferred-compute" || abiMode == "--abi-deferred-concurrent" || abiMode == "--abi-deferred-pixel" || abiMode == "--abi-deferred-stages" || abiMode == "--abi-deferred-rectangle" || abiMode == "--abi-deferred-undecodable-state" || abiMode == "--abi-deferred-registration-failure" || abiMode == "--abi-deferred-vertex-inputs" || abiMode == "--abi-deferred-rectangle-pairs" || abiMode == "--abi-deferred-background-draw" || abiMode == "--abi-deferred-background-progress" || abiMode == "--abi-deferred-background-close";
         Require(argc == 1 || abiDeferred || (argc == 2 && (std::string_view(argv[1]) == "--indirect" || std::string_view(argv[1]) == "--fail-before-registration" || std::string_view(argv[1]) == "--deferred" || std::string_view(argv[1]) == "--deferred-undecodable" || std::string_view(argv[1]) == "--registered-workgroup" || std::string_view(argv[1]) == "--dispatch-ahead-prewarm" || std::string_view(argv[1]) == "--lazy")), "invalid test arguments");

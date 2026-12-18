@@ -3,15 +3,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -33,22 +26,14 @@ constexpr std::size_t BlockBytes = 65536;
 class HostBlock {
 public:
     HostBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
         Require(block != nullptr, "unregistered label: cannot allocate a host block");
         std::memset(block, 0, BlockBytes);
     }
 
     ~HostBlock() {
         if (registered) GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     HostBlock(const HostBlock&) = delete;
@@ -81,16 +66,6 @@ std::uint64_t AddressOf(const void* pointer) {
 }
 
 void RequireMappedLabelsRefused(AgcDriver::VulkanDevice& device) {
-#ifdef _WIN32
-    const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, static_cast<DWORD>(BlockBytes), nullptr);
-    Require(section != nullptr, "unregistered label: cannot create a section");
-    void* view = MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, BlockBytes);
-    Require(view != nullptr, "unregistered label: cannot map the section");
-    const int reason = StoreLabel(device, AddressOf(view) + 8, 0x5a5a0005u, 5);
-    UnmapViewOfFile(view);
-    CloseHandle(section);
-    RequireReason(reason, 3, "a label in a mapped view of a section");
-#else
     std::FILE* file = std::tmpfile();
     Require(file != nullptr && ftruncate(fileno(file), static_cast<off_t>(BlockBytes)) == 0, "unregistered label: cannot create a file to map");
     void* privateFile = mmap(nullptr, BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE, fileno(file), 0);
@@ -104,7 +79,6 @@ void RequireMappedLabelsRefused(AgcDriver::VulkanDevice& device) {
     const int sharedReason = StoreLabel(device, AddressOf(shared) + 8, 0x5a5a0006u, 6);
     munmap(shared, BlockBytes);
     RequireReason(sharedReason, 3, "a label in a shared anonymous mapping");
-#endif
 }
 
 }
@@ -124,16 +98,10 @@ int main() {
         }
         RequireReason(StoreLabel(*device, unregistered.Address() + 8, 0x5a5a0001u, 1), 0, "a label in unregistered host memory");
         Require(unregistered.Words()[2] == 0, "unregistered label: the label landed before its batch was submitted");
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(reinterpret_cast<void*>(unregistered.Address() + 4096), 4096, PAGE_READONLY, &previous) != 0, "unregistered label: cannot protect the read-only page");
-        RequireReason(StoreLabel(*device, unregistered.Address() + 4096 + 8, 0x5a5a0003u, 3), 3, "a label in read-only unregistered memory");
-#else
         Require(mprotect(reinterpret_cast<void*>(unregistered.Address() + 4096), 4096, PROT_READ) == 0, "unregistered label: cannot protect the read-only page");
         const int readOnlyReason = StoreLabel(*device, unregistered.Address() + 4096 + 8, 0x5a5a0003u, 3);
         Require(mprotect(reinterpret_cast<void*>(unregistered.Address() + 4096), 4096, PROT_READ | PROT_WRITE) == 0, "unregistered label: cannot make the read-only page writable again");
         RequireReason(readOnlyReason, 3, "a label in read-only unregistered memory");
-#endif
         RequireMappedLabelsRefused(*device);
         RequireReason(StoreLabel(*device, labels.Address() + 4, 0x5a5a0004u, 4), 0, "a label in registered GPU memory");
         device->SubmitRecorded(true);

@@ -31,9 +31,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <SDL.h>
-#endif
 #ifdef __APPLE__
 #include <crt_externs.h>
 #endif
@@ -678,11 +675,7 @@ void testControls() {
     check(sceVideoOutIsOutputSupported(handle, 0xd000000aull, nullptr, nullptr, 0) == VIDEO_OUT_ERROR_UNKNOWN_OUTPUT_MODE, "unknown output mode is supported");
     check(sceVideoOutConfigureOutput(handle, 0xd000000aull, nullptr, nullptr, 0) == VIDEO_OUT_ERROR_UNKNOWN_OUTPUT_MODE, "unknown output mode was configured");
     check(sceVideoOutConfigureOutput(handle, VIDEO_OUT_OUTPUT_MODE_DEFAULT, nullptr, nullptr, 0) == 0, "default output mode was rejected");
-#ifdef _WIN32
-    check(_putenv_s("APS5_FLIP_RATE", "") == 0, "APS5_FLIP_RATE was not cleared");
-#else
     check(unsetenv("APS5_FLIP_RATE") == 0 || std::getenv("APS5_FLIP_RATE") == nullptr, "APS5_FLIP_RATE was not cleared");
-#endif
     for (int rate = 0; rate <= 2; ++rate) {
         check(sceVideoOutSetFlipRate(handle, rate) == 0 && cfg->flipRate == rate, "flip rate was not applied");
     }
@@ -1624,11 +1617,7 @@ void testOutputResolution() {
 }
 
 void setOutputResolution(const char* value) {
-#ifdef _WIN32
-    check(_putenv_s("APS5_OUTPUT_RESOLUTION", value) == 0, "APS5_OUTPUT_RESOLUTION was not set");
-#else
     check((*value != '\0' ? setenv("APS5_OUTPUT_RESOLUTION", value, 1) : unsetenv("APS5_OUTPUT_RESOLUTION")) == 0, "APS5_OUTPUT_RESOLUTION was not set");
-#endif
 }
 
 void testOutputResolutionOverride() {
@@ -1682,21 +1671,6 @@ extern "C" [[noreturn]] void Aps5StartGuest_nid_no_patch(void (*entry)(void*, vo
 
 int runTests(int argc, char** argv) {
     VideoOutTestEnvironment environment(argc == 2 && std::string_view(argv[1]) == "ps4_initial_status");
-#ifdef _WIN32
-    const bool wantsDisplay = !(argc == 2 && std::string(argv[1]) == "unavailable");
-    if (wantsDisplay && std::getenv("ANYPS5_REQUIRE_DISPLAY") == nullptr) {
-        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-            std::printf("skipped, no display or Vulkan device: SDL video driver: %s\n", SDL_GetError());
-            return 77;
-        }
-        SDL_Window* probe = SDL_CreateWindow("", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 64, 64, SDL_WINDOW_VULKAN);
-        if (probe == nullptr) {
-            std::printf("skipped, no display or Vulkan device: %s\n", SDL_GetError());
-            return 77;
-        }
-        SDL_DestroyWindow(probe);
-    }
-#endif
     try {
         if (argc == 2 && std::string(argv[1]) == "decode") testDecode();
         else if (argc == 2 && std::string(argv[1]) == "controls") testControls();

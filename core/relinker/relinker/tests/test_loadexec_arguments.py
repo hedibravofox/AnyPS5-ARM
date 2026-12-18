@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from test_windows_import_modules import executable
+from guest_import_fixtures import executable
 
 
 def fixture(symbol):
@@ -45,10 +45,8 @@ def remove_tree(path):
 def main():
     relinker = Path(sys.argv[1]).resolve()
     host = Path(sys.argv[2]).resolve()
-    dependencies = [Path(value).resolve() for value in sys.argv[3:-1]]
-    toolchain = Path(sys.argv[-1]).resolve().parent
-    windows = os.name == 'nt'
-    if not windows and sys.platform != 'linux':
+    dependencies = [Path(value).resolve() for value in sys.argv[3:]]
+    if sys.platform != 'linux':
         print('LoadExec arguments: unsupported host skipped')
         return
     directory = tempfile.mkdtemp(prefix='anyps5-loadexec-')
@@ -62,13 +60,11 @@ def main():
             (title / 'eboot.bin').write_bytes(fixture('LoadExecFirst_nid_no_patch'))
             (title / 'picker' / 'second.bin').write_bytes(fixture('LoadExecSecond_nid_no_patch'))
             (title / 'resource.txt').write_text('resource survives\n')
-            app = output / ('app.exe' if windows else 'app.elf')
+            app = output / 'app.elf'
             command = [str(relinker), 'unused-filter=0', '--executable', 'picker/second.bin']
-            if windows:
-                command += ['--windows']
             run = subprocess.run(command + [str(title / 'eboot.bin'), str(app)], capture_output=True, timeout=10)
             assert run.returncode == 0, (run.stdout, run.stderr)
-            second = output / ('picker.second.bin.exe' if windows else 'picker.second.bin.elf')
+            second = output / 'picker.second.bin.elf'
             assert second.is_file(), list(output.iterdir())
             shutil.copytree(title, output / 'app0')
             (output / 'app0' / 'working').mkdir()
@@ -76,12 +72,8 @@ def main():
             libraries.mkdir()
             for library in [host, *dependencies]:
                 shutil.copy2(library, libraries / library.name)
-            if windows:
-                for name in ('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll'):
-                    shutil.copy2(toolchain / name, libraries / name)
-            else:
-                app.chmod(0o755)
-                second.chmod(0o755)
+            app.chmod(0o755)
+            second.chmod(0o755)
             environment = {**os.environ, 'ANYPS5_LOADEXEC_TEST_ROOT': str(output),
                            'LD_LIBRARY_PATH': str(libraries), 'PATH': str(libraries) + os.pathsep + os.environ['PATH']}
             for quoted in (False, True):
@@ -94,9 +86,9 @@ def main():
                 run = subprocess.run([str(app)], cwd=output, env=selected, capture_output=True, timeout=10)
                 events = (output / 'events.txt').read_text() if (output / 'events.txt').exists() else ''
                 assert events == 'first\nshutdown\nsecond\nshutdown\nreturned\n', (run.returncode, events, run.stdout, run.stderr)
-                assert run.returncode == (0 if windows else 37), (run.returncode, events, run.stdout, run.stderr)
+                assert run.returncode == 37, (run.returncode, events, run.stdout, run.stderr)
                 pids = (output / 'pids.txt').read_text().splitlines()
-                assert len(pids) == 3 and len(set(pids)) == (3 if windows else 1), pids
+                assert len(pids) == 3 and len(set(pids)) == 1, pids
             print('LoadExec arguments: first -> second -> first; entry/getargv arguments, Unicode, cwd/resources, '
                   'rejected targets, shutdown without guest or host exit handlers passed')
     finally:

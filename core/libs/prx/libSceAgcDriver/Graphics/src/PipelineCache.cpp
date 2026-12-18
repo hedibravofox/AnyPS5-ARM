@@ -2,7 +2,6 @@
 #include "prx/libc/include/HostThread.hpp"
 #include "ShaderCacheDirectory.hpp"
 #include "ShaderDiskCache.hpp"
-#include "prx/libSceAgcDriver/Graphics/src/MappedCacheFile.hpp"
 #include <algorithm>
 #include <atomic>
 #include <charconv>

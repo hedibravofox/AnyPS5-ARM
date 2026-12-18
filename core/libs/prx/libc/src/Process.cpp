@@ -19,7 +19,6 @@
 #include <chrono>
 #include <stdexcept>
 #include <system_error>
-#include "prx/libc/include/ChildProcesses.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include "prx/libc/include/RunReport.hpp"
 

@@ -1,5 +1,4 @@
 #include "prx/libSceAgcDriver/Graphics/include/PipelineCache.hpp"
-#include "prx/libSceAgcDriver/Graphics/src/MappedCacheFile.hpp"
 #include "AllocationFailure.hpp"
 #include "ShaderCacheDirectory.hpp"
 #include <array>

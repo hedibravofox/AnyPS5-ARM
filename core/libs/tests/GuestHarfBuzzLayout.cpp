@@ -1,5 +1,4 @@
 #include "prx/libharfbuzz/include/Layout.hpp"
-#include "FreeTypeGuestOutputFixture.hpp"
 #include "tests/CommandLineArgument.hpp"
 
 #include <hb-ot.h>

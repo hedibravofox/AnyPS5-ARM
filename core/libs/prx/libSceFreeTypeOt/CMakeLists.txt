@@ -13,7 +13,6 @@ elseif(APPLE)
     target_link_options(libSceFreeTypeOt PRIVATE "LINKER:-exported_symbol,*_nid_*")
 endif()
 
-target_sources(libSceFreeTypeOt PRIVATE ForwardExports.cpp)
 if(APPLE)
     target_link_options(libSceFreeTypeOt PRIVATE "LINKER:-needed_library,$<TARGET_FILE:libSceFreeType>")
     add_dependencies(libSceFreeTypeOt libSceFreeType)

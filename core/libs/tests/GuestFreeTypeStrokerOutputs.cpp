@@ -1,6 +1,5 @@
 #include "prx/libSceFreeType/include/Api.hpp"
 #include "prx/libSceFreeType/include/GuestObjects.hpp"
-#include "FreeTypeGuestOutputFixture.hpp"
 
 #include FT_STROKER_H
 

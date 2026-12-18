@@ -429,11 +429,6 @@ if(BUILD_TESTING)
         add_test(NAME audit_dump COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_audit_dump.py)
         set_tests_properties(audit_dump PROPERTIES TIMEOUT 30)
-        add_test(NAME forced_include_paths COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_forced_include_paths.py
-            --cmake "${CMAKE_COMMAND}" --compiler "${CMAKE_CXX_COMPILER}"
-            --generator "${CMAKE_GENERATOR}" --make-program "${CMAKE_MAKE_PROGRAM}")
-        set_tests_properties(forced_include_paths PROPERTIES TIMEOUT 30)
         add_test(NAME progress_comment_concurrency COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_progress_comment_concurrency.py)
         set_tests_properties(progress_comment_concurrency PROPERTIES TIMEOUT 30)

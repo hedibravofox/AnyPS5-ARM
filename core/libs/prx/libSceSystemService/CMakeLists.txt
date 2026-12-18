@@ -26,7 +26,7 @@ if(BUILD_TESTING)
         add_test(NAME loadexec_arguments COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/core/relinker/relinker/tests/test_loadexec_arguments.py
             $<TARGET_FILE:relinker> $<TARGET_FILE:guest_loadexec_host>
-            ${loadexecLibraries} ${CMAKE_CXX_COMPILER})
+            ${loadexecLibraries})
         set_tests_properties(loadexec_arguments PROPERTIES TIMEOUT 30)
         add_asan_test_options(loadexec_arguments verify_asan_link_order=0)
         set(relinkerTestTemp ${CMAKE_BINARY_DIR}/core/relinker/test-temp)

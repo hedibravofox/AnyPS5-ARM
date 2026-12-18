@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from test_windows_import_modules import executable
+from guest_import_fixtures import executable
 
 
 def fixture(symbol):
@@ -45,10 +45,8 @@ def remove_tree(path):
 def main():
     relinker = Path(sys.argv[1]).resolve()
     host = Path(sys.argv[2]).resolve()
-    dependencies = [Path(value).resolve() for value in sys.argv[3:-1]]
-    toolchain = Path(sys.argv[-1]).resolve().parent
-    windows = os.name == 'nt'
-    if not windows and sys.platform != 'linux':
+    dependencies = [Path(value).resolve() for value in sys.argv[3:]]
+    if sys.platform != 'linux':
         print('Exec arguments: unsupported host skipped')
         return
     directory = tempfile.mkdtemp(prefix='anyps5-exec-')
@@ -62,17 +60,14 @@ def main():
         (title / 'eboot.bin').write_bytes(fixture('ExecFirst_nid_no_patch'))
         (title / 'picker' / 'second.bin').write_bytes(fixture('ExecSecond_nid_no_patch'))
         (title / 'picker' / 'noexec.bin').write_bytes(b'no')
-        if not windows:
-            (title / 'eboot.bin').chmod(0o755)
-            (title / 'picker' / 'second.bin').chmod(0o755)
-            (title / 'picker' / 'noexec.bin').chmod(0o644)
-        app = output / ('app.exe' if windows else 'app.elf')
+        (title / 'eboot.bin').chmod(0o755)
+        (title / 'picker' / 'second.bin').chmod(0o755)
+        (title / 'picker' / 'noexec.bin').chmod(0o644)
+        app = output / 'app.elf'
         command = [str(relinker), 'unused-filter=0', '--executable', 'picker/second.bin']
-        if windows:
-            command += ['--windows']
         run = subprocess.run(command + [str(title / 'eboot.bin'), str(app)], capture_output=True, timeout=120)
         assert run.returncode == 0, (run.stdout, run.stderr)
-        second = output / ('picker.second.bin.exe' if windows else 'picker.second.bin.elf')
+        second = output / 'picker.second.bin.elf'
         assert second.is_file(), list(output.iterdir())
         shutil.copytree(title, output / 'app0')
         (output / 'app0' / 'working').mkdir()
@@ -80,12 +75,8 @@ def main():
         libraries.mkdir()
         for library in [host, *dependencies]:
             shutil.copy2(library, libraries / library.name)
-        if windows:
-            for name in ('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll'):
-                shutil.copy2(toolchain / name, libraries / name)
-        else:
-            app.chmod(0o755)
-            second.chmod(0o755)
+        app.chmod(0o755)
+        second.chmod(0o755)
         environment = {**os.environ, 'ANYPS5_LOADEXEC_TEST_ROOT': str(output),
                        'LD_LIBRARY_PATH': str(libraries), 'PATH': str(libraries) + os.pathsep + os.environ['PATH']}
         events_path = output / 'events.txt'
@@ -94,9 +85,9 @@ def main():
         run = subprocess.run([str(app)], cwd=output, env=environment, capture_output=True, timeout=120)
         events = events_path.read_text() if events_path.exists() else ''
         assert events == 'first\nlaunch\nsecond\n', (run.returncode, events, run.stdout, run.stderr)
-        assert run.returncode == (0 if windows else 37), (run.returncode, events, run.stdout, run.stderr)
+        assert run.returncode == 37, (run.returncode, events, run.stdout, run.stderr)
         pids = (output / 'pids.txt').read_text().splitlines()
-        assert len(pids) == 2 and len(set(pids)) == (2 if windows else 1), pids
+        assert len(pids) == 2 and len(set(pids)) == 1, pids
         print('Exec arguments: first -> second; entry/getargv arguments, Unicode, exact environment, cwd, '
               'validation rejections and no exit handlers passed')
     finally:

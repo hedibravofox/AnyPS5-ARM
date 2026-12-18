@@ -2,7 +2,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Queues/WorkerAffinity.hpp"
 #include "prx/libSceAgcDriver/Execution/include/TracyZone.hpp"
 #include "prx/libc/include/CpuTopology.hpp"
-#include "prx/libc/include/general/ThreadName.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>

@@ -11,7 +11,6 @@ add_library(libkernel SHARED EXCLUDE_FROM_ALL
         ${CMAKE_CURRENT_SOURCE_DIR}/Equeue/src/FileEvent.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Equeue/src/Kqueue.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/File/src/DirectoryDescriptor.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/File/src/FileLock.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/File/src/FilesystemForwards.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/File/src/NativeStat.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/File/src/Terminal.cpp
@@ -62,7 +61,6 @@ add_library(libkernel SHARED EXCLUDE_FROM_ALL
         ${CMAKE_CURRENT_SOURCE_DIR}/Socket/src/Udp.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Socket/src/SocketOptions.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Socket/src/AddressConversion.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Socket/src/SocketConnect.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/EventFlag/src/EventFlag.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Module/src/Module.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Module/src/DynamicLoader.cpp
@@ -177,14 +175,14 @@ if(BUILD_TESTING)
         add_test(NAME exec_arguments COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/core/relinker/relinker/tests/test_exec_arguments.py
             $<TARGET_FILE:relinker> $<TARGET_FILE:guest_exec_host>
-            $<TARGET_FILE:libSceAgcDriver> $<TARGET_FILE:libc> $<TARGET_FILE:libkernel> $<TARGET_FILE:libkernel_sys> ${CMAKE_CXX_COMPILER})
+            $<TARGET_FILE:libSceAgcDriver> $<TARGET_FILE:libc> $<TARGET_FILE:libkernel> $<TARGET_FILE:libkernel_sys>)
         set_tests_properties(exec_arguments PROPERTIES TIMEOUT 30)
         add_asan_test_options(exec_arguments verify_asan_link_order=0)
         foreach(mode IN ITEMS ve vpe)
             add_test(NAME exec_sys_${mode}_arguments COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_SOURCE_DIR}/core/relinker/relinker/tests/test_exec_arguments.py
                 $<TARGET_FILE:relinker> $<TARGET_FILE:guest_exec_host>
-                $<TARGET_FILE:libSceAgcDriver> $<TARGET_FILE:libc> $<TARGET_FILE:libkernel> $<TARGET_FILE:libkernel_sys> ${CMAKE_CXX_COMPILER})
+                $<TARGET_FILE:libSceAgcDriver> $<TARGET_FILE:libc> $<TARGET_FILE:libkernel> $<TARGET_FILE:libkernel_sys>)
             set_tests_properties(exec_sys_${mode}_arguments PROPERTIES TIMEOUT 30 ENVIRONMENT "ANYPS5_KERNEL_SYS_EXEC_MODE=${mode}")
             add_asan_test_options(exec_sys_${mode}_arguments verify_asan_link_order=0)
         endforeach()

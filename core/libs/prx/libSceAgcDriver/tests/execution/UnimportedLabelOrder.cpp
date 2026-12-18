@@ -6,7 +6,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#include <SDL_loadso.h>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -61,14 +60,7 @@ private:
 class SubmitGate {
 public:
     explicit SubmitGate(AgcDriver::VulkanDevice& device) : device(device) {
-#if defined(__APPLE__)
-        library.reset(SDL_LoadObject("libvulkan.1.dylib"));
-#else
-        library.reset(SDL_LoadObject("libvulkan.so.1"));
-#endif
-        Require(library != nullptr, "unimported label order: cannot load Vulkan for the submit gate");
-        const auto resolve = reinterpret_cast<PFN_vkGetDeviceProcAddr>(SDL_LoadFunction(library.get(), "vkGetDeviceProcAddr"));
-        Require(resolve != nullptr, "unimported label order: cannot resolve vkGetDeviceProcAddr");
+        const auto resolve = device.graphicsContext().deviceProc;
         const auto createSemaphore = reinterpret_cast<PFN_vkCreateSemaphore>(resolve(device.Device(), "vkCreateSemaphore"));
         destroySemaphore = reinterpret_cast<PFN_vkDestroySemaphore>(resolve(device.Device(), "vkDestroySemaphore"));
         signalSemaphore = reinterpret_cast<PFN_vkSignalSemaphore>(resolve(device.Device(), "vkSignalSemaphoreKHR"));
@@ -121,7 +113,6 @@ public:
 
 private:
     AgcDriver::VulkanDevice& device;
-    std::unique_ptr<void, decltype(&SDL_UnloadObject)> library{nullptr, &SDL_UnloadObject};
     PFN_vkDestroySemaphore destroySemaphore = nullptr;
     PFN_vkSignalSemaphore signalSemaphore = nullptr;
     VkSemaphore semaphore = VK_NULL_HANDLE;

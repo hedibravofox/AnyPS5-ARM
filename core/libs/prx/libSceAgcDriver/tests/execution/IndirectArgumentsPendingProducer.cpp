@@ -3,7 +3,6 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
-#include <SDL_loadso.h>
 #include "prx/libSceAgcDriver/Submit/include/Acb.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
@@ -154,15 +153,7 @@ ShaderRecompiler::RecompileResult Recompile(AgcDriver::VulkanDevice& device, Slo
 class ProducerSubmissionGate {
 public:
     explicit ProducerSubmissionGate(AgcDriver::VulkanDevice& device) : device(device) {
-#if defined(__APPLE__)
-        constexpr const char* libraryName = "libvulkan.1.dylib";
-#else
-        constexpr const char* libraryName = "libvulkan.so.1";
-#endif
-        library.reset(SDL_LoadObject(libraryName));
-        Require(library != nullptr, "cannot load Vulkan for the producer submission gate");
-        resolve = reinterpret_cast<PFN_vkGetDeviceProcAddr>(SDL_LoadFunction(library.get(), "vkGetDeviceProcAddr"));
-        Require(resolve != nullptr, "cannot resolve vkGetDeviceProcAddr for the producer submission gate");
+        resolve = device.graphicsContext().deviceProc;
         const auto createSemaphore = function<PFN_vkCreateSemaphore>("vkCreateSemaphore");
         destroySemaphore = function<PFN_vkDestroySemaphore>("vkDestroySemaphore");
         signalSemaphore = reinterpret_cast<PFN_vkSignalSemaphore>(resolve(device.Device(), "vkSignalSemaphoreKHR"));
@@ -225,7 +216,6 @@ private:
     }
 
     AgcDriver::VulkanDevice& device;
-    std::unique_ptr<void, decltype(&SDL_UnloadObject)> library{nullptr, &SDL_UnloadObject};
     PFN_vkGetDeviceProcAddr resolve = nullptr;
     PFN_vkDestroySemaphore destroySemaphore = nullptr;
     PFN_vkSignalSemaphore signalSemaphore = nullptr;

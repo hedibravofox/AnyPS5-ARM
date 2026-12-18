@@ -3,7 +3,6 @@ import errno
 import hashlib
 import json
 import math
-import os
 import re
 import shlex
 import subprocess
@@ -72,7 +71,7 @@ def cached_sha256(path, cache):
 
 
 def command_line(arguments):
-    return subprocess.list2cmdline(arguments) if os.name == "nt" else shlex.join(arguments)
+    return shlex.join(arguments)
 
 
 def conversion_arguments(args, patch):

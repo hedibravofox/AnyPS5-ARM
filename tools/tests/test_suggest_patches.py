@@ -483,7 +483,7 @@ class PatchAdvisorTests(unittest.TestCase):
         self.assertIn("Choose one patch file; listed entries are not combined.", output.getvalue())
         self.assertIn(f"Catalog entry 1: {self.catalog / 'patch.toml'}", output.getvalue())
         self.assertIn(f"Catalog entry 2: {second}", output.getvalue())
-        quoted = f'"{second}"' if os.name == "nt" else f"'{second}'"
+        quoted = f"'{second}'"
         self.assertIn(f"--patches {quoted} --module-dir Media/Modules", output.getvalue())
         self.assertEqual(output.getvalue().count("SHA-256"), 2)
         self.assertNotIn("Recommended:", output.getvalue())

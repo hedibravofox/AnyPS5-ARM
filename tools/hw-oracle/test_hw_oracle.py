@@ -1,5 +1,4 @@
 import contextlib
-import ctypes
 import hashlib
 import io
 import json
@@ -540,13 +539,10 @@ class TargetOverrideTests(unittest.TestCase):
                 "    log.write(visible + '\\n')\n"
                 "print({'0': 'gfx1030', '1': 'gfx1100', 'unset': 'gfx900'}[visible])\n",
                 encoding="utf-8")
-            binary = root / ("oracle.cmd" if os.name == "nt" else "oracle")
-            if os.name == "nt":
-                binary.write_text('@"%HW_ORACLE_TEST_PYTHON%" "%~dp0probe.py" %*\n', encoding="ascii")
-            else:
-                binary.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(runner))} "$@"\n',
-                                  encoding="utf-8")
-                binary.chmod(0o755)
+            binary = root / "oracle"
+            binary.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(runner))} "$@"\n',
+                              encoding="utf-8")
+            binary.chmod(0o755)
             with patch.object(hw_oracle, "oracle", return_value=binary), \
                     patch.dict(os.environ, {"HW_ORACLE_TARGET": "", "HW_ORACLE_TEST_PYTHON": sys.executable}):
                 os.environ["ROCR_VISIBLE_DEVICES"] = "0"
@@ -620,7 +616,6 @@ class HsaIdentityTests(unittest.TestCase):
 
 
 class OracleConfigurationTests(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "POSIX executable compiler fixture")
     def test_path_selecting_another_compiler_invalidates_the_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -643,7 +638,6 @@ class OracleConfigurationTests(unittest.TestCase):
                     self.assertEqual(second.read_bytes(), b"second")
                     self.assertNotEqual(first, second)
 
-    @unittest.skipIf(os.name == "nt", "POSIX executable compiler fixture")
     def test_replacing_selected_compiler_invalidates_the_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -899,10 +893,10 @@ class HsaRunnerTests(unittest.TestCase):
 
 
 class HipRuntimeTests(unittest.TestCase):
-    def test_runtime_defaults_to_hip_on_windows_only(self):
+    def test_runtime_defaults_to_hsa(self):
         environment = {key: value for key, value in os.environ.items() if key != "HW_ORACLE_RUNTIME"}
         with patch.dict(os.environ, environment, clear=True):
-            self.assertEqual(hw_oracle.runtime(), "hip" if os.name == "nt" else "hsa")
+            self.assertEqual(hw_oracle.runtime(), "hsa")
         for selected in hw_oracle.RUNTIMES:
             with patch.dict(os.environ, {"HW_ORACLE_RUNTIME": selected}):
                 self.assertEqual(hw_oracle.runtime(), selected)
@@ -1067,7 +1061,7 @@ class VulkanRuntimeTests(unittest.TestCase):
                 self.assertIn(f"error: {message}", errors.getvalue())
                 self.assertEqual(output.getvalue(), "")
 
-    def test_target_needs_override_off_windows_and_probes_hip_on_windows(self):
+    def test_target_needs_override_without_probing_hip(self):
         with patch.object(hw_oracle.os, "name", "posix"), \
                 patch.object(hw_oracle, "hip_runtime", side_effect=AssertionError("HIP probe")), \
                 patch.object(hw_oracle, "oracle", side_effect=AssertionError("GPU probe")):
@@ -1077,25 +1071,9 @@ class VulkanRuntimeTests(unittest.TestCase):
             with patch.dict(os.environ, {"HW_ORACLE_TARGET": "gfx1036"}):
                 self.assertEqual(hw_oracle.target(), "gfx1036")
 
-        class Runtime:
-            @staticmethod
-            def target():
-                return "gfx1010"
-
-        with patch.object(hw_oracle.os, "name", "nt"), patch.object(hw_oracle, "hip_runtime", return_value=Runtime):
-            self.assertEqual(hw_oracle.target(), "gfx1010")
-
     def test_assembly_backend_follows_the_host(self):
-        class Runtime:
-            @staticmethod
-            def assemble(source, isa_target, wave64):
-                return b"comgr code"
-
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HW_ORACLE_TARGET": "gfx1036"}):
             work = Path(tmp)
-            with patch.object(hw_oracle.os, "name", "nt"), patch.object(hw_oracle, "hip_runtime", return_value=Runtime), \
-                    patch.object(hw_oracle.subprocess, "run", side_effect=AssertionError("clang called")):
-                self.assertEqual(hw_oracle.assemble("s_nop 0", work, False, **MODES).read_bytes(), b"comgr code")
             with patch.object(hw_oracle.os, "name", "posix"), patch.object(hw_oracle, "hip_runtime", side_effect=AssertionError("comgr called")), \
                     patch.object(hw_oracle, "tool", side_effect=lambda name: name), \
                     patch.object(hw_oracle.subprocess, "run") as run:
@@ -1259,7 +1237,7 @@ class HipOracleTests(unittest.TestCase):
     def test_case_distinct_existing_paths_use_filesystem_identity(self):
         source = Path("kernel.s")
         output = Path("KERNEL.S")
-        self.assertEqual(source, output) if os.name == "nt" else self.assertNotEqual(source, output)
+        self.assertNotEqual(source, output)
         with patch.object(Path, "read_bytes", return_value=b"source"), \
                 patch.object(Path, "exists", return_value=True), \
                 patch.object(Path, "samefile", return_value=False) as samefile, \
@@ -1430,39 +1408,6 @@ class HipOracleTests(unittest.TestCase):
                 self.oracle_hip.hip()
                 self.assertEqual(os.environ["HIP_VISIBLE_DEVICES"], expected)
         self.oracle_hip.hip.cache_clear()
-
-    def driver_targets(self):
-        library = self.oracle_hip.comgr()
-        count = ctypes.c_size_t()
-        self.oracle_hip.check(library.amd_comgr_get_isa_count(ctypes.byref(count)), "amd_comgr_get_isa_count")
-        targets = set()
-        for index in range(count.value):
-            name = ctypes.c_char_p()
-            self.oracle_hip.check(library.amd_comgr_get_isa_name(ctypes.c_size_t(index), ctypes.byref(name)), "amd_comgr_get_isa_name")
-            targets.add(name.value.decode("ascii").removeprefix("amdgcn-amd-amdhsa--"))
-        return targets
-
-    def test_assembles_both_wave_sizes_with_the_driver_comgr(self):
-        if os.name != "nt":
-            self.skipTest("comgr from AMD's Windows driver")
-        try:
-            self.oracle_hip.comgr()
-        except self.oracle_hip.OracleError as error:
-            self.skipTest(str(error))
-        targets = self.driver_targets()
-        self.assertIn("gfx1010", targets)
-        for assembly_target, modes in (("gfx1010", MODES), ("gfx1201", MODES | {"ieee": None, "dx10_clamp": None})):
-            for wave64, mask in ((False, "s8"), (True, "s[8:9]")):
-                body = f"  v_cmp_lt_f32 {mask}, v4, v5\n  v_cndmask_b32 v10, v6, v7, {mask}\n"
-                with tempfile.TemporaryDirectory() as tmp, patch.object(hw_oracle, "target", return_value=assembly_target), \
-                        patch.object(hw_oracle, "runtime", return_value="hsa"), patch.object(hw_oracle.subprocess, "run"), \
-                        patch.object(hw_oracle, "tool", return_value="clang"):
-                    hw_oracle.assemble(body, Path(tmp), wave64, **modes)
-                    text = (Path(tmp) / "k.s").read_text()
-                with self.subTest(target=assembly_target, wave64=wave64):
-                    if assembly_target not in targets:
-                        self.skipTest(f"the driver's comgr has no {assembly_target} target")
-                    self.assertEqual(self.oracle_hip.assemble(text.encode(), assembly_target, wave64)[:4], b"\x7fELF")
 
 
 if __name__ == "__main__":

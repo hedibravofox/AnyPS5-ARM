@@ -372,8 +372,8 @@ def replay_tree_manifest(root, max_bytes=MAX_TREE_BYTES, max_files=MAX_TREE_FILE
                 total += info.st_size
                 if files > max_files or total > max_bytes:
                     raise ValueError("tree exceeds its file or byte limit")
-                mode = info.st_mode & ~0o111 if os.name == "nt" else info.st_mode
-                created = getattr(info, "st_birthtime_ns", None) if os.name == "nt" else info.st_ctime_ns
+                mode = info.st_mode
+                created = info.st_ctime_ns
                 signature = (info.st_dev, info.st_ino, mode, info.st_size, info.st_mtime_ns, created)
                 current[relative] = signature
                 if phase == 0:
@@ -382,8 +382,8 @@ def replay_tree_manifest(root, max_bytes=MAX_TREE_BYTES, max_files=MAX_TREE_FILE
                     descriptor = os.open(path, flags)
                     with os.fdopen(descriptor, "rb") as stream:
                         before = os.fstat(stream.fileno())
-                        before_mode = before.st_mode & ~0o111 if os.name == "nt" else before.st_mode
-                        before_created = getattr(before, "st_birthtime_ns", None) if os.name == "nt" else before.st_ctime_ns
+                        before_mode = before.st_mode
+                        before_created = before.st_ctime_ns
                         if (before.st_dev, before.st_ino, before_mode, before.st_size, before.st_mtime_ns, before_created) != signature:
                             raise ValueError(f"tree file changed before hashing: {relative}")
                         size = 0
@@ -393,8 +393,8 @@ def replay_tree_manifest(root, max_bytes=MAX_TREE_BYTES, max_files=MAX_TREE_FILE
                                 raise ValueError(f"tree file grew during hashing: {relative}")
                             digest.update(block)
                         after = os.fstat(stream.fileno())
-                    after_mode = after.st_mode & ~0o111 if os.name == "nt" else after.st_mode
-                    after_created = getattr(after, "st_birthtime_ns", None) if os.name == "nt" else after.st_ctime_ns
+                    after_mode = after.st_mode
+                    after_created = after.st_ctime_ns
                     if size != info.st_size or after.st_ctime_ns != before.st_ctime_ns or (after.st_dev, after.st_ino, after_mode, after.st_size, after.st_mtime_ns, after_created) != signature:
                         raise ValueError(f"tree file changed during hashing: {relative}")
                     manifest.append({"path": relative, "bytes": size, "sha256": digest.hexdigest()})

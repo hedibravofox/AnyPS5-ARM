@@ -1126,21 +1126,10 @@ class SymbolizeSamplesTests(unittest.TestCase):
             f"# module libSceAgcDriver.prx {SIZE_OF_IMAGE:#x} {TIMESTAMP:#x}\n"
             "blocked.prx+0x1011;libSceAgcDriver.prx+0x1011 3\n", encoding="utf-8")
         output = self.root / "symbolized.txt"
-        handle = None
-        if os.name == "nt":
-            import ctypes
-            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
-                                           ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
-            kernel.CreateFileW.restype = ctypes.c_void_p
-            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-            kernel.CloseHandle.restype = ctypes.c_int
-            handle = kernel.CreateFileW(str(blocked), 0x80000000, 0, None, 3, 0x80, None)
-            self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
-        elif os.name == "posix" and os.geteuid() != 0:
+        if os.name == "posix" and os.geteuid() != 0:
             blocked.chmod(0)
         else:
-            self.skipTest("An unprivileged POSIX user or Windows sharing lock is required")
+            self.skipTest("An unprivileged POSIX user is required")
         try:
             result = subprocess.run([sys.executable, str(Path(symbolize_samples.__file__)), str(samples),
                                      "--libs", str(self.libs), "--out", str(output)],
@@ -1154,10 +1143,7 @@ class SymbolizeSamplesTests(unittest.TestCase):
             self.assertEqual(output.read_text(encoding="utf-8"),
                              "blocked.prx+0x1011;libSceAgcDriver.prx!short 3\n")
         finally:
-            if handle is not None:
-                self.assertTrue(kernel.CloseHandle(handle))
-            else:
-                blocked.chmod(0o600)
+            blocked.chmod(0o600)
         self.assertEqual(blocked.read_bytes(), original)
 
 

@@ -29,7 +29,7 @@ class SeedManifestTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest(), row["sha256"])
                 self.assertEqual(data[0], row["selector"])
                 selectors.add(row["selector"])
-            self.assertEqual(selectors, {0, 1, 2, 4})
+            self.assertEqual(selectors, {0, 1, 4})
             repeated = subprocess.run([sys.executable, str(TOOL), str(output)], check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(repeated.stdout), report)
             self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, before)

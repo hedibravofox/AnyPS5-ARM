@@ -1097,28 +1097,13 @@ class InputProtectionTests(unittest.TestCase):
             original = build_module()
             module.write_bytes(original)
             output = root / "report.asm"
-            try:
-                output.symlink_to(module)
-            except OSError as error:
-                if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                    self.skipTest("Windows symbolic-link privileges unavailable")
-                raise
+            output.symlink_to(module)
             with self.assertRaisesRegex(annotate_module.ModuleError, "separate from the input"):
                 annotate_module.annotate(str(module), str(root / "report"), annotate_module.Namer({}))
             self.assertEqual(module.read_bytes(), original)
 
 
 class OutputProtectionTests(unittest.TestCase):
-    def test_windows_readlink_target_prefixes(self):
-        targets = (("\\\\?\\C:\\reports\\exports.txt", "C:\\reports\\exports.txt"),
-                   ("\\\\?\\UNC\\server\\reports\\exports.txt", "\\\\server\\reports\\exports.txt"),
-                   ("report.exports.txt", "report.exports.txt"))
-        for target, expected in targets:
-            with self.subTest(target=target), mock.patch.object(os, "name", "nt"):
-                self.assertEqual(annotate_module.link_target(target), expected)
-            with self.subTest(posix_target=target), mock.patch.object(os, "name", "posix"):
-                self.assertEqual(annotate_module.link_target(target), target)
-
     def test_dangling_report_aliases_with_nonfollowing_resolve(self):
         for shape in ("relative", "absolute", "chained", "unrelated"):
             with self.subTest(shape=shape), tempfile.TemporaryDirectory() as directory:
@@ -1181,12 +1166,7 @@ class OutputProtectionTests(unittest.TestCase):
             module.write_bytes(original)
             imports = root / "report.imports.txt"
             exports = root / "report.exports.txt"
-            try:
-                imports.symlink_to(exports)
-            except OSError as error:
-                if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                    self.skipTest("Windows symbolic-link privileges unavailable")
-                raise
+            imports.symlink_to(exports)
             assembly = root / "report.asm"
             assembly.write_bytes(b"previous disassembly")
             with self.assertRaisesRegex(annotate_module.ModuleError, "outputs must name different files"):
@@ -1253,13 +1233,8 @@ class PathResolutionTests(unittest.TestCase):
             report = root / "report.imports.txt"
             report.write_bytes(b"previous report")
             loop = root / "report.asm"
-            try:
-                loop.symlink_to("loopB")
-                (root / "loopB").symlink_to(loop.name)
-            except OSError as error:
-                if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                    self.skipTest("Windows symbolic-link privileges unavailable")
-                raise
+            loop.symlink_to("loopB")
+            (root / "loopB").symlink_to(loop.name)
             result = subprocess.run([sys.executable, annotate_module.__file__, str(module), "--out", str(root / "report"), "--no-names"],
                                     capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)

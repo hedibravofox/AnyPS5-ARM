@@ -112,7 +112,7 @@ class DependencyStagingTests(unittest.TestCase):
             self.assertEqual({path.name: path.read_bytes() for path in destination.iterdir()}, images)
 
 
-@unittest.skipUnless(sys.platform in ("win32", "linux"), "reference CLI supports Windows and Linux")
+@unittest.skipUnless(sys.platform == "linux", "reference CLI supports Linux")
 class ReferenceErrorTests(unittest.TestCase):
     def check_main(self, image):
         with tempfile.TemporaryDirectory() as directory:

@@ -286,12 +286,9 @@ def write_report(path, report):
         except (OSError, NotImplementedError) as error:
             if not _hardlinks_unavailable(error):
                 raise
-            if os.name == "nt":
-                os.rename(temporary, output)
-            else:
-                if output.exists():
-                    raise ValueError(f"report already exists: {output}") from error
-                os.replace(temporary, output)
+            if output.exists():
+                raise ValueError(f"report already exists: {output}") from error
+            os.replace(temporary, output)
 
 
 @contextmanager
@@ -300,12 +297,8 @@ def checkpoint_lock(path):
     with path.with_name(path.name + ".lock").open("a+b") as lock:
         lock.seek(0)
         try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             raise ValueError(f"cannot acquire checkpoint lock: {path}: {error}") from error
         yield

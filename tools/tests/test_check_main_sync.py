@@ -283,7 +283,6 @@ class CheckMainSyncPathTests(CheckMainSyncFixture):
         self.assertIn(f"  {name}\n", result.stdout.replace("\r", ""))
         self.assertIn("#9", result.stdout)
 
-    @unittest.skipIf(sys.platform == "win32", "Windows filenames cannot contain carriage returns")
     def test_carriage_return_in_path_is_preserved_in_json(self):
         name = "line\rbreak.txt"
         self.repo.write(name, "original\n")
@@ -483,7 +482,6 @@ class CheckMainSyncGitTests(CheckMainSyncFixture):
 
 
 class CheckMainSyncJsonTests(CheckMainSyncFixture):
-    @unittest.skipIf(os.name == "nt", "Windows filenames cannot contain carriage returns")
     def test_json_preserves_carriage_returns_in_conflicting_paths(self):
         import json
         name = "shared\rpath.txt"

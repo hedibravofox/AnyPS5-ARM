@@ -51,14 +51,6 @@ def _repository_root():
             check=True,
         ).stdout.decode("utf-8", errors="replace").strip()
         root = Path(output)
-        if os.name == "nt" and not root.is_dir():
-            relative = subprocess.run(
-                ["git", *GIT_CONFIG, "rev-parse", "--show-cdup"],
-                cwd=cwd,
-                capture_output=True,
-                check=True,
-            ).stdout.decode("utf-8", errors="replace").strip()
-            root = (cwd / relative).resolve()
         _REPO_ROOTS[cwd] = root
     return root
 

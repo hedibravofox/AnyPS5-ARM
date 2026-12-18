@@ -57,27 +57,11 @@ def real(path):
     return Path(os.path.realpath(path))
 
 
-def ninja_encoding(ninja):
-    if sys.platform != "win32":
-        return "utf-8"
-    result = capture([ninja, "-t", "wincodepage"])
-    if result.returncode != 0:
-        raise ValueError(f"ninja -t wincodepage: {result.stderr.strip() or result.stdout.strip()}")
-    declared = result.stdout.strip()
-    encodings = {"Build file encoding: UTF-8": "utf-8", "Build file encoding: ANSI": "mbcs"}
-    if declared not in encodings:
-        raise ValueError(f"unsupported Ninja build-file encoding: {declared!r}")
-    return encodings[declared]
-
-
 def repository():
     result = capture(["git", "rev-parse", "--show-toplevel"])
     if result.returncode != 0:
         raise ValueError(result.stderr.strip() or "not a git checkout")
     root = Path(result.stdout.strip())
-    if os.name == "nt" and not root.is_dir():
-        relative = capture(["git", "rev-parse", "--show-cdup"]).stdout.strip()
-        root = (Path.cwd() / relative).resolve()
     return root
 
 
@@ -162,7 +146,7 @@ def entries(build):
     ninja = ninja_for_build(build)
     if ninja is None:
         raise ValueError(f"no {manifest} and ninja is not on PATH")
-    result = capture([ninja, "-C", str(build), "-t", "compdb", "-x"], encoding=ninja_encoding(ninja))
+    result = capture([ninja, "-C", str(build), "-t", "compdb", "-x"])
     if result.returncode != 0:
         raise ValueError(f"ninja -t compdb: {result.stderr.strip()}")
     return compilation_database(result.stdout, "ninja -t compdb", skip_empty_commands=True)
@@ -202,24 +186,7 @@ def changed(root, base, suffixes=CPP):
 
 
 def command_arguments(command):
-    if os.name != "nt":
-        return shlex.split(command)
-    import ctypes
-    from ctypes import wintypes
-    count = ctypes.c_int()
-    split = ctypes.WinDLL("shell32", use_last_error=True).CommandLineToArgvW
-    split.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int))
-    split.restype = ctypes.POINTER(wintypes.LPWSTR)
-    free = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
-    free.argtypes = (wintypes.HLOCAL,)
-    free.restype = wintypes.HLOCAL
-    arguments = split(command.strip(" \t\r\n"), ctypes.byref(count))
-    if not arguments:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        return [arguments[index] for index in range(count.value)]
-    finally:
-        free(arguments)
+    return shlex.split(command)
 
 
 def syntax_only(entry, source):

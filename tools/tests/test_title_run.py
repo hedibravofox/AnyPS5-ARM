@@ -21,14 +21,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import title_run
 
 
-def is_app_execution_alias(program):
-    return getattr(os.lstat(program), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_APPEXECLINK", None)
-
-
-ALIAS_INTERPRETER = any(is_app_execution_alias(program) for program in {sys.executable, getattr(sys, "_base_executable", sys.executable)})
-ALIAS_REASON = "the interpreter is an App Execution Alias, whose process image is outside the launched directory"
-
-
 def feature(name):
     value = getattr(title_run, name, None)
     assert value is not None, f"title_run.{name} is missing"
@@ -627,7 +619,7 @@ class AssetCopyTests(unittest.TestCase):
         self.assert_source_unchanged()
 
     def test_other_platforms_use_copy2_without_importing_fcntl(self):
-        for platform in ("win32", "darwin"):
+        for platform in ("darwin",):
             with self.subTest(platform=platform), unittest.mock.patch.object(sys, "platform", platform), \
                     unittest.mock.patch.dict(sys.modules, {"fcntl": None}), \
                     unittest.mock.patch.object(title_run.shutil, "copy2", wraps=shutil.copy2) as fallback:
@@ -664,18 +656,12 @@ class AssetCopyTests(unittest.TestCase):
                         alias.symlink_to(self.source)
                 except (OSError, NotImplementedError) as error:
                     self.skipTest(f"{name} unavailable: {error}")
-                with self.assertRaises((shutil.SameFileError, PermissionError)) as caught:
+                with self.assertRaises(shutil.SameFileError):
                     feature("copy_asset")(self.source, alias)
-                if isinstance(caught.exception, PermissionError):
-                    self.assertEqual(os.name, "nt")
-                    self.assertEqual(getattr(caught.exception, "winerror", None), 32)
                 self.assertEqual(alias.read_bytes(), self.content)
                 self.assert_source_unchanged()
-        with self.assertRaises((shutil.SameFileError, PermissionError)) as caught:
+        with self.assertRaises(shutil.SameFileError):
             feature("copy_asset")(self.source, self.source)
-        if isinstance(caught.exception, PermissionError):
-            self.assertEqual(os.name, "nt")
-            self.assertEqual(getattr(caught.exception, "winerror", None), 32)
         self.assert_source_unchanged()
 
     @unittest.skipUnless(sys.platform == "linux", "FICLONE is Linux-specific")
@@ -1180,14 +1166,8 @@ class PreparationTests(unittest.TestCase):
         self.assertFalse(staged.is_symlink())
 
     def make_directory_link(self, link, target):
-        if os.name == "nt":
-            made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
-            if made.returncode != 0:
-                self.skipTest("cannot create a junction: " + made.stderr.strip())
-            self.addCleanup(link.rmdir)
-        else:
-            link.symlink_to(target, target_is_directory=True)
-            self.addCleanup(link.unlink)
+        link.symlink_to(target, target_is_directory=True)
+        self.addCleanup(link.unlink)
 
     def test_staged_linked_directories_get_independent_asset_copies(self):
         source = self.root / "pkg"
@@ -1728,10 +1708,6 @@ class PadTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
-    WINDOW = ("import ctypes; user32 = ctypes.WinDLL('user32'); user32.CreateWindowExW.argtypes = [ctypes.c_uint, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint] + [ctypes.c_int] * 4 + [ctypes.c_void_p] * 4; "
-              "user32.CreateWindowExW(0x08000000, 'STATIC', 'title_run test', 0x10CF0000, 100, 100, 200, 200, None, None, None, None); message = ctypes.create_string_buffer(64)\n"
-              "while user32.GetMessageW(message, None, 0, 0) > 0: user32.DispatchMessageW(message)")
-
     def start(self, code, **options):
         session = title_run.Session([sys.executable, "-c", code], Path.cwd(), dict(os.environ), subprocess.DEVNULL, subprocess.DEVNULL, **options)
         self.addCleanup(session.kill)
@@ -1764,78 +1740,6 @@ class SessionTests(unittest.TestCase):
                 os.waitid(os.P_PGID, session.process.pid, os.WEXITED)
         except ChildProcessError:
             pass
-
-    @unittest.skipUnless(os.name == "nt", "LoadExec hand-over is Windows-specific")
-    @unittest.skipIf(ALIAS_INTERPRETER, ALIAS_REASON)
-    def test_exit_code_of_the_last_process(self):
-        session = self.start("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, sys; time.sleep(1); sys.exit(7)'])")
-        self.assertTrue(wait_until(lambda: not session.alive()))
-        self.assertEqual(session.exit_code(), 7)
-
-    @unittest.skipUnless(os.name == "nt", "job process list is Windows-specific")
-    @unittest.skipIf(ALIAS_INTERPRETER, ALIAS_REASON)
-    def test_exit_code_ignores_processes_outside_owned(self):
-        child = "import subprocess, time; time.sleep(1); subprocess.run(['cmd.exe', '/c', 'exit 0']); raise SystemExit(7)"
-        session = self.start(f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}])", owned=Path(sys.executable).parent)
-        self.assertTrue(wait_until(lambda: not session.alive()))
-        self.assertEqual(session.exit_code(), 7)
-
-    @unittest.skipUnless(os.name == "nt", "junctions are Windows-specific")
-    @unittest.skipIf(ALIAS_INTERPRETER, ALIAS_REASON)
-    def test_exit_code_follows_a_junctioned_interpreter(self):
-        interpreter = Path(getattr(sys, "_base_executable", sys.executable))
-        target = interpreter.parent
-        directory = Path(tempfile.mkdtemp(prefix="title-run-junction-"))
-        link = directory / "python"
-        session = None
-        try:
-            made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
-            if made.returncode != 0:
-                self.skipTest("cannot create a junction: " + made.stderr.strip())
-            child = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, sys; time.sleep(1); sys.exit(7)'])"
-            session = title_run.Session([str(link / interpreter.name), "-c", child], Path.cwd(), dict(os.environ), subprocess.DEVNULL, subprocess.DEVNULL, owned=link)
-            self.assertTrue(wait_until(lambda: not session.alive()))
-            self.assertEqual(session.exit_code(), 7)
-        finally:
-            if session is not None:
-                session.kill()
-            if link.exists():
-                try:
-                    os.rmdir(link)
-                except OSError:
-                    pass
-            if not link.exists():
-                shutil.rmtree(directory, ignore_errors=True)
-
-    @unittest.skipUnless(os.name == "nt", "window placement is Windows-specific")
-    def test_new_windows_go_behind_the_others_without_polling(self):
-        self.assert_new_windows_go_behind_the_others(self.WINDOW)
-
-    @unittest.skipUnless(os.name == "nt", "window placement is Windows-specific")
-    def test_windows_of_later_processes_go_behind_the_others_without_polling(self):
-        self.assert_new_windows_go_behind_the_others(f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {self.WINDOW!r}])")
-
-    def assert_new_windows_go_behind_the_others(self, code):
-        user32 = title_run.user32
-        if not user32.FindWindowW("Progman", None):
-            self.skipTest("no desktop shell in this session")
-        session = self.start(code)
-        user32.GetWindow.restype = title_run.wintypes.HWND
-        user32.GetWindow.argtypes = (title_run.wintypes.HWND, title_run.wintypes.UINT)
-        name = title_run.ctypes.create_unicode_buffer(256)
-
-        def below(window):
-            classes, window = set(), user32.GetWindow(window, 2)
-            while window:
-                if user32.IsWindowVisible(window) and user32.GetClassNameW(window, name, 256):
-                    classes.add(name.value)
-                window = user32.GetWindow(window, 2)
-            return classes
-
-        self.assertTrue(wait_until(lambda: session.windows() and all(below(found) <= {"Progman", "WorkerW"} for found in session.windows())))
-        rect = title_run.wintypes.RECT()
-        user32.GetWindowRect(session.windows()[0], title_run.ctypes.byref(rect))
-        self.assertEqual((rect.left, rect.top), (100, 100))
 
     def test_children_keep_it_alive_and_are_killed(self):
         session = self.start("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])")
@@ -2429,12 +2333,6 @@ class HostIsIntelTests(unittest.TestCase):
         with patch.object(title_run, "os", system), patch.object(title_run, "sys", SimpleNamespace(platform=replaced.get("platform", "linux"))):
             return title_run.host_is_intel()
 
-    def test_windows_reads_the_processor_identifier(self):
-        for identifier, expected in (("Intel64 Family 6", True), ("  INTEL64", True), ("AMD64 Family 25", False), ("", False)):
-            with self.subTest(identifier=identifier):
-                self.assertIs(self.check(SimpleNamespace(name="nt", environ={"PROCESSOR_IDENTIFIER": identifier})), expected)
-        self.assertIs(self.check(SimpleNamespace(name="nt", environ={})), False)
-
     def test_native_apple_silicon_does_not_need_a_hardware_query(self):
         system = SimpleNamespace(name="posix", uname=lambda: SimpleNamespace(machine="arm64"))
         with patch.object(ctypes, "CDLL") as library:
@@ -2478,7 +2376,6 @@ class HostIsIntelTests(unittest.TestCase):
             self.assertIs(self.check(SimpleNamespace(name="posix")), False)
 
 class LinkedPathTests(unittest.TestCase):
-    @unittest.skipIf(os.name == 'nt', 'symbolic links need extra privileges on Windows')
     def test_linked_path_is_true_only_for_a_symbolic_link(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

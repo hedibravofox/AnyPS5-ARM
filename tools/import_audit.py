@@ -993,7 +993,6 @@ def always_stub_calls(text):
 
 def _library_cpp_sources(library):
     paths = []
-    case_insensitive = os.name == "nt"
     stack = [os.fspath(library)]
     while stack:
         current = stack.pop()
@@ -1002,7 +1001,7 @@ def _library_cpp_sources(library):
                 if entry.is_dir(follow_symlinks=False):
                     if entry.name != "tests":
                         stack.append(entry.path)
-                elif (entry.name.lower().endswith(".cpp") if case_insensitive else entry.name.endswith(".cpp")) and entry.is_file():
+                elif entry.name.endswith(".cpp") and entry.is_file():
                     paths.append(entry.path)
     paths.sort()
     return (Path(path).read_text(encoding="utf-8", errors="ignore") for path in paths)
@@ -1350,15 +1349,6 @@ def attach_names(records, names):
             record["name_verified"] = nid_names.compute_nid(name) == record["nid"]
 
 
-def windows_extended_path(path):
-    if os.fspath(path).startswith(("\\\\?\\", "\\\\.\\")):
-        return os.fspath(path)
-    absolute = os.path.abspath(path).replace("/", "\\")
-    if absolute.startswith("\\\\"):
-        return "\\\\?\\UNC\\" + absolute[2:]
-    return "\\\\?\\" + absolute
-
-
 def write_json(path, result):
     if path.is_dir():
         raise AuditError(f"{path}: JSON output is a directory")
@@ -1371,10 +1361,7 @@ def write_json(path, result):
             temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
             if destination.exists():
                 temporary.chmod(destination.stat().st_mode & 0o7777)
-            if os.name == "nt":
-                os.replace(windows_extended_path(temporary), windows_extended_path(destination))
-            else:
-                temporary.replace(destination)
+            temporary.replace(destination)
         finally:
             if temporary.exists():
                 temporary.chmod(0o600)

@@ -65,8 +65,7 @@ def stage_libraries(directory, build, toolchain, dependencies):
 def runtime_environment(libraries):
     environment = os.environ.copy()
     environment["PATH"] = os.pathsep.join(value for value in (str(libraries), environment.get("PATH")) if value)
-    if sys.platform != "win32":
-        environment["LD_LIBRARY_PATH"] = os.pathsep.join(value for value in (str(libraries), environment.get("LD_LIBRARY_PATH")) if value)
+    environment["LD_LIBRARY_PATH"] = os.pathsep.join(value for value in (str(libraries), environment.get("LD_LIBRARY_PATH")) if value)
     return environment
 
 
@@ -77,8 +76,7 @@ def run(args, directory):
     if not helper.is_file():
         raise RuntimeError("Build the job_manager_reference target first")
     shutil.copy2(helper, libraries / "jobref.prx")
-    suffix = ".exe" if sys.platform == "win32" else ""
-    subprocess.run([str(args.build / f"core/libs/nid_patcher{suffix}"), "jobref", "--preserve-export-list",
+    subprocess.run([str(args.build / "core/libs/nid_patcher"), "jobref", "--preserve-export-list",
                     str(args.build / "core/libs/libc.exports"), str(libraries / "jobref.prx")], check=True, capture_output=True)
     module_hash = None
     if args.module:
@@ -95,16 +93,14 @@ def run(args, directory):
     entry = executable("jobref.prx", symbol="Run_nid_no_patch")
     entry[0x4000:0x400f] = b"\x48\x83\xec\x08\xff\x15" + struct.pack("<i", 0x4a20 - 0x400a) + b"\x48\x83\xc4\x08\xc3"
     source.write_bytes(entry)
-    output = directory / f"reference{suffix}"
+    output = directory / "reference"
     options = ["--skip-sce-module"] if args.host else []
-    platform = ["--windows"] if sys.platform == "win32" else []
-    result = subprocess.run([str(args.relinker), *platform, "--registry", *options, str(source), str(output)],
+    result = subprocess.run([str(args.relinker), "--registry", *options, str(source), str(output)],
                             cwd=directory, capture_output=True, timeout=60)
     (directory / "relink.log").write_bytes(result.stdout + result.stderr)
     if result.returncode:
         raise RuntimeError(f"Relinker failed ({result.returncode}); see {directory / 'relink.log'}")
-    if sys.platform != "win32":
-        output.chmod(output.stat().st_mode | 0o111)
+    output.chmod(output.stat().st_mode | 0o111)
     dependencies = set(read_host_imports(helper)) | {"libc.prx"}
     for registry in directory.glob("*.registry.json"):
         dependencies.update(entry["library"] for entry in json.loads(registry.read_text(encoding="utf-8"))
@@ -152,7 +148,7 @@ def main():
     provider.add_argument("--host", action="store_true", help="Validate the runner against the built host fallback")
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--relinker", type=Path, required=True)
-    parser.add_argument("--toolchain", type=Path, help="Directory containing the matching compiler runtime DLLs (required on Windows)")
+    parser.add_argument("--toolchain", type=Path, help="Directory containing the matching compiler runtime DLLs")
     parser.add_argument("--output", type=Path, help="New directory for staged modules, per-case logs and results.json; defaults to a temporary directory")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--cases", nargs="+", choices=CASES)
@@ -162,10 +158,8 @@ def main():
     if args.cases is None:
         args.suite = args.suite or "all"
         args.cases = list(PARITY_CASES if args.suite == "parity" else CASES)
-    if sys.platform not in ("win32", "linux"):
-        parser.error("The reference adapter supports Windows and Linux")
-    if sys.platform == "win32" and args.toolchain is None:
-        parser.error("--toolchain is required on Windows")
+    if sys.platform != "linux":
+        parser.error("The reference adapter supports Linux")
     if not 0 < args.timeout <= 30:
         parser.error("--timeout must be greater than zero and at most 30 seconds")
     try:

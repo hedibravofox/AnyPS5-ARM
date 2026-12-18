@@ -116,13 +116,7 @@ class BundleFixture:
         return code, out.getvalue(), err.getvalue()
 
     def directory_link(self, target, alias):
-        try:
-            alias.symlink_to(target, target_is_directory=True)
-        except OSError as error:
-            if os.name != "nt" or getattr(error, "winerror", None) != 1314:
-                raise
-            import _winapi
-            _winapi.CreateJunction(str(target), str(alias))
+        alias.symlink_to(target, target_is_directory=True)
 
 
 class BundleValidationTests(BundleFixture, unittest.TestCase):

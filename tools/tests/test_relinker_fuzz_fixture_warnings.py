@@ -130,7 +130,7 @@ class SeedGenerationTests(unittest.TestCase):
                     (output / f"test_fuzz_seed-fixture-{selector}").read_bytes(),
                     bytes([selector]) + bytes(range(64)),
                 )
-            self.assertEqual(stdout.getvalue(), "4 seeds written to " + str(output) + "\n")
+            self.assertEqual(stdout.getvalue(), "3 seeds written to " + str(output) + "\n")
 
     def test_main_creates_an_existing_output_directory_without_removing_files(self):
         with tempfile.TemporaryDirectory() as directory:

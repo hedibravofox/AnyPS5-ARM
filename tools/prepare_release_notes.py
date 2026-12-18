@@ -110,8 +110,6 @@ def prepare_notes(source, body, full, check=False, *, marker=None):
             raise IsADirectoryError(str(destination))
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"{destination}: release note output must be a regular file")
-        if os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-            raise PermissionError(f"Release note destination is read-only: {destination}")
     staged = []
     try:
         for target, expected in reversed(destinations):

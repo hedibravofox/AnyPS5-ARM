@@ -156,10 +156,6 @@ add_patched_runtime_targets(libs ${patched_outputs})
 def alias_fixture(args, generator, program):
     helper = Path(__file__).resolve().parents[4] / "cmake" / "PatchedRuntimeTargets.cmake"
     environment = dict(os.environ)
-    if generator == "MinGW Makefiles":
-        environment["PATH"] = os.pathsep.join(
-            entry for entry in environment.get("PATH", "").split(os.pathsep)
-            if entry and not (Path(entry) / "sh.exe").exists())
     with tempfile.TemporaryDirectory(prefix="nid patch module targets ") as temporary:
         root = Path(temporary)
         source = root / "source"
@@ -214,10 +210,10 @@ def main():
         repository_graph(args)
     elif args.mode == "aliases":
         alias_fixture(args, "Ninja", args.ninja)
-        candidates = ("mingw32-make",) if os.name == "nt" else ("gmake", "make")
+        candidates = ("gmake", "make")
         make = args.make or next(filter(None, map(shutil.which, candidates)), None)
         if make:
-            alias_fixture(args, "MinGW Makefiles" if os.name == "nt" else "Unix Makefiles", make)
+            alias_fixture(args, "Unix Makefiles", make)
         else:
             print(f"no {' or '.join(candidates)} on PATH: the Makefile generator was not checked")
     else:

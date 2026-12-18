@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "core" / "relinker" / "relinker" / "tests"
 BUILDERS = ("fixture", "image", "make_image", "tls_image", "padded_image", "executable_image",
             "empty_tls_image", "make_eof_segment_prefix_image")
-SELECTORS = (0, 1, 2, 4)
+SELECTORS = (0, 1, 4)
 
 
 def without_arguments(function):
@@ -50,7 +50,7 @@ def main(argv=None):
     if arguments.all_configurations:
         configurations = {}
         for selector in range(256):
-            configurations.setdefault((selector % 3, bool(selector & 4), (selector >> 3) % 3), selector)
+            configurations.setdefault((selector % 2, bool(selector & 4), (selector >> 3) % 3), selector)
         selectors = tuple(configurations.values())
     if arguments.output.is_file():
         parser.error(f"{arguments.output} is an existing file, not a directory")

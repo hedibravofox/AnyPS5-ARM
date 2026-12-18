@@ -210,12 +210,7 @@ class SummaryAtomicTests(unittest.TestCase):
                 external.unlink(missing_ok=True)
                 if exists:
                     external.write_bytes(self.previous)
-                try:
-                    self.target.symlink_to(external)
-                except OSError as error:
-                    if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                        self.skipTest("Windows symbolic-link privileges unavailable")
-                    raise
+                self.target.symlink_to(external)
                 title_run.write_summary(self.output, self.summary)
                 self.assertFalse(self.target.is_symlink())
                 self.assertEqual(self.target.read_bytes(), self.expected)

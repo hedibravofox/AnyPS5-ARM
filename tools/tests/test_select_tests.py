@@ -80,13 +80,7 @@ class SelectFixture(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory()
         (Path(cls.directory.name) / "real").mkdir()
         root = Path(cls.directory.name) / "link"
-        try:
-            root.symlink_to("real", target_is_directory=True)
-        except OSError as error:
-            if getattr(error, "winerror", None) != 1314:
-                raise
-            import _winapi
-            _winapi.CreateJunction(str(Path(cls.directory.name) / "real"), str(root))
+        root.symlink_to("real", target_is_directory=True)
         cls.source, cls.build, cls.graph = root / "source", root / "build", root / "graph.json"
         for name, content in PROJECT.items():
             (cls.source / name).parent.mkdir(parents=True, exist_ok=True)
@@ -587,11 +581,6 @@ class NonAsciiDirectoryTests(unittest.TestCase):
     def test_header_under_a_non_ascii_directory_is_an_input_of_its_tests(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "ação"
-            if os.name == "nt":
-                try:
-                    str(root).encode("mbcs", "strict")
-                except UnicodeEncodeError:
-                    self.skipTest("the ANSI code page cannot represent the fixture directory")
             source, build, graph = root / "source", root / "build", root / "graph.json"
             for name, content in PROJECT.items():
                 (source / name).parent.mkdir(parents=True, exist_ok=True)
@@ -605,35 +594,6 @@ class NonAsciiDirectoryTests(unittest.TestCase):
             select_tests.select(json.loads(graph.read_text(encoding="utf-8")), ["alpha/alpha.h"], reasons)
         self.assertIn("input: alpha/alpha.h", reasons["alpha"])
         self.assertIn("input: alpha/alpha.h", reasons["alpha_data"])
-
-    @unittest.skipUnless(os.name == "nt", "the ANSI code page exists only on Windows")
-    def test_dependency_written_by_an_ansi_compiler_is_decoded(self):
-        path = r"C:\ação\source\alpha\alpha.h"
-        try:
-            ansi = path.encode("mbcs", "strict")
-        except UnicodeEncodeError:
-            self.skipTest("the ANSI code page cannot represent the fixture directory")
-        self.assertEqual(select_tests.dependency_path(ansi, "."), path)
-        self.assertEqual(select_tests.dependency_path(path.encode("utf-8"), "."), path)
-
-    @unittest.skipUnless(os.name == "nt", "the ANSI code page exists only on Windows")
-    def test_ansi_dependency_that_is_also_valid_utf8_is_decoded_as_the_file_on_disk(self):
-        name = "Ã©"
-        try:
-            ansi = name.encode("mbcs", "strict")
-            utf8 = ansi.decode("utf-8")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            self.skipTest("the ANSI code page does not make the fixture directory valid UTF-8")
-        with tempfile.TemporaryDirectory() as directory:
-            recorded = os.path.join(name, "alpha.h").encode("mbcs")
-            self.assertEqual(select_tests.dependency_path(recorded, directory), os.path.join(utf8, "alpha.h"))
-            header = Path(directory, name, "alpha.h")
-            header.parent.mkdir()
-            header.write_text("", encoding="utf-8")
-            self.assertEqual(select_tests.dependency_path(recorded, directory), os.path.join(name, "alpha.h"))
-            relative = os.path.join("..", name, "alpha.h")
-            self.assertEqual(select_tests.dependency_path(relative.encode("mbcs"), os.path.join(directory, "build")),
-                             relative)
 
 
 class BuildErrorTests(unittest.TestCase):
@@ -795,43 +755,6 @@ class BuildErrorTests(unittest.TestCase):
                 self.assertEqual(build.path, os.path.normpath(directory))
                 self.assertEqual(build.source, os.path.normpath("C:/work/source"))
 
-    def test_build_tool_without_wincodepage_is_reported_without_a_traceback(self):
-        with tempfile.TemporaryDirectory() as directory:
-            Path(directory, "CMakeCache.txt").write_text(
-                f"CMAKE_CACHEFILE_DIR:INTERNAL={directory}\nCMAKE_HOME_DIRECTORY:INTERNAL={directory}\n"
-                "CMAKE_MAKE_PROGRAM:FILEPATH=make\n", encoding="utf-8")
-            failure = subprocess.CalledProcessError(1, ["make", "-C", directory, "-t", "wincodepage"],
-                                                    stderr="make: invalid option -- 't'\n")
-            with mock.patch.object(select_tests.sys, "platform", "win32"), \
-                    mock.patch.object(select_tests.subprocess, "run", side_effect=failure), \
-                    mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                with self.assertRaises(SystemExit) as raised:
-                    select_tests.main(["dump", directory, str(Path(directory) / "graph.json")])
-        self.assertEqual(raised.exception.code, 2)
-        self.assertIn("wincodepage", stderr.getvalue())
-        self.assertIn("invalid option", stderr.getvalue())
-
-    def test_wincodepage_failure_with_non_utf8_diagnostics_is_a_usage_error(self):
-        with tempfile.TemporaryDirectory() as directory:
-            Path(directory, "CMakeCache.txt").write_text(
-                f"CMAKE_CACHEFILE_DIR:INTERNAL={directory}\nCMAKE_HOME_DIRECTORY:INTERNAL={directory}\n"
-                "CMAKE_MAKE_PROGRAM:FILEPATH=make\n", encoding="utf-8")
-            run = subprocess.run
-            child = [sys.executable, "-c",
-                     "import sys; sys.stderr.buffer.write(bytes([0xff]) + b' invalid option'); sys.exit(1)"]
-
-            def failing_probe(command, *args, **kwargs):
-                return run(child, *args, **kwargs)
-
-            with mock.patch.object(select_tests.sys, "platform", "win32"), \
-                    mock.patch.object(select_tests.subprocess, "run", failing_probe), \
-                    mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                with self.assertRaises(SystemExit) as raised:
-                    select_tests.main(["dump", directory, str(Path(directory) / "graph.json")])
-        self.assertEqual(raised.exception.code, 2)
-        self.assertIn("Ninja 1.11", stderr.getvalue())
-        self.assertIn("\ufffd invalid option", stderr.getvalue())
-
     def test_explain_accepts_utf8_bom_in_graph_and_changed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -897,9 +820,7 @@ class GitChangedPathTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_git_nul_paths_select_the_changed_headers(self):
-        names = ["größe.h", " leading.h", "with space.h"]
-        if os.name != "nt":
-            names += ['quote".h', "tab\t.h", "line\n.h", "carriage\r.h", "trailing.h "]
+        names = ["größe.h", " leading.h", "with space.h", 'quote".h', "tab\t.h", "line\n.h", "carriage\r.h", "trailing.h "]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
@@ -972,13 +893,7 @@ class LinkedDirectoryTests(unittest.TestCase):
             for name, content in PROJECT.items():
                 (real / "source" / name).parent.mkdir(parents=True, exist_ok=True)
                 (real / "source" / name).write_text(content, encoding="utf-8")
-            try:
-                link.symlink_to(real, target_is_directory=True)
-            except OSError as error:
-                if getattr(error, "winerror", None) != 1314:
-                    raise
-                import _winapi
-                _winapi.CreateJunction(str(real), str(link))
+            link.symlink_to(real, target_is_directory=True)
             source, build, graph = link / "source", link / "build", Path(directory) / "graph.json"
             compiler = (shutil.which("gcc") or shutil.which("cc") or "").replace("\\", "/")
             subprocess.run(["cmake", "-S", str(source), "-B", str(build), "-G", "Ninja", f"-DCMAKE_C_COMPILER={compiler}"],
@@ -992,27 +907,6 @@ class LinkedDirectoryTests(unittest.TestCase):
 
 
 class ChunkTests(unittest.TestCase):
-    def test_windows_batches_fit_the_serialized_utf16_budget(self):
-        cases = (
-            (20000, ["\U0001f600" * 50 + f"/{index}.obj" for index in range(400)]),
-            (64, ['space name\\', 'embedded"quote', "\t", "", 'both \\" slash\\'] * 20),
-            (64, ["\ud800" * 10, "\U0001f600" * 10] * 20),
-        )
-        for budget, names in cases:
-            with self.subTest(budget=budget, first=names[0]), mock.patch.object(select_tests.sys, "platform", "win32"), \
-                    mock.patch.object(select_tests, "BATCH", budget):
-                batches = list(select_tests.chunks(iter(names)))
-                self.assertEqual([name for batch in batches for name in batch], names)
-                self.assertGreater(len(batches), 1)
-                for batch in batches:
-                    self.assertTrue(batch)
-                    command = subprocess.list2cmdline(batch)
-                    self.assertLessEqual(len(command.encode("utf-16-le", "surrogatepass")) // 2 + 1, budget)
-
-    def test_windows_batch_keeps_an_exact_boundary(self):
-        with mock.patch.object(select_tests.sys, "platform", "win32"), mock.patch.object(select_tests, "BATCH", 8):
-            self.assertEqual(list(select_tests.chunks(["a b", "c", "d"])), [["a b", "c"], ["d"]])
-
     def test_other_platforms_keep_the_existing_character_budget(self):
         names = ["\U0001f600" * 3, "abc", "\udcff"]
         for platform in ("linux", "darwin"):
@@ -1021,19 +915,11 @@ class ChunkTests(unittest.TestCase):
                 self.assertEqual(list(select_tests.chunks(iter(names))), [names[:2], names[2:]])
 
     def test_empty_input_and_an_oversized_single_argument_are_preserved(self):
-        for platform in ("win32", "linux"):
+        for platform in ("linux",):
             with self.subTest(platform=platform), mock.patch.object(select_tests.sys, "platform", platform), \
                     mock.patch.object(select_tests, "BATCH", 4):
                 self.assertEqual(list(select_tests.chunks(iter([]))), [])
                 self.assertEqual(list(select_tests.chunks(["long target", "x"])), [["long target"], ["x"]])
-
-    @unittest.skipUnless(sys.platform == "win32", "needs the Windows command line limit")
-    def test_windows_batches_launch_without_losing_arguments(self):
-        names = ["\U0001f600" * 50 + f"/{index}.obj" for index in range(400)]
-        for batch in select_tests.chunks(names):
-            result = subprocess.run([sys.executable, "-I", "-c", "import json,sys; print(json.dumps(sys.argv[1:]))", *batch],
-                                    capture_output=True, text=True, check=True, timeout=5)
-            self.assertEqual(json.loads(result.stdout), batch)
 
 
 @unittest.skipUnless(shutil.which("ctest"), "needs ctest")
@@ -1223,10 +1109,6 @@ class MissingCommandTests(unittest.TestCase):
                 os.symlink("first", root / "second", target_is_directory=True)
             except NotImplementedError as error:
                 self.skipTest(f"symbolic links are unavailable: {error}")
-            except OSError as error:
-                if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                    self.skipTest(f"symbolic link privilege is unavailable: {error}")
-                raise
             (root / "CTestTestfile.cmake").write_text('subdirs("nested" "first")\n', encoding="utf-8")
             (root / "nested/CTestTestfile.cmake").write_text('add_test(kept "/bin/kept")\n', encoding="utf-8")
             build = object.__new__(select_tests.Build)

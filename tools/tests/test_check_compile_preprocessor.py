@@ -1,11 +1,10 @@
-import os
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_compile
@@ -28,7 +27,6 @@ class CheckCompilePreprocessorTests(unittest.TestCase):
             self.skipTest("needs a C compiler")
         with tempfile.TemporaryDirectory(prefix="syntax check ") as folder:
             root = Path(folder).resolve()
-            flavor = PureWindowsPath if os.name == "nt" else Path
             source = root / "unit source.c"
             dependency = root / "unit deps.d"
             object_file = root / "unit.o"
@@ -42,8 +40,7 @@ class CheckCompilePreprocessorTests(unittest.TestCase):
                         original = subprocess.run(arguments, cwd=root, capture_output=True, text=True)
                         self.assertEqual(original.returncode, 0, original.stderr)
                         preserved = {path: path.read_bytes() for path in (dependency, object_file)}
-                        command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                                   " ".join(shlex.quote(argument) for argument in arguments))
+                        command = " ".join(shlex.quote(argument) for argument in arguments)
                         entry = {"directory": str(root), "file": str(source),
                                  field: arguments if field == "arguments" else command}
                         for text, failures in ((valid, 0), (valid + "#error syntax_check_must_fail\n", 1)):
@@ -55,14 +52,14 @@ class CheckCompilePreprocessorTests(unittest.TestCase):
                                 self.assertIn("syntax_check_must_fail", diagnostics)
                             for path, content in preserved.items():
                                 self.assertEqual(path.read_bytes(), content, str(path))
-                            self.assertEqual({flavor(str(path)) for path in root.iterdir()},
-                                             {flavor(str(path)) for path in (source, dependency, object_file)})
+                            self.assertEqual({Path(str(path)) for path in root.iterdir()},
+                                             {Path(str(path)) for path in (source, dependency, object_file)})
                         dependency.unlink()
                         object_file.unlink()
                         source.write_text(valid, encoding="utf-8")
                         self.assertEqual(check_compile.check_source((source, source.name, root, [entry]))[:2], (1, 0))
-                        self.assertEqual({flavor(str(path)) for path in root.iterdir()},
-                                         {flavor(str(path)) for path in (source,)})
+                        self.assertEqual({Path(str(path)) for path in root.iterdir()},
+                                         {Path(str(path)) for path in (source,)})
 
     def test_dependency_only_arguments_are_removed(self):
         source = Path("unit.c").resolve()

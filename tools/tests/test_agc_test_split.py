@@ -238,7 +238,6 @@ class ResolveTests(unittest.TestCase):
         self.assertNotEqual(self.git("rebase", "main", check=False).returncode, 0)
         return self.tool("resolve")
 
-    @unittest.skipIf(os.name == "nt", "Windows paths cannot end in a space")
     def test_split_runs_in_a_checkout_whose_path_ends_in_a_space(self):
         parent = self.root
         self.root = parent / "checkout "

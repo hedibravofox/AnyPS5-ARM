@@ -13,7 +13,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from collections import Counter
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -125,12 +124,7 @@ def stage_files(files, work, content):
                 missing.append(content_name)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            target.unlink(missing_ok=True)
-        except PermissionError as error:
-            if os.name != "nt" or linked_path(target) or not target.is_file() or target.stat().st_mode & stat.S_IWRITE:
-                raise
-            remove_read_only(os.unlink, target, error)
+        target.unlink(missing_ok=True)
         if content_file is None:
             with target.open("w", encoding="utf-8", newline="\n") as output:
                 output.write(source["text"])
@@ -190,8 +184,6 @@ def load_titles(path):
 
 
 def host_is_intel():
-    if os.name == "nt":
-        return os.environ.get("PROCESSOR_IDENTIFIER", "").strip().lower().startswith("intel")
     if sys.platform == "darwin":
         if os.uname().machine != "x86_64":
             return False
@@ -701,13 +693,8 @@ def lock_work(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("a+b")
     try:
-        if os.name == "nt":
-            import msvcrt
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         handle.close()
         return None
@@ -813,8 +800,7 @@ def path_locations(path):
 
 
 def linked_path(path):
-    return path.is_symlink() or (os.name == "nt" and path.exists() and
-                                 path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return path.is_symlink()
 
 
 class PathChecks:
@@ -1012,18 +998,11 @@ def validate_layout(args, found, ids, titles, source, platform, packages=None):
         check_work_directories(work, args.out, protected_directories, checks)
 
 
-def remove_read_only(function, path, error):
-    if os.name != "nt" or linked_path(Path(path)):
-        raise error[1] if isinstance(error, tuple) else error
-    os.chmod(path, stat.S_IWRITE)
-    function(path)
-
-
 def reset_work(work):
     if linked_path(work):
         raise OSError(f"unsafe linked work directory: {work}")
     if work.exists():
-        shutil.rmtree(work, **{"onexc" if sys.version_info >= (3, 12) else "onerror": remove_read_only})
+        shutil.rmtree(work)
     work.mkdir(parents=True)
 
 
@@ -1062,112 +1041,12 @@ def prepare(title_id, found, entry, platform, build, work):
     return executable
 
 
-if os.name == "nt":
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
-    kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
-    kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-    kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
-    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(ctypes.c_ulonglong),) * 4)
-    kernel32.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
-    WindowCallback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user32.EnumWindows.argtypes = (WindowCallback, wintypes.LPARAM)
-    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
-    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
-    user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
-    user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
-    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-    user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-    user32.GetAncestor.restype = wintypes.HWND
-    user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
-    WinEventCallback = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
-    user32.SetWinEventHook.restype = wintypes.HANDLE
-    user32.SetWinEventHook.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, WinEventCallback, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
-    user32.UnhookWinEvent.argtypes = (wintypes.HANDLE,)
-    user32.GetMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT)
-    user32.PostThreadMessageW.argtypes = (wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-    def send_to_back(window):
-        user32.SetWindowPos(window, wintypes.HWND(1), 0, 0, 0, 0, 0x4013)
-
-    class ProcessIdList(ctypes.Structure):
-        _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("ids", ctypes.c_size_t * 256)]
-
-
 class Session:
     def __init__(self, command, cwd, env, stdout, stderr, owned=None, interactive=False):
-        self.owned = os.path.normcase(os.path.realpath(owned or Path(command[0]).parent))
-        if os.name == "nt":
-            self.process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
-                                            creationflags=0 if interactive else subprocess.CREATE_NO_WINDOW)
-            self.handles, self.images = {}, {}
-            self.job = kernel32.CreateJobObjectW(None, None)
-            if not self.job or (not kernel32.AssignProcessToJobObject(self.job, int(self.process._handle)) and self.process.poll() is None):
-                error = ctypes.get_last_error()
-                self.process.kill()
-                raise ctypes.WinError(error)
-            self.placed = set()
-            self.watcher = None
-            if not interactive:
-                ready = threading.Event()
-                threading.Thread(target=self.watch_windows, args=(ready,), daemon=True).start()
-                ready.wait()
-        else:
-            self.process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, start_new_session=True)
-
-    def job_process_ids(self):
-        listing = ProcessIdList()
-        kernel32.QueryInformationJobObject(self.job, 3, ctypes.byref(listing), ctypes.sizeof(listing), None)
-        return set(listing.ids[:listing.listed])
-
-    def process_ids(self):
-        ids = self.job_process_ids()
-        for pid in ids - self.handles.keys():
-            self.handles[pid] = kernel32.OpenProcess(0x1000, False, pid)
-            self.images[pid] = self.image_path(self.handles[pid]) if self.handles[pid] else ""
-        return ids
-
-    def windows(self):
-        ids, found = self.process_ids(), []
-
-        def visit(window, _):
-            owner = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-            if owner.value in ids and user32.IsWindowVisible(window):
-                found.append(window)
-            return True
-
-        user32.EnumWindows(WindowCallback(visit), 0)
-        return found
-
-    def watch_windows(self, ready):
-        def created(hook, event, window, kind, child, thread, at):
-            owner = wintypes.DWORD()
-            if (kind == 0 and child == 0 and user32.GetAncestor(window, 2) == window
-                    and user32.GetWindowThreadProcessId(window, ctypes.byref(owner)) and owner.value in self.job_process_ids()):
-                send_to_back(window)
-
-        callback = WinEventCallback(created)
-        hook = user32.SetWinEventHook(0x8000, 0x8002, None, callback, 0, 0, 2)
-        self.watcher = kernel32.GetCurrentThreadId()
-        ready.set()
-        message = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-            pass
-        user32.UnhookWinEvent(hook)
+        self.process = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, start_new_session=True)
 
     def alive(self):
         self.process.poll()
-        if os.name == "nt":
-            return bool(self.process_ids())
         try:
             os.killpg(self.process.pid, 0)
         except PermissionError:
@@ -1192,49 +1071,20 @@ class Session:
                 pass
         return False
 
-    def image_path(self, handle):
-        size = wintypes.DWORD(32768)
-        buffer = ctypes.create_unicode_buffer(size.value)
-        return os.path.normcase(os.path.realpath(buffer.value)) if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) else ""
-
     def exit_code(self):
-        if os.name == "nt" and not self.process_ids():
-            last = None
-            for pid, handle in self.handles.items():
-                code, times = wintypes.DWORD(), [ctypes.c_ulonglong() for _ in range(4)]
-                if (handle and self.images[pid].startswith(self.owned) and kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259
-                        and kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)) and (last is None or times[0].value >= last[0])):
-                    last = (times[0].value, code.value)
-            if last:
-                return last[1]
         return self.process.poll()
 
-    def send_new_windows_to_back(self):
-        if os.name == "nt":
-            for window in set(self.windows()) - self.placed:
-                send_to_back(window)
-                self.placed.add(window)
-
     def close(self):
-        if os.name == "nt":
-            for window in self.windows():
-                user32.PostMessageW(window, 0x10, 0, 0)
-        else:
-            try:
-                os.killpg(self.process.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                pass
+        try:
+            os.killpg(self.process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     def kill(self):
-        if os.name == "nt":
-            kernel32.TerminateJobObject(self.job, 1)
-            if self.watcher is not None:
-                user32.PostThreadMessageW(self.watcher, 0x12, 0, 0)
-        else:
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
         self.process.wait()
 
 
@@ -1279,7 +1129,6 @@ def run_title(executable, work, run_dir, seconds, extra_env, pad=None):
                 if pad and queued is None and time.monotonic() - started >= pad.get("after_s", PAD_AFTER_SECONDS) and pad_record_ready(*recording):
                     pad_timeline.queue_timeline(pad_file, pad_text(pad, pad_input.next_sequence(pad_file)))
                     queued = round(time.monotonic() - started, 1)
-                session.send_new_windows_to_back()
                 time.sleep(0.1 if time.monotonic() - started < 10 else 0.5)
             elapsed = round(time.monotonic() - started, 1)
             note_unqueued_pad(pad, queued, elapsed, stderr)
@@ -1330,17 +1179,11 @@ def performance_phase(executable, work, env, console, seconds, pad=None, capture
                 if result["state"] != "pending":
                     if result["state"] == "ready":
                         captured = result["process_id"]
-                        if os.name == "nt":
-                            session.process_ids()
-                            for process, image in session.images.items():
-                                if image and image.startswith(session.owned + os.sep):
-                                    observed_processes.add(process)
-                        else:
-                            try:
-                                if os.getpgid(captured) == session.process.pid:
-                                    observed_processes.add(captured)
-                            except (ProcessLookupError, PermissionError):
-                                pass
+                        try:
+                            if os.getpgid(captured) == session.process.pid:
+                                observed_processes.add(captured)
+                        except (ProcessLookupError, PermissionError):
+                            pass
                     break
             time.sleep(0.25)
         alive = session.alive()
@@ -1359,10 +1202,6 @@ def performance_phase(executable, work, env, console, seconds, pad=None, capture
     finally:
         session.kill()
     if capture:
-        if os.name == "nt":
-            for process, image in session.images.items():
-                if image and image.startswith(session.owned + os.sep):
-                    observed_processes.add(process)
         result = performance_capture.inspect_capture(*capture)
         if result["state"] == "pending":
             result = dict(result, state="incomplete")

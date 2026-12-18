@@ -50,13 +50,6 @@ class Build:
         self.program = cache.get("CMAKE_MAKE_PROGRAM") or "ninja"
         self.ctest = ctest_program(cache)
         self.encoding = "utf-8"
-        if sys.platform == "win32":
-            try:
-                codepage = self.run("-t", "wincodepage", errors="replace").strip()
-            except subprocess.CalledProcessError as error:
-                detail = (error.stderr or "").strip() or error
-                raise ValueError(f"{self.program} -t wincodepage failed; select_tests needs a build directory generated for Ninja 1.11 or newer: {detail}") from error
-            self.encoding = {"Build file encoding: UTF-8": "utf-8", "Build file encoding: ANSI": "mbcs"}[codepage]
 
     def run(self, *args, errors="strict"):
         return subprocess.run([self.program, "-C", self.path, *args], capture_output=True, text=True,
@@ -224,29 +217,13 @@ def changed_paths(path):
 
 
 def dependency_path(data, base):
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        if sys.platform != "win32":
-            raise
-        return data.decode("mbcs")
-    if sys.platform != "win32":
-        return text
-    try:
-        ansi = data.decode("mbcs")
-    except UnicodeDecodeError:
-        return text
-    if ansi != text and os.path.exists(os.path.join(base, ansi)) and not os.path.exists(os.path.join(base, text)):
-        return ansi
-    return text
+    return data.decode("utf-8")
 
 
 def chunks(names):
     batch, size = [], 0
     for name in names:
         length = len(name) + 1
-        if sys.platform == "win32":
-            length = len(subprocess.list2cmdline([name]).encode("utf-16-le", "surrogatepass")) // 2 + 1
         if batch and size + length > BATCH:
             yield batch
             batch, size = [], 0

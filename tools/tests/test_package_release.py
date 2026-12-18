@@ -1778,25 +1778,6 @@ class ReleaseNoteDestinationsTests(unittest.TestCase):
                 self.assertTrue(paths[position].is_symlink())
                 self.assertEqual({path: path.read_bytes() for path in previous}, previous)
 
-    @unittest.skipUnless(os.name == "nt", "Windows read-only output semantics")
-    def test_readonly_output_preserves_both_note_files(self):
-        for target in ("body.md", "full.md"):
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                source, body, full = root / "notes.json", root / "body.md", root / "full.md"
-                source.write_text(json.dumps({"body": "new release notes"}), encoding="utf-8")
-                body.write_bytes(b"previous body")
-                full.write_bytes(b"previous full notes")
-                readonly = root / target
-                readonly.chmod(stat.S_IREAD)
-                try:
-                    with self.assertRaises(OSError):
-                        prepare_release_notes.prepare_notes(source, body, full)
-                    self.assertEqual(body.read_bytes(), b"previous body")
-                    self.assertEqual(full.read_bytes(), b"previous full notes")
-                finally:
-                    readonly.chmod(stat.S_IREAD | stat.S_IWRITE)
-
 
 class ReleaseNotesTests(unittest.TestCase):
     def test_oversized_final_body_preserves_input_and_outputs(self):
@@ -1876,39 +1857,6 @@ class ReleaseNotesTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "distinct files"):
                         prepare_release_notes.prepare_notes(*paths)
                     self.assertEqual([path.read_bytes() for path in paths], previous)
-
-    @unittest.skipUnless(os.name == "nt", "Windows case-insensitive output paths")
-    def test_missing_case_aliases_are_rejected_before_creating_outputs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "notes.json"
-            body, full = root / "output/Notes.md", root / "output/notes.md"
-            notes = "Intro\n\n## What's Changed\n" + "- entry\n" * 20000 + "\n**Full Changelog**: link\n"
-            source.write_text(json.dumps({"body": notes}), encoding="utf-8")
-            original = source.read_bytes()
-            with self.assertRaisesRegex(ValueError, "distinct files"):
-                prepare_release_notes.prepare_notes(source, body, full)
-            self.assertEqual(source.read_bytes(), original)
-            self.assertFalse(body.parent.exists())
-
-    @unittest.skipUnless(os.name == "nt", "Windows case-insensitive output paths")
-    def test_cli_missing_case_aliases_preserve_input_in_write_and_check_modes(self):
-        for flags in ([], ["--check"]):
-            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                source = root / "notes.json"
-                source.write_text(json.dumps({"body": "Release notes"}), encoding="utf-8")
-                original = source.read_bytes()
-                result = subprocess.run([sys.executable, str(Path(prepare_release_notes.__file__)),
-                                         "--input", str(source), "--body", str(root / "output/Notes.md"),
-                                         "--full", str(root / "output/notes.md"), *flags],
-                                        capture_output=True, text=True, encoding="utf-8", timeout=10)
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertEqual(result.stdout, "")
-                self.assertIn("distinct files", result.stderr)
-                self.assertNotIn("Traceback", result.stderr)
-                self.assertEqual(source.read_bytes(), original)
-                self.assertFalse((root / "output").exists())
 
     def test_symlink_loop_output_is_reported_without_traceback(self):
         notes = json.dumps({"body": "release notes"})
@@ -2253,7 +2201,6 @@ class ReleaseNotesStagingTests(unittest.TestCase):
                 self.assertEqual(body.read_bytes(), b"new notes")
                 self.assertEqual(full.read_bytes(), b"new notes")
 
-    @unittest.skipIf(os.name == "nt", "requires POSIX file size limits")
     def test_real_file_size_limit_preserves_outputs_and_removes_staging(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2271,7 +2218,6 @@ class ReleaseNotesStagingTests(unittest.TestCase):
             self.assertEqual(full.read_bytes(), b"old full")
             self.assertEqual(list(root.glob(".release-notes-*")), [])
 
-    @unittest.skipIf(os.name == "nt", "requires POSIX mode bits and umask")
     def test_existing_modes_and_new_file_umask_are_retained(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2293,12 +2239,7 @@ class ReleaseNotesStagingTests(unittest.TestCase):
             source, body, full, target = (root / name for name in ("notes.json", "body", "full", "target"))
             source.write_text(json.dumps({"body": "new"}), encoding="utf-8")
             target.write_bytes(b"old")
-            try:
-                full.symlink_to(target)
-            except OSError as error:
-                if getattr(error, "winerror", None) == 1314:
-                    self.skipTest("needs symbolic-link creation privilege")
-                raise
+            full.symlink_to(target)
             prepare_release_notes.prepare_notes(source, body, full)
             self.assertTrue(full.is_symlink())
             self.assertEqual(target.read_bytes(), b"new")

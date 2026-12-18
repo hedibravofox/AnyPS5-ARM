@@ -77,8 +77,6 @@ class StubGeneratorTests(unittest.TestCase):
         import subprocess
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            if os.name == "nt":
-                root = Path("\\\\?\\" + str(root))
             limit = os.pathconf(root, "PC_NAME_MAX") if os.name == "posix" else 255
             nids = root / "nids.txt"
             nids.write_text("AAAAAAAAAAA\n", encoding="utf-8")
@@ -100,31 +98,6 @@ class StubGeneratorTests(unittest.TestCase):
                         self.assertEqual(nids.read_text(encoding="utf-8"), "AAAAAAAAAAA\n")
                         self.assertEqual(set(root.iterdir()), {nids, output})
                         output.unlink()
-
-    @unittest.skipUnless(os.name == "nt", "Windows denies replacing read-only output files")
-    def test_readonly_second_output_preserves_both_outputs(self):
-        import subprocess
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            nids = root / "nids.txt"
-            code = root / "Export.cpp"
-            debt = root / "debt.md"
-            nids.write_text("AC1FtjqMCL0\n", encoding="utf-8")
-            code.write_bytes(b"original code\n")
-            debt.write_bytes(b"original debt\n")
-            debt.chmod(stat.S_IREAD)
-            try:
-                result = subprocess.run(
-                    [sys.executable, str(Path(stubgen.__file__)), "--module", "libSceTest",
-                     "--nids", str(nids), "--out", str(code), "--td-out", str(debt)],
-                    capture_output=True, encoding="utf-8")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn("Traceback", result.stderr)
-                self.assertEqual(code.read_bytes(), b"original code\n")
-                self.assertEqual(debt.read_bytes(), b"original debt\n")
-                self.assertEqual(sorted(path.name for path in root.iterdir()), ["Export.cpp", "debt.md", "nids.txt"])
-            finally:
-                debt.chmod(stat.S_IREAD | stat.S_IWRITE)
 
     def test_default_stdout_contains_only_cpp(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -264,63 +237,12 @@ class StubGeneratorTests(unittest.TestCase):
             self.assertEqual(stubgen.main(arguments), 0)
             self.assertIn('APS5_EXPORT("AAAAAAAAAAA",', code.read_text(encoding="utf-8"))
             self.assertIn("unknown name, signature", debt.read_text(encoding="utf-8"))
-            if sys.platform != "win32":
-                mask = os.umask(0o022)
-                os.umask(mask)
-                self.assertEqual(code.stat().st_mode & 0o777, 0o666 & ~mask)
+            mask = os.umask(0o022)
+            os.umask(mask)
+            self.assertEqual(code.stat().st_mode & 0o777, 0o666 & ~mask)
 
 
 class ReadOnlyOutputTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == "nt", "Windows sharing locks prevent replacing open files")
-    def test_windows_second_output_sharing_lock_restores_first(self):
-        import ctypes
-        from ctypes import wintypes
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            nids, code, debt = root / "nids.txt", root / "Export.cpp", root / "debt.md"
-            nids.write_text("AAAAAAAAAAA\n", encoding="utf-8")
-            code.write_text("original code\n", encoding="utf-8")
-            debt.write_text("original debt\n", encoding="utf-8")
-            replace = os.replace
-            debt_target = debt.resolve()
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.CreateFileW.argtypes = (
-                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
-            )
-            kernel32.CreateFileW.restype = wintypes.HANDLE
-            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-            kernel32.CloseHandle.restype = wintypes.BOOL
-            file_read_attributes = 0x80
-            file_share_read_write = 0x01 | 0x02
-            open_existing = 3
-            file_attribute_normal = 0x80
-
-            def lock_debt(source, destination):
-                if Path(destination).resolve() == debt_target:
-                    handle = kernel32.CreateFileW(
-                        str(debt), file_read_attributes, file_share_read_write, None,
-                        open_existing, file_attribute_normal, None,
-                    )
-                    if handle == ctypes.c_void_p(-1).value:
-                        raise ctypes.WinError(ctypes.get_last_error())
-                    try:
-                        return replace(source, destination)
-                    finally:
-                        if not kernel32.CloseHandle(handle):
-                            raise ctypes.WinError(ctypes.get_last_error())
-                return replace(source, destination)
-
-            with patch.object(os, "replace", lock_debt), contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit) as caught:
-                    stubgen.main(["--module", "libSceExample", "--nids", str(nids),
-                                  "--out", str(code), "--td-out", str(debt)])
-            self.assertEqual(caught.exception.code, 2)
-            self.assertEqual(code.read_text(encoding="utf-8"), "original code\n")
-            self.assertEqual(debt.read_text(encoding="utf-8"), "original debt\n")
-            self.assertEqual(set(root.iterdir()), {nids, code, debt})
-
     def test_second_replace_failure_restores_original_outputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -422,22 +344,6 @@ class ReadOnlyOutputTests(unittest.TestCase):
             self.assertFalse(output.stat().st_mode & stat.S_IWRITE)
             self.assertEqual(sorted(path.name for path in root.iterdir()), ["Export.cpp", "nids.txt"])
 
-    @unittest.skipUnless(os.name == "nt", "Windows denies replacing read-only output files")
-    def test_denied_replace_preserves_readonly_output_without_leaking_temporary(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            nids, output = root / "nids.txt", root / "Export.cpp"
-            nids.write_text("AAAAAAAAAAA\n", encoding="utf-8")
-            original = "existing source\n"
-            output.write_text(original, encoding="utf-8")
-            output.chmod(0o444)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                stubgen.main(["--module", "libSceExample", "--nids", str(nids), "--out", str(output)])
-            self.assertEqual(error.exception.code, 2)
-            self.assertEqual(output.read_text(encoding="utf-8"), original)
-            self.assertFalse(output.stat().st_mode & stat.S_IWRITE)
-            self.assertEqual(sorted(path.name for path in root.iterdir()), ["Export.cpp", "nids.txt"])
-
 
     def test_main_reconfigures_streams(self):
         class Stream:
@@ -513,14 +419,6 @@ class CaseVariantOutputTests(unittest.TestCase):
                 stubgen.main(arguments)
             self.assertEqual(error.exception.code, 2)
             self.assertEqual(debt.read_text(encoding="utf-8"), original)
-
-    def test_windows_link_targets_drop_the_extended_length_prefix(self):
-        with patch.object(stubgen.os, "name", "nt"):
-            self.assertEqual(stubgen.link_target("\\\\?\\C:\\out\\REPORT.TXT"), "C:\\out\\REPORT.TXT")
-            self.assertEqual(stubgen.link_target("\\\\?\\UNC\\host\\share\\a.txt"), "\\\\host\\share\\a.txt")
-            self.assertEqual(stubgen.link_target("..\\REPORT.TXT"), "..\\REPORT.TXT")
-        with patch.object(stubgen.os, "name", "posix"):
-            self.assertEqual(stubgen.link_target("\\\\?\\C:\\x"), "\\\\?\\C:\\x")
 
     def test_case_variant_outputs_stay_distinct_on_case_sensitive_directories(self):
         with tempfile.TemporaryDirectory() as directory:

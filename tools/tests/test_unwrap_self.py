@@ -541,24 +541,6 @@ class UnwrapTest(unittest.TestCase):
         self.assertEqual(source.read_bytes(), container)
         self.assertEqual(set(directory.iterdir()), before)
 
-    @unittest.skipUnless(sys.platform == "win32", "Windows ACL inheritance")
-    def test_new_output_inherits_the_destination_directory_acl(self):
-        directory = Path(self.directory)
-        grant = subprocess.run(["icacls.exe", str(directory), "/grant", "*S-1-1-0:(OI)(CI)(RX)"],
-                               capture_output=True, text=True, encoding="oem", errors="replace", timeout=30)
-        self.assertEqual(grant.returncode, 0, grant.stdout + grant.stderr)
-        container = build_container(default_segments(), default_records(), default_payloads())
-        result, output = self.convert(container)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        permissions = directory / "output-acl.txt"
-        saved = subprocess.run(["icacls.exe", str(output), "/save", str(permissions)],
-                               capture_output=True, text=True, encoding="oem", errors="replace", timeout=30)
-        self.assertEqual(saved.returncode, 0, saved.stdout + saved.stderr)
-        self.assertIn(";;;WD)", permissions.read_text(encoding="utf-16-le"))
-        self.assertTrue(output.read_bytes().startswith(b"\x7fELF"))
-        self.assertEqual((directory / "input.self").read_bytes(), container)
-        self.assertFalse(any(path.name.startswith(".unwrap-self-") for path in directory.iterdir()))
-
     @unittest.skipUnless(os.name == "posix", "POSIX permission bits")
     def test_new_output_permissions_follow_the_process_umask(self):
         directory = Path(self.directory)
@@ -1962,7 +1944,7 @@ class JobManagerModuleRefusalTests(unittest.TestCase):
         import run_job_manager_reference
         cases = ((None, 20), ("0.001", 0.001), ("30", 30), ("nan", None), ("NaN", None),
                  ("-nan", None), ("inf", None), ("-inf", None), ("0", None), ("-1", None), ("30.001", None))
-        for platform in ("linux", "win32"):
+        for platform in ("linux",):
             for number, (value, expected) in enumerate(cases):
                 with self.subTest(platform=platform, value=value):
                     output = self.root / f"artifacts-{platform}-{number}"
@@ -1993,7 +1975,7 @@ class JobManagerModuleRefusalTests(unittest.TestCase):
                      "--build", str(self.build), "--relinker", str(self.relinker),
                      "--toolchain", str(self.toolchain), "--output", str(output)]
         stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(sys, "argv", arguments), mock.patch.object(sys, "platform", "win32"), \
+        with mock.patch.object(sys, "argv", arguments), mock.patch.object(sys, "platform", "linux"), \
                 mock.patch.object(run_job_manager_reference.subprocess, "run") as process, \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = run_job_manager_reference.main()
@@ -2020,7 +2002,7 @@ class JobManagerModuleRefusalTests(unittest.TestCase):
                 self.assertFalse((output / "relink.log").exists())
                 self.assertFalse((output / "results.json").exists())
                 process.assert_called_once()
-                self.assertEqual(process.call_args.args[0][0], str(self.build.resolve() / "core/libs/nid_patcher.exe"))
+                self.assertEqual(process.call_args.args[0][0], str(self.build.resolve() / "core/libs/nid_patcher"))
 
     def test_missing_reference_helper_keeps_existing_error_handling(self):
         self.helper.unlink()

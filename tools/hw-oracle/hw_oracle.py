@@ -33,7 +33,7 @@ HSA_IDENTITY_KEYS = ("name", "vendor", "product", "chip_id", "asic_revision", "c
 
 
 def runtime():
-    selected = os.environ.get("HW_ORACLE_RUNTIME") or ("hip" if os.name == "nt" else "hsa")
+    selected = os.environ.get("HW_ORACLE_RUNTIME") or "hsa"
     if selected not in RUNTIMES:
         raise ValueError(f"HW_ORACLE_RUNTIME must be one of {', '.join(RUNTIMES)}")
     return selected
@@ -148,7 +148,7 @@ def hsa_identity(binary, visible_devices):
 def target():
     if os.environ.get("HW_ORACLE_TARGET"):
         return os.environ["HW_ORACLE_TARGET"]
-    if runtime() == "hip" or (runtime() == "vulkan" and os.name == "nt"):
+    if runtime() == "hip":
         return hip_runtime().target()
     if runtime() == "vulkan":
         sys.exit("HW_ORACLE_TARGET must name the assembly target (for example gfx1036) when HW_ORACLE_RUNTIME=vulkan")
@@ -191,7 +191,7 @@ def assemble(body, work, wave64, *, ieee, denorm32, denorm16, dx10_clamp, round3
                        ("@FP16_OVERFLOW@", str(int(fp16_overflow))), ("@LDS@", str(lds)), ("@BODY@", body)):
         text = text.replace(key, value)
     (work / "k.s").write_text(text, encoding="utf-8")
-    if runtime() == "hip" or (runtime() == "vulkan" and os.name == "nt"):
+    if runtime() == "hip":
         (work / "k.co").write_bytes(hip_runtime().assemble(text.encode("utf-8"), assembly_target, wave64))
         return work / "k.co"
     subprocess.run([tool("clang"), "-x", "assembler", "-target", "amdgcn-amd-amdhsa", f"-mcpu={assembly_target}", *(["-mwavefrontsize64"] if wave64 else []), "-c", str(work / "k.s"), "-o", str(work / "k.o")], check=True, stdout=sys.stderr)

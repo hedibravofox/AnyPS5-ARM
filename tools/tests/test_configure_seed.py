@@ -144,31 +144,11 @@ class ConfigureSeedPathTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(seed.stat().st_mode & 0o777, 0o600)
 
-    @unittest.skipUnless(os.name == "nt", "requires Windows read-only attributes")
-    def test_read_only_seed_is_not_replaced_and_leaves_no_temporary_file(self):
-        seed = self.root / "seed.cmake"
-        original = b"old seed\n"
-        seed.write_bytes(original)
-        seed.chmod(0o444)
-        try:
-            result = self.run_seed(seed)
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertEqual(seed.read_bytes(), original)
-            self.assertNotIn("Traceback", result.stderr)
-            self.assertEqual(list(self.root.glob(".configure-seed-*")), [])
-        finally:
-            seed.chmod(0o666)
-
     def test_output_symlink_keeps_the_link_and_updates_its_target(self):
         target = self.root / "target.cmake"
         target.write_text("old seed", encoding="utf-8")
         seed = self.root / "seed.cmake"
-        try:
-            seed.symlink_to(target)
-        except OSError as error:
-            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                self.skipTest("symbolic link creation needs Windows privilege")
-            raise
+        seed.symlink_to(target)
         result = self.run_seed(seed)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(seed.is_symlink())

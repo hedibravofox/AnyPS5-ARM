@@ -504,7 +504,7 @@ def unwrap(path, output, verbose=False):
     try:
         with temporary:
             temporary.write(result)
-        if sys.platform != "win32" and destination.exists():
+        if destination.exists():
             temporary_path.chmod(destination.stat().st_mode)
         temporary_path.replace(destination)
     finally:

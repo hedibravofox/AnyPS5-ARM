@@ -858,10 +858,7 @@ class ImportAuditTests(unittest.TestCase):
         previous = b'{"previous": "complete report"}\n'
         output.write_bytes(previous)
         files = set(work.root.iterdir())
-        replacement = (patch.object(import_audit.os, "replace", side_effect=PermissionError(13, "Permission denied", str(output)))
-                       if os.name == "nt" else
-                       patch.object(Path, "replace", side_effect=PermissionError(13, "Permission denied", str(output))))
-        with replacement:
+        with patch.object(Path, "replace", side_effect=PermissionError(13, "Permission denied", str(output))):
             code, out, err = work.run(registry, "--json", str(output))
         self.assertEqual((code, out), (2, ""))
         self.assertIn("Permission denied", err)
@@ -880,26 +877,6 @@ class ImportAuditTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["unique_by_class"]["implemented"], 1)
         self.assertEqual(set(work.root.iterdir()), files)
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows read-only replacement behavior")
-    def test_read_only_json_report_stays_intact_without_a_read_only_temporary(self):
-        work = self.work
-        (work.libs / "libSceA.prx").write_bytes(exporting("AAAAAAAAAAA"))
-        registry = work.root / "game.json"
-        write_registry(registry, [("AAAAAAAAAAA", "libSceA.prx")])
-        output = work.root / "audit.json"
-        previous = b'{"previous": "complete report"}\n'
-        output.write_bytes(previous)
-        files = set(work.root.iterdir())
-        output.chmod(0o444)
-        try:
-            code, out, err = work.run(registry, "--json", str(output))
-            self.assertEqual((code, out), (2, ""))
-            self.assertIn("FAIL:", err)
-            self.assertEqual(output.read_bytes(), previous)
-            self.assertEqual(set(work.root.iterdir()), files)
-        finally:
-            output.chmod(0o666)
 
     def test_json_report_symlink_keeps_its_target(self):
         work = self.work
@@ -936,12 +913,11 @@ class ImportAuditTests(unittest.TestCase):
     def test_long_json_filename_can_be_written_and_replaced(self):
         directory = self.work.root
         output = directory / ("a" * 245 + ".json")
-        native_output = import_audit.windows_extended_path(output) if os.name == "nt" else output
-        self.addCleanup(os.unlink, native_output)
+        self.addCleanup(os.unlink, output)
         files = {path.name for path in directory.iterdir()}
         for result in ({"complete": True}, {"complete": False}):
             import_audit.write_json(output, result)
-            with open(native_output, encoding="utf-8") as report:
+            with open(output, encoding="utf-8") as report:
                 self.assertEqual(json.load(report), result)
             self.assertEqual({path.name for path in directory.iterdir()}, files | {output.name})
 
@@ -4136,24 +4112,6 @@ class PureHelperTests(unittest.TestCase):
     def test_module_stem_refuses_a_bare_suffix(self):
         self.assertIsNone(import_audit.module_stem(".prx", fold=False))
         self.assertIsNone(import_audit.module_stem("plain.txt", fold=False))
-
-    def test_windows_extended_path_keeps_an_already_extended_path(self):
-        path = "\\\\?\\C:\\x\\out.json"
-        self.assertEqual(import_audit.windows_extended_path(path), path)
-
-    @unittest.skipUnless(os.name == "nt", "Windows extended-length paths")
-    def test_write_json_accepts_an_already_extended_path(self):
-        with tempfile.TemporaryDirectory() as directory:
-            local = Path(directory).resolve()
-            share = Path("\\\\localhost\\" + local.drive[0] + "$" + str(local)[2:])
-            for base in (local, share):
-                with self.subTest(base=str(base)):
-                    if not base.is_dir():
-                        self.skipTest("administrative share unavailable")
-                    output = import_audit.windows_extended_path(base / "out.json")
-                    import_audit.write_json(Path(output), {"complete": True})
-                    with open(output, encoding="utf-8") as report:
-                        self.assertEqual(json.load(report), {"complete": True})
 
     def test_macho_uleb_decodes_a_multi_byte_value(self):
         data = bytes([0xe5, 0x8e, 0x26, 0x99])

@@ -1839,6 +1839,90 @@ void Lifter::Discover() {
     if (stats.largest.size() > 15) stats.largest.resize(15);
 }
 
+bool Lifter::Owns(std::size_t index, std::size_t total, std::uint64_t offset) const {
+    if (const char* only = std::getenv("APS5_TRANSLATOR_ONLY")) return offset == std::stoull(only, nullptr, 16);
+    return shardCount <= 1 || index * shardCount / total == shardIndex;
+}
+
+namespace {
+
+constexpr std::uint64_t DiscoveryMagic = 0x3153494435535041ull;
+
+void Put(std::ofstream& out, std::uint64_t value) {
+    out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+std::uint64_t Get(std::ifstream& in) {
+    std::uint64_t value = 0;
+    in.read(reinterpret_cast<char*>(&value), sizeof(value));
+    if (!in) throw std::runtime_error("truncated discovery file");
+    return value;
+}
+
+}
+
+void Lifter::SaveDiscovery(const std::string& path) const {
+    const auto& lifter = *impl;
+    const auto temporary = path + ".partial";
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("cannot write " + temporary);
+    Put(out, DiscoveryMagic);
+    Put(out, lifter.elf.Bytes().size());
+    Put(out, lifter.elf.Entry());
+    Put(out, lifter.imageBegin);
+    Put(out, stats.unwindFunctions);
+    Put(out, stats.seedsRejected);
+    Put(out, stats.landingPads);
+    Put(out, lifter.functions.size());
+    for (const auto& [entry, addresses] : lifter.functions) {
+        Put(out, entry);
+        Put(out, addresses.size());
+        for (const auto address : addresses) Put(out, address);
+    }
+    Put(out, lifter.tableTargets.size());
+    for (const auto& [entry, targets] : lifter.tableTargets) {
+        Put(out, entry);
+        Put(out, targets.size());
+        for (const auto target : targets) Put(out, target);
+    }
+    Put(out, lifter.landingPadFunctions.size());
+    for (const auto entry : lifter.landingPadFunctions) Put(out, entry);
+    out.close();
+    if (!out || std::rename(temporary.c_str(), path.c_str()) != 0) throw std::runtime_error("cannot write " + path);
+}
+
+void Lifter::LoadDiscovery(const std::string& path) {
+    auto& lifter = *impl;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot read " + path);
+    if (Get(in) != DiscoveryMagic || Get(in) != lifter.elf.Bytes().size() || Get(in) != lifter.elf.Entry() || Get(in) != lifter.imageBegin)
+        throw std::runtime_error(path + " was not discovered from this ELF");
+    stats.unwindFunctions = Get(in);
+    stats.seedsRejected = Get(in);
+    stats.landingPads = Get(in);
+    const auto total = Get(in);
+    for (std::uint64_t index = 0; index < total; ++index) {
+        const auto entry = Get(in);
+        const auto count = Get(in);
+        auto& addresses = lifter.functions[entry];
+        if (Owns(index, total, entry - lifter.imageBegin)) {
+            for (std::uint64_t i = 0; i < count; ++i) addresses.insert(addresses.end(), Get(in));
+        } else {
+            in.seekg(static_cast<std::streamoff>(count * sizeof(std::uint64_t)), std::ios::cur);
+        }
+        stats.largest.emplace_back(count, entry - lifter.imageBegin);
+    }
+    for (auto count = Get(in); count != 0; --count) {
+        const auto entry = Get(in);
+        auto& targets = lifter.tableTargets[entry];
+        for (auto n = Get(in); n != 0; --n) targets.insert(Get(in));
+    }
+    for (auto count = Get(in); count != 0; --count) lifter.landingPadFunctions.insert(Get(in));
+    stats.functions = lifter.functions.size();
+    std::sort(stats.largest.rbegin(), stats.largest.rend());
+    if (stats.largest.size() > 15) stats.largest.resize(15);
+}
+
 std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& lifter = *impl;
     if (lifter.functions.empty()) Discover();
@@ -1872,13 +1956,8 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     {
         std::size_t index = 0;
         const auto total = lifter.functions.size();
-        const char* only = std::getenv("APS5_TRANSLATOR_ONLY");
         for (const auto& [entry, addresses] : lifter.functions) {
-            if (only != nullptr) {
-                if (entry - lifter.imageBegin == std::stoull(only, nullptr, 16)) owned.insert(entry);
-            } else if (!sharded || index * shardCount / total == shardIndex) {
-                owned.insert(entry);
-            }
+            if (Owns(index, total, entry - lifter.imageBegin)) owned.insert(entry);
             ++index;
         }
     }

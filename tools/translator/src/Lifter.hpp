@@ -43,6 +43,8 @@ public:
     ~Lifter();
 
     void Discover();
+    void SaveDiscovery(const std::string& path) const;
+    void LoadDiscovery(const std::string& path);
     std::unique_ptr<llvm::Module> Lift(bool censusOnly = false);
     const Statistics& Stats() const { return stats; }
     void SetShard(std::size_t index, std::size_t count) {
@@ -51,6 +53,7 @@ public:
     }
 
 private:
+    bool Owns(std::size_t index, std::size_t total, std::uint64_t offset) const;
     struct Impl;
     std::unique_ptr<Impl> impl;
     Statistics stats;

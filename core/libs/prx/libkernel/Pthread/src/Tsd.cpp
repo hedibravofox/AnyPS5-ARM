@@ -1,7 +1,6 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "../include/Pthread.hpp"
 #include "../include/ThreadLifecycle.hpp"
-#include "../include/WindowsThreadLocal.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include <array>
@@ -74,12 +73,8 @@ static int KeySlot(PthreadKey key) {
 }
 
 static ThreadValues& Values() {
-#ifdef _WIN32
-    return WindowsThreadLocal<ThreadValues>::Get();
-#else
     static thread_local ThreadValues values;
     return values;
-#endif
 }
 
 void ThreadLifecycle::RunKeyDtors() {

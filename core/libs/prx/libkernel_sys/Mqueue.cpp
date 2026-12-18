@@ -14,13 +14,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -97,11 +92,7 @@ std::shared_ptr<Open> Find(int descriptor) {
 }
 
 int ReserveDescriptor() {
-#ifdef _WIN32
-    return ::_open("NUL", _O_RDONLY | _O_BINARY);
-#else
     return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-#endif
 }
 
 void DescriptorClosed(int descriptor) {

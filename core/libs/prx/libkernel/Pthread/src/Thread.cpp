@@ -5,7 +5,6 @@
 #include "prx/libc/include/Api.hpp"
 #include "../include/Pthread.hpp"
 #include "../include/ThreadLifecycle.hpp"
-#include "../include/WindowsThreadLocal.hpp"
 #include "../include/Cancel.hpp"
 #include "prx/libkernel/Time/include/Time.hpp"
 #include "prx/libkernel/Time/include/TimedWait.hpp"
@@ -38,7 +37,6 @@
 #include <thread>
 #include <system_error>
 
-#ifndef _WIN32
 #include <alloca.h>
 #include <cerrno>
 #include <csetjmp>
@@ -49,7 +47,6 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
-#endif
 #endif
 
 #ifdef __linux__
@@ -75,22 +72,15 @@ static constexpr int DETACH_DETACHED = 1;
 static constexpr std::size_t THREAD_NAME_CAPACITY = 32;
 static constexpr std::uint16_t GUEST_THREAD_FPU_CONTROL = 0x037f;
 
-#ifdef _WIN32
-#include <windows.h>
-#include <process.h>
-#include <immintrin.h>
-#endif
 
 struct ThreadArgs {
     PthreadEntry entry;
     void* arg;
     PthreadPrivate* self;
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint64_t gsBase = 0;
 #endif
-#ifndef _WIN32
     sigset_t signalMask;
-#endif
     GuestSignalSet guestSignalMask{};
 };
 
@@ -113,12 +103,8 @@ struct GuestThreadState {
     CleanupHandler* cleanupHandlers = nullptr;
 };
 static GuestThreadState& CurrentGuestState() {
-#ifdef _WIN32
-    return WindowsThreadLocal<GuestThreadState>::Get();
-#else
     static thread_local GuestThreadState state;
     return state;
-#endif
 }
 struct StackRegistry {
     std::mutex lock;
@@ -372,25 +358,6 @@ static void FreeGuestStack(PthreadPrivate*) {}
 static void RetireGuestStack(PthreadPrivate*) {}
 #endif
 
-#ifdef _WIN32
-static bool CommittedReadWrite(std::uintptr_t begin, std::uintptr_t end) {
-    for (auto cursor = begin; cursor < end;) {
-        MEMORY_BASIC_INFORMATION memory{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &memory, sizeof(memory)) != sizeof(memory) || memory.RegionSize == 0)
-            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Querying the host thread stack");
-        if (memory.State != MEM_COMMIT || memory.Protect != PAGE_READWRITE) return false;
-        cursor = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-    }
-    return true;
-}
-
-static std::uintptr_t PrecommittedStackStart(std::uintptr_t low, std::uintptr_t high) {
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::uintptr_t start = low + system.dwAllocationGranularity;
-    return start < high && CommittedReadWrite(start, high) ? start : low;
-}
-#endif
 
 static bool HostStackLimits(std::uintptr_t* low, std::uintptr_t* high) {
 #if defined(__linux__)
@@ -403,13 +370,7 @@ static bool HostStackLimits(std::uintptr_t* low, std::uintptr_t* high) {
         return true;
     }
 #endif
-#ifdef _WIN32
-    ULONG_PTR lowLimit = 0;
-    ULONG_PTR highLimit = 0;
-    GetCurrentThreadStackLimits(&lowLimit, &highLimit);
-    *low = PrecommittedStackStart(lowLimit, highLimit);
-    *high = highLimit;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     const pthread_t self = pthread_self();
     auto* top = static_cast<std::byte*>(pthread_get_stackaddr_np(self));
     const std::size_t size = pthread_get_stacksize_np(self);
@@ -468,13 +429,7 @@ static void RegisterStack(PthreadPrivate* self) {
 }
 
 static void RestoreStackPages(std::uintptr_t start, std::size_t bytes) noexcept {
-#ifdef _WIN32
-    DWORD previous = 0;
-    const bool restored = VirtualAlloc(reinterpret_cast<void*>(start), bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr &&
-        VirtualProtect(reinterpret_cast<void*>(start), bytes, PAGE_READWRITE, &previous) != 0;
-#else
     const bool restored = ::mprotect(reinterpret_cast<void*>(start), bytes, PROT_READ | PROT_WRITE) == 0;
-#endif
     if (!restored) std::fprintf(stderr, "[thread] cannot restore the protection of guest stack pages 0x%llx+0x%zx at thread exit\n", static_cast<unsigned long long>(start), bytes);
     GuestAllocations::GuestAllocationsInvalidate_nid_postfix(start, bytes);
 }
@@ -504,34 +459,6 @@ void NoteGuestStackProtection(std::uintptr_t start, std::size_t bytes, bool read
     stacks.protectedPages.swap(replacement);
 }
 
-#ifdef _WIN32
-bool ReplaceGuestThreadStack(std::uintptr_t start, std::size_t bytes, bool readWrite, const std::function<bool()>& replace) {
-    if (bytes == 0 || bytes > std::numeric_limits<std::uintptr_t>::max() - start) return false;
-    std::uintptr_t low = 0;
-    std::uintptr_t high = 0;
-    const bool current = CurrentStack(&low, &high) && start >= low && start + bytes <= high;
-    constexpr std::uintptr_t HostFrameReserve = 64 * 1024;
-    const auto frame = reinterpret_cast<std::uintptr_t>(&low);
-    if (current && (frame < HostFrameReserve || start + bytes > frame - HostFrameReserve)) return false;
-    auto& stacks = Stacks();
-    std::lock_guard lock(stacks.lock);
-    if (!current && std::none_of(stacks.live.begin(), stacks.live.end(), [&](const auto& entry) {
-            return start >= entry.second.first && start + bytes <= entry.second.second;
-        })) return false;
-    auto replacement = stacks.protectedPages;
-    ReplaceStackProtection(replacement, start, bytes, readWrite);
-    auto failure = stacks.protectedPages;
-    ReplaceStackProtection(failure, start, bytes, false);
-    try {
-        if (!replace()) return false;
-    } catch (...) {
-        stacks.protectedPages.swap(failure);
-        throw;
-    }
-    stacks.protectedPages.swap(replacement);
-    return true;
-}
-#endif
 
 static void UnregisterStack(PthreadPrivate* self) {
     auto& stacks = Stacks();
@@ -604,27 +531,13 @@ static CpuClockRegistry& CpuClocks() {
 
 static bool GuestThreadEnded(const PthreadPrivate* thread) {
     if (thread->_finished.load(std::memory_order_acquire)) return true;
-#ifdef _WIN32
-    return thread->hostAdopted && WaitForSingleObject(static_cast<HANDLE>(thread->nativeHandle), 0) == WAIT_OBJECT_0;
-#else
     return false;
-#endif
 }
 
 static bool GuestThreadCpuTimes(const PthreadPrivate* thread, std::uint64_t* userNanos, std::uint64_t* systemNanos) {
     *userNanos = 0;
     *systemNanos = 0;
-#ifdef _WIN32
-    if (thread->nativeHandle == nullptr) return true;
-    FILETIME creation{}, exitTime{}, kernel{}, user{};
-    if (!GetThreadTimes(static_cast<HANDLE>(thread->nativeHandle), &creation, &exitTime, &kernel, &user)) return false;
-    const auto ticks = [](const FILETIME& time) {
-        return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
-    };
-    *userNanos = ticks(user) * 100ULL;
-    *systemNanos = ticks(kernel) * 100ULL;
-    return true;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     if (!thread->hostCpuClockBound) return true;
     thread_basic_info_data_t info{};
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
@@ -739,9 +652,7 @@ void PthreadPrivate::operator delete(void* pointer) noexcept {
 }
 
 static void BindHostCpuClock(PthreadPrivate* self) {
-#ifdef _WIN32
-    (void)self;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     auto& registry = CpuClocks();
     std::lock_guard lock(registry.lock);
     self->hostMachThread = pthread_mach_thread_np(pthread_self());
@@ -952,16 +863,6 @@ bool GuestThreadCpuNanos(int cpuClockThread, std::uint64_t* nanos) {
     PthreadPrivate* thread = found->second;
     if (GuestThreadEnded(thread))
         return false;
-#ifdef _WIN32
-    if (thread->nativeHandle == nullptr) {
-        *nanos = 0;
-        return true;
-    }
-    if (WaitForSingleObject(thread->nativeHandle, 0) == WAIT_OBJECT_0)
-        return false;
-    if (!HostThreadCpuNanos_nid_no_patch(thread->nativeHandle, nanos))
-        throw std::system_error(GetLastError(), std::system_category(), "Querying guest thread CPU time");
-#else
     if (!thread->hostCpuClockBound) {
         *nanos = 0;
         return true;
@@ -974,7 +875,6 @@ bool GuestThreadCpuNanos(int cpuClockThread, std::uint64_t* nanos) {
     if (clock_gettime(thread->hostCpuClock, &time) != 0)
         throw std::system_error(errno, std::generic_category(), "Querying guest thread CPU time");
     *nanos = static_cast<std::uint64_t>(time.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(time.tv_nsec);
-#endif
 #endif
     return true;
 }
@@ -1004,7 +904,6 @@ bool GuestProcessCpuTimes_nid_no_patch(std::uint64_t* userNanos, std::uint64_t* 
     *systemNanos = system;
     return true;
 }
-#ifndef _WIN32
 static thread_local std::unique_ptr<PthreadPrivate> adoptedThread;
 // pthread_exit force-unwinds through guest frames, whose personality resolves to
 // libc.prx's __gxx_personality_v0; that routine cannot read libgcc's unwind context
@@ -1034,7 +933,6 @@ static std::size_t HostStackReserve() {
     }();
     return reserve;
 }
-#endif
 
 void ThreadLifecycle::SetThreadDtors(thread_dtors_func_t callback) {
     if (!callback)
@@ -1083,9 +981,6 @@ static void finishThread(PthreadPrivate* self, void* retval) {
         self->_finished.store(true, std::memory_order_release);
     }
     self->_join_cv.NotifyAll();
-#ifdef _WIN32
-    TimedWait::ReapDeliveryDrain();
-#endif
 }
 
 bool ThreadCancel::Requested() {
@@ -1156,24 +1051,18 @@ static void RunThread(std::unique_ptr<ThreadArgs> args) {
     asm volatile("fldcw %0" : : "m"(GUEST_THREAD_FPU_CONTROL));
     RegisterStack(self);
     sigprocmask_nid_postfix(3, &args->guestSignalMask, nullptr);
-#ifndef _WIN32
     const sigset_t signalMask = args->signalMask;
-#endif
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     GuestGsSet_nid_no_patch(args->gsBase);
 #endif
     args.reset();
     self->suspended.wait(true, std::memory_order_acquire);
-#ifdef _WIN32
-    DeliverPendingException_nid_no_patch(self);
-#else
 #ifdef __APPLE__
     sigset_t hostMask = signalMask;
     KeepHostFaultSignalsUnblocked(hostMask);
     pthread_sigmask(SIG_SETMASK, &hostMask, nullptr);
 #else
     pthread_sigmask(SIG_SETMASK, &signalMask, nullptr);
-#endif
 #endif
     finishThread(self, Aps5CallGuestEntry_nid_no_patch(entry, arg));
     asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
@@ -1196,12 +1085,6 @@ static void ReleaseThread(PthreadPrivate* thread) {
         if (const auto hook = finalThreadReleaseTestHook.exchange(nullptr, std::memory_order_acq_rel))
             hook(reinterpret_cast<Pthread>(thread));
     }
-#ifdef _WIN32
-    if (thread->wakeEvent)
-        CloseHandle(static_cast<HANDLE>(thread->wakeEvent));
-    if (!CloseHandle(thread->nativeHandle))
-        throw std::system_error(GetLastError(), std::system_category(), "Closing guest thread handle");
-#endif
     delete thread;
 }
 
@@ -1261,37 +1144,6 @@ static void RecycleJoinedThread(Pthread* storage) {
     ReleaseThread(joined);
 }
 
-#ifdef _WIN32
-// The title's job workers ("BPE JobWorkerThread CPU0".."CPU12") spin at full load on one core each.
-// Pinning them to the efficiency cores of a hybrid CPU (APS5_JOB_AFFINITY=1, with the driver's
-// worker pinning) measured 0 to -9 % at the video stage, so the default leaves them free;
-// APS5_JOB_AFFINITY_MASK=<hex> picks the cores.
-static constexpr const char* JOB_WORKER_PREFIX = "BPE JobWorkerThread";
-
-static std::uint64_t JobWorkerMask() {
-    static const std::uint64_t mask = [] {
-        if (std::getenv("APS5_NO_JOB_AFFINITY") != nullptr) return std::uint64_t{0};
-        const auto requested = CpuTopology::MaskFromEnvironment("APS5_JOB_AFFINITY_MASK");
-        if (requested != 0) return requested;
-        if (std::getenv("APS5_JOB_AFFINITY") == nullptr) return std::uint64_t{0};
-        const auto& layout = CpuTopology::Get();
-        return layout.hybrid ? layout.efficient : std::uint64_t{0};
-    }();
-    return mask;
-}
-
-static void ApplyJobAffinity(PthreadPrivate& thread, void* handle) {
-    if (thread.name.compare(0, std::strlen(JOB_WORKER_PREFIX), JOB_WORKER_PREFIX) != 0) return;
-    const auto mask = JobWorkerMask();
-    if (mask == 0) return;
-    static std::once_flag summary;
-    std::call_once(summary, [mask] {
-        const auto& layout = CpuTopology::Get();
-        std::fprintf(stderr, "[affinity] job worker threads -> 0x%llx (hybrid=%d efficient=0x%llx performant=0x%llx process=0x%llx)\n", static_cast<unsigned long long>(mask), layout.hybrid ? 1 : 0, static_cast<unsigned long long>(layout.efficient), static_cast<unsigned long long>(layout.performant), static_cast<unsigned long long>(layout.process));
-    });
-    CpuTopology::PinTraced(thread.name.c_str(), handle, mask);
-}
-#endif
 
 struct NativeThreadArgs {
     std::unique_ptr<ThreadArgs> guest;
@@ -1299,52 +1151,6 @@ struct NativeThreadArgs {
     std::promise<void> initialized;
 };
 
-#ifdef _WIN32
-static std::wstring ThreadDescription(const std::string& name) {
-    if (name.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), nullptr, 0);
-    std::wstring description(static_cast<std::size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), description.data(), length);
-    return description;
-}
-
-static unsigned __stdcall StartNativeThread(void* opaque) {
-    std::uint32_t incomingMxcsr = 0;
-    asm volatile("stmxcsr %0" : "=m"(incomingMxcsr));
-    std::unique_ptr<NativeThreadArgs> args(static_cast<NativeThreadArgs*>(opaque));
-    auto* self = args->guest->self;
-    self->hostMxcsr = incomingMxcsr;
-    try {
-        ULONG_PTR low = 0;
-        ULONG_PTR high = 0;
-        GetCurrentThreadStackLimits(&low, &high);
-        if (high <= low || high - low < self->stackSize)
-            throw std::runtime_error("Cannot query guest thread stack");
-        self->stackAddress = reinterpret_cast<void*>(high - self->stackSize);
-        if (!CommittedReadWrite(high - self->stackSize, high))
-            throw std::runtime_error("Guest thread stack is not fully committed");
-        self->threadId = std::this_thread::get_id();
-        CurrentGuestState().current = self;
-        if (!self->name.empty()) {
-            SetThreadDescription(GetCurrentThread(), ThreadDescription(self->name).c_str());
-            ApplyJobAffinity(*self, nullptr);
-        }
-        args->initialized.set_value();
-    } catch (...) {
-        args->initialized.set_exception(std::current_exception());
-        return 0;
-    }
-    if (!args->start.get())
-        return 0;
-    auto guest = std::move(args->guest);
-    args.reset();
-    RunThread(std::move(guest));
-    CurrentGuestState().current = nullptr;
-    asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
-    ReleaseThread(self);
-    return 0;
-}
-#else
 static void* StartNativeThread(void* opaque) {
     std::uint32_t incomingMxcsr = 0;
     asm volatile("stmxcsr %0" : "=m"(incomingMxcsr));
@@ -1391,7 +1197,6 @@ static void* StartNativeThread(void* opaque) {
     asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
     return nullptr;
 }
-#endif
 
 extern "C" {
 
@@ -1433,38 +1238,9 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
     std::promise<bool> start;
     auto args = std::make_unique<ThreadArgs>(ThreadArgs{entry, arg, p.get()});
     sigprocmask_nid_postfix(1, nullptr, &args->guestSignalMask);
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     args->gsBase = GuestGsGet_nid_no_patch();
 #endif
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    if (p->stackSize < 16384 || p->stackSize > std::numeric_limits<unsigned>::max() - HOST_STACK_MARGIN - system.dwPageSize)
-        throw std::runtime_error("scePthreadCreate: invalid Windows stack size");
-    const std::size_t nativeStack = (p->stackSize + HOST_STACK_MARGIN + system.dwPageSize - 1) / system.dwPageSize * system.dwPageSize;
-    auto native = std::make_unique<NativeThreadArgs>(NativeThreadArgs{std::move(args), start.get_future(), {}});
-    auto initialized = native->initialized.get_future();
-    const auto handle = _beginthreadex(nullptr, static_cast<unsigned>(nativeStack), StartNativeThread, native.get(), 0, nullptr);
-    if (handle == 0)
-        throw std::system_error(errno, std::generic_category(), "Creating guest thread");
-    p->nativeHandle = reinterpret_cast<void*>(handle);
-    native.release();
-    try {
-        initialized.get();
-    } catch (...) {
-        start.set_value(false);
-        WaitForSingleObject(p->nativeHandle, INFINITE);
-        CloseHandle(p->nativeHandle);
-        throw;
-    }
-    auto* published = p.release();
-    published->_handleStorage = thread;
-    *thread = published;
-    start.set_value(true);
-    RecycleJoinedThread(thread);
-    if (detached)
-        ReleaseThread(published);
-#else
     const auto reserve = HostStackReserve();
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     if (p->stackSize < 16384 || p->stackSize > std::numeric_limits<std::size_t>::max() - reserve - HOST_STACK_MARGIN - page)
@@ -1528,7 +1304,6 @@ int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, Pthread
     RecycleJoinedThread(thread);
     if (detached)
         ReleaseThread(published);
-#endif
     return SCE_OK;
 }
 
@@ -1581,14 +1356,9 @@ int APS5_VABI JoinThread_nid_no_patch(Pthread thread, void** retval, const Kerne
         thread->_joining = false;
         if (thread->_joined.exchange(true, std::memory_order_acq_rel)) return SCE_KERNEL_ERROR_ESRCH;
     }
-#ifdef _WIN32
-    if (WaitForSingleObject(thread->nativeHandle, INFINITE) != WAIT_OBJECT_0)
-        throw std::system_error(GetLastError(), std::system_category(), "Joining guest thread");
-#else
     if (const int result = pthread_join(thread->hostThread, nullptr); result != 0)
         throw std::system_error(result, std::generic_category(), "Joining guest thread");
     FreeGuestStack(thread);
-#endif
     void* const returned = thread->_retval;
     const bool stored = !retval || GuestCopyOut_nid_no_patch(retval, &returned, sizeof(returned));
     RetainJoinedThread(thread);
@@ -1612,14 +1382,10 @@ int APS5_VABI scePthreadDetach(Pthread thread) {
         thread->_detached = true;
     }
     registered.unlock();
-#ifdef _WIN32
-    ReleaseThread(thread);
-#else
     if (const int result = pthread_detach(thread->hostThread); result != 0)
         throw std::system_error(result, std::generic_category(), "Detaching guest thread");
     RetireGuestStack(thread);
     ReleaseThread(thread);
-#endif
     return SCE_OK;
 }
 
@@ -1632,38 +1398,13 @@ void APS5_VABI scePthreadExit(void* retval) {
     finishThread(self, retval);
     CurrentGuestState().current = nullptr;
     asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
-#ifdef _WIN32
-    ReleaseThread(self);
-    _endthreadex(0);
-#else
     if (threadExitJump)
         _longjmp(*threadExitJump, 1);
     pthread_exit(retval);
-#endif
     throw std::runtime_error("Native thread exit returned");
 }
 
 Pthread APS5_VABI scePthreadSelf() {
-#ifdef _WIN32
-    if (!CurrentGuestState().current) {
-        auto adopted = std::make_unique<PthreadPrivate>();
-        std::uint32_t currentMxcsr = 0x1f80;
-        asm volatile("stmxcsr %0" : "=m"(currentMxcsr));
-        adopted->hostMxcsr = currentMxcsr;
-        HANDLE handle = nullptr;
-        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
-            throw std::system_error(GetLastError(), std::system_category(), "Adopting guest thread");
-        adopted->nativeHandle = handle;
-        adopted->hostAdopted = true;
-        adopted->initialThread.store(IsInitialPthread_nid_no_patch(), std::memory_order_release);
-        adopted->threadId = std::this_thread::get_id();
-        adopted->_detached = true;
-        adopted->references.store(1, std::memory_order_relaxed);
-        TimedWait::BindThreadWaitState(&adopted->waitCount);
-        SetStackFromHost(adopted.get());
-        CurrentGuestState().current = adopted.release();
-    }
-#else
     if (!CurrentGuestState().current) {
         adoptedThread = std::make_unique<PthreadPrivate>();
         std::uint32_t currentMxcsr = 0x1f80;
@@ -1681,33 +1422,11 @@ Pthread APS5_VABI scePthreadSelf() {
         SetStackFromHost(adoptedThread.get());
         CurrentGuestState().current = adoptedThread.get();
     }
-#endif
     return CurrentGuestState().current;
 }
 
 void APS5_VABI scePthreadYield() {
-#ifdef _WIN32
-    thread_local unsigned int spins = 0;
-    thread_local std::uint64_t lastTsc = 0;
-    const auto now = __rdtsc();
-    if (now - lastTsc > 10000) {
-        spins = 0;
-    }
-    lastTsc = now;
-    if (SwitchToThread()) {
-        spins = 0;
-        return;
-    }
-    if (++spins < 512) {
-        _mm_pause();
-        return;
-    }
-    spins = 0;
-    Sleep(1);
-    lastTsc = __rdtsc();
-#else
     std::this_thread::yield();
-#endif
 }
 
 int APS5_VABI scePthreadCancel(Pthread thread) {
@@ -1813,10 +1532,6 @@ int APS5_VABI scePthreadRename(Pthread thread, const char* name) {
     if (!registered) return SCE_KERNEL_ERROR_ESRCH;
     std::lock_guard lock(thread->nameLock);
     thread->name = std::move(copy);
-#ifdef _WIN32
-    SetThreadDescription(static_cast<HANDLE>(thread->nativeHandle), ThreadDescription(thread->name).c_str());
-    ApplyJobAffinity(*thread, thread->nativeHandle);
-#endif
     return SCE_OK;
 }
 

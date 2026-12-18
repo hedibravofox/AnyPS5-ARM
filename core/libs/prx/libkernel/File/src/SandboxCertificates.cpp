@@ -13,15 +13,7 @@
 #include <system_error>
 #include <thread>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include "prx/libkernel/File/include/TrustedRoots.hpp"
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 constexpr char CertificateBegin[] = "-----BEGIN CERTIFICATE-----";
@@ -66,13 +58,6 @@ std::optional<std::string> ReadFile(const std::filesystem::path& path) {
     return text;
 }
 
-#ifdef _WIN32
-std::string HostCertificates() {
-    return HostTrustedTlsRoots_nid_no_patch();
-}
-
-unsigned long ProcessId() { return GetCurrentProcessId(); }
-#else
 std::string HostCertificates() {
     std::array<const char*, 5> candidates{std::getenv("SSL_CERT_FILE"), "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
         "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"};
@@ -85,7 +70,6 @@ std::string HostCertificates() {
 }
 
 unsigned long ProcessId() { return static_cast<unsigned long>(getpid()); }
-#endif
 
 bool RemoveTemporary(const std::filesystem::path& path) {
     std::error_code error;
@@ -93,11 +77,7 @@ bool RemoveTemporary(const std::filesystem::path& path) {
     if (status.type() == std::filesystem::file_type::not_found) return true;
     if (error) return false;
     if (std::filesystem::is_directory(status)) {
-#ifdef _WIN32
-        const auto writableDirectory = std::filesystem::perms::owner_write;
-#else
         const auto writableDirectory = std::filesystem::perms::owner_read | std::filesystem::perms::owner_write | std::filesystem::perms::owner_exec;
-#endif
         std::filesystem::permissions(path, writableDirectory, std::filesystem::perm_options::add, error);
         std::error_code iterateError;
         {

@@ -21,9 +21,6 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#elif defined(_WIN32)
-#include "prx/libc/include/WindowsDescriptor.hpp"
-#include "prx/libkernel/File/include/RandomDevice.hpp"
 #endif
 
 namespace {
@@ -64,11 +61,7 @@ public:
     ArchiveMappingDescriptor& operator=(const ArchiveMappingDescriptor&) = delete;
     ~ArchiveMappingDescriptor() {
         if (descriptor < 0) return;
-#ifdef _WIN32
-        _close(descriptor);
-#else
         close(descriptor);
-#endif
     }
     int descriptor = -1;
 };
@@ -121,52 +114,6 @@ bool Mapped(std::uintptr_t address) {
     return sceKernelVirtualQuery(reinterpret_cast<const void*>(address), 0, &info, sizeof(info)) == 0;
 }
 
-#ifdef _WIN32
-int DescriptorAccess(HANDLE handle, int descriptor) noexcept {
-    try {
-        return WindowsDescriptorAccess_nid_no_patch(handle, descriptor, "mmap");
-    } catch (const std::exception&) {
-        return -1;
-    }
-}
-
-template <typename Failed>
-void* MapPrivateFileCopy(void* address, std::size_t rounded, int protection, int placement, std::size_t alignment, HANDLE handle,
-                         int descriptor, std::int64_t offset, int accessMode, Failed failed) noexcept {
-    if (accessMode == 1) return failed(GuestNotSupported);
-    LARGE_INTEGER fileBytes{};
-    if (!GetFileSizeEx(handle, &fileBytes)) return failed(GuestBadDescriptor);
-    const auto size = static_cast<std::uint64_t>(fileBytes.QuadPart);
-    const auto start = static_cast<std::uint64_t>(offset);
-    if (start + rounded > ((size + PS5_PAGE_SIZE - 1) & ~static_cast<std::uint64_t>(PS5_PAGE_SIZE - 1))) return failed(GuestNotSupported);
-    void* mapped = address;
-    try {
-        if (DoMapAnon(&mapped, rounded, 3, placement, alignment, false) != 0) return failed(GuestNoMemory);
-        if ((placement & GuestMapFixed) != 0) ReleaseFlexibleMappingRange(reinterpret_cast<std::uintptr_t>(mapped), rounded);
-    } catch (const std::invalid_argument&) {
-        return failed(GuestInvalid);
-    } catch (const std::exception&) {
-        return failed(GuestNoMemory);
-    }
-    const auto copied = std::min<std::uint64_t>(rounded, size - start);
-    for (std::uint64_t done = 0; done < copied;) {
-        const auto read = sceKernelPread(descriptor, static_cast<unsigned char*>(mapped) + done, static_cast<std::size_t>(copied - done), static_cast<std::int64_t>(start + done));
-        if (read <= 0) {
-            munmap_nid_postfix(mapped, rounded);
-
-            return failed(read < 0 ? static_cast<int>(read & 0xffff) : GuestIoError);
-        }
-        done += static_cast<std::uint64_t>(read);
-    }
-    if (protection != 3 && mprotect_nid_postfix(mapped, rounded, protection) != 0) {
-        const int error = *__error_nid_postfix();
-        munmap_nid_postfix(mapped, rounded);
-
-        return failed(error);
-    }
-    return mapped;
-}
-#endif
 void* Map(void* address, std::size_t length, int protection,
           int flags, int descriptor, std::int64_t offset, int& mappingError) {
     const auto failed = [&mappingError](int error) -> void* {
@@ -285,24 +232,6 @@ void* Map(void* address, std::size_t length, int protection,
     if (kind == GuestShared && (protection & 2) != 0 && accessMode == O_RDONLY) return failed(GuestAccess);
     if (!File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor) && !RegularFile(mappingDescriptor)) return failed(GuestNotSupported);
     if (invalidFixedTarget()) return failed(GuestInvalid);
-#elif defined(_WIN32)
-    const int mappingDescriptor = sourceDescriptor;
-    {
-        const HANDLE handle = WindowsDescriptorHandle_nid_no_patch(mappingDescriptor);
-        if (handle == INVALID_HANDLE_VALUE) return failed(GuestBadDescriptor);
-        if (!File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor) &&
-            (File::DirectoryDescriptorPath(mappingDescriptor) || File::IsRandomDevice(mappingDescriptor) || GetFileType(handle) != FILE_TYPE_DISK))
-            return failed(GuestNotSupported);
-        const int accessMode = DescriptorAccess(handle, mappingDescriptor);
-        if (accessMode < 0) return failed(GuestBadDescriptor);
-        if ((protection & 1) != 0 && accessMode == 1) return failed(GuestAccess);
-        if (kind == GuestShared && (protection & 2) != 0 && accessMode == 0) return failed(GuestAccess);
-        if (invalidFixedTarget()) return failed(GuestInvalid);
-        if (kind == GuestPrivate) {
-            if (!alignmentFits) return failed(GuestNoMemory);
-            return MapPrivateFileCopy(address, rounded, protection, placement, alignment, handle, mappingDescriptor, mappingOffset, accessMode, failed);
-        }
-    }
 #else
     const int mappingDescriptor = sourceDescriptor;
     if (!File::IsSharedMemoryDescriptor_nid_no_patch(mappingDescriptor)) return failed(GuestNotSupported);

@@ -40,9 +40,6 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -104,22 +101,6 @@ bool _listedSize(const std::filesystem::path& path, std::uint64_t& bytes, std::f
         auto listed = g_directories.find(directory);
         if (listed == g_directories.end()) {
             std::unordered_map<std::string, ListedFile> sizes;
-#ifdef _WIN32
-            // The find data carries each size; std::filesystem would query every entry again.
-            WIN32_FIND_DATAW entry{};
-            const HANDLE find = FindFirstFileExW((_hostPath(path.parent_path()) / L"*").c_str(), FindExInfoBasic, &entry, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-            if (find != INVALID_HANDLE_VALUE) {
-                do {
-                    if ((entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) continue;
-                    const auto size = (static_cast<std::uint64_t>(entry.nFileSizeHigh) << 32u) | entry.nFileSizeLow;
-                    try {
-                        _addListed(sizes, std::filesystem::path(entry.cFileName), size);
-                    } catch (const std::exception&) {
-                    }
-                } while (FindNextFileW(find, &entry));
-                FindClose(find);
-            }
-#else
             std::error_code error;
             for (std::filesystem::directory_iterator it(path.parent_path(), error), end; !error && it != end; it.increment(error)) {
                 std::error_code entryError;
@@ -127,7 +108,6 @@ bool _listedSize(const std::filesystem::path& path, std::uint64_t& bytes, std::f
                 const auto size = it->file_size(entryError);
                 if (!entryError) _addListed(sizes, it->path().filename(), size);
             }
-#endif
             listed = g_directories.emplace(directory, std::move(sizes)).first;
         }
         if (const auto file = listed->second.find(_foldCase(path.filename().string())); file != listed->second.end() && !file->second.ambiguous) {

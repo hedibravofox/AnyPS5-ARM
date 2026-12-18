@@ -308,9 +308,7 @@ int NativeSignal(int guest) {
         case 6: return SIGABRT;
         case 8: return SIGFPE;
         case 11: return SIGSEGV;
-#ifndef _WIN32
         case 13: return SIGPIPE;
-#endif
         case 15: return SIGTERM;
         default: return 0;
     }
@@ -409,10 +407,6 @@ void Dispatch(int native) {
     for (int candidate : {2, 4, 6, 8, 11, 13, 15})
         if (NativeSignal(candidate) == native) { guest = candidate; break; }
     if (!guest) return;
-#ifdef _WIN32
-    // Preserve the guest's persistent registration across CRT delivery.
-    std::signal(native, Dispatch);
-#endif
     if (SignalBlocked(guest)) {
         MarkPending(guest, GuestSiLwp);
         return;

@@ -1,8 +1,3 @@
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <netinet/in.h>
@@ -10,7 +5,6 @@
 #ifdef __APPLE__
 #include <libproc.h>
 #include <unistd.h>
-#endif
 #endif
 #include "prx/libkernel/Socket/include/SocketError.hpp"
 #include "prx/libkernel/Socket/include/SocketOptions.hpp"
@@ -109,17 +103,10 @@ GuestTimeval TimevalOf(std::int64_t timeout) {
     return {timeout >> 32, (1000000 * static_cast<std::int64_t>(static_cast<std::uint32_t>(timeout))) >> 32};
 }
 
-#ifdef _WIN32
-using NativeHandle = SOCKET;
-using NativeOptionValue = const char*;
-using NativeOptionOutput = char*;
-int HostError() { return GuestErrorFromHost(WSAGetLastError()); }
-#else
 using NativeHandle = int;
 using NativeOptionValue = const void*;
 using NativeOptionOutput = void*;
 int HostError() { return GuestErrorFromHost(errno); }
-#endif
 
 int NativeBoolean(int option) {
     switch (option) {
@@ -132,15 +119,9 @@ int NativeBoolean(int option) {
 }
 
 bool KeptAsBit(int option, int type) {
-#ifdef _WIN32
-    if (type == 1) return option == GuestBroadcast;
-    if (type == 2) return option == GuestKeepAlive || option == GuestOobInline;
-    return false;
-#else
     static_cast<void>(option);
     static_cast<void>(type);
     return false;
-#endif
 }
 
 void EnsureBuffers(SocketOptionState& state, int family, int type) {
@@ -212,20 +193,11 @@ int SetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
         return listening ? 0 : ErrorInvalid;
     }
     if (option == GuestLinger) {
-#ifdef _WIN32
-        if ((family == 2 || family == 28) && type == 2) return GuestSocketSetUdpLinger_nid_no_patch(&state.udpLinger, value, length);
-#endif
         LingerValue guest;
         if (const int error = ReadLinger(guest, value, length)) return error;
-#ifdef _WIN32
-        linger request{};
-        request.l_onoff = guest.enabled != 0 ? 1 : 0;
-        request.l_linger = static_cast<u_short>(guest.seconds);
-#else
         linger request{};
         request.l_onoff = guest.enabled != 0 ? 1 : 0;
         request.l_linger = guest.seconds;
-#endif
 #ifdef __APPLE__
         if (guest.seconds > LongestHostLinger) NotImplemented_nid_no_patch("setsockopt: SO_LINGER above 327 seconds on macOS");
         if (::setsockopt(handle, SOL_SOCKET, SO_LINGER_SEC, &request, sizeof(request))) return HostError();
@@ -250,13 +222,8 @@ int SetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
             state.noSignal = number != 0;
             return 0;
         }
-#ifdef _WIN32
-        unsigned long enabled = number != 0;
-        if (ioctlsocket(handle, FIONBIO, &enabled)) return HostError();
-#else
         int enabled = number != 0;
         if (::ioctl(handle, FIONBIO, &enabled)) return HostError();
-#endif
         state.nonblocking = enabled != 0;
         return 0;
     }
@@ -299,13 +266,9 @@ int SetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
         if ((option & KeptFlags) == 0) return 0;
         const int flags = number != 0 ? state.keptFlags | option : state.keptFlags & ~option;
         if (option == GuestReuseAddress || option == GuestReusePort) {
-#ifdef _WIN32
-            const int reuseAddress = (flags & (GuestReuseAddress | GuestReusePort)) != 0 ? 1 : 0;
-#else
             const int reuseAddress = (flags & GuestReuseAddress) != 0 ? 1 : 0;
             const int reusePort = (flags & GuestReusePort) != 0 ? 1 : 0;
             if (::setsockopt(handle, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<NativeOptionValue>(&reusePort), sizeof(reusePort))) return HostError();
-#endif
             if (::setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<NativeOptionValue>(&reuseAddress), sizeof(reuseAddress))) return HostError();
         }
         state.keptFlags = flags;
@@ -336,9 +299,6 @@ int GetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
         return ErrorInvalid;
     }
     if (option == GuestLinger) {
-#ifdef _WIN32
-        if ((family == 2 || family == 28) && type == 2) return GuestSocketGetUdpLinger_nid_no_patch(&state.udpLinger, value, length);
-#endif
         linger current{};
         socklen_t size = sizeof(current);
 #ifdef __APPLE__
@@ -377,10 +337,6 @@ int GetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
         int pending = 0;
         socklen_t size = sizeof(pending);
         if (::getsockopt(handle, SOL_SOCKET, SO_ERROR, reinterpret_cast<NativeOptionOutput>(&pending), &size)) return HostError();
-#ifdef _WIN32
-        if (pending != 0 && pending == state.reportedError) pending = 0;
-        else if (pending != 0) state.reportedError = pending;
-#endif
         number = pending == 0 ? 0 : GuestErrorFromHost(pending);
     } else if (option == GuestSendBuffer || option == GuestReceiveBuffer || option == GuestSendLowWater || option == GuestReceiveLowWater) {
         EnsureBuffers(state, family, type);
@@ -456,7 +412,7 @@ bool MulticastOption(int option) {
         option == GuestIpAddMembership || option == GuestIpDropMembership;
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 // Winsock reads such an address as an interface index, and macOS answers IP_MULTICAST_IF with EINVAL
 // (CI run 45627992676); FreeBSD 11.4 looks it up as an interface address and finds none.
 bool ZeroNetworkAddress(const in_addr& address) {
@@ -491,13 +447,11 @@ int SetIpLevelOption(std::uintptr_t native, SocketOptionState& state, bool ipv4,
             const auto joinedInterface = static_cast<std::uint32_t>(*found);
             std::memcpy(&request.imr_interface, &joinedInterface, sizeof(joinedInterface));
         }
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
         if (ZeroNetworkAddress(request.imr_interface)) return ErrorAddressNotAvailable;
 #endif
         if (::setsockopt(handle, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, reinterpret_cast<NativeOptionValue>(&request), sizeof(request))) {
-#ifndef _WIN32
             if (errno == ENODEV) return ErrorAddressNotAvailable;
-#endif
             return HostError();
         }
         if (join) state.memberships.push_back(key);
@@ -517,7 +471,7 @@ int SetIpLevelOption(std::uintptr_t native, SocketOptionState& state, bool ipv4,
         } else {
             if (const int fault = ReadValue(&address, value, sizeof(address))) return fault;
         }
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
         if (ZeroNetworkAddress(address)) return ErrorAddressNotAvailable;
 #endif
         if (::setsockopt(handle, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<NativeOptionValue>(&address), sizeof(address))) return HostError();
@@ -640,22 +594,6 @@ extern "C" int GuestSocketGetLinger_nid_no_patch(std::uintptr_t native, void* va
     return GuestSockets::GetSocketLevelOption(native, state, 0, 0, GuestSockets::GuestLinger, value, length);
 }
 
-#ifdef _WIN32
-extern "C" int GuestSocketSetUdpLinger_nid_no_patch(GuestSockets::LingerValue* stored, const void* value, std::uint32_t length) {
-    GuestSockets::LingerValue guest;
-    if (const int error = GuestSockets::ReadLinger(guest, value, length)) return error;
-    *stored = {guest.enabled != 0 ? GuestSockets::GuestLinger : 0, guest.seconds};
-    return 0;
-}
-
-extern "C" int GuestSocketGetUdpLinger_nid_no_patch(const GuestSockets::LingerValue* stored, void* value, std::uint32_t* length) {
-    std::uint32_t capacity;
-    if (!GuestCopyIn_nid_no_patch(&capacity, length, sizeof(capacity))) return GuestSockets::ErrorFault;
-    const std::uint32_t count = value ? std::min<std::uint32_t>(capacity, sizeof(*stored)) : 0;
-    if (count != 0 && !GuestCopyOut_nid_no_patch(value, stored, count)) return GuestSockets::ErrorFault;
-    return GuestCopyOut_nid_no_patch(length, &count, sizeof(count)) ? 0 : GuestSockets::ErrorFault;
-}
-#endif
 
 extern "C" int GuestSocketSetReuseFlags_nid_no_patch(std::uintptr_t native, int option, int value, int* flags) {
     if (flags == nullptr || (option != 0x4 && option != 0x200)) throw std::invalid_argument("Invalid socket reuse state");

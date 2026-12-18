@@ -28,18 +28,10 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#include "prx/libc/include/General.hpp"
-#include "prx/libc/include/WindowsDescriptor.hpp"
-#else
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -159,156 +151,6 @@ const char* KindName(Kind kind) {
     throw std::runtime_error(std::string(function) + ": " + what + " on a " + KindName(kind) + " is not implemented, fd=" + std::to_string(fd));
 }
 
-#ifdef _WIN32
-std::optional<Kind> Classify(int fd, const char* function) {
-    if (fd < 0 || (!GuestSockets::IsOpen(fd) && !DescriptorIsOpen_nid_no_patch(fd))) return std::nullopt;
-    if (GuestSockets::IsOpen(fd)) return Kind::Socket;
-    if (File::IsDirectoryDescriptor(fd)) return Kind::Directory;
-    if (File::IsRandomDevice(fd)) return Kind::RandomDevice;
-    if (File::IsArchivedFile(fd)) return Kind::ArchivedFile;
-    switch (::GetFileType(WindowsDescriptorHandle_nid_no_patch(fd))) {
-        case FILE_TYPE_DISK: return Kind::File;
-        case FILE_TYPE_PIPE: return Kind::Pipe;
-        case FILE_TYPE_CHAR: return Kind::Device;
-        default: throw std::runtime_error(std::string(function) + ": descriptor " + std::to_string(fd) + " has an unknown Windows file type, error=" + std::to_string(::GetLastError()));
-    }
-}
-
-int AccessMode(int fd, const char* function) {
-    if (GuestSockets::IsOpen(fd)) return ReadWrite;
-    return WindowsDescriptorAccess_nid_no_patch(WindowsDescriptorHandle_nid_no_patch(fd), fd, function);
-}
-
-DWORD PipeState(int fd, const char* function) {
-    DWORD state = 0;
-    if (!::GetNamedPipeHandleStateW(WindowsDescriptorHandle_nid_no_patch(fd), &state, nullptr, nullptr, nullptr, nullptr, 0))
-        throw std::runtime_error(std::string(function) + ": cannot read the mode of pipe descriptor " + std::to_string(fd) + ", error=" + std::to_string(::GetLastError()));
-    return state;
-}
-
-void SetPipeNonblocking(int fd, bool nonblocking, const char* function) {
-    DWORD mode = (PipeState(fd, function) & PIPE_READMODE_MESSAGE) | (nonblocking ? PIPE_NOWAIT : PIPE_WAIT);
-    if (!::SetNamedPipeHandleState(WindowsDescriptorHandle_nid_no_patch(fd), &mode, nullptr, nullptr))
-        throw std::runtime_error(std::string(function) + ": cannot change the mode of pipe descriptor " + std::to_string(fd) + ", error=" + std::to_string(::GetLastError()));
-}
-
-Entry InitialEntry(int fd) {
-    int status = 0;
-    if (::GetFileType(WindowsDescriptorHandle_nid_no_patch(fd)) == FILE_TYPE_PIPE && (PipeState(fd, "fcntl") & PIPE_NOWAIT) != 0) status |= Nonblocking;
-    return {false, std::make_shared<int>(status)};
-}
-
-void SetHostAppend(int fd, bool append, const char* function) {
-    const int translation = ::_setmode(fd, _O_BINARY);
-    if (translation == -1 || ::_setmode(fd, translation) == -1)
-        throw std::runtime_error(std::string(function) + ": cannot read the translation mode of descriptor " + std::to_string(fd) + ", errno=" + std::to_string(errno));
-    HANDLE copy = nullptr;
-    if (!::DuplicateHandle(::GetCurrentProcess(), WindowsDescriptorHandle_nid_no_patch(fd), ::GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS))
-        throw std::runtime_error(std::string(function) + ": cannot duplicate the handle of descriptor " + std::to_string(fd) + ", error=" + std::to_string(::GetLastError()));
-    const int replacement = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(copy), (append ? _O_APPEND : 0) | translation);
-    if (replacement < 0) {
-        ::CloseHandle(copy);
-        throw std::runtime_error(std::string(function) + ": cannot open a replacement for descriptor " + std::to_string(fd) + ", errno=" + std::to_string(errno));
-    }
-    auto* const standard = HostStandardHandle_nid_no_patch(fd);
-    const int moved = ::_dup2(replacement, fd);
-    const int error = errno;
-    ::_close(replacement);
-    KeepStandardHandle_nid_no_patch(fd, standard);
-    if (moved != 0)
-        throw std::runtime_error(std::string(function) + ": cannot replace descriptor " + std::to_string(fd) + ", errno=" + std::to_string(error));
-}
-
-void ApplyHostStatus(int fd, Kind kind, int changed, int next, const char* function) {
-    if ((changed & Append) && kind == Kind::File) {
-        const auto status = g_entries.at(fd).status;
-        for (const auto& [descriptor, entry] : g_entries)
-            if (entry.status == status && DescriptorIsOpen_nid_no_patch(descriptor)) SetHostAppend(descriptor, (next & Append) != 0, function);
-    }
-    if ((changed & Nonblocking) && kind == Kind::Device) Unsupported(function, "changing O_NONBLOCK", kind, fd);
-    if ((changed & Nonblocking) && kind == Kind::Pipe) SetPipeNonblocking(fd, (next & Nonblocking) != 0, function);
-}
-
-int Readable(int fd, Kind kind, const char* function) {
-    if (kind == Kind::File) {
-        const auto size = ::_filelengthi64(fd);
-        const auto offset = ::_telli64(fd);
-        if (size < 0 || offset < 0)
-            throw std::runtime_error(std::string(function) + ": cannot read the size and offset of descriptor " + std::to_string(fd) + ", errno=" + std::to_string(errno));
-        return static_cast<int>(size - offset);
-    }
-    if (kind == Kind::Socket) {
-        std::int64_t data = 0;
-        bool eof = false;
-        GuestSockets::Ready(fd, false, &data, &eof);
-        return static_cast<int>(data);
-    }
-    if (AccessMode(fd, function) == WriteOnly) return 0;
-    DWORD available = 0;
-    if (!::PeekNamedPipe(WindowsDescriptorHandle_nid_no_patch(fd), nullptr, 0, nullptr, &available, nullptr)) {
-        const DWORD error = ::GetLastError();
-        if (error == ERROR_BROKEN_PIPE) return 0;
-        throw std::runtime_error(std::string(function) + ": cannot peek pipe descriptor " + std::to_string(fd) + ", error=" + std::to_string(error));
-    }
-    return static_cast<int>(available);
-}
-
-std::int64_t LockOffset(int fd, Kind kind) {
-    if (kind == Kind::Directory) {
-        const auto cursor = File::SeekDirectoryDescriptor(fd, 0, FromCurrent);
-        if (!cursor) throw std::runtime_error("fcntl: cannot read the offset of directory descriptor " + std::to_string(fd));
-        return *cursor;
-    }
-    const auto offset = ::_telli64(fd);
-    if (offset < 0) throw std::runtime_error("fcntl: cannot read the offset of descriptor " + std::to_string(fd) + ", errno=" + std::to_string(errno));
-    return offset;
-}
-
-std::int64_t LockFileSize(int fd, Kind kind) {
-    if (kind == Kind::Directory) Unsupported("fcntl", "a record lock from the end", kind, fd);
-    const auto size = ::_filelengthi64(fd);
-    if (size < 0) throw std::runtime_error("fcntl: cannot read the size of descriptor " + std::to_string(fd) + ", errno=" + std::to_string(errno));
-    return size;
-}
-
-int LockRangeError(int fd, Kind kind, const GuestLock& lock) {
-    constexpr auto Largest = std::numeric_limits<std::int64_t>::max();
-    std::int64_t start = lock.start;
-    if (lock.whence == FromEnd) {
-        const auto size = LockFileSize(fd, kind);
-        if (lock.start > 0 && size > Largest - lock.start) return GuestEoverflow;
-        start = size + lock.start;
-    } else if (lock.whence != FromStart && lock.whence != FromCurrent) {
-        return GuestEinval;
-    }
-    if (start < 0) return GuestEinval;
-    if (lock.length < 0 && (start == 0 || start + lock.length < 0)) return GuestEinval;
-    if (lock.length > 0 && lock.length - 1 > Largest - start) return GuestEoverflow;
-    return 0;
-}
-
-int ProcessRecordLock(int fd, Kind kind, int command, GuestLock& lock, void* pointer, std::size_t size) {
-    const bool known = lock.type == ReadLock || lock.type == WriteLock || lock.type == Unlock;
-    if (command == GetLock && !known) return Fail(GuestEinval);
-    if (lock.whence == FromCurrent) {
-        const auto offset = LockOffset(fd, kind);
-        if (lock.start > 0 && offset > std::numeric_limits<std::int64_t>::max() - lock.start) return Fail(GuestEoverflow);
-        lock.start += offset;
-    }
-    if (command != GetLock) {
-        if (!known) return Fail(GuestEinval);
-        const int access = lock.type == Unlock ? ReadWrite : AccessMode(fd, "fcntl");
-        if ((lock.type == ReadLock && access == WriteOnly) || (lock.type == WriteLock && access == ReadOnly)) return Fail(GuestEbadf);
-    }
-    if (const int error = LockRangeError(fd, kind, lock); error != 0) return Fail(error);
-    if (command != GetLock) return 0;
-    lock.type = Unlock;
-    const GuestArena::HostWrite destination(pointer, size);
-    if (!destination.Open()) return Fail(GuestEfault);
-    std::memcpy(pointer, &lock, size);
-    return 0;
-}
-#else
 std::optional<Kind> Classify(int fd, const char* function) {
     if (fd < 0) return std::nullopt;
     struct stat status{};
@@ -391,7 +233,6 @@ int LockError(int error) {
         default: throw std::runtime_error("fcntl: host record lock failed, errno=" + std::to_string(error));
     }
 }
-#endif
 
 Entry& Materialize(int fd) {
     const auto found = g_entries.find(fd);
@@ -437,9 +278,6 @@ int RecordLock(int fd, int command, std::intptr_t argument) {
     const auto kind = Classify(fd, "fcntl");
     if (!kind || *kind == Kind::Pipe || *kind == Kind::Socket) return Fail(GuestEbadf);
     if (*kind != Kind::File && *kind != Kind::Directory) Unsupported("fcntl", "a record lock", *kind, fd);
-#ifdef _WIN32
-    return ProcessRecordLock(fd, *kind, current, lock, pointer, size);
-#else
     struct flock host{};
     if (lock.type == ReadLock) host.l_type = F_RDLCK;
     else if (lock.type == WriteLock) host.l_type = F_WRLCK;
@@ -470,7 +308,6 @@ int RecordLock(int fd, int command, std::intptr_t argument) {
     if (!destination.Open()) return Fail(GuestEfault);
     std::memcpy(pointer, &lock, size);
     return 0;
-#endif
 }
 
 int ReadAheadControl(int fd, int command, std::intptr_t argument) {
@@ -641,9 +478,6 @@ int Ioctl(int fd, std::uint64_t request, void* argument) {
 void RememberDescriptor(int fd, int openFlags, bool fixedSizeWrites) {
     std::lock_guard lock(g_mutex);
     g_entries[fd] = Entry{.closeOnExec = (openFlags & OpenCloseOnExec) != 0, .status = std::make_shared<int>(openFlags & OpenStatusFlags), .fixedSizeWrites = fixedSizeWrites};
-#ifdef _WIN32
-    GuestFileLockForget_nid_no_patch(fd);
-#endif
 }
 
 void RememberPipe(int fd, int openFlags) {
@@ -660,11 +494,8 @@ void ShareDescriptor(int from, int to) {
     auto copy = source;
     copy.closeOnExec = false;
     g_entries[to] = std::move(copy);
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     File::SharePositionedTransfer(from, to);
-#endif
-#ifdef _WIN32
-    GuestFileLockShare_nid_no_patch(from, to);
 #endif
 }
 
@@ -703,12 +534,8 @@ bool Appends(int fd) {
 
 bool IsCharacterDevice(int fd) {
     if (fd < 0) return false;
-#ifdef _WIN32
-    return DescriptorIsOpen_nid_no_patch(fd) && !GuestSockets::IsOpen(fd) && !File::DirectoryDescriptorPath(fd) && ::GetFileType(WindowsDescriptorHandle_nid_no_patch(fd)) == FILE_TYPE_CHAR;
-#else
     struct stat status{};
     return ::fstat(fd, &status) == 0 && S_ISCHR(status.st_mode);
-#endif
 }
 
 bool GrantsAccess(int fd, bool write) {
@@ -719,13 +546,8 @@ bool GrantsAccess(int fd, bool write) {
 bool IsVnode(int fd) {
     if (fd < 0 || File::IsRandomDevice(fd) || GuestSockets::IsOpen(fd)) return false;
     if (File::IsArchivedFile(fd)) return true;
-#ifdef _WIN32
-    if (!DescriptorIsOpen_nid_no_patch(fd)) return false;
-    return File::DirectoryDescriptorPath(fd) || ::GetFileType(WindowsDescriptorHandle_nid_no_patch(fd)) == FILE_TYPE_DISK;
-#else
     struct stat status{};
     return ::fstat(fd, &status) == 0 && (S_ISREG(status.st_mode) || S_ISDIR(status.st_mode));
-#endif
 }
 
 }

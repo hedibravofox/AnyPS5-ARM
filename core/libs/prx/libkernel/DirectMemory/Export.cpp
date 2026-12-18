@@ -16,13 +16,6 @@
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
 #include "prx/libkernel/AppMetadata/include/ParamJsonParser.hpp"
 #include "prx/libkernel/Pthread/include/Pthread.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <fstream>
 #include <sstream>
 #include <sys/mman.h>
@@ -30,7 +23,6 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #endif
 #include <algorithm>
 #include <cassert>
@@ -564,14 +556,7 @@ static int QueryVirtualRange(const void* addr, int flags, VirtualQueryInfo* info
  }
  // Memory the registry does not know (the title's own heap blocks, stacks): the host's committed
  // region around the address is the honest extent; unmapped memory is an error, as on the PS5.
- #ifdef _WIN32
- MEMORY_BASIC_INFORMATION host{};
- if (VirtualQuery(addr, &host, sizeof(host)) == 0 || host.State != MEM_COMMIT) return SCE_KERNEL_ERROR_EACCES;
- info->start = reinterpret_cast<uintptr_t>(host.BaseAddress);
- info->end = info->start + host.RegionSize;
- const bool writable = (host.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY)) != 0;
- const bool executable = (host.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
- #elif defined(__APPLE__)
+ #if defined(__APPLE__)
  mach_vm_address_t region = address;
  mach_vm_size_t regionSize = 0;
  vm_region_basic_info_data_64_t host{};
@@ -895,91 +880,6 @@ bool PageRange(void* address, std::uint64_t length, std::uintptr_t& start, std::
     return true;
 }
 
-#ifdef _WIN32
-std::mutex g_workingSetLock;
-
-bool HostRangeAccessible(std::uintptr_t start, std::uintptr_t end) {
-    for (auto cursor = start; cursor < end;) {
-        MEMORY_BASIC_INFORMATION region{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) != sizeof(region)) return false;
-        if (region.State != MEM_COMMIT || (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
-        cursor = reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize;
-    }
-    return true;
-}
-
-int LockHostPages(std::uintptr_t start, std::uintptr_t end) {
-    if (!HostRangeAccessible(start, end)) return SCE_KERNEL_ERROR_ENOMEM;
-    auto* const address = reinterpret_cast<void*>(start);
-    const SIZE_T bytes = end - start;
-    std::lock_guard lock(g_workingSetLock);
-    if (VirtualLock(address, bytes)) {
-        RecordLockedRange(start, end);
-        return 0;
-    }
-    if (GetLastError() != ERROR_WORKING_SET_QUOTA) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "VirtualLock failed");
-    SIZE_T minimum = 0;
-    SIZE_T maximum = 0;
-    DWORD flags = 0;
-    if (!GetProcessWorkingSetSizeEx(GetCurrentProcess(), &minimum, &maximum, &flags)) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "GetProcessWorkingSetSizeEx failed");
-    if (bytes > std::numeric_limits<SIZE_T>::max() - maximum) return SCE_KERNEL_ERROR_EAGAIN;
-    if (!SetProcessWorkingSetSizeEx(GetCurrentProcess(), minimum + bytes, maximum + bytes, flags)) return SCE_KERNEL_ERROR_EAGAIN;
-    if (VirtualLock(address, bytes)) {
-        RecordLockedRange(start, end);
-        return 0;
-    }
-    if (GetLastError() != ERROR_WORKING_SET_QUOTA) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "VirtualLock failed");
-    return SCE_KERNEL_ERROR_EAGAIN;
-}
-
-std::uintptr_t HostPageSize() {
-    static const std::uintptr_t size = [] {
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        return static_cast<std::uintptr_t>(info.dwPageSize);
-    }();
-    return size;
-}
-
-int UnlockHostPages(std::uintptr_t start, std::uintptr_t end) {
-    for (auto cursor = start; cursor < end;) {
-        MEMORY_BASIC_INFORMATION region{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) != sizeof(region) || region.State == MEM_FREE) return SCE_KERNEL_ERROR_ENOMEM;
-        const auto next = std::min(end, reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize);
-        if (region.State == MEM_RESERVE) {
-            for (auto reserved = cursor; reserved < next;) {
-                std::uintptr_t reservationStart = 0;
-                std::uintptr_t reservationEnd = 0;
-                int recorded = 0;
-                if (GuestReservation(reserved, &reservationStart, &reservationEnd)) {
-                    reserved = reservationEnd;
-                } else if (GuestProtection(reserved, &recorded)) {
-                    reserved = (reserved & ~static_cast<std::uintptr_t>(PS5_PAGE_SIZE - 1)) + PS5_PAGE_SIZE;
-                } else {
-                    return SCE_KERNEL_ERROR_ENOMEM;
-                }
-            }
-        }
-        cursor = next;
-    }
-    for (auto cursor = start; cursor < end;) {
-        MEMORY_BASIC_INFORMATION region{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) != sizeof(region)) return SCE_KERNEL_ERROR_ENOMEM;
-        const auto next = std::min(end, reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize);
-        if (region.State == MEM_COMMIT && (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0 && !VirtualUnlock(reinterpret_cast<void*>(cursor), next - cursor)) {
-            if (GetLastError() != ERROR_NOT_LOCKED) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "VirtualUnlock failed");
-            for (auto page = cursor; page < next; page += HostPageSize()) {
-                if (!VirtualUnlock(reinterpret_cast<void*>(page), std::min(HostPageSize(), next - page)) && GetLastError() != ERROR_NOT_LOCKED) {
-                    throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "VirtualUnlock failed");
-                }
-            }
-        }
-        cursor = next;
-    }
-    ForgetLockedRange(start, end);
-    return 0;
-}
-#else
 #ifdef __APPLE__
 void AddUnwiredHostPages(std::uintptr_t start, std::uintptr_t end, std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& unwired) {
     for (auto cursor = start; cursor < end;) {
@@ -1082,7 +982,6 @@ int UnlockHostPages(std::uintptr_t start, std::uintptr_t end) {
     if (error == ENOMEM) return SCE_KERNEL_ERROR_ENOMEM;
     throw std::system_error(error, std::generic_category(), "munlock failed");
 }
-#endif
 
 }
 
@@ -1111,7 +1010,7 @@ int APS5_VABI sceKernelMunlock_nid_postfix(void* address, std::uint64_t length) 
 }
 
 int APS5_VABI sceKernelMunlockall_nid_postfix() {
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
     ::munlockall();
 #endif
     std::map<uintptr_t, size_t> ranges;
@@ -1124,25 +1023,6 @@ int APS5_VABI sceKernelMunlockall_nid_postfix() {
         errno = saved;
 #endif
     }
-#ifdef _WIN32
-    for (const auto& [start, len] : ranges) {
-        const auto end = start + len;
-        for (auto cursor = start; cursor < end;) {
-            MEMORY_BASIC_INFORMATION region{};
-            if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) != sizeof(region)) break;
-            const auto next = std::min(end, reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize);
-            if (region.State == MEM_COMMIT && (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0 && !VirtualUnlock(reinterpret_cast<void*>(cursor), next - cursor)) {
-                if (GetLastError() != ERROR_NOT_LOCKED) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "VirtualUnlock failed");
-                for (auto page = cursor; page < next; page += HostPageSize()) {
-                    if (!VirtualUnlock(reinterpret_cast<void*>(page), std::min(HostPageSize(), next - page)) && GetLastError() != ERROR_NOT_LOCKED) {
-                        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "VirtualUnlock failed");
-                    }
-                }
-            }
-            cursor = next;
-        }
-    }
-#endif
     return 0;
 }
 

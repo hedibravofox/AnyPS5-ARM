@@ -23,12 +23,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -129,12 +124,10 @@ GuestLoadAverage HostLoadAverage() {
     GuestLoadAverage load;
     std::memset(&load, 0, sizeof(load));
     load.fscale = 1 << 11;
-#ifndef _WIN32
     double averages[3]{};
     if (getloadavg(averages, 3) == 3) {
         for (int index = 0; index < 3; ++index) load.ldavg[index] = ScaledLoad(averages[index], load.fscale);
     }
-#endif
     return load;
 }
 
@@ -376,11 +369,7 @@ std::int64_t APS5_VABI sysconf_nid_postfix(int name) {
             break;
         case 57: // _SC_NPROCESSORS_CONF
         case 58: // _SC_NPROCESSORS_ONLN
-#ifdef _WIN32
-            result = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-#else
             result = ::sysconf(name == 57 ? _SC_NPROCESSORS_CONF : _SC_NPROCESSORS_ONLN);
-#endif
             break;
         case 72:
             result = 255;
@@ -389,16 +378,10 @@ std::int64_t APS5_VABI sysconf_nid_postfix(int name) {
             result = 33;
             break;
         case 121: { // _SC_PHYS_PAGES: report host physical capacity in guest pages
-#ifdef _WIN32
-            MEMORYSTATUSEX memory{};
-            memory.dwLength = sizeof(memory);
-            if (GlobalMemoryStatusEx(&memory)) result = memory.ullTotalPhys / PS5_PAGE_SIZE;
-#else
             const auto pages = ::sysconf(_SC_PHYS_PAGES);
             const auto pageSize = ::sysconf(_SC_PAGESIZE);
             if (pages > 0 && pageSize > 0)
                 result = static_cast<std::uint64_t>(pages) * pageSize / PS5_PAGE_SIZE;
-#endif
             break;
         }
         case 27:

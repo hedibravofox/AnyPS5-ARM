@@ -18,12 +18,6 @@
 #include <stdexcept>
 #include <system_error>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -35,12 +29,8 @@
 #include <unistd.h>
 #endif
 #endif
-#endif
 #include "prx/libc/include/HostThreadLocal.hpp"
 
-#ifdef _WIN32
-extern "C" void ForgetUnloadedUnwindImages_nid_no_patch();
-#endif
 
 namespace {
 struct LoaderErrorTag;
@@ -88,42 +78,17 @@ void NotLoaded(const std::filesystem::path& resolved) {
     std::error_code status;
     if (!std::filesystem::is_regular_file(resolved, status)) Error(("dlopen: " + resolved.string() + " was not found").c_str());
 }
-#ifdef _WIN32
-HMODULE LoadWithoutErrorDialog(const std::filesystem::path& path) {
-    const auto mode = GetThreadErrorMode();
-    SetThreadErrorMode(mode | SEM_FAILCRITICALERRORS, nullptr);
-    const auto loaded = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    const auto error = GetLastError();
-    SetThreadErrorMode(mode, nullptr);
-    SetLastError(error);
-    return loaded;
-}
-
-HMODULE LoadedModule(const std::filesystem::path& path) {
-    HMODULE loaded = nullptr;
-    const auto name = path.has_parent_path() ? std::filesystem::absolute(path) : path;
-    return GetModuleHandleExW(0, name.c_str(), &loaded) ? loaded : nullptr;
-}
-#endif
 struct Module {
     void* native = nullptr;
     bool owned = true;
     bool global = false;
-#ifdef _WIN32
-    std::uintptr_t globalOrder = 0;
-#endif
 #ifdef __APPLE__
     const void* image = nullptr;
     const void* loadBias = nullptr;
 #endif
     ~Module() {
         if (owned && native) {
-#ifdef _WIN32
-            FreeLibrary(static_cast<HMODULE>(native));
-            ForgetUnloadedUnwindImages_nid_no_patch();
-#else
             ::dlclose(native);
-#endif
         }
     }
 };
@@ -133,11 +98,7 @@ std::uintptr_t nextHandle = 0x20000000;
 std::map<const void*, std::uintptr_t> imageIds;
 std::set<const void*> residentImages;
 void* Symbol(Module& module, const char* name) {
-#ifdef _WIN32
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module.native), name));
-#else
     return ::dlsym(module.native, name);
-#endif
 }
 #ifdef __APPLE__
 bool FromGuestModule(void* address) {
@@ -191,7 +152,7 @@ void* DefaultScopeSymbol(const char* symbolName) {
     std::lock_guard lock(modulesMutex);
     return HiddenImage(info.dli_fbase) ? nullptr : result;
 }
-#elif !defined(_WIN32)
+#else
 const link_map* MainProgramMap() {
     static const link_map* const map = [] {
         void* handle = ::dlopen(nullptr, RTLD_LAZY);
@@ -222,14 +183,10 @@ void* DefaultScopeSymbol(const char* symbolName) {
 void* FindSymbol(Module& module, const char* name) {
     if (auto* symbol = Symbol(module, name)) return symbol;
     const auto nid = Nid::ComputeNid(name, "");
-#ifdef _WIN32
-    return Symbol(module, nid.c_str());
-#else
     if (auto* symbol = Symbol(module, nid.c_str())) return symbol;
     constexpr char guestSuffix[] = "#guest";
     if (auto* symbol = Symbol(module, (std::string(name) + guestSuffix).c_str())) return symbol;
     return Symbol(module, (nid + guestSuffix).c_str());
-#endif
 }
 }
 
@@ -289,192 +246,6 @@ static void InitializeLinuxGuestModule(void* native) {
     }
 }
 #endif
-#ifdef _WIN32
-static std::mutex initializedLock;
-static std::condition_variable initializedChanged;
-
-static void InitializeDeferredModule(HMODULE native, const std::string& reason = {});
-
-struct DeferredLists {
-    std::vector<std::string> dependencies;
-    std::vector<std::string> sweep;
-};
-
-static DeferredLists DeferredListNames(const std::uint32_t* table) {
-    constexpr auto initializing = std::numeric_limits<std::uint32_t>::max();
-    constexpr std::uint32_t dependenciesMagic = 0x44504541;
-    constexpr std::uint32_t sweepMagic = 0x57534550;
-    constexpr std::uint32_t maximumDependencies = 4096;
-    DeferredLists lists;
-    const auto count = table[1];
-    if (count == initializing) return lists;
-    const auto* cursor = reinterpret_cast<const char*>(table + 2 + count);
-    for (int block = 0; block < 2; ++block) {
-        std::uint32_t header[2];
-        std::memcpy(header, cursor, sizeof(header));
-        if ((header[0] != dependenciesMagic && header[0] != sweepMagic) || header[1] == 0 || header[1] > maximumDependencies) break;
-        auto& names = header[0] == dependenciesMagic ? lists.dependencies : lists.sweep;
-        cursor += sizeof(header);
-        for (std::uint32_t index = 0; index < header[1]; ++index) {
-            names.emplace_back(cursor);
-            cursor += names.back().size() + 1;
-        }
-    }
-    return lists;
-}
-
-static std::string ModuleFileName(HMODULE module) {
-    char buffer[MAX_PATH] = {};
-    const auto length = GetModuleFileNameA(module, buffer, MAX_PATH);
-    return std::string(buffer, length < MAX_PATH ? length : 0);
-}
-
-static void InitializeDeferredModule(HMODULE native, const std::string& reason) {
-    using Entry = int (APS5_VABI *)(std::size_t, const void*, void*);
-    using Initializer = void (APS5_VABI *)(int, char**, char**);
-    constexpr auto initializing = std::numeric_limits<std::uint32_t>::max();
-    static int sweepState = 0;
-    static DWORD sweepOwner = 0;
-    struct ResolvingStorage {};
-    struct StartedResultsStorage {};
-    auto& resolving = HostThreadLocal<std::vector<HMODULE>, ResolvingStorage>();
-    auto& startedResults = HostThreadLocal<std::map<HMODULE, int>, StartedResultsStorage>();
-    thread_local int depth = 0;
-    struct Depth {
-        int& value;
-        std::map<HMODULE, int>& results;
-        Depth(int& counter, std::map<HMODULE, int>& stored) : value(counter), results(stored) { ++value; }
-        ~Depth() { if (--value == 0) results.clear(); }
-    } scope(depth, startedResults);
-    if (std::find(resolving.begin(), resolving.end(), native) != resolving.end()) return;
-    auto* table = reinterpret_cast<std::uint32_t*>(GetProcAddress(native, "__aps5_guest_initialize"));
-    if (!table) return;
-    DeferredLists lists;
-    {
-        std::lock_guard lock(initializedLock);
-        lists = DeferredListNames(table);
-    }
-    auto* pendingArgs = const_cast<PendingModuleArgs*>(static_cast<const PendingModuleArgs*>(__aps5_get_pending_module_args_nid_no_patch()));
-    const auto initiating = *pendingArgs;
-    const auto startAll = [&](const std::vector<std::string>& names, const std::string& why, const char* kind, const bool sweeping) {
-        if (!sweeping) resolving.push_back(native);
-        try {
-            for (const auto& name : names) {
-                if (const auto dependency = GetModuleHandleA(name.c_str()); dependency && sweeping) {
-                    try {
-                        InitializeDeferredModule(dependency, why);
-                    } catch (const std::exception& error) {
-                        std::fprintf(stderr, "[module] deferred sweep: %s failed: %s\n", name.c_str(), error.what());
-                    } catch (...) {
-                        std::fprintf(stderr, "[module] deferred sweep: %s failed: unknown exception\n", name.c_str());
-                    }
-                } else if (dependency && dependency != native) InitializeDeferredModule(dependency, why);
-                else if (!dependency) std::fprintf(stderr, "[module] deferred %s %s of %s is not mapped and is not started\n", kind, name.c_str(), ModuleFileName(native).c_str());
-                *pendingArgs = initiating;
-            }
-        } catch (...) {
-            *pendingArgs = initiating;
-            if (!sweeping) resolving.pop_back();
-            throw;
-        }
-        if (!sweeping) resolving.pop_back();
-        __aps5_set_module_init_result_nid_no_patch(0);
-    };
-    static std::vector<std::string> skippedSweep;
-    if (reason.empty() && initiating.argp == nullptr && !lists.sweep.empty()) {
-        std::lock_guard lock(initializedLock);
-        if (sweepState == 0 && skippedSweep.empty()) skippedSweep = lists.sweep;
-    } else if (reason.empty() && initiating.argp != nullptr && lists.sweep.empty()) {
-        std::lock_guard lock(initializedLock);
-        if (sweepState == 0) lists.sweep = skippedSweep;
-    }
-    bool sweeping = false;
-    if (reason.empty() && !lists.sweep.empty() && initiating.argp != nullptr) {
-        const auto thread = GetCurrentThreadId();
-        std::unique_lock lock(initializedLock);
-        while (sweepState == 1 && sweepOwner != thread) initializedChanged.wait(lock);
-        if (sweepState == 0) {
-            sweepState = 1;
-            sweepOwner = thread;
-            sweeping = true;
-        }
-    }
-    if (sweeping) {
-        const auto finishSweep = [&](const int state) {
-            std::lock_guard lock(initializedLock);
-            sweepState = state;
-            sweepOwner = 0;
-            initializedChanged.notify_all();
-        };
-        try {
-            std::string listed;
-            for (const auto& name : lists.sweep) listed += " " + name;
-            const auto trigger = ModuleFileName(native);
-            std::fprintf(stderr, "[module] deferred sweep at the first load of %s, starting what other modules depend on:%s\n", trigger.c_str(), listed.c_str());
-            startAll(lists.sweep, "swept at the first load of " + trigger, "sweep module", true);
-        } catch (...) {
-            finishSweep(0);
-            throw;
-        }
-        finishSweep(2);
-    }
-    if (!lists.dependencies.empty()) startAll(lists.dependencies, "needed by " + ModuleFileName(native), "dependency", false);
-    const auto owner = GetCurrentThreadId();
-    std::unique_lock lock(initializedLock);
-    while (table[1] == initializing) {
-        if (table[0] == 0) throw std::runtime_error("dlopen: deferred module initialization failed");
-        if (table[0] == owner) return;
-        initializedChanged.wait(lock);
-    }
-    const auto entry = table[0];
-    const auto count = table[1];
-    if (entry == 0 && count == 0) {
-        if (reason.empty()) {
-            if (const auto started = startedResults.find(native); started != startedResults.end()) {
-                __aps5_set_module_init_result_nid_no_patch(started->second);
-                startedResults.erase(started);
-            }
-        }
-        return;
-    }
-    DWORD protection = 0;
-    if (!VirtualProtect(table, 2 * sizeof(*table), PAGE_READWRITE, &protection))
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "open deferred module initialization metadata");
-    table[0] = owner;
-    table[1] = initializing;
-    lock.unlock();
-    const auto finish = [&](bool succeeded) {
-        lock.lock();
-        table[0] = 0;
-        table[1] = succeeded ? 0 : initializing;
-        DWORD previous = 0;
-        const bool restored = VirtualProtect(table, 2 * sizeof(*table), protection, &previous);
-        const auto error = restored ? ERROR_SUCCESS : GetLastError();
-        if (!restored) table[1] = initializing;
-        lock.unlock();
-        initializedChanged.notify_all();
-        if (!restored) throw std::system_error(static_cast<int>(error), std::system_category(), "restore deferred module initialization metadata");
-    };
-    try {
-        std::fprintf(stderr, "[module] deferred start %s (%s)\n", ModuleFileName(native).c_str(), reason.empty() ? "loaded by the title" : reason.c_str());
-        auto* base = reinterpret_cast<std::uint8_t*>(native);
-        const auto* pending = static_cast<const PendingModuleArgs*>(__aps5_get_pending_module_args_nid_no_patch());
-        if (entry != 0) {
-            const int result = reinterpret_cast<Entry>(base + entry)(pending->args, pending->argp, nullptr);
-            __aps5_set_module_init_result_nid_no_patch(result);
-            if (!reason.empty()) startedResults[native] = result;
-        }
-        for (std::uint32_t index = 0; index < count; ++index) {
-            const auto initializer = *reinterpret_cast<Initializer*>(base + table[2 + index]);
-            if (initializer) initializer(0, nullptr, nullptr);
-        }
-    } catch (...) {
-        finish(false);
-        throw;
-    }
-    finish(true);
-}
-#endif
 
 void* APS5_VABI dlopen_nid_postfix(const char* path, int flags) {
     if ((flags & ~0x3103) || (flags & 3) == 0 || (flags & 3) == 3) {
@@ -485,37 +256,6 @@ void* APS5_VABI dlopen_nid_postfix(const char* path, int flags) {
     try {
         auto module = std::make_shared<Module>();
         module->global = (flags & 0x100) != 0 || !path;
-#ifdef _WIN32
-        if (!path) {
-            module->native = GetModuleHandleW(nullptr);
-            module->owned = false;
-        } else {
-            if (!*path) { Error("dlopen: empty module path"); return nullptr; }
-            const auto [source, resolved] = ResolveModulePaths(path);
-            module->native = noLoad ? LoadedModule(resolved) : LoadWithoutErrorDialog(resolved);
-            if (!module->native) {
-                if (noLoad) { NotLoaded(resolved); return nullptr; }
-                const auto error = GetLastError();
-                LoadFailure(source, resolved, "Windows loader error " + std::to_string(error));
-                return nullptr;
-            }
-            if (noDelete) {
-                HMODULE pinned = nullptr;
-                const DWORD pin = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN;
-                if (!GetModuleHandleExW(pin, static_cast<LPCWSTR>(module->native), &pinned)) {
-                    const auto error = GetLastError();
-                    Error(("dlopen: cannot pin " + resolved.string() + " (Windows loader error " + std::to_string(error) + ")").c_str());
-                    return nullptr;
-                }
-            }
-            InitializeDeferredModule(static_cast<HMODULE>(module->native));
-        }
-        if (!module->native) {
-            char message[128];
-            std::snprintf(message, sizeof(message), "dlopen: Windows loader error %lu (module must be host-compatible)", GetLastError());
-            Error(message); return nullptr;
-        }
-#else
         const auto [source, resolved] = path ? ResolveModulePaths(path) : ModulePaths{};
         const int nativeFlags = ((flags & 3) == 1 ? RTLD_LAZY : RTLD_NOW) | (noDelete ? RTLD_NODELETE : 0) | (noLoad ? RTLD_NOLOAD : 0) |
 #ifdef __APPLE__
@@ -537,25 +277,10 @@ void* APS5_VABI dlopen_nid_postfix(const char* path, int flags) {
         if (path && noDelete) static_cast<void>(::dlopen(resolved.c_str(), RTLD_NOLOAD | RTLD_NOW | RTLD_GLOBAL));
         FindImage(*module, path == nullptr);
 #endif
-#endif
         std::lock_guard lock(modulesMutex);
         const auto handle = nextHandle++;
-#ifdef _WIN32
-        module->globalOrder = module->global ? handle : 0;
-        for (const auto& [key, entry] : modules) {
-            if (entry->native == module->native && entry->globalOrder != 0 &&
-                (module->globalOrder == 0 || entry->globalOrder < module->globalOrder)) module->globalOrder = entry->globalOrder;
-        }
-#endif
         modules.emplace(handle, module);
         if (noDelete && module->owned) residentImages.insert(module->native);
-#ifdef _WIN32
-        for (const auto& [key, entry] : modules) {
-            if (entry->native != module->native) continue;
-            entry->global = module->globalOrder != 0;
-            entry->globalOrder = module->globalOrder;
-        }
-#endif
         return reinterpret_cast<void*>(handle);
     } catch (const std::exception& error) { Error(error.what()); return nullptr; }
 }
@@ -578,10 +303,6 @@ void* APS5_VABI dlsym_nid_postfix(void* handle, const char* guestName) {
 #endif
             if (defaultScope) {
                 for (const auto& [key, module] : modules) if (module->global) search.push_back(module);
-#ifdef _WIN32
-                std::sort(search.begin(), search.end(), [](const auto& left, const auto& right) { return left->globalOrder < right->globalOrder; });
-                search.erase(std::unique(search.begin(), search.end(), [](const auto& left, const auto& right) { return left->native == right->native; }), search.end());
-#endif
             } else {
                 auto found = modules.find(reinterpret_cast<std::uintptr_t>(handle));
                 if (found == modules.end()) { Error("dlsym: invalid or unsupported module handle"); return nullptr; }
@@ -589,7 +310,6 @@ void* APS5_VABI dlsym_nid_postfix(void* handle, const char* guestName) {
             }
         }
         for (const auto& module : search) if (auto* result = FindSymbol(*module, name)) return result;
-#ifndef _WIN32
         if (defaultScope) {
             if (auto* result = DefaultScopeSymbol(name)) return result;
             const auto nid = Nid::ComputeNid(name, "");
@@ -597,7 +317,6 @@ void* APS5_VABI dlsym_nid_postfix(void* handle, const char* guestName) {
             if (auto* result = DefaultScopeSymbol((std::string(name) + "#guest").c_str())) return result;
             if (auto* result = DefaultScopeSymbol((nid + "#guest").c_str())) return result;
         }
-#endif
         Error("dlsym: symbol not found in supported module scope");
         return nullptr;
     } catch (const std::exception& error) { Error(error.what()); return nullptr; }
@@ -618,9 +337,7 @@ int APS5_VABI dlclose_nid_postfix(void* handle) {
     }
     if (module->owned && module->native && lastReference) {
         GuestAllocations::Mutation mutation;
-#ifdef _WIN32
-        mutation.UnregisterImage(module->native);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         mutation.UnregisterImage(module->loadBias);
 #else
         link_map* map = nullptr;

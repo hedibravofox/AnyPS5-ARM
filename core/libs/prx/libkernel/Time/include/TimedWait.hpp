@@ -10,7 +10,7 @@
 
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
-#elif !defined(_WIN32)
+#else
 #include <semaphore.h>
 #endif
 
@@ -39,43 +39,9 @@ public:
 
 void DeliverDeferred();
 
-#ifdef _WIN32
-void QueueForDeliveryDrain(unsigned long thread, const std::atomic<bool>* targetFinished, void (*run)(void*), void* argument);
-void ReapDeliveryDrain();
-std::size_t DeliveryDrainPending();
-void SetDeliveryDrainPostHook(void (*hook)());
-
-constexpr unsigned PARK_SPINS = 1000;
-
-void SpinPause();
-Waiter* BeginPark(const void* key);
-bool FinishPark(const void* key, Waiter* waiter, const std::uint64_t* deadlineNanos);
-void CancelPark(const void* key, Waiter* waiter);
-void Unpark(const void* key);
-
-template <class TTryLock>
-bool ParkAcquire(const void* key, TTryLock tryLock, const std::uint64_t* deadlineNanos) {
-    for (unsigned spin = 0; spin < PARK_SPINS; ++spin) {
-        if (tryLock()) return true;
-        SpinPause();
-    }
-    for (;;) {
-        Waiter* waiter = BeginPark(key);
-        if (tryLock()) {
-            CancelPark(key, waiter);
-            return true;
-        }
-        if (!FinishPark(key, waiter, deadlineNanos)) return tryLock();
-        if (tryLock()) return true;
-    }
-}
-#endif
 
 template <class TTryLock, class TTryLockFor>
 bool AcquireUntil(const void* key, std::uint64_t deadlineNanos, TTryLock tryLock, TTryLockFor tryLockFor) {
-#ifdef _WIN32
-    if (!Coarse()) return ParkAcquire(key, tryLock, &deadlineNanos);
-#endif
     static_cast<void>(key);
     static_cast<void>(tryLock);
     return tryLockFor(RemainingMicros(deadlineNanos));
@@ -93,30 +59,12 @@ public:
 
     template <class TLock>
     void Wait(TLock& lock) {
-#ifdef _WIN32
-        if (!Coarse()) {
-            Waiter* waiter = enqueue();
-            lock.unlock();
-            waitSignal(waiter);
-            lock.lock();
-            return;
-        }
-#endif
         CoarseWaiter registered{coarseWaiters};
         coarse.wait(lock);
     }
 
     template <class TLock>
     bool WaitUntil(TLock& lock, std::uint64_t deadlineNanos) {
-#ifdef _WIN32
-        if (!Coarse()) {
-            Waiter* waiter = enqueue();
-            lock.unlock();
-            const bool signaled = waitSignalUntil(waiter, deadlineNanos);
-            lock.lock();
-            return signaled;
-        }
-#endif
         CoarseWaiter registered{coarseWaiters};
         return coarse.wait_for(lock, std::chrono::microseconds(RemainingMicros(deadlineNanos))) == std::cv_status::no_timeout;
     }
@@ -141,23 +89,10 @@ private:
         ~CoarseWaiter() { count.fetch_sub(1, std::memory_order_release); }
     };
 
-#ifdef _WIN32
-    Waiter* enqueue();
-    void unlink(Waiter* waiter);
-    void waitSignal(Waiter* waiter);
-    bool waitSignalUntil(Waiter* waiter, std::uint64_t deadlineNanos);
-
-    std::mutex queueLock;
-    Waiter* head = nullptr;
-    Waiter* tail = nullptr;
-#endif
     std::atomic<std::uint32_t> coarseWaiters{0};
     std::condition_variable_any coarse;
 };
 
-#ifdef _WIN32
-using SingleWaiterCondition = Condition;
-#else
 bool DeferDelivery(int signum);
 
 class SingleWaiterCondition {
@@ -198,7 +133,6 @@ private:
     sem_t semaphore;
 #endif
 };
-#endif
 
 }  // namespace TimedWait
 

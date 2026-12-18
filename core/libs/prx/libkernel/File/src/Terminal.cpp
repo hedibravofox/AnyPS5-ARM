@@ -6,18 +6,10 @@
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
-#ifdef _WIN32
-extern "C" _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
-#endif
 
 namespace {
 struct GuestTermios {
@@ -52,23 +44,11 @@ int Fail(int error) {
     return -1;
 }
 
-#ifdef _WIN32
-void IgnoreInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, std::uintptr_t) {}
-HANDLE HostHandle(int descriptor) {
-    const auto previous = _set_thread_local_invalid_parameter_handler(IgnoreInvalidParameter);
-    const auto handle = ::_get_osfhandle(descriptor);
-    _set_thread_local_invalid_parameter_handler(previous);
-    return reinterpret_cast<HANDLE>(handle);
-}
-bool HostOpen(int descriptor) { return HostHandle(descriptor) != INVALID_HANDLE_VALUE; }
-bool HostPipe(int descriptor) { return ::GetFileType(HostHandle(descriptor)) == FILE_TYPE_PIPE; }
-#else
 bool HostOpen(int descriptor) { return ::fcntl(descriptor, F_GETFD) != -1; }
 bool HostPipe(int descriptor) {
     struct stat status{};
     return ::fstat(descriptor, &status) == 0 && S_ISFIFO(status.st_mode);
 }
-#endif
 
 int TerminalError(int descriptor) {
     const int family = GuestSockets::Family(descriptor);

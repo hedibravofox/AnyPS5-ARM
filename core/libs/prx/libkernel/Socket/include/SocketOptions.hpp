@@ -23,9 +23,6 @@ static_assert(sizeof(LocalCredentials) == 88);
 static_assert(offsetof(LocalCredentials, groups) == 12);
 
 struct SocketOptionState {
-#ifdef _WIN32
-    LingerValue udpLinger;
-#endif
     int reportedError = 0;
     bool nonblocking = false;
     bool noSignal = false;
@@ -69,9 +66,5 @@ extern "C" int GuestSocketGetIpv6LevelOption_nid_no_patch(std::uintptr_t native,
 extern "C" int GuestSocketSetLinger_nid_no_patch(std::uintptr_t native, const void* value, std::uint32_t length);
 extern "C" int GuestSocketGetLinger_nid_no_patch(std::uintptr_t native, void* value, std::uint32_t* length);
 
-#ifdef _WIN32
-extern "C" int GuestSocketSetUdpLinger_nid_no_patch(GuestSockets::LingerValue* stored, const void* value, std::uint32_t length);
-extern "C" int GuestSocketGetUdpLinger_nid_no_patch(const GuestSockets::LingerValue* stored, void* value, std::uint32_t* length);
-#endif
 
 extern "C" int GuestSocketSetReuseFlags_nid_no_patch(std::uintptr_t native, int option, int value, int* flags);

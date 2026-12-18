@@ -27,10 +27,6 @@ bool SetDefaultStackSize_nid_no_patch(std::size_t size) {
     return true;
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#include <limits>
-#endif
 
 namespace {
 
@@ -100,10 +96,6 @@ int APS5_VABI scePthreadAttrSetstacksize(PthreadAttr* attr, std::size_t stacksiz
     PthreadAttr handle = nullptr;
     if (const int error = LoadAttribute(attr, handle)) return error;
     if (stacksize < MIN_STACK_SIZE) return SCE_KERNEL_ERROR_EINVAL;
-#ifdef _WIN32
-    if (stacksize > std::numeric_limits<unsigned>::max() - 0xffffu)
-        throw std::runtime_error(std::string(__func__) + ": stack size exceeds the Windows limit");
-#endif
     handle->_stacksize = stacksize;
     return SCE_OK;
 }

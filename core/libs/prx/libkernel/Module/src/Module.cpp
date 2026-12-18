@@ -16,12 +16,7 @@
 #include "prx/libkernel/KernelErrors.hpp"
 #include "prx/libkernel/Module/EhFrame.hpp"
 #include "prx/libkernel/Module/ModuleArgs.hpp"
-#ifdef _WIN32
-#include <mutex>
-#include <unordered_map>
-#include <windows.h>
-#include <psapi.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
@@ -30,90 +25,7 @@
 #include "prx/libc/include/specifics/linux/HostMapping.hpp"
 #endif
 
-#ifdef _WIN32
-namespace {
-struct UnwindImage {
-  DWORD size = 0;
-  bool hasTables = false;
-  EhFrame::Tables tables;
-  std::string name;
-};
-
-std::mutex unwindImagesMutex;
-std::unordered_map<std::uintptr_t, UnwindImage>& UnwindImages() {
-  static auto& images = *new std::unordered_map<std::uintptr_t, UnwindImage>();
-  return images;
-}
-
-void WriteUnwindInfo(const UnwindImage& image, const std::uint8_t* base, ModuleInfoForUnwind* info) {
-  if (image.hasTables) {
-    info->eh_frame_hdr_addr = image.tables.header;
-    info->eh_frame_addr = image.tables.frames;
-    info->eh_frame_size = image.tables.framesSize + sizeof(std::uint32_t);
-    info->seg0_addr = reinterpret_cast<std::uint64_t>(base);
-    info->seg0_size = image.size;
-  }
-  std::strncpy(info->name, image.name.c_str(), sizeof(info->name) - 1);
-  info->name[sizeof(info->name) - 1] = '\0';
-}
-
-void FillUnwindImage(void* allocationBase, ModuleInfoForUnwind* info) {
-  const auto* base = static_cast<const std::uint8_t*>(allocationBase);
-  const auto key = reinterpret_cast<std::uintptr_t>(base);
-  {
-    std::lock_guard lock(unwindImagesMutex);
-    const auto found = UnwindImages().find(key);
-    if (found != UnwindImages().end()) {
-      WriteUnwindInfo(found->second, base, info);
-      return;
-    }
-  }
-  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-  if (dos->e_magic != IMAGE_DOS_SIGNATURE) throw std::runtime_error("sceKernelGetModuleInfoForUnwind: image without a DOS header");
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-  if (nt->Signature != IMAGE_NT_SIGNATURE) throw std::runtime_error("sceKernelGetModuleInfoForUnwind: image without an NT header");
-  UnwindImage fresh;
-  fresh.size = nt->OptionalHeader.SizeOfImage;
-  fresh.hasTables = EhFrame::ReadEhmeta(key, *nt, "sceKernelGetModuleInfoForUnwind", fresh.tables);
-  char path[4096] = {};
-  const DWORD length = GetMappedFileNameA(GetCurrentProcess(), allocationBase, path, sizeof(path) - 1);
-  fresh.name.assign(path, length);
-  std::lock_guard lock(unwindImagesMutex);
-  const auto& image = UnwindImages().insert_or_assign(key, std::move(fresh)).first->second;
-  WriteUnwindInfo(image, base, info);
-}
-
-bool FillKnownUnwindImage(std::uint64_t address, ModuleInfoForUnwind* info) {
-  PVOID allocationBase = nullptr;
-  if (RtlPcToFileHeader(reinterpret_cast<PVOID>(address), &allocationBase) == nullptr || allocationBase == nullptr) return false;
-  const auto* base = static_cast<const std::uint8_t*>(allocationBase);
-  std::lock_guard lock(unwindImagesMutex);
-  const auto found = UnwindImages().find(reinterpret_cast<std::uintptr_t>(base));
-  if (found == UnwindImages().end() || !found->second.hasTables) return false;
-  info->st_size = sizeof(ModuleInfoForUnwind);
-  WriteUnwindInfo(found->second, base, info);
-  return true;
-}
-}
-
-extern "C" void ForgetUnloadedUnwindImages_nid_no_patch() {
-  std::vector<std::uintptr_t> bases;
-  {
-    std::lock_guard lock(unwindImagesMutex);
-    for (const auto& image : UnwindImages()) bases.push_back(image.first);
-  }
-  std::vector<std::uintptr_t> unloaded;
-  for (const auto base : bases) {
-    HMODULE loaded = nullptr;
-    const bool present = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(base), &loaded) != 0 &&
-                         reinterpret_cast<std::uintptr_t>(loaded) == base;
-    if (!present) unloaded.push_back(base);
-  }
-  if (unloaded.empty()) return;
-  std::lock_guard lock(unwindImagesMutex);
-  for (const auto base : unloaded) UnwindImages().erase(base);
-}
-#elif !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 
 namespace {
 struct ImageSearch {
@@ -172,27 +84,7 @@ std::optional<std::string> SystemLibraryPath(std::string_view path) {
 namespace {
 
 int FindModuleInfoForUnwind(uint64_t addr, ModuleInfoForUnwind* info) {
-#if defined(_WIN32)
-  if (FillKnownUnwindImage(addr, info)) return 0;
-  MEMORY_BASIC_INFORMATION mbi{};
-  if (!VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi))) return SCE_KERNEL_ERROR_ESRCH;
-  info->st_size = sizeof(ModuleInfoForUnwind);
-  info->eh_frame_hdr_addr = 0;
-  info->eh_frame_addr = 0;
-  info->eh_frame_size = 0;
-  info->seg0_addr = reinterpret_cast<std::uint64_t>(mbi.BaseAddress);
-  info->seg0_size = mbi.RegionSize;
-  if (mbi.Type == MEM_IMAGE) {
-    FillUnwindImage(mbi.AllocationBase, info);
-    return 0;
-  }
-  char path[4096] = {};
-  const DWORD len = GetMappedFileNameA(GetCurrentProcess(), mbi.BaseAddress, path, sizeof(path) - 1);
-  path[len] = '\0';
-  std::strncpy(info->name, path, sizeof(info->name) - 1);
-  info->name[sizeof(info->name) - 1] = '\0';
-  return 0;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   struct Search {
     std::uint64_t address;
     ModuleInfoForUnwind* info;

@@ -10,23 +10,13 @@
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libkernel/Pthread/include/ThreadLifecycle.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #ifdef __APPLE__
 #include <mach-o/loader.h>
 #else
 #include <link.h>
 #endif
-#endif
 
-#ifdef _WIN32
-extern "C" void ForgetUnloadedUnwindImages_nid_no_patch();
-#endif
 
 namespace {
 
@@ -37,13 +27,7 @@ std::multimap<const void*, void*> threadAtexitReferences;
 
 const void* imageContaining(const void* address, bool reference, void*& handle, const char* caller) {
     handle = nullptr;
-#ifdef _WIN32
-    const DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | (reference ? 0 : GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT);
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(flags, reinterpret_cast<LPCWSTR>(address), &module)) return nullptr;
-    if (reference) handle = module;
-    return module;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     Dl_info info{};
     if (!dladdr(address, &info) || !info.dli_fbase) return nullptr;
     const auto* header = static_cast<const mach_header_64*>(info.dli_fbase);
@@ -85,13 +69,7 @@ int releaseThreadAtexitImage(const void* address, const char* caller) {
         threadAtexitReferences.erase(found);
     }
     if (!handle) return 0;
-#ifdef _WIN32
-    const bool released = FreeLibrary(static_cast<HMODULE>(handle));
-    ForgetUnloadedUnwindImages_nid_no_patch();
-    if (!released)
-#else
     if (dlclose(handle) != 0)
-#endif
         throw std::runtime_error(std::string(caller) + ": cannot release image");
     return 0;
 }

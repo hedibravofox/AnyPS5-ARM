@@ -226,19 +226,11 @@ void* APS5_VABI sem_open_nid_postfix(const char* name, int flags, ...) {
     }
     unsigned int value = 0;
     if ((flags & GUEST_O_CREAT) != 0) {
-#ifdef _WIN32
-        __builtin_sysv_va_list arguments;
-        __builtin_sysv_va_start(arguments, flags);
-        static_cast<void>(__builtin_va_arg(arguments, int));
-        value = static_cast<unsigned int>(__builtin_va_arg(arguments, int));
-        __builtin_sysv_va_end(arguments);
-#else
         std::va_list arguments;
         va_start(arguments, flags);
         static_cast<void>(va_arg(arguments, int));
         value = static_cast<unsigned int>(va_arg(arguments, int));
         va_end(arguments);
-#endif
     }
     if (const int error = NamedFileError("sem_open", nameCopy)) {
         Fail(error);

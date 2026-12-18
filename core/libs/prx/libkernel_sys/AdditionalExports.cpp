@@ -355,12 +355,8 @@ int GuestExecve_nid_no_patch(const char* path, char* const* argv, char* const* e
 #endif
     if (statusError) return fail(FilesystemError(statusError));
     if (trailingSlash && !std::filesystem::is_directory(status)) return fail(GuestEnotdir);
-#ifdef _WIN32
-    const bool executable = std::filesystem::is_regular_file(status);
-#else
     constexpr std::filesystem::perms execute = std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec;
     const bool executable = (status.permissions() & execute) != std::filesystem::perms::none && std::filesystem::is_regular_file(status);
-#endif
     if (!executable) return fail(GuestEacces);
     std::error_code sizeError;
     const auto size = std::filesystem::file_size(verbatim, sizeError);

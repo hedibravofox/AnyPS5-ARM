@@ -255,11 +255,7 @@ static void* APS5_VABI AllocatorB_Calloc(size_t nmemb, size_t size) {
 }
 
 static void SetHostEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value ? value : "") == 0);
-#else
     Require(value ? ::setenv(name, value, 1) == 0 : ::unsetenv(name) == 0);
-#endif
 }
 
 static void TestGuestEnvironment() {

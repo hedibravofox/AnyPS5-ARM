@@ -14,12 +14,9 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifndef _WIN32
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifndef _WIN32
 std::size_t hostAllocationLimit = SIZE_MAX;
 void* operator new(std::size_t bytes) {
     if (bytes > hostAllocationLimit) {
@@ -39,19 +36,14 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
 void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-#endif
 
 namespace {
 
 template<typename TCall>
 void Capped(TCall call) {
-#ifndef _WIN32
     hostAllocationLimit = 1 << 20;
-#endif
     call();
-#ifndef _WIN32
     hostAllocationLimit = SIZE_MAX;
-#endif
 }
 
 constexpr std::uint64_t UnknownNid = (8ull << 24) | (0xfffull << 12) | 101;
@@ -349,7 +341,6 @@ void OversizedValues() {
         RejectsPreservingErrno([&] { X509_NAME_oneline_nid_postfix(name, buffer, sizeof(buffer)); }, "an oversized unmapped value");
         RejectsPreservingErrno([&] { X509_NAME_oneline_nid_postfix(name, nullptr, 0); }, "an oversized unmapped value into a grown buffer");
     });
-#ifndef _WIN32
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapping = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED && mprotect(static_cast<unsigned char*>(mapping) + page, page, PROT_NONE) == 0, "a guard page");
@@ -363,7 +354,6 @@ void OversizedValues() {
     value->length = 5;
     Capped([&] { Require(Oneline(name, 64) == "/CN=first", "a value ending at a guard page"); });
     munmap(mapping, page * 2);
-#endif
     Require(buffer[0] == 'Z', "rejected oversized values leave the caller buffer unchanged");
     Builder wide;
     std::string text(0x2345, 'x');

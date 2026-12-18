@@ -7,12 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -107,27 +103,15 @@ void TestFilterAndStatus() {
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Expect(data != nullptr, "VirtualAlloc");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Expect(page > 0, "sysconf");
         bytes = static_cast<std::size_t>(page);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Expect(data != nullptr && data != MAP_FAILED, "mmap");
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     template <typename T>
@@ -138,12 +122,7 @@ public:
     }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Expect(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "VirtualProtect");
-#else
         Expect(mprotect(data, bytes, PROT_READ) == 0, "mprotect");
-#endif
     }
 
 private:

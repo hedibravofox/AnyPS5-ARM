@@ -17,12 +17,8 @@
 #include <string>
 #include <utility>
 #include <emmintrin.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -51,52 +47,30 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static void* MapReadOnlyPage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, 4096, PROT_READ, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return page;
 }
 
 static void UnmapPage(void* page) {
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096) == 0);
-#endif
 }
 
 template <typename T>
 class MappedObject {
 public:
     MappedObject() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size_ = ((sizeof(T) + page - 1) / page) * page;
-        base_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base_ != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size_ = ((sizeof(T) + page - 1) / page) * page;
         base_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base_ != MAP_FAILED);
-#endif
         new (base_) T{};
     }
     ~MappedObject() {
         if (!base_)
             return;
         get()->~T();
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_);
-#endif
     }
     MappedObject(const MappedObject&) = delete;
     MappedObject& operator=(const MappedObject&) = delete;

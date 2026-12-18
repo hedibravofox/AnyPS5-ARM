@@ -11,11 +11,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using NKWebKit::InspectorAbi::ScriptCallFrame;
 using NKWebKit::InspectorAbi::ScriptCallStack;
@@ -43,32 +39,17 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static unsigned char* MapPages(std::size_t count) {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096 * count, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, 4096 * count, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return static_cast<unsigned char*>(page);
 }
 
 static void Protect(void* page, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
     Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
-#endif
 }
 
 static void UnmapPages(void* page, std::size_t count) {
-#ifdef _WIN32
-    static_cast<void>(count);
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096 * count) == 0);
-#endif
 }
 
 static bool ToExponential(const DoubleToStringConverter* converter, double value, int digits, DoubleConversionStringBuilder* builder) {

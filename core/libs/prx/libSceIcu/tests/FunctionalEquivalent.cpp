@@ -8,15 +8,8 @@
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static_assert(std::is_same_v<
     decltype(&ures_getFunctionalEquivalent_nid_postfix),
@@ -112,16 +105,6 @@ int main() {
     Require(hostWriteHits >= 3);
     Require(errno == 71);
 
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    const std::size_t roSize = sysInfo.dwPageSize;
-    void* const roPage = VirtualAlloc(nullptr, roSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(roPage != nullptr);
-    *static_cast<std::int32_t*>(roPage) = 0;
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, roSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     const long rawPageSize = sysconf(_SC_PAGESIZE);
     Require(rawPageSize > 0);
     const std::size_t roSize = static_cast<std::size_t>(rawPageSize);
@@ -129,7 +112,6 @@ int main() {
     Require(roPage != MAP_FAILED);
     *static_cast<std::int32_t*>(roPage) = 0;
     Require(mprotect(roPage, roSize, PROT_READ) == 0);
-#endif
     for (int testCase = 0; testCase < 3; ++testCase) {
         bool rejected = false;
         hostWriteHits = 0;
@@ -150,10 +132,6 @@ int main() {
         Require(rejected && hostWriteHits > 0 && errno == 71);
     }
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(roPage, roSize) == 0);
-#endif
     return 0;
 }

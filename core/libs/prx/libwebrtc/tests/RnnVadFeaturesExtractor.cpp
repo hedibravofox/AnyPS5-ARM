@@ -2,12 +2,8 @@
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <array>
 #include <cerrno>
@@ -115,41 +111,24 @@ struct GuardedBuffer {
     std::size_t size = 0;
 
     explicit GuardedBuffer(std::size_t minBytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size = ((minBytes + page - 1) / page) * page;
-        base = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size = ((minBytes + page - 1) / page) * page;
         base = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (base == MAP_FAILED)
             base = nullptr;
-#endif
         Require(base != nullptr);
     }
 
     ~GuardedBuffer() {
         if (!base)
             return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size);
-#endif
     }
 
     template<typename T> T* As() const { return static_cast<T*>(base); }
 
     void SetReadOnly() const {
-#ifdef _WIN32
-        DWORD prev = 0;
-        Require(VirtualProtect(base, size, PAGE_READONLY, &prev) != 0);
-#else
         Require(mprotect(base, size, PROT_READ) == 0);
-#endif
     }
 };
 

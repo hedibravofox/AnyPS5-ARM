@@ -15,18 +15,8 @@
 #ifdef __linux__
 #include <sys/resource.h>
 #endif
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -403,23 +393,12 @@ void GuestBuffers() {
 }
 
 void GuestStatus() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     std::memset(page, 0, pageSize);
     static_cast<std::int32_t*>(page)[1] = Illegal;
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
     auto* const readOnlyStatus = static_cast<std::int32_t*>(page);
     auto* const readOnlyFailure = readOnlyStatus + 1;
     auto* const unmappedStatus = reinterpret_cast<std::int32_t*>(std::uintptr_t{0x10});
@@ -452,11 +431,7 @@ void GuestStatus() {
     Require(rejectsKeepingErrno([&] { u_strFromUTF32WithSub_nid_postfix(units.data(), 1, &length, wide, -1, 0xfffd, nullptr, readOnlyStatus); }));
     Require(rejectsKeepingErrno([&] { u_strToUTF32WithSub_nid_postfix(scalars.data(), 1, &length, narrow, -1, 0xfffd, nullptr, readOnlyStatus); }));
     Require(*readOnlyStatus == 0 && *readOnlyFailure == Illegal);
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
 }
 
 int main() {

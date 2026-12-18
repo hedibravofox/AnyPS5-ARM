@@ -52,32 +52,19 @@ void APS5_VABI FcFontSetDestroy(FcFontSet* set) {
 
 FcObjectSet* APS5_VABI FcObjectSetBuild(const char* first, ...) {
     std::size_t count = first ? 1 : 0;
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, first);
-#else
     va_list args;
     va_start(args, first);
-#endif
     if (first) {
         for (const char* object = va_arg(args, const char*); object;
              object = va_arg(args, const char*)) {
             if (count >= static_cast<std::size_t>(std::numeric_limits<int>::max() / 8)) {
-#ifdef _WIN32
-                __builtin_sysv_va_end(args);
-#else
                 va_end(args);
-#endif
                 return nullptr;
             }
             ++count;
         }
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     if (count > (std::numeric_limits<std::size_t>::max() - sizeof(FcObjectSet)) / sizeof(const char*))
         return nullptr;
     auto* set = static_cast<FcObjectSet*>(std::malloc(sizeof(FcObjectSet) + count * sizeof(const char*)));
@@ -87,11 +74,7 @@ FcObjectSet* APS5_VABI FcObjectSetBuild(const char* first, ...) {
     set->objects = reinterpret_cast<const char**>(set + 1);
     if (!first) return set;
 
-#ifdef _WIN32
-    __builtin_sysv_va_start(args, first);
-#else
     va_start(args, first);
-#endif
     bool ok = true;
     for (const char* object = first; object; object = va_arg(args, const char*)) {
         char* copy = CopyObject(object);
@@ -101,11 +84,7 @@ FcObjectSet* APS5_VABI FcObjectSetBuild(const char* first, ...) {
         }
         set->objects[set->nobject++] = copy;
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     if (!ok) {
         FcObjectSetDestroy(set);
         return nullptr;

@@ -7,13 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using NKWebKit::WtfAbi::CString;
 using NKWebKit::WtfAbi::String;
@@ -40,26 +34,15 @@ static bool Rejected(Function function) {
 }
 
 static unsigned char* MapGuardedPages() {
-#ifdef _WIN32
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 3 * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + 2 * 4096, 4096, PAGE_NOACCESS, &previous) != 0);
-#else
     void* mapped = mmap(nullptr, 3 * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
     Require(mprotect(pages + 2 * 4096, 4096, PROT_NONE) == 0);
-#endif
     return pages;
 }
 
 static void UnmapGuardedPages(unsigned char* pages) {
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 3 * 4096) == 0);
-#endif
 }
 
 static bool Is8Bit(const String& value, const std::string& expected) {

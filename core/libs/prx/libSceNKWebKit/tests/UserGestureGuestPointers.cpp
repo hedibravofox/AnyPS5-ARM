@@ -6,12 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -38,28 +33,16 @@ static WebCore::UserGestureToken* Sentinel() {
 }
 
 static unsigned char* MapReadOnlyPage(WebCore::UserGestureToken* value) {
-#ifdef _WIN32
-    auto* page = static_cast<unsigned char*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(page != nullptr);
-    std::memcpy(page, &value, sizeof(value));
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &previous) != 0);
-#else
     void* mapped = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* page = static_cast<unsigned char*>(mapped);
     std::memcpy(page, &value, sizeof(value));
     Require(mprotect(page, 4096, PROT_READ) == 0);
-#endif
     return page;
 }
 
 static void UnmapPage(unsigned char* page) {
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096) == 0);
-#endif
 }
 
 int main() {

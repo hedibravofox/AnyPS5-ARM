@@ -12,13 +12,8 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using NKWebKit::WebCoreAbi::CollationCallable;
 using NKWebKit::WebCoreAbi::CollationFunction;
@@ -371,32 +366,17 @@ struct GuardedPages {
     unsigned char* base = nullptr;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(base + pageSize, pageSize, PAGE_READONLY, &previous) != 0);
-        Require(VirtualProtect(base + pageSize * 2, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, pageSize * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<unsigned char*>(mapped);
         Require(mprotect(base + pageSize, pageSize, PROT_READ) == 0);
         Require(mprotect(base + pageSize * 2, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 3);
-#endif
     }
 
     unsigned char* Writable() const { return base; }

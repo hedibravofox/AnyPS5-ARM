@@ -218,46 +218,6 @@ template<typename TFunction> TFunction SinkSlot(const WebRtcLogSink* sink, int s
     return reinterpret_cast<TFunction>(static_cast<void* const*>(sink->vtable)[slot]);
 }
 
-#ifdef _WIN32
-struct SysvVaListTag {
-    unsigned gpOffset;
-    unsigned fpOffset;
-    char* overflowArea;
-    char* registerSaveArea;
-};
-
-constexpr unsigned GeneralRegisterBytes = 48;
-
-template<typename TValue> TValue ReadOverflow(SysvVaListTag* tag, std::size_t alignment) {
-    const auto address = (reinterpret_cast<std::uintptr_t>(tag->overflowArea) + alignment - 1) & ~(alignment - 1);
-    TValue value;
-    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
-    tag->overflowArea = reinterpret_cast<char*>(address + ((sizeof(value) + 7) & ~std::size_t {7}));
-    return value;
-}
-
-template<typename TList> SysvVaListTag* Tag(TList& args) {
-    return reinterpret_cast<SysvVaListTag*>(&args[0]);
-}
-
-template<typename TList> WebRtcLogMetadata ReadMetadata(TList& args) {
-    SysvVaListTag* tag = Tag(args);
-    if (tag->gpOffset + sizeof(WebRtcLogMetadata) > GeneralRegisterBytes)
-        return ReadOverflow<WebRtcLogMetadata>(tag, 8);
-    WebRtcLogMetadata metadata;
-    std::memcpy(&metadata, tag->registerSaveArea + tag->gpOffset, sizeof(metadata));
-    tag->gpOffset += sizeof(metadata);
-    return metadata;
-}
-
-template<typename TList> WebRtcLogMetadataErr ReadMetadataErr(TList& args) {
-    return ReadOverflow<WebRtcLogMetadataErr>(Tag(args), 8);
-}
-
-template<typename TList> long double ReadLongDouble(TList& args) {
-    return ReadOverflow<long double>(Tag(args), 16);
-}
-#else
 template<typename TList> WebRtcLogMetadata ReadMetadata(TList& args) {
     return va_arg(args, WebRtcLogMetadata);
 }
@@ -269,7 +229,6 @@ template<typename TList> WebRtcLogMetadataErr ReadMetadataErr(TList& args) {
 template<typename TList> long double ReadLongDouble(TList& args) {
     return va_arg(args, long double);
 }
-#endif
 
 template<typename TList> void LogArguments(const WebRtcLogArgType* format, TList& args) {
     WebRtcLogMetadataErr meta;
@@ -447,17 +406,6 @@ void APS5_VABI _ZN3rtc7LogSink12OnLogMessageERKNS_10LogLineRefE_nid_postfix(WebR
 void APS5_VABI _ZN3rtc19webrtc_logging_impl3LogEPKNS0_10LogArgTypeEz_nid_postfix(const WebRtcLogArgType* format, ...) {
     if (!format)
         throw std::invalid_argument("webrtc_logging_impl::Log requires an argument list");
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    try {
-        LogArguments(format, args);
-    } catch (...) {
-        __builtin_sysv_va_end(args);
-        throw;
-    }
-    __builtin_sysv_va_end(args);
-#else
     va_list args;
     va_start(args, format);
     try {
@@ -467,7 +415,6 @@ void APS5_VABI _ZN3rtc19webrtc_logging_impl3LogEPKNS0_10LogArgTypeEz_nid_postfix
         throw;
     }
     va_end(args);
-#endif
 }
 
 }

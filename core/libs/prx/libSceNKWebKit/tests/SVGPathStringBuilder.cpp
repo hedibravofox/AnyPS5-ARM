@@ -86,7 +86,6 @@ void TestConstruction() {
     const void* const* table = builder.object.vtable - 2;
     Require(!table[0] && !table[1]);
     for (int slot = 2; slot < 16; ++slot) Require(table[slot] != nullptr);
-#ifndef _WIN32
     Require(table[4] == reinterpret_cast<const void*>(&_ZN7WebCore20SVGPathStringBuilder6moveToERKNS_10FloatPointEbNS_18PathCoordinateModeE));
     Require(table[5] == reinterpret_cast<const void*>(&_ZN7WebCore20SVGPathStringBuilder6lineToERKNS_10FloatPointENS_18PathCoordinateModeE));
     Require(table[6] == reinterpret_cast<const void*>(&_ZN7WebCore20SVGPathStringBuilder12curveToCubicERKNS_10FloatPointES3_S3_NS_18PathCoordinateModeE));
@@ -94,7 +93,6 @@ void TestConstruction() {
     Require(table[11] == reinterpret_cast<const void*>(&_ZN7WebCore20SVGPathStringBuilder16curveToQuadraticERKNS_10FloatPointES3_NS_18PathCoordinateModeE));
     Require(table[14] == reinterpret_cast<const void*>(&_ZN7WebCore20SVGPathStringBuilderD1Ev));
     Require(table[15] == reinterpret_cast<const void*>(&_ZN7WebCore20SVGPathStringBuilderD0Ev));
-#endif
     Slot<IncrementSlot>(builder.object, 0)(builder.get());
     Require(Slot<ContinueSlot>(builder.object, 1)(builder.get()));
     Require(builder.object.stringBuilder.length == 0);

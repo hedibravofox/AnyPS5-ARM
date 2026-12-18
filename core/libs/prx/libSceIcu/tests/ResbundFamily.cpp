@@ -15,12 +15,8 @@
 #include <type_traits>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -110,18 +106,10 @@ void* GuestPages = nullptr;
 std::size_t PageSize = 0;
 
 void SetUpPages() {
-#ifdef _WIN32
-    PageSize = 4096;
-    GuestPages = VirtualAlloc(nullptr, PageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(GuestPages != nullptr, "reserve guest pages");
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(static_cast<char*>(GuestPages) + PageSize, PageSize, PAGE_NOACCESS, &oldProtection) != 0, "protect the guard page");
-#else
     PageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     GuestPages = mmap(nullptr, PageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(GuestPages != MAP_FAILED, "map guest pages");
     Require(mprotect(static_cast<char*>(GuestPages) + PageSize, PageSize, PROT_NONE) == 0, "protect the guard page");
-#endif
 }
 
 void* GuestBuffer(std::size_t bytes) {

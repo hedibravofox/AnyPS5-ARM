@@ -13,14 +13,8 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -265,17 +259,9 @@ void BoundsWhatItCopies() {
 }
 
 void RejectsCallerPointersThatCannotBeWritten() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    void* base = VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(base != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* base = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(base != MAP_FAILED);
-#endif
     EcKey* existing = EC_KEY_new_by_curve_name_nid_postfix(Secp384r1);
     Require(existing != nullptr);
     const EcGroup* const group = existing->group;
@@ -283,12 +269,7 @@ void RejectsCallerPointersThatCannotBeWritten() {
     auto* cursorSlot = reinterpret_cast<const unsigned char**>(reinterpret_cast<unsigned char*>(base) + sizeof(EcKey*));
     *keySlot = existing;
     *cursorSlot = P256.data();
-#ifdef _WIN32
-    DWORD previous;
-    Require(VirtualProtect(base, page, PAGE_READONLY, &previous));
-#else
     Require(mprotect(base, page, PROT_READ) == 0);
-#endif
     const unsigned char* cursor = P256.data();
     bool threw = false;
     try {
@@ -314,28 +295,14 @@ void RejectsCallerPointersThatCannotBeWritten() {
     }
     Require(threw && kept == existing && existing->group == group && *cursorSlot == P256.data());
     EC_KEY_free_nid_postfix(existing);
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, page);
-#endif
 }
 
 void ReadsOnlyTheBytesTheEncodingNeeds() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* base = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(base != nullptr);
-    DWORD previous;
-    Require(VirtualProtect(base + page, page, PAGE_NOACCESS, &previous));
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* base = static_cast<unsigned char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(base != MAP_FAILED);
     Require(mprotect(base + page, page, PROT_NONE) == 0);
-#endif
     for (const char* text : {"06082a8648ce3d030107", "0681082a8648ce3d030107", "068200082a8648ce3d030107", "1f06082a8648ce3d030107"}) {
         const std::vector<unsigned char> der = Hex(text);
         unsigned char* const end = base + page - der.size();
@@ -357,11 +324,7 @@ void ReadsOnlyTheBytesTheEncodingNeeds() {
         ERR_clear_error_nid_postfix();
         Require(d2i_ECParameters_nid_postfix(nullptr, &cursor, 4096) == nullptr && cursor == end);
     }
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, 2 * page);
-#endif
 }
 
 void RejectsARangeThatWrapsTheAddressSpace() {

@@ -8,11 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using NKWebKit::WtfAbi::SplitResult;
 using NKWebKit::WtfAbi::SplitResultIterator;
@@ -39,32 +35,17 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static unsigned char* MapPages(std::size_t pages) {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, pages * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, pages * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return static_cast<unsigned char*>(page);
 }
 
 static void Protect(void* page, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
     Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
-#endif
 }
 
 static void UnmapPages(void* page, std::size_t pages) {
-#ifdef _WIN32
-    static_cast<void>(pages);
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, pages * 4096) == 0);
-#endif
 }
 
 static String Latin1(const char* text) {

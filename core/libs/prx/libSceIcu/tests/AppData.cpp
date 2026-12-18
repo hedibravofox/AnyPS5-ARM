@@ -10,18 +10,8 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -298,31 +288,16 @@ struct ReadOnlyPage {
     std::size_t size = 0;
 
     explicit ReadOnlyPage(std::int32_t value) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        status = static_cast<std::int32_t*>(VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(status != nullptr, "VirtualAlloc failed");
-        *status = value;
-        DWORD previous = 0;
-        Require(VirtualProtect(status, size, PAGE_READONLY, &previous) != 0, "VirtualProtect failed");
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "mmap failed");
         status = static_cast<std::int32_t*>(mapped);
         *status = value;
         Require(mprotect(mapped, size, PROT_READ) == 0, "mprotect failed");
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(status, 0, MEM_RELEASE);
-#else
         munmap(status, size);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;

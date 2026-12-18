@@ -8,12 +8,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -60,15 +56,6 @@ int main() {
             std::size_t pageSize = 0;
 
             GuardedPages() {
-#ifdef _WIN32
-                SYSTEM_INFO info{};
-                GetSystemInfo(&info);
-                pageSize = info.dwPageSize;
-                base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-                REQUIRE(base != nullptr);
-                DWORD previous = 0;
-                REQUIRE(VirtualProtect(base + pageSize * 2, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
                 const long size = sysconf(_SC_PAGESIZE);
                 REQUIRE(size > 0);
                 pageSize = static_cast<std::size_t>(size);
@@ -76,25 +63,15 @@ int main() {
                 REQUIRE(mapped != MAP_FAILED);
                 base = static_cast<unsigned char*>(mapped);
                 REQUIRE(mprotect(base + pageSize * 2, pageSize, PROT_NONE) == 0);
-#endif
             }
 
             ~GuardedPages() {
                 if (!base) return;
-#ifdef _WIN32
-                VirtualFree(base, 0, MEM_RELEASE);
-#else
                 munmap(base, pageSize * 3);
-#endif
             }
 
             void ProtectReadOnly() {
-#ifdef _WIN32
-                DWORD previous = 0;
-                REQUIRE(VirtualProtect(base, pageSize, PAGE_READONLY, &previous) != 0);
-#else
                 REQUIRE(mprotect(base, pageSize, PROT_READ) == 0);
-#endif
             }
 
             unsigned char* Readable() const { return base; }

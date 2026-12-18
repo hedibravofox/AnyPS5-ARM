@@ -4,10 +4,6 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libSceHttp/src/Cookies.hpp"
@@ -46,20 +42,7 @@ static_assert(offsetof(HttpMemoryPoolStats, usedSize) == 16);
 static_assert(sizeof(HttpRequestHeader) == 16);
 static_assert(offsetof(HttpRequestHeader, value) == 8);
 
-#ifdef _WIN32
-struct HostMutex {
-    SRWLOCK native = SRWLOCK_INIT;
-
-    HostMutex() = default;
-    HostMutex(const HostMutex&) = delete;
-    HostMutex& operator=(const HostMutex&) = delete;
-
-    void lock() { AcquireSRWLockExclusive(&native); }
-    void unlock() { ReleaseSRWLockExclusive(&native); }
-};
-#else
 using HostMutex = std::mutex;
-#endif
 
 class HostCondition {
 public:
@@ -68,41 +51,19 @@ public:
     HostCondition& operator=(const HostCondition&) = delete;
 
     void NotifyAll() {
-#ifdef _WIN32
-        WakeAllConditionVariable(&native);
-#else
         native.notify_all();
-#endif
     }
 
     void Wait(std::unique_lock<HostMutex>& lock) {
-#ifdef _WIN32
-        if (!SleepConditionVariableSRW(&native, &lock.mutex()->native, INFINITE, 0))
-            throw std::runtime_error("libSceHttp: native condition wait failed");
-#else
         native.wait(lock);
-#endif
     }
 
     void WaitUntil(std::unique_lock<HostMutex>& lock, std::chrono::steady_clock::time_point deadline) {
-#ifdef _WIN32
-        const auto now = std::chrono::steady_clock::now();
-        if (deadline <= now) return;
-        const auto milliseconds = std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count();
-        if (!SleepConditionVariableSRW(&native, &lock.mutex()->native, static_cast<DWORD>(milliseconds), 0) &&
-            GetLastError() != ERROR_TIMEOUT)
-            throw std::runtime_error("libSceHttp: native condition wait failed");
-#else
         native.wait_until(lock, deadline);
-#endif
     }
 
 private:
-#ifdef _WIN32
-    CONDITION_VARIABLE native = CONDITION_VARIABLE_INIT;
-#else
     std::condition_variable native;
-#endif
 };
 
 struct HttpEpoll {

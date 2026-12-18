@@ -1,11 +1,6 @@
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
-#endif
 
 #include "Transport.hpp"
 #include "Cookies.hpp"
@@ -550,13 +545,8 @@ struct Request::State {
             int result;
             if (const auto poll = PollHookSlot().load(std::memory_order_acquire)) result = poll(native, write, both);
             else {
-#ifdef _WIN32
-                WSAPOLLFD entry{static_cast<SOCKET>(native), static_cast<short>(both ? POLLWRNORM | POLLRDNORM : write ? POLLWRNORM : POLLRDNORM), 0};
-                result = WSAPoll(&entry, 1, 5);
-#else
                 pollfd entry{static_cast<int>(native), static_cast<short>(both ? POLLOUT | POLLIN : write ? POLLOUT : POLLIN), 0};
                 result = ::poll(&entry, 1, 5);
-#endif
             }
             Require(result >= 0, "sceHttp2: host poll failed");
             if (result > 0) { Check(deadline); return; }
@@ -639,11 +629,6 @@ struct Request::State {
     }
 
     int Connect() {
-#ifdef _WIN32
-        const int startup = sceNetSocket("http2-resolver", 2, 1, 0);
-        Require(startup >= 0, "sceHttp2: network initialization failed; console error mapping is unknown");
-        Require(sceNetSocketClose(startup) == 0, "sceHttp2: network initialization socket close failed");
-#endif
         std::shared_ptr<Lookup> job;
         for (std::int32_t attempt = 0;; ++attempt) {
             const auto deadline = Total();

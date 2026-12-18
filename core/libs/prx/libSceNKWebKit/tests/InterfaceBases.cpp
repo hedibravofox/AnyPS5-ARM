@@ -58,12 +58,7 @@ static bool ThrowsInvalidArgument(Action action) {
 using Destructor = void (APS5_VABI*)(void*);
 
 static bool IsPureVirtual(const void* slot) {
-#ifdef _WIN32
-    static const void* const libraryPureVirtual = slot;
-    return slot && slot == libraryPureVirtual;
-#else
     return slot == reinterpret_cast<const void*>(&__cxa_pure_virtual_nid_postfix);
-#endif
 }
 
 static void RequireHeader(const void* const* vtable) {
@@ -85,9 +80,7 @@ static void TestBlobRegistry() {
     Require(vtable == NKWebKit::InterfaceAbi::BlobRegistryVtable());
     RequireHeader(vtable);
     RequirePure(vtable, 0, 10);
-#ifndef _WIN32
     Require(vtable[10] == reinterpret_cast<const void*>(&_ZN7WebCore12BlobRegistry16blobRegistryImplEv));
-#endif
     InterfaceBase copy{nullptr};
     _ZN7WebCore12BlobRegistryC2ERKS0_(&copy, &registry);
     Require(copy.vptr == vtable);

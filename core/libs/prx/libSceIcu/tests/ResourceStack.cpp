@@ -7,15 +7,8 @@
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -51,26 +44,13 @@ void RequireRejected(void* bundle) {
 }
 
 void UnwritableBundles() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 3 * pageSize, MEM_RESERVE, PAGE_NOACCESS));
-    Require(pages != nullptr && VirtualAlloc(pages, 2 * pageSize, MEM_COMMIT, PAGE_READWRITE) != nullptr, "guard pages");
-#else
     const auto pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapping = mmap(nullptr, 3 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "guard pages");
     auto* pages = static_cast<std::uint8_t*>(mapping);
     Require(mprotect(pages + 2 * pageSize, pageSize, PROT_NONE) == 0, "guard page");
-#endif
     std::memset(pages, 0x5a, 2 * pageSize);
-#ifdef _WIN32
-    DWORD old = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_READONLY, &old) != 0, "read-only page");
-#else
     Require(mprotect(pages + pageSize, pageSize, PROT_READ) == 0, "read-only page");
-#endif
     RequireRejected(nullptr);
     RequireRejected(pages + 2 * pageSize);
     RequireRejected(pages + pageSize);

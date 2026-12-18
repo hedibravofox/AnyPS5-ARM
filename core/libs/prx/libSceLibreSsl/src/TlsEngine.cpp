@@ -1,13 +1,9 @@
 #include "prx/libSceLibreSsl/include/TlsEngine.hpp"
 #include "prx/libkernel/include/Api.hpp"
-#ifdef _WIN32
-#include <winsock2.h>
-#else
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <cerrno>
-#endif
 
 #include "prx/libkernel/Socket/include/SocketPoll.hpp"
 
@@ -36,58 +32,30 @@ namespace LibreSslTls {
 namespace {
 
 int HostError() {
-#ifdef _WIN32
-    return WSAGetLastError();
-#else
     return errno;
-#endif
 }
 
 bool HostWouldBlock(int error) {
-#ifdef _WIN32
-    return error == WSAEWOULDBLOCK;
-#else
     return error == EAGAIN || error == EWOULDBLOCK;
-#endif
 }
 
 bool HostInterrupted(int error) {
-#ifdef _WIN32
-    return error == WSAEINTR;
-#else
     return error == EINTR;
-#endif
 }
 
 bool HostReset(int error) {
-#ifdef _WIN32
-    return error == WSAECONNRESET || error == WSAECONNABORTED || error == WSAENETRESET;
-#else
     return error == ECONNRESET || error == EPIPE;
-#endif
 }
 
 void SetHostError(int error) {
-#ifdef _WIN32
-    WSASetLastError(error);
-#else
     errno = error;
-#endif
 }
 
 constexpr int HostBadDescriptor =
-#ifdef _WIN32
-    WSAEBADF;
-#else
     EBADF;
-#endif
 
 constexpr int HostWouldBlockError =
-#ifdef _WIN32
-    WSAEWOULDBLOCK;
-#else
     EAGAIN;
-#endif
 
 constexpr int GuestSocketLevel = 0xffff;
 constexpr int GuestSendTimeout = 0x1005;
@@ -117,11 +85,6 @@ int GuestTimeoutMilliseconds(int guestFd, bool send) {
 }
 
 std::int64_t NativeAttempt(std::uintptr_t native, bool send, void* buffer, int chunk, bool wait) {
-#ifdef _WIN32
-    static_cast<void>(wait);
-    return send ? ::send(static_cast<SOCKET>(native), static_cast<const char*>(buffer), chunk, 0)
-                : ::recv(static_cast<SOCKET>(native), static_cast<char*>(buffer), chunk, 0);
-#else
 #ifdef __linux__
     const int noWait = wait ? 0 : MSG_DONTWAIT;
 #else
@@ -130,17 +93,11 @@ std::int64_t NativeAttempt(std::uintptr_t native, bool send, void* buffer, int c
 #endif
     return send ? ::send(static_cast<int>(native), buffer, static_cast<std::size_t>(chunk), MSG_NOSIGNAL | noWait)
                 : ::recv(static_cast<int>(native), buffer, static_cast<std::size_t>(chunk), noWait);
-#endif
 }
 
 bool SetHostNonBlocking(std::uintptr_t native, bool enabled) {
-#ifdef _WIN32
-    u_long value = enabled ? 1 : 0;
-    return ioctlsocket(static_cast<SOCKET>(native), FIONBIO, &value) == 0;
-#else
     int value = enabled ? 1 : 0;
     return ::ioctl(static_cast<int>(native), FIONBIO, &value) == 0;
-#endif
 }
 
 std::int64_t AttemptWithoutWaiting(int guestFd, std::uintptr_t native, bool send, void* buffer, int chunk) {
@@ -166,13 +123,8 @@ std::int64_t TimedTransfer(int guestFd, std::uintptr_t native, bool send, void* 
             return -1;
         }
         const int wait = static_cast<int>(std::min<std::int64_t>(left, INT_MAX));
-#ifdef _WIN32
-        WSAPOLLFD ready{static_cast<SOCKET>(native), static_cast<SHORT>(send ? POLLWRNORM : POLLRDNORM), 0};
-        const int waited = WSAPoll(&ready, 1, wait);
-#else
         pollfd ready{static_cast<int>(native), static_cast<short>(send ? POLLOUT : POLLIN), 0};
         const int waited = ::poll(&ready, 1, wait);
-#endif
         if (waited < 0) return -1;
         if (waited == 0) continue;
         const std::int64_t moved = AttemptWithoutWaiting(guestFd, native, send, buffer, chunk);
@@ -188,12 +140,8 @@ std::int64_t NativeTransfer(int guestFd, std::uintptr_t native, bool send, void*
 }
 
 bool HostTimedOut(int error) {
-#ifdef _WIN32
-    return error == WSAETIMEDOUT;
-#else
     (void)error;
     return false;
-#endif
 }
 
 [[noreturn]] void Fail(const char* what, int code) {

@@ -21,14 +21,8 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -1806,30 +1800,15 @@ template<class T>
 class ReadOnlyValue {
 public:
     explicit ReadOnlyValue(const T& value) {
-#ifdef _WIN32
-        SYSTEM_INFO info {};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        page = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(page != nullptr);
-        std::memcpy(page, &value, sizeof(value));
-        DWORD previous {};
-        Require(VirtualProtect(page, size, PAGE_READONLY, &previous) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         page = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED);
         std::memcpy(page, &value, sizeof(value));
         Require(mprotect(page, size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyValue() {
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, size);
-#endif
     }
 
     T* Get() const { return static_cast<T*>(page); }

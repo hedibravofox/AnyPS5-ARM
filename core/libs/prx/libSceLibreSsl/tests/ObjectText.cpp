@@ -14,15 +14,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -356,37 +349,20 @@ struct ProtectedPages {
     std::size_t pageSize;
 
     ProtectedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        bytes = static_cast<std::byte*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(bytes != nullptr, "VirtualAlloc failed");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "sysconf page size failed");
         pageSize = static_cast<std::size_t>(size);
         void* mapped = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "mmap failed");
         bytes = static_cast<std::byte*>(mapped);
-#endif
     }
 
     void ProtectSecond(bool readable) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(bytes + pageSize, pageSize, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0, "VirtualProtect failed");
-#else
         Require(mprotect(bytes + pageSize, pageSize, readable ? PROT_READ : PROT_NONE) == 0, "mprotect failed");
-#endif
     }
 
     ~ProtectedPages() {
-#ifdef _WIN32
-        VirtualFree(bytes, 0, MEM_RELEASE);
-#else
         munmap(bytes, pageSize * 2);
-#endif
     }
 };
 

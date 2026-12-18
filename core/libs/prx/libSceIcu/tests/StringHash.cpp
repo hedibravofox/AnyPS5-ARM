@@ -6,18 +6,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -54,33 +44,16 @@ struct GuardedPages {
     std::size_t readable = 0;
 
     explicit GuardedPages(std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
         readable = (bytes + size - 1) / size * size;
-#ifdef _WIN32
-        begin = static_cast<char*>(VirtualAlloc(nullptr, readable + size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(begin != nullptr, "VirtualAlloc failed");
-        DWORD previous = 0;
-        Require(VirtualProtect(begin + readable, size, PAGE_NOACCESS, &previous) != 0, "VirtualProtect failed");
-#else
         void* mapped = mmap(nullptr, readable + size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "mmap failed");
         begin = static_cast<char*>(mapped);
         Require(mprotect(begin + readable, size, PROT_NONE) == 0, "mprotect failed");
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(begin, 0, MEM_RELEASE);
-#else
         munmap(begin, readable + size);
-#endif
     }
 
     GuardedPages(const GuardedPages&) = delete;

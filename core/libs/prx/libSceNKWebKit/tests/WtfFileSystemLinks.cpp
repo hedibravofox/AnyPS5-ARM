@@ -15,12 +15,8 @@
 #include <string>
 #include <system_error>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -52,17 +48,9 @@ void Alias(const char* prefix, const std::filesystem::path& path) {
 }
 
 std::filesystem::path TempDirectory(const std::filesystem::path& base, const char* name) {
-#ifdef _WIN32
-    std::error_code error;
-    const auto root = base / (std::string(name) + "-" + std::to_string(GetCurrentProcessId()));
-    std::filesystem::create_directory(root, error);
-    Require(!error);
-    return root;
-#else
     std::string pattern = NativeText(base / (std::string(name) + "-XXXXXX"));
     Require(mkdtemp(pattern.data()) != nullptr);
     return std::filesystem::path(pattern);
-#endif
 }
 
 std::string ReadFile(const std::filesystem::path& path) {
@@ -140,7 +128,6 @@ int main() {
     Require(!std::filesystem::exists(rootPath / "null-target.bin"));
     Require(!hardLinkOrCopyFile(Make(GuestPath("/nkwebkit-hard-link-or-copy", "source.bin")), nullPath));
 
-#ifndef _WIN32
     struct stat tempStatus {};
     Require(::stat(NativeText(rootPath).c_str(), &tempStatus) == 0);
     struct stat shmStatus {};
@@ -160,7 +147,6 @@ int main() {
         Require(!std::filesystem::exists(copiedPath / "fifo-copy"));
         std::filesystem::remove_all(copiedPath, error);
     }
-#endif
 
     std::filesystem::remove_all(rootPath, error);
     std::filesystem::remove_all(otherPath, error);

@@ -41,13 +41,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#elif !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
 #include <unistd.h>
 #endif
 
@@ -60,11 +54,7 @@ struct ErrnoGuard {
 
 std::size_t HostPageSize() {
     static const std::size_t pageSize = [] {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        return info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : std::size_t{4096};
-#elif !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
         const long size = sysconf(_SC_PAGESIZE);
         return size > 0 ? static_cast<std::size_t>(size) : std::size_t{4096};
 #else

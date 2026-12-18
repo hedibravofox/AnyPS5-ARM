@@ -1,8 +1,6 @@
 #include "prx/libSceLibreSsl3/libSceLibreSsl3.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 
 #include <cerrno>
 #include <cstddef>
@@ -12,12 +10,8 @@
 #include <source_location>
 #include <stdexcept>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -30,39 +24,22 @@ void Require(bool condition, std::source_location location = std::source_locatio
 class ProtectedPages {
 public:
     explicit ProtectedPages(std::size_t count) : pageCount(count) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * pageCount, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         pageSize = static_cast<std::size_t>(page);
         base = static_cast<unsigned char*>(mmap(nullptr, pageSize * pageCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(base != nullptr && base != MAP_FAILED);
-#endif
     }
 
     ~ProtectedPages() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * pageCount);
-#endif
     }
 
     unsigned char* Page(std::size_t index) { return base + index * pageSize; }
     std::size_t PageSize() const { return pageSize; }
 
     void ProtectReadOnly(std::size_t index) {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(Page(index), pageSize, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(Page(index), pageSize, PROT_READ) == 0);
-#endif
     }
 
 private:
@@ -130,7 +107,6 @@ void GuestPointers(LibreSslX509* issuer, LibreSslX509* subject, void* request, v
         Require(writableContext->flags == 5 && writableContext->issuerCertificate == issuer);
         Require(writableContext->subjectCertificate == subject && writableContext->subjectRequest == request);
         Require(writableContext->crl == crl && writableContext->database == &database);
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pages.Page(0), pages.PageSize());
             if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(pages.Page(0)), pages.PageSize())) {
@@ -144,7 +120,6 @@ void GuestPointers(LibreSslX509* issuer, LibreSslX509* subject, void* request, v
             }
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pages.Page(0), pages.PageSize());
         }
-#endif
     }
 
     {

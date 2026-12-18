@@ -62,11 +62,7 @@ int main() {
         std::puts("skipped, the host has no IPv4 address");
         return 77;
     }
-#ifdef _WIN32
-    _putenv("APS5_NET_DISCONNECTED=1");
-#else
     setenv("APS5_NET_DISCONNECTED", "1", 1);
-#endif
     CheckState();
     CheckQueries();
     CheckCallback();

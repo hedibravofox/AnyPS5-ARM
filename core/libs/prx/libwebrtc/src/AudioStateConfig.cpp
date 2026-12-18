@@ -53,13 +53,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #elif defined(__linux__)
@@ -114,15 +108,7 @@ bool CopyInVtableSlot(const void* vtable, std::size_t slot, const void*& out) {
 bool IsExecutableAddress(const void* address) {
     if (!address) return false;
     const ErrnoGuard savedErrno;
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION info{};
-    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info)) return false;
-    if (info.State != MEM_COMMIT) return false;
-    if ((info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
-    const DWORD protect = info.Protect & 0xffU;
-    return protect == PAGE_EXECUTE || protect == PAGE_EXECUTE_READ ||
-        protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     const mach_vm_address_t target = reinterpret_cast<mach_vm_address_t>(address);
     mach_vm_address_t region = target;
     mach_vm_size_t size = 0;

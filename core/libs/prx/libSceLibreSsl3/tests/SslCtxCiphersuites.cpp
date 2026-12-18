@@ -2,9 +2,7 @@
 #include "prx/libSceLibreSsl/libSceLibreSsl.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <array>
 #include <cerrno>
@@ -17,18 +15,8 @@
 #include <stdexcept>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -103,28 +91,16 @@ std::uint64_t StoredId(const LibreSslStack* stack, int index) {
 class MappedContext {
 public:
     MappedContext() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _page = VirtualAlloc(nullptr, _size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(_page != nullptr);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         _page = mmap(nullptr, _size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(_page != MAP_FAILED);
-#endif
         std::memset(_page, 0, sizeof(LibreSsl3SslCtx));
     }
 
     ~MappedContext() {
         if (!_page) return;
-#ifdef _WIN32
-        VirtualFree(_page, 0, MEM_RELEASE);
-#else
         munmap(_page, _size);
-#endif
     }
 
     MappedContext(const MappedContext&) = delete;
@@ -283,32 +259,17 @@ void ReallocationFailure() {
 class ReadOnlyPage {
 public:
     explicit ReadOnlyPage(const void* initial, std::size_t size) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _page = VirtualAlloc(nullptr, _size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(_page != nullptr);
-        if (initial && size > 0) std::memcpy(_page, initial, size);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(_page, _size, PAGE_READONLY, &oldProtect) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         _page = mmap(nullptr, _size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(_page != MAP_FAILED);
         if (initial && size > 0) std::memcpy(_page, initial, size);
         Require(mprotect(_page, _size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!_page) return;
-#ifdef _WIN32
-        VirtualFree(_page, 0, MEM_RELEASE);
-#else
         munmap(_page, _size);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;
@@ -375,7 +336,6 @@ void UnreadableAndReadOnlyContext() {
     writableContext.Get()->cipherListTls13 = nullptr;
     Require(liveAllocations == 0);
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(writableContext.Page(), writableContext.PageSize());
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(writableContext.Page()), writableContext.PageSize())) {
@@ -391,7 +351,6 @@ void UnreadableAndReadOnlyContext() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(writableContext.Page(), writableContext.PageSize());
     }
-#endif
 
     auto* const existingStack = sk_new_nid_postfix(nullptr);
     Require(existingStack != nullptr);

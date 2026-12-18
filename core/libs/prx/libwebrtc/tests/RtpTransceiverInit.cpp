@@ -18,11 +18,7 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -30,29 +26,17 @@ std::set<void*> live;
 std::set<void*> mappedLive;
 
 void* AllocateMappedPage() {
-#ifdef _WIN32
-    void* pointer = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!pointer)
-        throw std::bad_alloc();
-#else
     void* pointer = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (pointer == MAP_FAILED)
         throw std::bad_alloc();
-#endif
     live.insert(pointer);
     mappedLive.insert(pointer);
     return pointer;
 }
 
 void ProtectPage(void* pointer, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    if (!VirtualProtect(pointer, 4096, readable ? PAGE_READWRITE : PAGE_NOACCESS, &previous))
-        std::abort();
-#else
     if (mprotect(pointer, 4096, readable ? (PROT_READ | PROT_WRITE) : PROT_NONE) != 0)
         std::abort();
-#endif
 }
 
 void* APS5_VABI TestAllocate(std::size_t size) {
@@ -69,11 +53,7 @@ void APS5_VABI TestFree(void* pointer) {
     if (live.erase(pointer) != 1)
         std::abort();
     if (mappedLive.erase(pointer) == 1) {
-#ifdef _WIN32
-        VirtualFree(pointer, 0, MEM_RELEASE);
-#else
         munmap(pointer, 4096);
-#endif
         return;
     }
     std::free(pointer);
@@ -193,20 +173,11 @@ void TestInvalidInputsThrowBeforeRelease() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        address = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
-        Require(address != nullptr);
-#else
         address = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(address != MAP_FAILED);
-#endif
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(address, 0, MEM_RELEASE);
-#else
         munmap(address, 4096);
-#endif
     }
     template<typename TValue>
     TValue* As() const {

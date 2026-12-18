@@ -65,22 +65,7 @@ struct GuestStringView {
 };
 
 template<typename TList> long double ReadLongDouble(TList& args) {
-#ifdef _WIN32
-    struct SysvVaListTag {
-        unsigned gpOffset;
-        unsigned fpOffset;
-        char* overflowArea;
-        char* registerSaveArea;
-    };
-    auto* tag = reinterpret_cast<SysvVaListTag*>(&args[0]);
-    const auto address = (reinterpret_cast<std::uintptr_t>(tag->overflowArea) + 15) & ~std::uintptr_t {15};
-    long double value;
-    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value));
-    tag->overflowArea = reinterpret_cast<char*>(address + 16);
-    return value;
-#else
     return va_arg(args, long double);
-#endif
 }
 
 template<typename... TValues> void AppendFormat(std::string& output, const char* format, TValues... values) {
@@ -167,17 +152,10 @@ template<typename TList> std::string FatalMessage(const char* file, int line, co
 extern "C" {
 
 [[noreturn]] void APS5_VABI _ZN3rtc18webrtc_checks_impl8FatalLogEPKciS2_PKNS0_12CheckArgTypeEz_nid_postfix(const char* file, int line, const char* message, const WebRtcCheckArgType* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const std::string output = FatalMessage(file, line, message, format, args);
-    __builtin_sysv_va_end(args);
-#else
     va_list args;
     va_start(args, format);
     const std::string output = FatalMessage(file, line, message, format, args);
     va_end(args);
-#endif
     fflush_nid_postfix(nullptr);
     fwrite_nid_postfix(output.data(), output.size(), 1, &_Stderr_nid_postfix);
     fflush_nid_postfix(&_Stderr_nid_postfix);

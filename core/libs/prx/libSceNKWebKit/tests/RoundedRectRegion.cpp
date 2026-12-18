@@ -9,13 +9,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -213,17 +207,10 @@ static void TestZeroStepAndGuestPointers() {
     }
     Require(threwUnreadable && errno == 73);
 
-#ifdef _WIN32
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + 4096, 4096, PAGE_NOACCESS, &previous) != 0);
-#else
     void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
     Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
-#endif
 
     const auto* straddling = reinterpret_cast<const WebCore::RoundedRect*>(pages + 4096 - 16);
     errno = 79;
@@ -237,22 +224,14 @@ static void TestZeroStepAndGuestPointers() {
 
     unsigned char* atEnd = pages + 4096 - sizeof(WebCore::RoundedRect);
     std::memcpy(atEnd, &rounded, sizeof(rounded));
-#ifdef _WIN32
-    Require(VirtualProtect(pages, 4096, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(pages, 4096, PROT_READ) == 0);
-#endif
     errno = 83;
     const WebCore::Region fromReadOnly = _ZN7WebCore19approximateAsRegionERKNS_11RoundedRectEj(
         *reinterpret_cast<const WebCore::RoundedRect*>(atEnd), 20);
     Require(errno == 83);
     Require(_ZNK7WebCore6Region9totalAreaEv(&fromReadOnly) == 9964);
 
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 8192) == 0);
-#endif
 }
 
 int main() {

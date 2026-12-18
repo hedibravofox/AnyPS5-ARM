@@ -9,13 +9,9 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -228,18 +224,9 @@ int main(int argc, char** argv) {
     Require(errno == 46);
     Require(std::memcmp(&ecTo, &ecToExpected, sizeof(ecTo)) == 0);
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* roPage = static_cast<unsigned char*>(VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(roPage != nullptr);
-    DWORD previous = 0;
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roPage = static_cast<unsigned char*>(mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roPage != MAP_FAILED);
-#endif
 
     std::memset(roPage, 0, page);
     std::memset(roPage, 0xa5, sizeof(Pkey));
@@ -252,11 +239,7 @@ int main(int argc, char** argv) {
     std::memcpy(&roExpected, roPkey, sizeof(roExpected));
     void* const roGroup = roPage + 64;
 
-#ifdef _WIN32
-    Require(VirtualProtect(roPage, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(roPage, page, PROT_READ) == 0);
-#endif
 
     errno = 47;
     RequireInvalidArgument([&] { release(roPkey); });
@@ -306,10 +289,6 @@ int main(int argc, char** argv) {
 
     freeEcGroup(sourceGroup);
 
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(roPage, page) == 0);
-#endif
     return 0;
 }

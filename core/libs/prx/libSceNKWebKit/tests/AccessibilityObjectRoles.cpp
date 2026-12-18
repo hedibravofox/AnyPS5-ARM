@@ -8,13 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -147,26 +141,15 @@ bool Rejected(const NKWebKit::WtfAbi::String* value) {
 }
 
 unsigned char* MapGuardedPage() {
-#ifdef _WIN32
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + 4096, 4096, PAGE_NOACCESS, &previous) != 0);
-#else
     void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
     Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
-#endif
     return pages;
 }
 
 void UnmapGuardedPage(unsigned char* pages) {
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 8192) == 0);
-#endif
 }
 
 void TestGuestPointers() {

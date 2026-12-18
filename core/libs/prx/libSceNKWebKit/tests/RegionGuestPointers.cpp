@@ -8,11 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -38,32 +34,18 @@ struct RegionHolder {
 };
 
 static WebCore::Region* MapRegionPage(const void* bytes) {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     std::memcpy(page, bytes, sizeof(WebCore::Region));
     return static_cast<WebCore::Region*>(page);
 }
 
 static void ProtectPage(void* page, bool writable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, writable ? PAGE_READWRITE : PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, 4096, writable ? PROT_READ | PROT_WRITE : PROT_READ) == 0);
-#endif
 }
 
 static void UnmapPage(void* page) {
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096) == 0);
-#endif
 }
 
 static WebCore::IntRect Rect(int x, int y, int width, int height) {
@@ -144,13 +126,8 @@ int main() {
     auto* unreadableShape = reinterpret_cast<WebCore::Region::Shape*>(0x10);
     Require(FaultsAsNotImplemented([&] { _ZN7WebCore6Region5Shape9translateERKNS_7IntSizeE(unreadableShape, WebCore::IntSize{1, 1}); return 0; },
         "_ZN7WebCore6Region5Shape9translateERKNS_7IntSizeE"));
-#ifdef _WIN32
-    void* readOnlyShapePage = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(readOnlyShapePage != nullptr);
-#else
     void* readOnlyShapePage = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(readOnlyShapePage != MAP_FAILED);
-#endif
     std::memcpy(readOnlyShapePage, shaped.ptr()->m_shape.get(), sizeof(WebCore::Region::Shape));
     auto* readOnlyShape = static_cast<WebCore::Region::Shape*>(readOnlyShapePage);
     if (shaped.ptr()->m_shape->m_segments.data() == reinterpret_cast<const int*>(reinterpret_cast<const unsigned char*>(shaped.ptr()->m_shape.get()) + 16)) {
@@ -194,13 +171,8 @@ int main() {
     Require(FaultsAsNotImplemented([&] { return &_ZN7WebCorelsERN3WTF10TextStreamERKNS_6RegionE(localStream, *badShapeRegion.ptr()); },
         "_ZN7WebCorelsERN3WTF10TextStreamERKNS_6RegionE"));
     Require(localStream.indent == 0 && localStream.text.length == 0);
-#ifdef _WIN32
-    void* readOnlyStreamPage = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(readOnlyStreamPage != nullptr);
-#else
     void* readOnlyStreamPage = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(readOnlyStreamPage != MAP_FAILED);
-#endif
     std::memset(readOnlyStreamPage, 0, sizeof(NKWebKit::WtfAbi::TextStream));
     ProtectPage(readOnlyStreamPage, false);
     Require(FaultsAsNotImplemented([&] { return &_ZN7WebCorelsERN3WTF10TextStreamERKNS_6RegionE(*static_cast<NKWebKit::WtfAbi::TextStream*>(readOnlyStreamPage), *square.ptr()); },

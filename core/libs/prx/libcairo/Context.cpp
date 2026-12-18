@@ -18,15 +18,9 @@ static_assert(sizeof(CairoPath) == sizeof(cairo_path_t));
 static_assert(offsetof(CairoPath, data) == offsetof(cairo_path_t, data));
 static_assert(offsetof(CairoPath, num_data) == offsetof(cairo_path_t, num_data));
 
-#ifdef _WIN32
-extern "C" void _cairo_mutex_initialize();
-#endif
 
 namespace {
 
-#ifdef _WIN32
-const bool mutexesInitialized = (_cairo_mutex_initialize(), true);
-#endif
 
 cairo_t* Backend(CairoContext* context) {
     return reinterpret_cast<cairo_t*>(context);

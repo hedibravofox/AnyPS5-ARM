@@ -14,11 +14,7 @@
 #include <string>
 #include <system_error>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -46,17 +42,9 @@ void Alias(const char* prefix, const std::filesystem::path& path) {
 }
 
 std::filesystem::path TempDirectory(const std::filesystem::path& base, const char* name) {
-#ifdef _WIN32
-    std::error_code error;
-    const auto root = base / (std::string(name) + "-" + std::to_string(GetCurrentProcessId()));
-    std::filesystem::create_directory(root, error);
-    Require(!error);
-    return root;
-#else
     std::string pattern = NativeText(base / (std::string(name) + "-XXXXXX"));
     Require(mkdtemp(pattern.data()) != nullptr);
     return std::filesystem::path(pattern);
-#endif
 }
 
 void WriteFile(const std::filesystem::path& path, const std::string& contents) {

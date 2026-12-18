@@ -9,18 +9,8 @@
 #include <limits>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -111,26 +101,14 @@ struct Pages {
     std::size_t size = 0;
 
     Pages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        begin = static_cast<char*>(VirtualAlloc(nullptr, size * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(begin != nullptr);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         begin = static_cast<char*>(mapped);
-#endif
     }
 
     ~Pages() {
-#ifdef _WIN32
-        VirtualFree(begin, 0, MEM_RELEASE);
-#else
         munmap(begin, size * 2);
-#endif
     }
 
     Pages(const Pages&) = delete;
@@ -139,16 +117,9 @@ struct Pages {
     char* Second() const { return begin + size; }
 
     void Protect(Access access) {
-#ifdef _WIN32
-        const DWORD protection = access == Access::ReadWrite ? PAGE_READWRITE
-                               : access == Access::ReadOnly ? PAGE_READONLY : PAGE_NOACCESS;
-        DWORD previous = 0;
-        Require(VirtualProtect(Second(), size, protection, &previous) != 0);
-#else
         const int protection = access == Access::ReadWrite ? PROT_READ | PROT_WRITE
                              : access == Access::ReadOnly ? PROT_READ : PROT_NONE;
         Require(mprotect(Second(), size, protection) == 0);
-#endif
     }
 };
 

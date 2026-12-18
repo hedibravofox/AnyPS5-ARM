@@ -20,11 +20,7 @@
 #include <udatamem.h>
 #include <unordered_map>
 
-#if defined(_WIN32)
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace IcuDataMemoryOwnership {
 
@@ -54,17 +50,10 @@ bool TryClose(void* pointer) {
     if (it == registry.end()) return false;
     const TrustedRecord trusted = it->second;
     registry.erase(it);
-#if defined(_WIN32)
-    if (trusted.map && trusted.pHeader) {
-        UnmapViewOfFile(const_cast<void*>(trusted.pHeader));
-        CloseHandle(static_cast<HANDLE>(trusted.map));
-    }
-#else
     if (trusted.map && trusted.mapAddr && trusted.pHeader) {
         const auto length = static_cast<char*>(trusted.map) - static_cast<char*>(trusted.mapAddr);
         if (length > 0) munmap(trusted.mapAddr, static_cast<std::size_t>(length));
     }
-#endif
     uprv_free(pointer);
     return true;
 }

@@ -1,13 +1,8 @@
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #include "prx/libcurl/src/CurlHost.hpp"
 #include "prx/libcurl/libcurl.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
@@ -24,17 +19,10 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-using Socket = SOCKET;
-static void CloseSocket(Socket socket) {
-    closesocket(socket);
-}
-#else
 using Socket = int;
 static void CloseSocket(Socket socket) {
     close(socket);
 }
-#endif
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (!value) {
@@ -134,9 +122,7 @@ private:
     static void SendAll(Socket client, const std::string& response) {
         std::size_t sent = 0;
         while (sent < response.size()) {
-#ifdef _WIN32
-            const auto count = send(client, response.data() + sent, static_cast<int>(response.size() - sent), 0);
-#elif defined(MSG_NOSIGNAL)
+#if defined(MSG_NOSIGNAL)
             const auto count = send(client, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
 #else
             const auto count = send(client, response.data() + sent, response.size() - sent, 0);
@@ -150,27 +136,18 @@ private:
         for (const auto& response : responses) {
             fd_set readable;
             FD_ZERO(&readable);
-#ifdef _WIN32
-            constexpr int descriptorCount = 0;
-#else
             Require(listener < FD_SETSIZE);
             const int descriptorCount = listener + 1;
-#endif
             FD_SET(listener, &readable);
             timeval acceptTimeout{5, 0};
             if (select(descriptorCount, &readable, nullptr, nullptr, &acceptTimeout) <= 0) return;
             const Socket client = accept(listener, nullptr, nullptr);
             if (client == static_cast<Socket>(-1)) return;
-#ifdef _WIN32
-            const DWORD timeout = 5000;
-            Require(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) == 0);
-#else
             const timeval timeout{5, 0};
             Require(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
 #ifdef SO_NOSIGPIPE
             const int noSigPipe = 1;
             Require(setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe)) == 0);
-#endif
 #endif
             std::string request;
             char buffer[4096];
@@ -605,10 +582,6 @@ static void TestMimeHeadersOwned() {
 }
 
 int main() {
-#ifdef _WIN32
-    WSADATA data;
-    Require(WSAStartup(MAKEWORD(2, 2), &data) == 0);
-#endif
     ApplicationHeapInitialize_nid_no_patch(ApplicationEmptyProcessParameters_nid_no_patch());
     Require(curl_global_init_nid_postfix(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     TestDuplicateKeepsCallbacksAfterOriginalMimeIsFreed();
@@ -625,8 +598,5 @@ int main() {
     TestMimeHeadersOwned();
     curl_global_cleanup_nid_postfix();
     Require(headerTracker.Snapshot().empty());
-#ifdef _WIN32
-    WSACleanup();
-#endif
     return 0;
 }

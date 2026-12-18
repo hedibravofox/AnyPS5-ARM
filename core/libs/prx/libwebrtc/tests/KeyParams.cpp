@@ -10,12 +10,8 @@
 #include <source_location>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -48,47 +44,25 @@ bool Unchanged(const WebRtcKeyParams& params) {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size_ = info.dwPageSize;
-        address_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(address_ != nullptr);
-#else
         size_ = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         address_ = mapped;
-#endif
     }
     ~GuardedPage() {
         if (!address_)
             return;
-#ifdef _WIN32
-        VirtualFree(address_, 0, MEM_RELEASE);
-#else
         munmap(address_, size_);
-#endif
     }
     template<typename T>
     T* As() const {
         return static_cast<T*>(address_);
     }
     void SetReadOnly() const {
-#ifdef _WIN32
-        DWORD prev = 0;
-        Require(VirtualProtect(address_, size_, PAGE_READONLY, &prev) != 0);
-#else
         Require(mprotect(address_, size_, PROT_READ) == 0);
-#endif
     }
     void SetInaccessible() const {
-#ifdef _WIN32
-        DWORD prev = 0;
-        Require(VirtualProtect(address_, size_, PAGE_NOACCESS, &prev) != 0);
-#else
         Require(mprotect(address_, size_, PROT_NONE) == 0);
-#endif
     }
 
 private:

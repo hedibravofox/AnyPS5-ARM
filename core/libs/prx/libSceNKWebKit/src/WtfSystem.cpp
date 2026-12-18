@@ -25,9 +25,7 @@
 #include "prx/libkernel/File/include/FileFlags.hpp"
 #include <stdexcept>
 #include <string>
-#ifndef _WIN32
 #include <unistd.h>
-#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -35,9 +33,6 @@
 #include <string>
 #include <thread>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"

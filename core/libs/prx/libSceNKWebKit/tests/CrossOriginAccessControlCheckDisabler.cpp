@@ -7,9 +7,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 using NKWebKit::WebCoreAbi::CrossOriginAccessControlCheckDisabler;
 
@@ -29,17 +26,8 @@ static CrossOriginAccessControlCheckDisabler Garbage() {
 
 template <typename Function>
 static Function Exported(const char* name, Function linked) {
-#ifdef _WIN32
-    auto* symbol = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libSceNKWebKit.prx"), name));
-    if (!symbol) {
-        std::fprintf(stderr, "%s is not exported by libSceNKWebKit\n", name);
-        std::abort();
-    }
-    return reinterpret_cast<Function>(symbol);
-#else
     (void)name;
     return linked;
-#endif
 }
 #define ExportedFunction(name) Exported(#name, &name)
 

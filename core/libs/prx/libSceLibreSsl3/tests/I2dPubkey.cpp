@@ -14,19 +14,9 @@
 #include <source_location>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -296,21 +286,11 @@ void TestGuestOutputPointers() {
     };
 
     std::size_t pageSize = 0;
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    pageSize = static_cast<std::size_t>(sysInfo.dwPageSize);
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD prev = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &prev) != 0);
-#else
     pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapped = mmap(nullptr, pageSize * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
 
     auto* guard = pages + pageSize;
     auto* readOnlyPage = pages + pageSize * 2;
@@ -349,11 +329,7 @@ void TestGuestOutputPointers() {
     *roOutput = untouchedBuffer.data();
     auto** roNullOutput = reinterpret_cast<unsigned char**>(readOnlyPage + sizeof(void*));
     *roNullOutput = nullptr;
-#ifdef _WIN32
-    Require(VirtualProtect(readOnlyPage, pageSize, PAGE_READONLY, &prev) != 0);
-#else
     Require(mprotect(readOnlyPage, pageSize, PROT_READ) == 0);
-#endif
     Require(rejectsKeepingErrno([&] { i2d_PUBKEY_nid_postfix(key, roOutput); }));
     Require(untouchedBuffer == std::vector<unsigned char>(RsaSpkiDer.size(), 0x5A));
     Require(rejectsKeepingErrno([&] { i2d_PUBKEY_nid_postfix(key, roNullOutput); }));
@@ -362,11 +338,7 @@ void TestGuestOutputPointers() {
     auto** watchedOutPtr = reinterpret_cast<unsigned char**>(watchedPage);
     unsigned char* watchedBuf = watchedPage + 16;
     *watchedOutPtr = watchedBuf;
-#ifdef _WIN32
-    Require(VirtualProtect(watchedPage, pageSize, PAGE_READONLY, &prev) != 0);
-#else
     Require(mprotect(watchedPage, pageSize, PROT_READ) == 0);
-#endif
     struct HookState {
         unsigned char* page = nullptr;
         std::size_t size = 0;
@@ -381,12 +353,7 @@ void TestGuestOutputPointers() {
         const auto start = reinterpret_cast<std::uintptr_t>(activeHook->page);
         if (address < start + activeHook->size && address + bytes > start) {
             ++activeHook->hits;
-#ifdef _WIN32
-            DWORD p = 0;
-            Require(VirtualProtect(activeHook->page, activeHook->size, PAGE_READWRITE, &p) != 0);
-#else
             Require(mprotect(activeHook->page, activeHook->size, PROT_READ | PROT_WRITE) == 0);
-#endif
         }
     });
     errno = ENOENT;
@@ -398,7 +365,6 @@ void TestGuestOutputPointers() {
     Require(*watchedOutPtr == watchedBuf + RsaSpkiDer.size());
     Require(std::memcmp(watchedBuf, RsaSpkiDer.data(), RsaSpkiDer.size()) == 0);
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(watchedPage, pageSize);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(watchedPage), pageSize)) {
@@ -413,14 +379,9 @@ void TestGuestOutputPointers() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(watchedPage, pageSize);
     }
-#endif
 
     EVP_PKEY_free_nid_disambig1_nid_postfix(key);
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, pageSize * 4);
-#endif
 }
 
 void TestHmacKeyWithoutPublicKeyEncoder() {

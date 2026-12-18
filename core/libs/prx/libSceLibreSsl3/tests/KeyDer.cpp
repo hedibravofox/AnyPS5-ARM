@@ -16,18 +16,8 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -1195,15 +1185,9 @@ void TestGuestOutput() {
     std::vector<unsigned char> expected(static_cast<std::size_t>(size));
     unsigned char* expectedCursor = expected.data();
     Require(i2d_PKCS8_PRIV_KEY_INFO_nid_postfix(p8, &expectedCursor) == size);
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     std::memset(page, 0, pageSize);
     std::vector<unsigned char> buffer(static_cast<std::size_t>(size), 0x5a);
     auto** const readOnlyNull = static_cast<unsigned char**>(page);
@@ -1211,12 +1195,7 @@ void TestGuestOutput() {
     auto** const readOnlyTarget = readOnlyNull + 2;
     *readOnlyBuffer = buffer.data();
     *readOnlyTarget = static_cast<unsigned char*>(page) + pageSize / 2;
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
     const auto rejectsKeepingErrno = [](auto call) {
         errno = 71;
         bool caught = false;
@@ -1239,23 +1218,13 @@ void TestGuestOutput() {
     Require(buffer == expected);
     unsigned char* writePtr = buffer.data();
     Require(i2d_PKCS8_PRIV_KEY_INFO_nid_postfix(p8, &writePtr) == size && writePtr == buffer.data() + size);
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
     PKCS8_PRIV_KEY_INFO_free_nid_postfix(p8);
 }
 
 std::size_t HostPageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return static_cast<std::size_t>(info.dwPageSize);
-#else
     const long size = sysconf(_SC_PAGESIZE);
     return static_cast<std::size_t>(size > 0 ? size : 4096);
-#endif
 }
 
 struct GuardedPages {
@@ -1264,40 +1233,23 @@ struct GuardedPages {
     std::size_t totalBytes = 0;
 
     explicit GuardedPages(std::size_t count) : pageSize(HostPageSize()), totalBytes(pageSize * count) {
-#ifdef _WIN32
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, totalBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr);
-#else
         void* mapped = mmap(nullptr, totalBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<unsigned char*>(mapped);
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        Require(VirtualFree(base, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(base, totalBytes) == 0);
-#endif
     }
 
     unsigned char* Page(std::size_t index) const { return base + index * pageSize; }
 
     static void ProtectRange(void* address, std::size_t bytes, bool readable, bool writable) {
-#ifdef _WIN32
-        DWORD mode = PAGE_NOACCESS;
-        if (readable && writable) mode = PAGE_READWRITE;
-        else if (readable) mode = PAGE_READONLY;
-        DWORD previous = 0;
-        Require(VirtualProtect(address, bytes, mode, &previous) != 0);
-#else
         int mode = PROT_NONE;
         if (readable) mode |= PROT_READ;
         if (writable) mode |= PROT_WRITE;
         Require(mprotect(address, bytes, mode) == 0);
-#endif
     }
 
     void ProtectNoAccess(std::size_t index) const { ProtectRange(Page(index), pageSize, false, false); }

@@ -8,11 +8,7 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 #include "../src/WtfTextAbi.hpp"
 
@@ -46,24 +42,14 @@ template<typename T> void Throws(T action, std::source_location location = std::
 class GuardPage {
 public:
     GuardPage() {
-#ifdef _WIN32
-        memory = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE, PAGE_NOACCESS));
-        Check(memory != nullptr);
-        Check(VirtualAlloc(memory, pageSize, MEM_COMMIT, PAGE_READWRITE) != nullptr);
-#else
         void* mapped = mmap(nullptr, 2 * pageSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Check(mapped != MAP_FAILED);
         Check(mprotect(mapped, pageSize, PROT_READ | PROT_WRITE) == 0);
         memory = static_cast<std::uint8_t*>(mapped);
-#endif
     }
 
     ~GuardPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 2 * pageSize);
-#endif
     }
 
     std::uint8_t* readableEnd() { return memory + pageSize; }

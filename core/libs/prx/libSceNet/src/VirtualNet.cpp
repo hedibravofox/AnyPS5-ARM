@@ -10,22 +10,10 @@
 #include <string>
 #include <tuple>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <system_error>
-#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
 namespace VirtualNet {
 
@@ -43,16 +31,6 @@ std::map<Key, Route> routes;
 
 // The loopback UDP socket that hands the launcher's datagrams to the game's sockets: a
 // descriptor on POSIX, a SOCKET on Windows.
-#ifdef _WIN32
-using RelaySocket = SOCKET;
-constexpr RelaySocket NoRelay = INVALID_SOCKET;
-std::string lastSocketError() {
-    return std::system_category().message(::WSAGetLastError());
-}
-void closeRelay(RelaySocket socket) {
-    ::closesocket(socket);
-}
-#else
 using RelaySocket = int;
 constexpr RelaySocket NoRelay = -1;
 std::string lastSocketError() {
@@ -61,7 +39,6 @@ std::string lastSocketError() {
 void closeRelay(RelaySocket socket) {
     ::close(socket);
 }
-#endif
 
 RelaySocket relay = NoRelay;
 std::uint16_t relayPort = 0;
@@ -108,13 +85,6 @@ void deliver(const Online::Wire::Datagram& datagram) {
 
 bool openRelay() {
     if (relay != NoRelay) return true;
-#ifdef _WIN32
-    static const bool started = [] {
-        WSADATA data{};
-        return ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
-    }();
-    if (!started) return false;
-#endif
     const RelaySocket socket = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (socket == NoRelay) return false;
     sockaddr_in address{};

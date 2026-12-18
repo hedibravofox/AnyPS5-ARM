@@ -1,12 +1,8 @@
 #include "prx/libwebrtc/libwebrtc.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <array>
 #include <cerrno>
@@ -40,28 +36,17 @@ struct GuardedPage {
     std::size_t size = 0;
 
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         base = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (base == MAP_FAILED)
             base = nullptr;
-#endif
         Require(base != nullptr);
     }
 
     ~GuardedPage() {
         if (!base)
             return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size);
-#endif
     }
 
     template<typename T>
@@ -70,21 +55,11 @@ struct GuardedPage {
     }
 
     void SetReadOnly() const {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(base, size, PROT_READ) == 0);
-#endif
     }
 
     void SetInaccessible() const {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, size, PAGE_NOACCESS, &previous) != 0);
-#else
         Require(mprotect(base, size, PROT_NONE) == 0);
-#endif
     }
 };
 

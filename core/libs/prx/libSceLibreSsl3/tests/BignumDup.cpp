@@ -13,14 +13,8 @@
 #include <new>
 #include <source_location>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -75,39 +69,20 @@ void InitializeHeap() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = VirtualAlloc(nullptr, 2 * size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(base != nullptr);
-        DWORD previous{};
-        Require(VirtualProtect(static_cast<char*>(base) + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         base = mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base != MAP_FAILED);
         Require(mprotect(static_cast<char*>(base) + size, size, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, 2 * size);
-#endif
     }
 
     void* Get() const { return base; }
 
     void MakeReadOnly() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(base, size, PROT_READ) == 0);
-#endif
     }
 
 private:

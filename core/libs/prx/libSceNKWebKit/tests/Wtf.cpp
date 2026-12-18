@@ -12,15 +12,9 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#ifndef _WIN32
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#else
-#include <io.h>
-#include <process.h>
-#include <windows.h>
-#endif
 #include <fcntl.h>
 #include <fstream>
 #include <iterator>
@@ -49,11 +43,7 @@ void Require(bool condition) {
 }
 
 static unsigned long CurrentProcessId() {
-#ifdef _WIN32
-    return static_cast<unsigned long>(_getpid());
-#else
     return static_cast<unsigned long>(getpid());
-#endif
 }
 
 static std::atomic<unsigned> g_testPathCounter{0};
@@ -71,22 +61,13 @@ static std::filesystem::path UniqueTestDirectory(const char* prefix) {
 
 template <typename Function, typename... Args>
 void* TryResult(Function function, Args... args) {
-#ifdef _WIN32
-    auto* result = static_cast<WTF::TryMallocReturnValue*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(result != nullptr);
-#else
     auto* result = static_cast<WTF::TryMallocReturnValue*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(result != MAP_FAILED);
-#endif
     result->data = reinterpret_cast<void*>(std::uintptr_t{0xDEADBEEF});
     WTF::TryMallocReturnValue* returned = function(result, args...);
     Require(returned == result);
     void* data = result->data;
-#ifdef _WIN32
-    Require(VirtualFree(result, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(result, 4096) == 0);
-#endif
     return data;
 }
 
@@ -844,13 +825,11 @@ static void TestMappedFiles() {
     Require(mapped.size == 6 && std::memcmp(mapped.data, "SWcdef", 6) == 0);
     destroy(&mapped);
     close(handle);
-#ifndef _WIN32
     std::filesystem::resize_file(root / "file.bin", std::uint64_t{1} << 32);
     handle = open(path, 0, true, false);
     readOnly(&mapped, handle, 0, success);
     Require(!success && !mapped.data && !mapped.size);
     close(handle);
-#endif
     RemovePathAlias_nid_no_patch("/nkwebkit-mapped");
     std::error_code error;
     std::filesystem::remove_all(root, error);
@@ -872,13 +851,9 @@ static void TestFileHandles() {
     Require(openAndLock(path, 0, 1) == -1);
     NKWebKit::WtfAbi::String nullPath;
     Require(open(nullPath, 0, true, false) == -1);
-#ifndef _WIN32
     const auto oldMask = ::umask(0);
-#endif
     int handle = open(path, 1, false, false);
-#ifndef _WIN32
     ::umask(oldMask);
-#endif
     Require(handle >= 0);
     Require(sceKernelWrite(handle, "abcdef", 6) == 6);
     Require(seek(handle, 2, 0) == 2);
@@ -891,9 +866,7 @@ static void TestFileHandles() {
     Require(handle == -1);
     close(handle);
     Require(handle == -1);
-#ifndef _WIN32
     Require((std::filesystem::status(root / std::filesystem::path(u8"é.bin")).permissions() & std::filesystem::perms::mask) == (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
-#endif
     handle = open(path, 0, true, false);
     Require(handle >= 0);
     char bytes[8]{};
@@ -927,18 +900,12 @@ static void TestFileHandles() {
     close(handle);
     Require(handle == -1);
     auto allPath = _ZN3WTF6String8fromUTF8EPKh(reinterpret_cast<const unsigned char*>("/nkwebkit-handles/all.bin"));
-#ifndef _WIN32
     const auto allMask = ::umask(0);
-#endif
     handle = open(allPath, 2, true, true);
-#ifndef _WIN32
     ::umask(allMask);
-#endif
     Require(handle >= 0);
     close(handle);
-#ifndef _WIN32
     Require((std::filesystem::status(root / "all.bin").permissions() & std::filesystem::perms::mask) == static_cast<std::filesystem::perms>(0666));
-#endif
     auto readPath = _ZN3WTF6String8fromUTF8EPKh(reinterpret_cast<const unsigned char*>("/nkwebkit-handles/read.bin"));
     handle = open(readPath, 0, false, true);
     Require(handle >= 0 && sceKernelRead(handle, bytes, sizeof(bytes)) == 0);
@@ -1060,31 +1027,17 @@ static std::string CaptureLog(void (*body)()) {
     std::filesystem::remove(path, error);
     std::fflush(stdout);
     std::fflush(stderr);
-#ifdef _WIN32
-    const int file = _open(path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY, 0600);
-    const int savedOut = _dup(1);
-    const int savedErr = _dup(2);
-    Require(file >= 0 && savedOut >= 0 && savedErr >= 0 && _dup2(file, 1) == 0 && _dup2(file, 2) == 0);
-#else
     const int file = open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
     const int savedOut = dup(1);
     const int savedErr = dup(2);
     Require(file >= 0 && savedOut >= 0 && savedErr >= 0 && dup2(file, 1) == 1 && dup2(file, 2) == 2);
-#endif
     body();
     std::fflush(stdout);
     std::fflush(stderr);
-#ifdef _WIN32
-    Require(_dup2(savedOut, 1) == 0 && _dup2(savedErr, 2) == 0);
-    _close(savedOut);
-    _close(savedErr);
-    _close(file);
-#else
     Require(dup2(savedOut, 1) == 1 && dup2(savedErr, 2) == 2);
     close(savedOut);
     close(savedErr);
     close(file);
-#endif
     std::ifstream input(path, std::ios::binary);
     std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     input.close();
@@ -1201,18 +1154,12 @@ static void TestMakeAllDirectories() {
     const auto guest = [](const char* text) {
         return _ZN3WTF6String8fromUTF8EPKh(reinterpret_cast<const unsigned char*>(text));
     };
-#ifndef _WIN32
     const auto oldMask = ::umask(0);
-#endif
     Require(make(guest("/nkwebkit-dirs/a/b/c")));
-#ifndef _WIN32
     ::umask(oldMask);
-#endif
     Require(std::filesystem::is_directory(root / "a" / "b" / "c"));
-#ifndef _WIN32
     Require((std::filesystem::status(root / "a" / "b").permissions() & std::filesystem::perms::mask) == std::filesystem::perms::owner_all);
     Require((std::filesystem::status(root / "a" / "b" / "c").permissions() & std::filesystem::perms::mask) == std::filesystem::perms::owner_all);
-#endif
     Require(make(guest("/nkwebkit-dirs/a/b/c")));
     Require(make(guest("/nkwebkit-dirs")));
     Require(make(guest("/nkwebkit-dirs/d/e/")));

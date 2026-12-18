@@ -12,12 +12,8 @@
 #include <cstring>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -153,44 +149,24 @@ struct GuardedPages {
     std::uint8_t* base = nullptr;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         pageSize = size > 0 ? static_cast<std::size_t>(size) : 4096u;
         void* mapped = mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<std::uint8_t*>(mapped);
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, 2 * pageSize);
-#endif
     }
 
     void SetPage(std::size_t index, bool read, bool write) {
         auto* page = base + index * pageSize;
-#ifdef _WIN32
-        DWORD protect = PAGE_NOACCESS;
-        if (read && write) protect = PAGE_READWRITE;
-        else if (read) protect = PAGE_READONLY;
-        DWORD previous = 0;
-        Require(VirtualProtect(page, pageSize, protect, &previous) != 0);
-#else
         int protect = PROT_NONE;
         if (read && write) protect = PROT_READ | PROT_WRITE;
         else if (read) protect = PROT_READ;
         Require(mprotect(page, pageSize, protect) == 0);
-#endif
     }
 };
 

@@ -9,15 +9,10 @@
 #include "prx/libkernel/Socket/include/SocketPoll.hpp"
 #include "prx/libkernel/Socket/include/SocketRuntime.hpp"
 #include "prx/libkernel/Equeue/Equeue.hpp"
-#ifdef _WIN32
-#include <ws2tcpip.h>
-#include <afunix.h>
-#else
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <sys/un.h>
-#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -44,11 +39,7 @@ static void Require(bool condition, std::source_location where = std::source_loc
 }
 
 static int NativeClose(curl_socket_t socket) {
-#ifdef _WIN32
-    return ::closesocket(socket);
-#else
     return ::close(socket);
-#endif
 }
 
 static std::vector<int> Descriptors() {
@@ -84,21 +75,13 @@ public:
         }
         Require(::bind(listener, reinterpret_cast<const sockaddr*>(&address), static_cast<int>(size)) == 0);
         Require(::listen(listener, 4) == 0);
-#ifdef _WIN32
-        int length = sizeof(address);
-#else
         socklen_t length = sizeof(address);
-#endif
         Require(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0);
         port = ntohs(ipv6 ? v6->sin6_port : v4->sin_port);
         worker = std::thread([this, keepAlive] {
             const auto peer = ::accept(listener, nullptr, nullptr);
             if (peer == CURL_SOCKET_BAD) return;
-#ifdef _WIN32
-            const DWORD timeout = 3000;
-#else
             const timeval timeout{3, 0};
-#endif
             Require(::setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) == 0);
             std::string request;
             char bytes[512];
@@ -115,11 +98,7 @@ public:
                 (keepAlive ? "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n") + Body;
             std::size_t sent = 0;
             while (sent < response.size()) {
-#ifdef _WIN32
-                const auto count = ::send(peer, response.data() + sent, static_cast<int>(response.size() - sent), 0);
-#else
                 const auto count = ::send(peer, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
-#endif
                 Require(count > 0);
                 sent += static_cast<std::size_t>(count);
             }
@@ -130,11 +109,7 @@ public:
     }
     ~Server() {
         ReleaseResponse();
-#ifdef _WIN32
-        ::shutdown(listener, SD_BOTH);
-#else
         ::shutdown(listener, SHUT_RDWR);
-#endif
         NativeClose(listener);
         worker.join();
     }
@@ -494,14 +469,12 @@ static void ErrorsAndExtraDescriptors() {
     guest_curl_waitfd invalid{99999, CURL_WAIT_POLLIN, 99};
     ready = 0;
     Require(curl_multi_wait_nid_postfix(multi, &invalid, 1, 100, &ready) == CURLM_OK && ready == 1 && invalid.revents == 0);
-#ifndef _WIN32
     int pipe[2];
     Require(pipe_nid_postfix(pipe) == 0);
     Require(write_nid_postfix(pipe[1], "p", 1) == 1);
     guest_curl_waitfd pipeWait{pipe[0], CURL_WAIT_POLLIN, 0};
     Require(curl_multi_poll_nid_postfix(multi, &pipeWait, 1, 100, &ready) == CURLM_OK && ready == 1 && (pipeWait.revents & CURL_WAIT_POLLIN));
     Require(close_nid_postfix(pipe[0]) == 0 && close_nid_postfix(pipe[1]) == 0);
-#endif
     Require(curl_multi_cleanup_nid_postfix(multi) == CURLM_OK);
     {
         Server server;
@@ -540,17 +513,12 @@ static void BorrowedLeaseIdentity() {
     Require(close_nid_postfix(reused) == 0);
     owner.reset();
     int type = 0;
-#ifdef _WIN32
-    int length = sizeof(type);
-#else
     socklen_t length = sizeof(type);
-#endif
     Require(::getsockopt(native, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type), &length) == 0 && type == SOCK_DGRAM);
     NativeClose(native);
     Require(Descriptors() == before);
 }
 
-#ifndef _WIN32
 static void BorrowedUnixReadiness() {
     const auto before = Descriptors();
     int pair[2];
@@ -572,7 +540,6 @@ static void BorrowedUnixReadiness() {
     NativeClose(pair[1]);
     Require(Descriptors() == before);
 }
-#endif
 
 static void UnixSocketGuestPath() {
     const auto before = Descriptors();
@@ -599,11 +566,7 @@ static void UnixSocketGuestPath() {
         const auto response = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(Body.size()) + "\r\nConnection: close\r\n\r\n" + Body;
         std::size_t sent = 0;
         while (sent < response.size()) {
-#ifdef _WIN32
-            const auto count = ::send(peer, response.data() + sent, static_cast<int>(response.size() - sent), 0);
-#else
             const auto count = ::send(peer, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
-#endif
             if (count <= 0) break;
             sent += static_cast<std::size_t>(count);
         }
@@ -614,11 +577,7 @@ static void UnixSocketGuestPath() {
     Require(curl_easy_setopt_nid_postfix(easy, CURLOPT_UNIX_SOCKET_PATH, guestPath.c_str()) == CURLE_OK);
     const auto result = static_cast<CURLcode>(curl_easy_perform_nid_postfix(easy));
     curl_easy_cleanup_nid_postfix(easy);
-#ifdef _WIN32
-    ::shutdown(listener, SD_BOTH);
-#else
     ::shutdown(listener, SHUT_RDWR);
-#endif
     NativeClose(listener);
     worker.join();
     std::filesystem::remove(hostPath);
@@ -792,9 +751,7 @@ int main() {
     ApplicationHeapInitialize_nid_no_patch(ApplicationEmptyProcessParameters_nid_no_patch());
     Require(curl_global_init_nid_postfix(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     BorrowedLeaseIdentity();
-#ifndef _WIN32
     BorrowedUnixReadiness();
-#endif
     SocketTransfer(true);
     SocketTransfer(false);
     FdsetTransfer();

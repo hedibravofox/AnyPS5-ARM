@@ -8,12 +8,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using Jsc::WtfAbi::ConversionResult;
 
@@ -264,14 +260,8 @@ void TestLatin1ToUtf8() {
 }
 
 void SetPageProtection(void* address, std::size_t size, bool readable, bool writable) {
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    const DWORD protect = !readable ? PAGE_NOACCESS : (writable ? PAGE_READWRITE : PAGE_READONLY);
-    Check(VirtualProtect(address, size, protect, &oldProtect) != 0, __LINE__);
-#else
     const int prot = !readable ? PROT_NONE : (writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
     Check(mprotect(address, size, prot) == 0, __LINE__);
-#endif
 }
 
 struct GuardedPages {
@@ -281,20 +271,6 @@ struct GuardedPages {
     void* boundary = nullptr;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        unmapped = VirtualAlloc(nullptr, pageSize, MEM_RESERVE, PAGE_NOACCESS);
-        Check(unmapped != nullptr, __LINE__);
-        readOnly = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Check(readOnly != nullptr, __LINE__);
-        std::memset(readOnly, 0, pageSize);
-        boundary = VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Check(boundary != nullptr, __LINE__);
-        std::memset(boundary, 0, pageSize * 2);
-        SetPageProtection(static_cast<std::byte*>(boundary) + pageSize, pageSize, false, false);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         unmapped = mmap(nullptr, pageSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Check(unmapped != MAP_FAILED, __LINE__);
@@ -305,19 +281,12 @@ struct GuardedPages {
         Check(boundary != MAP_FAILED, __LINE__);
         std::memset(boundary, 0, pageSize * 2);
         SetPageProtection(static_cast<std::byte*>(boundary) + pageSize, pageSize, false, false);
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(unmapped, 0, MEM_RELEASE);
-        VirtualFree(readOnly, 0, MEM_RELEASE);
-        VirtualFree(boundary, 0, MEM_RELEASE);
-#else
         munmap(unmapped, pageSize);
         munmap(readOnly, pageSize);
         munmap(boundary, pageSize * 2);
-#endif
     }
 };
 

@@ -12,11 +12,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -173,23 +169,14 @@ void TestGuestBacking() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        address_ = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
-        Require(address_ != nullptr);
-#else
         void* mapped = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         address_ = mapped;
-#endif
     }
     ~GuardedPage() {
         if (!address_)
             return;
-#ifdef _WIN32
-        VirtualFree(address_, 0, MEM_RELEASE);
-#else
         munmap(address_, 4096);
-#endif
     }
     template<typename T>
     T* As() const {

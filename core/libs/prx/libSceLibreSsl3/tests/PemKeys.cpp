@@ -20,18 +20,8 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -1512,47 +1502,25 @@ struct GuardedPage {
     std::size_t pageSize = 0;
 
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info {};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(base != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<unsigned char*>(mapped);
         Require(mprotect(base + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPage() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 2);
-#endif
     }
 
     unsigned char* Guard() const { return base + pageSize; }
 
     static void Protect(void* address, std::size_t bytes, bool readable, bool writable) {
-#ifdef _WIN32
-        DWORD mode = PAGE_NOACCESS;
-        if (readable && writable) mode = PAGE_READWRITE;
-        else if (readable) mode = PAGE_READONLY;
-        DWORD previous = 0;
-        Require(VirtualProtect(address, bytes, mode, &previous) != 0);
-#else
         int mode = PROT_NONE;
         if (readable) mode |= PROT_READ;
         if (writable) mode |= PROT_WRITE;
         Require(mprotect(address, bytes, mode) == 0);
-#endif
     }
 };
 

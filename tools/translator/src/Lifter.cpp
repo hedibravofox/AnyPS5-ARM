@@ -1149,6 +1149,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         builder.CreateCall(cpuidRuntime, {state});
         return;
     case X86_INS_UD2: case X86_INS_INT3: case X86_INS_HLT: case X86_INS_INT: case X86_INS_INT1: case X86_INS_INTO:
+    case X86_INS_STI: case X86_INS_CLI: case X86_INS_WBINVD: case X86_INS_INVD:
         Trap(trapRuntime, instruction.address);
         return;
     case X86_INS_STOSB: case X86_INS_STOSW: case X86_INS_STOSD: case X86_INS_STOSQ:

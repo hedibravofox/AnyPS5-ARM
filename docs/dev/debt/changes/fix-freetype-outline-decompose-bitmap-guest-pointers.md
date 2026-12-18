@@ -2,7 +2,7 @@
 
 ## change [FT_Outline_Get_Bitmap]
 
-- [FT_Outline_Get_Bitmap](../../../core/libs/prx/libSceFreeType/src/OutlineBitmap.cpp) (libSceFreeType) - console signature and errors are unverified; the adapter follows bundled [FreeType 2.13.3](https://github.com/freetype/freetype/blob/42608f77f20749dd6ddc9e0536788eaad70ea4b5/src/base/ftoutln.c) on a native copy of the guest outline and renders into the guest bitmap buffer in place. Records and arrays are read through checked guest copies; an unreadable bitmap record returns the null-bitmap error, an unreadable outline record or array the null-outline error, and a buffer whose `|pitch| * rows` bytes are not all writable `Invalid_Argument`; the console's response is unmeasured. A guest coordinate outside the host `FT_Pos` range throws on Windows, where the native type is 32 bits
+- [FT_Outline_Get_Bitmap](../../../core/libs/prx/libSceFreeType/src/OutlineBitmap.cpp) (libSceFreeType) - console signature and errors are unverified; the adapter follows bundled [FreeType 2.13.3](https://github.com/freetype/freetype/blob/42608f77f20749dd6ddc9e0536788eaad70ea4b5/src/base/ftoutln.c) on a native copy of the guest outline and renders into the guest bitmap buffer in place. Records and arrays are read through checked guest copies; an unreadable bitmap record returns the null-bitmap error, an unreadable outline record or array the null-outline error, and a buffer whose `|pitch| * rows` bytes are not all writable `Invalid_Argument`; the console's response is unmeasured
 
 ## change [FT_Outline_Decompose]
 

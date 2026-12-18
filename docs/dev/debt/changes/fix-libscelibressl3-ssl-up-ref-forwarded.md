@@ -2,7 +2,7 @@
 
 ## change [SSL_CTX_up_ref]
 
-- [SSL_CTX_up_ref](../../../core/libs/prx/libSceLibreSsl3/src/Key.cpp) - the console layout is unverified. The counter is at offset 32 of the 120-byte `SSL_CTX` that libSceLibreSsl's `SSL_CTX_new` allocates and its `SSL_CTX_free` releases, which libSceLibreSsl3 importers reach by dependency lookup on Linux and macOS and parent export forwarding on Windows, so it is not at the [LibreSSL 4.0.0](https://github.com/libressl/openbsd/blob/ce488b78e0bd994780569df718596b9776ff681a/src/lib/libssl/ssl_local.h#L665-L678) offset 40. Atomic retain replaces internal locking, on the counter `SSL_CTX_free` decrements atomically. Null context and signed-counter overflow, undefined upstream, throw without mutation. Closes when: the layout is measured on the firmware module.
+- [SSL_CTX_up_ref](../../../core/libs/prx/libSceLibreSsl3/src/Key.cpp) - the console layout is unverified. The counter is at offset 32 of the 120-byte `SSL_CTX` that libSceLibreSsl's `SSL_CTX_new` allocates and its `SSL_CTX_free` releases, which libSceLibreSsl3 importers reach by dependency lookup, so it is not at the [LibreSSL 4.0.0](https://github.com/libressl/openbsd/blob/ce488b78e0bd994780569df718596b9776ff681a/src/lib/libssl/ssl_local.h#L665-L678) offset 40. Atomic retain replaces internal locking, on the counter `SSL_CTX_free` decrements atomically. Null context and signed-counter overflow, undefined upstream, throw without mutation. Closes when: the layout is measured on the firmware module.
 
 ## change [SSL and SSL_SESSION retains, SSL_CTX version bounds and SSL_get_client_random]
 

@@ -2,7 +2,7 @@
 
 ## change [Committed reads of released pages]
 
-- [Committed reads of released pages](../../../core/libs/prx/libSceAgcDriver/Execution/src/GuestMemory.cpp) (libSceAgcDriver) - `ReadCommitted`, `EqualsCommitted` and `EqualsCommittedDigests` find the readable pages of a range first and read them afterwards. On Windows they read through `ReadProcessMemory`, so a page released in between reads as zero and is left out of the comparison instead of faulting: Demon's Souls (PPSA01342) samples a texture at 0x38400 of 352 MiB while it loads the tutorial level, a range that holds no guest allocation and on Windows covers host heap pages other threads release, which stopped it with an access violation. A texture outside every registered guest allocation still takes the host bytes found there, as it did before; what the console returns for it is not measured. On Linux the pages are read directly, so a page released between the check and the read still faults.
+- [Committed reads of released pages](../../../core/libs/prx/libSceAgcDriver/Execution/src/GuestMemory.cpp) (libSceAgcDriver) - `ReadCommitted`, `EqualsCommitted` and `EqualsCommittedDigests` find the readable pages of a range first and read them afterwards, directly, so a page released between the check and the read faults. A texture outside every registered guest allocation takes the host bytes found there; what the console returns for it is not measured.
 
 ## add Functional
 

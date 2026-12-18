@@ -5613,6 +5613,11 @@ void Recorder::Sync() {
     if (failure) std::rethrow_exception(failure);
 }
 
+void Recorder::AwaitReleases() {
+    ReleaseDeferredKeeps();
+    while (deferredPending.load(std::memory_order_acquire) != 0) std::this_thread::yield();
+}
+
 void Recorder::FlushDeferredReleases() {
     holdKept.clear();
     ReleaseDeferredKeeps();

@@ -15,11 +15,7 @@
 static void Require(bool value) { if (!value) std::abort(); }
 
 static void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 template<typename TFunction>

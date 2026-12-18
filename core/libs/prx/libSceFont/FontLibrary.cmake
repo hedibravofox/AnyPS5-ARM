@@ -21,5 +21,4 @@ function(add_sce_font_library target)
             CXX_VISIBILITY_PRESET hidden
             VISIBILITY_INLINES_HIDDEN ON
     )
-    configure_windows_unwind(${target})
 endfunction()

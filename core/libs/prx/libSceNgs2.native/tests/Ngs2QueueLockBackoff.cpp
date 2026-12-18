@@ -87,17 +87,12 @@ int main() {
     for (const double latency : latencies) std::printf("queue lock wake latency %.3f ms\n", latency);
     std::sort(latencies.begin(), latencies.end());
     const double median = latencies[latencies.size() / 2];
-#ifdef _WIN32
-    // Windows sleeps with PreciseSleepUs, so the 1 ms step must hold as written.
-    const double limit = 4.0;
-#else
     // Elsewhere the step is std::this_thread::sleep_for, which a loaded host (a shared CI
     // runner, Rosetta) can stretch well past 1 ms. Allow what a 1 ms sleep takes here.
     std::sort(sleeps.begin(), sleeps.end());
     const double hostSleep = sleeps[sleeps.size() / 2];
     std::printf("1 ms host sleep median %.3f ms\n", hostSleep);
     const double limit = std::max(4.0, hostSleep + 3.0);
-#endif
     std::printf("median %.3f ms (limit <= %.3f ms, longest backoff step 1 ms)\n", median, limit);
     std::fflush(stdout);
     Require(median <= limit);

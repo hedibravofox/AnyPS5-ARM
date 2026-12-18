@@ -17,12 +17,8 @@ void Require(bool condition, const char* message) {
 }
 
 void SetEnvironment(const char* value) {
-#ifdef _WIN32
-    _putenv_s("ANYPS5_RUMBLE", value == nullptr ? "" : value);
-#else
     if (value == nullptr) unsetenv("ANYPS5_RUMBLE");
     else setenv("ANYPS5_RUMBLE", value, 1);
-#endif
 }
 
 unsigned ReferenceScale(unsigned amplitude, unsigned percent) {

@@ -1185,13 +1185,8 @@ std::int32_t APS5_VABI sceAudioPropagationSourceRender(AudioPropagationHandle sy
 int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, ...) {
     require(category < 2, __func__);
 
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, format);
-#else
     std::va_list arguments;
     va_start(arguments, format);
-#endif
 
     ReportInfo info{};
     info.size = sizeof(info);
@@ -1229,11 +1224,7 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
         ReportInfo handlerInfo = info;
         invocation.handler(&handlerInfo, invocation.userData);
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(arguments);
-#else
     va_end(arguments);
-#endif
     return 0;
 }
 

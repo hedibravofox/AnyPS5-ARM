@@ -9,12 +9,8 @@
 #include <cstring>
 #include <source_location>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -39,16 +35,6 @@ void Require(bool value, std::source_location location = std::source_location::c
 }
 
 unsigned char* MapGuardedPage(std::size_t& pageSize) {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    pageSize = info.dwPageSize;
-    auto* pages = static_cast<unsigned char*>(
-        VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previousProtection;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &previousProtection) != 0);
-#else
     const long page = sysconf(_SC_PAGESIZE);
     Require(page > 0);
     pageSize = static_cast<std::size_t>(page);
@@ -56,17 +42,12 @@ unsigned char* MapGuardedPage(std::size_t& pageSize) {
         mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     return pages + pageSize;
 }
 
 void UnmapGuardedPage(unsigned char* boundary, std::size_t pageSize) {
     auto* const pages = boundary - pageSize;
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 2 * pageSize) == 0);
-#endif
 }
 
 void CheckTimestampAcrossGuardPage() {

@@ -16,11 +16,7 @@
 #include <unordered_map>
 #include "prx/libc/include/General.hpp"
 
-#ifdef _WIN32
-#include <vector>
-#include <windows.h>
-#include <winternl.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -97,103 +93,9 @@ void* openHostModule(const char* name) {
     return dlopen_nid_postfix(relative.c_str(), kRtldNow);
 }
 
-#ifdef _WIN32
-struct ImageRegion {
-    std::uint64_t end = 0;
-    std::uintptr_t image = 0;
-    DWORD stamp = 0;
-    DWORD size = 0;
-    std::string name;
-};
-
-std::mutex gRegionsMutex;
-std::map<std::uint64_t, ImageRegion> gRegions;
-
-bool imageIdentity(std::uintptr_t image, DWORD& stamp, DWORD& size) {
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
-    stamp = nt->FileHeader.TimeDateStamp;
-    size = nt->OptionalHeader.SizeOfImage;
-    return true;
-}
-
-std::uintptr_t loaderImage(std::uint64_t addr) {
-    PVOID image = nullptr;
-    if (RtlPcToFileHeader(reinterpret_cast<PVOID>(addr), &image) == nullptr) return 0;
-    return reinterpret_cast<std::uintptr_t>(image);
-}
-
-std::string mappedFileName(const void* address) {
-    using QueryFunction = LONG(NTAPI*)(HANDLE, PVOID, int, PVOID, SIZE_T, SIZE_T*);
-    static const auto query = reinterpret_cast<QueryFunction>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryVirtualMemory")));
-    if (query == nullptr) throw std::runtime_error("sceSysmoduleGetModuleInfoForUnwind: ntdll.dll has no NtQueryVirtualMemory");
-    constexpr int memoryMappedFilenameInformation = 2;
-    std::vector<std::uint64_t> buffer((sizeof(UNICODE_STRING) + 32768 * sizeof(wchar_t)) / sizeof(std::uint64_t) + 1);
-    if (query(GetCurrentProcess(), const_cast<void*>(address), memoryMappedFilenameInformation, buffer.data(), buffer.size() * sizeof(std::uint64_t), nullptr) < 0) return {};
-    const auto* name = reinterpret_cast<const UNICODE_STRING*>(buffer.data());
-    const int characters = name->Length / sizeof(wchar_t);
-    if (characters == 0) return {};
-    const int bytes = WideCharToMultiByte(CP_ACP, 0, name->Buffer, characters, nullptr, 0, nullptr, nullptr);
-    std::string result(static_cast<std::size_t>(bytes), '\0');
-    if (bytes == 0 || WideCharToMultiByte(CP_ACP, 0, name->Buffer, characters, result.data(), bytes, nullptr, nullptr) != bytes) return {};
-    return result;
-}
-
-void writeUnwindRegion(std::uint64_t begin, std::uint64_t size, const std::string& name, ModuleInfoForUnwind* info) {
-    info->st_size = sizeof(ModuleInfoForUnwind);
-    info->eh_frame_hdr_addr = 0;
-    info->eh_frame_addr = 0;
-    info->eh_frame_size = 0;
-    info->seg0_addr = begin;
-    info->seg0_size = size;
-    std::strncpy(info->name, name.c_str(), sizeof(info->name) - 1);
-    info->name[sizeof(info->name) - 1] = '\0';
-}
-
-bool fillCachedImageRegion(std::uint64_t addr, std::uintptr_t image, ModuleInfoForUnwind* info) {
-    std::lock_guard lock(gRegionsMutex);
-    auto found = gRegions.upper_bound(addr);
-    if (found == gRegions.begin()) return false;
-    --found;
-    const auto& region = found->second;
-    if (addr >= region.end) return false;
-    DWORD stamp = 0;
-    DWORD size = 0;
-    if (region.image != image || !imageIdentity(image, stamp, size) || stamp != region.stamp || size != region.size) {
-        gRegions.erase(found);
-        return false;
-    }
-    constexpr std::uint64_t page = 4096;
-    const std::uint64_t begin = addr & ~(page - 1);
-    writeUnwindRegion(begin, region.end - begin, region.name, info);
-    return true;
-}
-#endif
 
 bool fillModuleInfoForUnwind(std::uint64_t addr, int flags, ModuleInfoForUnwind* info) {
-#ifdef _WIN32
-    (void)flags;
-    const auto image = loaderImage(addr);
-    if (image != 0 && fillCachedImageRegion(addr, image, info)) return true;
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (!VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi))) {
-        return false;
-    }
-    const auto path = mappedFileName(mbi.BaseAddress);
-    const auto begin = reinterpret_cast<std::uint64_t>(mbi.BaseAddress);
-    writeUnwindRegion(begin, mbi.RegionSize, path, info);
-    ImageRegion region;
-    if (mbi.Type == MEM_IMAGE && image != 0 && imageIdentity(image, region.stamp, region.size) && begin >= image && begin + mbi.RegionSize <= image + region.size) {
-        region.end = begin + mbi.RegionSize;
-        region.image = image;
-        region.name = path;
-        std::lock_guard lock(gRegionsMutex);
-        gRegions.insert_or_assign(begin, std::move(region));
-    }
-    return true;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     mach_vm_address_t region = addr;
     mach_vm_size_t size = 0;
     vm_region_basic_info_data_64_t host{};

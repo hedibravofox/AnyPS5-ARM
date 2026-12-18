@@ -21,11 +21,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -96,23 +92,13 @@ public:
         std::fflush(stderr);
         file = TemporaryFile::Open();
         check(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        check(saved >= 0 && _dup2(_fileno(file), _fileno(stderr)) == 0, "cannot capture stderr");
-#else
         saved = dup(fileno(stderr));
         check(saved >= 0 && dup2(fileno(file), fileno(stderr)) == fileno(stderr), "cannot capture stderr");
-#endif
     }
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];

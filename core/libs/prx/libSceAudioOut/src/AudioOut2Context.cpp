@@ -314,15 +314,7 @@ static Clock::time_point WaitForRoom(AudioOut2Context& context, std::unique_lock
     auto now = Now(context);
     const auto waitStart = now;
     while (QueueLevel(context, now) >= context.queueDepth && now - waitStart <= FULL_WAIT_TIMEOUT) {
-#ifdef _WIN32
-        const bool timerOnly = context.device != 0;
-#endif
         lock.unlock();
-#ifdef _WIN32
-        if (timerOnly) {
-            PreciseSleepWaitableTimerWithHandle(PreciseWaitThreadTimer(), stepUs * 10ULL);
-        } else
-#endif
         {
             PreciseSleepUs(stepUs);
         }

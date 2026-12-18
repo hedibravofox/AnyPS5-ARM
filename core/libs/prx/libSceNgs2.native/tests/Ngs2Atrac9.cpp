@@ -14,15 +14,8 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static constexpr std::uint32_t Config = 0xFE7007F0;
 static constexpr std::uint32_t SuperframeBytes = 256;
@@ -462,20 +455,11 @@ static void TestMalformedLoops() {
 }
 
 static std::uint8_t* SuperframeBeforeGuardPage() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* region = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    DWORD previous = 0;
-    Require(region != nullptr && VirtualProtect(region + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapping = mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED);
     auto* region = static_cast<std::uint8_t*>(mapping);
     Require(mprotect(region + page, page, PROT_NONE) == 0);
-#endif
     auto* superframe = region + page - SuperframeBytes;
     std::mt19937 random(50);
     for (std::uint32_t i = 0; i < SuperframeBytes; i++) superframe[i] = static_cast<std::uint8_t>(random());

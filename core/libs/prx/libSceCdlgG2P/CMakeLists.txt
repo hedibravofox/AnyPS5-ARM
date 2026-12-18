@@ -1,6 +1,5 @@
 add_library(libSceCdlgG2P SHARED EXCLUDE_FROM_ALL Export.cpp)
 target_include_directories(libSceCdlgG2P PRIVATE ${LIBS_INCLUDE_DIR})
-configure_windows_unwind(libSceCdlgG2P)
 target_link_libraries(libSceCdlgG2P PRIVATE libSceUserService)
 
 if(BUILD_TESTING)
@@ -8,8 +7,4 @@ if(BUILD_TESTING)
     target_include_directories(guest_g2p_dialog_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_g2p_dialog_tests PRIVATE libSceCdlgG2P libSceUserService)
     add_test(NAME guest_g2p_dialog COMMAND guest_g2p_dialog_tests)
-    if(WIN32)
-        set_tests_properties(guest_g2p_dialog PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libSceCdlgG2P>")
-    endif()
 endif()

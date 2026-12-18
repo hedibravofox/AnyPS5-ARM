@@ -15,15 +15,8 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using Response = std::array<float, 12>;
 
@@ -331,20 +324,11 @@ static void TestTailIsNotFlushed() {
 }
 
 static void TestShortHeaderIsNotReadPastItsSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* region = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    DWORD previous = 0;
-    Require(region != nullptr && VirtualProtect(region + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapping = mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED);
     auto* region = static_cast<std::uint8_t*>(mapping);
     Require(mprotect(region + page, page, PROT_NONE) == 0);
-#endif
     auto* header = reinterpret_cast<Ngs2VoiceParamHeader*>(region + page - sizeof(Ngs2VoiceParamHeader));
     *header = {sizeof(Ngs2VoiceParamHeader), 0, SCE_NGS2_SAMPLER_VOICE_PARAM_FILTER};
     const auto pcm = Impulse(Grain);

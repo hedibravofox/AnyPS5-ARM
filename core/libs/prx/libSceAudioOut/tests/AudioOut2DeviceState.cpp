@@ -32,19 +32,11 @@ std::uint32_t Format(std::uint32_t channels, std::uint32_t type) {
 }
 
 void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 void UnsetEnvironment(const char* name) {
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
     unsetenv(name);
-#endif
 }
 
 AudioOut2PortState StateOfPort(AudioOut2ContextHandle context, std::uint32_t format) {

@@ -10,30 +10,18 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 constexpr std::size_t testPageSize = 4096;
 
 void* AllocatePage(bool readable) {
-#ifdef _WIN32
-    return VirtualAlloc(nullptr, testPageSize, MEM_COMMIT | MEM_RESERVE, readable ? PAGE_READONLY : PAGE_NOACCESS);
-#else
     void* page = mmap(nullptr, testPageSize, readable ? PROT_READ : PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return page == MAP_FAILED ? nullptr : page;
-#endif
 }
 
 void FreePage(void* page) {
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, testPageSize);
-#endif
 }
 
 
@@ -44,11 +32,7 @@ static void Require(bool value, const char* message) {
 }
 
 static void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 namespace {

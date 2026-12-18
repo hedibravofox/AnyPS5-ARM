@@ -13,11 +13,9 @@ if(BUILD_TESTING)
     add_test_executable(guest_avplayer_tests ${LIBS_INCLUDE_DIR}/tests/GuestAvPlayer.cpp)
     target_include_directories(guest_avplayer_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_avplayer_tests PRIVATE libSceAvPlayer libc)
-    configure_windows_unwind(guest_avplayer_tests)
     add_test_executable(guest_avplayer_trick_speed_tests ${LIBS_INCLUDE_DIR}/tests/GuestAvPlayerTrickSpeed.cpp)
     target_include_directories(guest_avplayer_trick_speed_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_avplayer_trick_speed_tests PRIVATE libSceAvPlayer libc)
-    configure_windows_unwind(guest_avplayer_trick_speed_tests)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/guest_avplayer_trick_speed)
     add_test(NAME guest_avplayer_trick_speed COMMAND guest_avplayer_trick_speed_tests)
     set_tests_properties(guest_avplayer_trick_speed PROPERTIES
@@ -39,7 +37,6 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/src/HttpStream.cpp)
         target_include_directories(avplayer_http_transport_tests PRIVATE ${LIBS_INCLUDE_DIR})
         target_link_libraries(avplayer_http_transport_tests PRIVATE ffmpeg libSceHttp libc)
-        configure_windows_unwind(avplayer_http_transport_tests)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/guest_avplayer_http)
         add_test(NAME guest_avplayer_http COMMAND ${Python3_EXECUTABLE}
             ${LIBS_INCLUDE_DIR}/tests/AvPlayerHttpServer.py $<TARGET_FILE:guest_avplayer_tests>)
@@ -55,23 +52,13 @@ if(BUILD_TESTING)
             # libraries in dyld, before the test does anything: the runner ran out of these timeouts.
             set_tests_properties(guest_avplayer_http avplayer_http_transport PROPERTIES TIMEOUT 90)
         endif()
-        if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test_executable(avplayer_http_patched_modules_tests ${LIBS_INCLUDE_DIR}/tests/AvPlayerHttpModules.cpp)
             target_link_libraries(avplayer_http_patched_modules_tests PRIVATE ${CMAKE_DL_LIBS})
-            configure_windows_unwind(avplayer_http_patched_modules_tests)
-            if(MINGW)
-                target_compile_options(avplayer_http_patched_modules_tests PRIVATE -fasynchronous-unwind-tables)
-            endif()
             add_custom_target(avplayer_http_patched_closure)
             add_dependencies(avplayer_http_patched_closure
                 libc libkernel libkernel_sys libSceLibcInternal libSceHttp libSceAvPlayer libSceAvPlayer.native nid_patcher)
             set(httpPatchedAllocatorArguments)
-            if(WIN32 AND TARGET mimalloc)
-                add_dependencies(avplayer_http_patched_closure mimalloc pe_import_first)
-                set(httpPatchedAllocatorArguments
-                    -DALLOCATOR=$<TARGET_FILE:mimalloc>
-                    -DIMPORT_FIRST=$<TARGET_FILE:pe_import_first>)
-            endif()
             add_dependencies(avplayer_http_patched_modules_tests avplayer_http_patched_closure
                 guest_http_client_tests guest_avplayer_tests nid_patcher)
             add_test(NAME avplayer_http_patched_modules COMMAND ${CMAKE_COMMAND}
@@ -92,11 +79,6 @@ if(BUILD_TESTING)
                 -- "$<TARGET_FILE:avplayer_http_patched_modules_tests>"
                 "$<TARGET_FILE:guest_http_client_tests>" "$<TARGET_FILE:guest_avplayer_tests>")
             set_tests_properties(avplayer_http_patched_modules PROPERTIES TIMEOUT 60)
-            if(MINGW)
-                get_filename_component(httpPatchedRuntimeDirectory "${CMAKE_CXX_COMPILER}" DIRECTORY)
-                set_tests_properties(avplayer_http_patched_modules PROPERTIES
-                    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${httpPatchedRuntimeDirectory}")
-            endif()
         endif()
     endif()
     set_tests_properties(guest_avplayer_paused_first_video PROPERTIES
@@ -109,18 +91,4 @@ if(BUILD_TESTING)
     set_tests_properties(guest_avplayer_callback_close PROPERTIES
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/guest_avplayer
         TIMEOUT 20 RUN_SERIAL TRUE)
-    if(WIN32)
-        if(TEST guest_avplayer_http)
-            set_tests_properties(guest_avplayer_http avplayer_http_transport PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libSceAvPlayer>")
-        endif()
-        set_tests_properties(guest_avplayer_buffer_wait_accuracy guest_avplayer PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libSceAvPlayer>")
-        set_tests_properties(guest_avplayer_paused_first_video PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libSceAvPlayer>")
-        set_tests_properties(guest_avplayer_trick_speed PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libSceAvPlayer>")
-        set_tests_properties(guest_avplayer_callback_close PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libSceAvPlayer>")
-    endif()
 endif()

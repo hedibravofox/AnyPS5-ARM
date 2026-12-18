@@ -118,6 +118,12 @@ extern "C" bool LibcCaptureGuestCaller(std::uintptr_t* registers) {
     return capture != nullptr && capture(reinterpret_cast<std::uint64_t*>(registers));
 }
 
+extern "C" bool LibcStepGuestHostFrame(std::uintptr_t* registers) {
+    using Step = bool (*)(std::uint64_t*);
+    static const auto step = reinterpret_cast<Step>(dlsym(RTLD_DEFAULT, "aps5_guest_unwind_host_frame"));
+    return step == nullptr || step(reinterpret_cast<std::uint64_t*>(registers));
+}
+
 void LibcCaptureRegisters(std::uintptr_t*) { std::abort(); }
 
 [[noreturn]] void LibcRestoreRegisters(const std::uintptr_t* registers) {

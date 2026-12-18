@@ -25,12 +25,12 @@ import pad_input
 import pad_timeline
 import unwrap_self
 from audit_dump import comparison_path
-from package_release import native_auxiliary_runtimes, windows_runtime
+from package_release import native_auxiliary_runtimes
 OUTCOMES = ("relink-failed", "crashed", "exited", "stalled", "frame-unreadable", "blank", "rendering")
 TITLE_ID = re.compile(r"[A-Z]{4}[0-9]{5}")
 TITLE_FIELDS = {"relink": list, "fixed_base": str, "executables": list, "seconds": int, "env": dict, "pad": dict, "files": dict, "smoke": bool}
 FILE_ROOTS = ("app0", "data", "download0")
-FIXED_BASE_FLAGS = {"windows": "--windows-fixed-base", "linux": "--linux-fixed-base", "macos": "--macos-fixed-base"}
+FIXED_BASE_FLAGS = {"linux": "--linux-fixed-base", "macos": "--macos-fixed-base"}
 PAD_FIELDS = {"events", "after_s", "repeat", "gap_ms"}
 PAD_AFTER_SECONDS = 5
 REPORT_FILE = "anyps5-report.json"
@@ -212,8 +212,7 @@ def host_is_intel():
 
 
 def relink_args(entry, platform, intel_host=False):
-    args = ["--windows"] if platform == "windows" else []
-    args += entry.get("relink", [])
+    args = list(entry.get("relink", []))
     if platform == "macos" and "--macos" not in args:
         args.insert(0, "--macos")
     if not any(flag in args for flag in ("--to-intel", "--to-rosetta", "--to-avx")):
@@ -977,13 +976,6 @@ def validate_layout(args, found, ids, titles, source, platform, packages=None):
                     pending.append((path, package))
     trees.extend(build_trees)
     files.extend(native_auxiliary_runtimes(platform, args.build))
-    if platform == "windows":
-        try:
-            runtime = windows_runtime(args.build)
-        except RuntimeError:
-            pass
-        else:
-            files.extend(runtime / name for name in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"))
     directory_inputs = [(path, path_locations(path)) for path in trees]
     file_inputs = [(path, path_locations(path)) for path in files]
     containing_inputs = [(path, path_locations(path)) for path in (args.build, source, ROOT)]
@@ -1041,8 +1033,8 @@ def prepare(title_id, found, entry, platform, build, work):
     stage_inputs(package, entry, source)
     kept = staged_folders(source)
     others = stage_other_modules(package, entry, source, kept)
-    executable = work / (title_id + (".exe" if platform == "windows" else ""))
-    relinker = build / "core/relinker" / ("relinker.exe" if platform == "windows" else "relinker")
+    executable = work / title_id
+    relinker = build / "core/relinker" / "relinker"
     log_path = work / "relink.log"
     with log_path.open("w", encoding="utf-8") as log:
         relinked = subprocess.run([str(relinker), *relink_args(entry, platform, host_is_intel()), str(source / "eboot.elf"), str(executable)],
@@ -1067,10 +1059,6 @@ def prepare(title_id, found, entry, platform, build, work):
     libs.mkdir()
     for library in sorted((build / "core/libs/libs").glob("*.prx")) + native_auxiliary_runtimes(platform, build):
         link_file(library, libs / library.name)
-    if platform == "windows":
-        runtime = windows_runtime(build)
-        for name in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
-            link_file(runtime / name, libs / name)
     return executable
 
 
@@ -1634,7 +1622,7 @@ def run_cli(argv, capture_resources):
             validate_comparison(previous)
     except (OSError, ValueError) as error:
         parser.error(f"--compare: {error}")
-    platform = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
+    platform = "macos" if sys.platform == "darwin" else "linux"
     try:
         titles = load_titles(args.titles)
     except (OSError, ValueError) as error:

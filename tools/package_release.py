@@ -34,23 +34,6 @@ def resolve_release_path(path):
     return resolved
 
 
-def windows_runtime(build):
-    cache = build / "CMakeCache.txt"
-    if not cache.is_file():
-        raise RuntimeError(f"Missing CMakeCache.txt in build directory: {build}")
-    for line in cache.read_text(encoding="utf-8-sig").split("\n"):
-        if line.startswith("CMAKE_CXX_COMPILER:"):
-            compiler = line.partition("=")[2]
-            if compiler and not compiler.endswith("-NOTFOUND"):
-                if Path(compiler).parent == Path("."):
-                    found = shutil.which(compiler)
-                    if not found:
-                        raise RuntimeError(f"CMAKE_CXX_COMPILER {compiler} in {cache} is not on PATH")
-                    compiler = os.path.abspath(found)
-                return Path(compiler).parent
-    raise RuntimeError(f"CMAKE_CXX_COMPILER is not configured in {cache}")
-
-
 def cmake_option(build, name):
     cache = build / "CMakeCache.txt"
     if not cache.is_file():
@@ -63,7 +46,7 @@ def cmake_option(build, name):
 def tracy_runtime(platform, build):
     if not cmake_option(build, "APS5_ENABLE_TRACY"):
         return []
-    pattern = {"windows": "libTracyClient.dll", "linux": "libTracyClient.so.*", "macos": "libTracyClient.*.dylib"}[platform]
+    pattern = {"linux": "libTracyClient.so.*", "macos": "libTracyClient.*.dylib"}[platform]
     directory = build / "core/libs/libs"
     clients = sorted(directory.glob(pattern))
     if len(clients) != 1 or not clients[0].is_file() or clients[0].stat().st_size == 0:
@@ -72,7 +55,7 @@ def tracy_runtime(platform, build):
 
 
 def native_auxiliary_runtimes(platform, build):
-    names = {"linux": ("libmimalloc.so",), "windows": ("mimalloc.dll", "mimalloc-redirect.dll"), "macos": ("libmimalloc.dylib",)}[platform]
+    names = {"linux": ("libmimalloc.so",), "macos": ("libmimalloc.dylib",)}[platform]
     if platform == "linux" and any(cmake_option(build, name) for name in ("ANYPS5_ENABLE_ASAN", "ANYPS5_ENABLE_TSAN")):
         names = ()
     return [build / "core/libs/libs" / name for name in names] + tracy_runtime(platform, build)
@@ -155,7 +138,6 @@ def package(platform, build, output, version):
     missing = expected - {library.name for library in libraries}
     if missing:
         raise RuntimeError(f"Missing patched libraries: {', '.join(sorted(missing))}")
-    executable = "relinker.exe" if platform == "windows" else "relinker"
     files = [library for library in libraries if library.name in expected]
     licenses = []
     if "libharfbuzz.prx" in expected:
@@ -187,9 +169,6 @@ def package(platform, build, output, version):
     if "libfontconfig.prx" in expected:
         licenses.append((ROOT / "3rdparty/fontconfig/COPYING", "libs/licenses/fontconfig.txt"))
         licenses.append((ROOT / "core/libs/prx/libfontconfig/Unicode-LICENSE.txt", "libs/licenses/fontconfig-unicode.txt"))
-    if platform == "windows":
-        runtime = windows_runtime(build)
-        files.extend(runtime / name for name in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"))
     licenses.append((ROOT / "3rdparty/mimalloc/LICENSE", "libs/licenses/mimalloc.txt"))
     if expected & {"libSceAjm.native.prx", "libSceAudiodec.prx", "libSceAvPlayer.prx", "libSceVdecCore.prx", "libSceVideodec2.prx"}:
         ffmpeg_manifest = build / "release-ffmpeg-notices.txt"
@@ -202,22 +181,7 @@ def package(platform, build, output, version):
     files.extend(native_auxiliary_runtimes(platform, build))
     unpatched = [(build / "core/libs/libs/unpatched" / name, "libs/" + name) for name in sorted(expected)]
     unpatched.extend((file, "libs/" + file.name) for file in files if file.suffix != ".prx")
-    if platform == "windows":
-        manifest = build / "core/libs/release-implibs.txt"
-        imports = {}
-        directory = (build / "core/libs/libs/implib").resolve()
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            name, separator, value = line.partition("=")
-            if not separator or not value or name in imports:
-                raise RuntimeError(f"Invalid import library manifest: {manifest}")
-            path = Path(value)
-            if not path.is_absolute() or path.resolve().parent != directory or path.suffix != ".a":
-                raise RuntimeError(f"Invalid import library path: {value}")
-            imports[name] = path
-        if set(imports) != {Path(name).stem for name in expected} or len({path.name for path in imports.values()}) != len(imports):
-            raise RuntimeError("Import library manifest does not match release libraries")
-        unpatched.extend((imports[name], "libs/implib/" + imports[name].name) for name in sorted(imports))
-    binary = build / "core/relinker" / executable
+    binary = build / "core/relinker/relinker"
     needs_freetype_notices = bool(expected & {"libharfbuzz.prx", "libSceFreeType.prx", "libSceFreeTypeOt.prx", "libSceFontFt.prx"})
     if needs_freetype_notices:
         for source, name in (("LICENSE.TXT", "freetype-licenses.txt"), ("docs/FTL.TXT", "freetype-ftl.txt"), ("src/bdf/README", "freetype-bdf.txt"), ("src/pcf/README", "freetype-pcf.txt")):
@@ -225,7 +189,7 @@ def package(platform, build, output, version):
     for file in [*files, binary, *(source for source, _ in licenses), *(source for source, _ in unpatched)]:
         if not file.is_file() or file.stat().st_size == 0:
             raise RuntimeError(f"Missing or empty release file: {file}")
-    asset = f"relinker-{version}.exe" if platform == "windows" else f"relinker-{version}"
+    asset = f"relinker-{version}"
     archives = {
         f"prx-{platform}-{version}": [(file, "libs/" + file.name) for file in files],
         f"prx-{platform}-unpatched-{version}": unpatched,
@@ -235,12 +199,6 @@ def package(platform, build, output, version):
         destination = output / name
         if destination.exists() and not destination.is_file():
             raise RuntimeError(f"Release destination is not a file: {destination}")
-        if os.name == "nt" and os.path.lexists(destination):
-            attributes = destination.lstat().st_file_attributes
-            if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
-                raise RuntimeError(f"Release destination is not a file: {destination}")
-            if attributes & stat.FILE_ATTRIBUTE_READONLY:
-                raise RuntimeError(f"Release destination is read-only: {destination}")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".release-", dir=output) as temporary:
         staging = Path(temporary)
@@ -327,7 +285,7 @@ def main(argv=None):
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(epilog="Set SOURCE_DATE_EPOCH to reproduce archive metadata for native, web and header packages.")
-    parser.add_argument("--platform", choices=("linux", "windows", "web", "headers"))
+    parser.add_argument("--platform", choices=("linux", "web", "headers"))
     parser.add_argument("--build", type=Path)
     parser.add_argument("--version")
     parser.add_argument("--revision")

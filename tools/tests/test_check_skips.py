@@ -70,14 +70,14 @@ class SkipJsonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "result.xml"
             report.write_text('<testsuite><testcase name="agc_missing"><skipped message="unknown"/></testcase><testcase name="window"><skipped message="no display"/></testcase><testcase name="lost"><skipped message="flaky"/></testcase></testsuite>')
-            for job in ("linux", "windows"):
+            for job in ("linux",):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     status = check_skips.main([str(report), "--job", job, "--json"])
                 data = json.loads(out.getvalue())
                 self.assertEqual(status, 1)
                 decisions = {row["name"]: row["expected"] for row in data["skips"]}
-                self.assertEqual(decisions, {"agc_missing": job == "windows", "window": True, "lost": False})
+                self.assertEqual(decisions, {"agc_missing": False, "window": True, "lost": False})
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(check_skips.main([str(report), "--job", job]), status)
             for content in ('<testsuite/>', '<testsuite><testcase name="ok"/></testsuite>'):
@@ -101,7 +101,7 @@ class SkipJsonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "duplicates.xml"
             report.write_text(report_text, encoding="utf-8")
-            for job in ("linux", "windows"):
+            for job in ("linux",):
                 for mode in ([], ["--json"]):
                     with self.subTest(job=job, mode=mode):
                         output, errors = io.StringIO(), io.StringIO()
@@ -113,15 +113,15 @@ class SkipJsonTests(unittest.TestCase):
 
     def test_current_device_limitations_match_text_and_json(self):
         cases = (
-            ("cannot create a raw socket", 0, 0),
-            ("the device imports shared memory through host pointers, so no run list was bound", 0, 1),
-            ("flaky", 1, 1),
+            ("cannot create a raw socket", 0),
+            ("the device imports shared memory through host pointers, so no run list was bound", 0),
+            ("flaky", 1),
         )
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "report.xml"
-            for reason, linux, windows in cases:
+            for reason, linux in cases:
                 report.write_text(f'<testsuite><testcase name="probe"><skipped message="{reason}"/></testcase></testsuite>', encoding="utf-8")
-                for job, expected in (("linux", linux), ("windows", windows)):
+                for job, expected in (("linux", linux),):
                     with self.subTest(reason=reason, job=job):
                         output = io.StringIO()
                         with contextlib.redirect_stdout(io.StringIO()):
@@ -135,7 +135,7 @@ class SkipJsonTests(unittest.TestCase):
 
 
 class CheckSkipsTests(unittest.TestCase):
-    def test_environment_loader_retention_is_only_expected_for_linux_unload(self):
+    def test_environment_loader_retention_is_only_expected_for_unload(self):
         reason = check_skips.ENVIRONMENT_LOADER_RETENTION
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "junit.xml"
@@ -144,7 +144,6 @@ class CheckSkipsTests(unittest.TestCase):
                 ("guest_environment_binding_unload", "host CPU has SSE2\n" + reason + "\nnormal library shutdown", "linux", 0),
                 ("guest_environment_binding", reason, "linux", 1),
                 ("guest_other", reason, "linux", 1),
-                ("guest_environment_binding_unload", reason, "windows", 1),
                 ("guest_environment_binding_unload", "", "linux", 1),
                 ("guest_environment_binding_unload", reason + "\nskipped, flaky", "linux", 1),
                 ("guest_environment_binding_unload", reason + "\nskipping: flaky", "linux", 1),
@@ -166,52 +165,13 @@ class CheckSkipsTests(unittest.TestCase):
                     result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit)], capture_output=True, text=True)
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
-    def test_windows_symlink_creation_privilege_skip_is_narrow(self):
-        reason = "SKIP: Windows symbolic-link privileges unavailable"
-        names = ("guest_kernel_sys_paths_symlinkat", "guest_kernel_sys_paths_symlinkat_patched", "guest_kernel_sys_paths_readlink_limits",
-                 "guest_kernel_sys_paths_readlink_limits_patched", "guest_kernel_sys_paths_readlinkat_limits", "guest_kernel_sys_paths_readlinkat_limits_patched")
-        with tempfile.TemporaryDirectory() as directory:
-            junit = Path(directory) / "junit.xml"
-            for name in names:
-                for channel in ("system-out", "system-err"):
-                    with self.subTest(name=name, channel=channel):
-                        junit.write_text(f'<testsuite><testcase name="{name}"><skipped message="SKIP_RETURN_CODE=77"/>'
-                                         f'<{channel}>startup log\n{reason}\n</{channel}></testcase></testsuite>', encoding="utf-8")
-                        result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit), "--job", "windows"], capture_output=True, text=True)
-                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            invalid = (
-                ("guest_kernel_sys_paths_symlinkat_errors", reason, "windows", ""),
-                ("guest_kernel_sys_paths_symlinkat_refused_unpatched", reason, "windows", ""),
-                ("guest_kernel_sys_paths_readlink", reason, "windows", ""),
-                ("guest_kernel_sys_paths_readlink_limits_unpatched", reason, "windows", ""),
-                (names[2], reason, "linux", ""),
-                (names[2], reason + "\nSKIP: flaky", "windows", ""),
-                ("guest_probe", reason, "windows", ""),
-                (names[0], reason, "linux", ""),
-                (names[0], "", "windows", ""),
-                (names[0], reason + " extra", "windows", ""),
-                (names[0], "SKIP: unrelated failure", "windows", ""),
-                (names[0], reason + "\nSKIP: flaky", "windows", ""),
-                (names[0], reason + "\nskipped, flaky", "windows", ""),
-                (names[0], reason + "\nfixture: skipped, flaky", "windows", ""),
-                (names[0], reason + "\nfixture: SKIP: flaky", "windows", ""),
-                (names[0], reason, "windows", "flaky"),
-            )
-            for name, output, job, skipped_text in invalid:
-                with self.subTest(name=name, output=output, job=job, skipped_text=skipped_text):
-                    junit.write_text(f'<testsuite><testcase name="{name}"><skipped message="SKIP_RETURN_CODE=77">{skipped_text}</skipped>'
-                                     f'<system-out>{output}</system-out></testcase></testsuite>', encoding="utf-8")
-                    result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit), "--job", job], capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-
-
 class CtestSkipPolicyTests(unittest.TestCase):
     def test_ctest_status_and_prefixed_device_reasons_are_expected(self):
         reports = (
             ('<skipped message="SKIP_RETURN_CODE=77"/><system-out>skipped, the device lacks geometryShader</system-out>', "linux"),
             ('<skipped message="SKIP_RETURN_CODE=77"/><system-out>f16 native: skipped, the device has no native f16 with RTE rounding and kept denormals</system-out>', "linux"),
-            ('<skipped message="SKIP_RETURN_CODE=77"/><system-err>video: skipped, no display or Vulkan device: ErrorInitializationFailed</system-err>', "windows"),
-            ('<skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/><system-out>skipped, no usable Vulkan device: none</system-out>', "windows"),
+            ('<skipped message="SKIP_RETURN_CODE=77"/><system-err>video: skipped, no display or Vulkan device: ErrorInitializationFailed</system-err>', "linux"),
+            ('<skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/><system-out>skipped, no usable Vulkan device: none</system-out>', "linux"),
         )
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "junit.xml"
@@ -232,7 +192,7 @@ class CtestSkipPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "junit.xml"
             for report in reports:
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, report=report):
                         junit.write_text(f'<testsuite><testcase name="guest_probe">{report}</testcase></testsuite>', encoding="utf-8")
                         result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -252,7 +212,7 @@ class CtestSkipPolicyTests(unittest.TestCase):
             junit = Path(directory) / "junit.xml"
             for report, expected in reports:
                 junit.write_text(f'<testsuite><testcase name="guest_video_out_colorimetry_metadata_bounds">{report}</testcase></testsuite>', encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, report=report):
                         result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit), "--job", job],
                                                 capture_output=True, encoding="utf-8")
@@ -325,7 +285,7 @@ class CtestSkipPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "junit.xml"
             for report, expected_code in reports:
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, report=report):
                         junit.write_text(f'<testsuite><testcase name="guest_video_out_high_frame_rate">{report}</testcase></testsuite>', encoding="utf-8")
                         result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -347,8 +307,8 @@ class CtestSkipPolicyTests(unittest.TestCase):
     def test_unexpected_skip_reason_cannot_hide_behind_a_device_limitation(self):
         reports = (
             ('<skipped message="flaky"/><system-out>skipped, the device lacks geometryShader</system-out>', "linux"),
-            ('<skipped message="flaky"/><system-err>skipped, no display</system-err>', "windows"),
-            ('<skipped>flaky</skipped><system-out>skipped, no usable Vulkan device</system-out>', "windows"),
+            ('<skipped message="flaky"/><system-err>skipped, no display</system-err>', "linux"),
+            ('<skipped>flaky</skipped><system-out>skipped, no usable Vulkan device</system-out>', "linux"),
             ('<skipped/><system-out>skipped, flaky\nskipped, the device lacks geometryShader</system-out>', "linux"),
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -364,7 +324,7 @@ class CtestSkipPolicyTests(unittest.TestCase):
     def test_multiple_allowed_skip_reasons_remain_expected(self):
         reports = (
             ('<skipped message="the device lacks geometryShader"/><system-out>skipped, no display</system-out>', "linux"),
-            ('<skipped message="no display"/><system-err>skipped, no usable Vulkan device</system-err>', "windows"),
+            ('<skipped message="no display"/><system-err>skipped, no usable Vulkan device</system-err>', "linux"),
         )
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "junit.xml"
@@ -381,7 +341,7 @@ class CtestSkipPolicyTests(unittest.TestCase):
             junit = Path(directory) / "ctest.xml"
             for report in reports:
                 junit.write_text(report, encoding="utf-8")
-                for arguments in (("--job", "linux"), ("--job", "windows"), ("--list",)):
+                for arguments in (("--job", "linux"), ("--list",)):
                     with self.subTest(report=report, arguments=arguments):
                         result = subprocess.run([sys.executable, "-I", str(TOOL), str(junit), *arguments],
                                                 capture_output=True, encoding="utf-8", timeout=5)
@@ -392,7 +352,7 @@ class CtestSkipPolicyTests(unittest.TestCase):
 
 
 class DeviceSkipPolicyTests(unittest.TestCase):
-    def test_missing_high_refresh_display_is_expected_in_both_jobs(self):
+    def test_missing_high_refresh_display_is_expected(self):
         reason = "current display does not provide 120 Hz"
         reports = (
             f'<skipped/><system-out>skipped, {reason}</system-out>',
@@ -408,7 +368,7 @@ class DeviceSkipPolicyTests(unittest.TestCase):
             junit = Path(directory) / "junit.xml"
             for report in reports:
                 junit.write_text(f'<testsuite><testcase name="guest_video_out_high_frame_rate">{report}</testcase></testsuite>', encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, report=report):
                         result = subprocess.run(
                             [sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -437,7 +397,7 @@ class DeviceSkipPolicyTests(unittest.TestCase):
             junit = Path(directory) / "junit.xml"
             for report in reports:
                 junit.write_text(f'<testsuite><testcase name="guest_video_out_high_frame_rate">{report}</testcase></testsuite>', encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, report=report):
                         result = subprocess.run(
                             [sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -474,7 +434,7 @@ class DeviceSkipPolicyTests(unittest.TestCase):
             junit = Path(directory) / "junit.xml"
             for report in reports:
                 junit.write_text(f'<testsuite><testcase name="guest_video_out_high_frame_rate">{report}</testcase></testsuite>', encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, report=report):
                         result = subprocess.run(
                             [sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -501,7 +461,7 @@ class DeviceSkipPolicyTests(unittest.TestCase):
             junit = Path(directory) / "junit.xml"
             for report in reports:
                 junit.write_text(f'<testsuite><testcase name="guest_video_out_high_frame_rate">{report}</testcase></testsuite>', encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, report=report):
                         result = subprocess.run(
                             [sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -509,7 +469,7 @@ class DeviceSkipPolicyTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                         self.assertIn("error: guest_video_out_high_frame_rate skipped", result.stdout)
 
-    def test_unknown_display_reasons_stay_unexpected_in_both_jobs(self):
+    def test_unknown_display_reasons_stay_unexpected(self):
         reasons = (
             "current display is broken",
             "current display does not provide 120 Hz because the test is flaky",
@@ -518,7 +478,7 @@ class DeviceSkipPolicyTests(unittest.TestCase):
             junit = Path(directory) / "junit.xml"
             for reason in reasons:
                 junit.write_text(f'<testsuite><testcase name="guest_video_out_high_frame_rate"><skipped/><system-out>skipped, {reason}</system-out></testcase></testsuite>', encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(job=job, reason=reason):
                         result = subprocess.run(
                             [sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -526,12 +486,12 @@ class DeviceSkipPolicyTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                         self.assertIn("error: guest_video_out_high_frame_rate skipped", result.stdout)
 
-    def test_disabled_tests_fail_in_both_jobs_including_agc(self):
+    def test_disabled_tests_fail_including_agc(self):
         xml = '<testsuite><testcase name="agc_disabled" status="disabled"/></testsuite>'
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "junit.xml"
             junit.write_text(xml, encoding="utf-8")
-            for job in ("linux", "windows"):
+            for job in ("linux",):
                 with self.subTest(job=job):
                     result = subprocess.run(
                         [sys.executable, "-I", str(TOOL), str(junit), "--job", job],
@@ -582,7 +542,7 @@ class SkipCliOutputTests(unittest.TestCase):
         self.assertNotIn("error: geometry skipped", result.stdout)
 
     def test_reason_on_its_own_line_inside_skipped_is_expected(self):
-        for reason, job in (("the device lacks geometryShader", "linux"), ("no display", "windows")):
+        for reason, job in (("the device lacks geometryShader", "linux"), ("no display", "linux")):
             with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
                 junit = Path(directory) / "junit.xml"
                 junit.write_text(f'<testsuite><testcase name="gpu"><skipped>\n{reason}\n</skipped></testcase></testsuite>', encoding="utf-8")
@@ -590,28 +550,18 @@ class SkipCliOutputTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("all expected", result.stdout)
 
-    def test_no_usable_vulkan_device_is_expected_in_both_jobs(self):
+    def test_no_usable_vulkan_device_is_expected(self):
         reason = "no usable Vulkan device: ErrorInitializationFailed"
         with tempfile.TemporaryDirectory() as directory:
             junit = Path(directory) / "junit.xml"
             junit.write_text(f'<testsuite><testcase name="shader_f64_fma"><skipped/><system-out>skipped, {reason}</system-out></testcase></testsuite>', encoding="utf-8")
-            for job in ("linux", "windows"):
+            for job in ("linux",):
                 with self.subTest(job=job):
                     result = subprocess.run(
                         [sys.executable, "-I", str(TOOL), str(junit), "--job", job],
                         capture_output=True, encoding="utf-8")
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("all expected", result.stdout)
-
-    def test_device_feature_limitation_stays_unexpected_on_windows(self):
-        with tempfile.TemporaryDirectory() as directory:
-            junit = Path(directory) / "junit.xml"
-            junit.write_text('<testsuite><testcase name="shader_subgroup"><skipped/><system-out>skipped, the device lacks shaderSubgroupClock</system-out></testcase></testsuite>', encoding="utf-8")
-            result = subprocess.run(
-                [sys.executable, "-I", str(TOOL), str(junit), "--job", "windows"],
-                capture_output=True, encoding="utf-8")
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn("error: shader_subgroup skipped", result.stdout)
 
     def test_list_reports_skipped_reasons_including_indented_lines(self):
         xml = (
@@ -670,12 +620,12 @@ class SkipCliOutputTests(unittest.TestCase):
 
 
 class RequiredTestsTests(unittest.TestCase):
-    def test_required_reports_without_testcases_fail_in_both_jobs(self):
+    def test_required_reports_without_testcases_fail(self):
         for xml in ('<testsuite/>', '<testsuites><testsuite tests="0"/></testsuites>'):
             with tempfile.TemporaryDirectory() as directory:
                 junit = Path(directory) / "junit.xml"
                 junit.write_text(xml, encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     for options in ([], ["--list"]):
                         with self.subTest(xml=xml, job=job, options=options):
                             result = subprocess.run(
@@ -688,13 +638,13 @@ class RequiredTestsTests(unittest.TestCase):
                                 capture_output=True, encoding="utf-8", timeout=5)
                             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_executed_tests_without_skips_pass_in_both_jobs(self):
+    def test_executed_tests_without_skips_pass(self):
         for xml in ('<testsuite><testcase name="normal"/></testsuite>',
                     '<testsuites><testsuite><testcase name="normal"/></testsuite></testsuites>'):
             with tempfile.TemporaryDirectory() as directory:
                 junit = Path(directory) / "junit.xml"
                 junit.write_text(xml, encoding="utf-8")
-                for job in ("linux", "windows"):
+                for job in ("linux",):
                     with self.subTest(xml=xml, job=job):
                         result = subprocess.run(
                             [sys.executable, "-I", str(TOOL), str(junit), "--job", job, "--require-tests"],
@@ -791,7 +741,7 @@ class SkipReportTests(unittest.TestCase):
 
 class NotRunTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ctest"), "CTest is required to write a real JUnit report")
-    def test_real_notrun_case_is_rejected_before_windows_agc_exemption(self):
+    def test_real_notrun_case_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "CTestTestfile.cmake").write_text('add_test(agc_missing "' + (root / "missing-program").as_posix() + '")\n', encoding="utf-8")
@@ -800,7 +750,7 @@ class NotRunTests(unittest.TestCase):
                                        capture_output=True, encoding="utf-8", timeout=10)
             self.assertNotEqual(generated.returncode, 0)
             self.assertIn('status="notrun"', report.read_text(encoding="utf-8"))
-            for job in ("windows", "linux"):
+            for job in ("linux",):
                 with self.subTest(job=job):
                     checked = subprocess.run([sys.executable, str(TOOL), str(report), "--job", job, "--require-tests"],
                                              capture_output=True, encoding="utf-8", timeout=10)
@@ -830,28 +780,6 @@ class DeviceLimitationsTests(unittest.TestCase):
     def test_no_skips_or_no_patterns_is_not_a_limitation(self):
         self.assertFalse(check_skips.device_limitations("all passed\n", self.PATTERNS))
         self.assertFalse(check_skips.device_limitations("a: skipped, no display\n", []))
-
-
-class SymlinkPrivilegeLimitationTests(unittest.TestCase):
-    REASON = "SKIP: Windows symbolic-link privileges unavailable"
-    NAMES = ("guest_kernel_sys_paths_symlinkat", "guest_kernel_sys_paths_symlinkat_patched", "guest_kernel_sys_paths_readlink_limits",
-             "guest_kernel_sys_paths_readlink_limits_patched", "guest_kernel_sys_paths_readlinkat_limits", "guest_kernel_sys_paths_readlinkat_limits_patched")
-
-    def test_exact_reason_for_the_symlink_tests_is_a_limitation(self):
-        for name in self.NAMES:
-            with self.subTest(name=name):
-                self.assertTrue(check_skips.symlink_privilege_limitation(name, "noise\n  " + self.REASON + "  \n"))
-
-    def test_other_tests_are_never_a_limitation(self):
-        for name in ("guest_kernel_sys_paths_open", "guest_kernel_sys_paths_readlink", "guest_kernel_sys_paths_readlinkat_limits_unpatched"):
-            with self.subTest(name=name):
-                self.assertFalse(check_skips.symlink_privilege_limitation(name, self.REASON))
-
-    def test_any_other_reason_or_no_reason_is_not_a_limitation(self):
-        name = self.NAMES[0]
-        self.assertFalse(check_skips.symlink_privilege_limitation(name, "ok\n"))
-        self.assertFalse(check_skips.symlink_privilege_limitation(name, self.REASON + "\nSKIP: disk full\n"))
-        self.assertFalse(check_skips.symlink_privilege_limitation(name, "test skipped, Windows symbolic-link privileges unavailable"))
 
 
 class EnvironmentLoaderRetentionTests(unittest.TestCase):

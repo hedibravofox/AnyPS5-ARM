@@ -483,22 +483,6 @@ runpy.run_path(sys.argv[0], run_name="__main__")
                     (libraries / name).write_bytes(b"client")
                 self.refuse()
 
-    def test_configured_windows_compiler_runtime_alias_is_protected(self):
-        package = self.package(self.root / "games" / TITLE)
-        target = self.stale_work() / "original-compiler-runtime.dll"
-        target.write_bytes(b"original compiler runtime")
-        compiler = self.root / "toolchain/bin"
-        self.symlink(target, compiler / "libstdc++-6.dll")
-        self.build.mkdir()
-        (self.build / "CMakeCache.txt").write_text(
-            "CMAKE_CXX_COMPILER:FILEPATH=" + (compiler / "g++.exe").as_posix() + "\n", encoding="utf-8")
-        from types import SimpleNamespace
-        args = SimpleNamespace(build=self.build, out=self.out, titles=self.titles, compare=None)
-        before = snapshot(self.root)
-        with self.assertRaisesRegex(ValueError, "overlaps"):
-            load_tool().validate_layout(args, {TITLE: {"package": package}}, [TITLE], {}, self.source, "windows")
-        self.assertEqual(snapshot(self.root), before)
-
     def test_unusable_enabled_tracy_preserves_work_before_cleanup(self):
         package = self.package(self.root / "games" / TITLE)
         self.fake_relinker()

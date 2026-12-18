@@ -8,6 +8,7 @@
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/IR/PassInstrumentation.h>
+#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
@@ -22,6 +23,7 @@
 #include <map>
 #include <vector>
 #include <exception>
+#include <sstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -122,6 +124,14 @@ int Translate(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: %s <guest.elf> <output.o> [--emit-llvm]\n", argv[0]);
         return 2;
+    }
+    if (const char* extra = std::getenv("APS5_TRANSLATOR_LLVM_ARGS")) {
+        static std::vector<std::string> words{argv[0]};
+        std::istringstream split(extra);
+        for (std::string word; split >> word;) words.push_back(word);
+        std::vector<const char*> arguments;
+        for (const auto& word : words) arguments.push_back(word.c_str());
+        if (!llvm::cl::ParseCommandLineOptions(static_cast<int>(arguments.size()), arguments.data(), "", &llvm::errs())) return 2;
     }
     const bool emitLlvm = argc > 3 && std::string(argv[3]) == "--emit-llvm";
     const bool census = argc > 3 && std::string(argv[3]) == "--census";

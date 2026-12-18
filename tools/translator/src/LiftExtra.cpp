@@ -262,6 +262,88 @@ bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
     auto call = [&](llvm::Intrinsic::ID id, std::vector<llvm::Value*> arguments) { return builder.CreateIntrinsic(id, {}, arguments); };
     auto* zero = llvm::Constant::getNullValue(bytes);
     const unsigned firstSource = vex ? 1 : 0, secondSource = vex ? 2 : 1;
+    if (op == "sha1msg1" || op == "sha1msg2" || op == "sha1nexte" || op == "sha1rnds4") {
+        auto* first = Read(instruction, 0, 128);
+        auto* second = Read(instruction, 1, 128);
+        auto word = [&](llvm::Value* value, unsigned index) { return Resize(builder.CreateLShr(value, index * 32), 32); };
+        auto rol = [&](llvm::Value* value, unsigned count) { return builder.CreateIntrinsic(llvm::Intrinsic::fshl, {Int(32)}, {value, value, builder.getInt32(count)}); };
+        std::array<llvm::Value*, 4> out{};
+        if (op == "sha1msg1") {
+            for (unsigned i = 0; i < 2; ++i) out[i] = builder.CreateXor(word(first, i), word(second, i + 2));
+            for (unsigned i = 2; i < 4; ++i) out[i] = builder.CreateXor(word(first, i), word(first, i - 2));
+        } else if (op == "sha1msg2") {
+            out[3] = rol(builder.CreateXor(word(first, 3), word(second, 2)), 1);
+            out[2] = rol(builder.CreateXor(word(first, 2), word(second, 1)), 1);
+            out[1] = rol(builder.CreateXor(word(first, 1), word(second, 0)), 1);
+            out[0] = rol(builder.CreateXor(word(first, 0), out[3]), 1);
+        } else if (op == "sha1nexte") {
+            for (unsigned i = 0; i < 3; ++i) out[i] = word(second, i);
+            out[3] = builder.CreateAdd(word(second, 3), rol(word(first, 3), 30));
+        } else {
+            const auto function = static_cast<unsigned>(instruction.Op(2).imm & 3);
+            static constexpr std::uint32_t Constants[4] = {0x5a827999, 0x6ed9eba1, 0x8f1bbcdc, 0xca62c1d6};
+            auto f = [&](llvm::Value* b, llvm::Value* c, llvm::Value* d) -> llvm::Value* {
+                if (function == 0) return builder.CreateXor(builder.CreateAnd(b, c), builder.CreateAnd(builder.CreateNot(b), d));
+                if (function == 2) return builder.CreateXor(builder.CreateXor(builder.CreateAnd(b, c), builder.CreateAnd(b, d)), builder.CreateAnd(c, d));
+                return builder.CreateXor(builder.CreateXor(b, c), d);
+            };
+            llvm::Value* a = word(first, 3);
+            llvm::Value* b = word(first, 2);
+            llvm::Value* c = word(first, 1);
+            llvm::Value* d = word(first, 0);
+            llvm::Value* e = builder.getInt32(0);
+            for (unsigned i = 0; i < 4; ++i) {
+                auto* sum = builder.CreateAdd(builder.CreateAdd(f(b, c, d), rol(a, 5)), builder.CreateAdd(word(second, 3 - i), builder.getInt32(Constants[function])));
+                auto* nextA = builder.CreateAdd(sum, e);
+                e = d; d = c; c = rol(b, 30); b = a; a = nextA;
+            }
+            out = {d, c, b, a};
+        }
+        llvm::Value* result = Const(128, 0);
+        for (unsigned i = 0; i < 4; ++i) result = builder.CreateOr(result, builder.CreateShl(Resize(out[i], 128), i * 32));
+        Write(instruction, 0, result, false);
+        return true;
+    }
+    if (op == "sha256msg1" || op == "sha256msg2" || op == "sha256rnds2") {
+        auto* first = Read(instruction, 0, 128);
+        auto* second = Read(instruction, 1, 128);
+        auto word = [&](llvm::Value* value, unsigned index) { return Resize(builder.CreateLShr(value, index * 32), 32); };
+        auto ror = [&](llvm::Value* value, unsigned count) { return builder.CreateIntrinsic(llvm::Intrinsic::fshr, {Int(32)}, {value, value, builder.getInt32(count)}); };
+        auto mix = [&](llvm::Value* value, unsigned a, unsigned b, unsigned c, bool shift) {
+            return builder.CreateXor(builder.CreateXor(ror(value, a), ror(value, b)), shift ? builder.CreateLShr(value, c) : ror(value, c));
+        };
+        std::array<llvm::Value*, 4> out{};
+        if (op == "sha256msg1") {
+            std::array<llvm::Value*, 5> w{word(first, 0), word(first, 1), word(first, 2), word(first, 3), word(second, 0)};
+            for (unsigned i = 0; i < 4; ++i) out[i] = builder.CreateAdd(w[i], mix(w[i + 1], 7, 18, 3, true));
+        } else if (op == "sha256msg2") {
+            for (unsigned i = 0; i < 4; ++i) out[i] = builder.CreateAdd(word(first, i), mix(i < 2 ? word(second, i + 2) : out[i - 2], 17, 19, 10, true));
+        } else {
+            auto* keys = builder.CreateLoad(Int(128), Field(StateLayout::Ymm));
+            llvm::Value* a = word(second, 3);
+            llvm::Value* b = word(second, 2);
+            llvm::Value* c = word(first, 3);
+            llvm::Value* d = word(first, 2);
+            llvm::Value* e = word(second, 1);
+            llvm::Value* f = word(second, 0);
+            llvm::Value* g = word(first, 1);
+            llvm::Value* h = word(first, 0);
+            for (unsigned i = 0; i < 2; ++i) {
+                auto* choose = builder.CreateXor(builder.CreateAnd(e, f), builder.CreateAnd(builder.CreateNot(e), g));
+                auto* majority = builder.CreateXor(builder.CreateXor(builder.CreateAnd(a, b), builder.CreateAnd(a, c)), builder.CreateAnd(b, c));
+                auto* t = builder.CreateAdd(builder.CreateAdd(builder.CreateAdd(choose, mix(e, 6, 11, 25, false)), word(keys, i)), h);
+                auto* nextA = builder.CreateAdd(builder.CreateAdd(t, majority), mix(a, 2, 13, 22, false));
+                auto* nextE = builder.CreateAdd(t, d);
+                h = g; g = f; f = e; e = nextE;
+                d = c; c = b; b = a; a = nextA;
+            }
+            out = {f, e, b, a};
+        }
+        llvm::Value* result = Const(128, 0);
+        for (unsigned i = 0; i < 4; ++i) result = builder.CreateOr(result, builder.CreateShl(Resize(out[i], 128), i * 32));
+        Write(instruction, 0, result, false);
+        return true;
+    }
     if (op == "aesenc" || op == "aesenclast" || op == "aesdec" || op == "aesdeclast") {
         const bool encrypt = op[3] == 'e';
         const bool last = op.size() > 6 && op.substr(op.size() - 4) == "last";

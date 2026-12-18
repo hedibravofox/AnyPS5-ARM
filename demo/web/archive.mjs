@@ -6,7 +6,6 @@ configure({ useWebWorkers: false, useCompressionStream: false, chunkSize: 65536 
 
 export { batchMemoryEstimate, batchOutputDirectory, memoryEstimate, MEMORY_LIMIT };
 export const CONVERSION_LIMIT = 256 * 1024 * 1024;
-export const ICON_LIMIT = 16 * 1024 * 1024;
 const MAX_ENTRIES = 100000;
 const moduleDirs = ["sce_module", "sce_modules", "prx"];
 const unityDirs = ["Media/Modules", "Media/Plugins"];
@@ -254,30 +253,19 @@ export class Archive {
     }
     this.executable = executables[0];
     if (this.executable.name.includes("/")) throw new Error(translate(locale, "executableNested"));
-    this.icon = this.files.find(item => item.name === "sce_sys/icon0.png" && !item.entry.directory);
     this.selectedBytes = [this.executable, ...this.modules].reduce((sum, item) => sum + item.entry.uncompressedSize, 0);
-    this.windowsSelectedBytes = this.selectedBytes + (this.icon?.entry.uncompressedSize ?? 0);
     if (this.selectedBytes > CONVERSION_LIMIT) throw new Error(translate(locale, "conversionTooLargeStatic"));
     const warnings = [];
-    if (!this.files.some(item => item.name.startsWith("sce_sys/"))) warnings.push(translate(locale, "warnSceSysMissing"));
-    else if (!this.icon) warnings.push(translate(locale, "warnIconMissing"));
     if (!this.modules.length && !moduleDirs.some(present)) warnings.push(translate(locale, "warnModulesMissing"));
     if (selfModules.length > 0) warnings.push(translate(locale, "warnSelfModuleSkipped", { names: selfModules.join(", ") }));
     this.totalBytes = total;
-    return { name: this.executable.name, files: files.length, modules: this.modules.length, totalBytes: total, selectedBytes: this.selectedBytes, windowsSelectedBytes: this.windowsSelectedBytes, windowsIconTooLarge: (this.icon?.entry.uncompressedSize ?? 0) > ICON_LIMIT, root: prefix, warnings };
+    return { name: this.executable.name, files: files.length, modules: this.modules.length, totalBytes: total, selectedBytes: this.selectedBytes, root: prefix, warnings };
   }
 
-  selectedBytesForTarget(target) {
-    if (target !== "linux" && target !== "windows") throw new Error(translate(this.locale, "unsupportedTarget", { target }));
-    if (target === "windows" && (this.icon?.entry.uncompressedSize ?? 0) > ICON_LIMIT) throw new Error(translate(this.locale, "iconTooLargeStatic"));
-    return target === "windows" ? this.windowsSelectedBytes : this.selectedBytes;
-  }
-
-  async conversionInput(target, toIntel, report) {
+  async conversionInput(toIntel, report) {
     const locale = this.locale;
     let remaining = CONVERSION_LIMIT;
-    const selectedBytes = this.selectedBytesForTarget(target);
-    if (selectedBytes > CONVERSION_LIMIT) throw new Error(translate(locale, "selectedTooLarge", { target }));
+    if (this.selectedBytes > CONVERSION_LIMIT) throw new Error(translate(locale, "selectedTooLarge", { target: "linux" }));
     const read = async item => {
       report({ phase: translate(locale, "phaseReadingInput"), phaseKey: "phaseReadingInput", input: item.name });
       const bytes = await boundedBytes(item.entry, remaining, locale);
@@ -286,10 +274,9 @@ export class Archive {
     };
     const name = this.executable.name;
     const stem = name.includes(".") ? name.slice(0, name.lastIndexOf(".")) : name;
-    const outputName = (stem || "app") + (target === "windows" ? ".exe" : ".elf");
-    const input = { name, outputName, target, toIntel, executable: await read(this.executable), modules: [], icon: null };
+    const outputName = (stem || "app") + ".elf";
+    const input = { name, outputName, target: "linux", toIntel, executable: await read(this.executable), modules: [] };
     for (const item of this.modules) input.modules.push({ name: item.name, bytes: await read(item) });
-    if (this.icon && target === "windows") input.icon = await read(this.icon);
     return input;
   }
 
@@ -407,7 +394,6 @@ export async function packageArchive(archive, converted, outputName, libraryFile
     claim(outputName);
     const receiptName = "anyps5-conversion.json";
     if (options.receipt) claim(receiptName);
-    if (converted.diagnostics) claim("windows-diagnostics-imports.txt");
     for (const module of converted.modules) {
       if (!module.name.startsWith("app0/") || !isModulePath(module.name.slice("app0/".length))) throw new Error(translate(locale, "invalidModulePath"));
       claim(module.name);
@@ -417,7 +403,6 @@ export async function packageArchive(archive, converted, outputName, libraryFile
       ...originalFiles.map(item => ({ name: "app0/" + item.name, directory: item.entry.directory })),
       { name: outputName },
       ...(options.receipt ? [{ name: receiptName }] : []),
-      ...(converted.diagnostics ? [{ name: "windows-diagnostics-imports.txt" }] : []),
       ...converted.modules.map(module => ({ name: module.name }))
     ];
     const files = new Set(outputEntries.filter(entry => !entry.directory).map(entry => entry.name.toLowerCase()));
@@ -434,7 +419,6 @@ export async function packageArchive(archive, converted, outputName, libraryFile
       const receipt = new TextEncoder().encode(JSON.stringify(options.receipt, null, 2) + "\n");
       await writer.add(outputPath(receiptName), new Uint8ArrayReader(receipt));
     }
-    if (converted.diagnostics) await writer.add(outputPath("windows-diagnostics-imports.txt"), new Uint8ArrayReader(new TextEncoder().encode(converted.diagnostics)));
     for (const module of converted.modules) await writer.add(outputPath(module.name), new Uint8ArrayReader(module.bytes), binary);
     for (const entry of libraryEntries) {
       if (entry.directory) await writer.add(outputPath(entry.filename), undefined, { directory: true });

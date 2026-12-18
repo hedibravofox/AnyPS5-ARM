@@ -10,28 +10,23 @@ test("rejects each invalid memory operand before arithmetic can coerce or cancel
       assert.throws(() => memoryEstimate(...operands), /unsupported file size/u);
     }
   }
-  const summaries = [{totalBytes: 1024, selectedBytes: 70 * 1024 * 1024, windowsSelectedBytes: 70 * 1024 * 1024, files: 2}];
-  assert.ok(batchMemoryEstimate(summaries, "linux", 0) > MEMORY_LIMIT);
-  assert.throws(() => batchMemoryEstimate(summaries, "linux", -100000000), /unsupported file size/u);
+  const summaries = [{totalBytes: 1024, selectedBytes: 70 * 1024 * 1024, files: 2}];
+  assert.ok(batchMemoryEstimate(summaries, 0) > MEMORY_LIMIT);
+  assert.throws(() => batchMemoryEstimate(summaries, -100000000), /unsupported file size/u);
   assert.equal(memoryEstimate(0, 0, 0, 0), 8 * 1024 * 1024);
 });
 
 test("estimates all ZIP outputs against one shared memory limit", () => {
   const summaries = [
-    { totalBytes: 1024, selectedBytes: 128, windowsSelectedBytes: 256, files: 2 },
-    { totalBytes: 2048, selectedBytes: 256, windowsSelectedBytes: 512, files: 3 }
+    { totalBytes: 1024, selectedBytes: 128, files: 2 },
+    { totalBytes: 2048, selectedBytes: 256, files: 3 }
   ];
 
-  assert.equal(batchMemoryEstimate(summaries, "linux", 1024), summaries.reduce(
+  assert.equal(batchMemoryEstimate(summaries, 1024), summaries.reduce(
     (total, summary) => total + memoryEstimate(summary.totalBytes, summary.selectedBytes, 1024, summary.files),
     0
   ));
-  assert.equal(batchMemoryEstimate(summaries, "windows", 1024), summaries.reduce(
-    (total, summary) => total + memoryEstimate(summary.totalBytes, summary.windowsSelectedBytes, 1024, summary.files),
-    0
-  ));
-  assert.throws(() => batchMemoryEstimate([], "macos", 0), /Unsupported conversion target/u);
-  assert.throws(() => batchMemoryEstimate([{ totalBytes: Number.MAX_SAFE_INTEGER, selectedBytes: 0, windowsSelectedBytes: 0, files: 0 }], "linux", 0), /unsupported file size/u);
+  assert.throws(() => batchMemoryEstimate([{ totalBytes: Number.MAX_SAFE_INTEGER, selectedBytes: 0, files: 0 }], 0), /unsupported file size/u);
   assert.equal(MEMORY_LIMIT, 256 * 1024 * 1024);
 });
 

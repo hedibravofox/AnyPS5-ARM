@@ -8,5 +8,5 @@ test("library manifest validation runs before downloading and preserves valid do
   const { stdout } = await promisify(execFile)(process.execPath, ["--experimental-vm-modules", fileURLToPath(new URL("./worker-manifest-fixture.mjs", import.meta.url))], { timeout: 15000 });
   const result = JSON.parse(stdout);
   assert.ok(result.invalid >= 15);
-  assert.equal(result.valid, 4);
+  assert.equal(result.valid, 2);
 });

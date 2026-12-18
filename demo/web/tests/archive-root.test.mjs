@@ -29,7 +29,7 @@ for (const moduleDirectories of [["sce_modules"], ["prx"], ["sce_module", "prx"]
       assert.equal(summary.root, "title/");
       assert.equal(summary.modules, moduleDirectories.length);
       assert.equal(summary.warnings.some(warning => warning.includes("module folder")), false);
-      const input = await archive.conversionInput("linux", false, () => {});
+      const input = await archive.conversionInput(false, () => {});
       assert.deepEqual(input.modules.map(module => module.name).sort(), moduleDirectories.map((name, index) => `${name}/module${index}.prx`).sort());
       const written = [];
       const asset = [];
@@ -56,7 +56,7 @@ for (const directory of ["Media/Modules", "Media/Plugins"]) {
         const summary = await archive.inspect(() => {});
         assert.equal(summary.modules, 1);
         assert(!summary.warnings.some(warning => warning.includes("module folder")));
-        const input = await archive.conversionInput("linux", false, () => {});
+        const input = await archive.conversionInput(false, () => {});
         assert.deepEqual(input.modules, [{ name: `${directory}/provider.${suffix}`, bytes: header }]);
       } finally { await archive.close(); }
     }
@@ -137,12 +137,10 @@ for (const directories of [[], ["Title/", "Title/sce_module/", "__MACOSX/", "__M
     assert.equal(summary.selectedBytes, 8);
     assert.equal(summary.totalBytes, 8 + metadata.length * 3);
     assert(!archive.files.some(item => item.name.includes("__MACOSX")));
-    for (const target of ["linux", "windows"]) {
-      const input = await archive.conversionInput(target, false, () => {});
-      assert.deepEqual(input.executable, header);
-      assert.equal(input.modules[0].name, "sce_module/provider.prx");
-      assert.deepEqual(input.modules[0].bytes, header);
-    }
+    const input = await archive.conversionInput(false, () => {});
+    assert.deepEqual(input.executable, header);
+    assert.equal(input.modules[0].name, "sce_module/provider.prx");
+    assert.deepEqual(input.modules[0].bytes, header);
   } finally { await archive.close(); }
 }
 
@@ -266,7 +264,7 @@ for (const directories of [[], parents, [...parents].reverse()]) {
     assert.equal(summary.root, "outer/inner/title/");
     assert.equal(summary.name, "main.elf");
     assert.equal(summary.files, 1);
-    assert.deepEqual((await archive.conversionInput("linux", false, () => {})).executable, header);
+    assert.deepEqual((await archive.conversionInput(false, () => {})).executable, header);
   } finally { await archive.close(); }
 }
 
@@ -297,20 +295,20 @@ for (const directories of [[], parents, [...parents].reverse()]) {
       };
     };
     configureDownload(Array.from({ length: 8 }, () => bytes));
-    await assert.rejects(downloadLibraries("linux"), /System library download is incomplete/);
+    await assert.rejects(downloadLibraries(), /System library download is incomplete/);
     assert.equal(cancelled, true);
     assert(pulled < 8);
     for (const chunks of [[], [bytes.subarray(0, 31)]]) {
       configureDownload(chunks);
-      await assert.rejects(downloadLibraries("linux"), /System library download is incomplete/);
+      await assert.rejects(downloadLibraries(), /System library download is incomplete/);
     }
     configureDownload([bytes.subarray(0, 3), bytes.subarray(3)]);
-    const downloaded = await downloadLibraries("linux");
+    const downloaded = await downloadLibraries();
     assert.deepEqual(new Uint8Array(await downloaded.file.arrayBuffer()), bytes);
     assert.equal(downloaded.expandedBytes, 100);
     for (const size of [-1, 1.5, 512 * 1024 * 1024 + 1]) {
       configureDownload([bytes], size);
-      await assert.rejects(downloadLibraries("linux"), /Invalid release manifest/);
+      await assert.rejects(downloadLibraries(), /Invalid release manifest/);
       assert.equal(pulled, 0);
     }
   } finally {
@@ -332,7 +330,7 @@ try {
   const summary = await emptySiblings.inspect(() => {});
   assert.equal(summary.root, "outer/title/");
   assert.deepEqual(emptySiblings.files.map(item => item.name).sort(), ["assets/", "main.elf", "sce_module/"]);
-  assert.deepEqual((await emptySiblings.conversionInput("windows", false, () => {})).executable, header);
+  assert.deepEqual((await emptySiblings.conversionInput(false, () => {})).executable, header);
 } finally { await emptySiblings.close(); }
 
 const siblings = new Archive(await zipped([["outer/", true], ["outer/main.elf", false], ["other/resource", false]]));

@@ -7,13 +7,13 @@ test("names the input, the phase and the libraries with the failure", () => {
     message: "FAIL: Executable output would overwrite the input executable",
     phase: "Converting PRX modules",
     input: "PPSA00000.zip \u00b7 app0/sce_module/libScePad.prx",
-    target: "windows",
+    target: "linux",
     release: { tag: "v1.4.4" },
     log: ["Inspecting archive", "FAIL: Executable output would overwrite the input executable"]
   });
   assert.match(report, /^FAIL: Executable output would overwrite the input executable/u);
   assert.match(report, /Phase: Converting PRX modules/u);
-  assert.match(report, /Target: windows/u);
+  assert.match(report, /Target: linux/u);
   assert.match(report, /Libraries: v1\.4\.4/u);
   assert.match(report, /Conversion log \(last 2 lines\):\nInspecting archive\nFAIL:/u);
 });

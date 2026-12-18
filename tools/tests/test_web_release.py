@@ -49,7 +49,7 @@ class WebReleaseTests(unittest.TestCase):
     def test_unsupported_zip_members_preserve_previous_site_and_allow_retry(self):
         originals = dict(self.responses)
         for encrypted in (False, True):
-            for name in ("web-v1.zip", "prx-windows-v1.zip", "prx-linux-v1.zip"):
+            for name in ("web-v1.zip", "prx-linux-v1.zip"):
                 with self.subTest(encrypted=encrypted, asset=name):
                     original = originals["https://example.test/" + name]
                     self.set_asset(name, self.unsupported_zip(original, encrypted))
@@ -92,8 +92,7 @@ class WebReleaseTests(unittest.TestCase):
         self.responses = {}
         self.release = {"tag_name": "v1", "html_url": "https://github.com/boykopovar/AnyPS5/releases/tag/v1", "assets": []}
         self.set_asset("web-v1.zip", zipped(self.entries))
-        for platform in ("windows", "linux"):
-            self.set_asset(f"prx-{platform}-v1.zip", zipped([("libs/libkernel.prx", platform.encode())]))
+        self.set_asset("prx-linux-v1.zip", zipped([("libs/libkernel.prx", b"linux")]))
         self.requests = []
 
     def set_asset(self, name, content):
@@ -144,29 +143,27 @@ class WebReleaseTests(unittest.TestCase):
         manifest = json.loads((self.output / "release.json").read_text())
         self.assertEqual((manifest["tag"], manifest["revision"], manifest["url"]),
                          ("v1", REVISION, self.release["html_url"]))
-        for platform in ("windows", "linux"):
-            asset = manifest["platforms"][platform]
-            data = (self.output / asset["path"]).read_bytes()
-            self.assertEqual(len(data), asset["size"])
-            self.assertEqual(hashlib.sha256(data).hexdigest(), asset["sha256"])
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                self.assertEqual(archive.read("libs/libkernel.prx"), platform.encode())
+        self.assertEqual(set(manifest["platforms"]), {"linux"})
+        asset = manifest["platforms"]["linux"]
+        data = (self.output / asset["path"]).read_bytes()
+        self.assertEqual(len(data), asset["size"])
+        self.assertEqual(hashlib.sha256(data).hexdigest(), asset["sha256"])
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual(archive.read("libs/libkernel.prx"), b"linux")
         self.assertTrue((self.output / ".nojekyll").is_file())
         self.assertEqual(self.requests.count(LATEST), 1)
 
     def test_rewritten_library_paths_preserve_the_previous_site(self):
         invalid = zipped([("libs/libkernel.prx!ignored", b"content")])
         invalid = invalid.replace(b"libs/libkernel.prx!ignored", b"libs/libkernel.prx\0ignored")
-        for platform in ("windows", "linux"):
-            with self.subTest(platform=platform):
-                self.requests.clear()
-                name = f"prx-{platform}-v1.zip"
-                original = self.responses["https://example.test/" + name]
-                self.set_asset(name, invalid)
-                try:
-                    self.assert_rejected("Invalid library archive layout")
-                finally:
-                    self.set_asset(name, original)
+        self.requests.clear()
+        name = "prx-linux-v1.zip"
+        original = self.responses["https://example.test/" + name]
+        self.set_asset(name, invalid)
+        try:
+            self.assert_rejected("Invalid library archive layout")
+        finally:
+            self.set_asset(name, original)
 
     def test_libraries_flag_also_replaces_an_incompatible_local_converter(self):
         self.seed_previous()
@@ -295,7 +292,7 @@ class WebReleaseTests(unittest.TestCase):
     def test_invalid_zip_reports_cli_error_and_preserves_previous_site(self):
         self.seed_previous()
         previous = self.snapshot()
-        for name in ("web-v1.zip", "prx-windows-v1.zip", "prx-linux-v1.zip"):
+        for name in ("web-v1.zip", "prx-linux-v1.zip"):
             with self.subTest(asset=name):
                 self.requests.clear()
                 original = self.responses[f"https://example.test/{name}"]

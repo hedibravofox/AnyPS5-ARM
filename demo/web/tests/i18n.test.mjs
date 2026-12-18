@@ -57,7 +57,7 @@ test("placeholders match the English source for every key and locale", () => {
 test("index.html has no visible text literal without data-i18n or data-i18n-attr", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const body = html.slice(html.indexOf("<body>"));
-  const whitelist = new Set(["AnyPS5", "GitHub", "Discord", "sce_sys/", "sce_module/", "sce_modules/", "prx/", "Windows", "Linux", ".exe", ".elf", "ZIP", "↗", "◐"]);
+  const whitelist = new Set(["AnyPS5", "GitHub", "Discord", "sce_sys/", "sce_module/", "sce_modules/", "prx/", "ZIP", "↗", "◐"]);
   const withLetters = /[A-Za-zÀ-ÖØ-öø-ÿ]/u;
   const tokens = [...body.matchAll(/<[^>]+>|[^<]+/gu)].map(match => match[0]);
   let lastOpenTag = "";

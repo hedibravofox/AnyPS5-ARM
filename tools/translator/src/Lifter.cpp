@@ -985,7 +985,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         return;
     }
     switch (id) {
-    case X86_INS_NOP: case X86_INS_ENDBR64: case X86_INS_PAUSE: case X86_INS_CLDEMOTE: case X86_INS_XABORT:
+    case X86_INS_NOP: case X86_INS_ENDBR64: case X86_INS_PAUSE: case X86_INS_CLDEMOTE: case X86_INS_XABORT: case X86_INS_MONITORX: case X86_INS_MWAITX:
     case X86_INS_BNDLDX: case X86_INS_BNDSTX: case X86_INS_BNDCL: case X86_INS_BNDCU: case X86_INS_BNDCN: case X86_INS_BNDMK: case X86_INS_BNDMOV:
     case X86_INS_PREFETCH: case X86_INS_PREFETCHW: case X86_INS_PREFETCHT0: case X86_INS_PREFETCHT1: case X86_INS_PREFETCHT2: case X86_INS_PREFETCHNTA: case X86_INS_PREFETCHWT1:
         return;

@@ -285,7 +285,7 @@ llvm::Value* Lifter::Impl::ReadRegister(unsigned reg) {
     case Register::Vector:
         return builder.CreateLoad(Int(r.bits), Field(StateLayout::Ymm + r.index * 32));
     default:
-        throw Unsupported{"register operand"};
+        throw Unsupported{std::string("register operand ") + (cs_reg_name(capstone, reg) ? cs_reg_name(capstone, reg) : "?")};
     }
 }
 
@@ -301,7 +301,7 @@ void Lifter::Impl::WriteRegister(unsigned reg, llvm::Value* value, bool vex) {
         if (vex && r.bits == 128) builder.CreateStore(Const(128, 0), Field(StateLayout::Ymm + r.index * 32 + 16));
         return;
     default:
-        throw Unsupported{"register operand"};
+        throw Unsupported{std::string("register operand ") + (cs_reg_name(capstone, reg) ? cs_reg_name(capstone, reg) : "?")};
     }
 }
 

@@ -14,9 +14,6 @@
 #include "prx/libc/include/General.hpp"
 #include "SceTypes.hpp"
 
-#ifdef _WIN32
-#include "prx/libc/include/WindowsFormatting.hpp"
-#endif
 
 namespace {
 
@@ -66,11 +63,6 @@ std::string AssertionText(const char* text) {
 
 extern "C" {
 
-#ifdef _WIN32
-
-
-
-#endif
 
 [[noreturn]] void APS5_VABI _Assert_nid_postfix(const char* message, const char* location) {
     std::fprintf(stderr, "[libc] guest assertion failed: %s (%s)\n", AssertionText(message).c_str(), AssertionText(location).c_str());

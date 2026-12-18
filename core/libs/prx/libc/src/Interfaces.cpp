@@ -1,10 +1,4 @@
 #include "prx/libc/include/Api.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <iphlpapi.h>
-#else
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -22,7 +16,6 @@
 #include <unistd.h>
 #include <cerrno>
 #include <fstream>
-#endif
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
@@ -85,7 +78,6 @@ std::vector<std::uint8_t> GuestAddress(const sockaddr* address) {
     return GuestIpv6(reinterpret_cast<const std::uint8_t*>(&v6->sin6_addr), v6->sin6_scope_id);
 }
 
-#ifndef _WIN32
 std::vector<std::uint8_t> GuestNetmask(const sockaddr* netmask, int family) {
     sockaddr_storage mask{};
     const std::size_t size = family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
@@ -99,7 +91,6 @@ std::vector<std::uint8_t> GuestNetmask(const sockaddr* netmask, int family) {
     mask.ss_family = static_cast<sa_family_t>(family);
     return GuestAddress(reinterpret_cast<const sockaddr*>(&mask));
 }
-#endif
 
 std::string CheckedName(const char* name) {
     const std::string checked(name);
@@ -119,7 +110,7 @@ std::vector<std::uint8_t> BroadcastAddress(const std::vector<std::uint8_t>& addr
     return broadcast;
 }
 
-#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
 constexpr std::uint8_t guestLinkFamily = 18;
 constexpr std::size_t guestLinkNameArea = 8 + 16;
 constexpr std::size_t guestLinkMinimum = 54;
@@ -153,90 +144,6 @@ std::vector<std::uint8_t> GuestLinkAddress(const std::string& name, std::uint16_
 }
 #endif
 
-#ifdef _WIN32
-std::vector<std::uint8_t> GuestInterfaceData(const IP_ADAPTER_ADDRESSES* adapter, std::uint8_t type, std::uint8_t hardwareLength) {
-    MIB_IF_ROW2 row{};
-    row.InterfaceLuid = adapter->Luid;
-    const auto result = GetIfEntry2(&row);
-    if (result != NO_ERROR) throw std::runtime_error("getifaddrs: GetIfEntry2 failed with " + std::to_string(result));
-    std::vector<std::uint8_t> data(guestInterfaceDataSize, 0);
-    data[0] = type;
-    data[2] = hardwareLength;
-    data[3] = type == guestTypeEthernet ? 14 : 0;
-    data[4] = adapter->OperStatus == IfOperStatusUp ? guestLinkStateUp : guestLinkStateDown;
-    Store(data, 6, static_cast<std::uint16_t>(guestInterfaceDataSize));
-    Store(data, 8, static_cast<std::uint32_t>(adapter->Mtu));
-    Store(data, 16, static_cast<std::uint64_t>(row.TransmitLinkSpeed));
-    const std::pair<std::uint64_t, std::size_t> counters[] = {
-        {row.InUcastPkts + row.InNUcastPkts, 24}, {row.InErrors, 32}, {row.OutUcastPkts + row.OutNUcastPkts, 40}, {row.OutErrors, 48},
-        {row.InOctets, 64}, {row.OutOctets, 72}, {row.InNUcastPkts, 80}, {row.OutNUcastPkts, 88},
-        {row.InDiscards, 96}, {row.OutDiscards, 104}, {row.InUnknownProtos, 112},
-    };
-    for (const auto& [value, offset] : counters) Store(data, offset, value);
-    return data;
-}
-
-std::vector<std::uint8_t> PrefixMask(int family, unsigned prefix) {
-    const unsigned bits = family == AF_INET ? 32 : 128;
-    if (prefix > bits) prefix = bits;
-    std::uint8_t mask[16] = {};
-    for (unsigned bit = 0; bit < prefix; ++bit) mask[bit / 8] |= static_cast<std::uint8_t>(0x80 >> (bit % 8));
-    return family == AF_INET ? GuestIpv4(mask) : GuestIpv6(mask, 0);
-}
-
-std::uint32_t InterfaceFlags(const IP_ADAPTER_ADDRESSES* adapter) {
-    std::uint32_t flags = 0;
-    if (adapter->OperStatus == IfOperStatusUp) flags |= guestUp | guestRunning;
-    if (adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) flags |= guestLoopback;
-    else if (adapter->IfType != IF_TYPE_PPP && adapter->IfType != IF_TYPE_TUNNEL) flags |= guestBroadcast;
-    if (!(adapter->Flags & IP_ADAPTER_NO_MULTICAST)) flags |= guestMulticast;
-    return flags;
-}
-
-std::string InterfaceName(const IP_ADAPTER_ADDRESSES* adapter) {
-    char name[NDIS_IF_MAX_STRING_SIZE + 1] = {};
-    const auto status = ConvertInterfaceLuidToNameA(&adapter->Luid, name, sizeof(name));
-    if (status != NO_ERROR) throw std::runtime_error("getifaddrs: ConvertInterfaceLuidToNameA failed with " + std::to_string(status));
-    if (std::strlen(name) < guestNameCapacity) return CheckedName(name);
-    return "if" + std::to_string(adapter->IfIndex ? adapter->IfIndex : adapter->Ipv6IfIndex);
-}
-
-int HostEntries(std::vector<Entry>& entries) {
-    const ULONG options = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    ULONG size = 0;
-    std::vector<std::uint8_t> storage;
-    ULONG result = GetAdaptersAddresses(AF_UNSPEC, options, nullptr, nullptr, &size);
-    for (unsigned calls = 1; result == ERROR_BUFFER_OVERFLOW && calls < 4; ++calls) {
-        storage.resize(size);
-        result = GetAdaptersAddresses(AF_UNSPEC, options, nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()), &size);
-    }
-    if (result == ERROR_NO_DATA) return 0;
-    if (result == ERROR_BUFFER_OVERFLOW) { *__error_nid_postfix() = 55; return -1; }
-    if (result == ERROR_NOT_ENOUGH_MEMORY) { *__error_nid_postfix() = 12; return -1; }
-    if (result != NO_ERROR) throw std::runtime_error("getifaddrs: GetAdaptersAddresses failed with " + std::to_string(result));
-    for (auto* adapter = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()); adapter; adapter = adapter->Next) {
-        const std::string name = InterfaceName(adapter);
-        const auto index = adapter->IfIndex ? adapter->IfIndex : adapter->Ipv6IfIndex;
-        if (index == 0 || index > 0xFFFF) throw std::runtime_error("getifaddrs: interface index of " + name + " does not fit sockaddr_dl");
-        const std::uint8_t type = adapter->IfType == IF_TYPE_ETHERNET_CSMACD ? guestTypeEthernet
-            : adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK ? guestTypeLoopback : adapter->IfType == IF_TYPE_PPP ? guestTypePpp : guestTypeOther;
-        if (adapter->PhysicalAddressLength > sizeof(adapter->PhysicalAddress)) throw std::runtime_error("getifaddrs: invalid hardware address length on " + name);
-        const std::uint8_t hardwareLength = type == guestTypeLoopback ? 0 : static_cast<std::uint8_t>(adapter->PhysicalAddressLength);
-        entries.push_back(Entry{name, InterfaceFlags(adapter),
-            GuestLinkAddress(name, static_cast<std::uint16_t>(index), type, adapter->PhysicalAddress, hardwareLength), {}, {},
-            GuestInterfaceData(adapter, type, hardwareLength)});
-        for (auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
-            const sockaddr* address = unicast->Address.lpSockaddr;
-            if (!address || (address->sa_family != AF_INET && address->sa_family != AF_INET6)) continue;
-            Entry entry{name, InterfaceFlags(adapter), GuestAddress(address), PrefixMask(address->sa_family, unicast->OnLinkPrefixLength), {}};
-            if (address->sa_family == AF_INET && (entry.flags & guestBroadcast))
-                entry.destination = BroadcastAddress(entry.address, entry.netmask);
-            entries.push_back(std::move(entry));
-        }
-    }
-    return 0;
-}
-#else
 #ifdef __linux__
 constexpr unsigned int hostLowerUp = 0x10000;
 #endif
@@ -426,7 +333,6 @@ int HostEntries(std::vector<Entry>& entries) {
     }
     return 0;
 }
-#endif
 }
 
 extern "C" {

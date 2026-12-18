@@ -20,15 +20,9 @@
 #include "prx/libc/include/WindowsFormatting.hpp"
 #include "prx/libc/include/SonyCrt.hpp"
 
-#ifdef _WIN32
-#include <windows.h>
-#define APS5_VA_BEGIN(last) __builtin_sysv_va_list args; __builtin_sysv_va_start(args, last)
-#define APS5_VA_END() __builtin_sysv_va_end(args)
-#else
 #include <unistd.h>
 #define APS5_VA_BEGIN(last) std::va_list args; va_start(args, last)
 #define APS5_VA_END() va_end(args)
-#endif
 
 namespace {
 
@@ -136,14 +130,8 @@ bool CopyInPreservingErrno(void* destination, const void* source, std::size_t by
 
 std::size_t GuestPageSize() {
     static const std::size_t size = [] {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        return info.dwPageSize > 0 ? static_cast<std::size_t>(info.dwPageSize) : std::size_t{4096};
-#else
         const long value = sysconf(_SC_PAGESIZE);
         return value > 0 ? static_cast<std::size_t>(value) : std::size_t{4096};
-#endif
     }();
     return size;
 }

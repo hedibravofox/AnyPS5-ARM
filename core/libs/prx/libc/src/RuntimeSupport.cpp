@@ -14,9 +14,6 @@
 #include <vector>
 #include <utility>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/SonyCrt.hpp"
@@ -38,19 +35,6 @@ std::mutex g_exitMutex;
 std::vector<ExitDestructor> g_exitDestructors;
 bool g_exitRunnerRegistered = false;
 
-#ifdef _WIN32
-struct UcrtStream {
-    char* pointer;
-    char* base;
-    int count;
-    long flags;
-    long file;
-    int charBuffer;
-    int bufferSize;
-    char* temporaryName;
-    CRITICAL_SECTION lock;
-};
-#endif
 
 }
 
@@ -191,19 +175,11 @@ std::unordered_map<std::FILE*, std::uint32_t>& ExplicitNativeLocks_nid_no_patch(
 }
 
 void LockNative_nid_no_patch(std::FILE* native) {
-#ifdef _WIN32
-    _lock_file(native);
-#else
     flockfile(native);
-#endif
 }
 
 void UnlockNative_nid_no_patch(std::FILE* native) {
-#ifdef _WIN32
-    _unlock_file(native);
-#else
     funlockfile(native);
-#endif
 }
 
 }
@@ -314,11 +290,7 @@ int APS5_VABI ftrylockfile_nid_postfix(FileStream* stream) {
     try {
         if (!native) throw std::runtime_error("ftrylockfile: closed stream");
         else {
-#ifdef _WIN32
-            nativeOk = TryEnterCriticalSection(&reinterpret_cast<UcrtStream*>(native)->lock);
-#else
             nativeOk = ftrylockfile(native) == 0;
-#endif
         }
     } catch (...) {
         gate->unlock();

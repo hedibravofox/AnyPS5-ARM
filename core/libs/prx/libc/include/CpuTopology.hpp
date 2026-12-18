@@ -9,9 +9,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <fstream>
 #include <pthread.h>
 #include <sched.h>
@@ -216,32 +214,7 @@ inline std::vector<CpuSet> SysfsCpuSets(const std::string& root, std::uint64_t p
 inline const Layout& Get() {
     static const Layout layout = [] {
         Layout result{};
-#ifdef _WIN32
-        DWORD_PTR processMask = 0;
-        DWORD_PTR systemMask = 0;
-        if (GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask)) result.process = static_cast<std::uint64_t>(processMask);
-        DWORD length = 0;
-        GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length);
-        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || length == 0) return result;
-        std::vector<unsigned char> buffer(length);
-        if (!GetLogicalProcessorInformationEx(RelationProcessorCore, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data()), &length)) return result;
-        std::uint64_t byClass[256] = {};
-        bool seen[256] = {};
-        for (DWORD offset = 0; offset + 8 <= length;) {
-            const auto* entry = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + offset);
-            if (entry->Size == 0 || offset + entry->Size > length) break;
-            if (entry->Relationship == RelationProcessorCore && entry->Processor.GroupCount >= 1 && entry->Processor.GroupMask[0].Group == 0) {
-                const unsigned cls = entry->Processor.EfficiencyClass;
-                byClass[cls] |= static_cast<std::uint64_t>(entry->Processor.GroupMask[0].Mask);
-                seen[cls] = true;
-            }
-            offset += entry->Size;
-        }
-        const auto classified = LayoutFromClasses(byClass, seen, 256);
-        result.efficient = classified.efficient;
-        result.performant = classified.performant;
-        result.hybrid = classified.hybrid;
-#elif defined(__linux__)
+#if defined(__linux__)
         cpu_set_t set;
         CPU_ZERO(&set);
         if (sched_getaffinity(0, sizeof(set), &set) == 0) {
@@ -270,9 +243,7 @@ inline bool Trace() {
 }
 
 inline unsigned long ThreadId(void* handle) {
-#ifdef _WIN32
-    return handle != nullptr ? GetThreadId(static_cast<HANDLE>(handle)) : GetCurrentThreadId();
-#elif defined(__linux__)
+#if defined(__linux__)
     return handle == nullptr ? static_cast<unsigned long>(gettid()) : 0;
 #else
     (void)handle;
@@ -283,13 +254,7 @@ inline unsigned long ThreadId(void* handle) {
 // Restricts the thread (`nullptr` is the calling thread) to `mask` clipped to the process affinity;
 // returns the mask applied, 0 when nothing was.
 inline std::uint64_t Pin(void* handle, std::uint64_t mask) {
-#ifdef _WIN32
-    const auto& layout = Get();
-    if (layout.process != 0) mask &= layout.process;
-    if (mask == 0) return 0;
-    HANDLE thread = handle != nullptr ? static_cast<HANDLE>(handle) : GetCurrentThread();
-    return SetThreadAffinityMask(thread, static_cast<DWORD_PTR>(mask)) != 0 ? mask : 0;
-#elif defined(__linux__)
+#if defined(__linux__)
     const auto& layout = Get();
     if (layout.process != 0) mask &= layout.process;
     if (mask == 0 || handle != nullptr) return 0;

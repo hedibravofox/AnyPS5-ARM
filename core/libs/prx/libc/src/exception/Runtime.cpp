@@ -12,12 +12,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <cerrno>
 #include <unistd.h>
-#endif
 
 #ifdef __APPLE__
 namespace {
@@ -55,16 +51,6 @@ namespace LibcException {
 // Writes straight to the stderr handle: terminate paths must not wait on the CRT stream lock,
 // which another (possibly suspended) thread may hold.
 static void RawWrite(const char* data, std::size_t size) {
-#ifdef _WIN32
-    const HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
-    while (size != 0) {
-        DWORD written = 0;
-        const auto chunk = static_cast<DWORD>(std::min<std::size_t>(size, std::numeric_limits<DWORD>::max()));
-        if (!WriteFile(handle, data, chunk, &written, nullptr) || written == 0) return;
-        data += written;
-        size -= written;
-    }
-#else
     const int kept = HostStandardError_nid_no_patch();
     const int descriptor = kept >= 0 ? kept : STDERR_FILENO;
     while (size != 0) {
@@ -74,7 +60,6 @@ static void RawWrite(const char* data, std::size_t size) {
         data += written;
         size -= static_cast<std::size_t>(written);
     }
-#endif
 }
 
 static void RawLog(const char* format, ...) {
@@ -97,12 +82,6 @@ const char* CaughtWhat(const char** typeName) {
     struct VtableLayout { std::ptrdiff_t offset; const void* type; void (*destroy)(void*); void (*del)(void*); const char* (*whatFn)(const void*); };
     const void* vtable = *static_cast<const void* const*>(exception);
     auto* layout = reinterpret_cast<const VtableLayout*>(static_cast<const char*>(vtable) - offsetof(VtableLayout, destroy));
-#ifdef _WIN32
-    if (!primary->_pad) {
-        using GuestWhat = const char* (APS5_VABI *)(const void*);
-        return reinterpret_cast<GuestWhat>(layout->whatFn)(exception);
-    }
-#endif
     return layout->whatFn(exception);
 }
 
@@ -193,12 +172,6 @@ void Release(void* object) {
     if (allocation->references.fetch_sub(1, std::memory_order_acq_rel) == 1) {
         try {
             if (header->destructor) {
-#ifdef _WIN32
-                if (!header->_pad) {
-                    using GuestDestructor = void (__attribute__((sysv_abi)) *)(void*);
-                    reinterpret_cast<GuestDestructor>(header->destructor)(object);
-                } else
-#endif
                 header->destructor(object);
             }
         }

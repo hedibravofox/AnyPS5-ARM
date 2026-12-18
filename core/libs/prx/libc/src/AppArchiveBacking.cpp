@@ -9,18 +9,11 @@
 #include <system_error>
 #include <vector>
 
-#ifdef _WIN32
-#include "prx/libc/include/General.hpp"
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/mman.h>
-#endif
 #endif
 
 namespace {
@@ -28,20 +21,7 @@ namespace {
 class TemporaryBacking {
 public:
     TemporaryBacking() {
-#ifdef _WIN32
-        static std::atomic<std::uint64_t> serial{0};
-        std::error_code directoryError;
-        const auto directory = std::filesystem::temp_directory_path(directoryError);
-        if (directoryError) throw std::system_error(directoryError, "materialize app0.zar: temporary directory");
-        for (;;) {
-            path = directory / (L"AnyPS5-app0-map-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(serial.fetch_add(1)) + L".tmp");
-            writer = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-            if (writer != INVALID_HANDLE_VALUE) break;
-            const auto error = GetLastError();
-            if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) Fail(error);
-        }
-#elif defined(__linux__)
+#if defined(__linux__)
         writer = memfd_create("app0.zar backing", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         if (writer < 0) Fail(errno);
 #else
@@ -70,12 +50,8 @@ public:
     }
 
     ~TemporaryBacking() {
-#ifdef _WIN32
-        if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
-#else
         if (writer >= 0) close(writer);
         if (!path.empty()) unlink(path.c_str());
-#endif
     }
 
     TemporaryBacking(const TemporaryBacking&) = delete;
@@ -83,16 +59,11 @@ public:
 
     void Write(const unsigned char* data, std::size_t bytes) {
         while (bytes != 0) {
-#ifdef _WIN32
-            DWORD written = 0;
-            if (!WriteFile(writer, data, static_cast<DWORD>(bytes), &written, nullptr)) Fail(GetLastError());
-#else
             const auto written = write(writer, data, bytes);
             if (written < 0) {
                 if (errno == EINTR) continue;
                 Fail(errno);
             }
-#endif
             if (written == 0) throw std::system_error(EIO, std::generic_category(), "materialize app0.zar: empty write");
             data += written;
             bytes -= static_cast<std::size_t>(written);
@@ -100,17 +71,6 @@ public:
     }
 
     int ReadOnlyDescriptor() {
-#ifdef _WIN32
-        const HANDLE reader = ReOpenFile(writer, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
-        if (reader == INVALID_HANDLE_VALUE) Fail(GetLastError());
-        const int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(reader), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
-        if (descriptor < 0) {
-            const int error = errno;
-            CloseHandle(reader);
-            throw std::system_error(error, std::generic_category(), "materialize app0.zar: adopt reader");
-        }
-        return descriptor;
-#else
 #ifdef __linux__
         if (fcntl(writer, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0) Fail(errno);
         const auto readerPath = std::filesystem::path("/proc/self/fd") / std::to_string(writer);
@@ -136,25 +96,15 @@ public:
         path.clear();
 #endif
         return reader;
-#endif
     }
 
 private:
     [[noreturn]] static void Fail(int error) {
-#ifdef _WIN32
-        if (error == ERROR_HANDLE_DISK_FULL) error = ENOSPC;
-        else if (error == ERROR_FILE_TOO_LARGE) error = EFBIG;
-        else error = WindowsOpenError_nid_no_patch(static_cast<DWORD>(error));
-#endif
         throw std::system_error(error, std::generic_category(), "materialize app0.zar backing");
     }
 
     std::filesystem::path path;
-#ifdef _WIN32
-    HANDLE writer = INVALID_HANDLE_VALUE;
-#else
     int writer = -1;
-#endif
 };
 
 }

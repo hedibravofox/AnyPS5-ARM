@@ -46,7 +46,7 @@ void APS5_VABI JumpBufferRestoreMask_nid_no_patch(const unsigned char* buffer) {
 // return address, rbx, rsp, rbp, r12-r15, MXCSR, the x87 control word and, as FreeBSD's do, the
 // signal mask at 72 with the flag sigsetjmp keeps at 88, once libkernel has registered sigprocmask.
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 #define APS5_JUMP_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
 #else
 #define APS5_JUMP_ASM_CALL(name) "    call " name "@PLT\n"
@@ -76,10 +76,6 @@ asm(".text\n"
     "    mov %esi, %r12d\n"
     "    and $-16, %rsp\n"
     APS5_JUMP_ASM_CALL("JumpBufferRestoreMask_nid_no_patch")
-#ifdef _WIN32
-    "    mov 16(%rbx), %rdi\n"
-    "    call GuestStackSwitch_nid_no_patch\n"
-#endif
     "    mov %rbx, %rdi\n"
     "    mov %r12d, %esi\n"
     "    mov %esi, %eax\n"
@@ -114,15 +110,6 @@ asm(".text\n"
     "    xor %eax, %eax\n"
     "    ret\n"
     APS5_ASM_FUNCTION("_longjmp_nid_postfix")
-#ifdef _WIN32
-    "    mov %rdi, %rbx\n"
-    "    mov %esi, %r12d\n"
-    "    and $-16, %rsp\n"
-    "    mov 16(%rbx), %rdi\n"
-    "    call GuestStackSwitch_nid_no_patch\n"
-    "    mov %rbx, %rdi\n"
-    "    mov %r12d, %esi\n"
-#endif
     "    sub $8, %rsp\n"
     "    stmxcsr (%rsp)\n"
     "    mov 68(%rdi), %eax\n"

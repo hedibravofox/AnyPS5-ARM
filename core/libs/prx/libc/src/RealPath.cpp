@@ -2,10 +2,6 @@
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#include <winioctl.h>
-#endif
 #include <array>
 #include <cerrno>
 #include <cstddef>
@@ -65,55 +61,12 @@ bool IsSeparator(char character) { return Separators.find(character) != std::str
 bool ReadGuestLink(const std::filesystem::path& host, std::string& target, bool& isLink, bool& absolute) {
     isLink = false;
     absolute = false;
-#ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(host.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return true;
-    const HANDLE handle = CreateFileW(host.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return true;
-    struct ReparseHeader {
-        ULONG tag;
-        USHORT dataLength;
-        USHORT reserved;
-        USHORT substituteNameOffset;
-        USHORT substituteNameLength;
-        USHORT printNameOffset;
-        USHORT printNameLength;
-        ULONG flags;
-    } header{};
-    alignas(8) std::array<std::byte, MAXIMUM_REPARSE_DATA_BUFFER_SIZE> data{};
-    DWORD size = 0;
-    const BOOL read = DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(), static_cast<DWORD>(data.size()), &size, nullptr);
-    CloseHandle(handle);
-    if (!read || size < sizeof(header)) return true;
-    std::memcpy(&header, data.data(), sizeof(header));
-    if (header.tag != IO_REPARSE_TAG_SYMLINK) return true;
-    constexpr ULONG relativeFlag = 1;
-    if ((header.flags & relativeFlag) == 0) {
-        absolute = true;
-        return true;
-    }
-    isLink = true;
-    const std::size_t begin = sizeof(header) + header.substituteNameOffset;
-    if (header.substituteNameLength % sizeof(wchar_t) != 0 || begin + header.substituteNameLength > size) return false;
-    std::wstring name(header.substituteNameLength / sizeof(wchar_t), L'\0');
-    if (!name.empty()) std::memcpy(name.data(), data.data() + begin, header.substituteNameLength);
-    if (!name.empty()) {
-        const int length = WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), nullptr, 0, nullptr, nullptr);
-        target.assign(static_cast<std::size_t>(length), '\0');
-        WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), target.data(), length, nullptr, nullptr);
-    }
-#else
     std::error_code code;
     if (!std::filesystem::is_symlink(std::filesystem::symlink_status(host, code))) return true;
     isLink = true;
     target = std::filesystem::read_symlink(host, code).generic_string();
     if (code) return false;
-#endif
     absolute = !target.empty() && IsSeparator(target.front());
-#ifdef _WIN32
-    absolute = absolute || (target.size() > 1 && target[1] == ':');
-#endif
     if (absolute) {
         isLink = false;
         target.clear();

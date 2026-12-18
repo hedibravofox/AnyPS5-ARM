@@ -17,18 +17,7 @@
 #include <cerrno>
 #include <cstring>
 #include <sys/stat.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#include "prx/libc/include/WindowsDescriptor.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
-#else
 #include <unistd.h>
-#endif
 
 #include "prx/libc/include/SonyCrt.hpp"
 #include "prx/libc/include/FileStream.hpp"
@@ -63,98 +52,16 @@ static std::optional<GuestFileMode> ParseFileMode(const char* mode) {
     if (exclusive && access == 'r' && !update) return std::nullopt;
     GuestFileMode result{std::string(1, access), access != 'r' || update, exclusive, access == 'a'};
     if (update) result.native += '+';
-#ifdef _WIN32
-    result.native += 'b';
-#endif
     if (exclusive) result.native += 'x';
     return result;
 }
 
-#ifdef _WIN32
-static constexpr DWORD AppendOnlyAccess = FILE_GENERIC_WRITE & ~FILE_WRITE_DATA;
 
-static std::optional<std::wstring> HostOpenName(const std::filesystem::path& path) {
-    std::error_code pathError;
-    const auto resolved = NativeVerbatimPath_nid_no_patch(path, pathError);
-    if (pathError) { errno = pathError.default_error_condition().value(); return std::nullopt; }
-    return resolved.native();
-}
-#endif
-
-#ifdef _WIN32
-static int OpenNativeDescriptor(const std::filesystem::path& path, const std::string& nativeMode) {
-    const char access = nativeMode[0];
-    const bool update = nativeMode.find('+') != std::string::npos;
-    const DWORD writes = access == 'a' ? AppendOnlyAccess : GENERIC_WRITE;
-    const DWORD desired = update ? GENERIC_READ | writes : access == 'r' ? GENERIC_READ : writes;
-    const DWORD disposition = access == 'r' ? OPEN_EXISTING
-        : nativeMode.find('x') != std::string::npos ? CREATE_NEW : access == 'w' ? CREATE_ALWAYS : OPEN_ALWAYS;
-    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    const auto filename = HostOpenName(path);
-    if (!filename) return -1;
-    const auto handle = CreateFileW(filename->c_str(), desired, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &security,
-        disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        errno = WindowsOpenError_nid_no_patch(GetLastError());
-        return -1;
-    }
-    const int descriptor = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(handle), access == 'a' ? _O_APPEND : 0);
-    if (descriptor < 0) CloseHandle(handle);
-    return descriptor;
-}
-#endif
 
 static std::FILE* OpenNative(const std::filesystem::path& path, const std::string& nativeMode) {
-#ifdef _WIN32
-    return FileStream::StreamFromDescriptor(OpenNativeDescriptor(path, nativeMode), nativeMode.c_str(), false);
-#else
     return std::fopen(path.c_str(), nativeMode.c_str());
-#endif
 }
 
-#ifdef _WIN32
-static bool MoveAppendingHandle(int descriptor, HANDLE handle, DWORD access, DWORD options) {
-    const int translation = ::_setmode(descriptor, _O_BINARY);
-    if (translation == -1 || ::_setmode(descriptor, translation) == -1) return false;
-    HANDLE copy = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &copy, access, TRUE, options)) {
-        errno = EBADF;
-        return false;
-    }
-    const int appending = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(copy), _O_APPEND | translation);
-    if (appending < 0) {
-        CloseHandle(copy);
-        return false;
-    }
-    auto* const standard = HostStandardHandle_nid_no_patch(descriptor);
-    const int moved = ::_dup2(appending, descriptor);
-    const int error = errno;
-    ::_close(appending);
-    KeepStandardHandle_nid_no_patch(descriptor, standard);
-    errno = error;
-    return moved == 0;
-}
-
-static bool AppendThroughDescriptor(int descriptor) {
-    const auto handle = reinterpret_cast<HANDLE>(::_get_osfhandle(descriptor));
-    if (handle == INVALID_HANDLE_VALUE) return false;
-    if (descriptor <= 2 || GetFileType(handle) != FILE_TYPE_DISK) return true;
-    return MoveAppendingHandle(descriptor, handle, 0, DUPLICATE_SAME_ACCESS);
-}
-
-static bool AppendOnlyDescriptor(int descriptor) {
-    const auto handle = reinterpret_cast<HANDLE>(::_get_osfhandle(descriptor));
-    if (handle == INVALID_HANDLE_VALUE) return false;
-    if (GetFileType(handle) != FILE_TYPE_DISK) return true;
-    const ACCESS_MASK access = WindowsHandleAccess_nid_no_patch(handle, descriptor, "freopen");
-    if (WindowsHandleOnlyAppends_nid_no_patch(access)) return true;
-    return MoveAppendingHandle(descriptor, handle, ((access & FILE_READ_DATA) != 0 ? FILE_GENERIC_READ : 0) | AppendOnlyAccess, 0);
-}
-
-static bool IsPipeStream(std::FILE* native) {
-    return GetFileType(reinterpret_cast<HANDLE>(::_get_osfhandle(_fileno(native)))) == FILE_TYPE_PIPE;
-}
-#endif
 
 static void ReentrantSwapElements(unsigned char* left, unsigned char* right, size_t size) {
     for (size_t index = 0; index < size; ++index) std::swap(left[index], right[index]);
@@ -450,14 +357,7 @@ FileStream* APS5_VABI fdopen_nid_postfix(int descriptor, const char* mode) {
         const auto release = [](void* pointer) { ::operator delete(pointer); };
         std::unique_ptr<void, decltype(release)> storage(::operator new(sizeof(FileStream)), release);
         auto preallocatedGate = std::make_shared<std::recursive_mutex>();
-#ifdef _WIN32
-        const auto handle = WindowsDescriptorHandle_nid_no_patch(descriptor);
-        if (handle == INVALID_HANDLE_VALUE) { errno = 9; return nullptr; }
-        if (parsed->append && !AppendThroughDescriptor(descriptor)) return nullptr;
-        auto* native = ::_fdopen(descriptor, nativeMode.c_str());
-#else
         auto* native = ::fdopen(descriptor, nativeMode.c_str());
-#endif
         if (!native) return nullptr;
         auto* stream = new (storage.get()) FileStream(native, true, FileStream::Registration::Deferred);
         stream->Register_nid_no_patch(std::move(preallocatedGate));
@@ -470,25 +370,15 @@ static bool IsRandomDevicePath(std::string_view path) {
     return path == "/dev/random" || path == "/dev/urandom";
 }
 
-#ifdef _WIN32
-static const std::filesystem::path NullDevicePath = "NUL";
-#else
 static const std::filesystem::path NullDevicePath = "/dev/null";
-#endif
 
 static std::FILE* OpenNullDevice() {
     return std::fopen(NullDevicePath.string().c_str(), "rb");
 }
 
-#ifdef _WIN32
-static int OpenNullDeviceForReopen(const std::filesystem::path&, const std::string&) {
-    return ::_wopen(NullDevicePath.c_str(), _O_RDONLY | _O_BINARY);
-}
-#else
 static std::FILE* OpenNullDeviceForReopen(const std::filesystem::path&, const std::string&) {
     return OpenNullDevice();
 }
-#endif
 
 static int OpenFailure(const std::filesystem::path& path, bool writes, int hostError) {
     const int error = GuestErrnoFromHost_nid_no_patch(hostError);
@@ -513,64 +403,6 @@ void EndClosingDescriptor_nid_no_patch(void* closing) {
     if (g_endClosingDescriptor) g_endClosingDescriptor(closing);
 }
 
-#ifdef _WIN32
-static int (*g_openDirectoryDescriptor)(const wchar_t*) = nullptr;
-static void (*g_forgetDirectoryDescriptor)(int) = nullptr;
-static void (*g_duplicateDirectoryDescriptor)(int, int) = nullptr;
-
-void LibcRegisterDirectoryStreams_nid_no_patch(int (*open)(const wchar_t*), void (*forget)(int), void (*duplicate)(int, int)) {
-    g_openDirectoryDescriptor = open;
-    g_forgetDirectoryDescriptor = forget;
-    g_duplicateDirectoryDescriptor = duplicate;
-}
-
-void ForgetDirectoryStream_nid_no_patch(int descriptor) {
-    if (!g_forgetDirectoryDescriptor) throw std::runtime_error("ForgetDirectoryStream: libkernel has not registered its directory descriptors");
-    g_forgetDirectoryDescriptor(descriptor);
-}
-
-void DuplicateDirectoryStream_nid_no_patch(int from, int to) {
-    if (!g_duplicateDirectoryDescriptor) throw std::runtime_error("DuplicateDirectoryStream: libkernel has not registered its directory descriptors");
-    g_duplicateDirectoryDescriptor(from, to);
-}
-
-static int OpenDirectoryDescriptor(const std::filesystem::path& path, const std::string& = {}) {
-    if (!g_openDirectoryDescriptor) throw std::runtime_error("OpenDirectoryDescriptor: libkernel has not registered its directory descriptors");
-    const auto filename = HostOpenName(path);
-    if (!filename) return -1;
-    return g_openDirectoryDescriptor(filename->c_str());
-}
-
-static std::FILE* OpenDirectoryHandle(const std::filesystem::path& path) {
-    const int descriptor = OpenDirectoryDescriptor(path);
-    if (descriptor < 0) {
-        const int error = GuestErrnoFromHost_nid_no_patch(errno);
-        errno = error == 2 ? NotFoundError_nid_no_patch(path) : error;
-        return nullptr;
-    }
-    auto* native = ::_fdopen(descriptor, "rb");
-    if (!native) {
-        const int error = GuestErrnoFromHost_nid_no_patch(errno);
-        ForgetDirectoryStream_nid_no_patch(descriptor);
-        ::_close(descriptor);
-        errno = error;
-    }
-    return native;
-}
-
-static FileStream* OpenDirectoryStream(const std::filesystem::path& path) {
-    const auto release = [](void* pointer) { ::operator delete(pointer); };
-    std::unique_ptr<void, decltype(release)> storage(::operator new(sizeof(FileStream)), release);
-    auto preallocatedGate = std::make_shared<std::recursive_mutex>();
-    auto* native = OpenDirectoryHandle(path);
-    if (!native) return nullptr;
-    auto* stream = new (storage.get()) FileStream(native, true, FileStream::Registration::Deferred);
-    stream->MarkDirectory();
-    stream->Register_nid_no_patch(std::move(preallocatedGate));
-    storage.release();
-    return stream;
-}
-#endif
 
 namespace {
 
@@ -631,28 +463,9 @@ FileStream* APS5_VABI freopen_nid_postfix(const char* filename, const char* mode
         const auto reservation = ReserveFileStreamReopen_nid_no_patch(stream);
         if (!reservation) { errno = 9; return nullptr; }
         ReopenCleanup cleanup(stream, *reservation);
-#ifdef _WIN32
-        const bool directory = !parsed->writes && [&] {
-            std::error_code status;
-            return std::filesystem::is_directory(path, status);
-        }();
-        bool reopened = stream->Reopen(path, parsed->native.c_str(), directory ? OpenDirectoryDescriptor : OpenNativeDescriptor, directory);
-        if (reopened && directory) {
-            stream->MarkDirectory();
-            SynchronizeFileStreamAliases_nid_no_patch(stream, stream->RawHandle_nid_no_patch());
-        }
-#else
         bool reopened = stream->Reopen(path, parsed->native.c_str(), OpenNative);
-#endif
         cleanup.armed = reopened;
         int captured = 0;
-#ifdef _WIN32
-        if (reopened && parsed->append && !AppendOnlyDescriptor(_fileno(stream->GetHandle()))) {
-            captured = errno;
-            static_cast<void>(stream->CloseNativeUnderGate_nid_no_patch());
-            reopened = false;
-        }
-#endif
         if (reopened) {
             if (parsed->append) static_cast<void>(std::fseek(stream->GetHandle(), 0, SEEK_END));
             if (!path.empty() && parsed->writes) RecordWrittenPath_nid_no_patch(path);
@@ -678,27 +491,15 @@ static std::optional<FileStream*> OpenArchivedStream(const std::filesystem::path
     if (parsed.writes) { errno = 30; return nullptr; }
     if (node.Directory) NotImplemented_nid_no_patch(("fopen of the app0.zar directory " + path.string()).c_str());
     const int descriptor = AppArchiveMaterialize_nid_no_patch(node, 0, node.Size);
-#ifdef _WIN32
-    std::FILE* native = ::_fdopen(descriptor, "rb");
-#else
     std::FILE* native = ::fdopen(descriptor, "r");
-#endif
     if (!native) {
         const int error = errno;
-#ifdef _WIN32
-        ::_close(descriptor);
-#else
         ::close(descriptor);
-#endif
         errno = error;
         return nullptr;
     }
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> handle(native, std::fclose);
-#ifdef _WIN32
-    const int attached = ::_fileno(native);
-#else
     const int attached = ::fileno(native);
-#endif
     AppArchiveAttachMaterialized_nid_no_patch(attached, node);
     auto stream = std::make_unique<FileStream>(handle.get(), true);
     handle.release();
@@ -731,11 +532,6 @@ FileStream* APS5_VABI fopen_nid_postfix(const char* filename, const char* mode) 
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> handle(OpenNative(fpath, parsed->native), std::fclose);
     if (!handle) {
         const int hostError = errno;
-#ifdef _WIN32
-        std::error_code status;
-        if (!parsed->writes && GuestErrnoFromHost_nid_no_patch(hostError) == 13 && std::filesystem::is_directory(fpath, status))
-            return OpenDirectoryStream(fpath);
-#endif
         errno = OpenFailure(fpath, parsed->writes, hostError);
         if (errno == 2) errno = NotFoundError_nid_no_patch(fpath);
         return nullptr;
@@ -957,17 +753,6 @@ void DetachFileStreamAliasesForNative_nid_no_patch(FileStream* source, std::FILE
     }
 }
 
-#ifdef _WIN32
-void ReleaseFileStreamAliasPushbackBuffers_nid_no_patch(FileStream* source, std::FILE* native) {
-    std::lock_guard<std::recursive_mutex> lock(FileStreamRegistryMutex_nid_no_patch());
-    for (FileStream* cur = FileStreamRegistryHead_nid_no_patch(); cur != nullptr; cur = cur->_nextStream_nid_no_patch) {
-        if (cur == source || !cur->pushbackBuffer || cur->RawHandle_nid_no_patch() != native) continue;
-        ::_lock_file(native);
-        cur->ReleasePushbackBuffer(native);
-        ::_unlock_file(native);
-    }
-}
-#endif
 
 std::uint64_t FileStreamRegistrySnapshot_nid_no_patch() {
     std::lock_guard<std::recursive_mutex> lock(FileStreamRegistryMutex_nid_no_patch());
@@ -1281,11 +1066,7 @@ size_t APS5_VABI fwrite_nid_postfix(const void* buffer, size_t size, size_t coun
 }
 
 static bool WritingStream(std::FILE* native) {
-#ifdef _WIN32
-    constexpr long UcrtWriting = 0x0002;
-    std::atomic_ref<long> state(reinterpret_cast<UcrtStreamState*>(native)->flags);
-    return (state.load() & UcrtWriting) != 0;
-#elif defined(__GLIBC__)
+#if defined(__GLIBC__)
     return ::__fwriting(native) != 0;
 #else
     return true;
@@ -1293,13 +1074,8 @@ static bool WritingStream(std::FILE* native) {
 }
 
 static std::optional<std::int64_t> RegularFileSize(std::FILE* native) {
-#ifdef _WIN32
-    struct _stat64 status;
-    if (_fstat64(_fileno(native), &status) != 0 || (status.st_mode & _S_IFMT) != _S_IFREG) return std::nullopt;
-#else
     struct stat status;
     if (::fstat(::fileno(native), &status) != 0 || !S_ISREG(status.st_mode)) return std::nullopt;
-#endif
     if (status.st_size < 0) return std::nullopt;
     return status.st_size;
 }
@@ -1342,18 +1118,10 @@ int APS5_VABI fseeko_nid_postfix(FileStream* stream, std::int64_t offset, int or
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
     if (origin != SEEK_SET && origin != SEEK_CUR && origin != SEEK_END) { errno = 22; return -1; }
-#ifdef _WIN32
-    auto* native = GetNativeStream(stream);
-    if (IsPipeStream(native)) { errno = 29; return -1; }
-#endif
     const SeekLock lock(stream);
     if (!ResolveSeekTarget(stream, offset, origin)) return -1;
-#ifdef _WIN32
-    const int result = _fseeki64(native, offset, origin);
-#else
     static_assert(sizeof(off_t) == 8);
     const int result = ::fseeko(GetNativeStream(stream), offset, origin);
-#endif
     const int nativeError = errno;
     stream->SyncStatus();
     if (result) errno = GuestErrnoFromHost_nid_no_patch(nativeError);
@@ -1364,14 +1132,8 @@ int APS5_VABI fseeko_nid_postfix(FileStream* stream, std::int64_t offset, int or
 std::int64_t APS5_VABI ftello_nid_postfix(FileStream* stream) {
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
-#ifdef _WIN32
-    auto* native = GetNativeStream(stream);
-    if (IsPipeStream(native)) { errno = 29; return -1; }
-    const auto result = _ftelli64(native);
-#else
     static_assert(sizeof(off_t) == 8);
     const auto result = ::ftello(GetNativeStream(stream));
-#endif
     if (result == -1 && errno == EOVERFLOW) errno = 84;
     return result;
 }

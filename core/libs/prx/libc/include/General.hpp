@@ -30,13 +30,7 @@ extern "C" int KeepHostStandardOutput_nid_no_patch();
 extern "C" int WideToMultibyteChecked_nid_no_patch(std::size_t* result, char* destination, std::size_t capacity, const std::uint16_t* source, std::size_t limit);
 extern "C" void* AlignedArrayNewNothrow_nid_no_patch(std::size_t size, std::size_t alignment, const void* tag) noexcept;
 extern "C" void AlignedArrayDelete_nid_no_patch(void* pointer, std::size_t alignment);
-#ifndef _WIN32
 extern "C" int HostStandardError_nid_no_patch();
-#else
-extern "C" bool AdoptHostStandardStream_nid_no_patch(int standard, int saved);
-extern "C" std::FILE* HostStandardOutputFile_nid_no_patch();
-extern "C" std::FILE* HostStandardErrorFile_nid_no_patch();
-#endif
 
 extern "C" bool CopyGuestEnvironment_nid_no_patch(const char* name, std::string& value);
 extern "C" void LibcRegisterProgramName_nid_no_patch(const char* const* name);
@@ -73,11 +67,6 @@ extern "C" std::vector<std::filesystem::path> WrittenPaths_nid_no_patch();
 extern "C" void SyncWrittenPaths_nid_no_patch();
 extern "C" void BlockPathAlias_nid_no_patch(const char* guestPrefix);
 extern "C" int DuplicateHostDescriptor_nid_no_patch(int descriptor);
-#ifdef _WIN32
-extern "C" int WindowsOpenError_nid_no_patch(unsigned long error);
-extern "C" void* HostStandardHandle_nid_no_patch(int descriptor);
-extern "C" void KeepStandardHandle_nid_no_patch(int descriptor, void* handle);
-#endif
 
 struct KernelTimespec;
 using ClockGetresFn_nid_no_patch = int (APS5_VABI*)(std::int32_t, KernelTimespec*);

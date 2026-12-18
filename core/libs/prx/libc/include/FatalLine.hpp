@@ -3,7 +3,6 @@
 // The last line a dying process writes to the game log: which host signal ended it, the faulting
 // address, the instruction and the image it belongs to. A fault nobody handles otherwise leaves the
 // log ending mid-run, which reads like a hang or a silent exit. Only write(2) and dladdr are used.
-#ifndef _WIN32
 #include <atomic>
 #include <csignal>
 #include <cstddef>
@@ -97,4 +96,3 @@ inline void Write(int signal, const siginfo_t* info, void* context) {
 }
 
 }
-#endif

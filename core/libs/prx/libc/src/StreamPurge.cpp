@@ -4,11 +4,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <string>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 #if defined(__linux__)
 #include <stdio_ext.h>
 #endif
@@ -24,19 +20,11 @@ public:
 };
 
 std::int64_t DescriptorPosition(std::FILE* native) {
-#ifdef _WIN32
-    return ::_telli64(::_fileno(native));
-#else
     return ::lseek(::fileno(native), 0, SEEK_CUR);
-#endif
 }
 
 void SeekDescriptor(std::FILE* native, std::int64_t position) {
-#ifdef _WIN32
-    ::_lseeki64(::_fileno(native), position, SEEK_SET);
-#else
     ::fseeko(native, static_cast<off_t>(position), SEEK_SET);
-#endif
 }
 
 }
@@ -59,11 +47,7 @@ extern "C" int APS5_VABI fpurge_nid_postfix(FileStream* stream) {
         }
     }
     stream->ClearPushback();
-#ifdef _WIN32
-    auto* state = reinterpret_cast<UcrtStreamState*>(native);
-    state->pointer = state->base;
-    state->count = 0;
-#elif defined(__linux__)
+#if defined(__linux__)
     if (resume < 0) ::__fpurge(native);
 #else
     if (resume < 0 && ::fpurge(native) != 0) return -1;

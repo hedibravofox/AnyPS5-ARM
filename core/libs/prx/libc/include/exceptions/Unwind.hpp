@@ -15,9 +15,6 @@ extern "C" bool LibcUnwindHasFrame_nid_no_patch(const std::uintptr_t* registers)
 struct _Unwind_Context {
     const std::uintptr_t* cursor = UnwindCursorSlots_nid_no_patch();
     std::uintptr_t registers[17] {};
-#ifdef _WIN32
-    std::uintptr_t vectorRegisters[16][2] {};
-#endif
     std::uintptr_t cfa {};
     std::uintptr_t region {};
     std::uintptr_t lsda {};
@@ -267,10 +264,6 @@ struct Frame {
     Word functionStart {};
     Word functionEnd {};
 #endif
-#ifdef _WIN32
-    bool foreign {};
-    _Unwind_Context caller {};
-#endif
 };
 
 inline bool DecodeRange(Frame& frame, const Lookup& query, const Byte*& p, const char*& augmentation, Byte& lsdaEncoding) {
@@ -333,11 +326,7 @@ inline bool DecodeRange(Frame& frame, const Lookup& query, const Byte*& p, const
     } else {
         if (!TryUleb(c, frame.cieEnd, returnReg)) return false;
     }
-#ifdef _WIN32
-    if (returnReg >= 17 && returnReg != 32) return false;
-#else
     if (returnReg >= 17) return false;
-#endif
     frame.returnRegister = static_cast<unsigned>(returnReg);
     Byte pointerEncoding = 0;
     lsdaEncoding = 255;
@@ -381,11 +370,7 @@ inline bool DecodeFdeAugmentation(Frame& frame, const Lookup& query, const Byte*
 }
 
 struct Rule { unsigned kind {}; std::intptr_t value {}; const Byte* expression {}; };
-#ifdef _WIN32
-constexpr unsigned RuleCount = 33;
-#else
 constexpr unsigned RuleCount = 17;
-#endif
 
 struct Rules { Rule registers[RuleCount] {}; unsigned cfaRegister {7}; std::intptr_t cfaOffset {}; const Byte* cfaExpression {}; Word argumentsSize {}; };
 

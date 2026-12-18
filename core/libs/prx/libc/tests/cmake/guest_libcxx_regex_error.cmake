@@ -3,8 +3,4 @@ if(BUILD_TESTING)
     target_include_directories(guest_libcxx_regex_error_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_libcxx_regex_error_tests PRIVATE libc)
     add_test(NAME guest_libcxx_regex_error COMMAND guest_libcxx_regex_error_tests)
-    if(WIN32)
-        set_tests_properties(guest_libcxx_regex_error PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()

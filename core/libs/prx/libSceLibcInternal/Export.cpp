@@ -24,11 +24,7 @@
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #include <immintrin.h>
 #endif
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 extern "C" const char* __progname_nid_postfix;
 
@@ -363,13 +359,8 @@ std::vector<GuestExitCallback>& ThreadExitCallbacks() {
 bool IsInLoadedImage(const void* address) {
     if (address == nullptr)
         return false;
-#ifdef _WIN32
-    HMODULE module = nullptr;
-    return GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(address), &module) != 0;
-#else
     Dl_info info{};
     return dladdr(address, &info) != 0;
-#endif
 }
 
 void CallThreadDestructor(const ThreadDestructor& destructor) {

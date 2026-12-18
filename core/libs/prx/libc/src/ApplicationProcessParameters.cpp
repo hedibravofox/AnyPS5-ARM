@@ -5,12 +5,7 @@
 #include <stdexcept>
 #include <array>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#if defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include <dlfcn.h>
 #endif
@@ -58,37 +53,7 @@ const void* ApplicationEmptyProcessParameters_nid_no_patch() {
 }
 
 const void* ApplicationProcessParameters_nid_no_patch() {
-#ifdef _WIN32
-    const auto* image = reinterpret_cast<const std::byte*>(GetModuleHandleW(nullptr));
-    if (image == nullptr) throw std::runtime_error("application heap: main image is unavailable");
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) throw std::runtime_error("application heap: invalid DOS header");
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) throw std::runtime_error("application heap: invalid PE header");
-    const auto* sections = IMAGE_FIRST_SECTION(nt);
-    const auto imageSize = nt->OptionalHeader.SizeOfImage;
-    const void* result = nullptr;
-    bool found = false;
-    for (unsigned index = 0; index < nt->FileHeader.NumberOfSections; ++index) {
-        const auto& section = sections[index];
-        if (std::memcmp(section.Name, ".procpar", 8) != 0) continue;
-        if (found) throw std::runtime_error("application heap: duplicate process metadata");
-        found = true;
-        if (section.Misc.VirtualSize != 8 || section.VirtualAddress > imageSize || 8 > imageSize - section.VirtualAddress) throw std::runtime_error("application heap: invalid process metadata section");
-        std::uint32_t address;
-        std::uint32_t size;
-        std::memcpy(&address, image + section.VirtualAddress, sizeof(address));
-        std::memcpy(&size, image + section.VirtualAddress + 4, sizeof(size));
-        if (address == 0 && size == 0) {
-            result = ApplicationEmptyProcessParameters_nid_no_patch();
-            continue;
-        }
-        if (size < 0x40 || address > imageSize || size > imageSize - address) throw std::runtime_error("application heap: process parameters exceed the image");
-        result = image + address;
-    }
-    if (!found) throw std::runtime_error("application heap: process metadata is missing; relink the executable");
-    return result;
-#elif defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#if defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
     struct Search {
         const void* parameters = nullptr;
         bool invalid = false;

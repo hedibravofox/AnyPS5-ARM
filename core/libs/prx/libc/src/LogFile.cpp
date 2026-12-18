@@ -7,11 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
-#ifdef _WIN32
-#include <process.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace log_file {
 
@@ -234,19 +230,11 @@ public:
             return nullptr;
         }
         if (interactive) {
-#ifdef _WIN32
-            std::setvbuf(stdout, nullptr, _IONBF, 0);
-#else
             std::setvbuf(stdout, nullptr, _IOLBF, 0);
-#endif
         }
         auto session = std::make_unique<SystemSession>(file, originalOutput, originalError, output, errors);
         const std::string note = std::string("[log] ANYPS5_LOG_FILE: appending to this file, process ") + std::to_string(static_cast<long>(
-#ifdef _WIN32
-            _getpid()
-#else
             getpid()
-#endif
         )) + "\n";
         session->Output().Note(note.data(), note.size());
         session->Output().Start();

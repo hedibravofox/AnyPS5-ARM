@@ -35,100 +35,7 @@ inline void PreciseSpinPause() {
 #endif
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#include "prx/libc/include/HostThreadLocal.hpp"
-
-inline void PreciseSleepWaitableTimerWithHandle(HANDLE handle, unsigned long long sleepHundredNanos) {
-    bool slept = false;
-    if (handle != nullptr && handle != INVALID_HANDLE_VALUE) [[likely]] {
-        LARGE_INTEGER due;
-        due.QuadPart = -static_cast<LONGLONG>(sleepHundredNanos);
-        if (SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE) != FALSE) [[likely]] {
-            slept = (WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0);
-        }
-    }
-    if (!slept) [[unlikely]] {
-        std::this_thread::sleep_for(std::chrono::nanoseconds(sleepHundredNanos * 100ULL));
-    }
-}
-
-inline HANDLE PreciseWaitThreadTimer() {
-    struct Timer {
-        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr,
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-        ~Timer() {
-            if (handle != nullptr) {
-                CloseHandle(handle);
-            }
-        }
-    };
-    return HostThreadLocal<Timer, Timer>().handle;
-}
-
-inline std::uint64_t PreciseQpcFrequency() {
-    static std::atomic<std::uint64_t> cachedFreq{0};
-    std::uint64_t freq = cachedFreq.load(std::memory_order_relaxed);
-    if (freq == 0) [[unlikely]] {
-        LARGE_INTEGER f;
-        if (QueryPerformanceFrequency(&f) && f.QuadPart > 0) {
-            freq = static_cast<std::uint64_t>(f.QuadPart);
-            cachedFreq.store(freq, std::memory_order_relaxed);
-        }
-    }
-    return freq;
-}
-
-inline void PreciseSleepFromCounterWithTimer(
-    LARGE_INTEGER counter,
-    unsigned long long hundredNanos,
-    HANDLE timerHandle,
-    bool useCustomTimer,
-    bool allowSpinTail = true) {
-    if (hundredNanos == 0) {
-        return;
-    }
-    constexpr unsigned long long kSpinTailHundredNanos = 2500;
-    constexpr unsigned long long kMinTimerSpinSleepHundredNanos = 10000;
-    const std::uint64_t freq = PreciseQpcFrequency();
-    std::uint64_t deltaTicks = hundredNanos;
-    std::uint64_t pauseThresholdTicks = 2ULL;
-    if (freq != 10000000ULL) [[unlikely]] {
-        deltaTicks = PreciseHundredNanosToQpcTicks(hundredNanos, freq);
-        pauseThresholdTicks = PrecisePauseThresholdTicks(freq);
-    }
-    const std::uint64_t deadlineTicks = static_cast<std::uint64_t>(counter.QuadPart) + deltaTicks;
-    const bool useSpinTail = allowSpinTail || hundredNanos >= kMinTimerSpinSleepHundredNanos;
-    if (!useSpinTail || hundredNanos > kSpinTailHundredNanos) [[unlikely]] {
-        const HANDLE handle = useCustomTimer ? timerHandle : PreciseWaitThreadTimer();
-        const unsigned long long timerHundredNanos = useSpinTail ? (hundredNanos - kSpinTailHundredNanos) : hundredNanos;
-        PreciseSleepWaitableTimerWithHandle(handle, timerHundredNanos);
-    }
-    for (;;) {
-        QueryPerformanceCounter(&counter);
-        const std::uint64_t nowTicks = static_cast<std::uint64_t>(counter.QuadPart);
-        if (nowTicks >= deadlineTicks) {
-            break;
-        }
-        if (deadlineTicks - nowTicks > pauseThresholdTicks) {
-            YieldProcessor();
-        }
-    }
-}
-
-inline void PreciseSleepFromCounter(LARGE_INTEGER counter, unsigned long long hundredNanos) {
-    PreciseSleepFromCounterWithTimer(counter, hundredNanos, nullptr, false, true);
-}
-
-inline void PreciseSleepHundredNanos(unsigned long long hundredNanos) {
-    if (hundredNanos == 0) {
-        return;
-    }
-    LARGE_INTEGER counter;
-    QueryPerformanceCounter(&counter);
-    PreciseSleepFromCounterWithTimer(counter, hundredNanos, nullptr, false, false);
-}
-#elif !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
 #include <cerrno>
 #include <time.h>
 #ifdef __linux__
@@ -255,10 +162,7 @@ inline void PreciseSleepUs(unsigned long long micros) {
     if (micros == 0) {
         return;
     }
-#ifdef _WIN32
-    PreciseSleepHundredNanos(micros * 10ULL);
-    return;
-#elif !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
     PreciseSleepNanos(micros * 1000ULL);
     return;
 #else
@@ -295,37 +199,7 @@ inline constexpr std::uint64_t PreciseDeadlineTicks(TDuration deadline) {
 
 template <class TClock, class TDuration>
 inline void PreciseSleepUntil(const std::chrono::time_point<TClock, TDuration>& deadline) {
-#ifdef _WIN32
-    if constexpr (std::is_same_v<TClock, std::chrono::steady_clock>) {
-        if (PreciseQpcFrequency() == 10000000ULL) [[likely]] {
-            const auto targetHns = PreciseDeadlineTicks<PreciseHundredNanos>(deadline.time_since_epoch());
-            if (targetHns == 0) [[unlikely]] {
-                return;
-            }
-            LARGE_INTEGER counter;
-            QueryPerformanceCounter(&counter);
-            const std::uint64_t nowTicks = static_cast<std::uint64_t>(counter.QuadPart);
-            if (nowTicks < targetHns) {
-                PreciseSleepFromCounter(counter, targetHns - nowTicks);
-            }
-            return;
-        }
-    }
-    LARGE_INTEGER counter;
-    QueryPerformanceCounter(&counter);
-    const auto now = TClock::now();
-    if (now < deadline) {
-        const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
-        if (remainingNs > 0) {
-            PreciseSleepFromCounter(counter, (static_cast<unsigned long long>(remainingNs) + 99ULL) / 100ULL);
-        }
-    }
-    for (auto current = TClock::now(); current < deadline; current = TClock::now()) {
-        if (deadline - current > std::chrono::nanoseconds(200)) {
-            YieldProcessor();
-        }
-    }
-#elif !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
 #if (defined(__linux__) && (defined(__GLIBCXX__) || (defined(_LIBCPP_VERSION) && !defined(_LIBCPP_HAS_TIMESPEC_GET)))) || \
     (defined(__APPLE__) && defined(_LIBCPP_VERSION) && defined(CLOCK_MONOTONIC_RAW))
     if constexpr (std::is_same_v<TClock, std::chrono::steady_clock>) {

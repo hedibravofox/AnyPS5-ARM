@@ -10,15 +10,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
 extern "C" std::FILE* GuestStandardOutputFile_nid_no_patch();
 
@@ -40,19 +33,11 @@ constexpr std::size_t MspaceNumberOffset = 0x3F4;
 constexpr std::uint32_t SegmentOutOfRange = 1;
 
 unsigned long CurrentProcessId() {
-#ifdef _WIN32
-    return GetCurrentProcessId();
-#else
     return static_cast<unsigned long>(::getpid());
-#endif
 }
 
 unsigned long CurrentThreadId() {
-#ifdef _WIN32
-    return GetCurrentThreadId();
-#else
     return static_cast<unsigned long>(::syscall(SYS_gettid));
-#endif
 }
 
 }

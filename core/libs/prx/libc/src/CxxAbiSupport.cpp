@@ -74,9 +74,6 @@ extern "C" void _tlv_atexit(void (*)(void*), void*);
 #endif
 
 int APS5_VABI __cxa_thread_atexit_impl_nid_postfix(void (APS5_VABI *func)(void*), void* arg, void* dso) {
-#ifdef _WIN32
-    dso = nullptr;
-#endif
     struct ThreadAtexitContext {
         void (APS5_VABI *destructor)(void*);
         void* object;

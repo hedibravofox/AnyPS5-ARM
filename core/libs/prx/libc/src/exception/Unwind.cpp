@@ -15,16 +15,6 @@
 #if defined(__linux__)
 #include <dlfcn.h>
 #endif
-#ifdef _WIN32
-#include <windows.h>
-#include <algorithm>
-#include <array>
-#include <map>
-#include <mutex>
-#include <set>
-#include <utility>
-#include <vector>
-#endif
 #if defined(__linux__) && defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 35))
 #define LIBC_UNWIND_FIND_OBJECT 1
 #include <dlfcn.h>
@@ -40,63 +30,12 @@
 #include <mach-o/loader.h>
 #endif
 
-#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
 
 extern "C" _Unwind_Reason_Code __gxx_personality_v0(int, _Unwind_Action, std::uint64_t, _Unwind_Exception*, _Unwind_Context*);
 extern "C" _Unwind_Reason_Code __gcc_personality_v0(int, _Unwind_Action, std::uint64_t, _Unwind_Exception*, _Unwind_Context*);
-#ifdef _WIN32
-extern "C" void _Unwind_DeleteException(_Unwind_Exception*);
-#endif
 
 namespace LibcUnwind {
-#ifdef _WIN32
-const IMAGE_NT_HEADERS64* ImageHeaders(Word pc, const Byte*& base);
-
-static bool QueryReadable(Word address, std::size_t size) {
-    for (Word cursor = address; cursor - address < size;) {
-        MEMORY_BASIC_INFORMATION memory{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &memory, sizeof(memory)) != sizeof(memory)) return false;
-        if (memory.RegionSize == 0 || memory.State != MEM_COMMIT || (memory.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 || (memory.Protect & 0xff) == PAGE_EXECUTE) return false;
-        cursor = reinterpret_cast<Word>(memory.BaseAddress) + memory.RegionSize;
-    }
-    return true;
-}
-
-static bool Readable(Word address, std::size_t size) {
-    const Byte* base = nullptr;
-    const auto* nt = ImageHeaders(address, base);
-    if (!nt || size == 0) return QueryReadable(address, size);
-    const Word offset = address - Word(base);
-    if (offset >= nt->OptionalHeader.SizeOfImage || size > nt->OptionalHeader.SizeOfImage - offset) return QueryReadable(address, size);
-    using PageKey = std::array<Word, 5>;
-    static std::mutex& mutex = *new std::mutex();
-    static auto& pages = *new std::set<PageKey>();
-    const auto key = [&](Word page) { return PageKey {Word(base), nt->FileHeader.TimeDateStamp, nt->OptionalHeader.CheckSum, nt->OptionalHeader.SizeOfImage, page}; };
-    const Word first = address >> 12;
-    const Word last = (address + size - 1) >> 12;
-    {
-        std::lock_guard lock(mutex);
-        bool known = true;
-        for (Word page = first; known && page <= last; ++page) known = pages.count(key(page)) != 0;
-        if (known) return true;
-    }
-    if (!QueryReadable(address, size)) return false;
-    std::lock_guard lock(mutex);
-    for (Word page = first; page <= last; ++page) pages.insert(key(page));
-    return true;
-}
-
-static Word ResolveImport(Word address) {
-    const auto* code = reinterpret_cast<const Byte*>(address);
-    if (Readable(address, 6) && code[0] == 0xff && code[1] == 0x25) {
-        std::int32_t displacement;
-        std::memcpy(&displacement, code + 2, sizeof(displacement));
-        const Word slot = address + 6 + displacement;
-        if (Readable(slot, sizeof(address))) std::memcpy(&address, reinterpret_cast<const void*>(slot), sizeof(address));
-    }
-    return address;
-}
-#endif
 
 #ifdef __APPLE__
 Word ResolveStub(Word personality) {
@@ -115,9 +54,6 @@ Word ResolveStub(Word personality) {
 #endif
 
 _Unwind_Reason_Code CallPersonality(Word personality, _Unwind_Action actions, _Unwind_Exception* exception, _Unwind_Context* context) {
-#ifdef _WIN32
-    personality = ResolveImport(personality);
-#endif
     if (personality == reinterpret_cast<Word>(__gxx_personality_v0_nid_postfix) || personality == reinterpret_cast<Word>(__gxx_personality_v0))
         return __gxx_personality_v0_nid_postfix(1, actions, exception->exception_class, exception, context);
     if (personality == reinterpret_cast<Word>(__gcc_personality_v0_nid_postfix) || personality == reinterpret_cast<Word>(__gcc_personality_v0))
@@ -319,153 +255,6 @@ bool DecodeCandidate(_Unwind_Context& context, Frame& frame, const Lookup& query
     return true;
 }
 
-#ifdef _WIN32
-using FrameIndex = std::vector<std::pair<Word, const Byte*>>;
-using ImageKey = std::array<Word, 6>;
-
-const FrameIndex& IndexFrames(const ImageKey& key, const Byte* begin, const Byte* end) {
-    static std::mutex& mutex = *new std::mutex();
-    static auto& indexes = *new std::map<ImageKey, FrameIndex>();
-    std::lock_guard lock(mutex);
-    const auto [entry, inserted] = indexes.try_emplace(key);
-    auto& index = entry->second;
-    if (!inserted) return index;
-    const Byte* p = begin;
-    while (end - p >= 8) {
-        const Byte* record = p;
-        const auto length = Read<std::uint32_t>(p);
-        if (!length) continue;
-        if (length == 0xffffffff || length < 4 || Word(end - p) < length) break;
-        const Byte* next = p + length;
-        if (Read<std::uint32_t>(p)) {
-            Frame candidate {};
-            const Byte* cursor;
-            const char* augmentation;
-            Byte lsdaEncoding;
-            if (DecodeRange(candidate, Lookup {0, record, 0, 0, 0, end, begin, begin, end}, cursor, augmentation, lsdaEncoding))
-                index.emplace_back(candidate.start, record);
-        }
-        p = next;
-    }
-    std::sort(index.begin(), index.end());
-    return index;
-}
-
-Word EffectiveSectionSize(const IMAGE_SECTION_HEADER& section) {
-    return EffectiveSectionSize(section.Misc.VirtualSize, section.SizeOfRawData);
-}
-
-bool SectionBounds(const Byte* base, const IMAGE_SECTION_HEADER& section, const Byte*& begin, const Byte*& end) {
-    return SectionBounds(base, section.VirtualAddress, section.Misc.VirtualSize, section.SizeOfRawData, begin, end);
-}
-
-bool SectionBoundsFor(const Byte* base, const IMAGE_NT_HEADERS64* nt, const Byte* ptr, const Byte*& begin, const Byte*& end) {
-    if (!base || !nt || !ptr) return false;
-    const auto* sections = IMAGE_FIRST_SECTION(nt);
-    const Word addr = Word(ptr);
-    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-        const Byte* sectionBegin = nullptr;
-        const Byte* sectionEnd = nullptr;
-        if (!SectionBounds(base, sections[i], sectionBegin, sectionEnd)) continue;
-        if (addr >= Word(sectionBegin) && addr < Word(sectionEnd)) {
-            begin = sectionBegin;
-            end = sectionEnd;
-            return true;
-        }
-    }
-    return false;
-}
-
-const IMAGE_NT_HEADERS64* ImageHeaders(Word pc, const Byte*& base) {
-    void* image = nullptr;
-    if (!RtlPcToFileHeader(reinterpret_cast<void*>(pc), &image) || !image) return nullptr;
-    base = static_cast<const Byte*>(image);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    return nt->Signature == IMAGE_NT_SIGNATURE ? nt : nullptr;
-}
-
-bool NearestExport(Word pc, const char*& name, Word& address) {
-    const Byte* base = nullptr;
-    const auto* nt = ImageHeaders(pc, base);
-    if (!nt) return false;
-    const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-    if (!directory.VirtualAddress || !directory.Size) return false;
-    const auto* exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + directory.VirtualAddress);
-    const auto* functions = reinterpret_cast<const DWORD*>(base + exports->AddressOfFunctions);
-    const auto* names = reinterpret_cast<const DWORD*>(base + exports->AddressOfNames);
-    const auto* ordinals = reinterpret_cast<const WORD*>(base + exports->AddressOfNameOrdinals);
-    const Word rva = pc - Word(base);
-    name = nullptr;
-    DWORD nearest = 0;
-    for (DWORD i = 0; i < exports->NumberOfNames; ++i) {
-        if (ordinals[i] >= exports->NumberOfFunctions) continue;
-        const DWORD target = functions[ordinals[i]];
-        if (target - directory.VirtualAddress < directory.Size || target > rva || (name && target <= nearest)) continue;
-        name = reinterpret_cast<const char*>(base + names[i]);
-        nearest = target;
-    }
-    address = Word(base) + nearest;
-    return name != nullptr;
-}
-
-Word NativeFunctionStart(Word pc) {
-    DWORD64 imageBase = 0;
-    const auto* function = RtlLookupFunctionEntry(pc, &imageBase, nullptr);
-    return function ? imageBase + function->BeginAddress : 0;
-}
-
-bool VirtualUnwind(_Unwind_Context& context, Frame& frame) {
-    const Word pc = context.registers[16];
-    const Byte* base = nullptr;
-    const auto* nt = ImageHeaders(pc, base);
-    if (!nt) return false;
-    const auto* sections = IMAGE_FIRST_SECTION(nt);
-    const PEXCEPTION_ROUTINE* personalities = nullptr;
-    bool dwarf = false;
-    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-        if (std::memcmp(sections[i].Name, ".ehmeta", 8) == 0 || std::memcmp(sections[i].Name, ".ehfram", 8) == 0) dwarf = true;
-        if (std::memcmp(sections[i].Name, ".sehgcc", 8) == 0 && EffectiveSectionSize(sections[i]) >= 2 * sizeof(PEXCEPTION_ROUTINE))
-            personalities = reinterpret_cast<const PEXCEPTION_ROUTINE*>(base + sections[i].VirtualAddress);
-    }
-    if (dwarf && !personalities) return false;
-    DWORD64 imageBase = 0;
-    auto* function = RtlLookupFunctionEntry(pc, &imageBase, nullptr);
-    if (!function) return false;
-    CONTEXT state {};
-    DWORD64* const registers[17] {&state.Rax, &state.Rdx, &state.Rcx, &state.Rbx, &state.Rsi, &state.Rdi, &state.Rbp, &state.Rsp,
-        &state.R8, &state.R9, &state.R10, &state.R11, &state.R12, &state.R13, &state.R14, &state.R15, &state.Rip};
-    for (unsigned i = 0; i < 17; ++i) *registers[i] = context.registers[i];
-    for (unsigned i = 0; i < 16; ++i) std::memcpy(&state.FltSave.XmmRegisters[i], context.vectorRegisters[i], 16);
-    void* handlerData = nullptr;
-    DWORD64 establisher = 0;
-    const auto handler = RtlVirtualUnwind(UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER, imageBase, pc, function, &state, &handlerData, &establisher, nullptr);
-    frame.start = imageBase + function->BeginAddress;
-    if (handler) {
-        if (!personalities) return false;
-        const Word resolved = ResolveImport(reinterpret_cast<Word>(handler));
-        if (resolved == ResolveImport(reinterpret_cast<Word>(personalities[0]))) frame.personality = reinterpret_cast<Word>(__gxx_personality_v0_nid_postfix);
-        else if (resolved == ResolveImport(reinterpret_cast<Word>(personalities[1]))) frame.personality = reinterpret_cast<Word>(__gcc_personality_v0_nid_postfix);
-        else return false;
-        frame.lsda = reinterpret_cast<Word>(handlerData);
-    }
-    auto& caller = frame.caller;
-    caller = context;
-    for (unsigned i = 0; i < 17; ++i) caller.registers[i] = *registers[i];
-    for (unsigned i = 0; i < 16; ++i) std::memcpy(caller.vectorRegisters[i], &state.FltSave.XmmRegisters[i], 16);
-    caller.signalFrame = false;
-    context.cfa = caller.registers[7];
-    context.region = frame.start;
-    context.regionEnd = imageBase + function->EndAddress;
-    context.segment = imageBase;
-    context.lsda = frame.lsda;
-    context.personality = frame.personality;
-    context.textBase = imageBase;
-    context.dataBase = 0;
-    return true;
-}
-#endif
 
 #ifdef __APPLE__
 struct AppleSections { Word base {}; const Byte* unwind {}; unsigned long unwindSize {}; const Byte* eh {}; unsigned long ehSize {}; };
@@ -734,14 +523,7 @@ void ClearInfo(_Unwind_Context& context) {
 
 bool FrameRules(_Unwind_Context& context, Frame& frame, Rules& rules) {
     if (!DecodeFrame(context, frame)) {
-#ifdef _WIN32
-        frame = {};
-        if (!VirtualUnwind(context, frame)) return false;
-        frame.foreign = true;
-        return true;
-#else
         return false;
-#endif
     }
 #ifdef __APPLE__
     if (frame.useCompact) {
@@ -753,13 +535,6 @@ bool FrameRules(_Unwind_Context& context, Frame& frame, Rules& rules) {
 #endif
     Rules initial;
     if (!Instructions(frame.cieBegin, frame.cieEnd, frame, ~Word(0), initial, {})) return false;
-#ifdef _WIN32
-    if (frame.returnRegister == 32) {
-        initial.registers[16] = initial.registers[32];
-        initial.registers[32] = {};
-        frame.returnRegister = 16;
-    }
-#endif
     rules = initial;
     if (!Instructions(frame.begin, frame.end, frame, context.registers[16] - !context.signalFrame, rules, initial)) return false;
     context.argumentsSize = rules.argumentsSize;
@@ -777,12 +552,6 @@ bool GetRules(_Unwind_Context& context, Frame& frame, Rules& rules) {
 }
 
 bool Caller(const _Unwind_Context& context, const Frame& frame, const Rules& rules, _Unwind_Context& next) {
-#ifdef _WIN32
-    if (frame.foreign) {
-        next = frame.caller;
-        return true;
-    }
-#endif
     next = context;
     for (unsigned i = 0; i < 17; ++i) {
         const auto& rule = rules.registers[i];
@@ -799,22 +568,6 @@ bool Caller(const _Unwind_Context& context, const Frame& frame, const Rules& rul
         case 5: next.registers[i] = 0; break;
         }
     }
-#ifdef _WIN32
-    for (unsigned i = 17; i < RuleCount; ++i) {
-        const auto& rule = rules.registers[i];
-        auto* destination = next.vectorRegisters[i - 17];
-        if (rule.kind == 1) std::memcpy(destination, reinterpret_cast<void*>(context.cfa + rule.value), 16);
-        else if (rule.kind == 2 && rule.value >= 17 && rule.value < RuleCount)
-            std::memcpy(destination, context.vectorRegisters[rule.value - 17], 16);
-        else if (rule.kind == 3) {
-            Word address;
-            if (!Expression(rule.expression, context, context.cfa, address)) return false;
-            std::memcpy(destination, reinterpret_cast<const void*>(address), 16);
-        }
-        else if (rule.kind == 5) std::memset(destination, 0, 16);
-        else if (rule.kind != 0) return false;
-    }
-#endif
     next.registers[7] = context.cfa;
     next.registers[16] = next.registers[frame.returnRegister];
     next.signalFrame = frame.signal;
@@ -991,16 +744,10 @@ bool APS5_VABI CursorIsSignalFrame(_Unwind_Context* context) {
 
 bool APS5_VABI CursorGetFunctionName(_Unwind_Context* context, char* buffer, std::size_t length, std::uintptr_t* offset) {
     const auto pc = context->registers[16];
-#ifdef _WIN32
-    const char* name = nullptr;
-    LibcUnwind::Word address = 0;
-    if (!LibcUnwind::NearestExport(pc, name, address)) return false;
-#else
     Dl_info image {};
     if (!dladdr(reinterpret_cast<void*>(pc), &image) || !image.dli_sname) return false;
     const char* name = image.dli_sname;
     const auto address = reinterpret_cast<std::uintptr_t>(image.dli_saddr);
-#endif
     std::snprintf(buffer, length, "%s", name);
     *offset = pc - address;
     return true;
@@ -1056,12 +803,7 @@ bool LibcUnwindHasFrame_nid_no_patch(const std::uintptr_t* registers) {
     for (unsigned index = 0; index < 17; ++index) context.registers[index] = registers[index];
     LibcUnwind::Frame frame {};
     if (LibcUnwind::DecodeFrame(context, frame)) return true;
-#ifdef _WIN32
-    frame = {};
-    return LibcUnwind::VirtualUnwind(context, frame);
-#else
     return false;
-#endif
 }
 
 extern "C" {
@@ -1107,12 +849,6 @@ _Unwind_Reason_Code APS5_VABI _Unwind_Resume_or_Rethrow_nid_postfix(_Unwind_Exce
 }
 
 void APS5_VABI _Unwind_DeleteException_nid_postfix(_Unwind_Exception* exception) {
-#ifdef _WIN32
-    if (exception && LibcException::Gnu(exception->exception_class)) {
-        _Unwind_DeleteException(exception);
-        return;
-    }
-#endif
     if (exception && exception->exception_cleanup) exception->exception_cleanup(_URC_FOREIGN_EXCEPTION_CAUGHT, exception);
 }
 
@@ -1137,11 +873,7 @@ _Unwind_Ptr APS5_VABI _Unwind_FindEnclosingFunction_nid_postfix(void* pc) {
     context.registers[16] = reinterpret_cast<std::uintptr_t>(pc);
     LibcUnwind::Frame frame {};
     if (LibcUnwind::DecodeFrame(context, frame)) return frame.start;
-#ifdef _WIN32
-    return LibcUnwind::NativeFunctionStart(context.registers[16] - 1);
-#else
     return 0;
-#endif
 }
 
 _Unwind_Reason_Code APS5_VABI _Unwind_ForcedUnwind_nid_postfix(_Unwind_Exception* exception, _Unwind_Stop_Fn stop, void* argument) {

@@ -17,9 +17,6 @@
 #include <stdexcept>
 #include <system_error>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace GuestHeap {
 namespace {
@@ -171,15 +168,7 @@ private:
     }
 
     static bool outOfMemory(const std::system_error& error) {
-#ifdef _WIN32
-        constexpr int NotEnoughMemory = 8;
-        constexpr int OutOfMemory = 14;
-        constexpr int CommitmentLimit = 1455;
-        return error.code().category() == std::system_category() &&
-            (error.code().value() == NotEnoughMemory || error.code().value() == OutOfMemory || error.code().value() == CommitmentLimit);
-#else
         return error.code() == std::errc::not_enough_memory;
-#endif
     }
 
     // Freed large blocks stay committed and are handed out again for the same block size: the game

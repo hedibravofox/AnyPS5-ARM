@@ -19,6 +19,10 @@
 
 namespace AgcDriver {
 
+class ProfileOutput;
+
+inline std::atomic<ProfileOutput*> createdProfileOutput{nullptr};
+
 class ProfileOutput {
 public:
     explicit ProfileOutput(std::function<void(std::string_view)> writer, std::size_t capacity = 4 * 1024 * 1024) : writer(std::move(writer)), capacity(capacity) {
@@ -27,6 +31,8 @@ public:
     }
 
     ~ProfileOutput() {
+        auto* self = this;
+        createdProfileOutput.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
         Stop();
     }
 
@@ -140,8 +146,6 @@ private:
     std::exception_ptr failure;
     std::thread worker;
 };
-
-inline std::atomic<ProfileOutput*> createdProfileOutput{nullptr};
 
 inline ProfileOutput& ProfileOutput_nid_no_patch() {
     static ProfileOutput output([](std::string_view text) {

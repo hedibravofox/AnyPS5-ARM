@@ -829,6 +829,9 @@ bool Step(_Unwind_Context& context) {
     Frame frame; Rules rules;
     _Unwind_Context next;
     if (!GetRules(context, frame, rules) || !Caller(context, frame, rules, next)) return false;
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (!LibcStepGuestHostFrame(next.registers)) return false;
+#endif
     if (!next.registers[16] || !Moved(context, next)) return false;
     context = next;
     return true;

@@ -53,7 +53,9 @@ public:
     }
 
 private:
-    bool Owns(std::size_t index, std::size_t total, std::uint64_t offset) const;
+    bool Owns(std::uint64_t before, std::uint64_t total, std::uint64_t offset) const;
+    std::set<std::uint64_t> loadedOwned;
+    bool loaded = false;
     struct Impl;
     std::unique_ptr<Impl> impl;
     Statistics stats;

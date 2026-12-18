@@ -1868,14 +1868,14 @@ void Lifter::Discover() {
     if (stats.largest.size() > 15) stats.largest.resize(15);
 }
 
-bool Lifter::Owns(std::size_t index, std::size_t total, std::uint64_t offset) const {
+bool Lifter::Owns(std::uint64_t before, std::uint64_t total, std::uint64_t offset) const {
     if (const char* only = std::getenv("APS5_TRANSLATOR_ONLY")) return offset == std::stoull(only, nullptr, 16);
-    return shardCount <= 1 || index * shardCount / total == shardIndex;
+    return shardCount <= 1 || before * shardCount / total == shardIndex;
 }
 
 namespace {
 
-constexpr std::uint64_t DiscoveryMagic = 0x3153494435535041ull;
+constexpr std::uint64_t DiscoveryMagic = 0x3253494435535041ull;
 
 void Put(std::ofstream& out, std::uint64_t value) {
     out.write(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -1903,6 +1903,9 @@ void Lifter::SaveDiscovery(const std::string& path) const {
     Put(out, stats.seedsRejected);
     Put(out, stats.landingPads);
     Put(out, lifter.functions.size());
+    std::uint64_t instructions = 0;
+    for (const auto& [entry, addresses] : lifter.functions) instructions += addresses.size();
+    Put(out, instructions);
     for (const auto& [entry, addresses] : lifter.functions) {
         Put(out, entry);
         Put(out, addresses.size());
@@ -1930,11 +1933,16 @@ void Lifter::LoadDiscovery(const std::string& path) {
     stats.seedsRejected = Get(in);
     stats.landingPads = Get(in);
     const auto total = Get(in);
+    const auto instructions = Get(in);
+    std::uint64_t before = 0;
     for (std::uint64_t index = 0; index < total; ++index) {
         const auto entry = Get(in);
         const auto count = Get(in);
         auto& addresses = lifter.functions[entry];
-        if (Owns(index, total, entry - lifter.imageBegin)) {
+        const bool owns = Owns(before, instructions, entry - lifter.imageBegin);
+        before += count;
+        if (owns) {
+            loadedOwned.insert(entry);
             for (std::uint64_t i = 0; i < count; ++i) addresses.insert(addresses.end(), Get(in));
         } else {
             in.seekg(static_cast<std::streamoff>(count * sizeof(std::uint64_t)), std::ios::cur);
@@ -1947,6 +1955,7 @@ void Lifter::LoadDiscovery(const std::string& path) {
         for (auto n = Get(in); n != 0; --n) targets.insert(Get(in));
     }
     for (auto count = Get(in); count != 0; --count) lifter.landingPadFunctions.insert(Get(in));
+    loaded = true;
     stats.functions = lifter.functions.size();
     std::sort(stats.largest.rbegin(), stats.largest.rend());
     if (stats.largest.size() > 15) stats.largest.resize(15);
@@ -1981,13 +1990,13 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
         lifter.image = new llvm::GlobalVariable(*module, builder.getInt8Ty(), false, llvm::GlobalValue::ExternalLinkage, nullptr, lifter.GlobalName("aps5_guest_image"));
         lifter.image->setAlignment(llvm::Align(0x4000));
     }
-    std::set<std::uint64_t> owned;
-    {
-        std::size_t index = 0;
-        const auto total = lifter.functions.size();
+    std::set<std::uint64_t> owned = loadedOwned;
+    if (!loaded) {
+        std::uint64_t total = 0, before = 0;
+        for (const auto& [entry, addresses] : lifter.functions) total += addresses.size();
         for (const auto& [entry, addresses] : lifter.functions) {
-            if (Owns(index, total, entry - lifter.imageBegin)) owned.insert(entry);
-            ++index;
+            if (Owns(before, total, entry - lifter.imageBegin)) owned.insert(entry);
+            before += addresses.size();
         }
     }
     lifter.decoded.clear();

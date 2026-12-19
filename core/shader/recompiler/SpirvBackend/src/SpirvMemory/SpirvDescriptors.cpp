@@ -61,6 +61,15 @@ std::uint32_t RuntimeImageDword(SpirvEmitterState& state, std::uint32_t resource
     return EmitShaderDataDwordLoad(state, first + resource * metadataDwords + member);
 }
 
+std::uint32_t RuntimeImageKindFlag(SpirvEmitterState& state, std::uint32_t resource, std::uint32_t flag) {
+    const auto& layout = state.program.Metadata().bindings;
+    const auto slot = layout.ImageKindSlot(resource);
+    if (!slot.has_value()) FailEmit("image kind is absent from the shader data");
+    const auto word = EmitShaderDataDwordLoad(state, layout.ImageKindDword() + *slot / RuntimeAbi::ImageKindsPerDword);
+    const auto bits = EmitAndConstant(state, word, flag << (*slot % RuntimeAbi::ImageKindsPerDword * RuntimeAbi::ImageKindBits));
+    return Binary(state, spv::OpINotEqual, TypeBool(state), bits, ConstantU32(state, 0u));
+}
+
 std::uint32_t RuntimeMipCount(SpirvEmitterState& state, std::uint32_t resource) {
     const auto word = RuntimeImageDword(state, resource, offsetof(RuntimeAbi::ResourceMetadata, descriptor) / sizeof(std::uint32_t) + 3u);
     const auto first = EmitAndConstant(state, Binary(state, spv::OpShiftRightLogical, TypeU32(state), word, ConstantU32(state, 12u)), 0xfu);

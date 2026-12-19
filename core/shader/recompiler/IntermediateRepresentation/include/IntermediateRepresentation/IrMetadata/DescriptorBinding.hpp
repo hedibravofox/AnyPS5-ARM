@@ -2,9 +2,11 @@
 #define CORE_SHADER_RECOMPILIER_INTERMEDIATEREPRESENTATION_INCLUDE_INTERMEDIATEREPRESENTATION_IRMETADATA_DESCRIPTORBINDING_HPP
 
 #include "RuntimeAbi.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace ShaderRecompiler {
@@ -45,6 +47,8 @@ struct IrBindingLayout {
     bool dispatchThreadLimit = false;
     std::uint32_t runtimeImageCount = 0;
     std::uint32_t runtimeStateDwords = 0;
+    std::uint32_t constantImageKinds = 0;
+    std::vector<std::uint32_t> runtimeImageKinds;
     std::vector<std::uint32_t> userDataRegisters;
     std::vector<IrDescriptorBinding> descriptors;
 
@@ -57,8 +61,19 @@ struct IrBindingLayout {
     [[nodiscard]] std::uint32_t RuntimeStateDword() const {
         return ImageMetadataDword() + runtimeImageCount * (sizeof(RuntimeAbi::ResourceMetadata) / sizeof(std::uint32_t));
     }
-    [[nodiscard]] std::uint32_t ShaderDataDwords() const {
+    [[nodiscard]] std::uint32_t ImageKindDword() const {
         return RuntimeStateDword() + runtimeStateDwords;
+    }
+    [[nodiscard]] std::uint32_t ImageKindDwords() const {
+        return (static_cast<std::uint32_t>(runtimeImageKinds.size()) + RuntimeAbi::ImageKindsPerDword - 1u) / RuntimeAbi::ImageKindsPerDword;
+    }
+    [[nodiscard]] std::optional<std::uint32_t> ImageKindSlot(std::uint32_t resource) const {
+        const auto found = std::ranges::find(runtimeImageKinds, resource);
+        if (found == runtimeImageKinds.end()) return std::nullopt;
+        return static_cast<std::uint32_t>(found - runtimeImageKinds.begin());
+    }
+    [[nodiscard]] std::uint32_t ShaderDataDwords() const {
+        return ImageKindDword() + ImageKindDwords();
     }
     [[nodiscard]] bool UsesPushData() const {
         return pushDataStartDword != PushData::NoStart;

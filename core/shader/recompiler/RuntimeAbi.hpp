@@ -50,6 +50,10 @@ inline constexpr std::uint32_t StateDwords = 2u;
 inline constexpr std::uint32_t StateVertexSelectors = 0u;
 inline constexpr std::uint32_t VertexSelectorsPerDword = 2u;
 inline constexpr std::uint32_t ImageModeMask = 0xffu;
+inline constexpr std::uint32_t ImageKindBits = 2u;
+inline constexpr std::uint32_t ImageKindsPerDword = 32u / ImageKindBits;
+inline constexpr std::uint32_t ImageKindCube = 1u;
+inline constexpr std::uint32_t ImageKindUnorm16Reference = 2u;
 inline constexpr std::uint32_t CompareStateShift = 9u;
 inline constexpr std::uint32_t CompareStateMask = 0x1fffu;
 

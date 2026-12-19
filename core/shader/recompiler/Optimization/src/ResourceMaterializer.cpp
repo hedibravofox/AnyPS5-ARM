@@ -2762,6 +2762,20 @@ std::uint32_t ResourceMaterializer::RuntimeImageMode(const ImageResource& image,
     return *match.mode;
 }
 
+std::uint32_t ResourceMaterializer::FlatImageMode(std::span<const ImageResource> modes, std::uint32_t mode) {
+    if (!modes[mode].cube) return mode;
+    auto flat = modes[mode];
+    flat.cube = false;
+    const auto found = std::ranges::find(modes, flat);
+    return found == modes.end() ? mode : static_cast<std::uint32_t>(found - modes.begin());
+}
+
+bool ResourceMaterializer::RuntimeImageKind(const ImageResource& image, std::span<const ImageResource> modes) {
+    if (image.table != NoTable || image.resourceClass != ImageResourceClass::Sampled) return false;
+    for (std::uint32_t mode = 0u; mode < modes.size(); ++mode) if (FlatImageMode(modes, mode) != mode) return true;
+    return false;
+}
+
 std::uint32_t ResourceMaterializer::StorageReadImage(const ShaderInfo& info, std::uint32_t sampled) {
     const auto& read = info.images.at(sampled);
     if (read.resourceClass != ImageResourceClass::Sampled || read.table != NoTable || read.depthCompare || read.packed || read.byElements != 0u) return NoTable;

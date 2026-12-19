@@ -115,6 +115,16 @@ BindingAllocationResult BindingAllocator::Allocate(IrProgram& program, const Bin
     }
     const auto pushSize = layout.pushConstantSizeBytes / 4u;
     const auto dataSize = stencilReplay && pushSize != 0u ? pushSize - 1u : pushSize;
+    if (!registrationModules) {
+        const auto fixedDwords = next.ShaderDataDwords();
+        for (std::uint32_t i = 0; i < info.images.size(); ++i) {
+            if (ResourceMaterializer::RuntimeImageKind(info.images[i], ResourceMaterializer::RuntimeImageModes(info.images[i]))) next.runtimeImageKinds.push_back(i);
+        }
+        if (fixedDwords <= dataSize && next.ShaderDataDwords() > dataSize) {
+            next.constantImageKinds = static_cast<std::uint32_t>(next.runtimeImageKinds.size());
+            next.runtimeImageKinds.clear();
+        }
+    }
     next.pushDataStartDword = next.ShaderDataDwords() != 0u && next.ShaderDataDwords() <= dataSize ? layout.pushConstantOffsetBytes / 4u : PushData::NoStart;
     if (stencilReplay) {
         const auto offset = next.UsesPushData() ? next.ShaderDataDwords() : 0u;

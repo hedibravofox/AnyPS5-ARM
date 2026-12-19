@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #import <QuartzCore/CAMetalLayer.h>
+#include <atomic>
 #include <algorithm>
 #include <array>
 
@@ -26,6 +27,9 @@ constexpr std::array<VkSurfaceFormatKHR, 4> SurfaceFormats{{
     {VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
     {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
 }};
+
+std::atomic<std::uint64_t> PresentedCount{0};
+std::atomic<std::uint64_t> PresentedExtent{0};
 
 constexpr std::array<VkPresentModeKHR, 2> PresentModes{VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR};
 
@@ -184,6 +188,8 @@ VkResult VKAPI_CALL QueuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
                 [blit updateFence:device.order];
                 [blit endEncoding];
                 [commands presentDrawable:drawable];
+                PresentedExtent.store(static_cast<std::uint64_t>(drawable.texture.width) << 32u | drawable.texture.height, std::memory_order_relaxed);
+                PresentedCount.fetch_add(1, std::memory_order_relaxed);
                 if (source.width != drawable.texture.width || source.height != drawable.texture.height) result = VK_SUBOPTIMAL_KHR;
             }
         }
@@ -206,6 +212,11 @@ VkResult VKAPI_CALL CreateMetalSurface(VkInstance, const VkMetalSurfaceCreateInf
     return VK_SUCCESS;
 }
 
+}
+
+PresentedFrames VulkanOnMetalPresentedFrames() {
+    const auto extent = PresentedExtent.load(std::memory_order_relaxed);
+    return {PresentedCount.load(std::memory_order_relaxed), static_cast<std::uint32_t>(extent >> 32u), static_cast<std::uint32_t>(extent)};
 }
 
 VkSurfaceKHR VulkanOnMetalSurface(VkInstance, void* layer) {

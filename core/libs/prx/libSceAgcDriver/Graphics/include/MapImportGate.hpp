@@ -2,6 +2,7 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_MAPIMPORTGATE_HPP
 
 #include <bitset>
+#include <chrono>
 #include <cstdint>
 
 namespace AgcDriver::Graphics::MapImportGate {
@@ -11,6 +12,7 @@ constexpr std::uint32_t StripeCount = 256;
 using Stripes = std::bitset<StripeCount>;
 
 Stripes StripesOf(std::uint64_t begin, std::uint64_t end);
+std::chrono::microseconds BackoffStep(std::uint32_t round);
 bool LockOrderChecked();
 void NoteLeafLock() noexcept;
 void NoteLeafUnlock() noexcept;

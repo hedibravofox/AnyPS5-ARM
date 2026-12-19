@@ -22,6 +22,14 @@ struct PresentedFrames {
 
 PresentedFrames VulkanOnMetalPresentedFrames();
 
+struct FanDraws {
+    std::uint64_t byCount = 0;
+    std::uint64_t indexed = 0;
+    std::uint64_t indirect = 0;
+};
+
+FanDraws VulkanOnMetalFanDraws();
+
 }
 
 #endif

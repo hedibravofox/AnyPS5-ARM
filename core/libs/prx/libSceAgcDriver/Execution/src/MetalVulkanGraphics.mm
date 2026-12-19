@@ -414,7 +414,9 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         }
         descriptor.vertexDescriptor = vertex;
     }
-    pipeline->primitive = tessellated ? MTLPrimitiveTypeTriangle : info.pInputAssemblyState != nullptr ? PrimitiveOf(info.pInputAssemblyState->topology) : MTLPrimitiveTypeTriangle;
+    pipeline->fan = !tessellated && info.pInputAssemblyState != nullptr && info.pInputAssemblyState->topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    if (pipeline->fan && info.pInputAssemblyState->primitiveRestartEnable) throw MetalUnsupported("Metal backend: triangle fans with primitive restart are not implemented");
+    pipeline->primitive = tessellated || pipeline->fan ? MTLPrimitiveTypeTriangle : info.pInputAssemblyState != nullptr ? PrimitiveOf(info.pInputAssemblyState->topology) : MTLPrimitiveTypeTriangle;
     descriptor.inputPrimitiveTopology = TopologyClassOf(pipeline->primitive);
     for (std::size_t i = 0; i < pass.colors.size(); ++i) {
         if (pass.colors[i] == VK_ATTACHMENT_UNUSED) continue;

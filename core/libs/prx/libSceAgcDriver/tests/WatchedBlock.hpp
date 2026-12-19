@@ -5,9 +5,14 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
+#include <unistd.h>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+
+inline std::size_t HostPageBytes() {
+    return static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+}
 
 inline void* AllocateWatched(std::size_t bytes, std::size_t alignment) {
     if (!AgcDriver::GuestMemory::WriteWatched()) return nullptr;

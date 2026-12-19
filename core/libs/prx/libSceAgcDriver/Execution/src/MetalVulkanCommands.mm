@@ -755,6 +755,8 @@ MTLStoreAction StoreOf(VkAttachmentStoreOp op) {
     return op == VK_ATTACHMENT_STORE_OP_DONT_CARE ? MTLStoreActionDontCare : MTLStoreActionStore;
 }
 
+}
+
 bool IntegerFormat(VkFormat format) {
     switch (format) {
     case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT:
@@ -766,6 +768,8 @@ bool IntegerFormat(VkFormat format) {
         return false;
     }
 }
+
+namespace {
 
 bool SignedFormat(VkFormat format) {
     switch (format) {
@@ -799,6 +803,13 @@ void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeg
         if (index == VK_ATTACHMENT_UNUSED) continue;
         auto* color = descriptor.colorAttachments[i];
         attach(color, index, pass.attachments[index].loadOp);
+        if (pass.resolves[i] != VK_ATTACHMENT_UNUSED) {
+            if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
+            color.resolveTexture = As<ImageView>(framebuffer.views.at(pass.resolves[i]))->texture;
+            color.resolveLevel = 0;
+            color.resolveSlice = 0;
+            color.storeAction = color.storeAction == MTLStoreActionStore ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
+        }
         if (pass.attachments[index].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
             const auto& value = begin->pClearValues[index].color;
             const auto format = pass.attachments[index].format;
@@ -849,13 +860,23 @@ void VKAPI_CALL CmdEndRenderPass(VkCommandBuffer buffer) {
 }
 
 VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo* info, const VkAllocationCallbacks*, VkQueryPool* result) {
-    if (info->queryType != VK_QUERY_TYPE_OCCLUSION) throw MetalUnsupported("Metal backend: query type " + std::to_string(static_cast<int>(info->queryType)) + " is not implemented");
     auto& owner = *As<Device>(device);
+    const bool timestamps = info->queryType == VK_QUERY_TYPE_TIMESTAMP && owner.physical->timestamps != nil;
+    if (info->queryType != VK_QUERY_TYPE_OCCLUSION && !timestamps) throw MetalUnsupported("Metal backend: query type " + std::to_string(static_cast<int>(info->queryType)) + " is not implemented");
     auto pool = std::make_unique<QueryPool>();
     pool->type = info->queryType;
     pool->count = info->queryCount;
-    pool->results = [owner.metal newBufferWithLength:std::max<NSUInteger>(8, info->queryCount * 8ull) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    pool->results = [owner.metal newBufferWithLength:info->queryCount * 8ull + 16 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
     if (pool->results == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (timestamps) {
+        MTLCounterSampleBufferDescriptor* descriptor = [MTLCounterSampleBufferDescriptor new];
+        descriptor.counterSet = owner.physical->timestamps;
+        descriptor.storageMode = MTLStorageModePrivate;
+        descriptor.sampleCount = std::max<NSUInteger>(1, info->queryCount);
+        NSError* error = nil;
+        pool->samples = [owner.metal newCounterSampleBufferWithDescriptor:descriptor error:&error];
+        if (pool->samples == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
     std::memset(pool->results.contents, 0, pool->results.length);
     pool->writers.resize(info->queryCount);
     owner.MakeResident(pool->results);
@@ -902,6 +923,29 @@ void VKAPI_CALL CmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint3
     Record(buffer, [owned, query](Encoding& encoding) {
         if (encoding.render != nil) [encoding.render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
         encoding.queryMode = MTLVisibilityResultModeDisabled;
+        std::lock_guard lock(owned->mutex);
+        owned->writers[query] = encoding.commands;
+    });
+}
+
+void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer buffer, VkPipelineStageFlagBits, VkQueryPool pool, std::uint32_t query) {
+    auto* owned = As<QueryPool>(pool);
+    auto& recording = *As<CommandBuffer>(buffer);
+    if (owned->samples == nil) throw std::runtime_error("Metal backend: a timestamp written to a query pool of another type");
+    if (query >= owned->count) throw std::runtime_error("Metal backend: a query index is out of range");
+    if (recording.openPass != nil) throw MetalUnsupported("Metal backend: timestamps inside render passes are not implemented");
+    Record(buffer, [owned, query](Encoding& encoding) {
+        encoding.End();
+        MTLBlitPassDescriptor* pass = [MTLBlitPassDescriptor blitPassDescriptor];
+        pass.sampleBufferAttachments[0].sampleBuffer = owned->samples;
+        pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = MTLCounterDontSample;
+        pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = query;
+        id<MTLBlitCommandEncoder> sampled = [encoding.commands blitCommandEncoderWithDescriptor:pass];
+        [sampled waitForFence:encoding.device->order];
+        [sampled fillBuffer:owned->results range:NSMakeRange(owned->count * 8ull, 4) value:0];
+        [sampled updateFence:encoding.device->order];
+        [sampled endEncoding];
+        [encoding.Blit() resolveCounters:owned->samples inRange:NSMakeRange(query, 1) destinationBuffer:owned->results destinationOffset:query * 8ull];
         std::lock_guard lock(owned->mutex);
         owned->writers[query] = encoding.commands;
     });
@@ -1477,6 +1521,7 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkCmdResetQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&CmdResetQueryPool));
     use("vkCmdBeginQuery", reinterpret_cast<PFN_vkVoidFunction>(&CmdBeginQuery));
     use("vkCmdEndQuery", reinterpret_cast<PFN_vkVoidFunction>(&CmdEndQuery));
+    use("vkCmdWriteTimestamp", reinterpret_cast<PFN_vkVoidFunction>(&CmdWriteTimestamp));
     use("vkCmdCopyQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&CmdCopyQueryPoolResults));
     use("vkGetQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&GetQueryPoolResults));
     use("vkCmdBlitImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdBlitImage));

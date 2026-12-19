@@ -145,6 +145,9 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         options.texture_buffer_native = true;
         options.dispatch_base = model == SpvHeaders::ExecutionModelGLCompute;
         options.enable_decoration_binding = false;
+        options.disable_rasterization = request.rasterizationDisabled && model == SpvHeaders::ExecutionModelVertex;
+        options.force_sample_rate_shading = request.sampleRate && model == SpvHeaders::ExecutionModelFragment;
+        options.additional_fixed_sample_mask = model == SpvHeaders::ExecutionModelFragment ? request.sampleMask : 0xffffffffu;
         compiler.set_msl_options(options);
         auto common = compiler.get_common_options();
         common.vertex.fixup_clipspace = request.clipNegativeOneToOne && model == SpvHeaders::ExecutionModelVertex;

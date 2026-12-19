@@ -31,6 +31,9 @@ struct ShaderRequest {
     std::uint32_t setCount = 0;
     const VkSpecializationInfo* specialization = nullptr;
     bool clipNegativeOneToOne = false;
+    bool rasterizationDisabled = false;
+    bool sampleRate = false;
+    std::uint32_t sampleMask = 0xffffffffu;
 };
 
 struct ShaderTranslation {

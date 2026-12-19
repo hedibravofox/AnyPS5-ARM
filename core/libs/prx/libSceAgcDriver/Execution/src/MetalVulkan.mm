@@ -5,6 +5,8 @@
 
 #import <Metal/Metal.h>
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <limits>
 #include <array>
 #include <cstdlib>
@@ -172,6 +174,27 @@ void Describe(PhysicalDevice& physical) {
     limits.storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     limits.maxSampleMaskWords = 1;
     limits.timestampComputeAndGraphics = VK_FALSE;
+    for (id<MTLCounterSet> set in physical.device.counterSets) {
+        if ([set.name isEqualToString:MTLCommonCounterSetTimestamp] && [physical.device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) physical.timestamps = set;
+    }
+    if (physical.timestamps != nil) {
+        MTLTimestamp cpuFirst = 0;
+        MTLTimestamp gpuFirst = 0;
+        MTLTimestamp cpuLast = 0;
+        MTLTimestamp gpuLast = 0;
+        const auto clockFirst = std::chrono::steady_clock::now();
+        [physical.device sampleTimestamps:&cpuFirst gpuTimestamp:&gpuFirst];
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        [physical.device sampleTimestamps:&cpuLast gpuTimestamp:&gpuLast];
+        const auto clockLast = std::chrono::steady_clock::now();
+        const auto elapsed = std::chrono::duration<double, std::nano>(clockLast - clockFirst).count();
+        if (gpuLast > gpuFirst) {
+            limits.timestampComputeAndGraphics = VK_TRUE;
+            limits.timestampPeriod = static_cast<float>(elapsed / static_cast<double>(gpuLast - gpuFirst));
+        } else {
+            physical.timestamps = nil;
+        }
+    }
     limits.maxClipDistances = 8;
     limits.maxCombinedClipAndCullDistances = 8;
     limits.discreteQueuePriorities = 2;
@@ -213,6 +236,7 @@ void Describe(PhysicalDevice& physical) {
     features.shaderStorageImageReadWithoutFormat = VK_TRUE;
     features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
     features.largePoints = VK_TRUE;
+    features.sampleRateShading = VK_TRUE;
     auto& memory = physical.memory;
     memory.memoryHeapCount = 1;
     memory.memoryHeaps[0] = {physical.device.recommendedMaxWorkingSetSize, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
@@ -598,13 +622,13 @@ void VKAPI_CALL GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice physical, Vk
     memory->memoryProperties = AsPhysical(physical)->memory;
 }
 
-void VKAPI_CALL GetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice, std::uint32_t* count, VkQueueFamilyProperties* families) {
+void VKAPI_CALL GetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice physical, std::uint32_t* count, VkQueueFamilyProperties* families) {
     if (families == nullptr) {
         *count = 1;
         return;
     }
     if (*count == 0) return;
-    families[QueueFamily] = {VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT, 1, 0, {1, 1, 1}};
+    families[QueueFamily] = {VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT, 1, AsPhysical(physical)->timestamps != nil ? 64u : 0u, {1, 1, 1}};
     *count = 1;
 }
 

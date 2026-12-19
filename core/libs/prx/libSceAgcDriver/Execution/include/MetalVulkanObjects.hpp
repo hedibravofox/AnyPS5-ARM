@@ -27,6 +27,7 @@ using Register = std::function<void(std::string_view, PFN_vkVoidFunction)>;
 
 struct PhysicalDevice {
     id<MTLDevice> device = nil;
+    id<MTLCounterSet> timestamps = nil;
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceFeatures features{};
     VkPhysicalDeviceMemoryProperties memory{};
@@ -103,6 +104,7 @@ struct QueryPool {
     VkQueryType type = VK_QUERY_TYPE_OCCLUSION;
     std::uint32_t count = 0;
     id<MTLBuffer> results = nil;
+    id<MTLCounterSampleBuffer> samples = nil;
     std::mutex mutex;
     std::vector<id<MTLCommandBuffer>> writers;
 };
@@ -151,6 +153,7 @@ constexpr std::uint32_t MaxVertexBindings = 14;
 struct RenderPass {
     std::vector<VkAttachmentDescription> attachments;
     std::vector<std::uint32_t> colors;
+    std::vector<std::uint32_t> resolves;
     std::uint32_t depth = VK_ATTACHMENT_UNUSED;
 };
 
@@ -253,6 +256,7 @@ void RegisterImageFunctions(const Register& use);
 void RegisterGraphicsFunctions(const Register& use);
 void RegisterPresentFunctions(const Register& use);
 bool DepthOrStencil(MTLPixelFormat format);
+bool IntegerFormat(VkFormat format);
 VkDeviceSize HostPageSize();
 ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout);
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup);

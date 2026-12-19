@@ -11,14 +11,14 @@ VkResult VKAPI_CALL CreateRenderPass(VkDevice, const VkRenderPassCreateInfo* inf
     if (info->subpassCount != 1) throw MetalUnsupported("Metal backend: render passes with several subpasses are not implemented");
     const auto& subpass = info->pSubpasses[0];
     if (subpass.inputAttachmentCount != 0) throw MetalUnsupported("Metal backend: input attachments are not implemented");
-    if (subpass.pResolveAttachments != nullptr) {
-        for (std::uint32_t i = 0; i < subpass.colorAttachmentCount; ++i) {
-            if (subpass.pResolveAttachments[i].attachment != VK_ATTACHMENT_UNUSED) throw MetalUnsupported("Metal backend: resolve attachments are not implemented");
-        }
-    }
     auto pass = std::make_unique<RenderPass>();
     pass->attachments.assign(info->pAttachments, info->pAttachments + info->attachmentCount);
-    for (std::uint32_t i = 0; i < subpass.colorAttachmentCount; ++i) pass->colors.push_back(subpass.pColorAttachments[i].attachment);
+    for (std::uint32_t i = 0; i < subpass.colorAttachmentCount; ++i) {
+        pass->colors.push_back(subpass.pColorAttachments[i].attachment);
+        const auto resolve = subpass.pResolveAttachments != nullptr ? subpass.pResolveAttachments[i].attachment : VK_ATTACHMENT_UNUSED;
+        if (resolve != VK_ATTACHMENT_UNUSED && IntegerFormat(info->pAttachments[resolve].format)) throw MetalUnsupported("Metal backend: resolving integer color attachments is not implemented");
+        pass->resolves.push_back(resolve);
+    }
     if (subpass.pDepthStencilAttachment != nullptr) pass->depth = subpass.pDepthStencilAttachment->attachment;
     *result = To<VkRenderPass>(pass.release());
     return VK_SUCCESS;
@@ -197,10 +197,31 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     auto pipeline = std::make_unique<Pipeline>();
     pipeline->bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
+    std::uint32_t samples = 1;
+    bool sampleRate = false;
+    std::uint32_t sampleMask = 0xffffffffu;
+    if (info.pMultisampleState != nullptr) {
+        const auto& multisample = *info.pMultisampleState;
+        samples = multisample.rasterizationSamples;
+        sampleRate = multisample.sampleShadingEnable && multisample.minSampleShading * static_cast<float>(samples) > 1.0f;
+        const auto covered = samples >= 32 ? 0xffffffffu : (1u << samples) - 1u;
+        if (multisample.pSampleMask != nullptr && (*multisample.pSampleMask & covered) != covered) sampleMask = *multisample.pSampleMask & covered;
+        if (multisample.pNext != nullptr) throw MetalUnsupported("Metal backend: sample locations and coverage reduction are not implemented");
+        descriptor.alphaToCoverageEnabled = multisample.alphaToCoverageEnable ? YES : NO;
+        descriptor.alphaToOneEnabled = multisample.alphaToOneEnable ? YES : NO;
+    }
+    descriptor.rasterSampleCount = samples;
+    const auto topology = info.pInputAssemblyState != nullptr ? info.pInputAssemblyState->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    const bool polygons = topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topology <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    const bool rasterizationDisabled = info.pRasterizationState != nullptr && (info.pRasterizationState->rasterizerDiscardEnable || (info.pRasterizationState->cullMode == VK_CULL_MODE_FRONT_AND_BACK && polygons));
     for (std::uint32_t i = 0; i < info.stageCount; ++i) {
         const auto& stage = info.pStages[i];
         auto request = RequestFor(stage, layout);
         request.clipNegativeOneToOne = negativeOneToOne;
+        request.rasterizationDisabled = rasterizationDisabled;
+        request.sampleRate = sampleRate;
+        request.sampleMask = sampleMask;
+        if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT && rasterizationDisabled) continue;
         id<MTLFunction> function = TranslatedFunction(device, request, nullptr);
         if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
             descriptor.vertexFunction = function;
@@ -269,23 +290,11 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         if (HasDepthFormat(format)) descriptor.depthAttachmentPixelFormat = format;
         if (HasStencilFormat(format)) descriptor.stencilAttachmentPixelFormat = format;
     }
-    std::uint32_t samples = 1;
-    if (info.pMultisampleState != nullptr) {
-        const auto& multisample = *info.pMultisampleState;
-        samples = multisample.rasterizationSamples;
-        if (multisample.sampleShadingEnable) throw MetalUnsupported("Metal backend: per-sample shading is not implemented");
-        if (multisample.pSampleMask != nullptr && (*multisample.pSampleMask & ((1u << samples) - 1u)) != ((1u << samples) - 1u)) throw MetalUnsupported("Metal backend: static sample masks are not implemented");
-        if (multisample.pNext != nullptr) throw MetalUnsupported("Metal backend: sample locations and coverage reduction are not implemented");
-        descriptor.alphaToCoverageEnabled = multisample.alphaToCoverageEnable ? YES : NO;
-        descriptor.alphaToOneEnabled = multisample.alphaToOneEnable ? YES : NO;
-    }
-    descriptor.rasterSampleCount = samples;
     if (info.pRasterizationState != nullptr) {
         const auto& raster = *info.pRasterizationState;
         if (raster.pNext != nullptr) throw MetalUnsupported("Metal backend: conservative rasterization and provoking vertex modes are not implemented");
-        descriptor.rasterizationEnabled = raster.rasterizerDiscardEnable ? NO : YES;
+        descriptor.rasterizationEnabled = rasterizationDisabled ? NO : YES;
         pipeline->cull = raster.cullMode == VK_CULL_MODE_FRONT_BIT ? MTLCullModeFront : raster.cullMode == VK_CULL_MODE_BACK_BIT ? MTLCullModeBack : MTLCullModeNone;
-        if (raster.cullMode == VK_CULL_MODE_FRONT_AND_BACK) throw MetalUnsupported("Metal backend: culling both faces is not implemented");
         pipeline->winding = raster.frontFace == VK_FRONT_FACE_CLOCKWISE ? MTLWindingClockwise : MTLWindingCounterClockwise;
         pipeline->fill = raster.polygonMode == VK_POLYGON_MODE_LINE ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
         if (raster.polygonMode == VK_POLYGON_MODE_POINT) throw MetalUnsupported("Metal backend: point polygon mode is not implemented");
@@ -297,7 +306,9 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     }
     if (info.pViewportState != nullptr) {
         const auto& viewports = *info.pViewportState;
-        if (viewports.pNext != nullptr) throw MetalUnsupported("Metal backend: depth clip control is not implemented");
+        for (auto* next = static_cast<const VkBaseInStructure*>(viewports.pNext); next != nullptr; next = next->pNext) {
+            if (next->sType != VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT) throw MetalUnsupported("Metal backend: viewport state extension " + std::to_string(static_cast<int>(next->sType)) + " is not implemented");
+        }
         if (viewports.pViewports != nullptr) pipeline->viewports.assign(viewports.pViewports, viewports.pViewports + viewports.viewportCount);
         if (viewports.pScissors != nullptr) pipeline->scissors.assign(viewports.pScissors, viewports.pScissors + viewports.scissorCount);
         if (viewports.viewportCount > 1) throw MetalUnsupported("Metal backend: several viewports are not implemented");

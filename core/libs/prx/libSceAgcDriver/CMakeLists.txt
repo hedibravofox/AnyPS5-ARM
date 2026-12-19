@@ -709,11 +709,12 @@ if(APPLE)
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPipelines.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanCommands.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
-            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm)
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
     target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${agcMetalSources})
     set_source_files_properties(${agcMetalSources} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc;-Wno-unguarded-availability-new")
-    set_property(SOURCE ${agcMetalSources} APPEND PROPERTY COMPILE_DEFINITIONS VK_ENABLE_BETA_EXTENSIONS)
-    target_link_libraries(libSceAgcDriver PRIVATE spirv-cross-msl spirv-cross-glsl spirv-cross-core "-framework Metal" "-framework Foundation")
+    set_property(SOURCE ${agcMetalSources} APPEND PROPERTY COMPILE_DEFINITIONS "VK_ENABLE_BETA_EXTENSIONS;VK_USE_PLATFORM_METAL_EXT")
+    target_link_libraries(libSceAgcDriver PRIVATE spirv-cross-msl spirv-cross-glsl spirv-cross-core "-framework Metal" "-framework Foundation" "-framework QuartzCore")
 endif()
 set(APS5_AGC_PROFILE "" CACHE STRING "Profile-guided build of the AGC driver: generate or use")
 if(APS5_AGC_PROFILE STREQUAL "generate")

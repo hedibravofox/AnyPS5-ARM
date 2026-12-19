@@ -12,6 +12,7 @@ namespace AgcDriver::Metal {
 bool VulkanOnMetalSelected();
 PFN_vkGetInstanceProcAddr VulkanOnMetalInstanceProcAddr();
 std::vector<std::string> VulkanOnMetalImplementedEntryPoints();
+VkSurfaceKHR VulkanOnMetalSurface(VkInstance instance, void* layer);
 
 }
 

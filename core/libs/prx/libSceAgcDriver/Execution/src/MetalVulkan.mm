@@ -44,11 +44,15 @@ struct Instance {
 Instance* AsInstance(VkInstance instance) { return reinterpret_cast<Instance*>(instance); }
 PhysicalDevice* AsPhysical(VkPhysicalDevice physical) { return reinterpret_cast<PhysicalDevice*>(physical); }
 
-constexpr std::array<VkExtensionProperties, 1> InstanceExtensions{{
+constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, VK_KHR_PORTABILITY_ENUMERATION_SPEC_VERSION},
+    {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_SURFACE_SPEC_VERSION},
+    {VK_EXT_METAL_SURFACE_EXTENSION_NAME, VK_EXT_METAL_SURFACE_SPEC_VERSION},
+    {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 5> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 6> DeviceExtensions{{
+    {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
     {VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME, VK_KHR_SHADER_FLOAT_CONTROLS_SPEC_VERSION},
     {VK_KHR_8BIT_STORAGE_EXTENSION_NAME, VK_KHR_8BIT_STORAGE_SPEC_VERSION},
     {VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, VK_KHR_BUFFER_DEVICE_ADDRESS_SPEC_VERSION},
@@ -524,6 +528,7 @@ struct Table {
         RegisterCommandFunctions(add);
         RegisterImageFunctions(add);
         RegisterGraphicsFunctions(add);
+        RegisterPresentFunctions(add);
     }
 };
 

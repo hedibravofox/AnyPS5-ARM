@@ -1695,7 +1695,15 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     check(instanceResult, "vkCreateInstance");
     APS5_LOG_OUT("Vulkan instance created instance=%p", reinterpret_cast<void*>(state->instance));
     if (window != nullptr) {
+#ifdef __APPLE__
+        if (Metal::VulkanOnMetalSelected()) {
+            state->surface = Metal::VulkanOnMetalSurface(state->instance, window->metalLayer != nullptr ? window->metalLayer(window->context) : nullptr);
+        } else {
+            state->surface = window->createSurface(window->context, state->instance);
+        }
+#else
         state->surface = window->createSurface(window->context, state->instance);
+#endif
         require(state->surface != VK_NULL_HANDLE, "window returned a null surface");
         state->window = window->context;
         APS5_LOG_OUT("Vulkan surface created surface=%p window=%p", reinterpret_cast<void*>(state->surface), state->window);

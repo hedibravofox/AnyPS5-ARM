@@ -239,6 +239,7 @@ Struct* FindOut(void* chain, VkStructureType type) {
 MTLPixelFormat PixelFormatOf(VkFormat format);
 void RegisterImageFunctions(const Register& use);
 void RegisterGraphicsFunctions(const Register& use);
+void RegisterPresentFunctions(const Register& use);
 ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout);
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup);
 std::uint64_t TextureDescriptor(VkImageView view);

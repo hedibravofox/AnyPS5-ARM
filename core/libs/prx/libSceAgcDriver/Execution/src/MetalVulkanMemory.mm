@@ -151,8 +151,10 @@ VkResult VKAPI_CALL CreateFence(VkDevice, const VkFenceCreateInfo* info, const V
     return VK_SUCCESS;
 }
 
-void VKAPI_CALL DestroyFence(VkDevice, VkFence fence, const VkAllocationCallbacks*) {
-    delete As<Fence>(fence);
+void VKAPI_CALL DestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks*) {
+    if (fence == VK_NULL_HANDLE) return;
+    auto* owned = As<Fence>(fence);
+    As<Device>(device)->queue->Enqueue({[owned] { delete owned; }, nullptr});
 }
 
 VkResult VKAPI_CALL ResetFences(VkDevice, std::uint32_t count, const VkFence* fences) {
@@ -164,15 +166,17 @@ VkResult VKAPI_CALL ResetFences(VkDevice, std::uint32_t count, const VkFence* fe
     return VK_SUCCESS;
 }
 
-VkResult VKAPI_CALL GetFenceStatus(VkDevice, VkFence fence) {
+VkResult VKAPI_CALL GetFenceStatus(VkDevice device, VkFence fence) {
+    As<Device>(device)->queue->RethrowFailure();
     auto* waited = As<Fence>(fence);
     std::lock_guard lock(waited->mutex);
     return waited->signaled ? VK_SUCCESS : VK_NOT_READY;
 }
 
-VkResult VKAPI_CALL WaitForFences(VkDevice, std::uint32_t count, const VkFence* fences, VkBool32 all, std::uint64_t timeout) {
+VkResult VKAPI_CALL WaitForFences(VkDevice device, std::uint32_t count, const VkFence* fences, VkBool32 all, std::uint64_t timeout) {
     const auto deadline = timeout >= static_cast<std::uint64_t>(std::chrono::nanoseconds::max().count()) ? std::chrono::steady_clock::time_point::max() : std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeout);
     for (;;) {
+        As<Device>(device)->queue->RethrowFailure();
         std::uint32_t signaled = 0;
         for (std::uint32_t i = 0; i < count; ++i) {
             auto* fence = As<Fence>(fences[i]);
@@ -211,11 +215,13 @@ VkResult VKAPI_CALL CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo
     return VK_SUCCESS;
 }
 
-void VKAPI_CALL DestroySemaphore(VkDevice, VkSemaphore semaphore, const VkAllocationCallbacks*) {
-    delete As<Semaphore>(semaphore);
+void VKAPI_CALL DestroySemaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks*) {
+    if (semaphore == VK_NULL_HANDLE) return;
+    auto* owned = As<Semaphore>(semaphore);
+    As<Device>(device)->queue->Enqueue({[owned] { delete owned; }, nullptr});
 }
 
-VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice, VkSemaphore semaphore, std::uint64_t* value) {
+VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, std::uint64_t* value) {
     *value = As<Semaphore>(semaphore)->event.signaledValue;
     return VK_SUCCESS;
 }
@@ -233,6 +239,7 @@ VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* i
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(std::min<std::uint64_t>(timeout, 1ull << 62u));
     const bool any = (info->flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
     for (;;) {
+        As<Device>(device)->queue->RethrowFailure();
         std::uint32_t reached = 0;
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {
             reached += As<Semaphore>(info->pSemaphores[i])->event.signaledValue >= info->pValues[i] ? 1u : 0u;

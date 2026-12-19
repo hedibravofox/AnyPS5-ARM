@@ -6,6 +6,8 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 
 #import <Metal/Metal.h>
+#include <exception>
+#include <thread>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -65,6 +67,7 @@ struct Device {
 };
 
 struct Semaphore;
+struct Fence;
 
 struct SemaphorePoint {
     Semaphore* semaphore = nullptr;
@@ -123,8 +126,32 @@ struct Queue {
         std::atomic<bool> lost{false};
     };
     std::shared_ptr<Flight> flight = std::make_shared<Flight>();
+    struct Job {
+        std::function<void()> run;
+        Fence* fence = nullptr;
+    };
+    std::mutex resolveMutex;
+    std::mutex jobsMutex;
+    std::uint64_t enqueued = 0;
+    std::uint64_t encoded = 0;
+    std::condition_variable jobsWake;
+    std::condition_variable jobsSpace;
+    std::condition_variable jobsIdle;
+    std::deque<Job> jobs;
+    bool jobRunning = false;
+    bool jobsStop = false;
+    std::exception_ptr failure;
+    std::atomic<bool> failed{false};
+    std::thread encoder;
     void Submit(Submission submission);
     void CommitReady();
+    std::uint64_t Enqueue(Job job);
+    void Drain();
+    void WaitEncoded(std::uint64_t through);
+    void RethrowFailure();
+    void StopEncoder();
+    void RunEncoder();
+    ~Queue();
 };
 
 struct DeviceMemory {
@@ -176,6 +203,7 @@ struct QueryPool {
     id<MTLCounterSampleBuffer> samples = nil;
     std::mutex mutex;
     std::vector<id<MTLCommandBuffer>> writers;
+    std::atomic<std::uint64_t> queued{0};
 };
 
 struct Fence {

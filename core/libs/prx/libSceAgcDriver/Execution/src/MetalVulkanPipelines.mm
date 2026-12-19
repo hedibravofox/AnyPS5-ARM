@@ -196,8 +196,10 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
     return VK_SUCCESS;
 }
 
-void VKAPI_CALL DestroyPipeline(VkDevice, VkPipeline pipeline, const VkAllocationCallbacks*) {
-    delete As<Pipeline>(pipeline);
+void VKAPI_CALL DestroyPipeline(VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks*) {
+    if (pipeline == VK_NULL_HANDLE) return;
+    auto* owned = As<Pipeline>(pipeline);
+    As<Device>(device)->queue->Enqueue({[owned] { delete owned; }, nullptr});
 }
 
 VkResult VKAPI_CALL CreateDescriptorPool(VkDevice device, const VkDescriptorPoolCreateInfo* info, const VkAllocationCallbacks*, VkDescriptorPool* result) {

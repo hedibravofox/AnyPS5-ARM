@@ -12,6 +12,10 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <SDL_vulkan.h>
+#ifdef __APPLE__
+#include <SDL_metal.h>
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -28,6 +32,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -168,6 +173,52 @@ void CheckScreenshot(const std::filesystem::path& path, const std::vector<std::b
     Require(worst <= 1, std::string(what) + ": the screenshot differs from the expected pixels by " + std::to_string(worst));
 }
 
+bool MetalBackend() {
+#ifdef __APPLE__
+    return AgcDriver::Metal::VulkanOnMetalSelected();
+#else
+    return false;
+#endif
+}
+
+std::pair<std::uint32_t, std::uint32_t> DrawableSize(SDL_Window* window) {
+    int width = 0;
+    int height = 0;
+#ifdef __APPLE__
+    if (MetalBackend()) SDL_Metal_GetDrawableSize(window, &width, &height);
+    else SDL_Vulkan_GetDrawableSize(window, &width, &height);
+#else
+    SDL_Vulkan_GetDrawableSize(window, &width, &height);
+#endif
+    return {width > 0 ? static_cast<std::uint32_t>(width) : 0u, height > 0 ? static_cast<std::uint32_t>(height) : 0u};
+}
+
+#ifdef __APPLE__
+void* MetalLayerOf(void* context) {
+    static SDL_MetalView view = nullptr;
+    if (view == nullptr) view = SDL_Metal_CreateView(static_cast<SDL_Window*>(context));
+    Require(view != nullptr, SDL_GetError());
+    return SDL_Metal_GetLayer(view);
+}
+
+constexpr auto WindowMetalLayer = &MetalLayerOf;
+#else
+constexpr void* (*WindowMetalLayer)(void*) = nullptr;
+#endif
+
+void RequireOnScreen(SDL_Window* window, const char* what) {
+#ifdef __APPLE__
+    if (!MetalBackend()) return;
+    const auto frames = AgcDriver::Metal::VulkanOnMetalPresentedFrames();
+    const auto size = DrawableSize(window);
+    Require(frames.count != 0, std::string(what) + ": no frame reached the window's Metal layer");
+    Require(frames.width == size.first && frames.height == size.second, std::string(what) + ": the last frame on the Metal layer is " + std::to_string(frames.width) + "x" + std::to_string(frames.height) + ", the window's drawable is " + std::to_string(size.first) + "x" + std::to_string(size.second));
+#else
+    static_cast<void>(window);
+    static_cast<void>(what);
+#endif
+}
+
 int Run(bool fileTrigger) {
     SetEnvironment("APS5_DUMP_FRAMES", "3");
     SetEnvironment("APS5_DUMP_SCALE", "1");
@@ -189,24 +240,25 @@ int Run(bool fileTrigger) {
     };
     if (SDL_Init(SDL_INIT_VIDEO) != 0) return noDisplay(SDL_GetError());
     AgcDriverLockVulkanLoader_nid_postfix();
-    auto* window = SDL_CreateWindow("GCN display present", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, Width, Height, SDL_WINDOW_SHOWN | SDL_WINDOW_VULKAN);
+    auto* window = SDL_CreateWindow("GCN display present", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, Width, Height, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | (MetalBackend() ? SDL_WINDOW_METAL : SDL_WINDOW_VULKAN));
     AgcDriverUnlockVulkanLoader_nid_postfix();
     if (window == nullptr) return noDisplay(SDL_GetError());
-    unsigned count = 0;
-    Require(SDL_Vulkan_GetInstanceExtensions(window, &count, nullptr) == SDL_TRUE, SDL_GetError());
-    std::vector<const char*> extensions(count);
-    Require(SDL_Vulkan_GetInstanceExtensions(window, &count, extensions.data()) == SDL_TRUE, SDL_GetError());
+    std::vector<const char*> extensions{"VK_KHR_surface", "VK_EXT_metal_surface"};
+    if (!MetalBackend()) {
+        unsigned count = 0;
+        Require(SDL_Vulkan_GetInstanceExtensions(window, &count, nullptr) == SDL_TRUE, SDL_GetError());
+        extensions.resize(count);
+        Require(SDL_Vulkan_GetInstanceExtensions(window, &count, extensions.data()) == SDL_TRUE, SDL_GetError());
+    }
     const AgcDriver::PresentationWindow target{window, extensions, [](void* context, VkInstance instance) {
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         Require(SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(context), instance, &surface) == SDL_TRUE, SDL_GetError());
         return surface;
     }, [](void* context, std::uint32_t* width, std::uint32_t* height) {
-        int drawableWidth = 0;
-        int drawableHeight = 0;
-        SDL_Vulkan_GetDrawableSize(static_cast<SDL_Window*>(context), &drawableWidth, &drawableHeight);
-        *width = drawableWidth > 0 ? static_cast<std::uint32_t>(drawableWidth) : 0;
-        *height = drawableHeight > 0 ? static_cast<std::uint32_t>(drawableHeight) : 0;
-    }, Width, Height};
+        const auto size = DrawableSize(static_cast<SDL_Window*>(context));
+        *width = size.first;
+        *height = size.second;
+    }, Width, Height, nullptr, WindowMetalLayer};
     try {
         AgcDriverAttachWindow_nid_postfix(target);
     } catch (const AgcDriver::VulkanUnavailable& error) {
@@ -220,6 +272,7 @@ int Run(bool fileTrigger) {
     const auto pq = Prepare(block.Data() + BufferSpacing + BufferOffset, Rgb10Pq, PqTexel);
     const auto present = [&](const AgcDriver::DisplayBuffer& buffer) {
         bool ready = false;
+        SDL_PumpEvents();
         AgcDriverPresentBuffer_nid_postfix(target, buffer, nullptr, [](void* context) { *static_cast<bool*>(context) = true; }, &ready);
         Require(ready, "the flip did not complete");
     };
@@ -265,6 +318,20 @@ int Run(bool fileTrigger) {
     }
     const auto sdrScreenshot = takeScreenshot(srgb, "SDR presentation of the 8-bit buffer");
     Require(!AgcDriverPresentingHdr10_nid_postfix(), "the SDR buffer did not bring the SDR swapchain back");
+
+    RequireOnScreen(window, "the first window size");
+    const auto firstSize = DrawableSize(window);
+    SDL_SetWindowSize(window, Width * 2, Height * 2);
+    for (int attempt = 0; attempt < 400 && DrawableSize(window) == firstSize; ++attempt) {
+        SDL_PumpEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    Require(DrawableSize(window) != firstSize, "the window did not take its new size");
+    for (int frame = 0; frame < 8; ++frame) {
+        SDL_PumpEvents();
+        present(srgb);
+    }
+    RequireOnScreen(window, "the resized window");
 
     AgcDriverReleaseWindow_nid_postfix(window);
     LibcRunShutdown_nid_postfix();

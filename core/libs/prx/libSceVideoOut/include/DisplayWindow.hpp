@@ -10,6 +10,8 @@ inline constexpr std::uint32_t DisplayWindowMinimumWidth = 320;
 inline constexpr std::uint32_t DisplayWindowMinimumHeight = 180;
 inline constexpr std::uint32_t DisplayWindowInitialSizePercent = 60;
 
+void WindowPixelSize(SDL_Window* window, int& width, int& height);
+
 class DisplayWindow {
 public:
     DisplayWindow() = default;

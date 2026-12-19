@@ -14,6 +14,14 @@ PFN_vkGetInstanceProcAddr VulkanOnMetalInstanceProcAddr();
 std::vector<std::string> VulkanOnMetalImplementedEntryPoints();
 VkSurfaceKHR VulkanOnMetalSurface(VkInstance instance, void* layer);
 
+struct PresentedFrames {
+    std::uint64_t count = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+PresentedFrames VulkanOnMetalPresentedFrames();
+
 }
 
 #endif

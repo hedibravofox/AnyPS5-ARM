@@ -11,6 +11,11 @@
 #include "prx/libSceAgcDriver/Execution/include/PadStatusOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Presentation.hpp"
+#include "prx/libSceVideoOut/include/DisplayWindow.hpp"
+#include "prx/libSceVideoOut/include/MainThread.hpp"
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#endif
 #include "prx/libSceIme/include/ImeKeyboardView.hpp"
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/Shutdown.hpp"
@@ -924,6 +929,86 @@ void testPadStatus() {
     LibcRunShutdown_nid_postfix();
 }
 
+void testWindow() {
+    constexpr std::uint32_t width = 2160;
+    constexpr std::uint32_t height = 1216;
+    const int handle = sceVideoOutOpen(255, 0, 0, nullptr);
+    auto cfg = VideoOutDriver::Get().GetConfig(handle);
+    std::vector<std::byte> allocation(std::size_t{16} * 1024 * 1024 + 65535);
+    const auto storage = alignedBuffer(allocation);
+    fillBuffer(storage, width, height);
+    VideoOutBuffers buffer{storage.data(), nullptr, {nullptr, nullptr}};
+    VideoOutBufferAttribute2 attribute{};
+    sceVideoOutSetBufferAttribute2(&attribute, 0x8000000000000000ull, 0, width, height, 0, 0, 0);
+    check(sceVideoOutRegisterBuffers2(handle, 0, 0, &buffer, 1, &attribute, 0, nullptr) == 0, "the 2160x1216 buffer was not registered");
+    std::int64_t argument = 0;
+    const auto flips = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            const auto presented = AgcDriver::VulkanDevice::PresentCounts().presents;
+            std::uint64_t target;
+            {
+                std::lock_guard lock(cfg->mutex);
+                target = cfg->flipStatus.count + 1;
+            }
+            check(sceVideoOutSubmitFlip(handle, 0, 1, ++argument) == 0, "a flip to the window was not accepted");
+            std::unique_lock lock(cfg->mutex);
+            check(cfg->vblankCond.wait_for(lock, std::chrono::seconds(15), [&] { return (cfg->failure && cfg->flipStatus.flipPendingNum == 0) || cfg->flipStatus.count == target; }), "a flip to the window did not complete");
+            if (cfg->failure) std::rethrow_exception(cfg->failure);
+            lock.unlock();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (AgcDriver::VulkanDevice::PresentCounts().presents == presented && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            check(AgcDriver::VulkanDevice::PresentCounts().presents > presented, "a flip to the window was not presented");
+        }
+    };
+    const auto drawable = [] {
+        return OnMainThread([] {
+            SDL_Window* window = SDL_GetWindowFromID(1);
+            check(window != nullptr, "the presentation window was not found");
+            int w = 0;
+            int h = 0;
+            WindowPixelSize(window, w, h);
+            int pointsWide = 0;
+            int pointsHigh = 0;
+            SDL_GetWindowSize(window, &pointsWide, &pointsHigh);
+            return std::array<int, 4>{w, h, pointsWide, pointsHigh};
+        });
+    };
+    const auto onLayer = [&](const char* what, const std::array<int, 4>& size) {
+#ifdef __APPLE__
+        if (!AgcDriverMetalBackend_nid_postfix()) return;
+        const auto frames = AgcDriver::Metal::VulkanOnMetalPresentedFrames();
+        std::printf("window, %s: %llu frames on the Metal layer, the last %ux%u\n", what, static_cast<unsigned long long>(frames.count), frames.width, frames.height);
+        check(frames.count != 0, "no frame reached the window's Metal layer");
+        check(static_cast<int>(frames.width) == size[0] && static_cast<int>(frames.height) == size[1], "the last frame on the Metal layer does not have the window's size in pixels");
+#else
+        static_cast<void>(what);
+        static_cast<void>(size);
+#endif
+    };
+    flips(60);
+    const auto first = drawable();
+    std::printf("window: %dx%d pixels, %dx%d points, source %ux%u\n", first[0], first[1], first[2], first[3], width, height);
+    onLayer("first size", first);
+    OnMainThread([&] { SDL_SetWindowSize(SDL_GetWindowFromID(1), first[2] * 3 / 4, first[3] * 3 / 4); });
+    auto resized = drawable();
+    for (int attempt = 0; attempt < 200 && resized == first; ++attempt) {
+        flips(1);
+        resized = drawable();
+    }
+    if (resized == first) {
+        check(std::getenv("ANYPS5_REQUIRE_DISPLAY") == nullptr, "the window did not take its new size");
+        std::puts("window: this video driver did not resize the window, the resize is not exercised");
+    } else {
+        flips(30);
+        resized = drawable();
+        std::printf("window resized: %dx%d pixels, %dx%d points\n", resized[0], resized[1], resized[2], resized[3]);
+        onLayer("resized", resized);
+    }
+    sceVideoOutUnregisterBuffers(handle, 0);
+    sceVideoOutClose(handle);
+    LibcRunShutdown_nid_postfix();
+}
+
 void testOverlay() {
     const int mainHandle = sceVideoOutOpen(255, 0, 0, nullptr);
     const int overlayHandle = sceVideoOutOpen(255, 1, 0, nullptr);
@@ -1690,6 +1775,7 @@ int runTests(int argc, char** argv) {
         else if (argc == 2 && std::string(argv[1]) == "eop") testEop(true);
         else if (argc == 2 && std::string(argv[1]) == "eop_main") testEop(false);
         else if (argc == 2 && std::string(argv[1]) == "overlay") testOverlay();
+        else if (argc == 2 && std::string(argv[1]) == "window") testWindow();
         else if (argc == 2 && std::string(argv[1]) == "padstatus") testPadStatus();
         else if (argc == 2 && std::string(argv[1]) == "deferred") testDeferredBuffer();
         else if (argc == 2 && std::string(argv[1]) == "unregistered") testUnregisteredBuffer();

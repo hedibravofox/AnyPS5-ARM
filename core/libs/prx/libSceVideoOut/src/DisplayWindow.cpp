@@ -8,6 +8,9 @@
 #include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
 #include "Decoder/Png.hpp"
 #include "SDL_vulkan.h"
+#ifdef __APPLE__
+#include "SDL_metal.h"
+#endif
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -116,6 +119,9 @@ void DisplayWindow::create(std::uint32_t sourceWidth, std::uint32_t sourceHeight
     AgcDriverLockVulkanLoader_nid_postfix();
     const auto fullscreenFlag = fullscreenMode == HostFullscreenMode::Borderless ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0u;
     auto vulkanFlag = static_cast<Uint32>(SDL_WINDOW_VULKAN);
+#ifdef __APPLE__
+    if (AgcDriverMetalBackend_nid_postfix()) vulkanFlag = static_cast<Uint32>(SDL_WINDOW_METAL);
+#endif
 #ifdef __linux__
     if (std::getenv("ANYPS5_HEADLESS") != nullptr) vulkanFlag = 0;
 #endif
@@ -198,6 +204,16 @@ void DisplayWindow::leaveBorderless() {
     borderless = false;
 }
 
+void WindowPixelSize(SDL_Window* window, int& width, int& height) {
+#ifdef __APPLE__
+    if ((SDL_GetWindowFlags(window) & SDL_WINDOW_METAL) != 0) {
+        SDL_Metal_GetDrawableSize(window, &width, &height);
+        return;
+    }
+#endif
+    SDL_Vulkan_GetDrawableSize(window, &width, &height);
+}
+
 void DisplayWindow::DrawableSize(std::uint32_t& width, std::uint32_t& height) const {
     if (window == nullptr) {
         width = 0;
@@ -206,7 +222,7 @@ void DisplayWindow::DrawableSize(std::uint32_t& width, std::uint32_t& height) co
     }
     int drawableWidth = 0;
     int drawableHeight = 0;
-    SDL_Vulkan_GetDrawableSize(window, &drawableWidth, &drawableHeight);
+    WindowPixelSize(window, drawableWidth, drawableHeight);
     width = drawableWidth > 0 ? static_cast<std::uint32_t>(drawableWidth) : 0;
     height = drawableHeight > 0 ? static_cast<std::uint32_t>(drawableHeight) : 0;
 }

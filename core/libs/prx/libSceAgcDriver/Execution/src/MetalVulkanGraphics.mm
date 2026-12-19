@@ -283,6 +283,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         descriptor.alphaToOneEnabled = multisample.alphaToOneEnable ? YES : NO;
     }
     descriptor.rasterSampleCount = samples;
+    pipeline->samples = samples;
     const auto topology = info.pInputAssemblyState != nullptr ? info.pInputAssemblyState->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     const auto depthFormat = pass.depth != VK_ATTACHMENT_UNUSED ? PixelFormatOf(pass.attachments[pass.depth].format) : MTLPixelFormatInvalid;
     const bool polygons = topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topology <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;

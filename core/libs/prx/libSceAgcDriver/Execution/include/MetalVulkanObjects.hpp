@@ -197,6 +197,7 @@ struct Pipeline {
     std::vector<VkViewport> viewports;
     std::vector<VkRect2D> scissors;
     std::uint32_t dynamic = 0;
+    std::uint32_t samples = 1;
     bool stagesVertex = false;
     bool stagesFragment = false;
     bool tessellation = false;

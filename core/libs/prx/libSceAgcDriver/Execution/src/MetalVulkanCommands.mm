@@ -519,6 +519,9 @@ struct CommandBuffer {
     std::size_t chunk = 0;
     NSUInteger chunkUsed = 0;
     MTLRenderPassDescriptor* openPass = nil;
+    bool openPassBare = false;
+    std::uint32_t barePassSamples = 0;
+    const Pipeline* graphicsPipeline = nullptr;
     QueryPool* activeQuery = nullptr;
 };
 
@@ -544,6 +547,7 @@ void ResetBuffer(CommandBuffer& buffer) {
     buffer.chunk = 0;
     buffer.chunkUsed = 0;
     buffer.openPass = nil;
+    buffer.graphicsPipeline = nullptr;
     buffer.activeQuery = nullptr;
 }
 
@@ -568,6 +572,15 @@ std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger b
     const auto offset = buffer.chunkUsed;
     buffer.chunkUsed += bytes;
     return {buffer.chunks[buffer.chunk], offset};
+}
+
+void MatchBarePassSamples(VkCommandBuffer buffer) {
+    auto& recording = *As<CommandBuffer>(buffer);
+    if (recording.openPass == nil || !recording.openPassBare || recording.graphicsPipeline == nullptr) return;
+    const auto samples = recording.graphicsPipeline->samples;
+    if (recording.barePassSamples != 0 && recording.barePassSamples != samples) throw MetalUnsupported("Metal backend: draws of different sample counts in a render pass without attachments are not implemented");
+    recording.barePassSamples = samples;
+    recording.openPass.defaultRasterSampleCount = samples;
 }
 
 void AttachVisibility(MTLRenderPassDescriptor* pass, const QueryPool& pool) {
@@ -634,6 +647,7 @@ void CheckBindPoint(VkPipelineBindPoint point) {
 void VKAPI_CALL CmdBindPipeline(VkCommandBuffer buffer, VkPipelineBindPoint point, VkPipeline pipeline) {
     CheckBindPoint(point);
     auto* bound = As<Pipeline>(pipeline);
+    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) As<CommandBuffer>(buffer)->graphicsPipeline = bound;
     Record(buffer, [point, bound](Encoding& encoding) {
         if (point == VK_PIPELINE_BIND_POINT_COMPUTE) {
             encoding.computePipeline = bound;
@@ -1084,6 +1098,7 @@ void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeg
     descriptor.renderTargetWidth = framebuffer.width;
     descriptor.renderTargetHeight = framebuffer.height;
     if (framebuffer.layers > 1) descriptor.renderTargetArrayLength = framebuffer.layers;
+    descriptor.defaultRasterSampleCount = pass.attachments.empty() ? 1 : static_cast<NSUInteger>(pass.attachments.front().samples);
     const auto attach = [&](MTLRenderPassAttachmentDescriptor* target, std::uint32_t index, VkAttachmentLoadOp load) {
         const auto* view = As<ImageView>(framebuffer.views.at(index));
         target.texture = view->attachment != nil ? view->attachment : view->texture;
@@ -1149,6 +1164,8 @@ void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeg
     auto& recording = *As<CommandBuffer>(buffer);
     if (recording.activeQuery != nullptr) AttachVisibility(descriptor, *recording.activeQuery);
     recording.openPass = descriptor;
+    recording.openPassBare = pass.depth == VK_ATTACHMENT_UNUSED && std::ranges::all_of(pass.colors, [](std::uint32_t index) { return index == VK_ATTACHMENT_UNUSED; });
+    recording.barePassSamples = 0;
     Record(buffer, [descriptor, info](Encoding& encoding) { encoding.BeginRender(descriptor, info); });
 }
 
@@ -1327,6 +1344,7 @@ void VKAPI_CALL CmdBindIndexBuffer(VkCommandBuffer buffer, VkBuffer indices, VkD
 
 void VKAPI_CALL CmdDraw(VkCommandBuffer buffer, std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
     if (vertices == 0 || instances == 0) return;
+    MatchBarePassSamples(buffer);
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(vertices, instances, firstVertex, firstInstance, false, 0);
         if (!encoding.PrepareDraw()) return;
@@ -1336,6 +1354,7 @@ void VKAPI_CALL CmdDraw(VkCommandBuffer buffer, std::uint32_t vertices, std::uin
 
 void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
     if (indices == 0 || instances == 0) return;
+    MatchBarePassSamples(buffer);
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(indices, instances, vertexOffset, firstInstance, true, firstIndex);
         if (!encoding.PrepareDraw()) return;
@@ -1345,6 +1364,7 @@ void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, st
 }
 
 void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
+    MatchBarePassSamples(buffer);
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) {
@@ -1357,6 +1377,7 @@ void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDe
 }
 
 void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
+    MatchBarePassSamples(buffer);
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) throw MetalUnsupported("Metal backend: indexed indirect tessellated draws are not implemented");

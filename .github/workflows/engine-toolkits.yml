@@ -86,7 +86,7 @@ jobs:
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPILERCHECK: content
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         if: ${{ !inputs.repository }}
         with:
           # Empty outside a call: the pushed tag or the pull request, as before.
@@ -94,7 +94,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
       # Another repository's commit, with its history (commits only) and tags for its git describe.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         if: ${{ inputs.repository }}
         with:
           repository: ${{ inputs.repository }}
@@ -128,7 +128,7 @@ jobs:
           evict-old-files: job
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: build/externals
           key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
@@ -167,7 +167,7 @@ jobs:
       - name: Pack the toolkit
         if: ${{ !inputs.repository }}
         run: python3 tools/package_arm_toolkit.py --platform linux --build build --output dist --commit "$(git rev-parse --short=9 HEAD)"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !inputs.repository }}
         with:
           name: engine-toolkit-linux
@@ -179,7 +179,7 @@ jobs:
       - name: Pack the release files
         if: inputs.repository
         run: python3 tools/package_release.py --platform linux --build build --output dist --version "$UPSTREAM_LABEL"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         if: inputs.repository
         with:
           name: engine-upstream-linux

@@ -652,7 +652,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     auto device = std::make_unique<Device>();
     device->physical = AsPhysical(physical);
     device->metal = device->physical->device;
-    device->commands = [device->metal newCommandQueueWithMaxCommandBufferCount:256];
+    device->commands = [device->metal newCommandQueueWithMaxCommandBufferCount:1024];
     if (device->commands == nil) return VK_ERROR_INITIALIZATION_FAILED;
     MTLResidencySetDescriptor* residency = [MTLResidencySetDescriptor new];
     residency.label = @"AnyPS5 Vulkan on Metal";

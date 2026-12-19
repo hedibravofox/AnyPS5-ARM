@@ -72,13 +72,15 @@ struct SemaphorePoint {
 };
 
 struct HostPoint {
-    id<MTLSharedEvent> event = nil;
+    id<MTLEvent> event = nil;
     std::uint64_t value = 0;
-    bool Signaled() const { return event.signaledValue >= value; }
+    std::shared_ptr<std::atomic<bool>> done;
+    bool Signaled() const { return done == nullptr || done->load(std::memory_order_acquire); }
 };
 
 struct Submission {
     id<MTLCommandBuffer> commands = nil;
+    std::vector<id<MTLCommandBuffer>> parts;
     std::vector<SemaphorePoint> waits;
     std::vector<SemaphorePoint> signals;
     HostPoint written;
@@ -87,6 +89,12 @@ struct Submission {
 struct HostOrder {
     id<MTLSharedEvent> event = nil;
     std::uint64_t value = 0;
+    id<MTLEvent> sync = nil;
+    std::uint64_t syncValue = 0;
+    std::uint64_t splits = 0;
+    std::uint64_t unsplit = 0;
+    std::uint64_t covered = 0;
+    std::atomic<std::uint64_t> parked{0};
     std::vector<HostPoint> ends;
     std::vector<HostPoint> submitted;
     std::uint64_t labels = 0;

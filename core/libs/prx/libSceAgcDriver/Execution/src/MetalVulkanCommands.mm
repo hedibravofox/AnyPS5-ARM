@@ -109,6 +109,8 @@ struct PassInfo {
     std::uint32_t height = 0;
 };
 
+constexpr std::uint64_t ParkedCommandBuffers = 128;
+
 struct Encoding {
     Device* device = nullptr;
     PassInfo pass;
@@ -159,6 +161,8 @@ struct Encoding {
     std::vector<HostPoint> earlier;
     bool wrote = false;
     bool wroteLabelOnly = false;
+    bool awaitedEarlier = false;
+    std::vector<id<MTLCommandBuffer>> parts;
 
     void NoteWrites() {
         wrote = true;
@@ -166,6 +170,7 @@ struct Encoding {
     }
 
     void AwaitEarlier() {
+        awaitedEarlier = true;
         for (const HostPoint point : std::exchange(earlier, {})) {
             if (point.Signaled()) continue;
             [commands encodeWaitForEvent:point.event value:point.value];
@@ -177,10 +182,24 @@ struct Encoding {
     void StoreLabel(id<MTLBuffer> upload, id<MTLBuffer> target, NSUInteger offset, NSUInteger size) {
         End();
         AwaitEarlier();
-        if (wrote) {
+        if (wrote && host->parked.load(std::memory_order_relaxed) < ParkedCommandBuffers) {
+            host->parked.fetch_add(1, std::memory_order_relaxed);
+            const auto value = ++host->syncValue;
+            [commands encodeSignalEvent:host->sync value:value];
+            parts.push_back(commands);
+            MTLCommandBufferDescriptor* descriptor = [MTLCommandBufferDescriptor new];
+            descriptor.retainedReferences = NO;
+            descriptor.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+            commands = [device->commands commandBufferWithDescriptor:descriptor];
+            [commands encodeWaitForEvent:host->sync value:value];
+            ++host->splits;
+            ++host->ordered;
+            if (wroteLabelOnly) ++host->orderedAfterLabel;
+        } else if (wrote) {
             const auto value = ++host->value;
             [commands encodeSignalEvent:host->event value:value];
             [commands encodeWaitForEvent:host->event value:value];
+            ++host->unsplit;
             ++host->ordered;
             if (wroteLabelOnly) ++host->orderedAfterLabel;
         }
@@ -1965,6 +1984,7 @@ void ReportFailure(id<MTLCommandBuffer> commands, std::uint32_t waits) {
 VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     auto& owner = *As<Queue>(queue);
     auto& device = *owner.device;
+    if (owner.flight->lost.load()) return VK_ERROR_DEVICE_LOST;
     device.CommitResidency();
     std::lock_guard lock(owner.mutex);
     id<MTLCommandBuffer> last = nil;
@@ -1972,6 +1992,8 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
     auto& host = owner.host;
     if (host.event == nil) host.event = [device.metal newSharedEvent];
     if (host.event == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (host.sync == nil) host.sync = [device.metal newEvent];
+    if (host.sync == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
     std::erase_if(host.submitted, [](const HostPoint& point) { return point.Signaled(); });
     auto written = host.submitted;
     for (std::uint32_t i = 0; i < count; ++i) {
@@ -2001,11 +2023,18 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             uploads.insert(uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
         }
         encoding.End();
+        commands = encoding.commands;
+        submission.commands = commands;
+        submission.parts = std::move(encoding.parts);
         uploads.insert(uploads.end(), encoding.transient.begin(), encoding.transient.end());
         if (encoding.wrote) {
             const auto end = host.NextEnd(device.metal);
             if (end.event == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
             [commands encodeSignalEvent:end.event value:end.value];
+            if (encoding.awaitedEarlier) {
+                host.covered += written.size();
+                written.clear();
+            }
             written.push_back(end);
             submission.written = end;
         }
@@ -2041,11 +2070,10 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
         }
     }
     for (auto& submission : pending) {
-        const auto point = submission.written;
         owner.Submit(std::move(submission));
-        if (point.event != nil) host.submitted.push_back(point);
         ++host.submissions;
     }
+    host.submitted = std::move(written);
     if (HostOrder::Counted() && std::chrono::steady_clock::now() - host.reported >= std::chrono::seconds(5)) host.Report();
     return VK_SUCCESS;
 }
@@ -2136,17 +2164,18 @@ bool HostOrder::Counted() {
 HostPoint HostOrder::NextEnd(id<MTLDevice> metal) {
     auto end = std::ranges::find_if(ends, &HostPoint::Signaled);
     if (end == ends.end()) {
-        id<MTLSharedEvent> created = [metal newSharedEvent];
+        id<MTLEvent> created = [metal newEvent];
         if (created == nil) return {};
-        end = ends.insert(ends.end(), {created, 0});
+        end = ends.insert(ends.end(), {created, 0, nullptr});
     }
     ++end->value;
+    end->done = std::make_shared<std::atomic<bool>>(false);
     return *end;
 }
 
 void HostOrder::Report() {
     reported = std::chrono::steady_clock::now();
-    std::fprintf(stderr, "[metal] label order: %llu labels, %llu events before a label (%llu after another label only), %llu waits for an earlier submission, %llu submissions\n", static_cast<unsigned long long>(labels), static_cast<unsigned long long>(ordered), static_cast<unsigned long long>(orderedAfterLabel), static_cast<unsigned long long>(awaited), static_cast<unsigned long long>(submissions));
+    std::fprintf(stderr, "[metal] label order: %llu labels, %llu events before a label (%llu after another label only), %llu waits for an earlier submission (%llu more stood behind a later one), %llu submissions; %llu command buffers split at a label, %llu labels kept in their buffer\n", static_cast<unsigned long long>(labels), static_cast<unsigned long long>(ordered), static_cast<unsigned long long>(orderedAfterLabel), static_cast<unsigned long long>(awaited), static_cast<unsigned long long>(covered), static_cast<unsigned long long>(submissions), static_cast<unsigned long long>(splits), static_cast<unsigned long long>(unsplit));
 }
 
 HostOrder::~HostOrder() {
@@ -2174,7 +2203,7 @@ void Queue::Submit(Submission submission) {
     const auto written = submission.written;
     [submission.commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
         if (done.status == MTLCommandBufferStatusError && !tracked->lost.exchange(true)) ReportFailure(done, waits);
-        if (done.status == MTLCommandBufferStatusError && written.event != nil && written.event.signaledValue < written.value) written.event.signaledValue = written.value;
+        if (written.done != nullptr) written.done->store(true, std::memory_order_release);
         {
             std::lock_guard lock(tracked->mutex);
             --tracked->count;
@@ -2191,6 +2220,7 @@ void Queue::Submit(Submission submission) {
 void Queue::CommitReady() {
     std::lock_guard lock(heldMutex);
     while (!held.empty()) {
+        if (flight->lost.load()) return;
         const bool ready = std::ranges::all_of(held.front().waits, [](const SemaphorePoint& wait) {
             return wait.semaphore->committedSignal >= wait.value || wait.semaphore->event.signaledValue >= wait.value;
         });
@@ -2202,6 +2232,8 @@ void Queue::CommitReady() {
             std::lock_guard flightLock(flight->mutex);
             --flight->held;
         }
+        for (id<MTLCommandBuffer> part : submission.parts) [part commit];
+        host.parked.fetch_sub(submission.parts.size(), std::memory_order_relaxed);
         [submission.commands commit];
     }
 }

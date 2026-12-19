@@ -255,6 +255,7 @@ struct Pipeline {
     NSUInteger controlStride = 0;
     NSUInteger patchStride = 0;
     NSUInteger controlGroup = 0;
+    NSUInteger factorBytes = 0;
 };
 
 enum DynamicBit : std::uint32_t {

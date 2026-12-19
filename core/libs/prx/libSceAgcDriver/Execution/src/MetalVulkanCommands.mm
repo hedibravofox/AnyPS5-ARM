@@ -310,7 +310,9 @@ struct Encoding {
         id<MTLBuffer> controlOutput = Transient(pipeline.controlStride * pipeline.outputControlPoints * patches);
         id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * patches);
         id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
+        const NSUInteger instancePatches = instances == 0 ? 0 : patches / instances;
         const std::array<std::uint32_t, 4> params{pipeline.inputControlPoints, static_cast<std::uint32_t>(patches), 0, 0};
+        const std::array<std::uint32_t, 4> instanceParams{pipeline.inputControlPoints, static_cast<std::uint32_t>(instancePatches), 0, 0};
         SuspendRender();
         auto encoder = Compute();
         const std::size_t variant = !indexed ? 0 : indexType == MTLIndexTypeUInt16 ? 1 : 2;
@@ -330,12 +332,15 @@ struct Encoding {
         encoder = Compute();
         [encoder setComputePipelineState:pipeline.controlKernel];
         BindGraphicsSets(encoder);
-        [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationInputBufferIndex];
-        [encoder setBuffer:controlOutput offset:0 atIndex:TessellationOutputBufferIndex];
-        [encoder setBuffer:patchOutput offset:0 atIndex:TessellationPatchOutputBufferIndex];
-        [encoder setBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
-        [encoder setBytes:params.data() length:sizeof(params) atIndex:TessellationParamsBufferIndex];
-        [encoder dispatchThreads:MTLSizeMake(patches * pipeline.outputControlPoints, 1, 1) threadsPerThreadgroup:MTLSizeMake(pipeline.controlGroup, 1, 1)];
+        [encoder setBytes:instanceParams.data() length:sizeof(instanceParams) atIndex:TessellationParamsBufferIndex];
+        for (NSUInteger instance = 0; instance < instances; ++instance) {
+            const NSUInteger firstPatch = instance * instancePatches;
+            [encoder setBuffer:vertexOutput offset:pipeline.vertexStride * count * instance atIndex:TessellationInputBufferIndex];
+            [encoder setBuffer:controlOutput offset:pipeline.controlStride * pipeline.outputControlPoints * firstPatch atIndex:TessellationOutputBufferIndex];
+            [encoder setBuffer:patchOutput offset:pipeline.patchStride * firstPatch atIndex:TessellationPatchOutputBufferIndex];
+            [encoder setBuffer:factors offset:pipeline.factorBytes * firstPatch atIndex:TessellationFactorBufferIndex];
+            [encoder dispatchThreads:MTLSizeMake(instancePatches * pipeline.outputControlPoints, 1, 1) threadsPerThreadgroup:MTLSizeMake(pipeline.controlGroup, 1, 1)];
+        }
         End();
         computeBindings.dirty = true;
         computePushDirty = true;

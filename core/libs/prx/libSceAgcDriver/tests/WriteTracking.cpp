@@ -32,6 +32,7 @@ namespace {
 using namespace AgcDriver::GuestMemory;
 
 constexpr std::size_t Block = 65536;
+const std::size_t HostPage = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
 
 void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -122,7 +123,6 @@ void CheckDriverStoredOver() {
 }
 
 void CheckStoredOverUsesPageEvidence() {
-    constexpr std::size_t Page = 4096;
     auto* memory = static_cast<std::uint8_t*>(AllocateWatched(2 * Block));
     const auto base = reinterpret_cast<std::uint64_t>(memory);
     std::memset(memory, 0x11, 2 * Block);
@@ -132,8 +132,8 @@ void CheckStoredOverUsesPageEvidence() {
     static_cast<volatile std::uint8_t*>(memory)[0] = 0x22;
     const auto after = CollectWritesUncached(base, Block);
     Require(after > before, "the page-local CPU write was not collected");
-    Require(StoredOver(base, Page, before), "a collected CPU write on a page was not reported as stored over");
-    Require(!StoredOver(base + Page, Page, before), "a page-local CPU write made an untouched page in the same block count as stored over");
+    Require(StoredOver(base, HostPage, before), "a collected CPU write on a page was not reported as stored over");
+    Require(!StoredOver(base + HostPage, HostPage, before), "a page-local CPU write made an untouched page in the same block count as stored over");
 }
 
 
@@ -306,28 +306,35 @@ void CheckStoredAllSince() {
 }
 
 void CheckSharedBlockProofs() {
-    constexpr std::size_t page = 4096;
+    const auto page = HostPage;
+    const auto pages = Block / page;
+    Require(pages >= 4, "the proof blocks need at least 4 host pages");
+    const auto storedPage = pages / 8;
+    const auto untouchedPage = pages / 4;
+    const auto rangePage = pages / 2;
+    const auto ownPage = pages / 4 * 3;
+    const auto lastPage = pages - std::max<std::size_t>(1, pages / 8);
     void* memory = AllocateWatched(2 * Block);
     auto* guest = static_cast<volatile std::uint8_t*>(memory);
     const auto base = reinterpret_cast<std::uint64_t>(memory);
-    const auto range = base + Block + 8 * page;
-    constexpr std::size_t rangeBytes = 4 * page;
+    const auto range = base + Block + rangePage * page;
+    const std::size_t rangeBytes = pages / 4 * page;
     std::memset(memory, 0x11, 2 * Block);
     const auto synced = CollectWrites(base, 2 * Block);
     Require(synced != 0, "the proof blocks are not collected");
 
     Require(MarkWritten(base + Block, 64) != 0, "a driver store into watched memory is not stamped");
-    guest[Block + 2 * page + 5] = 0x22;
+    guest[Block + storedPage * page + 5] = 0x22;
     CollectWritesUncached(base, 2 * Block);
     Require(UnchangedSince(range, rangeBytes, synced), "stores beside the range in its 64 KiB block count for it");
-    const std::array<UnchangedQuery, 2> beside{{{range, rangeBytes, synced}, {base + Block + 4 * page, page, synced}}};
+    const std::array<UnchangedQuery, 2> beside{{{range, rangeBytes, synced}, {base + Block + untouchedPage * page, page, synced}}};
     Require(UnchangedSinceAll(beside), "a batch over ranges beside the stores reads as changed");
 
     const auto beforeCpu = TrackerGeneration();
-    guest[Block + 9 * page + 5] = 0x33;
+    guest[Block + (rangePage + pages / 16) * page + 5] = 0x33;
     CollectWritesUncached(base, 2 * Block);
     Require(!UnchangedSince(range, rangeBytes, beforeCpu), "a CPU store inside the range is not seen");
-    const std::array<UnchangedQuery, 2> mixed{{{base + Block + 4 * page, page, beforeCpu}, {range, rangeBytes, beforeCpu}}};
+    const std::array<UnchangedQuery, 2> mixed{{{base + Block + untouchedPage * page, page, beforeCpu}, {range, rangeBytes, beforeCpu}}};
     Require(!UnchangedSinceAll(mixed), "a batch with a range written by the CPU reads as unchanged");
 
     const auto beforeDriver = TrackerGeneration();
@@ -339,30 +346,30 @@ void CheckSharedBlockProofs() {
     Require(!UnchangedSince(range, rangeBytes, beforeWhole), "a store over the whole block is not seen");
 
     const auto beforeOwn = TrackerGeneration();
-    const auto stored = base + Block + 12 * page + 0x100;
+    const auto stored = base + Block + ownPage * page + 0x100;
     StoreOwnBytes(stored, 64, [&] {
         std::memset(reinterpret_cast<void*>(stored), 0x55, 64);
-        guest[Block + 12 * page + 0x800] = 0x66;
+        guest[Block + ownPage * page + 0x800] = 0x66;
     });
-    Require(!UnchangedSince(base + Block + 12 * page + 0x800, 16, beforeOwn), "a guest store beside a driver store in its page during the store is not seen");
-    Require(UnchangedSince(base + Block + 4 * page, page, beforeOwn), "a driver store counts for another page of its block");
+    Require(!UnchangedSince(base + Block + ownPage * page + 0x800, 16, beforeOwn), "a guest store beside a driver store in its page during the store is not seen");
+    Require(UnchangedSince(base + Block + untouchedPage * page, page, beforeOwn), "a driver store counts for another page of its block");
 
     const auto beforeNoRecord = TrackerGeneration();
-    guest[2 * page + 5] = 0x44;
+    guest[storedPage * page + 5] = 0x44;
     CollectWritesUncached(base, 2 * Block);
-    Require(UnchangedSince(base + 8 * page, page, beforeNoRecord), "a CPU store beside the range in a block without driver stores counts for it");
+    Require(UnchangedSince(base + rangePage * page, page, beforeNoRecord), "a CPU store beside the range in a block without driver stores counts for it");
 
     const auto beforeFirstWhole = TrackerGeneration();
     MarkWritten(base, Block);
-    Require(!UnchangedSince(base + 8 * page, page, beforeFirstWhole), "a whole-block store in a block without earlier driver stores is not seen");
+    Require(!UnchangedSince(base + rangePage * page, page, beforeFirstWhole), "a whole-block store in a block without earlier driver stores is not seen");
     MarkWritten(base, 64);
-    Require(!UnchangedSince(base + 8 * page, page, beforeFirstWhole), "a partial store after a whole-block store hides it");
+    Require(!UnchangedSince(base + rangePage * page, page, beforeFirstWhole), "a partial store after a whole-block store hides it");
 
     const auto beforeSpan = TrackerGeneration();
-    const std::vector<std::byte> span(6 * page, std::byte{0x77});
-    Write(base + 2 * page, span);
-    Require(!UnchangedSince(base + 4 * page, page, beforeSpan), "a store over several pages of a block is not seen");
-    Require(UnchangedSince(base + 12 * page, page, beforeSpan), "a store over several pages of a block counts for the rest of it");
+    const std::vector<std::byte> span((untouchedPage - storedPage + pages / 4) * page, std::byte{0x77});
+    Write(base + storedPage * page, span);
+    Require(!UnchangedSince(base + untouchedPage * page, page, beforeSpan), "a store over several pages of a block is not seen");
+    Require(UnchangedSince(base + ownPage * page, page, beforeSpan), "a store over several pages of a block counts for the rest of it");
 
     const auto beforeExact = TrackerGeneration();
     const std::vector<std::byte> nearlyWhole(Block - 512, std::byte{0x5a});
@@ -374,13 +381,13 @@ void CheckSharedBlockProofs() {
     const auto beforeClear = TrackerGeneration();
     MarkWritten(base + Block + 0x100, 64);
     const std::array<std::byte, 64> label{};
-    for (const std::uint64_t at : {4u, 6u, 10u}) Write(base + Block + at * page + 0x200, label);
+    for (const auto at : {untouchedPage, rangePage, ownPage}) Write(base + Block + at * page + 0x200, label);
     Require(StoredAllSince_nid_no_patch(base + Block + 0x100, 64, beforeClear), "own stores elsewhere in the block forget a driver store's complete coverage");
 
     const auto beforeNeighbour = TrackerGeneration();
-    Write(base + Block + 14 * page + 0x100, label);
-    Require(!StoredOver(base + Block + 14 * page + 0x800, 16, beforeNeighbour), "a neighbour in the page of an own store reads as stored over");
-    Require(!UnchangedSince(base + Block + 14 * page + 0x800, 16, beforeNeighbour), "a range in the page an own store dirtied reads as unchanged");
+    Write(base + Block + lastPage * page + 0x100, label);
+    Require(!StoredOver(base + Block + lastPage * page + 0x800, 16, beforeNeighbour), "a neighbour in the page of an own store reads as stored over");
+    Require(!UnchangedSince(base + Block + lastPage * page + 0x800, 16, beforeNeighbour), "a range in the page an own store dirtied reads as unchanged");
 }
 
 void CheckRepeatedPossibleStores() {
@@ -436,10 +443,10 @@ void CheckOwnStore() {
     Require(UnchangedSince(second, Block, stored), "a walk after a driver store reports the store again as a newer write");
     Require(UnchangedSinceCollected(second, bytes.size(), synced), "the driver store's own page faults are stamped as a CPU write");
 
-    static_cast<volatile std::uint8_t*>(memory)[Block + 3 * 4096 + 8] = 0x22;
+    static_cast<volatile std::uint8_t*>(memory)[Block + 3 * HostPage + 8] = 0x22;
     const std::array<std::byte, 64> label{};
-    Write(second + 3 * 4096 + 64, label);
-    Require(!UnchangedSinceCollected(second + 3 * 4096, 4096, stored), "a CPU write before a driver store in its page is not stamped as one");
+    Write(second + 3 * HostPage + 64, label);
+    Require(!UnchangedSinceCollected(second + 3 * HostPage, HostPage, stored), "a CPU write before a driver store in its page is not stamped as one");
 
     const auto beforeCpu = TrackerGeneration();
     static_cast<volatile std::uint8_t*>(memory)[16] = 0x33;
@@ -460,62 +467,64 @@ void CheckGpuWriteNotListed() {
 }
 
 void CheckOwnStoreImages() {
-    void* memory = AllocateWatched(Block);
+    const auto bytes = 16 * HostPage;
+    const auto at = [](std::uint64_t page, std::uint64_t offset = 0) { return page * HostPage + offset; };
+    void* memory = AllocateWatched(bytes);
     const auto base = reinterpret_cast<std::uint64_t>(memory);
     auto* guest = static_cast<volatile std::uint8_t*>(memory);
-    std::memset(memory, 0x11, Block);
-    guest[0x4123] = 0x6d;
+    std::memset(memory, 0x11, bytes);
+    guest[at(4, 0x123)] = 0x6d;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
-    auto since = CollectWrittenBlocks(base, Block, std::numeric_limits<std::uint64_t>::max(), written);
+    auto since = CollectWrittenBlocks(base, bytes, std::numeric_limits<std::uint64_t>::max(), written);
     Require(since != 0 && written.empty(), "the own-store image block was not collected");
     std::string failures;
     const auto expect = [&](const std::vector<std::pair<std::uint64_t, std::uint64_t>>& expected, const char* message) {
-        since = CollectWrittenBlocks(base, Block, since, written);
+        since = CollectWrittenBlocks(base, bytes, since, written);
         if (written != expected) failures += std::string(failures.empty() ? "" : "; ") + message;
     };
-    const auto page = [&](std::uint64_t offset) { return std::vector<std::pair<std::uint64_t, std::uint64_t>>{{base + offset, base + offset + 4096}}; };
-    StoreOwnBytes(base + 0xc100, 8, [&] { std::atomic_ref(*reinterpret_cast<std::uint64_t*>(base + 0xc100)).fetch_add(1); });
+    const auto page = [&](std::uint64_t index) { return std::vector<std::pair<std::uint64_t, std::uint64_t>>{{base + at(index), base + at(index + 1)}}; };
+    StoreOwnBytes(base + at(12, 0x100), 8, [&] { std::atomic_ref(*reinterpret_cast<std::uint64_t*>(base + at(12, 0x100))).fetch_add(1); });
     expect({}, "a driver store made while no capture compares was listed");
     SetOwnStoreCompare(true);
     const std::array<std::byte, 8> eight{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}, std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
     Write(base + 0x100, eight);
     expect({}, "a Write no other store met in its page was listed as a CPU write");
-    StoreOwnBytes(base + 0x1100, std::span<const std::byte>(eight));
+    StoreOwnBytes(base + at(1, 0x100), std::span<const std::byte>(eight));
     expect({}, "a store of given bytes no other store met in its page was listed as a CPU write");
-    AgcDriverStoreGuestLabel_nid_postfix(reinterpret_cast<std::uint64_t*>(base + 0x2100), 7);
+    AgcDriverStoreGuestLabel_nid_postfix(reinterpret_cast<std::uint64_t*>(base + at(2, 0x100)), 7);
     expect({}, "a guest label store no other store met in its page was listed as a CPU write");
     const std::vector<std::byte> original(4096, std::byte{0x11});
     auto current = original;
     current[0x10] = std::byte{0x5a};
-    WriteChanged(base + 0x4000, current, original);
+    WriteChanged(base + at(4), current, original);
     expect({}, "a write-back no other store met in its page was listed as a CPU write");
-    guest[0xd020] = 0x33;
-    expect(page(0xd000), "a CPU write before a keep-guest write-back was not listed");
+    guest[at(13, 0x20)] = 0x33;
+    expect(page(13), "a CPU write before a keep-guest write-back was not listed");
     auto kept = original;
     kept[0x20] = std::byte{0x5b};
     kept[0x30] = std::byte{0x5c};
-    WriteChangedKeepingGuest(base + 0xd000, kept, original);
-    if (guest[0xd020] != 0x33 || guest[0xd030] != 0x5c) failures += std::string(failures.empty() ? "" : "; ") + "the keep-guest write-back did not keep the guest byte and store the other";
+    WriteChangedKeepingGuest(base + at(13), kept, original);
+    if (guest[at(13, 0x20)] != 0x33 || guest[at(13, 0x30)] != 0x5c) failures += std::string(failures.empty() ? "" : "; ") + "the keep-guest write-back did not keep the guest byte and store the other";
     expect({}, "a keep-guest write-back that kept a guest byte was listed as a CPU write");
-    StoreOwnBytes(base + 0x5f00, 0x200, [&](std::span<std::byte> image) {
-        std::memset(reinterpret_cast<void*>(base + 0x5f00), 0x44, 0x200);
+    StoreOwnBytes(base + at(6) - 0x100, 0x200, [&](std::span<std::byte> image) {
+        std::memset(reinterpret_cast<void*>(base + at(6) - 0x100), 0x44, 0x200);
         if (!image.empty()) std::memset(image.data(), 0x44, image.size());
-        std::thread([&] { guest[0x5800] = 0x7e; }).join();
+        std::thread([&] { guest[at(5, 0x800)] = 0x7e; }).join();
     });
-    expect(page(0x5000), "a store another thread made beside a driver store during the store did not list exactly its page");
-    StoreOwnBytes(base + 0x8100, 4, [&](std::span<std::byte> image) {
+    expect(page(5), "a store another thread made beside a driver store during the store did not list exactly its page");
+    StoreOwnBytes(base + at(8, 0x100), 4, [&](std::span<std::byte> image) {
         const std::uint32_t stored = 4;
-        std::memcpy(reinterpret_cast<void*>(base + 0x8100), &stored, sizeof(stored));
+        std::memcpy(reinterpret_cast<void*>(base + at(8, 0x100)), &stored, sizeof(stored));
         if (!image.empty()) std::memcpy(image.data(), &stored, sizeof(stored));
-        std::thread([&] { *reinterpret_cast<volatile std::uint32_t*>(base + 0x8100) = 9; }).join();
+        std::thread([&] { *reinterpret_cast<volatile std::uint32_t*>(base + at(8, 0x100)) = 9; }).join();
     });
-    expect(page(0x8000), "a store another thread made over a driver store's bytes during the store was not listed");
-    StoreOwnBytes(base + 0xa100, 8, [&] {
-        std::atomic_ref word(*reinterpret_cast<std::uint64_t*>(base + 0xa100));
+    expect(page(8), "a store another thread made over a driver store's bytes during the store was not listed");
+    StoreOwnBytes(base + at(10, 0x100), 8, [&] {
+        std::atomic_ref word(*reinterpret_cast<std::uint64_t*>(base + at(10, 0x100)));
         word.fetch_add(1);
         std::thread([&] { word.fetch_sub(1); }).join();
     });
-    expect(page(0xa000), "a store another thread made that undid a driver store which gives no bytes was not listed");
+    expect(page(10), "a store another thread made that undid a driver store which gives no bytes was not listed");
     expect({}, "a page listed after a driver store was listed again");
     SetOwnStoreCompare(false);
     Require(failures.empty(), failures);
@@ -703,7 +712,7 @@ void CheckVersionRanges() {
             memory[block * Block + 9] ^= 1;
             generation = CollectWritesUncached(base + block * Block, Block);
             write.begin = 0;
-            write.end = 4096;
+            write.end = HostPage;
         } else if (step % 7 == 1) {
             generation = MarkWritten(base + block * Block, Block);
             write.begin = 0;
@@ -752,7 +761,7 @@ void CheckCollectBoundaries() {
     });
     observer.join();
     Require(unboundedObserved, "a thread without collect epochs reused a stale observation");
-    for (const auto offset : {7u, 4096u + 3u, static_cast<unsigned>(Block - 8), static_cast<unsigned>(Block + 3)}) {
+    for (const auto offset : {std::size_t{7}, HostPage + 3, Block - 8, Block + 3}) {
         BumpCollectEpoch();
         const auto before = CollectWrites(base + offset, 16);
         Require(before != 0, "an epoch lost watched coverage");
@@ -767,16 +776,16 @@ void CheckCollectBoundaries() {
     }
     BumpCollectEpoch();
     Require(CollectWrites(base, 1) != 0, "initial partial-block observation failed");
-    Unwatch(base + 4096, 4096);
-    Require(CollectWrites(base + 4096, 1) == 0, "an unwatched neighbor retained an epoch observation");
+    Unwatch(base + HostPage, HostPage);
+    Require(CollectWrites(base + HostPage, 1) == 0, "an unwatched neighbor retained an epoch observation");
     BumpCollectEpoch();
     const auto before = CollectWrites(base, 16);
     Require(before != 0, "an unwatched neighbor prevented collecting a watched prefix");
     memory[0] ^= 1;
     BumpCollectEpoch();
     Require(CollectWrites(base, 16) > before && !UnchangedSince(base, 16, before), "partial-block collection missed a CPU write");
-    GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory + 4096, 4096);
-    Require(CollectWrites(base + 4096, 1) != 0, "a re-registered neighbor stayed unwatched");
+    GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory + HostPage, HostPage);
+    Require(CollectWrites(base + HostPage, 1) != 0, "a re-registered neighbor stayed unwatched");
 }
 }
 
@@ -802,14 +811,14 @@ void CheckImportWindow() {
     Require(changed[1] == BlockWritten && WrittenSince(base + Block, Block, synced) && cpu[1] == 1, "a store of new bytes within an import window was missed");
     Require(changed[2] == BlockUnchanged && cpu[2] == 0, "a block the import window did not touch reads as written");
     Require(cpu[0] == 1, "a page an import window resolved no longer counts as possibly touched by the CPU");
-    bytes[0x2010] = 0x44;
+    bytes[2 * HostPage + 0x10] = 0x44;
     static_cast<void>(CollectWritesUncached(base, 3 * Block));
-    Require(!StoredOver(base, 4096, synced), "a neighbouring store made an unchanged import-window page read as stored");
-    Require(StoredOver(base + 0x2000, 4096, synced), "a store beside an unchanged import-window page was missed");
-    Require(!UnchangedSinceLastCollect(base, 4096, synced), "an unchanged import-window page lost its possible CPU touch");
+    Require(!StoredOver(base, HostPage, synced), "a neighbouring store made an unchanged import-window page read as stored");
+    Require(StoredOver(base + 2 * HostPage, HostPage, synced), "a store beside an unchanged import-window page was missed");
+    Require(!UnchangedSinceLastCollect(base, HostPage, synced), "an unchanged import-window page lost its possible CPU touch");
     bytes[0x200] = 0x11;
     static_cast<void>(CollectWritesUncached(base, 3 * Block));
-    Require(StoredOver(base, 4096, synced), "a same-value CPU store after an import-window touch was missed");
+    Require(StoredOver(base, HostPage, synced), "a same-value CPU store after an import-window touch was missed");
     const auto after = CollectWritesUncached(base, 3 * Block);
     bytes[0x100] = 0x33;
     static_cast<void>(CollectWritesUncached(base, 3 * Block));
@@ -829,18 +838,18 @@ void CheckImportWindowTouchIsNotAStore() {
         return true;
     }, true, false), "the import window touch import failed");
     static_cast<void>(CollectWritesUncached(base, 2 * Block));
-    Require(!UnchangedSinceLastCollect(base, 4096, synced), "a page an import window resolved no longer counts as possibly touched by the CPU");
-    Require(StoreUnchangedSinceLastCollect(base, 4096, synced) && StoreUnchangedSinceLastCollect(base + 0x100, 1, synced), "a page an import window resolved without changing its bytes reads as stored");
-    Require(StoreUnchangedSinceLastCollect(base + 4096, Block - 4096, synced), "pages the import window did not touch read as stored");
-    Require(!StoreUnchangedSinceLastCollect(base + Block, 4096, synced), "a store of new bytes within an import window reads as unstored");
-    bytes[0x2010] = 0x44;
+    Require(!UnchangedSinceLastCollect(base, HostPage, synced), "a page an import window resolved no longer counts as possibly touched by the CPU");
+    Require(StoreUnchangedSinceLastCollect(base, HostPage, synced) && StoreUnchangedSinceLastCollect(base + 0x100, 1, synced), "a page an import window resolved without changing its bytes reads as stored");
+    Require(StoreUnchangedSinceLastCollect(base + HostPage, Block - HostPage, synced), "pages the import window did not touch read as stored");
+    Require(!StoreUnchangedSinceLastCollect(base + Block, HostPage, synced), "a store of new bytes within an import window reads as unstored");
+    bytes[2 * HostPage + 0x10] = 0x44;
     static_cast<void>(CollectWritesUncached(base, 2 * Block));
-    Require(StoreUnchangedSinceLastCollect(base, 4096, synced) && StoreUnchangedSinceLastCollect(base + 0x100, 1, synced), "a store to another page of its block made an import window touch read as stored");
-    Require(!StoreUnchangedSinceLastCollect(base + 0x2000, 4096, synced) && !StoreUnchangedSinceLastCollect(base + 0x2010, 1, synced), "a store beside an import window touch reads as unstored");
+    Require(StoreUnchangedSinceLastCollect(base, HostPage, synced) && StoreUnchangedSinceLastCollect(base + 0x100, 1, synced), "a store to another page of its block made an import window touch read as stored");
+    Require(!StoreUnchangedSinceLastCollect(base + 2 * HostPage, HostPage, synced) && !StoreUnchangedSinceLastCollect(base + 2 * HostPage + 0x10, 1, synced), "a store beside an import window touch reads as unstored");
     bytes[0x200] = 0x11;
     static_cast<void>(CollectWritesUncached(base, 2 * Block));
-    Require(!StoreUnchangedSinceLastCollect(base, 4096, synced) && !StoreUnchangedSinceLastCollect(base + 0x100, 1, synced), "a same-value store after an import window touch reads as unstored");
-    Require(StoreUnchangedSinceLastCollect(base + 4096, 4096, synced) && StoreUnchangedSinceLastCollect(base + 0x3000, Block - 0x3000, synced), "a store after the import window marked other pages as stored");
+    Require(!StoreUnchangedSinceLastCollect(base, HostPage, synced) && !StoreUnchangedSinceLastCollect(base + 0x100, 1, synced), "a same-value store after an import window touch reads as unstored");
+    Require(StoreUnchangedSinceLastCollect(base + HostPage, HostPage, synced) && StoreUnchangedSinceLastCollect(base + 3 * HostPage, Block - 3 * HostPage, synced), "a store after the import window marked other pages as stored");
 }
 
 void CheckImportUnderUntrappedAccess() {
@@ -1015,7 +1024,7 @@ void CheckImportWindowOtherThread() {
     Require(changed[1] == BlockWritten && WrittenSince(base + Block, Block, synced) && cpu[1] == 1, "a store of new bytes from another thread within an import window was missed");
     std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
     CollectWrittenBlocks(base, Block, synced, written);
-    Require(written.size() == 1 && written.front() == std::pair<std::uint64_t, std::uint64_t>{base, base + 4096}, "a page only an import window stamped as a possible CPU touch was not listed");
+    Require(written.size() == 1 && written.front() == std::pair<std::uint64_t, std::uint64_t>{base, base + HostPage}, "a page only an import window stamped as a possible CPU touch was not listed");
 }
 
 void CheckImportWindowZeroPages() {
@@ -1255,8 +1264,8 @@ void CheckImportWindowFootprint() {
 }
 
 void ProtectPage(std::uint64_t address, bool readable) {
-    Require(mprotect(reinterpret_cast<void*>(address), 4096, readable ? PROT_READ | PROT_WRITE : PROT_NONE) == 0, "cannot change the protection of a test page");
-    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(static_cast<std::uintptr_t>(address), 4096);
+    Require(mprotect(reinterpret_cast<void*>(address), HostPage, readable ? PROT_READ | PROT_WRITE : PROT_NONE) == 0, "cannot change the protection of a test page");
+    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(static_cast<std::uintptr_t>(address), HostPage);
 }
 
 void CheckStoreAcrossImports() {
@@ -1286,7 +1295,7 @@ void CheckUnwatchedImport() {
     Require(synced != 0, "the unwatched import block is not collected");
     const auto imported = base + Block / 2;
     const std::size_t importedBytes = Block + Block / 2;
-    const auto unreadable = base + Block + 0x3000;
+    const auto unreadable = base + Block + 3 * HostPage;
     ProtectPage(unreadable, false);
     bool threw = false;
     bool ran = false;
@@ -1311,7 +1320,7 @@ void CheckUnwatchedImport() {
     }
     Require(!threw && ran, "an import that leaves the watch read its range");
     ProtectPage(unreadable, true);
-    Require(!Watched(imported, importedBytes) && !Watched(imported, 4096) && !Watched(base + Block, Block), "an import that leaves the watch is still watched");
+    Require(!Watched(imported, importedBytes) && !Watched(imported, HostPage) && !Watched(base + Block, Block), "an import that leaves the watch is still watched");
     Require(Watched(base + 2 * Block, Block), "an import that leaves the watch unwatched a block outside its range");
     Require(UnchangedSince(base + 2 * Block, Block, synced), "an import that leaves the watch stamped a block outside its range");
     Require(Watched(base, Block / 2), "an import that leaves the watch unwatched the pages before its range");
@@ -1732,43 +1741,55 @@ int main(int argc, char** argv) {
             std::cout << "mark order test passed\n";
             return 0;
         }
-        CheckSharedBlock();
-        CheckStoredOverUsesPageEvidence();
-        CheckDriverStoredOver();
-        CheckRepeatedNeighbourStores();
-        CheckStoredAllSince();
-        CheckSharedBlockProofs();
-        CheckRepeatedPossibleStores();
-        CheckOwnStore();
-        CheckGpuWriteNotListed();
-        CheckUnwatch();
-        CheckNewestStamp();
-        CheckPartlyWatchedStore();
-        CheckWatchOverlaps();
-        CheckWatchedMiddleStore();
-        CheckCoarseRuns();
-        CheckVersionRanges();
-        CheckCollectBoundaries();
-        CheckImportWindow();
-        CheckImportWindowTouchIsNotAStore();
-        CheckImportWindowZeroPages();
-        CheckImportWindowOtherThread();
-        CheckImportWindowOverUnwatchedBlock();
-        CheckImportWindowAcrossThreads();
+        const std::vector<std::pair<const char*, void (*)()>> checks{
+            {"CheckSharedBlock", &CheckSharedBlock},
+            {"CheckStoredOverUsesPageEvidence", &CheckStoredOverUsesPageEvidence},
+            {"CheckDriverStoredOver", &CheckDriverStoredOver},
+            {"CheckRepeatedNeighbourStores", &CheckRepeatedNeighbourStores},
+            {"CheckStoredAllSince", &CheckStoredAllSince},
+            {"CheckSharedBlockProofs", &CheckSharedBlockProofs},
+            {"CheckRepeatedPossibleStores", &CheckRepeatedPossibleStores},
+            {"CheckOwnStore", &CheckOwnStore},
+            {"CheckGpuWriteNotListed", &CheckGpuWriteNotListed},
+            {"CheckUnwatch", &CheckUnwatch},
+            {"CheckNewestStamp", &CheckNewestStamp},
+            {"CheckPartlyWatchedStore", &CheckPartlyWatchedStore},
+            {"CheckWatchOverlaps", &CheckWatchOverlaps},
+            {"CheckWatchedMiddleStore", &CheckWatchedMiddleStore},
+            {"CheckCoarseRuns", &CheckCoarseRuns},
+            {"CheckVersionRanges", &CheckVersionRanges},
+            {"CheckCollectBoundaries", &CheckCollectBoundaries},
+            {"CheckImportWindow", &CheckImportWindow},
+            {"CheckImportWindowTouchIsNotAStore", &CheckImportWindowTouchIsNotAStore},
+            {"CheckImportWindowZeroPages", &CheckImportWindowZeroPages},
+            {"CheckImportWindowOtherThread", &CheckImportWindowOtherThread},
+            {"CheckImportWindowOverUnwatchedBlock", &CheckImportWindowOverUnwatchedBlock},
+            {"CheckImportWindowAcrossThreads", &CheckImportWindowAcrossThreads},
 #if defined(__linux__)
-        CheckImportWindowOverAlias();
-        CheckWriteAfterFreshReport();
-        CheckLinkDuringCollect();
+            {"CheckImportWindowOverAlias", &CheckImportWindowOverAlias},
+            {"CheckWriteAfterFreshReport", &CheckWriteAfterFreshReport},
+            {"CheckLinkDuringCollect", &CheckLinkDuringCollect},
 #endif
-        CheckStoreAcrossImports();
-        CheckImportWindowFootprint();
-        CheckUnwatchedImport();
-        CheckImportWalkUnwatchHooks();
-        CheckImportWalkHookKeepsLaterWindows();
-        CheckUnwatchHooks();
-        CheckCommittedRanges();
-        CheckAdoptLatestEpoch();
-        CheckOwnStoreImages();
+            {"CheckStoreAcrossImports", &CheckStoreAcrossImports},
+            {"CheckImportWindowFootprint", &CheckImportWindowFootprint},
+            {"CheckUnwatchedImport", &CheckUnwatchedImport},
+            {"CheckImportWalkUnwatchHooks", &CheckImportWalkUnwatchHooks},
+            {"CheckImportWalkHookKeepsLaterWindows", &CheckImportWalkHookKeepsLaterWindows},
+            {"CheckUnwatchHooks", &CheckUnwatchHooks},
+            {"CheckCommittedRanges", &CheckCommittedRanges},
+            {"CheckAdoptLatestEpoch", &CheckAdoptLatestEpoch},
+            {"CheckOwnStoreImages", &CheckOwnStoreImages},
+        };
+        std::size_t failed = 0;
+        for (const auto& [name, check] : checks) {
+            try {
+                check();
+            } catch (const std::exception& error) {
+                ++failed;
+                std::cerr << name << " failed: " << error.what() << "\n";
+            }
+        }
+        if (failed != 0) throw std::runtime_error(std::to_string(failed) + " of " + std::to_string(checks.size()) + " checks failed");
     } catch (const std::exception& error) {
         std::cerr << "write tracking test failed: " << error.what() << "\n";
         return 1;

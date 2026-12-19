@@ -34,6 +34,11 @@ struct ShaderRequest {
     bool rasterizationDisabled = false;
     bool sampleRate = false;
     std::uint32_t sampleMask = 0xffffffffu;
+    std::vector<std::uint32_t> sizeSlots;
+    std::uint32_t fixedSubgroupSize = 32;
+    bool depthAttachment = true;
+    bool stencilAttachment = true;
+    bool points = false;
 };
 
 struct ShaderTranslation {

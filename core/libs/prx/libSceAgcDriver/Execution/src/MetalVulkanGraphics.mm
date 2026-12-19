@@ -212,6 +212,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     }
     descriptor.rasterSampleCount = samples;
     const auto topology = info.pInputAssemblyState != nullptr ? info.pInputAssemblyState->topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    const auto depthFormat = pass.depth != VK_ATTACHMENT_UNUSED ? PixelFormatOf(pass.attachments[pass.depth].format) : MTLPixelFormatInvalid;
     const bool polygons = topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topology <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
     const bool rasterizationDisabled = info.pRasterizationState != nullptr && (info.pRasterizationState->rasterizerDiscardEnable || (info.pRasterizationState->cullMode == VK_CULL_MODE_FRONT_AND_BACK && polygons));
     for (std::uint32_t i = 0; i < info.stageCount; ++i) {
@@ -221,6 +222,9 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         request.rasterizationDisabled = rasterizationDisabled;
         request.sampleRate = sampleRate;
         request.sampleMask = sampleMask;
+        request.depthAttachment = depthFormat != MTLPixelFormatInvalid && HasDepthFormat(depthFormat);
+        request.stencilAttachment = depthFormat != MTLPixelFormatInvalid && HasStencilFormat(depthFormat);
+        request.points = topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
         if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT && rasterizationDisabled) continue;
         id<MTLFunction> function = TranslatedFunction(device, request, nullptr);
         if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {

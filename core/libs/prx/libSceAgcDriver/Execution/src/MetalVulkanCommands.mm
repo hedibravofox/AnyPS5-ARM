@@ -11,6 +11,7 @@ struct Bindings {
     std::array<id<MTLBuffer>, MaxDescriptorSets> sets{};
     std::array<NSUInteger, MaxDescriptorSets> offsets{};
     std::array<std::vector<std::uint64_t>, MaxDescriptorSets> pushed;
+    std::array<id<MTLBuffer>, MaxDescriptorSets> pushedSizes{};
     bool dirty = true;
 };
 
@@ -67,7 +68,6 @@ struct Encoding {
     std::array<float, 4> blendConstants{};
     std::uint32_t targetWidth = 0;
     std::uint32_t targetHeight = 0;
-    bool emptyScissor = false;
 
     void Pass(MTLRenderPassDescriptor* pass) {
         End();
@@ -138,6 +138,7 @@ struct Encoding {
             [encoder setComputePipelineState:computePipeline->compute];
             for (std::uint32_t set = 0; set < MaxDescriptorSets; ++set) {
                 if (!computeBindings.pushed[set].empty()) {
+                    if (computeBindings.pushedSizes[set] != nil) [encoder useResource:computeBindings.pushedSizes[set] usage:MTLResourceUsageRead];
                     [encoder setBytes:computeBindings.pushed[set].data() length:computeBindings.pushed[set].size() * sizeof(std::uint64_t) atIndex:set];
                 } else if (computeBindings.sets[set] != nil) {
                     [encoder setBuffer:computeBindings.sets[set] offset:computeBindings.offsets[set] atIndex:set];
@@ -198,8 +199,7 @@ struct Encoding {
             const auto y0 = std::clamp<std::int64_t>(scissor.offset.y, 0, targetHeight);
             const auto x1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(scissor.offset.x) + scissor.extent.width, 0, targetWidth);
             const auto y1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(scissor.offset.y) + scissor.extent.height, 0, targetHeight);
-            emptyScissor = x1 <= x0 || y1 <= y0;
-            if (!emptyScissor) [render setScissorRect:MTLScissorRect{static_cast<NSUInteger>(x0), static_cast<NSUInteger>(y0), static_cast<NSUInteger>(x1 - x0), static_cast<NSUInteger>(y1 - y0)}];
+            [render setScissorRect:MTLScissorRect{static_cast<NSUInteger>(x0), static_cast<NSUInteger>(y0), static_cast<NSUInteger>(std::max<std::int64_t>(x1 - x0, 0)), static_cast<NSUInteger>(std::max<std::int64_t>(y1 - y0, 0))}];
             if (pipeline.depthBias) {
                 [render setDepthBias:biasConstant slopeScale:biasSlope clamp:biasClamp];
             } else {
@@ -214,11 +214,11 @@ struct Encoding {
             }
             stateDirty = false;
         }
-        if (emptyScissor) return false;
         if (graphicsBindings.dirty) {
             for (std::uint32_t set = 0; set < MaxDescriptorSets; ++set) {
                 if (!graphicsBindings.pushed[set].empty()) {
                     const auto bytes = graphicsBindings.pushed[set].size() * sizeof(std::uint64_t);
+                    if (graphicsBindings.pushedSizes[set] != nil) [render useResource:graphicsBindings.pushedSizes[set] usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
                     [render setVertexBytes:graphicsBindings.pushed[set].data() length:bytes atIndex:set];
                     [render setFragmentBytes:graphicsBindings.pushed[set].data() length:bytes atIndex:set];
                 } else if (graphicsBindings.sets[set] != nil) {
@@ -314,6 +314,9 @@ struct CommandBuffer {
     CommandPool* pool = nullptr;
     std::vector<Command> commands;
     std::vector<id<MTLBuffer>> uploads;
+    std::vector<id<MTLBuffer>> chunks;
+    std::size_t chunk = 0;
+    NSUInteger chunkUsed = 0;
     MTLRenderPassDescriptor* openPass = nil;
     QueryPool* activeQuery = nullptr;
 };
@@ -337,8 +340,33 @@ std::pair<id<MTLBuffer>, NSUInteger> Located(VkBuffer buffer, VkDeviceSize offse
 void ResetBuffer(CommandBuffer& buffer) {
     buffer.commands.clear();
     buffer.uploads.clear();
+    buffer.chunk = 0;
+    buffer.chunkUsed = 0;
     buffer.openPass = nil;
     buffer.activeQuery = nullptr;
+}
+
+std::pair<id<MTLBuffer>, NSUInteger> Scratch(CommandBuffer& buffer, NSUInteger bytes) {
+    constexpr NSUInteger ChunkBytes = 65536;
+    bytes = (bytes + 15u) & ~NSUInteger{15u};
+    if (bytes > ChunkBytes) {
+        id<MTLBuffer> large = [buffer.device->metal newBufferWithLength:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+        if (large == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
+        buffer.uploads.push_back(large);
+        return {large, 0};
+    }
+    if (buffer.chunk < buffer.chunks.size() && buffer.chunkUsed + bytes > ChunkBytes) {
+        ++buffer.chunk;
+        buffer.chunkUsed = 0;
+    }
+    if (buffer.chunk == buffer.chunks.size()) {
+        id<MTLBuffer> created = [buffer.device->metal newBufferWithLength:ChunkBytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+        if (created == nil) throw std::runtime_error("Metal backend: cannot allocate command scratch memory");
+        buffer.chunks.push_back(created);
+    }
+    const auto offset = buffer.chunkUsed;
+    buffer.chunkUsed += bytes;
+    return {buffer.chunks[buffer.chunk], offset};
 }
 
 void AttachVisibility(MTLRenderPassDescriptor* pass, const QueryPool& pool) {
@@ -431,6 +459,7 @@ void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer buffer, VkPipelineBindPoin
             bindings.sets[first + i] = bound[i].first;
             bindings.offsets[first + i] = bound[i].second;
             bindings.pushed[first + i].clear();
+            bindings.pushedSizes[first + i] = nil;
         }
         bindings.dirty = true;
     });
@@ -441,10 +470,19 @@ void VKAPI_CALL CmdPushDescriptorSet(VkCommandBuffer buffer, VkPipelineBindPoint
     const auto& setLayout = As<PipelineLayout>(layout)->sets.at(set);
     std::vector<std::uint64_t> slots(std::max<std::uint32_t>(setLayout.slots, 1u));
     setLayout.WriteImmutable(slots.data());
-    for (std::uint32_t i = 0; i < count; ++i) WriteDescriptors(setLayout, slots.data(), writes[i]);
-    Record(buffer, [point, set, slots = std::move(slots)](Encoding& encoding) {
+    std::vector<std::uint32_t> sizes(setLayout.buffers ? slots.size() : 0);
+    for (std::uint32_t i = 0; i < count; ++i) WriteDescriptors(setLayout, slots.data(), setLayout.buffers ? sizes.data() : nullptr, writes[i]);
+    id<MTLBuffer> sizeBuffer = nil;
+    if (setLayout.buffers) {
+        const auto [scratch, offset] = Scratch(*As<CommandBuffer>(buffer), sizes.size() * sizeof(std::uint32_t));
+        std::memcpy(static_cast<std::byte*>(scratch.contents) + offset, sizes.data(), sizes.size() * sizeof(std::uint32_t));
+        slots[setLayout.sizesSlot] = scratch.gpuAddress + offset;
+        sizeBuffer = scratch;
+    }
+    Record(buffer, [point, set, slots = std::move(slots), sizeBuffer](Encoding& encoding) {
         auto& bindings = BindingsOf(encoding, point);
         bindings.pushed[set] = slots;
+        bindings.pushedSizes[set] = sizeBuffer;
         bindings.dirty = true;
     });
 }
@@ -609,7 +647,7 @@ std::vector<TextureCopy> BufferImageCopies(VkBuffer buffer, VkImage image, std::
             TextureCopy copy;
             copy.buffer = located.first;
             copy.offset = located.second;
-            copy.rowBytes = target->type == VK_IMAGE_TYPE_1D ? 0 : rowBytes;
+            copy.rowBytes = rowBytes;
             copy.imageBytes = target->type == VK_IMAGE_TYPE_3D ? imageBytes : 0;
             copy.size = MTLSizeMake(region.imageExtent.width, region.imageExtent.height, region.imageExtent.depth);
             copy.texture = target->texture;
@@ -791,7 +829,7 @@ void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeg
     descriptor.renderTargetHeight = framebuffer.height;
     const auto attach = [&](MTLRenderPassAttachmentDescriptor* target, std::uint32_t index, VkAttachmentLoadOp load) {
         const auto* view = As<ImageView>(framebuffer.views.at(index));
-        target.texture = view->texture;
+        target.texture = view->attachment != nil ? view->attachment : view->texture;
         target.level = 0;
         target.slice = 0;
         target.loadAction = LoadOf(load);

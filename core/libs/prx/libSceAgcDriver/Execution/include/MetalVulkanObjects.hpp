@@ -28,6 +28,7 @@ using Register = std::function<void(std::string_view, PFN_vkVoidFunction)>;
 struct PhysicalDevice {
     id<MTLDevice> device = nil;
     id<MTLCounterSet> timestamps = nil;
+    VkSampleCountFlags sampleCounts = VK_SAMPLE_COUNT_1_BIT;
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceFeatures features{};
     VkPhysicalDeviceMemoryProperties memory{};
@@ -91,6 +92,7 @@ struct Image {
 
 struct ImageView {
     id<MTLTexture> texture = nil;
+    id<MTLTexture> attachment = nil;
     Image* image = nullptr;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageSubresourceRange range{};
@@ -131,6 +133,8 @@ struct SetLayout {
     std::uint32_t slots = 0;
     bool push = false;
     bool variable = false;
+    bool buffers = false;
+    std::uint32_t sizesSlot = 0;
     std::vector<std::pair<std::uint32_t, std::uint64_t>> immutable;
     const ShaderBinding* Find(std::uint32_t binding) const;
     void WriteImmutable(std::uint64_t* slots) const {
@@ -217,6 +221,7 @@ struct DescriptorSet {
     NSUInteger offset = 0;
     NSUInteger bytes = 0;
     std::uint64_t* slots = nullptr;
+    std::uint32_t* sizes = nullptr;
 };
 
 struct CommandBuffer;
@@ -268,7 +273,7 @@ void RegisterSubmitFunctions(const Register& use);
 void RegisterPipelineFunctions(const Register& use);
 void RegisterCommandFunctions(const Register& use);
 id<MTLLibrary> CompileLibrary(Device& device, const std::string& source);
-void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, const VkWriteDescriptorSet& write);
+void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, std::uint32_t* sizes, const VkWriteDescriptorSet& write);
 
 }
 

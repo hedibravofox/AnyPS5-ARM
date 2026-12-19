@@ -143,6 +143,16 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         options.pad_argument_buffer_resources = true;
         options.force_active_argument_buffer_resources = true;
         options.texture_buffer_native = true;
+        options.texture_1D_as_2D = true;
+        options.fixed_subgroup_size = request.fixedSubgroupSize;
+        options.check_discarded_frag_stores = true;
+        options.agx_manual_cube_grad_fixup = true;
+        options.replace_recursive_inputs = true;
+        options.enable_frag_depth_builtin = request.depthAttachment;
+        options.enable_frag_stencil_ref_builtin = request.stencilAttachment;
+        options.enable_point_size_builtin = request.points;
+        options.enable_point_size_default = request.points;
+        options.default_point_size = 1.0f;
         options.dispatch_base = model == SpvHeaders::ExecutionModelGLCompute;
         options.enable_decoration_binding = false;
         options.disable_rasterization = request.rasterizationDisabled && model == SpvHeaders::ExecutionModelVertex;
@@ -165,10 +175,23 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
             resource.msl_sampler = binding.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? binding.slot + binding.count : binding.slot;
             compiler.add_msl_resource_binding(resource);
         }
+        for (std::uint32_t set = 0; set < request.sizeSlots.size(); ++set) {
+            SpirvCross::MSLResourceBinding sizes;
+            sizes.stage = model;
+            sizes.basetype = SpirvCross::SPIRType::UInt;
+            sizes.desc_set = set;
+            sizes.binding = SpirvCross::kBufferSizeBufferBinding;
+            sizes.count = 1;
+            sizes.msl_buffer = request.sizeSlots[set];
+            sizes.msl_texture = request.sizeSlots[set];
+            sizes.msl_sampler = request.sizeSlots[set];
+            compiler.add_msl_resource_binding(sizes);
+        }
         std::array<std::uint32_t, MaxDescriptorSets> setSlots{};
         for (const auto& binding : request.bindings) {
             if (binding.set < MaxDescriptorSets) setSlots[binding.set] = std::max(setSlots[binding.set], binding.slot + DescriptorSlots(binding.type, binding.count));
         }
+        for (std::uint32_t set = 0; set < request.sizeSlots.size() && set < MaxDescriptorSets; ++set) setSlots[set] = std::max(setSlots[set], request.sizeSlots[set] + 1);
         for (std::uint32_t set = 0; set < MaxDescriptorSets; ++set) {
             if (static_cast<std::uint64_t>(setSlots[set]) * sizeof(std::uint64_t) > ConstantArgumentBufferBytes) compiler.set_argument_buffer_device_address_space(set, true);
         }
@@ -185,10 +208,15 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         translation.entryPoint = compiler.get_cleansed_entry_point_name(request.entryPoint, model);
         if (model == SpvHeaders::ExecutionModelGLCompute) {
             SpirvCross::SpecializationConstant x, y, z;
-            compiler.get_work_group_size_specialization_constants(x, y, z);
-            translation.workgroup[0] = ConstantValue(compiler, x.id, compiler.get_execution_mode_argument(SpvHeaders::ExecutionModeLocalSize, 0));
-            translation.workgroup[1] = ConstantValue(compiler, y.id, compiler.get_execution_mode_argument(SpvHeaders::ExecutionModeLocalSize, 1));
-            translation.workgroup[2] = ConstantValue(compiler, z.id, compiler.get_execution_mode_argument(SpvHeaders::ExecutionModeLocalSize, 2));
+            const auto builtin = compiler.get_work_group_size_specialization_constants(x, y, z);
+            const bool sizedById = compiler.get_execution_mode_bitset().get(SpvHeaders::ExecutionModeLocalSizeId);
+            const std::array<SpirvCross::SpecializationConstant, 3> specialized{x, y, z};
+            for (std::uint32_t axis = 0; axis < 3; ++axis) {
+                std::uint32_t size = sizedById ? ConstantValue(compiler, compiler.get_execution_mode_argument(SpvHeaders::ExecutionModeLocalSizeId, axis), 1u) : compiler.get_execution_mode_argument(SpvHeaders::ExecutionModeLocalSize, axis);
+                if (builtin != 0) size = compiler.get_constant(builtin).scalar(0, axis);
+                if (specialized[axis].id != 0) size = compiler.get_constant(specialized[axis].id).scalar();
+                translation.workgroup[axis] = size;
+            }
         }
         return translation;
     } catch (const SpirvCross::CompilerError& error) {

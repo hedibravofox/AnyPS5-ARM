@@ -62,9 +62,12 @@ VkResult VKAPI_CALL CreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLay
     }
     std::sort(layout->bindings.begin(), layout->bindings.end(), [](const ShaderBinding& left, const ShaderBinding& right) { return left.binding < right.binding; });
     for (auto& binding : layout->bindings) {
+        if (layout->variable && &binding == &layout->bindings.back()) layout->sizesSlot = layout->slots++;
         binding.slot = layout->slots;
         layout->slots += DescriptorSlots(binding.type, binding.count);
+        if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) layout->buffers = true;
     }
+    if (!layout->variable || layout->bindings.empty()) layout->sizesSlot = layout->slots++;
     for (const auto& [number, samplers] : immutable) {
         const auto* binding = layout->Find(number);
         const auto first = binding->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? binding->slot + binding->count : binding->slot;
@@ -136,7 +139,11 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
     request.stage = stage.stage;
     request.setCount = static_cast<std::uint32_t>(layout.sets.size());
     request.specialization = stage.pSpecializationInfo;
-    for (const auto& set : layout.sets) request.bindings.insert(request.bindings.end(), set.bindings.begin(), set.bindings.end());
+    request.fixedSubgroupSize = (stage.flags & VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT) != 0 ? 0u : 32u;
+    for (const auto& set : layout.sets) {
+        request.bindings.insert(request.bindings.end(), set.bindings.begin(), set.bindings.end());
+        request.sizeSlots.push_back(set.sizesSlot);
+    }
     return request;
 }
 
@@ -167,6 +174,8 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
         pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
         pipeline->compute = [owner.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error];
         if (pipeline->compute == nil) throw std::runtime_error(std::string("Metal backend: compute pipeline creation failed: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+        const auto threads = workgroup.width * workgroup.height * workgroup.depth;
+        if (threads == 0 || pipeline->compute.maxTotalThreadsPerThreadgroup < threads) throw std::runtime_error("Metal backend: a compute pipeline runs " + std::to_string(pipeline->compute.maxTotalThreadsPerThreadgroup) + " threads per threadgroup, not its workgroup of " + std::to_string(threads));
         pipeline->workgroup = workgroup;
         pipelines[i] = To<VkPipeline>(pipeline.release());
     }
@@ -181,7 +190,7 @@ VkResult VKAPI_CALL CreateDescriptorPool(VkDevice device, const VkDescriptorPool
     NSUInteger slots = 0;
     for (std::uint32_t i = 0; i < info->poolSizeCount; ++i) slots += DescriptorSlots(info->pPoolSizes[i].type, info->pPoolSizes[i].descriptorCount);
     auto pool = std::make_unique<DescriptorPool>();
-    pool->capacity = std::max<NSUInteger>(slots * sizeof(std::uint64_t) + info->maxSets * ResourceAlignment, ResourceAlignment);
+    pool->capacity = std::max<NSUInteger>(slots * (sizeof(std::uint64_t) + sizeof(std::uint32_t)) + info->maxSets * (ResourceAlignment + sizeof(std::uint64_t) + sizeof(std::uint32_t)), ResourceAlignment);
     pool->freeable = (info->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) != 0;
     auto& owner = *As<Device>(device);
     pool->storage = [owner.metal newBufferWithLength:pool->capacity options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined | MTLResourceHazardTrackingModeUntracked];
@@ -226,7 +235,7 @@ VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice, const VkDescriptorSetAlloca
             const auto& last = layout->bindings.back();
             slots = last.slot + DescriptorSlots(last.type, variable->pDescriptorCounts[i]);
         }
-        set->bytes = std::max<NSUInteger>(slots * sizeof(std::uint64_t), sizeof(std::uint64_t));
+        set->bytes = std::max<NSUInteger>(slots * sizeof(std::uint64_t), sizeof(std::uint64_t)) + (layout->buffers ? slots * sizeof(std::uint32_t) : 0);
         const NSUInteger rounded = (set->bytes + ResourceAlignment - 1) / ResourceAlignment * ResourceAlignment;
         const auto reuse = pool.released.lower_bound(rounded);
         if (reuse != pool.released.end()) {
@@ -249,6 +258,10 @@ VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice, const VkDescriptorSetAlloca
         set->slots = reinterpret_cast<std::uint64_t*>(pool.contents + set->offset);
         std::memset(set->slots, 0, set->bytes);
         layout->WriteImmutable(set->slots);
+        if (layout->buffers) {
+            set->sizes = reinterpret_cast<std::uint32_t*>(set->slots + slots);
+            set->slots[layout->sizesSlot] = pool.storage.gpuAddress + set->offset + slots * sizeof(std::uint64_t);
+        }
         pool.sets.insert(set.get());
         sets[i] = To<VkDescriptorSet>(set.release());
     }
@@ -275,7 +288,13 @@ std::uint64_t BufferDescriptor(const VkDescriptorBufferInfo& info) {
     return buffer->memory == nullptr ? 0 : buffer->memory->address + buffer->offset + info.offset;
 }
 
-void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, const VkWriteDescriptorSet& write) {
+std::uint32_t BufferRange(const VkDescriptorBufferInfo& info) {
+    if (info.buffer == VK_NULL_HANDLE) return 0;
+    const auto range = info.range == VK_WHOLE_SIZE ? As<Buffer>(info.buffer)->size - info.offset : info.range;
+    return static_cast<std::uint32_t>(std::min<VkDeviceSize>(range, 0xffffffffu));
+}
+
+void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, std::uint32_t* sizes, const VkWriteDescriptorSet& write) {
     std::uint32_t binding = write.dstBinding;
     std::uint32_t element = write.dstArrayElement;
     for (std::uint32_t i = 0; i < write.descriptorCount; ++i, ++element) {
@@ -289,6 +308,7 @@ void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, const VkWri
         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
             slots[target->slot + element] = BufferDescriptor(write.pBufferInfo[i]);
+            if (sizes != nullptr) sizes[target->slot + element] = BufferRange(write.pBufferInfo[i]);
             break;
         case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
         case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
@@ -312,7 +332,7 @@ namespace {
 void VKAPI_CALL UpdateDescriptorSets(VkDevice, std::uint32_t writeCount, const VkWriteDescriptorSet* writes, std::uint32_t copyCount, const VkCopyDescriptorSet* copies) {
     for (std::uint32_t i = 0; i < writeCount; ++i) {
         auto* set = As<DescriptorSet>(writes[i].dstSet);
-        WriteDescriptors(*set->layout, set->slots, writes[i]);
+        WriteDescriptors(*set->layout, set->slots, set->sizes, writes[i]);
     }
     for (std::uint32_t i = 0; i < copyCount; ++i) {
         const auto& copy = copies[i];
@@ -322,6 +342,7 @@ void VKAPI_CALL UpdateDescriptorSets(VkDevice, std::uint32_t writeCount, const V
         const auto* to = destination->layout->Find(copy.dstBinding);
         if (from == nullptr || to == nullptr || from->type != to->type || from->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) throw MetalUnsupported("Metal backend: this descriptor copy is not implemented");
         std::memcpy(destination->slots + to->slot + copy.dstArrayElement, source->slots + from->slot + copy.srcArrayElement, copy.descriptorCount * sizeof(std::uint64_t));
+        if (destination->sizes != nullptr && source->sizes != nullptr) std::memcpy(destination->sizes + to->slot + copy.dstArrayElement, source->sizes + from->slot + copy.srcArrayElement, copy.descriptorCount * sizeof(std::uint32_t));
     }
 }
 

@@ -11,11 +11,10 @@ bool DepthOrStencil(MTLPixelFormat format) {
 
 namespace {
 
-MTLTextureType TextureTypeOf(VkImageType type, std::uint32_t layers, VkSampleCountFlagBits samples, bool cube, bool depth) {
+MTLTextureType TextureTypeOf(VkImageType type, std::uint32_t layers, VkSampleCountFlagBits samples, bool cube) {
     switch (type) {
     case VK_IMAGE_TYPE_1D:
-        if (depth) return layers > 1 ? MTLTextureType2DArray : MTLTextureType2D;
-        return layers > 1 ? MTLTextureType1DArray : MTLTextureType1D;
+        return layers > 1 ? MTLTextureType2DArray : MTLTextureType2D;
     case VK_IMAGE_TYPE_3D:
         return MTLTextureType3D;
     default:
@@ -48,7 +47,7 @@ VkResult VKAPI_CALL CreateImage(VkDevice, const VkImageCreateInfo* info, const V
     image->type = info->imageType;
     image->tiling = info->tiling;
     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor new];
-    descriptor.textureType = TextureTypeOf(info->imageType, info->arrayLayers, info->samples, (info->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0 && info->arrayLayers % 6 == 0, DepthOrStencil(pixel));
+    descriptor.textureType = TextureTypeOf(info->imageType, info->arrayLayers, info->samples, (info->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0 && info->arrayLayers % 6 == 0);
     descriptor.pixelFormat = pixel;
     descriptor.width = info->extent.width;
     descriptor.height = info->extent.height;
@@ -102,9 +101,9 @@ MTLTextureType ViewTypeOf(VkImageViewType type, const Image& image) {
     const bool multisample = image.descriptor.sampleCount > 1;
     switch (type) {
     case VK_IMAGE_VIEW_TYPE_1D:
-        return DepthOrStencil(image.descriptor.pixelFormat) ? MTLTextureType2D : MTLTextureType1D;
+        return MTLTextureType2D;
     case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
-        return DepthOrStencil(image.descriptor.pixelFormat) ? MTLTextureType2DArray : MTLTextureType1DArray;
+        return MTLTextureType2DArray;
     case VK_IMAGE_VIEW_TYPE_2D:
         return multisample ? MTLTextureType2DMultisample : MTLTextureType2D;
     case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
@@ -142,8 +141,12 @@ MTLTextureSwizzle SwizzleOf(VkComponentSwizzle swizzle, MTLTextureSwizzle identi
 VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo* info, const VkAllocationCallbacks*, VkImageView* result) {
     auto* image = As<Image>(info->image);
     if (image->texture == nil) throw std::runtime_error("Metal backend: an image view of an image without memory");
-    const auto pixel = PixelFormatOf(info->format);
+    auto pixel = PixelFormatOf(info->format);
     if (pixel == MTLPixelFormatInvalid) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (info->subresourceRange.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) {
+        if (image->texture.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) pixel = MTLPixelFormatX32_Stencil8;
+        else if (image->texture.pixelFormat == MTLPixelFormatDepth24Unorm_Stencil8) pixel = MTLPixelFormatX24_Stencil8;
+    }
     auto view = std::make_unique<ImageView>();
     view->image = image;
     view->format = info->format;
@@ -155,6 +158,10 @@ VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo* info,
     const MTLTextureSwizzleChannels swizzle = MTLTextureSwizzleChannelsMake(SwizzleOf(info->components.r, MTLTextureSwizzleRed), SwizzleOf(info->components.g, MTLTextureSwizzleGreen), SwizzleOf(info->components.b, MTLTextureSwizzleBlue), SwizzleOf(info->components.a, MTLTextureSwizzleAlpha));
     const auto sliceCount = image->type == VK_IMAGE_TYPE_3D ? 1u : layers;
     view->texture = [image->texture newTextureViewWithPixelFormat:pixel textureType:ViewTypeOf(info->viewType, *image) levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(image->type == VK_IMAGE_TYPE_3D ? 0 : info->subresourceRange.baseArrayLayer, sliceCount) swizzle:swizzle];
+    view->attachment = view->texture;
+    if (pixel != image->texture.pixelFormat && (pixel == MTLPixelFormatX32_Stencil8 || pixel == MTLPixelFormatX24_Stencil8)) {
+        view->attachment = [image->texture newTextureViewWithPixelFormat:image->texture.pixelFormat textureType:ViewTypeOf(info->viewType, *image) levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(info->subresourceRange.baseArrayLayer, sliceCount)];
+    }
     if (view->texture == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
     *result = To<VkImageView>(view.release());
     return VK_SUCCESS;
@@ -240,14 +247,14 @@ void VKAPI_CALL DestroySampler(VkDevice, VkSampler sampler, const VkAllocationCa
     delete As<Sampler>(sampler);
 }
 
-VkResult VKAPI_CALL GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice, VkFormat format, VkImageType type, VkImageTiling tiling, VkImageUsageFlags, VkImageCreateFlags flags, VkImageFormatProperties* properties) {
+VkResult VKAPI_CALL GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physical, VkFormat format, VkImageType type, VkImageTiling tiling, VkImageUsageFlags, VkImageCreateFlags flags, VkImageFormatProperties* properties) {
     const auto pixel = PixelFormatOf(format);
     if (pixel == MTLPixelFormatInvalid || tiling != VK_IMAGE_TILING_OPTIMAL || (DepthOrStencil(pixel) && type == VK_IMAGE_TYPE_3D)) return VK_ERROR_FORMAT_NOT_SUPPORTED;
     if ((flags & (VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT)) != 0) return VK_ERROR_FORMAT_NOT_SUPPORTED;
     properties->maxExtent = type == VK_IMAGE_TYPE_3D ? VkExtent3D{2048, 2048, 2048} : VkExtent3D{16384, type == VK_IMAGE_TYPE_1D ? 1u : 16384u, 1};
     properties->maxMipLevels = 15;
     properties->maxArrayLayers = type == VK_IMAGE_TYPE_3D ? 1 : 2048;
-    properties->sampleCounts = type == VK_IMAGE_TYPE_2D ? VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+    properties->sampleCounts = type == VK_IMAGE_TYPE_2D ? reinterpret_cast<PhysicalDevice*>(physical)->sampleCounts : VK_SAMPLE_COUNT_1_BIT;
     properties->maxResourceSize = 1ull << 34u;
     return VK_SUCCESS;
 }

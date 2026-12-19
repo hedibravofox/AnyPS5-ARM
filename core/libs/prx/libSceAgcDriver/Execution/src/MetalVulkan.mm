@@ -54,8 +54,9 @@ constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 21> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 22> DeviceExtensions{{
     {VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_SPEC_VERSION},
+    {VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, VK_EXT_FRAGMENT_SHADER_INTERLOCK_SPEC_VERSION},
     {VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_SPEC_VERSION},
     {VK_KHR_SHADER_FMA_EXTENSION_NAME, VK_KHR_SHADER_FMA_SPEC_VERSION},
     {VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, VK_EXT_DESCRIPTOR_INDEXING_SPEC_VERSION},
@@ -162,7 +163,10 @@ void Describe(PhysicalDevice& physical) {
     limits.maxFramebufferWidth = 16384;
     limits.maxFramebufferHeight = 16384;
     limits.maxFramebufferLayers = 2048;
-    limits.framebufferColorSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+    for (const auto count : {VK_SAMPLE_COUNT_2_BIT, VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_8_BIT}) {
+        if ([physical.device supportsTextureSampleCount:static_cast<NSUInteger>(count)]) physical.sampleCounts |= count;
+    }
+    limits.framebufferColorSampleCounts = physical.sampleCounts;
     limits.framebufferDepthSampleCounts = limits.framebufferColorSampleCounts;
     limits.framebufferStencilSampleCounts = limits.framebufferColorSampleCounts;
     limits.framebufferNoAttachmentsSampleCounts = limits.framebufferColorSampleCounts;
@@ -242,7 +246,7 @@ void Describe(PhysicalDevice& physical) {
     memory.memoryHeaps[0] = {physical.device.recommendedMaxWorkingSetSize, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
     memory.memoryTypeCount = 2;
     memory.memoryTypes[0] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0};
-    memory.memoryTypes[1] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0};
+    memory.memoryTypes[1] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0};
 }
 
 template <typename Struct>
@@ -347,10 +351,10 @@ void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysic
         maintenance->maxMemoryAllocationSize = AsPhysical(physical)->device.maxBufferLength;
     }
     if (auto* size = Find<VkPhysicalDeviceSubgroupSizeControlProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES)) {
-        size->minSubgroupSize = 32;
+        size->minSubgroupSize = 4;
         size->maxSubgroupSize = 32;
-        size->maxComputeWorkgroupSubgroups = AsPhysical(physical)->properties.limits.maxComputeWorkGroupInvocations / 32;
-        size->requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        size->maxComputeWorkgroupSubgroups = AsPhysical(physical)->properties.limits.maxComputeWorkGroupInvocations / 4;
+        size->requiredSubgroupSizeStages = 0;
     }
     if (auto* push = Find<VkPhysicalDevicePushDescriptorPropertiesKHR>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR)) {
         push->maxPushDescriptors = 32;
@@ -426,6 +430,11 @@ void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysical
         fma->shaderFmaFloat32 = VK_TRUE;
         fma->shaderFmaFloat64 = VK_FALSE;
     }
+    if (auto* interlock = Find<VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT)) {
+        interlock->fragmentShaderPixelInterlock = VK_TRUE;
+        interlock->fragmentShaderSampleInterlock = VK_TRUE;
+        interlock->fragmentShaderShadingRateInterlock = VK_FALSE;
+    }
     if (auto* clip = Find<VkPhysicalDeviceDepthClipControlFeaturesEXT>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT)) {
         clip->depthClipControl = VK_TRUE;
     }
@@ -491,6 +500,14 @@ constexpr std::array Formats{
     Format{VK_FORMAT_R8G8B8A8_UINT, MTLPixelFormatRGBA8Uint, Sampled | Rendered | Storage, Vertex | Texel | StorageTexel},
     Format{VK_FORMAT_R8G8B8A8_SINT, MTLPixelFormatRGBA8Sint, Sampled | Rendered | Storage, Vertex | Texel | StorageTexel},
     Format{VK_FORMAT_R8G8B8A8_SRGB, MTLPixelFormatRGBA8Unorm_sRGB, Filtered | Blended, 0},
+    Format{VK_FORMAT_A8B8G8R8_UNORM_PACK32, MTLPixelFormatRGBA8Unorm, Filtered | Blended | Storage, Texel | StorageTexel},
+    Format{VK_FORMAT_A8B8G8R8_SNORM_PACK32, MTLPixelFormatRGBA8Snorm, Filtered | Blended | Storage, Texel | StorageTexel},
+    Format{VK_FORMAT_A8B8G8R8_UINT_PACK32, MTLPixelFormatRGBA8Uint, Sampled | Rendered | Storage, Texel | StorageTexel},
+    Format{VK_FORMAT_A8B8G8R8_SINT_PACK32, MTLPixelFormatRGBA8Sint, Sampled | Rendered | Storage, Texel | StorageTexel},
+    Format{VK_FORMAT_A8B8G8R8_SRGB_PACK32, MTLPixelFormatRGBA8Unorm_sRGB, Filtered | Blended, 0},
+    Format{VK_FORMAT_A2R10G10B10_UNORM_PACK32, MTLPixelFormatBGR10A2Unorm, Filtered | Blended, 0},
+    Format{VK_FORMAT_R8_SRGB, MTLPixelFormatR8Unorm_sRGB, Filtered | Blended, 0},
+    Format{VK_FORMAT_R8G8_SRGB, MTLPixelFormatRG8Unorm_sRGB, Filtered | Blended, 0},
     Format{VK_FORMAT_B8G8R8A8_UNORM, MTLPixelFormatBGRA8Unorm, Filtered | Blended | Storage, Vertex},
     Format{VK_FORMAT_B8G8R8A8_SRGB, MTLPixelFormatBGRA8Unorm_sRGB, Filtered | Blended, 0},
     Format{VK_FORMAT_A2B10G10R10_UNORM_PACK32, MTLPixelFormatRGB10A2Unorm, Filtered | Blended | Storage, Vertex | Texel},
@@ -498,6 +515,9 @@ constexpr std::array Formats{
     Format{VK_FORMAT_B10G11R11_UFLOAT_PACK32, MTLPixelFormatRG11B10Float, Filtered | Blended | Storage, Texel},
     Format{VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, MTLPixelFormatRGB9E5Float, Filtered | Blended, Texel},
     Format{VK_FORMAT_R5G6B5_UNORM_PACK16, MTLPixelFormatB5G6R5Unorm, Filtered | Blended, 0},
+    Format{VK_FORMAT_A1R5G5B5_UNORM_PACK16, MTLPixelFormatBGR5A1Unorm, Filtered | Blended, 0},
+    Format{VK_FORMAT_R5G5B5A1_UNORM_PACK16, MTLPixelFormatA1BGR5Unorm, Filtered | Blended, 0},
+    Format{VK_FORMAT_R4G4B4A4_UNORM_PACK16, MTLPixelFormatABGR4Unorm, Filtered | Blended, 0},
     Format{VK_FORMAT_R16_UNORM, MTLPixelFormatR16Unorm, Filtered | Blended | Storage, Vertex | Texel | StorageTexel},
     Format{VK_FORMAT_R16_SNORM, MTLPixelFormatR16Snorm, Filtered | Blended | Storage, Vertex | Texel | StorageTexel},
     Format{VK_FORMAT_R16_UINT, MTLPixelFormatR16Uint, Sampled | Rendered | Storage, Vertex | Texel | StorageTexel},

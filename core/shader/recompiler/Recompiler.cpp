@@ -1439,6 +1439,21 @@ bool bufferSubstitutesEnabled() {
     return enabled;
 }
 
+void reportConstantImageKinds(const CompiledVariant& variant) {
+    const auto images = variant.bindings.layout.constantImageKinds;
+    static std::mutex mutex;
+    static std::set<std::uint64_t> variants;
+    static std::size_t runtimeVariants = 0;
+    if (images == 0u && variant.bindings.layout.runtimeImageKinds.empty()) return;
+    std::lock_guard lock(mutex);
+    if (!variants.insert(variant.artifact.variantId).second) return;
+    if (images == 0u) {
+        ++runtimeVariants;
+        return;
+    }
+    std::fprintf(stderr, "[image-kind] %zu shaders keep their image kinds as constants because their push data is full, %zu choose them at run time; the latest keeps %u images\n", variants.size() - runtimeVariants, runtimeVariants, images);
+}
+
 std::shared_ptr<PreparedBindingPlan> preparedBindingPlan(const CompiledVariant& variant, const ResourceSnapshot& snapshot, std::span<const std::uint8_t> exports, bool fragmentDescriptorSet, std::span<const BufferSubstitute> substitutes, bool shaderImageMinLod, std::span<const std::uint64_t> storageReadFormats) {
     struct BindingPlanKeyStorage {};
     auto& key = HostThreadLocal<std::vector<std::uint64_t>, BindingPlanKeyStorage>();
@@ -1480,6 +1495,7 @@ std::shared_ptr<PreparedBindingPlan> preparedBindingPlan(const CompiledVariant& 
     }
     runOnce(*plan, [&] {
         try {
+            reportConstantImageKinds(variant);
             plan->bindings = DescriptorBindingBuilder{}.Prepare(variant.bindings.layout, variant.info.info, variant.info.stage, snapshot, exports, variant.artifact.registrationModule, fragmentDescriptorSet, substitutes, shaderImageMinLod, storageReadFormats);
         } catch (...) {
             plan->failure = std::current_exception();
@@ -1744,7 +1760,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         const auto prepare = [&] {
             auto specialized = specialize();
             const auto& module = specialized.module;
-            if (variant.bindings.layout.UsesPushData() && !module->pushData) throw std::runtime_error("specialization removed the prepared push constant interface");
+            if (variant.bindings.layout.UsesPushData() && !module->pushData && variant.bindings.layout.ImageKindDword() != 0u) throw std::runtime_error("specialization removed the prepared push constant interface");
             auto selected = DescriptorBindingBuilder{}.Select(plan->bindings, module->bindings);
             entry->bindings = std::move(selected);
             entry->module = module;

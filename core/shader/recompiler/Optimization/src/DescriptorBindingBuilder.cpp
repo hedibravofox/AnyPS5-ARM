@@ -387,7 +387,7 @@ UnnormalizedProof ProveUnnormalized(const ShaderInfo& info, const ResourceSnapsh
     return proof;
 }
 
-std::vector<std::uint32_t> ShaderDataDwordsFor(const IrBindingLayout& layout, std::uint32_t userDataBase, const ResourceSnapshot& snapshot, const std::array<std::uint32_t, 3>& partialThreads, const std::vector<PreparedImageMetadata>& imageMetadata, std::span<const std::uint32_t> runtimeState) {
+std::vector<std::uint32_t> ShaderDataDwordsFor(const IrBindingLayout& layout, std::uint32_t userDataBase, const ResourceSnapshot& snapshot, const std::array<std::uint32_t, 3>& partialThreads, const std::vector<PreparedImageMetadata>& imageMetadata, std::span<const std::uint32_t> runtimeState, std::span<const std::uint32_t> imageKinds) {
     std::vector<std::uint32_t> result(layout.ShaderDataDwords(), 0u);
     for (std::size_t i = 0; i < layout.userDataRegisters.size(); ++i) {
         const auto reg = layout.userDataRegisters[i];
@@ -407,6 +407,8 @@ std::vector<std::uint32_t> ShaderDataDwordsFor(const IrBindingLayout& layout, st
     }
     if (runtimeState.size() != layout.runtimeStateDwords) fail("runtime state does not match its shader data layout");
     std::copy(runtimeState.begin(), runtimeState.end(), result.begin() + layout.RuntimeStateDword());
+    if (imageKinds.size() != layout.ImageKindDwords()) fail("runtime image kinds do not match their shader data layout");
+    std::copy(imageKinds.begin(), imageKinds.end(), result.begin() + layout.ImageKindDword());
     return result;
 }
 
@@ -509,11 +511,12 @@ DescriptorBindingPlan DescriptorBindingBuilder::Prepare(const IrBindingLayout& l
         }
         if (!info.images[index].depthCompare && !convertedSample) continue;
         const auto compare = compareStates[index] = ResourceMaterializer::EmulatedCompareState(info, snapshot, index);
-        if (!registrationModules) plan.specialization.push_back({PipelineSpecialization::CompareReferenceFormatBase + index, (snapshot.images.at(index).dwords[1] >> 20u) & 0x1ffu});
+        if (!registrationModules) plan.specialization.push_back({PipelineSpecialization::CompareReferenceFormatBase + index, layout.ImageKindSlot(index).has_value() ? 0u : (snapshot.images.at(index).dwords[1] >> 20u) & 0x1ffu});
         const auto first = PipelineSpecialization::CompareBase + index * PipelineSpecialization::CompareWords;
         const std::array<std::uint32_t, 6> values{EmulatedCompare::Function(compare), (compare & EmulatedCompare::Linear) != 0u, EmulatedCompare::AddressX(compare), EmulatedCompare::AddressY(compare), EmulatedCompare::Reference(compare), (compare & EmulatedCompare::BorderWhite) != 0u};
         for (std::uint32_t word = 0; word < values.size() && !registrationModules; ++word) plan.specialization.push_back({first + word, values[word]});
     }
+    plan.imageKinds.assign(layout.ImageKindDwords(), 0u);
     std::vector<std::uint32_t> imageModes(info.images.size());
     for (std::size_t index = 0; index < info.images.size(); ++index) {
         if (info.images[index].table != NoTable) continue;
@@ -556,7 +559,14 @@ DescriptorBindingPlan DescriptorBindingBuilder::Prepare(const IrBindingLayout& l
         if (std::ranges::any_of(modes, [](const ImageResource& mode) { return mode.conversionFormat == FmaskExpansion; })) plan.specialization.push_back({PipelineSpecialization::FmaskFormatBase + index, modes.at(imageModes[index]).conversionFormat == FmaskExpansion ? (snapshot.images.at(index).dwords[1] >> 20u) & 0x1ffu : 0u});
         if (std::ranges::any_of(modes, [](const ImageResource& mode) { return mode.packed && mode.written && mode.byElements != 0u; })) plan.specialization.push_back({PipelineSpecialization::PackedStoreSwizzleModeBase + index, (snapshot.images.at(index).dwords[3] >> 20u) & 0x1fu});
         const auto first = PipelineSpecialization::ImageBase + index * PipelineSpecialization::ImageWords;
-        plan.specialization.push_back({first, imageModes[index]});
+        const auto kindSlot = layout.ImageKindSlot(index);
+        const auto flatMode = kindSlot.has_value() ? ResourceMaterializer::FlatImageMode(modes, imageModes[index]) : imageModes[index];
+        plan.specialization.push_back({first, flatMode});
+        if (kindSlot.has_value()) {
+            const bool unorm16 = info.images[index].depthCompare && ((snapshot.images.at(index).dwords[1] >> 20u) & 0x1ffu) == static_cast<std::uint32_t>(IrBufferFormat::Format16UNorm);
+            const auto kind = (flatMode != imageModes[index] ? RuntimeAbi::ImageKindCube : 0u) | (unorm16 ? RuntimeAbi::ImageKindUnorm16Reference : 0u);
+            plan.imageKinds.at(*kindSlot / RuntimeAbi::ImageKindsPerDword) |= kind << (*kindSlot % RuntimeAbi::ImageKindsPerDword * RuntimeAbi::ImageKindBits);
+        }
         for (std::uint32_t component = 0; component < 4u; ++component) plan.specialization.push_back({first + 1u + component, (snapshot.images.at(index).dwords[3] >> (component * 3u)) & 7u});
         if (!info.images[index].depthBitsCompatible) {
             const auto texelFormat = (snapshot.images.at(index).dwords[1] >> 20u) & 0x1ffu;
@@ -769,13 +779,14 @@ DescriptorBindingPlan DescriptorBindingBuilder::Select(const DescriptorBindingPl
     }
     selected.imageMetadata = plan.imageMetadata;
     selected.runtimeState = plan.runtimeState;
+    selected.imageKinds = plan.imageKinds;
     return selected;
 }
 
 void DescriptorBindingBuilder::Populate(BindingAllocationResult& allocation, const CompiledBindingLayout& compiled, const DescriptorBindingPlan& plan, std::uint32_t userDataBase, const ResourceSnapshot& snapshot, const std::array<std::uint32_t, 3>& partialThreads, const ResolvedImageTables* tables) const {
     const auto& layout = compiled.layout;
     const bool needsShaderData = layout.UsesPushData() || plan.storageData;
-    auto shaderData = needsShaderData ? ShaderDataDwordsFor(layout, userDataBase, snapshot, partialThreads, plan.imageMetadata, plan.runtimeState) : std::vector<std::uint32_t>{};
+    auto shaderData = needsShaderData ? ShaderDataDwordsFor(layout, userDataBase, snapshot, partialThreads, plan.imageMetadata, plan.runtimeState, plan.imageKinds) : std::vector<std::uint32_t>{};
     allocation.shaderDataUserWords.clear();
     if (needsShaderData) {
         allocation.shaderDataUserWords.reserve(layout.userDataRegisters.size());

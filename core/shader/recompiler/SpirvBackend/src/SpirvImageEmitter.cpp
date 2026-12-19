@@ -326,7 +326,8 @@ std::uint32_t DrefValueF32(SpirvValueEmitContext& ctx, const ImageEmitAccess& ac
 std::uint32_t CompareReferenceF32(SpirvValueEmitContext& ctx, const ImageEmitAccess& access, std::uint32_t reference) {
     auto& state = ctx.state;
     const auto u32 = TypeU32(state);
-    const auto format = state.registrationModules
+    const bool runtimeKind = state.program.Metadata().bindings.ImageKindSlot(access.mem.resource).has_value();
+    const auto format = runtimeKind ? 0u : state.registrationModules
         ? Binary(state, spv::OpBitwiseAnd, u32, Binary(state, spv::OpShiftRightLogical, u32, RuntimeImageDword(state, access.mem.resource, offsetof(RuntimeAbi::ResourceMetadata, descriptor) / sizeof(std::uint32_t) + 1u), ConstantU32(state, 20u)), ConstantU32(state, 0x1ffu))
         : state.module.SpecializationConstant(u32, PipelineSpecialization::CompareReferenceFormatBase + access.mem.resource, 0u);
     const auto f32 = TypeF32(state);
@@ -335,7 +336,8 @@ std::uint32_t CompareReferenceF32(SpirvValueEmitContext& ctx, const ImageEmitAcc
     const auto normalized = Binary(state, spv::OpFDiv, f32, roundedCode, ConstantF32Value(state, 65535.0f));
     const auto inRange = Binary(state, spv::OpLogicalAnd, TypeBool(state), Binary(state, spv::OpFOrdGreaterThanEqual, TypeBool(state), reference, ConstantF32Value(state, 0.0f)), Binary(state, spv::OpFOrdLessThanEqual, TypeBool(state), reference, ConstantF32Value(state, 1.0f)));
     const auto selected = Select(state, f32, inRange, normalized, reference);
-    return Select(state, f32, Binary(state, spv::OpIEqual, TypeBool(state), format, ConstantU32(state, static_cast<std::uint32_t>(IrBufferFormat::Format16UNorm))), selected, reference);
+    const auto unorm16 = runtimeKind ? RuntimeImageKindFlag(state, access.mem.resource, RuntimeAbi::ImageKindUnorm16Reference) : Binary(state, spv::OpIEqual, TypeBool(state), format, ConstantU32(state, static_cast<std::uint32_t>(IrBufferFormat::Format16UNorm)));
+    return Select(state, f32, unorm16, selected, reference);
 }
 
 std::uint32_t SampledComponentBits(SpirvValueEmitContext& ctx, std::uint32_t value, IrTextureNumericClass numericClass) {
@@ -2961,6 +2963,8 @@ void EmitImageMode(SpirvValueEmitContext& ctx, const IrValue& inst, const ImageR
     }
 }
 
+constexpr std::uint32_t NoImageMode = ~0u;
+
 bool SameImageModeForInstruction(const IrValue& inst, const MemoryInfo& memory, const ImageResource& a, const ImageResource& b) {
     if (a.resourceClass != b.resourceClass || a.dimension != b.dimension || a.numericClass != b.numericClass ||
         a.depthCompare != b.depthCompare || a.atomic != b.atomic || a.atomic64 != b.atomic64 || a.table != b.table || a.depthBits != b.depthBits) {
@@ -3003,6 +3007,10 @@ bool SameImageModeForInstruction(const IrValue& inst, const MemoryInfo& memory, 
         return formatForWrite(a) == formatForWrite(b);
     }
     return false;
+}
+
+bool DistinctCubeMode(const IrValue& inst, const MemoryInfo& memory, std::span<const ImageResource> modes, std::uint32_t cube, std::uint32_t flat) {
+    return cube != NoImageMode && !SameImageModeForInstruction(inst, memory, modes[flat], modes[cube]);
 }
 
 void EmitImage(SpirvValueEmitContext& ctx, const IrValue& inst) {
@@ -3063,11 +3071,18 @@ void EmitImage(SpirvValueEmitContext& ctx, const IrValue& inst) {
     std::vector<std::uint32_t> labels(modes.size());
     std::vector<bool> emitLabel(modes.size(), false);
     std::vector<std::uint32_t> words{spv::OpSwitch, selector, invalid};
+    const bool runtimeKind = state.program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
+    std::vector<std::uint32_t> cubeModes(modes.size(), NoImageMode);
+    for (std::uint32_t index = 0u; runtimeKind && index < modes.size(); ++index) {
+        const auto flat = ResourceMaterializer::FlatImageMode(modes, index);
+        if (flat != index) cubeModes[flat] = index;
+    }
     for (std::uint32_t index = 0u; index < modes.size(); ++index) {
         if (base.table != NoTable && !TableModeEmitted(modes[index])) continue;
+        if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
         std::uint32_t reused = 0u;
         for (std::uint32_t prev = 0u; prev < index; ++prev) {
-            if (emitLabel[prev] && SameImageModeForInstruction(inst, memory, modes[prev], modes[index])) {
+            if (emitLabel[prev] && SameImageModeForInstruction(inst, memory, modes[prev], modes[index]) && !DistinctCubeMode(inst, memory, modes, cubeModes[prev], prev) && !DistinctCubeMode(inst, memory, modes, cubeModes[index], index)) {
                 reused = labels[prev];
                 break;
             }
@@ -3090,7 +3105,32 @@ void EmitImage(SpirvValueEmitContext& ctx, const IrValue& inst) {
     for (std::uint32_t index = 0u; index < modes.size(); ++index) {
         if (!emitLabel[index]) continue;
         EmitLabel(state, labels[index]);
-        emitMode(modes[index]);
+        if (DistinctCubeMode(inst, memory, modes, cubeModes[index], index)) {
+            const auto cubeLabel = state.module.AllocateId();
+            const auto flatLabel = state.module.AllocateId();
+            const auto kindMerge = state.module.AllocateId();
+            const auto cube = RuntimeImageKindFlag(state, memory.resource, RuntimeAbi::ImageKindCube);
+            state.module.AddFunction(spv::OpSelectionMerge, kindMerge, spv::SelectionControlMaskNone);
+            state.module.AddFunction(spv::OpBranchConditional, cube, cubeLabel, flatLabel);
+            std::vector<std::uint32_t> values;
+            for (const auto& [label, mode] : {std::pair{cubeLabel, cubeModes[index]}, std::pair{flatLabel, index}}) {
+                EmitLabel(state, label);
+                emitMode(modes[mode]);
+                if (returnsValue) values.insert(values.end(), {ctx.Def(&inst), state.currentLabel});
+                ctx.definitions.Erase(&inst);
+                state.module.AddFunction(spv::OpBranch, kindMerge);
+            }
+            EmitLabel(state, kindMerge);
+            if (returnsValue) {
+                const auto value = state.module.AllocateId();
+                std::vector<std::uint32_t> phi{spv::OpPhi, TypeId(state, inst.Type()), value};
+                phi.insert(phi.end(), values.begin(), values.end());
+                state.module.AddFunction(phi);
+                ctx.definitions.Emplace(&inst, value);
+            }
+        } else {
+            emitMode(modes[index]);
+        }
         if (returnsValue) incoming.insert(incoming.end(), {ctx.Def(&inst), state.currentLabel});
         ctx.definitions.Erase(&inst);
         state.module.AddFunction(spv::OpBranch, merge);

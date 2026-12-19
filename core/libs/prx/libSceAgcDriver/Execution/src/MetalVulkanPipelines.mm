@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <algorithm>
@@ -17,52 +18,6 @@ static std::uint32_t LanguageMinor() {
     return 1;
 }
 
-constexpr std::size_t CompileBytesAtOnce = 10'000'000;
-constexpr std::size_t UncountedCompileBytes = 250'000;
-
-class CompileShare {
-public:
-    CompileShare(Device& owner, std::size_t bytes) : device(owner), share(bytes < UncountedCompileBytes ? 0 : std::min(bytes, CompileBytesAtOnce)) {
-        if (share == 0) return;
-        std::unique_lock lock(device.compileMutex);
-        const auto ticket = device.compileTickets++;
-        device.compileFreed.wait(lock, [&] { return device.compileServed == ticket && device.compilingBytes + share <= CompileBytesAtOnce; });
-        device.compilingBytes += share;
-        ++device.compileServed;
-        lock.unlock();
-        device.compileFreed.notify_all();
-    }
-
-    ~CompileShare() {
-        if (share == 0) return;
-        {
-            std::lock_guard lock(device.compileMutex);
-            device.compilingBytes -= share;
-        }
-        device.compileFreed.notify_all();
-    }
-
-    CompileShare(const CompileShare&) = delete;
-    CompileShare& operator=(const CompileShare&) = delete;
-
-private:
-    Device& device;
-    std::size_t share;
-};
-
-template<typename TBuild>
-static auto BuildWithRetry(Device& device, std::size_t bytes, NSError* __strong& error, TBuild&& build) {
-    {
-        CompileShare share(device, bytes);
-        if (auto result = build(); result != nil) return result;
-    }
-    if (error != nil && [error.localizedDescription containsString:@"program_source:"]) return decltype(build())(nil);
-    std::fprintf(stderr, "[metal] a compile of %zu source bytes failed, trying again alone: %s\n", bytes, error != nil ? error.localizedDescription.UTF8String : "unknown error");
-    error = nil;
-    CompileShare alone(device, CompileBytesAtOnce);
-    return build();
-}
-
 id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
     {
         std::lock_guard lock(device.libraryMutex);
@@ -77,7 +32,7 @@ id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
     options.mathMode = MTLMathModeSafe;
     options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
     NSError* error = nil;
-    id<MTLLibrary> library = BuildWithRetry(device, source.size(), error, [&] { return [device.metal newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()] options:options error:&error]; });
+    id<MTLLibrary> library = BuildWithRetry(device.compileBudget, source.size(), error, [&] { return [device.metal newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()] options:options error:&error]; });
     if (library == nil) throw std::runtime_error("Metal backend: MSL compilation of " + std::to_string(source.size()) + " bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
     std::lock_guard lock(device.libraryMutex);
     return device.libraries.emplace(source, library).first->second;
@@ -231,7 +186,7 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
         NSError* error = nil;
         auto pipeline = std::make_unique<Pipeline>();
         pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
-        pipeline->compute = BuildWithRetry(owner, sourceBytes, error, [&] { return [owner.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error]; });
+        pipeline->compute = BuildWithRetry(owner.compileBudget, sourceBytes, error, [&] { return [owner.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error]; });
         if (pipeline->compute == nil) throw std::runtime_error("Metal backend: compute pipeline creation from " + std::to_string(sourceBytes) + " source bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
         const auto threads = workgroup.width * workgroup.height * workgroup.depth;
         if (threads == 0 || pipeline->compute.maxTotalThreadsPerThreadgroup < threads) throw std::runtime_error("Metal backend: a compute pipeline runs " + std::to_string(pipeline->compute.maxTotalThreadsPerThreadgroup) + " threads per threadgroup, not its workgroup of " + std::to_string(threads));

@@ -1,6 +1,7 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 
+#include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 
@@ -48,11 +49,7 @@ struct Device {
     std::mutex residencyMutex;
     std::mutex libraryMutex;
     std::unordered_map<std::string, id<MTLLibrary>> libraries;
-    std::mutex compileMutex;
-    std::condition_variable compileFreed;
-    std::size_t compilingBytes = 0;
-    std::uint64_t compileTickets = 0;
-    std::uint64_t compileServed = 0;
+    CompileBudget compileBudget;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
     id<MTLComputePipelineState> tessellationSetup = nil;
     id<MTLFence> order = nil;

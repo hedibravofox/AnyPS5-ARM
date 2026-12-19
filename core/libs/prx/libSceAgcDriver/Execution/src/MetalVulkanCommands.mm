@@ -170,6 +170,7 @@ struct Encoding {
     MTLStoreAction stencilStore = MTLStoreActionDontCare;
     std::vector<id<MTLBuffer>> transient;
     HostOrder* host = nullptr;
+    std::uint64_t* parked = nullptr;
     std::vector<HostPoint> earlier;
     bool wrote = false;
     bool wroteLabelOnly = false;
@@ -196,6 +197,7 @@ struct Encoding {
         AwaitEarlier();
         if (wrote && host->parked.load(std::memory_order_relaxed) < ParkedCommandBuffers) {
             host->parked.fetch_add(1, std::memory_order_relaxed);
+            ++*parked;
             const auto value = ++host->syncValue;
             [commands encodeSignalEvent:host->sync value:value];
             parts.push_back(commands);
@@ -2001,6 +2003,15 @@ void ReportFailure(id<MTLCommandBuffer> commands, std::uint32_t waits) {
     std::fprintf(stderr, "%s\n", report.c_str());
 }
 
+struct ParkedParts {
+    std::atomic<std::uint64_t>& total;
+    std::uint64_t count = 0;
+
+    ~ParkedParts() {
+        total.fetch_sub(count, std::memory_order_relaxed);
+    }
+};
+
 struct SubmitPart {
     std::vector<SemaphorePoint> waits;
     std::vector<SemaphorePoint> signals;
@@ -2021,6 +2032,7 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
     if (host.sync == nil || host.event == nil) throw std::runtime_error("Metal backend: cannot create the events that order submissions");
     std::erase_if(host.submitted, [](const HostPoint& point) { return point.Signaled(); });
     auto written = host.submitted;
+    ParkedParts parked{host.parked};
     for (const auto& part : parts) {
         id<MTLCommandBuffer> commands = NewCommands(device.commands);
         Submission submission;
@@ -2033,6 +2045,7 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
         encoding.device = &device;
         encoding.commands = commands;
         encoding.host = &host;
+        encoding.parked = &parked.count;
         encoding.earlier = written;
         std::vector<id<MTLBuffer>> uploads = part.uploads;
         for (const auto& list : part.lists) EncodeCommands(encoding, *list);
@@ -2074,7 +2087,9 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
         }
     }
     for (auto& submission : pending) {
+        const auto parts = submission.parts.size();
         owner.Submit(std::move(submission));
+        parked.count -= parts;
         ++host.submissions;
     }
     host.submitted = std::move(written);
@@ -2142,26 +2157,28 @@ void Queue::RunEncoder() {
             jobRunning = true;
         }
         jobsSpace.notify_one();
-        if (failed.load() && job.fence == nullptr) {
-            try {
-                job.run();
-            } catch (const std::exception&) {
-            }
-        } else if (failed.load()) {
-            SignalFence(job.fence);
-        } else {
-            try {
-                job.run();
-            } catch (const std::exception& error) {
-                std::fprintf(stderr, "[metal] encoding a submission failed and the device is lost: %s\n", error.what());
-                {
-                    std::lock_guard lock(jobsMutex);
-                    failure = std::current_exception();
+        @autoreleasepool {
+            if (failed.load() && job.fence == nullptr) {
+                try {
+                    job.run();
+                } catch (const std::exception&) {
                 }
-                failed.store(true);
-                flight->lost.store(true);
-                if (job.fence != nullptr) SignalFence(job.fence);
-                flight->landed.notify_all();
+            } else if (failed.load()) {
+                SignalFence(job.fence);
+            } else {
+                try {
+                    job.run();
+                } catch (const std::exception& error) {
+                    std::fprintf(stderr, "[metal] encoding a submission failed and the device is lost: %s\n", error.what());
+                    {
+                        std::lock_guard lock(jobsMutex);
+                        failure = std::current_exception();
+                    }
+                    failed.store(true);
+                    flight->lost.store(true);
+                    if (job.fence != nullptr) SignalFence(job.fence);
+                    flight->landed.notify_all();
+                }
             }
         }
         {
@@ -2228,13 +2245,17 @@ Queue::~Queue() {
 
 namespace {
 
-VkResult WaitIdle(Queue& queue) {
-    queue.RethrowFailure();
+VkResult Settle(Queue& queue) {
     queue.Drain();
     auto& flight = *queue.flight;
     std::unique_lock lock(flight.mutex);
     flight.landed.wait(lock, [&] { return flight.count == 0 || (flight.lost.load() && flight.count == flight.held); });
     return flight.lost.load() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
+
+VkResult WaitIdle(Queue& queue) {
+    queue.RethrowFailure();
+    return Settle(queue);
 }
 
 VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue) {
@@ -2390,8 +2411,8 @@ void Queue::CommitReady() {
     }
 }
 
-VkResult WaitQueueIdle(Queue& queue) {
-    return WaitIdle(queue);
+VkResult SettleQueue(Queue& queue) {
+    return Settle(queue);
 }
 
 }

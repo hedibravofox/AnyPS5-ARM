@@ -7,6 +7,37 @@
 
 namespace AgcDriver::Metal {
 
+namespace {
+
+constexpr NSUInteger IndirectTessellationVertices = 131072;
+constexpr NSUInteger TessellationSetupBytes = 80;
+constexpr NSUInteger TessellationSetupStage = 0;
+constexpr NSUInteger TessellationSetupVertexGroups = 24;
+constexpr NSUInteger TessellationSetupControlGroups = 36;
+constexpr NSUInteger TessellationSetupParams = 48;
+constexpr NSUInteger TessellationSetupPatches = 64;
+
+constexpr const char* TessellationSetupSource = R"(#include <metal_stdlib>
+using namespace metal;
+struct Limits { uint inputPoints; uint outputPoints; uint vertexWidth; uint controlGroup; uint cap; };
+kernel void setup(const device uint* draw [[buffer(0)]], constant Limits& limits [[buffer(1)]], device uint* out [[buffer(2)]]) {
+    uint count = draw[0];
+    uint instances = draw[1];
+    bool fits = count != 0 && instances != 0 && ulong(count) * ulong(instances) <= ulong(limits.cap);
+    uint vertices = fits ? count : 0;
+    uint copies = fits ? instances : 0;
+    uint patches = (vertices + limits.inputPoints - 1) / limits.inputPoints * copies;
+    out[0] = draw[2]; out[1] = draw[3]; out[2] = 0;
+    out[3] = vertices; out[4] = copies; out[5] = 1;
+    out[6] = (vertices + limits.vertexWidth - 1) / limits.vertexWidth; out[7] = copies; out[8] = 1;
+    out[9] = (patches * limits.outputPoints + limits.controlGroup - 1) / limits.controlGroup; out[10] = 1; out[11] = 1;
+    out[12] = limits.inputPoints; out[13] = patches; out[14] = 0; out[15] = 0;
+    out[16] = patches; out[17] = 1; out[18] = 0; out[19] = 0;
+}
+)";
+
+}
+
 struct Bindings {
     std::array<id<MTLBuffer>, MaxDescriptorSets> sets{};
     std::array<NSUInteger, MaxDescriptorSets> offsets{};
@@ -68,6 +99,11 @@ struct Encoding {
     std::array<float, 4> blendConstants{};
     std::uint32_t targetWidth = 0;
     std::uint32_t targetHeight = 0;
+    MTLRenderPassDescriptor* passDescriptor = nil;
+    std::array<MTLStoreAction, 8> colorStores{};
+    MTLStoreAction depthStore = MTLStoreActionDontCare;
+    MTLStoreAction stencilStore = MTLStoreActionDontCare;
+    std::vector<id<MTLBuffer>> transient;
 
     void Pass(MTLRenderPassDescriptor* pass) {
         End();
@@ -79,12 +115,25 @@ struct Encoding {
 
     void BeginRender(MTLRenderPassDescriptor* descriptor, const PassInfo& info) {
         End();
-        render = [commands renderCommandEncoderWithDescriptor:descriptor];
+        passDescriptor = [descriptor copy];
+        for (NSUInteger i = 0; i < colorStores.size(); ++i) {
+            colorStores[i] = passDescriptor.colorAttachments[i].storeAction;
+            if (passDescriptor.colorAttachments[i].texture != nil) passDescriptor.colorAttachments[i].storeAction = MTLStoreActionUnknown;
+        }
+        depthStore = passDescriptor.depthAttachment.storeAction;
+        stencilStore = passDescriptor.stencilAttachment.storeAction;
+        if (passDescriptor.depthAttachment.texture != nil) passDescriptor.depthAttachment.storeAction = MTLStoreActionUnknown;
+        if (passDescriptor.stencilAttachment.texture != nil) passDescriptor.stencilAttachment.storeAction = MTLStoreActionUnknown;
+        pass = info;
+        OpenRender();
+    }
+
+    void OpenRender() {
+        render = [commands renderCommandEncoderWithDescriptor:passDescriptor];
         [render waitForFence:device->order beforeStages:MTLRenderStageVertex];
         if (queryMode != MTLVisibilityResultModeDisabled) [render setVisibilityResultMode:queryMode offset:queryOffset];
-        pass = info;
-        targetWidth = info.width;
-        targetHeight = info.height;
+        targetWidth = pass.width;
+        targetHeight = pass.height;
         graphicsDirty = true;
         stateDirty = true;
         graphicsBindings.dirty = true;
@@ -104,10 +153,161 @@ struct Encoding {
             blit = nil;
         }
         if (render != nil) {
-            [render updateFence:device->order afterStages:MTLRenderStageFragment];
-            [render endEncoding];
-            render = nil;
+            CloseRender(false);
+            passDescriptor = nil;
         }
+    }
+
+    void CloseRender(bool suspended) {
+        for (NSUInteger i = 0; i < colorStores.size(); ++i) {
+            if (passDescriptor.colorAttachments[i].texture != nil) [render setColorStoreAction:suspended ? MTLStoreActionStore : colorStores[i] atIndex:i];
+        }
+        if (passDescriptor.depthAttachment.texture != nil) [render setDepthStoreAction:suspended ? MTLStoreActionStore : depthStore];
+        if (passDescriptor.stencilAttachment.texture != nil) [render setStencilStoreAction:suspended ? MTLStoreActionStore : stencilStore];
+        [render updateFence:device->order afterStages:MTLRenderStageFragment];
+        [render endEncoding];
+        render = nil;
+    }
+
+    void SuspendRender() {
+        CloseRender(true);
+        for (NSUInteger i = 0; i < colorStores.size(); ++i) passDescriptor.colorAttachments[i].loadAction = MTLLoadActionLoad;
+        passDescriptor.depthAttachment.loadAction = MTLLoadActionLoad;
+        passDescriptor.stencilAttachment.loadAction = MTLLoadActionLoad;
+    }
+
+    id<MTLBuffer> Transient(NSUInteger bytes) {
+        id<MTLBuffer> buffer = [device->metal newBufferWithLength:std::max<NSUInteger>(bytes, 16) options:MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked];
+        if (buffer == nil) throw std::runtime_error("Metal backend: cannot allocate tessellation scratch memory");
+        transient.push_back(buffer);
+        return buffer;
+    }
+
+    void BindGraphicsSets(id<MTLComputeCommandEncoder> encoder) {
+        for (std::uint32_t set = 0; set < MaxDescriptorSets; ++set) {
+            if (!graphicsBindings.pushed[set].empty()) {
+                if (graphicsBindings.pushedSizes[set] != nil) [encoder useResource:graphicsBindings.pushedSizes[set] usage:MTLResourceUsageRead];
+                [encoder setBytes:graphicsBindings.pushed[set].data() length:graphicsBindings.pushed[set].size() * sizeof(std::uint64_t) atIndex:set];
+            } else if (graphicsBindings.sets[set] != nil) {
+                [encoder setBuffer:graphicsBindings.sets[set] offset:graphicsBindings.offsets[set] atIndex:set];
+            }
+        }
+        if (pushBytes != 0) [encoder setBytes:push.data() length:(pushBytes + 15u) & ~15u atIndex:PushConstantBufferIndex];
+    }
+
+    id<MTLComputePipelineState> TessellationSetup() {
+        std::lock_guard lock(device->libraryMutex);
+        if (device->tessellationSetup != nil) return device->tessellationSetup;
+        NSError* error = nil;
+        id<MTLLibrary> library = [device->metal newLibraryWithSource:[NSString stringWithUTF8String:TessellationSetupSource] options:nil error:&error];
+        id<MTLFunction> function = library != nil ? [library newFunctionWithName:@"setup"] : nil;
+        id<MTLComputePipelineState> state = function != nil ? [device->metal newComputePipelineStateWithFunction:function error:&error] : nil;
+        if (state == nil) throw std::runtime_error(std::string("Metal backend: the indirect tessellation setup kernel failed to build: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+        device->tessellationSetup = state;
+        return state;
+    }
+
+    void DrawTessellatedIndirect(id<MTLBuffer> arguments, NSUInteger offset) {
+        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
+        const auto& pipeline = *graphicsPipeline;
+        if (pipeline.inputControlPoints == 0) throw std::runtime_error("Metal backend: a tessellation pipeline with no patch control points");
+        if ((offset & 3u) != 0) throw std::runtime_error("Metal backend: an indirect draw at an unaligned offset");
+        const NSUInteger patches = (IndirectTessellationVertices + pipeline.inputControlPoints - 1) / pipeline.inputControlPoints;
+        id<MTLBuffer> vertexOutput = Transient(pipeline.vertexStride * IndirectTessellationVertices);
+        id<MTLBuffer> controlOutput = Transient(pipeline.controlStride * pipeline.outputControlPoints * patches);
+        id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * patches);
+        id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
+        id<MTLBuffer> setup = Transient(TessellationSetupBytes);
+        const std::array<std::uint32_t, 5> limits{pipeline.inputControlPoints, pipeline.outputControlPoints, static_cast<std::uint32_t>(pipeline.vertexKernels[0].threadExecutionWidth), static_cast<std::uint32_t>(pipeline.controlGroup), static_cast<std::uint32_t>(IndirectTessellationVertices)};
+        auto setupState = TessellationSetup();
+        SuspendRender();
+        auto encoder = Compute();
+        [encoder setComputePipelineState:setupState];
+        [encoder setBuffer:arguments offset:offset atIndex:0];
+        [encoder setBytes:limits.data() length:sizeof(limits) atIndex:1];
+        [encoder setBuffer:setup offset:0 atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        End();
+        encoder = Compute();
+        [encoder setComputePipelineState:pipeline.vertexKernels[0]];
+        BindGraphicsSets(encoder);
+        for (std::uint32_t binding = 0; binding < MaxVertexBindings; ++binding) {
+            if (vertexBuffers[binding].first != nil) [encoder setBuffer:vertexBuffers[binding].first offset:vertexBuffers[binding].second atIndex:VertexBufferBase + binding];
+        }
+        [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationOutputBufferIndex];
+        [encoder setStageInRegionWithIndirectBuffer:setup indirectBufferOffset:TessellationSetupStage];
+        [encoder dispatchThreadgroupsWithIndirectBuffer:setup indirectBufferOffset:TessellationSetupVertexGroups threadsPerThreadgroup:MTLSizeMake(pipeline.vertexKernels[0].threadExecutionWidth, 1, 1)];
+        End();
+        encoder = Compute();
+        [encoder setComputePipelineState:pipeline.controlKernel];
+        BindGraphicsSets(encoder);
+        [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationInputBufferIndex];
+        [encoder setBuffer:controlOutput offset:0 atIndex:TessellationOutputBufferIndex];
+        [encoder setBuffer:patchOutput offset:0 atIndex:TessellationPatchOutputBufferIndex];
+        [encoder setBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
+        [encoder setBuffer:setup offset:TessellationSetupParams atIndex:TessellationParamsBufferIndex];
+        [encoder dispatchThreadgroupsWithIndirectBuffer:setup indirectBufferOffset:TessellationSetupControlGroups threadsPerThreadgroup:MTLSizeMake(pipeline.controlGroup, 1, 1)];
+        End();
+        computeBindings.dirty = true;
+        computePushDirty = true;
+        OpenRender();
+        PrepareDraw();
+        [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];
+        [render setVertexBuffer:patchOutput offset:0 atIndex:TessellationPatchInputBufferIndex];
+        [render setVertexBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
+        [render setVertexBuffer:setup offset:TessellationSetupParams atIndex:TessellationParamsBufferIndex];
+        [render setTessellationFactorBuffer:factors offset:0 instanceStride:0];
+        [render drawPatches:pipeline.outputControlPoints patchIndexBuffer:nil patchIndexBufferOffset:0 indirectBuffer:setup indirectBufferOffset:TessellationSetupPatches];
+    }
+
+    void DrawTessellated(std::uint32_t count, std::uint32_t instances, std::int64_t first, std::uint32_t firstInstance, bool indexed, std::uint32_t firstIndex) {
+        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
+        const auto& pipeline = *graphicsPipeline;
+        if (first < 0) throw MetalUnsupported("Metal backend: tessellated draws with a negative vertex offset are not implemented");
+        if (pipeline.inputControlPoints == 0) throw std::runtime_error("Metal backend: a tessellation pipeline with no patch control points");
+        const NSUInteger patches = (count + pipeline.inputControlPoints - 1) / pipeline.inputControlPoints * NSUInteger{instances};
+        const NSUInteger points = NSUInteger{count} * instances;
+        id<MTLBuffer> vertexOutput = Transient(pipeline.vertexStride * points);
+        id<MTLBuffer> controlOutput = Transient(pipeline.controlStride * pipeline.outputControlPoints * patches);
+        id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * patches);
+        id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
+        const std::array<std::uint32_t, 4> params{pipeline.inputControlPoints, static_cast<std::uint32_t>(patches), 0, 0};
+        SuspendRender();
+        auto encoder = Compute();
+        const std::size_t variant = !indexed ? 0 : indexType == MTLIndexTypeUInt16 ? 1 : 2;
+        [encoder setComputePipelineState:pipeline.vertexKernels[variant]];
+        BindGraphicsSets(encoder);
+        for (std::uint32_t binding = 0; binding < MaxVertexBindings; ++binding) {
+            if (vertexBuffers[binding].first != nil) [encoder setBuffer:vertexBuffers[binding].first offset:vertexBuffers[binding].second atIndex:VertexBufferBase + binding];
+        }
+        if (indexed) {
+            const NSUInteger size = indexType == MTLIndexTypeUInt16 ? 2 : 4;
+            [encoder setBuffer:indexBuffer offset:indexOffset + NSUInteger{firstIndex} * size atIndex:TessellationIndexBufferIndex];
+        }
+        [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationOutputBufferIndex];
+        [encoder setStageInRegion:MTLRegionMake2D(static_cast<NSUInteger>(first), firstInstance, count, instances)];
+        [encoder dispatchThreads:MTLSizeMake(count, instances, 1) threadsPerThreadgroup:MTLSizeMake(pipeline.vertexKernels[variant].threadExecutionWidth, 1, 1)];
+        End();
+        encoder = Compute();
+        [encoder setComputePipelineState:pipeline.controlKernel];
+        BindGraphicsSets(encoder);
+        [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationInputBufferIndex];
+        [encoder setBuffer:controlOutput offset:0 atIndex:TessellationOutputBufferIndex];
+        [encoder setBuffer:patchOutput offset:0 atIndex:TessellationPatchOutputBufferIndex];
+        [encoder setBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
+        [encoder setBytes:params.data() length:sizeof(params) atIndex:TessellationParamsBufferIndex];
+        [encoder dispatchThreads:MTLSizeMake(patches * pipeline.outputControlPoints, 1, 1) threadsPerThreadgroup:MTLSizeMake(pipeline.controlGroup, 1, 1)];
+        End();
+        computeBindings.dirty = true;
+        computePushDirty = true;
+        OpenRender();
+        PrepareDraw();
+        [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];
+        [render setVertexBuffer:patchOutput offset:0 atIndex:TessellationPatchInputBufferIndex];
+        [render setVertexBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
+        [render setVertexBytes:params.data() length:sizeof(params) atIndex:TessellationParamsBufferIndex];
+        [render setTessellationFactorBuffer:factors offset:0 instanceStride:0];
+        [render drawPatches:pipeline.outputControlPoints patchStart:0 patchCount:patches patchIndexBuffer:nil patchIndexBufferOffset:0 instanceCount:1 baseInstance:0];
     }
 
     id<MTLComputeCommandEncoder> Compute() {
@@ -1072,6 +1272,7 @@ void VKAPI_CALL CmdBindIndexBuffer(VkCommandBuffer buffer, VkBuffer indices, VkD
 void VKAPI_CALL CmdDraw(VkCommandBuffer buffer, std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
     if (vertices == 0 || instances == 0) return;
     Record(buffer, [=](Encoding& encoding) {
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(vertices, instances, firstVertex, firstInstance, false, 0);
         if (!encoding.PrepareDraw()) return;
         [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive vertexStart:firstVertex vertexCount:vertices instanceCount:instances baseInstance:firstInstance];
     });
@@ -1080,6 +1281,7 @@ void VKAPI_CALL CmdDraw(VkCommandBuffer buffer, std::uint32_t vertices, std::uin
 void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
     if (indices == 0 || instances == 0) return;
     Record(buffer, [=](Encoding& encoding) {
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(indices, instances, vertexOffset, firstInstance, true, firstIndex);
         if (!encoding.PrepareDraw()) return;
         const NSUInteger size = encoding.indexType == MTLIndexTypeUInt16 ? 2 : 4;
         [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexCount:indices indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset + firstIndex * size instanceCount:instances baseVertex:vertexOffset baseInstance:firstInstance];
@@ -1089,6 +1291,10 @@ void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, st
 void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) {
+            for (std::uint32_t i = 0; i < count; ++i) encoding.DrawTessellatedIndirect(located.first, located.second + i * stride);
+            return;
+        }
         if (!encoding.PrepareDraw()) return;
         for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
     });
@@ -1097,6 +1303,7 @@ void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDe
 void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) throw MetalUnsupported("Metal backend: indexed indirect tessellated draws are not implemented");
         if (!encoding.PrepareDraw()) return;
         for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
     });
@@ -1462,6 +1669,7 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             uploads.insert(uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
         }
         encoding.End();
+        uploads.insert(uploads.end(), encoding.transient.begin(), encoding.transient.end());
         for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) {
             auto& semaphore = *As<Semaphore>(submit.pSignalSemaphores[s]);
             const auto value = semaphore.timeline ? timeline->pSignalSemaphoreValues[s] : ++semaphore.binaryValue;

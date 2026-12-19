@@ -1,6 +1,8 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
+#include <spirv/unified1/spirv.hpp>
+
 #include <algorithm>
 
 namespace AgcDriver::Metal {
@@ -185,11 +187,81 @@ std::uint32_t DynamicBitOf(VkDynamicState state) {
     }
 }
 
+MTLStageInputOutputDescriptor* StageInputOf(const VkPipelineVertexInputStateCreateInfo* input, std::uint32_t indexBytes) {
+    MTLStageInputOutputDescriptor* descriptor = [MTLStageInputOutputDescriptor stageInputOutputDescriptor];
+    if (indexBytes != 0) {
+        descriptor.indexType = indexBytes == 2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+        descriptor.indexBufferIndex = TessellationIndexBufferIndex;
+    }
+    if (input == nullptr) return descriptor;
+    for (std::uint32_t i = 0; i < input->vertexBindingDescriptionCount; ++i) {
+        const auto& binding = input->pVertexBindingDescriptions[i];
+        if (binding.binding >= MaxVertexBindings) throw MetalUnsupported("Metal backend: vertex binding " + std::to_string(binding.binding) + " is out of range");
+        auto* layout = descriptor.layouts[VertexBufferBase + binding.binding];
+        if (binding.stride == 0) {
+            layout.stepFunction = MTLStepFunctionConstant;
+            layout.stepRate = 0;
+            layout.stride = 4;
+        } else {
+            layout.stride = binding.stride;
+            layout.stepRate = 1;
+            if (binding.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE) layout.stepFunction = MTLStepFunctionThreadPositionInGridY;
+            else layout.stepFunction = indexBytes != 0 ? MTLStepFunctionThreadPositionInGridXIndexed : MTLStepFunctionThreadPositionInGridX;
+        }
+    }
+    for (std::uint32_t i = 0; i < input->vertexAttributeDescriptionCount; ++i) {
+        const auto& attribute = input->pVertexAttributeDescriptions[i];
+        auto* item = descriptor.attributes[attribute.location];
+        item.format = static_cast<MTLAttributeFormat>(VertexFormatOf(attribute.format));
+        item.offset = attribute.offset;
+        item.bufferIndex = VertexBufferBase + attribute.binding;
+    }
+    return descriptor;
+}
+
+NSUInteger BufferBytes(NSArray<id<MTLBinding>>* bindings, NSUInteger index) {
+    for (id<MTLBinding> binding in bindings) {
+        if (binding.type == MTLBindingTypeBuffer && binding.index == index) return static_cast<id<MTLBufferBinding>>(binding).bufferDataSize;
+    }
+    return 0;
+}
+
+id<MTLComputePipelineState> TessellationKernel(Device& device, MTLComputePipelineDescriptor* descriptor, MTLComputePipelineReflection** reflection) {
+    NSError* error = nil;
+    id<MTLComputePipelineState> state = [device.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo reflection:reflection error:&error];
+    if (state == nil) throw std::runtime_error(std::string("Metal backend: a tessellation kernel failed to build: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    return state;
+}
+
+TessellationModes MergedModes(const TessellationModes& control, const TessellationModes& evaluation) {
+    const auto pick = [](std::uint32_t first, std::uint32_t second, const char* what) {
+        if (first != 0 && second != 0 && first != second) throw std::runtime_error(std::string("Metal backend: the tessellation stages declare different ") + what);
+        return first != 0 ? first : second;
+    };
+    TessellationModes result;
+    result.domain = pick(control.domain, evaluation.domain, "domains");
+    result.spacing = pick(control.spacing, evaluation.spacing, "spacings");
+    result.order = pick(control.order, evaluation.order, "vertex orders");
+    result.outputVertices = pick(control.outputVertices, evaluation.outputVertices, "output vertex counts");
+    result.pointMode = control.pointMode || evaluation.pointMode;
+    if (result.domain == 0 || result.outputVertices == 0) throw std::runtime_error("Metal backend: the tessellation stages declare no domain or no output vertex count");
+    if (result.domain == spv::ExecutionModeIsolines) throw MetalUnsupported("Metal backend: isoline tessellation is not implemented");
+    if (result.pointMode) throw MetalUnsupported("Metal backend: tessellation point mode is not implemented");
+    return result;
+}
+
 std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipelineCreateInfo& info) {
     if (info.renderPass == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: graphics pipelines for dynamic rendering are not implemented");
+    const VkPipelineShaderStageCreateInfo* vertexStage = nullptr;
+    const VkPipelineShaderStageCreateInfo* controlStage = nullptr;
+    const VkPipelineShaderStageCreateInfo* evaluationStage = nullptr;
     for (std::uint32_t i = 0; i < info.stageCount; ++i) {
-        if ((info.pStages[i].stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)) != 0) throw MetalUnsupported("Metal backend: tessellation is not implemented");
+        if (info.pStages[i].stage == VK_SHADER_STAGE_VERTEX_BIT) vertexStage = &info.pStages[i];
+        if (info.pStages[i].stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) controlStage = &info.pStages[i];
+        if (info.pStages[i].stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT) evaluationStage = &info.pStages[i];
     }
+    const bool tessellated = controlStage != nullptr || evaluationStage != nullptr;
+    if (tessellated && (vertexStage == nullptr || controlStage == nullptr || evaluationStage == nullptr)) throw MetalUnsupported("Metal backend: tessellation without a vertex, control and evaluation shader is not implemented");
     const auto* clipControl = info.pViewportState == nullptr ? nullptr : FindIn<VkPipelineViewportDepthClipControlCreateInfoEXT>(info.pViewportState->pNext, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT);
     const bool negativeOneToOne = clipControl != nullptr && clipControl->negativeOneToOne == VK_TRUE;
     const auto& pass = *As<RenderPass>(info.renderPass);
@@ -215,8 +287,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     const auto depthFormat = pass.depth != VK_ATTACHMENT_UNUSED ? PixelFormatOf(pass.attachments[pass.depth].format) : MTLPixelFormatInvalid;
     const bool polygons = topology >= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topology <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
     const bool rasterizationDisabled = info.pRasterizationState != nullptr && (info.pRasterizationState->rasterizerDiscardEnable || (info.pRasterizationState->cullMode == VK_CULL_MODE_FRONT_AND_BACK && polygons));
-    for (std::uint32_t i = 0; i < info.stageCount; ++i) {
-        const auto& stage = info.pStages[i];
+    const auto prepare = [&](const VkPipelineShaderStageCreateInfo& stage) {
         auto request = RequestFor(stage, layout);
         request.clipNegativeOneToOne = negativeOneToOne;
         request.rasterizationDisabled = rasterizationDisabled;
@@ -225,6 +296,82 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         request.depthAttachment = depthFormat != MTLPixelFormatInvalid && HasDepthFormat(depthFormat);
         request.stencilAttachment = depthFormat != MTLPixelFormatInvalid && HasStencilFormat(depthFormat);
         request.points = topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+        return request;
+    };
+    if (tessellated) {
+        if (info.pTessellationState == nullptr) throw std::runtime_error("Metal backend: a tessellation pipeline without tessellation state");
+        for (auto* next = static_cast<const VkBaseInStructure*>(info.pTessellationState->pNext); next != nullptr; next = next->pNext) {
+            if (next->sType != VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_DOMAIN_ORIGIN_STATE_CREATE_INFO || reinterpret_cast<const VkPipelineTessellationDomainOriginStateCreateInfo*>(next)->domainOrigin != VK_TESSELLATION_DOMAIN_ORIGIN_UPPER_LEFT) throw MetalUnsupported("Metal backend: tessellation state extension " + std::to_string(static_cast<int>(next->sType)) + " is not implemented");
+        }
+        const auto vertexWords = As<ShaderModule>(vertexStage->module)->words;
+        const auto controlWords = As<ShaderModule>(controlStage->module)->words;
+        const auto evaluationWords = As<ShaderModule>(evaluationStage->module)->words;
+        const auto modes = MergedModes(StageTessellationModes(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT), StageTessellationModes(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
+        const auto controlReads = StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
+        auto vertexWrites = StageInterface(vertexWords, vertexStage->pName, VK_SHADER_STAGE_VERTEX_BIT, true);
+        std::erase_if(vertexWrites, [&](const InterfaceVariable& written) { return std::none_of(controlReads.begin(), controlReads.end(), [&](const InterfaceVariable& read) { return read.location == written.location; }); });
+        const auto vertexInterface = MergedInterface(controlReads, vertexWrites);
+        const auto controlBuiltins = StageBuiltins(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
+        const auto controlInterface = MergedInterface(StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, true), StageInterface(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, false));
+        pipeline->tessellation = true;
+        pipeline->inputControlPoints = info.pTessellationState->patchControlPoints;
+        pipeline->outputControlPoints = modes.outputVertices;
+        constexpr std::array<std::uint32_t, 3> indexBytes{0, 2, 4};
+        for (std::size_t variant = 0; variant < indexBytes.size(); ++variant) {
+            auto request = prepare(*vertexStage);
+            request.tessellation = TessellationRole::Vertex;
+            request.indexBytes = indexBytes[variant];
+            request.outputs = vertexInterface;
+            request.keptBuiltins = controlBuiltins;
+            MTLComputePipelineDescriptor* kernel = [MTLComputePipelineDescriptor new];
+            kernel.computeFunction = TranslatedFunction(device, request, nullptr);
+            kernel.stageInputDescriptor = StageInputOf(info.pVertexInputState, indexBytes[variant]);
+            MTLComputePipelineReflection* reflection = nil;
+            pipeline->vertexKernels[variant] = TessellationKernel(device, kernel, &reflection);
+            const auto stride = BufferBytes(reflection.bindings, TessellationOutputBufferIndex);
+            if (variant == 0) pipeline->vertexStride = stride;
+            if (stride == 0 || stride != pipeline->vertexStride) throw std::runtime_error("Metal backend: the vertex stage of a tessellation pipeline writes no output record or records of varying size");
+        }
+        auto controlRequest = prepare(*controlStage);
+        controlRequest.tessellation = TessellationRole::Control;
+        controlRequest.inputs = vertexInterface;
+        controlRequest.outputs = controlInterface;
+        controlRequest.modes = modes;
+        MTLComputePipelineDescriptor* control = [MTLComputePipelineDescriptor new];
+        control.computeFunction = TranslatedFunction(device, controlRequest, nullptr);
+        MTLComputePipelineReflection* controlReflection = nil;
+        pipeline->controlKernel = TessellationKernel(device, control, &controlReflection);
+        const auto controlInput = BufferBytes(controlReflection.bindings, TessellationInputBufferIndex);
+        if (controlInput != 0 && controlInput != pipeline->vertexStride) throw MetalUnsupported("Metal backend: the vertex outputs and tessellation control inputs have different layouts (" + std::to_string(pipeline->vertexStride) + " and " + std::to_string(controlInput) + " bytes)");
+        pipeline->controlStride = BufferBytes(controlReflection.bindings, TessellationOutputBufferIndex);
+        pipeline->patchStride = BufferBytes(controlReflection.bindings, TessellationPatchOutputBufferIndex);
+        NSUInteger width = pipeline->controlKernel.threadExecutionWidth;
+        const auto lcm = [](NSUInteger a, NSUInteger b) { NSUInteger x = a, y = b; while (y != 0) { const auto t = x % y; x = y; y = t; } return a / x * b; };
+        NSUInteger group = lcm(pipeline->outputControlPoints, width);
+        while (group > pipeline->controlKernel.maxTotalThreadsPerThreadgroup && width > 1) {
+            width >>= 1u;
+            group = lcm(pipeline->outputControlPoints, width);
+        }
+        if (group > pipeline->controlKernel.maxTotalThreadsPerThreadgroup) throw MetalUnsupported("Metal backend: a tessellation control threadgroup cannot hold whole patches of " + std::to_string(pipeline->outputControlPoints) + " control points");
+        pipeline->controlGroup = group;
+        auto evaluationRequest = prepare(*evaluationStage);
+        evaluationRequest.tessellation = TessellationRole::Evaluation;
+        evaluationRequest.inputs = controlInterface;
+        evaluationRequest.modes = modes;
+        evaluationRequest.points = false;
+        descriptor.vertexFunction = TranslatedFunction(device, evaluationRequest, nullptr);
+        pipeline->stagesVertex = true;
+        descriptor.tessellationPartitionMode = modes.spacing == spv::ExecutionModeSpacingFractionalEven ? MTLTessellationPartitionModeFractionalEven : modes.spacing == spv::ExecutionModeSpacingFractionalOdd ? MTLTessellationPartitionModeFractionalOdd : MTLTessellationPartitionModeInteger;
+        descriptor.tessellationFactorFormat = MTLTessellationFactorFormatHalf;
+        descriptor.tessellationFactorStepFunction = MTLTessellationFactorStepFunctionPerPatch;
+        descriptor.tessellationOutputWindingOrder = modes.order == spv::ExecutionModeVertexOrderCw ? MTLWindingClockwise : MTLWindingCounterClockwise;
+        descriptor.tessellationControlPointIndexType = MTLTessellationControlPointIndexTypeNone;
+        descriptor.maxTessellationFactor = 64;
+    }
+    for (std::uint32_t i = 0; i < info.stageCount; ++i) {
+        const auto& stage = info.pStages[i];
+        if (tessellated && stage.stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+        auto request = prepare(stage);
         if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT && rasterizationDisabled) continue;
         id<MTLFunction> function = TranslatedFunction(device, request, nullptr);
         if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
@@ -237,7 +384,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
             throw MetalUnsupported("Metal backend: graphics stage " + std::to_string(static_cast<unsigned>(stage.stage)) + " is not implemented");
         }
     }
-    if (info.pVertexInputState != nullptr && info.pVertexInputState->vertexAttributeDescriptionCount != 0) {
+    if (!tessellated && info.pVertexInputState != nullptr && info.pVertexInputState->vertexAttributeDescriptionCount != 0) {
         const auto& input = *info.pVertexInputState;
         if (FindIn<VkPipelineVertexInputDivisorStateCreateInfoKHR>(input.pNext, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_KHR) != nullptr) throw MetalUnsupported("Metal backend: vertex attribute divisors are not implemented");
         MTLVertexDescriptor* vertex = [MTLVertexDescriptor vertexDescriptor];
@@ -264,7 +411,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         }
         descriptor.vertexDescriptor = vertex;
     }
-    pipeline->primitive = info.pInputAssemblyState != nullptr ? PrimitiveOf(info.pInputAssemblyState->topology) : MTLPrimitiveTypeTriangle;
+    pipeline->primitive = tessellated ? MTLPrimitiveTypeTriangle : info.pInputAssemblyState != nullptr ? PrimitiveOf(info.pInputAssemblyState->topology) : MTLPrimitiveTypeTriangle;
     descriptor.inputPrimitiveTopology = TopologyClassOf(pipeline->primitive);
     for (std::size_t i = 0; i < pass.colors.size(); ++i) {
         if (pass.colors[i] == VK_ATTACHMENT_UNUSED) continue;

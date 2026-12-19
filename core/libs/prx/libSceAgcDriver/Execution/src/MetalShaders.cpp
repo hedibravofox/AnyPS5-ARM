@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 #include <spirv_msl.hpp>
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <string>
 
@@ -73,6 +74,10 @@ SpvHeaders::ExecutionModel ExecutionModelOf(VkShaderStageFlagBits stage) {
         return SpvHeaders::ExecutionModelFragment;
     case VK_SHADER_STAGE_COMPUTE_BIT:
         return SpvHeaders::ExecutionModelGLCompute;
+    case VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT:
+        return SpvHeaders::ExecutionModelTessellationControl;
+    case VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT:
+        return SpvHeaders::ExecutionModelTessellationEvaluation;
     default:
         throw MetalUnsupported("Metal backend: Vulkan shader stage " + std::to_string(static_cast<unsigned>(stage)) + " is not implemented");
     }
@@ -124,6 +129,25 @@ std::uint32_t ConstantValue(SpirvCross::CompilerMSL& compiler, std::uint32_t id,
     return id == 0 ? fallback : compiler.get_constant(id).scalar();
 }
 
+constexpr std::array InterfaceBuiltins{SpvHeaders::BuiltInPosition, SpvHeaders::BuiltInPointSize, SpvHeaders::BuiltInClipDistance, SpvHeaders::BuiltInCullDistance, SpvHeaders::BuiltInLayer, SpvHeaders::BuiltInViewportIndex};
+
+SpirvCross::MSLShaderInterfaceVariable InterfaceOf(const InterfaceVariable& variable) {
+    SpirvCross::MSLShaderInterfaceVariable result;
+    result.location = variable.location;
+    result.vecsize = variable.vecsize;
+    result.format = variable.width == 16 ? SpirvCross::MSL_SHADER_VARIABLE_FORMAT_ANY16 : variable.width == 32 ? SpirvCross::MSL_SHADER_VARIABLE_FORMAT_ANY32 : SpirvCross::MSL_SHADER_VARIABLE_FORMAT_OTHER;
+    result.rate = variable.patch ? SpirvCross::MSL_SHADER_VARIABLE_RATE_PER_PATCH : SpirvCross::MSL_SHADER_VARIABLE_RATE_PER_VERTEX;
+    return result;
+}
+
+void ApplyTessellationModes(SpirvCross::CompilerMSL& compiler, const TessellationModes& modes) {
+    if (modes.domain != 0) compiler.set_execution_mode(static_cast<SpvHeaders::ExecutionMode>(modes.domain));
+    if (modes.spacing != 0) compiler.set_execution_mode(static_cast<SpvHeaders::ExecutionMode>(modes.spacing));
+    if (modes.order != 0) compiler.set_execution_mode(static_cast<SpvHeaders::ExecutionMode>(modes.order));
+    if (modes.pointMode) compiler.set_execution_mode(SpvHeaders::ExecutionModePointMode);
+    if (modes.outputVertices != 0) compiler.set_execution_mode(SpvHeaders::ExecutionModeOutputVertices, modes.outputVertices);
+}
+
 }
 
 std::uint32_t DescriptorSlots(VkDescriptorType type, std::uint32_t count) {
@@ -155,14 +179,56 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         options.default_point_size = 1.0f;
         options.dispatch_base = model == SpvHeaders::ExecutionModelGLCompute;
         options.enable_decoration_binding = false;
-        options.disable_rasterization = request.rasterizationDisabled && model == SpvHeaders::ExecutionModelVertex;
+        options.disable_rasterization = request.rasterizationDisabled && (model == SpvHeaders::ExecutionModelVertex || model == SpvHeaders::ExecutionModelTessellationEvaluation);
+        switch (request.tessellation) {
+        case TessellationRole::Vertex:
+            options.vertex_for_tessellation = true;
+            options.capture_output_to_buffer = true;
+            options.disable_rasterization = true;
+            options.enable_point_size_builtin = false;
+            options.vertex_index_type = request.indexBytes == 2 ? SpirvCross::CompilerMSL::Options::IndexType::UInt16 : request.indexBytes == 4 ? SpirvCross::CompilerMSL::Options::IndexType::UInt32 : SpirvCross::CompilerMSL::Options::IndexType::None;
+            options.shader_output_buffer_index = TessellationOutputBufferIndex;
+            options.shader_index_buffer_index = TessellationIndexBufferIndex;
+            break;
+        case TessellationRole::Control:
+            options.capture_output_to_buffer = true;
+            options.multi_patch_workgroup = true;
+            options.indirect_params_buffer_index = TessellationParamsBufferIndex;
+            options.shader_input_buffer_index = TessellationInputBufferIndex;
+            options.shader_output_buffer_index = TessellationOutputBufferIndex;
+            options.shader_patch_output_buffer_index = TessellationPatchOutputBufferIndex;
+            options.shader_tess_factor_buffer_index = TessellationFactorBufferIndex;
+            break;
+        case TessellationRole::Evaluation:
+            options.raw_buffer_tese_input = true;
+            options.shader_input_buffer_index = TessellationInputBufferIndex;
+            options.shader_patch_input_buffer_index = TessellationPatchInputBufferIndex;
+            options.shader_tess_factor_buffer_index = TessellationFactorBufferIndex;
+            options.indirect_params_buffer_index = TessellationParamsBufferIndex;
+            break;
+        case TessellationRole::None:
+            break;
+        }
         options.force_sample_rate_shading = request.sampleRate && model == SpvHeaders::ExecutionModelFragment;
         options.additional_fixed_sample_mask = model == SpvHeaders::ExecutionModelFragment ? request.sampleMask : 0xffffffffu;
         compiler.set_msl_options(options);
         auto common = compiler.get_common_options();
-        common.vertex.fixup_clipspace = request.clipNegativeOneToOne && model == SpvHeaders::ExecutionModelVertex;
-        common.vertex.flip_vert_y = model == SpvHeaders::ExecutionModelVertex;
+        const bool lastVertexStage = (model == SpvHeaders::ExecutionModelVertex && request.tessellation != TessellationRole::Vertex) || model == SpvHeaders::ExecutionModelTessellationEvaluation;
+        common.vertex.fixup_clipspace = request.clipNegativeOneToOne && lastVertexStage;
+        common.vertex.flip_vert_y = lastVertexStage;
         compiler.set_common_options(common);
+        for (const auto& input : request.inputs) compiler.add_msl_shader_input(InterfaceOf(input));
+        for (const auto& output : request.outputs) compiler.add_msl_shader_output(InterfaceOf(output));
+        if (request.tessellation == TessellationRole::Control || request.tessellation == TessellationRole::Evaluation) ApplyTessellationModes(compiler, request.modes);
+        if (request.tessellation == TessellationRole::Vertex) {
+            compiler.update_active_builtins();
+            for (const auto builtin : InterfaceBuiltins) {
+                if (compiler.has_active_builtin(builtin, SpvHeaders::StorageClassOutput) && std::find(request.keptBuiltins.begin(), request.keptBuiltins.end(), static_cast<std::uint32_t>(builtin)) == request.keptBuiltins.end()) compiler.mask_stage_output_by_builtin(builtin);
+            }
+            for (const auto& written : StageInterface(request.spirv, request.entryPoint, request.stage, true)) {
+                if (std::none_of(request.outputs.begin(), request.outputs.end(), [&](const InterfaceVariable& kept) { return kept.location == written.location; })) compiler.mask_stage_output_by_location(written.location, 0);
+            }
+        }
         for (const auto& binding : request.bindings) {
             SpirvCross::MSLResourceBinding resource;
             resource.stage = model;
@@ -222,6 +288,88 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
     } catch (const SpirvCross::CompilerError& error) {
         throw std::runtime_error(std::string("Metal backend: SPIR-V to MSL conversion failed: ") + error.what());
     }
+}
+
+std::vector<InterfaceVariable> StageInterface(std::span<const std::uint32_t> spirv, const std::string& entryPoint, VkShaderStageFlagBits stage, bool outputs) {
+    const auto model = ExecutionModelOf(stage);
+    try {
+        SpirvCross::Compiler compiler(spirv.data(), spirv.size());
+        compiler.set_entry_point(entryPoint, model);
+        const auto resources = compiler.get_shader_resources(compiler.get_active_interface_variables());
+        const bool arrayed = model == SpvHeaders::ExecutionModelTessellationControl || (model == SpvHeaders::ExecutionModelTessellationEvaluation && !outputs);
+        std::vector<InterfaceVariable> result;
+        for (const auto& resource : outputs ? resources.stage_outputs : resources.stage_inputs) {
+            const auto& type = compiler.get_type(resource.type_id);
+            if (type.basetype == SpirvCross::SPIRType::Struct) throw MetalUnsupported("Metal backend: tessellation interface blocks with members are not implemented");
+            if (compiler.get_decoration(resource.id, SpvHeaders::DecorationComponent) != 0) throw MetalUnsupported("Metal backend: tessellation interface variables with a component offset are not implemented");
+            const bool patch = compiler.has_decoration(resource.id, SpvHeaders::DecorationPatch);
+            std::uint32_t locations = type.columns;
+            for (std::size_t dimension = 0; dimension < type.array.size(); ++dimension) {
+                if (arrayed && !patch && dimension + 1 == type.array.size()) continue;
+                if (!type.array_size_literal[dimension]) throw MetalUnsupported("Metal backend: tessellation interface arrays sized by specialization are not implemented");
+                locations *= type.array[dimension];
+            }
+            const auto location = compiler.get_decoration(resource.id, SpvHeaders::DecorationLocation);
+            for (std::uint32_t offset = 0; offset < locations; ++offset) result.push_back({location + offset, type.vecsize, type.width, patch});
+        }
+        return result;
+    } catch (const SpirvCross::CompilerError& error) {
+        throw std::runtime_error(std::string("Metal backend: SPIR-V interface reflection failed: ") + error.what());
+    }
+}
+
+TessellationModes StageTessellationModes(std::span<const std::uint32_t> spirv, const std::string& entryPoint, VkShaderStageFlagBits stage) {
+    const auto model = ExecutionModelOf(stage);
+    try {
+        SpirvCross::Compiler compiler(spirv.data(), spirv.size());
+        compiler.set_entry_point(entryPoint, model);
+        const auto& modes = compiler.get_execution_mode_bitset();
+        TessellationModes result;
+        for (const auto domain : {SpvHeaders::ExecutionModeTriangles, SpvHeaders::ExecutionModeQuads, SpvHeaders::ExecutionModeIsolines}) {
+            if (modes.get(domain)) result.domain = domain;
+        }
+        for (const auto spacing : {SpvHeaders::ExecutionModeSpacingEqual, SpvHeaders::ExecutionModeSpacingFractionalEven, SpvHeaders::ExecutionModeSpacingFractionalOdd}) {
+            if (modes.get(spacing)) result.spacing = spacing;
+        }
+        for (const auto order : {SpvHeaders::ExecutionModeVertexOrderCw, SpvHeaders::ExecutionModeVertexOrderCcw}) {
+            if (modes.get(order)) result.order = order;
+        }
+        result.pointMode = modes.get(SpvHeaders::ExecutionModePointMode);
+        if (modes.get(SpvHeaders::ExecutionModeOutputVertices)) result.outputVertices = compiler.get_execution_mode_argument(SpvHeaders::ExecutionModeOutputVertices);
+        return result;
+    } catch (const SpirvCross::CompilerError& error) {
+        throw std::runtime_error(std::string("Metal backend: SPIR-V execution mode reflection failed: ") + error.what());
+    }
+}
+
+std::vector<std::uint32_t> StageBuiltins(std::span<const std::uint32_t> spirv, const std::string& entryPoint, VkShaderStageFlagBits stage, bool outputs) {
+    try {
+        SpirvCross::Compiler compiler(spirv.data(), spirv.size());
+        compiler.set_entry_point(entryPoint, ExecutionModelOf(stage));
+        compiler.update_active_builtins();
+        std::vector<std::uint32_t> result;
+        for (const auto builtin : InterfaceBuiltins) {
+            if (compiler.has_active_builtin(builtin, outputs ? SpvHeaders::StorageClassOutput : SpvHeaders::StorageClassInput)) result.push_back(builtin);
+        }
+        return result;
+    } catch (const SpirvCross::CompilerError& error) {
+        throw std::runtime_error(std::string("Metal backend: SPIR-V built-in reflection failed: ") + error.what());
+    }
+}
+
+std::vector<InterfaceVariable> MergedInterface(const std::vector<InterfaceVariable>& first, const std::vector<InterfaceVariable>& second) {
+    std::vector<InterfaceVariable> result = first;
+    for (const auto& variable : second) {
+        const auto found = std::find_if(result.begin(), result.end(), [&](const InterfaceVariable& item) { return item.location == variable.location && item.patch == variable.patch; });
+        if (found == result.end()) {
+            result.push_back(variable);
+        } else {
+            if (found->width != variable.width) throw MetalUnsupported("Metal backend: tessellation interface location " + std::to_string(variable.location) + " has different component widths on its two sides");
+            found->vecsize = std::max(found->vecsize, variable.vecsize);
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const InterfaceVariable& left, const InterfaceVariable& right) { return left.patch != right.patch ? !left.patch : left.location < right.location; });
+    return result;
 }
 
 }

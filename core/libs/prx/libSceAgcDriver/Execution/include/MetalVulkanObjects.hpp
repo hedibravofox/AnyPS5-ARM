@@ -46,6 +46,7 @@ struct Device {
     std::mutex libraryMutex;
     std::unordered_map<std::string, id<MTLLibrary>> libraries;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
+    id<MTLComputePipelineState> tessellationSetup = nil;
     id<MTLFence> order = nil;
     std::mutex depthStencilMutex;
     std::unordered_map<std::string, id<MTLDepthStencilState>> depthStencilStates;
@@ -190,6 +191,15 @@ struct Pipeline {
     std::uint32_t dynamic = 0;
     bool stagesVertex = false;
     bool stagesFragment = false;
+    bool tessellation = false;
+    std::array<id<MTLComputePipelineState>, 3> vertexKernels{};
+    id<MTLComputePipelineState> controlKernel = nil;
+    std::uint32_t inputControlPoints = 0;
+    std::uint32_t outputControlPoints = 0;
+    NSUInteger vertexStride = 0;
+    NSUInteger controlStride = 0;
+    NSUInteger patchStride = 0;
+    NSUInteger controlGroup = 0;
 };
 
 enum DynamicBit : std::uint32_t {

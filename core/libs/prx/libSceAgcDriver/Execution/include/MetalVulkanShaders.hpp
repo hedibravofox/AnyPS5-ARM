@@ -13,6 +13,35 @@ namespace AgcDriver::Metal {
 
 constexpr std::uint32_t PushConstantBufferIndex = 8;
 constexpr std::uint32_t MaxDescriptorSets = 8;
+constexpr std::uint32_t TessellationPatchInputBufferIndex = 23;
+constexpr std::uint32_t TessellationIndexBufferIndex = 24;
+constexpr std::uint32_t TessellationInputBufferIndex = 25;
+constexpr std::uint32_t TessellationFactorBufferIndex = 26;
+constexpr std::uint32_t TessellationPatchOutputBufferIndex = 27;
+constexpr std::uint32_t TessellationOutputBufferIndex = 28;
+constexpr std::uint32_t TessellationParamsBufferIndex = 29;
+
+enum class TessellationRole : std::uint8_t {
+    None,
+    Vertex,
+    Control,
+    Evaluation,
+};
+
+struct InterfaceVariable {
+    std::uint32_t location = 0;
+    std::uint32_t vecsize = 0;
+    std::uint32_t width = 32;
+    bool patch = false;
+};
+
+struct TessellationModes {
+    std::uint32_t domain = 0;
+    std::uint32_t spacing = 0;
+    std::uint32_t order = 0;
+    bool pointMode = false;
+    std::uint32_t outputVertices = 0;
+};
 
 struct ShaderBinding {
     std::uint32_t set = 0;
@@ -40,6 +69,12 @@ struct ShaderRequest {
     bool depthAttachment = true;
     bool stencilAttachment = true;
     bool points = false;
+    TessellationRole tessellation = TessellationRole::None;
+    std::uint32_t indexBytes = 0;
+    std::vector<InterfaceVariable> inputs;
+    std::vector<InterfaceVariable> outputs;
+    std::vector<std::uint32_t> keptBuiltins;
+    TessellationModes modes;
 };
 
 struct ShaderTranslation {
@@ -50,6 +85,10 @@ struct ShaderTranslation {
 
 std::uint32_t DescriptorSlots(VkDescriptorType type, std::uint32_t count);
 ShaderTranslation TranslateVulkanShader(const ShaderRequest& request);
+std::vector<InterfaceVariable> StageInterface(std::span<const std::uint32_t> spirv, const std::string& entryPoint, VkShaderStageFlagBits stage, bool outputs);
+TessellationModes StageTessellationModes(std::span<const std::uint32_t> spirv, const std::string& entryPoint, VkShaderStageFlagBits stage);
+std::vector<std::uint32_t> StageBuiltins(std::span<const std::uint32_t> spirv, const std::string& entryPoint, VkShaderStageFlagBits stage, bool outputs);
+std::vector<InterfaceVariable> MergedInterface(const std::vector<InterfaceVariable>& first, const std::vector<InterfaceVariable>& second);
 
 }
 

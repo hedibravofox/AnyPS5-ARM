@@ -13,7 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <mach/mach_time.h>
+#include <time.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -152,6 +152,14 @@ void Describe(PhysicalDevice& physical) {
     limits.maxVertexInputBindingStride = 2048;
     limits.maxVertexOutputComponents = 124;
     limits.maxFragmentInputComponents = 124;
+    limits.maxTessellationGenerationLevel = 64;
+    limits.maxTessellationPatchSize = 32;
+    limits.maxTessellationControlPerVertexInputComponents = 124;
+    limits.maxTessellationControlPerVertexOutputComponents = 124;
+    limits.maxTessellationControlPerPatchOutputComponents = 120;
+    limits.maxTessellationControlTotalOutputComponents = 32 * 124;
+    limits.maxTessellationEvaluationInputComponents = 124;
+    limits.maxTessellationEvaluationOutputComponents = 124;
     limits.maxFragmentOutputAttachments = 8;
     limits.maxFragmentCombinedOutputResources = 1u << 20u;
     limits.maxComputeSharedMemorySize = static_cast<std::uint32_t>(physical.device.maxThreadgroupMemoryLength);
@@ -230,6 +238,7 @@ void Describe(PhysicalDevice& physical) {
     limits.nonCoherentAtomSize = 64;
     auto& features = physical.features;
     features.independentBlend = VK_TRUE;
+    features.tessellationShader = VK_TRUE;
     features.samplerAnisotropy = VK_TRUE;
     features.textureCompressionBC = physical.device.supportsBCTextureCompression ? VK_TRUE : VK_FALSE;
     features.vertexPipelineStoresAndAtomics = VK_TRUE;
@@ -697,34 +706,25 @@ VkResult VKAPI_CALL GetPhysicalDeviceCalibrateableTimeDomains(VkPhysicalDevice p
     return written < available.size() ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
-std::uint64_t HostNanoseconds(std::uint64_t ticks) {
-    static const mach_timebase_info_data_t timebase = [] {
-        mach_timebase_info_data_t info{};
-        mach_timebase_info(&info);
-        return info;
-    }();
-    return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ticks) * timebase.numer / timebase.denom);
-}
-
 VkResult VKAPI_CALL GetCalibratedTimestamps(VkDevice device, std::uint32_t count, const VkCalibratedTimestampInfoKHR* infos, std::uint64_t* timestamps, std::uint64_t* deviation) {
     MTLTimestamp cpu = 0;
     MTLTimestamp gpu = 0;
-    const auto before = mach_absolute_time();
+    const auto before = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     [AsDevice(device)->metal sampleTimestamps:&cpu gpuTimestamp:&gpu];
-    const auto after = mach_absolute_time();
+    const auto after = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     for (std::uint32_t i = 0; i < count; ++i) {
         switch (infos[i].timeDomain) {
         case VK_TIME_DOMAIN_DEVICE_KHR:
             timestamps[i] = gpu;
             break;
         case VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR:
-            timestamps[i] = HostNanoseconds(cpu);
+            timestamps[i] = before + (after - before) / 2;
             break;
         default:
             throw std::runtime_error("Metal backend: vkGetCalibratedTimestamps for an unsupported time domain");
         }
     }
-    *deviation = HostNanoseconds(after - before);
+    *deviation = after - before;
     return VK_SUCCESS;
 }
 

@@ -196,7 +196,7 @@ MTLStageInputOutputDescriptor* StageInputOf(const VkPipelineVertexInputStateCrea
     if (input == nullptr) return descriptor;
     for (std::uint32_t i = 0; i < input->vertexBindingDescriptionCount; ++i) {
         const auto& binding = input->pVertexBindingDescriptions[i];
-        if (binding.binding >= MaxVertexBindings) throw MetalUnsupported("Metal backend: vertex binding " + std::to_string(binding.binding) + " is out of range");
+        if (binding.binding >= TessellatedVertexBindings) throw MetalUnsupported("Metal backend: vertex binding " + std::to_string(binding.binding) + " is out of range for a tessellated draw");
         auto* layout = descriptor.layouts[VertexBufferBase + binding.binding];
         if (binding.stride == 0) {
             layout.stepFunction = MTLStepFunctionConstant;

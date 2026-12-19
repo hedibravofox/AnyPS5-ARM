@@ -400,7 +400,7 @@ struct Encoding {
         encoder = Compute();
         [encoder setComputePipelineState:pipeline.vertexKernels[0]];
         BindGraphicsSets(encoder);
-        for (std::uint32_t binding = 0; binding < MaxVertexBindings; ++binding) {
+        for (std::uint32_t binding = 0; binding < TessellatedVertexBindings; ++binding) {
             if (vertexBuffers[binding].first != nil) [encoder setBuffer:vertexBuffers[binding].first offset:vertexBuffers[binding].second atIndex:VertexBufferBase + binding];
         }
         [encoder setBuffer:vertexOutput offset:0 atIndex:TessellationOutputBufferIndex];
@@ -423,6 +423,7 @@ struct Encoding {
         PrepareDraw();
         [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];
         [render setVertexBuffer:patchOutput offset:0 atIndex:TessellationPatchInputBufferIndex];
+        vertexDirty |= ~((1u << TessellatedVertexBindings) - 1u);
         [render setVertexBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
         [render setVertexBuffer:setup offset:TessellationSetupParams atIndex:TessellationParamsBufferIndex];
         [render setTessellationFactorBuffer:factors offset:0 instanceStride:0];
@@ -448,7 +449,7 @@ struct Encoding {
         const std::size_t variant = !indexed ? 0 : indexType == MTLIndexTypeUInt16 ? 1 : 2;
         [encoder setComputePipelineState:pipeline.vertexKernels[variant]];
         BindGraphicsSets(encoder);
-        for (std::uint32_t binding = 0; binding < MaxVertexBindings; ++binding) {
+        for (std::uint32_t binding = 0; binding < TessellatedVertexBindings; ++binding) {
             if (vertexBuffers[binding].first != nil) [encoder setBuffer:vertexBuffers[binding].first offset:vertexBuffers[binding].second atIndex:VertexBufferBase + binding];
         }
         if (indexed) {
@@ -478,6 +479,7 @@ struct Encoding {
         PrepareDraw();
         [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];
         [render setVertexBuffer:patchOutput offset:0 atIndex:TessellationPatchInputBufferIndex];
+        vertexDirty |= ~((1u << TessellatedVertexBindings) - 1u);
         [render setVertexBuffer:factors offset:0 atIndex:TessellationFactorBufferIndex];
         [render setVertexBytes:params.data() length:sizeof(params) atIndex:TessellationParamsBufferIndex];
         [render setTessellationFactorBuffer:factors offset:0 instanceStride:0];
@@ -612,11 +614,12 @@ struct Encoding {
             [render setFragmentBytes:push.data() length:bytes atIndex:PushConstantBufferIndex];
         }
         graphicsPushDirty = false;
-        for (std::uint32_t binding = 0; binding < MaxVertexBindings; ++binding) {
+        const std::uint32_t bindings = pipeline.tessellation ? TessellatedVertexBindings : MaxVertexBindings;
+        for (std::uint32_t binding = 0; binding < bindings; ++binding) {
             if ((vertexDirty & (1u << binding)) == 0 || vertexBuffers[binding].first == nil) continue;
             [render setVertexBuffer:vertexBuffers[binding].first offset:vertexBuffers[binding].second atIndex:VertexBufferBase + binding];
         }
-        vertexDirty = 0;
+        vertexDirty &= ~((1u << bindings) - 1u);
         return true;
     }
 };

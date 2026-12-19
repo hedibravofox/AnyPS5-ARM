@@ -11,13 +11,22 @@ const ShaderBinding* SetLayout::Find(std::uint32_t binding) const {
     return found != bindings.end() && found->binding == binding ? &*found : nullptr;
 }
 
+static std::uint32_t LanguageMinor() {
+    if (@available(macOS 15.0, *)) return 2;
+    return 1;
+}
+
 id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
     {
         std::lock_guard lock(device.libraryMutex);
         if (const auto found = device.libraries.find(source); found != device.libraries.end()) return found->second;
     }
     MTLCompileOptions* options = [MTLCompileOptions new];
-    options.languageVersion = MTLLanguageVersion3_1;
+    if (@available(macOS 15.0, *)) {
+        options.languageVersion = MTLLanguageVersion3_2;
+    } else {
+        options.languageVersion = MTLLanguageVersion3_1;
+    }
     options.mathMode = MTLMathModeSafe;
     options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
     NSError* error = nil;
@@ -139,6 +148,7 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
     request.stage = stage.stage;
     request.setCount = static_cast<std::uint32_t>(layout.sets.size());
     request.specialization = stage.pSpecializationInfo;
+    request.languageMinor = LanguageMinor();
     request.fixedSubgroupSize = (stage.flags & VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT) != 0 ? 0u : 32u;
     for (const auto& set : layout.sets) {
         request.bindings.insert(request.bindings.end(), set.bindings.begin(), set.bindings.end());

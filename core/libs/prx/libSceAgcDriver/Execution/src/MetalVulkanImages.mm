@@ -155,12 +155,17 @@ VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo* info,
     const auto layers = info->subresourceRange.layerCount == VK_REMAINING_ARRAY_LAYERS ? image->layers - info->subresourceRange.baseArrayLayer : info->subresourceRange.layerCount;
     view->range.levelCount = levels;
     view->range.layerCount = layers;
-    const MTLTextureSwizzleChannels swizzle = MTLTextureSwizzleChannelsMake(SwizzleOf(info->components.r, MTLTextureSwizzleRed), SwizzleOf(info->components.g, MTLTextureSwizzleGreen), SwizzleOf(info->components.b, MTLTextureSwizzleBlue), SwizzleOf(info->components.a, MTLTextureSwizzleAlpha));
+    MTLTextureSwizzleChannels swizzle = MTLTextureSwizzleChannelsMake(SwizzleOf(info->components.r, MTLTextureSwizzleRed), SwizzleOf(info->components.g, MTLTextureSwizzleGreen), SwizzleOf(info->components.b, MTLTextureSwizzleBlue), SwizzleOf(info->components.a, MTLTextureSwizzleAlpha));
+    if (info->format == VK_FORMAT_B4G4R4A4_UNORM_PACK16) {
+        const auto swap = [](MTLTextureSwizzle channel) { return channel == MTLTextureSwizzleRed ? MTLTextureSwizzleBlue : channel == MTLTextureSwizzleBlue ? MTLTextureSwizzleRed : channel; };
+        swizzle = MTLTextureSwizzleChannelsMake(swap(swizzle.red), swap(swizzle.green), swap(swizzle.blue), swap(swizzle.alpha));
+    }
     const auto sliceCount = image->type == VK_IMAGE_TYPE_3D ? 1u : layers;
-    view->texture = [image->texture newTextureViewWithPixelFormat:pixel textureType:ViewTypeOf(info->viewType, *image) levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(image->type == VK_IMAGE_TYPE_3D ? 0 : info->subresourceRange.baseArrayLayer, sliceCount) swizzle:swizzle];
+    const auto viewType = image->type == VK_IMAGE_TYPE_3D ? MTLTextureType3D : ViewTypeOf(info->viewType, *image);
+    view->texture = [image->texture newTextureViewWithPixelFormat:pixel textureType:viewType levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(image->type == VK_IMAGE_TYPE_3D ? 0 : info->subresourceRange.baseArrayLayer, sliceCount) swizzle:swizzle];
     view->attachment = view->texture;
     if (pixel != image->texture.pixelFormat && (pixel == MTLPixelFormatX32_Stencil8 || pixel == MTLPixelFormatX24_Stencil8)) {
-        view->attachment = [image->texture newTextureViewWithPixelFormat:image->texture.pixelFormat textureType:ViewTypeOf(info->viewType, *image) levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(info->subresourceRange.baseArrayLayer, sliceCount)];
+        view->attachment = [image->texture newTextureViewWithPixelFormat:image->texture.pixelFormat textureType:viewType levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(info->subresourceRange.baseArrayLayer, sliceCount)];
     }
     if (view->texture == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
     *result = To<VkImageView>(view.release());
@@ -209,8 +214,21 @@ MTLCompareFunction CompareOf(VkCompareOp op) {
 
 VkResult VKAPI_CALL CreateSampler(VkDevice device, const VkSamplerCreateInfo* info, const VkAllocationCallbacks*, VkSampler* result) {
     if (FindIn<VkSamplerCustomBorderColorCreateInfoEXT>(info->pNext, VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT) != nullptr) throw MetalUnsupported("Metal backend: custom border colors are not implemented");
-    if (FindIn<VkSamplerReductionModeCreateInfo>(info->pNext, VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO) != nullptr) throw MetalUnsupported("Metal backend: sampler reduction modes are not implemented");
     MTLSamplerDescriptor* descriptor = [MTLSamplerDescriptor new];
+    if (const auto* reduction = FindIn<VkSamplerReductionModeCreateInfo>(info->pNext, VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO); reduction != nullptr && reduction->reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE) {
+        if (@available(macOS 26.0, *)) {
+            descriptor.reductionMode = reduction->reductionMode == VK_SAMPLER_REDUCTION_MODE_MIN ? MTLSamplerReductionModeMinimum : MTLSamplerReductionModeMaximum;
+        } else {
+            throw MetalUnsupported("Metal backend: sampler reduction modes need macOS 26");
+        }
+    }
+    if (info->mipLodBias != 0.0f) {
+        if (@available(macOS 26.0, *)) {
+            descriptor.lodBias = info->mipLodBias;
+        } else {
+            throw MetalUnsupported("Metal backend: sampler LOD bias needs macOS 26");
+        }
+    }
     descriptor.minFilter = info->minFilter == VK_FILTER_LINEAR ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
     descriptor.magFilter = info->magFilter == VK_FILTER_LINEAR ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
     descriptor.mipFilter = info->mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;

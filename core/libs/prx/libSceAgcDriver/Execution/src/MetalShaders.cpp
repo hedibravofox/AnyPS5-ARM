@@ -137,7 +137,7 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         compiler.set_entry_point(request.entryPoint, model);
         auto options = compiler.get_msl_options();
         options.platform = SpirvCross::CompilerMSL::Options::macOS;
-        options.set_msl_version(3, 1);
+        options.set_msl_version(3, request.languageMinor);
         options.argument_buffers = true;
         options.argument_buffers_tier = SpirvCross::CompilerMSL::Options::ArgumentBuffersTier::Tier2;
         options.pad_argument_buffer_resources = true;

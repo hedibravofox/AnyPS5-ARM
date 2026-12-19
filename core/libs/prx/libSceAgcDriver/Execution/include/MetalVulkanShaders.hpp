@@ -36,6 +36,7 @@ struct ShaderRequest {
     std::uint32_t sampleMask = 0xffffffffu;
     std::vector<std::uint32_t> sizeSlots;
     std::uint32_t fixedSubgroupSize = 32;
+    std::uint32_t languageMinor = 1;
     bool depthAttachment = true;
     bool stencilAttachment = true;
     bool points = false;

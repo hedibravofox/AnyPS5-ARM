@@ -13,6 +13,8 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <mach/mach_time.h>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -54,9 +56,11 @@ constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 22> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 24> DeviceExtensions{{
     {VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_SPEC_VERSION},
     {VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, VK_EXT_FRAGMENT_SHADER_INTERLOCK_SPEC_VERSION},
+    {VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_SPEC_VERSION},
+    {VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, VK_KHR_CALIBRATED_TIMESTAMPS_SPEC_VERSION},
     {VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_SPEC_VERSION},
     {VK_KHR_SHADER_FMA_EXTENSION_NAME, VK_KHR_SHADER_FMA_SPEC_VERSION},
     {VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, VK_EXT_DESCRIPTOR_INDEXING_SPEC_VERSION},
@@ -79,16 +83,29 @@ constexpr std::array<VkExtensionProperties, 22> DeviceExtensions{{
     {VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, VK_KHR_PORTABILITY_SUBSET_SPEC_VERSION},
 }};
 
-template <std::size_t Count>
-VkResult Enumerate(const std::array<VkExtensionProperties, Count>& available, std::uint32_t* count, VkExtensionProperties* properties) {
+VkResult Enumerate(std::span<const VkExtensionProperties> available, std::uint32_t* count, VkExtensionProperties* properties) {
     if (properties == nullptr) {
-        *count = static_cast<std::uint32_t>(Count);
+        *count = static_cast<std::uint32_t>(available.size());
         return VK_SUCCESS;
     }
-    const auto written = std::min<std::uint32_t>(*count, static_cast<std::uint32_t>(Count));
+    const auto written = std::min<std::uint32_t>(*count, static_cast<std::uint32_t>(available.size()));
     std::copy_n(available.begin(), written, properties);
     *count = written;
-    return written < Count ? VK_INCOMPLETE : VK_SUCCESS;
+    return written < available.size() ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+bool SamplerReductionAvailable() {
+    if (@available(macOS 26.0, *)) return true;
+    return false;
+}
+
+const std::vector<VkExtensionProperties>& OfferedDeviceExtensions() {
+    static const std::vector<VkExtensionProperties> offered = [] {
+        std::vector<VkExtensionProperties> list(DeviceExtensions.begin(), DeviceExtensions.end());
+        if (SamplerReductionAvailable()) list.push_back({VK_EXT_SAMPLER_FILTER_MINMAX_EXTENSION_NAME, VK_EXT_SAMPLER_FILTER_MINMAX_SPEC_VERSION});
+        return list;
+    }();
+    return offered;
 }
 
 void CopyName(char* destination, std::size_t capacity, const char* source) {
@@ -317,6 +334,10 @@ void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysic
         CopyName(driver->driverInfo, sizeof(driver->driverInfo), "Vulkan subset on Metal");
         driver->conformanceVersion = {};
     }
+    if (auto* minmax = Find<VkPhysicalDeviceSamplerFilterMinmaxProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_FILTER_MINMAX_PROPERTIES)) {
+        minmax->filterMinmaxSingleComponentFormats = SamplerReductionAvailable() ? VK_TRUE : VK_FALSE;
+        minmax->filterMinmaxImageComponentMapping = SamplerReductionAvailable() ? VK_TRUE : VK_FALSE;
+    }
     if (auto* host = Find<VkPhysicalDeviceExternalMemoryHostPropertiesEXT>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT)) {
         host->minImportedHostPointerAlignment = HostPageSize();
     }
@@ -459,7 +480,7 @@ void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysical
         portability->multisampleArrayImage = VK_TRUE;
         portability->mutableComparisonSamplers = VK_TRUE;
         portability->pointPolygons = VK_FALSE;
-        portability->samplerMipLodBias = VK_FALSE;
+        portability->samplerMipLodBias = SamplerReductionAvailable() ? VK_TRUE : VK_FALSE;
         portability->separateStencilMaskRef = VK_TRUE;
         portability->shaderSampleRateInterpolationFunctions = VK_TRUE;
         portability->tessellationIsolines = VK_FALSE;
@@ -518,6 +539,7 @@ constexpr std::array Formats{
     Format{VK_FORMAT_A1R5G5B5_UNORM_PACK16, MTLPixelFormatBGR5A1Unorm, Filtered | Blended, 0},
     Format{VK_FORMAT_R5G5B5A1_UNORM_PACK16, MTLPixelFormatA1BGR5Unorm, Filtered | Blended, 0},
     Format{VK_FORMAT_R4G4B4A4_UNORM_PACK16, MTLPixelFormatABGR4Unorm, Filtered | Blended, 0},
+    Format{VK_FORMAT_B4G4R4A4_UNORM_PACK16, MTLPixelFormatABGR4Unorm, Filtered, 0},
     Format{VK_FORMAT_R16_UNORM, MTLPixelFormatR16Unorm, Filtered | Blended | Storage, Vertex | Texel | StorageTexel},
     Format{VK_FORMAT_R16_SNORM, MTLPixelFormatR16Snorm, Filtered | Blended | Storage, Vertex | Texel | StorageTexel},
     Format{VK_FORMAT_R16_UINT, MTLPixelFormatR16Uint, Sampled | Rendered | Storage, Vertex | Texel | StorageTexel},
@@ -578,7 +600,8 @@ VkFormatProperties FormatPropertiesOf(const PhysicalDevice& physical, VkFormat f
     const auto* found = FindFormat(format);
     if (found == nullptr) return {};
     if (found->pixel >= MTLPixelFormatBC1_RGBA && found->pixel <= MTLPixelFormatBC7_RGBAUnorm_sRGB && !physical.device.supportsBCTextureCompression) return {};
-    return {found->optimal, found->optimal, found->buffer};
+    const VkFormatFeatureFlags minmax = SamplerReductionAvailable() && (found->optimal & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0 ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_MINMAX_BIT : 0;
+    return {found->optimal | minmax, found->optimal | minmax, found->buffer};
 }
 
 void VKAPI_CALL GetPhysicalDeviceFormatProperties(VkPhysicalDevice physical, VkFormat format, VkFormatProperties* properties) {
@@ -599,7 +622,8 @@ Device* AsDevice(VkDevice device) { return reinterpret_cast<Device*>(device); }
 VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo* info, const VkAllocationCallbacks*, VkDevice* result) {
     for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
         const std::string_view name(info->ppEnabledExtensionNames[i]);
-        if (std::none_of(DeviceExtensions.begin(), DeviceExtensions.end(), [&](const VkExtensionProperties& item) { return name == item.extensionName; })) return VK_ERROR_EXTENSION_NOT_PRESENT;
+        const auto& offered = OfferedDeviceExtensions();
+        if (std::none_of(offered.begin(), offered.end(), [&](const VkExtensionProperties& item) { return name == item.extensionName; })) return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
     for (std::uint32_t i = 0; i < info->queueCreateInfoCount; ++i) {
         if (info->pQueueCreateInfos[i].queueFamilyIndex != QueueFamily || info->pQueueCreateInfos[i].queueCount != 1) return VK_ERROR_INITIALIZATION_FAILED;
@@ -654,7 +678,54 @@ void VKAPI_CALL GetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice physical
 
 VkResult VKAPI_CALL EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char* layer, std::uint32_t* count, VkExtensionProperties* properties) {
     if (layer != nullptr) return VK_ERROR_LAYER_NOT_PRESENT;
-    return Enumerate(DeviceExtensions, count, properties);
+    return Enumerate(OfferedDeviceExtensions(), count, properties);
+}
+
+VkResult VKAPI_CALL GetPhysicalDeviceCalibrateableTimeDomains(VkPhysicalDevice physical, std::uint32_t* count, VkTimeDomainKHR* domains) {
+    if (AsPhysical(physical)->timestamps == nil) {
+        *count = 0;
+        return VK_SUCCESS;
+    }
+    constexpr std::array<VkTimeDomainKHR, 2> available{VK_TIME_DOMAIN_DEVICE_KHR, VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR};
+    if (domains == nullptr) {
+        *count = static_cast<std::uint32_t>(available.size());
+        return VK_SUCCESS;
+    }
+    const auto written = std::min<std::uint32_t>(*count, static_cast<std::uint32_t>(available.size()));
+    std::copy_n(available.begin(), written, domains);
+    *count = written;
+    return written < available.size() ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+std::uint64_t HostNanoseconds(std::uint64_t ticks) {
+    static const mach_timebase_info_data_t timebase = [] {
+        mach_timebase_info_data_t info{};
+        mach_timebase_info(&info);
+        return info;
+    }();
+    return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ticks) * timebase.numer / timebase.denom);
+}
+
+VkResult VKAPI_CALL GetCalibratedTimestamps(VkDevice device, std::uint32_t count, const VkCalibratedTimestampInfoKHR* infos, std::uint64_t* timestamps, std::uint64_t* deviation) {
+    MTLTimestamp cpu = 0;
+    MTLTimestamp gpu = 0;
+    const auto before = mach_absolute_time();
+    [AsDevice(device)->metal sampleTimestamps:&cpu gpuTimestamp:&gpu];
+    const auto after = mach_absolute_time();
+    for (std::uint32_t i = 0; i < count; ++i) {
+        switch (infos[i].timeDomain) {
+        case VK_TIME_DOMAIN_DEVICE_KHR:
+            timestamps[i] = gpu;
+            break;
+        case VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR:
+            timestamps[i] = HostNanoseconds(cpu);
+            break;
+        default:
+            throw std::runtime_error("Metal backend: vkGetCalibratedTimestamps for an unsupported time domain");
+        }
+    }
+    *deviation = HostNanoseconds(after - before);
+    return VK_SUCCESS;
 }
 
 PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice, const char* name);
@@ -673,6 +744,10 @@ struct Table {
         };
         use("vkGetInstanceProcAddr", &GetInstanceProcAddr);
         use("vkGetDeviceProcAddr", &GetDeviceProcAddr);
+        use("vkGetPhysicalDeviceCalibrateableTimeDomainsKHR", &GetPhysicalDeviceCalibrateableTimeDomains);
+        use("vkGetPhysicalDeviceCalibrateableTimeDomainsEXT", &GetPhysicalDeviceCalibrateableTimeDomains);
+        use("vkGetCalibratedTimestampsKHR", &GetCalibratedTimestamps);
+        use("vkGetCalibratedTimestampsEXT", &GetCalibratedTimestamps);
         use("vkEnumerateInstanceExtensionProperties", &EnumerateInstanceExtensionProperties);
         use("vkCreateInstance", &CreateInstance);
         use("vkDestroyInstance", &DestroyInstance);

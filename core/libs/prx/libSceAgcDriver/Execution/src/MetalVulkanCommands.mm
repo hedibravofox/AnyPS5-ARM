@@ -822,16 +822,20 @@ bool SignedFormat(VkFormat format) {
 void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo* begin, VkSubpassContents contents) {
     const auto& pass = *As<RenderPass>(begin->renderPass);
     const auto& framebuffer = *As<Framebuffer>(begin->framebuffer);
-    if (framebuffer.layers > 1) throw MetalUnsupported("Metal backend: layered framebuffers are not implemented");
     const bool fullArea = begin->renderArea.offset.x == 0 && begin->renderArea.offset.y == 0 && begin->renderArea.extent.width >= framebuffer.width && begin->renderArea.extent.height >= framebuffer.height;
     MTLRenderPassDescriptor* descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
     descriptor.renderTargetWidth = framebuffer.width;
     descriptor.renderTargetHeight = framebuffer.height;
+    if (framebuffer.layers > 1) descriptor.renderTargetArrayLength = framebuffer.layers;
     const auto attach = [&](MTLRenderPassAttachmentDescriptor* target, std::uint32_t index, VkAttachmentLoadOp load) {
         const auto* view = As<ImageView>(framebuffer.views.at(index));
         target.texture = view->attachment != nil ? view->attachment : view->texture;
         target.level = 0;
         target.slice = 0;
+        if (view->image->type == VK_IMAGE_TYPE_3D) {
+            if (framebuffer.layers > 1 && view->range.baseArrayLayer != 0) throw MetalUnsupported("Metal backend: layered rendering into a 3D image from a plane other than 0 is not implemented");
+            target.depthPlane = view->range.baseArrayLayer;
+        }
         target.loadAction = LoadOf(load);
         if (target.loadAction == MTLLoadActionClear && !fullArea) throw MetalUnsupported("Metal backend: clearing a partial render area is not implemented");
         target.storeAction = StoreOf(pass.attachments[index].storeOp);

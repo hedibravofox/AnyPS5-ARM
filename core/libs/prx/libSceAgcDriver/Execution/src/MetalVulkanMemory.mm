@@ -219,6 +219,13 @@ VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice, VkSemaphore semaphore, st
     return VK_SUCCESS;
 }
 
+VkResult VKAPI_CALL SignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info) {
+    auto* semaphore = As<Semaphore>(info->semaphore);
+    if (!semaphore->timeline) throw std::runtime_error("Metal backend: vkSignalSemaphore on a binary semaphore");
+    semaphore->event.signaledValue = info->value;
+    return VK_SUCCESS;
+}
+
 VkResult VKAPI_CALL WaitSemaphores(VkDevice, const VkSemaphoreWaitInfo* info, std::uint64_t timeout) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(std::min<std::uint64_t>(timeout, 1ull << 62u));
     const bool any = (info->flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
@@ -268,6 +275,10 @@ void RegisterMemoryFunctions(const Register& use) {
     use("vkDestroySemaphore", reinterpret_cast<PFN_vkVoidFunction>(&DestroySemaphore));
     use("vkGetSemaphoreCounterValueKHR", reinterpret_cast<PFN_vkVoidFunction>(&GetSemaphoreCounterValue));
     use("vkWaitSemaphoresKHR", reinterpret_cast<PFN_vkVoidFunction>(&WaitSemaphores));
+    use("vkWaitSemaphores", reinterpret_cast<PFN_vkVoidFunction>(&WaitSemaphores));
+    use("vkGetSemaphoreCounterValue", reinterpret_cast<PFN_vkVoidFunction>(&GetSemaphoreCounterValue));
+    use("vkSignalSemaphoreKHR", reinterpret_cast<PFN_vkVoidFunction>(&SignalSemaphore));
+    use("vkSignalSemaphore", reinterpret_cast<PFN_vkVoidFunction>(&SignalSemaphore));
     use("vkCreateCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&CreateCommandPool));
 }
 

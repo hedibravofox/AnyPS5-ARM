@@ -20,6 +20,52 @@ constexpr NSUInteger TessellationSetupControlGroups = 36;
 constexpr NSUInteger TessellationSetupParams = 48;
 constexpr NSUInteger TessellationSetupPatches = 64;
 
+constexpr NSUInteger IndirectFanTriangles = 65534;
+
+std::atomic<std::uint64_t> FanDrawsByCount{0};
+std::atomic<std::uint64_t> FanDrawsIndexed{0};
+std::atomic<std::uint64_t> FanDrawsIndirect{0};
+
+constexpr const char* FanSource = R"(#include <metal_stdlib>
+using namespace metal;
+
+struct Draw {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+
+struct IndexedDraw {
+    uint indexCount;
+    uint instanceCount;
+    uint indexStart;
+    int baseVertex;
+    uint baseInstance;
+};
+
+kernel void fan16(const device ushort* fan [[buffer(0)]], device uint* list [[buffer(1)]], uint triangle [[thread_position_in_grid]]) {
+    list[triangle * 3] = fan[triangle + 1];
+    list[triangle * 3 + 1] = fan[triangle + 2];
+    list[triangle * 3 + 2] = fan[0];
+}
+
+kernel void fan32(const device uint* fan [[buffer(0)]], device uint* list [[buffer(1)]], uint triangle [[thread_position_in_grid]]) {
+    list[triangle * 3] = fan[triangle + 1];
+    list[triangle * 3 + 1] = fan[triangle + 2];
+    list[triangle * 3 + 2] = fan[0];
+}
+
+kernel void fanArguments(const device Draw* draw [[buffer(0)]], constant uint& limit [[buffer(1)]], device IndexedDraw* list [[buffer(2)]]) {
+    const uint triangles = draw->vertexCount < 3u ? 0u : min(draw->vertexCount - 2u, limit);
+    list->indexCount = triangles * 3u;
+    list->instanceCount = draw->instanceCount;
+    list->indexStart = 0u;
+    list->baseVertex = int(draw->firstVertex);
+    list->baseInstance = draw->firstInstance;
+}
+)";
+
 constexpr const char* TessellationSetupSource = R"(#include <metal_stdlib>
 using namespace metal;
 struct Limits { uint inputPoints; uint outputPoints; uint vertexWidth; uint controlGroup; uint cap; };
@@ -244,6 +290,90 @@ struct Encoding {
         if (state == nil) throw std::runtime_error(std::string("Metal backend: the indirect tessellation setup kernel failed to build: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
         device->tessellationSetup = state;
         return state;
+    }
+
+    id<MTLBuffer> FanPattern(NSUInteger triangles) {
+        std::lock_guard lock(device->libraryMutex);
+        if (device->fanTriangles >= triangles) return device->fanPattern;
+        const NSUInteger capacity = std::max<NSUInteger>({triangles, device->fanTriangles * 2, 1024});
+        id<MTLBuffer> pattern = [device->metal newBufferWithLength:capacity * 3 * sizeof(std::uint32_t) options:MTLResourceStorageModeShared];
+        if (pattern == nil) throw std::runtime_error("Metal backend: cannot allocate the triangle fan index pattern");
+        auto* indices = static_cast<std::uint32_t*>(pattern.contents);
+        for (NSUInteger triangle = 0; triangle < capacity; ++triangle) {
+            indices[triangle * 3] = static_cast<std::uint32_t>(triangle + 1);
+            indices[triangle * 3 + 1] = static_cast<std::uint32_t>(triangle + 2);
+            indices[triangle * 3 + 2] = 0;
+        }
+        device->fanPattern = pattern;
+        device->fanTriangles = capacity;
+        return pattern;
+    }
+
+    id<MTLComputePipelineState> FanKernel(std::size_t which) {
+        std::lock_guard lock(device->libraryMutex);
+        if (device->fanKernels[which] != nil) return device->fanKernels[which];
+        static constexpr std::array<const char*, 3> names{"fan16", "fan32", "fanArguments"};
+        NSError* error = nil;
+        id<MTLLibrary> library = [device->metal newLibraryWithSource:[NSString stringWithUTF8String:FanSource] options:nil error:&error];
+        id<MTLFunction> function = library != nil ? [library newFunctionWithName:[NSString stringWithUTF8String:names[which]]] : nil;
+        id<MTLComputePipelineState> state = function != nil ? [device->metal newComputePipelineStateWithFunction:function error:&error] : nil;
+        if (state == nil) throw std::runtime_error(std::string("Metal backend: a triangle fan kernel failed to build: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+        device->fanKernels[which] = state;
+        return state;
+    }
+
+    void DrawFan(std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
+        FanDrawsByCount.fetch_add(1, std::memory_order_relaxed);
+        if (vertices < 3) return;
+        id<MTLBuffer> pattern = FanPattern(vertices - 2);
+        if (!PrepareDraw()) return;
+        [render drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:NSUInteger{vertices - 2} * 3 indexType:MTLIndexTypeUInt32 indexBuffer:pattern indexBufferOffset:0 instanceCount:instances baseVertex:firstVertex baseInstance:firstInstance];
+    }
+
+    void DrawFanIndexed(std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
+        FanDrawsIndexed.fetch_add(1, std::memory_order_relaxed);
+        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
+        if (indices < 3) return;
+        if (indexBuffer == nil) throw std::runtime_error("Metal backend: an indexed draw has no index buffer bound");
+        const NSUInteger triangles = indices - 2;
+        const NSUInteger size = indexType == MTLIndexTypeUInt16 ? 2 : 4;
+        id<MTLComputePipelineState> kernel = FanKernel(indexType == MTLIndexTypeUInt16 ? 0 : 1);
+        id<MTLBuffer> list = Transient(triangles * 3 * sizeof(std::uint32_t));
+        SuspendRender();
+        auto encoder = Compute();
+        [encoder setComputePipelineState:kernel];
+        [encoder setBuffer:indexBuffer offset:indexOffset + NSUInteger{firstIndex} * size atIndex:0];
+        [encoder setBuffer:list offset:0 atIndex:1];
+        [encoder dispatchThreads:MTLSizeMake(triangles, 1, 1) threadsPerThreadgroup:MTLSizeMake(kernel.threadExecutionWidth, 1, 1)];
+        End();
+        computeBindings.dirty = true;
+        computePushDirty = true;
+        OpenRender();
+        if (!PrepareDraw()) return;
+        [render drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:triangles * 3 indexType:MTLIndexTypeUInt32 indexBuffer:list indexBufferOffset:0 instanceCount:instances baseVertex:vertexOffset baseInstance:firstInstance];
+    }
+
+    void DrawFanIndirect(id<MTLBuffer> arguments, NSUInteger offset) {
+        FanDrawsIndirect.fetch_add(1, std::memory_order_relaxed);
+        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
+        if ((offset & 3u) != 0) throw std::runtime_error("Metal backend: an indirect draw at an unaligned offset");
+        id<MTLBuffer> pattern = FanPattern(IndirectFanTriangles);
+        id<MTLComputePipelineState> kernel = FanKernel(2);
+        id<MTLBuffer> list = Transient(sizeof(MTLDrawIndexedPrimitivesIndirectArguments));
+        const std::uint32_t limit = IndirectFanTriangles;
+        SuspendRender();
+        auto encoder = Compute();
+        [encoder setComputePipelineState:kernel];
+        [encoder setBuffer:arguments offset:offset atIndex:0];
+        [encoder setBytes:&limit length:sizeof(limit) atIndex:1];
+        [encoder setBuffer:list offset:0 atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        End();
+        computeBindings.dirty = true;
+        computePushDirty = true;
+        OpenRender();
+        if (!PrepareDraw()) return;
+        [render drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt32 indexBuffer:pattern indexBufferOffset:0 indirectBuffer:list indirectBufferOffset:0];
     }
 
     void DrawTessellatedIndirect(id<MTLBuffer> arguments, NSUInteger offset) {
@@ -1399,6 +1529,7 @@ void VKAPI_CALL CmdDraw(VkCommandBuffer buffer, std::uint32_t vertices, std::uin
     MatchBarePassSamples(buffer);
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(vertices, instances, firstVertex, firstInstance, false, 0);
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFan(vertices, instances, firstVertex, firstInstance);
         if (!encoding.PrepareDraw()) return;
         [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive vertexStart:firstVertex vertexCount:vertices instanceCount:instances baseInstance:firstInstance];
     });
@@ -1409,6 +1540,7 @@ void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, st
     MatchBarePassSamples(buffer);
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(indices, instances, vertexOffset, firstInstance, true, firstIndex);
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFanIndexed(indices, instances, firstIndex, vertexOffset, firstInstance);
         if (!encoding.PrepareDraw()) return;
         const NSUInteger size = encoding.indexType == MTLIndexTypeUInt16 ? 2 : 4;
         [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexCount:indices indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset + firstIndex * size instanceCount:instances baseVertex:vertexOffset baseInstance:firstInstance];
@@ -1423,6 +1555,10 @@ void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDe
             for (std::uint32_t i = 0; i < count; ++i) encoding.DrawTessellatedIndirect(located.first, located.second + i * stride);
             return;
         }
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) {
+            for (std::uint32_t i = 0; i < count; ++i) encoding.DrawFanIndirect(located.first, located.second + i * stride);
+            return;
+        }
         if (!encoding.PrepareDraw()) return;
         for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
     });
@@ -1433,6 +1569,7 @@ void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer argument
     const auto located = Located(arguments, offset);
     Record(buffer, [=](Encoding& encoding) {
         if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) throw MetalUnsupported("Metal backend: indexed indirect tessellated draws are not implemented");
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) throw MetalUnsupported("Metal backend: indexed indirect triangle fans are not implemented");
         if (!encoding.PrepareDraw()) return;
         for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
     });
@@ -1903,6 +2040,10 @@ VkResult VKAPI_CALL DeviceWaitIdle(VkDevice device) {
 }
 
 }
+FanDraws VulkanOnMetalFanDraws() {
+    return {FanDrawsByCount.load(std::memory_order_relaxed), FanDrawsIndexed.load(std::memory_order_relaxed), FanDrawsIndirect.load(std::memory_order_relaxed)};
+}
+
 
 void RegisterCommandFunctions(const Register& use) {
     use("vkDestroyCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&DestroyCommandPool));

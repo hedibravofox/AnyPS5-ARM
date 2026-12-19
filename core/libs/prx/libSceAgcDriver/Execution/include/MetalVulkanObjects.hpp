@@ -52,6 +52,9 @@ struct Device {
     CompileBudget compileBudget;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
     id<MTLComputePipelineState> tessellationSetup = nil;
+    id<MTLBuffer> fanPattern = nil;
+    NSUInteger fanTriangles = 0;
+    std::array<id<MTLComputePipelineState>, 3> fanKernels{};
     id<MTLFence> order = nil;
     std::mutex depthStencilMutex;
     std::unordered_map<std::string, id<MTLDepthStencilState>> depthStencilStates;
@@ -231,6 +234,7 @@ struct Pipeline {
     MTLSize workgroup{1, 1, 1};
     id<MTLRenderPipelineState> render = nil;
     MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
+    bool fan = false;
     MTLCullMode cull = MTLCullModeNone;
     MTLWinding winding = MTLWindingCounterClockwise;
     MTLTriangleFillMode fill = MTLTriangleFillModeFill;

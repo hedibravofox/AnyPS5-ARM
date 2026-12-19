@@ -6,18 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -46,37 +36,19 @@ struct Pages {
     std::size_t size = 0;
 
     Pages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        begin = static_cast<char*>(VirtualAlloc(nullptr, size * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(begin != nullptr, "VirtualAlloc");
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         auto* mapped = mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "mmap");
         begin = static_cast<char*>(mapped);
-#endif
     }
 
     ~Pages() {
-#ifdef _WIN32
-        VirtualFree(begin, 0, MEM_RELEASE);
-#else
         munmap(begin, size * 2);
-#endif
     }
 
     void Protect(std::size_t page, bool writable, bool readable = true) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        const DWORD protection = readable ? (writable ? PAGE_READWRITE : PAGE_READONLY) : PAGE_NOACCESS;
-        Require(VirtualProtect(begin + page * size, size, protection, &previous) != 0, "VirtualProtect");
-#else
         const int protection = readable ? (writable ? PROT_READ | PROT_WRITE : PROT_READ) : PROT_NONE;
         Require(mprotect(begin + page * size, size, protection) == 0, "mprotect");
-#endif
     }
 };
 

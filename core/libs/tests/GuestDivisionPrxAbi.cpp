@@ -17,42 +17,21 @@ static void Require(bool value, std::source_location location = std::source_loca
     }
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 class Module {
-#ifdef _WIN32
-    HMODULE handle;
-#else
     void* handle;
-#endif
 public:
     explicit Module(const std::filesystem::path& path) {
-#ifdef _WIN32
-        handle = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (!handle) std::fprintf(stderr, "LoadLibraryExW failed: %lu\n", GetLastError());
-#else
         handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle) std::fprintf(stderr, "%s\n", dlerror());
-#endif
         Require(handle != nullptr);
     }
     ~Module() {
-#ifdef _WIN32
-        Require(FreeLibrary(handle) != 0);
-#else
         Require(dlclose(handle) == 0);
-#endif
     }
     template<typename TFunction> TFunction Resolve(const std::string& name) {
-#ifdef _WIN32
-        const auto symbol = GetProcAddress(handle, name.c_str());
-#else
         const auto symbol = dlsym(handle, name.c_str());
-#endif
         Require(symbol != nullptr);
         static_assert(sizeof(TFunction) == sizeof(symbol));
         TFunction function;

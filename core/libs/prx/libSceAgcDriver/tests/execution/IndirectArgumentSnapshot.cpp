@@ -7,12 +7,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "BatchHold.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -210,11 +204,7 @@ int main() {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;
         }
-#ifdef _WIN32
-        auto* block = VirtualAlloc(nullptr, GuestBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         auto* block = std::aligned_alloc(GuestBytes, GuestBytes);
-#endif
         Require(block != nullptr, "cannot allocate guest memory");
         GuestAllocations::Mutation().Add(block, GuestBytes, true, true, true);
         Memory = new (block) Guest{};

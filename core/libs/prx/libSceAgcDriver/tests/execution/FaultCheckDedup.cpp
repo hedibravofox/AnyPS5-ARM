@@ -5,15 +5,7 @@
 #include "IntermediateRepresentation/IrMetadata/ShaderStage.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -157,24 +149,14 @@ public:
         std::fflush(stderr);
         file = std::tmpfile();
         Require(file != nullptr, "fault check dedup: cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
 
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -248,22 +230,14 @@ std::span<const std::uint32_t> Store(const Program& program) {
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
         Require(block != nullptr, "fault check dedup: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -324,12 +298,8 @@ ShaderRecompiler::RecompileResult Recompile(std::span<const std::uint32_t> code,
 }
 
 void SetDedup(bool enabled) {
-#ifdef _WIN32
-    _putenv_s("APS5_NO_FAULT_CHECK_DEDUP", enabled ? "" : "1");
-#else
     if (enabled) unsetenv("APS5_NO_FAULT_CHECK_DEDUP");
     else setenv("APS5_NO_FAULT_CHECK_DEDUP", "1", 1);
-#endif
 }
 
 std::uint32_t CountFaultCalls(std::span<const std::uint32_t> words) {

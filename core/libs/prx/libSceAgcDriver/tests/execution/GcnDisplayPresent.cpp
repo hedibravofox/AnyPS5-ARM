@@ -12,12 +12,6 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <SDL_vulkan.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -54,32 +48,20 @@ void Require(bool condition, const std::string& reason) {
 }
 
 void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value.c_str()) == 0, std::string("cannot set ") + name);
-#else
     Require(setenv(name, value.c_str(), 1) == 0, std::string("cannot set ") + name);
-#endif
 }
 
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, BlockBytes));
-#endif
         Require(block != nullptr, "cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

@@ -1,14 +1,6 @@
 #include "prx/libwebrtc/libwebrtc.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -167,18 +159,6 @@ struct GuardedPages {
     std::size_t totalBytes = 0;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-        const std::size_t framePages = (sizeof(WebRtcAudioFrame) + pageSize - 1) / pageSize;
-        totalBytes = pageSize * framePages * 3;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, totalBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(base + pageSize * framePages, pageSize * framePages, PAGE_READONLY, &oldProtect) != 0);
-        Require(VirtualProtect(base + pageSize * framePages * 2, pageSize * framePages, PAGE_NOACCESS, &oldProtect) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         pageSize = size > 0 ? static_cast<std::size_t>(size) : 4096;
         const std::size_t framePages = (sizeof(WebRtcAudioFrame) + pageSize - 1) / pageSize;
@@ -188,16 +168,11 @@ struct GuardedPages {
         base = static_cast<unsigned char*>(mapped);
         Require(mprotect(base + pageSize * framePages, pageSize * framePages, PROT_READ) == 0);
         Require(mprotect(base + pageSize * framePages * 2, pageSize * framePages, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, totalBytes);
-#endif
     }
 
     std::size_t FrameBytes() const {

@@ -16,18 +16,8 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -1926,42 +1916,22 @@ void TestNumbers() {
 class GuardedPage {
 public:
     explicit GuardedPage(std::size_t pages = 1) {
-#ifdef _WIN32
-        SYSTEM_INFO info {};
-        GetSystemInfo(&info);
-        guard = info.dwPageSize;
-        size = guard * pages;
-        base = static_cast<char*>(VirtualAlloc(nullptr, size + guard, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr, "the guarded page is allocated");
-        DWORD previous {};
-        Require(VirtualProtect(base + size, guard, PAGE_NOACCESS, &previous) != 0, "the guard page is protected");
-#else
         guard = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size = guard * pages;
         void* mapped = mmap(nullptr, size + guard, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "the guarded page is allocated");
         base = static_cast<char*>(mapped);
         Require(mprotect(base + size, guard, PROT_NONE) == 0, "the guard page is protected");
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size + guard);
-#endif
     }
 
     char* End() const { return base + size; }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous {};
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0, "the page is made read-only");
-#else
         Require(mprotect(base, size, PROT_READ) == 0, "the page is made read-only");
-#endif
     }
 
 private:

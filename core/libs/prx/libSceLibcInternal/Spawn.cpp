@@ -2,15 +2,10 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libSceLibcInternal/include/Api.hpp"
 #include "prx/libSceLibcInternal/include/Spawn.hpp"
-#include "prx/libc/include/ChildProcesses.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/HostExecutable.hpp"
 #include "prx/libc/include/HostErrno.hpp"
-#ifdef _WIN32
-#include "prx/libc/include/AppArchive.hpp"
-#include "prx/libc/include/WindowsDescriptor.hpp"
-#endif
 #include "prx/libkernel/File/include/FileFlags.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -24,12 +19,8 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <signal.h>
 #include <spawn.h>
-#endif
 #if defined(__linux__)
 #include <unistd.h>
 #elif defined(__APPLE__)
@@ -52,12 +43,7 @@ constexpr int InvalidArgument = 22;
 constexpr std::string_view DefaultSearchPath = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin";
 constexpr std::string_view ApplicationRoot = "/app0/";
 constexpr std::string_view MainExecutable = "/app0/eboot.bin";
-#ifdef _WIN32
-constexpr wchar_t LoadExecParentVariable[] = L"ANYPS5_LOADEXEC_PARENT";
-constexpr wchar_t LoadExecSkipVariable[] = L"ANYPS5_LOADEXEC_ARGV_SKIP=";
-#else
 constexpr std::uint32_t SpawnFlagsImplemented = 0x33;
-#endif
 constexpr std::uint32_t SpawnFlagResetIds = 0x01;
 constexpr std::uint32_t SpawnFlagSetGroup = 0x02;
 constexpr std::uint32_t SpawnFlagSetSigDef = 0x10;
@@ -144,7 +130,6 @@ std::filesystem::path ConvertedExecutableTarget(const char* function, const std:
     return target;
 }
 
-#ifndef _WIN32
 int HostOpenFlags(std::int32_t sceFlags) {
     if (File::InvalidOpenFlags(sceFlags)) throw std::invalid_argument("posix_spawn_file_actions_addopen: invalid flags");
     int f = 0;
@@ -159,7 +144,6 @@ int HostOpenFlags(std::int32_t sceFlags) {
     if (sceFlags & SCE_KERNEL_O_DIRECTORY) f |= O_DIRECTORY;
     return f;
 }
-#endif
 
 std::string HexFlag(std::uint32_t value) {
     constexpr char digits[] = "0123456789abcdef";
@@ -176,191 +160,6 @@ std::uint32_t SpawnAttributeFlags(PosixSpawnAttributes* const* attributes) {
     return attributes != nullptr && *attributes != nullptr ? static_cast<std::uint32_t>(static_cast<std::uint16_t>((*attributes)->flags)) : 0;
 }
 
-#ifdef _WIN32
-struct ChildStreams {
-    HANDLE handles[3] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
-    bool modified[3] = {};
-
-    ChildStreams() = default;
-    ChildStreams(const ChildStreams&) = delete;
-    ChildStreams& operator=(const ChildStreams&) = delete;
-    ~ChildStreams() {
-        for (HANDLE handle : handles)
-            if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
-    }
-};
-
-HANDLE DuplicateInheritable(HANDLE source) {
-    HANDLE handle = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &handle, 0, TRUE, DUPLICATE_SAME_ACCESS))
-        throw std::system_error(GetLastError(), std::system_category(), "posix_spawn: duplicating a descriptor");
-    return handle;
-}
-
-void ReplaceChildStream(ChildStreams& streams, int descriptor, HANDLE source) {
-    HANDLE previous = streams.handles[descriptor];
-    streams.handles[descriptor] = source == INVALID_HANDLE_VALUE ? INVALID_HANDLE_VALUE : DuplicateInheritable(source);
-    streams.modified[descriptor] = true;
-    if (previous != INVALID_HANDLE_VALUE) CloseHandle(previous);
-}
-
-int ApplyChildRedirection(ChildStreams& streams, const PosixSpawnFileAction& action) {
-    switch (action.kind) {
-    case PosixSpawnFileActionKind::Close:
-        if (action.descriptor >= 0 && action.descriptor < 3) ReplaceChildStream(streams, action.descriptor, INVALID_HANDLE_VALUE);
-        return 0;
-    case PosixSpawnFileActionKind::Duplicate:
-        if (action.descriptor < 0 || action.newDescriptor < 0) return BadDescriptor;
-        if (action.newDescriptor > 2)
-            NotImplemented_nid_no_patch(("posix_spawn: a child descriptor " + std::to_string(action.newDescriptor) + " beyond the standard streams").c_str());
-        {
-            const HANDLE source = action.descriptor < 3 && streams.modified[action.descriptor]
-                ? streams.handles[action.descriptor] : WindowsDescriptorHandle_nid_no_patch(action.descriptor);
-            if (source == INVALID_HANDLE_VALUE) return BadDescriptor;
-            ReplaceChildStream(streams, action.newDescriptor, source);
-        }
-        return 0;
-    case PosixSpawnFileActionKind::Open: {
-        if (action.descriptor < 0) return BadDescriptor;
-        if (action.descriptor > 2)
-            NotImplemented_nid_no_patch(("posix_spawn: a child descriptor " + std::to_string(action.descriptor) + " beyond the standard streams").c_str());
-        ErrorGuard guard;
-        const int fd = open_nid_postfix(action.path.c_str(), action.openFlags, action.mode);
-        if (fd < 0) return *guard.slot;
-        const auto closeOpened = [&] { close_nid_postfix(fd); };
-        if (AppArchiveDescriptor_nid_no_patch(fd, nullptr, nullptr)) {
-            closeOpened();
-            NotImplemented_nid_no_patch(("posix_spawn: opening " + action.path + " from app0.zar").c_str());
-        }
-        const HANDLE source = WindowsDescriptorHandle_nid_no_patch(fd);
-        if (source == INVALID_HANDLE_VALUE) {
-            closeOpened();
-            NotImplemented_nid_no_patch(("posix_spawn: redirecting virtual descriptor for " + action.path).c_str());
-        }
-        try {
-            ReplaceChildStream(streams, action.descriptor, source);
-        } catch (...) {
-            closeOpened();
-            throw;
-        }
-        closeOpened();
-        return 0;
-    }
-    }
-    return 0;
-}
-
-std::vector<wchar_t> ChildEnvironment(char* const* environment) {
-    std::vector<std::wstring> entries;
-    const auto missesMarkers = [](const std::wstring& entry) {
-        return entry.compare(0, std::size(LoadExecParentVariable) - 1, LoadExecParentVariable) != 0 &&
-            entry.compare(0, std::size(LoadExecSkipVariable) - 1, LoadExecSkipVariable) != 0;
-    };
-    if (environment != nullptr)
-        for (std::size_t index = 0; environment[index] != nullptr; ++index) {
-            const std::wstring entry = HostExecutable::Wide(environment[index], "posix_spawn");
-            if (missesMarkers(entry))
-                entries.push_back(entry);
-        }
-    else {
-        const LPWCH block = GetEnvironmentStringsW();
-        for (const wchar_t* text = block; *text != L'\0'; ) {
-            std::size_t length = 0;
-            while (text[length] != L'\0') ++length;
-            if (length > 0) {
-                const std::wstring entry(text, length);
-                if (missesMarkers(entry))
-                    entries.push_back(entry);
-            }
-            text += length + 1;
-        }
-        FreeEnvironmentStringsW(block);
-    }
-    entries.push_back(std::wstring(LoadExecSkipVariable) + L"1");
-    std::sort(entries.begin(), entries.end(), [](const auto& left, const auto& right) { return _wcsicmp(left.c_str(), right.c_str()) < 0; });
-    std::vector<wchar_t> block;
-    for (const auto& entry : entries) {
-        block.insert(block.end(), entry.begin(), entry.end());
-        block.push_back(0);
-    }
-    block.push_back(0);
-    return block;
-}
-
-int SpawnChild(const char* function, const std::string& guest, PosixSpawnFileActions* const* actions,
-    PosixSpawnAttributes* const* attributes, std::int32_t* processId, char* const* arguments, char* const* environment) {
-    const auto target = ConvertedExecutableTarget(function, guest);
-    if (const std::uint32_t attributes_flags = SpawnAttributeFlags(attributes); attributes_flags != 0) {
-        if ((attributes_flags & ~(SpawnFlagSetSigDef | SpawnFlagSetSigMask)) != 0)
-            NotImplemented_nid_no_patch(("posix_spawn: the attribute flags " + HexFlag(attributes_flags) + " on this host").c_str());
-        if ((attributes_flags & SpawnFlagSetSigMask) != 0) {
-            const auto& mask = (*attributes)->signalMask;
-            if ((mask.bits[0] | mask.bits[1] | mask.bits[2] | mask.bits[3]) != 0)
-                NotImplemented_nid_no_patch("posix_spawn: a non-empty POSIX_SPAWN_SETSIGMASK signal mask on this host");
-        }
-    }
-    ChildStreams streams;
-    const DWORD identifiers[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
-    for (std::size_t index = 0; index < 3; ++index) {
-        const HANDLE source = GetStdHandle(identifiers[index]);
-        if (source == nullptr || source == INVALID_HANDLE_VALUE) continue;
-        streams.handles[index] = DuplicateInheritable(source);
-    }
-    if (actions != nullptr) {
-        for (const auto& action : (*actions)->actions) {
-            const int error = ApplyChildRedirection(streams, action);
-            if (error != 0) return error;
-        }
-    }
-    std::wstring command = L"\"" + target.wstring() + L"\"";
-    for (std::size_t index = 0; arguments[index] != nullptr; ++index)
-        command += L" " + HostExecutable::QuotedArgument(HostExecutable::Wide(arguments[index], "posix_spawn"));
-    if (command.size() >= 32767) throw std::runtime_error("posix_spawn: command line is too long");
-    auto environmentBlock = ChildEnvironment(environment);
-    PROCESS_INFORMATION process{};
-    const BOOL created = [&] {
-        if (streams.handles[0] == INVALID_HANDLE_VALUE && streams.handles[1] == INVALID_HANDLE_VALUE && streams.handles[2] == INVALID_HANDLE_VALUE) {
-            STARTUPINFOW closed{};
-            closed.cb = sizeof(closed);
-            closed.dwFlags = STARTF_USESTDHANDLES;
-            closed.hStdInput = INVALID_HANDLE_VALUE;
-            closed.hStdOutput = INVALID_HANDLE_VALUE;
-            closed.hStdError = INVALID_HANDLE_VALUE;
-            return CreateProcessW(const_cast<wchar_t*>(target.c_str()), command.data(), nullptr, nullptr, FALSE,
-                environmentBlock.empty() ? 0u : CREATE_UNICODE_ENVIRONMENT, environmentBlock.empty() ? nullptr : environmentBlock.data(),
-                nullptr, &closed, &process);
-        }
-        STARTUPINFOEXW startup{};
-        startup.StartupInfo.cb = sizeof(startup);
-        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = streams.handles[0];
-        startup.StartupInfo.hStdOutput = streams.handles[1];
-        startup.StartupInfo.hStdError = streams.handles[2];
-        std::vector<HANDLE> inherited;
-        for (HANDLE handle : streams.handles)
-            if (handle != INVALID_HANDLE_VALUE) inherited.push_back(handle);
-        SIZE_T bytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-        std::vector<std::max_align_t> storage((bytes + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
-        auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if (!InitializeProcThreadAttributeList(list, 1, 0, &bytes) ||
-            !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(), inherited.size() * sizeof(HANDLE), nullptr, nullptr))
-            throw std::system_error(GetLastError(), std::system_category(), "posix_spawn: selecting inherited handles");
-        const std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, void (*)(_PROC_THREAD_ATTRIBUTE_LIST*)> cleanup(list, DeleteProcThreadAttributeList);
-        return CreateProcessW(const_cast<wchar_t*>(target.c_str()), command.data(), nullptr, nullptr, TRUE,
-            EXTENDED_STARTUPINFO_PRESENT | (environmentBlock.empty() ? 0u : CREATE_UNICODE_ENVIRONMENT),
-            environmentBlock.empty() ? nullptr : environmentBlock.data(), nullptr, &startup.StartupInfo, &process);
-    }();
-    if (!created) {
-        const DWORD error = GetLastError();
-        throw std::system_error(error, std::system_category(), "posix_spawn: creating the converted executable");
-    }
-    CloseHandle(process.hThread);
-    RegisterChildProcess_nid_no_patch(process.dwProcessId, static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(process.hProcess)));
-    if (processId != nullptr) *processId = static_cast<std::int32_t>(process.dwProcessId);
-    return 0;
-}
-#else
 int HostSpawnError(int error) {
     return error == 0 ? 0 : GuestErrnoFromHost_nid_no_patch(error);
 }
@@ -504,7 +303,6 @@ int SpawnChild(const char* function, const std::string& guest, PosixSpawnFileAct
     if (usedAttributes != nullptr) posix_spawnattr_destroy(usedAttributes);
     return result;
 }
-#endif
 
 }
 

@@ -18,18 +18,8 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -309,31 +299,16 @@ void TestUnimplementedVirtuals() {
 class ReadOnlyPage {
 public:
     explicit ReadOnlyPage(const void* initial, std::size_t size) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _page = VirtualAlloc(nullptr, _size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(_page != nullptr);
-        std::memcpy(_page, initial, size);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(_page, _size, PAGE_READONLY, &oldProtect) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         _page = mmap(nullptr, _size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(_page != MAP_FAILED);
         std::memcpy(_page, initial, size);
         Require(mprotect(_page, _size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(_page, 0, MEM_RELEASE);
-#else
         munmap(_page, _size);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;
@@ -349,27 +324,15 @@ private:
 class TwoPages {
 public:
     TwoPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _base = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * _size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(_base != nullptr);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         void* mapped = mmap(nullptr, 2 * _size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         _base = static_cast<unsigned char*>(mapped);
-#endif
     }
 
     ~TwoPages() {
-#ifdef _WIN32
-        VirtualFree(_base, 0, MEM_RELEASE);
-#else
         munmap(_base, 2 * _size);
-#endif
     }
 
     TwoPages(const TwoPages&) = delete;
@@ -378,12 +341,7 @@ public:
     unsigned char* Boundary() const { return _base + _size; }
 
     void ProtectSecond(bool readOnly) const {
-#ifdef _WIN32
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(Boundary(), _size, readOnly ? PAGE_READONLY : PAGE_READWRITE, &oldProtect) != 0);
-#else
         Require(mprotect(Boundary(), _size, readOnly ? PROT_READ : PROT_READ | PROT_WRITE) == 0);
-#endif
     }
 
 private:
@@ -429,57 +387,6 @@ void TestInvalid() {
     RequireThrows<std::invalid_argument>([] { _ZN6webrtc17AudioDeviceBufferC1EPNS_16TaskQueueFactoryEb_nid_postfix(nullptr, nullptr, false); });
 }
 
-#ifdef _WIN32
-constexpr std::size_t OwnedBlockBytes = 0x10000;
-unsigned char* ownedBlock = nullptr;
-int armProbes = 0;
-int armedProbes = 0;
-
-bool ArmOwnedBlock() {
-    std::uint64_t word = 0;
-    return GuestArena::GuestArenaArmOwned_nid_no_patch(reinterpret_cast<std::uintptr_t>(ownedBlock), OwnedBlockBytes, &word, 1, 1);
-}
-
-void ProbeArm() {
-    ++armProbes;
-    if (ArmOwnedBlock())
-        ++armedProbes;
-}
-
-void ArmBlock() {
-    Require(ArmOwnedBlock());
-    armProbes = 0;
-    armedProbes = 0;
-}
-
-void TestHeldWrites() {
-    if (!GuestArena::GuestArenaWriteWatched_nid_postfix())
-        return;
-    ownedBlock = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(OwnedBlockBytes, OwnedBlockBytes));
-    Require(ownedBlock != nullptr);
-    GuestArena::GuestArenaCommit_nid_postfix(ownedBlock, OwnedBlockBytes, PAGE_READWRITE, OwnedBlockBytes);
-    auto* const buffer = reinterpret_cast<WebRtcAudioDeviceBuffer*>(ownedBlock + 64);
-    std::memset(buffer, Sentinel, sizeof(*buffer));
-    queue.deletes = 0;
-    nextQueue = reinterpret_cast<WebRtcTaskQueueBase*>(&queue);
-    ArmBlock();
-    createAction = ProbeArm;
-    Construct(buffer, &factory, false);
-    Require(!createAction && armProbes == 1 && armedProbes == 0);
-    Require(buffer->taskQueue == reinterpret_cast<WebRtcTaskQueueBase*>(&queue));
-    const void* const* vtable = nullptr;
-    std::memcpy(&vtable, buffer, sizeof(vtable));
-    ArmBlock();
-    deleteAction = ProbeArm;
-    reinterpret_cast<void(APS5_VABI*)(WebRtcAudioDeviceBuffer*)>(const_cast<void*>(vtable[0]))(buffer);
-    Require(!deleteAction && armProbes == 1 && armedProbes == 0);
-    Require(queue.deletes == 1 && buffer->taskQueue == nullptr);
-    Require(live.empty());
-    GuestArena::GuestArenaReset_nid_postfix(ownedBlock, OwnedBlockBytes);
-    GuestArena::GuestArenaRelease_nid_postfix(ownedBlock, OwnedBlockBytes);
-    ownedBlock = nullptr;
-}
-#endif
 
 }
 
@@ -498,9 +405,6 @@ int main() {
     TestUnimplementedVirtuals();
     TestFactoryProtectingObjectLeavesItUntouched();
     TestInvalid();
-#ifdef _WIN32
-    TestHeldWrites();
-#endif
     std::puts("webrtc::AudioDeviceBuffer constructor tests passed");
     return 0;
 }

@@ -12,12 +12,9 @@
 #include <stdexcept>
 #include <new>
 #include <string>
-#ifndef _WIN32
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifndef _WIN32
 static std::size_t hostAllocationLimit = SIZE_MAX;
 void* operator new(std::size_t bytes) {
     if (bytes > hostAllocationLimit) {
@@ -37,19 +34,13 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
 void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-#endif
 
 template<typename TCall> static void Capped(TCall call) {
-#ifndef _WIN32
     hostAllocationLimit = 1 << 20;
-#endif
     call();
-#ifndef _WIN32
     hostAllocationLimit = SIZE_MAX;
-#endif
 }
 
-#ifndef _WIN32
 class GuardedPage {
 public:
     GuardedPage() {
@@ -67,7 +58,6 @@ private:
     unsigned char* end = nullptr;
     std::size_t bytes = 0;
 };
-#endif
 
 struct TestStack {
     int num;
@@ -511,7 +501,6 @@ static void TestOversizedText() {
         decoded.values[2].data = reinterpret_cast<unsigned char*>(std::uintptr_t {0x10});
         Capped([&] { RejectsPreservingErrno([&] { X509_NAME_get_text_by_NID_nid_postfix(&decoded.name, 13, buffer, INT_MAX); }); });
         Require(BufferHolds(buffer, "", 0));
-#ifndef _WIN32
         GuardedPage page;
         std::memcpy(page.Tail(5), "first", 5);
         decoded.values[2].data = page.Tail(5);
@@ -520,7 +509,6 @@ static void TestOversizedText() {
         decoded.values[2].length = 5;
         Capped([&] { Require(X509_NAME_get_text_by_NID_nid_postfix(&decoded.name, 13, buffer, INT_MAX) == 5); });
         Require(std::memcmp(buffer, "first", 6) == 0);
-#endif
     }
     {
         DecodedName decoded;

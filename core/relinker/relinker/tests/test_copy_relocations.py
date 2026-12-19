@@ -11,7 +11,7 @@ import tempfile
 from test_jmprel_table_bounds import fixture
 
 R_X86_64_COPY = 5
-TARGETS = {(): "linux", ("--lazy-binding",): "lazy", ("--windows",): "windows", ("--macos",): "macos"}
+TARGETS = {(): "linux", ("--lazy-binding",): "lazy", ("--macos",): "macos"}
 ERROR = "Unsupported relocation type 0x5"
 
 CASES = [

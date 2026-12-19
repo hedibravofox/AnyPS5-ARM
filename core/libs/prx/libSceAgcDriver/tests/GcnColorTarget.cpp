@@ -4,14 +4,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/State.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -65,11 +58,7 @@ std::byte* cmaskMemory = nullptr;
 std::byte* fmaskMemory = nullptr;
 
 std::byte* LowMemory(std::size_t bytes) {
-#ifdef _WIN32
-    auto* block = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-    if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-    return block;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     constexpr std::uint32_t ReadWriteProtection = 0x04;
     auto* block = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
     if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, ReadWriteProtection, bytes);

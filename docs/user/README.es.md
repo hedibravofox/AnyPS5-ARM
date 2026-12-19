@@ -2,7 +2,7 @@
 
 # Acerca de
 
-Herramienta para portar ejecutables automáticamente a Linux y Windows.
+Herramienta para portar ejecutables automáticamente a Linux.
 
 La compilación que solo incluye el relinker funciona en macOS, incluido Apple silicon.
 

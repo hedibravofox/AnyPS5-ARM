@@ -13,11 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 
 namespace {
@@ -33,26 +29,14 @@ void Require(bool condition, const char* message) {
 }
 
 std::filesystem::path Root() {
-#ifdef _WIN32
-    std::wstring value(32768, L'\0');
-    const auto length = GetEnvironmentVariableW(L"ANYPS5_LOADEXEC_TEST_ROOT", value.data(), static_cast<DWORD>(value.size()));
-    Require(length > 0 && length < value.size(), "missing fixture directory");
-    value.resize(length);
-    return value;
-#else
     const auto* value = std::getenv("ANYPS5_LOADEXEC_TEST_ROOT");
     Require(value != nullptr, "missing fixture directory");
     return std::filesystem::path(reinterpret_cast<const char8_t*>(value));
-#endif
 }
 
 void RecordPid() {
     std::ofstream file(Root() / "pids.txt", std::ios::app);
-#ifdef _WIN32
-    file << GetCurrentProcessId() << '\n';
-#else
     file << getpid() << '\n';
-#endif
     file.close();
     Require(!file.fail(), "writing the process ID file");
 }
@@ -92,21 +76,10 @@ void Arguments(const std::uintptr_t* block, const std::vector<std::string>& expe
 }
 
 bool Utf8Environment(const char* name, std::string& value) {
-#ifdef _WIN32
-    const std::wstring wideName = std::filesystem::path(name).wstring();
-    std::wstring wide(32768, L'\0');
-    const auto length = GetEnvironmentVariableW(wideName.c_str(), wide.data(), static_cast<DWORD>(wide.size()));
-    if (length == 0 || length >= wide.size()) return false;
-    wide.resize(length);
-    const auto converted = std::filesystem::path(wide).u8string();
-    value.assign(reinterpret_cast<const char*>(converted.data()), converted.size());
-    return true;
-#else
     const auto* found = std::getenv(name);
     if (found == nullptr) return false;
     value = found;
     return true;
-#endif
 }
 
 std::string LoaderEnvironment() {
@@ -157,16 +130,10 @@ extern "C" void APS5_VABI ExecFirst_nid_no_patch(const std::uintptr_t* block) {
     char* const beyond[] = {const_cast<char*>("/app0/picker/second.bin/child"), nullptr};
     Require(execv_nid_postfix("/app0/picker/second.bin/child", beyond) == -1 && *__error_nid_postfix() == 20,
             "a path beyond a regular file rejected with ENOTDIR");
-#ifndef _WIN32
     char* const stripped[] = {const_cast<char*>("/app0/picker/noexec.bin"), nullptr};
     Require(execv_nid_postfix("/app0/picker/noexec.bin", stripped) == -1 && *__error_nid_postfix() == 13,
             "a regular file without execute permission rejected with EACCES");
-#endif
-#ifdef _WIN32
-    const auto second = Root() / L"picker.second.bin.exe";
-#else
     const auto second = Root() / "picker.second.bin.elf";
-#endif
     auto intact = second;
     intact += ".intact";
     std::filesystem::rename(second, intact);
@@ -220,21 +187,9 @@ extern "C" void APS5_VABI ExecFirst_nid_no_patch(const std::uintptr_t* block) {
 
 extern "C" void APS5_VABI ExecSecond_nid_no_patch(const std::uintptr_t* block) {
     Arguments(block, {"/app0/picker/second.bin", "argument with spaces", "quote\"and\\slash\\ Кириллица 東京"});
-#ifdef _WIN32
-    Require(std::filesystem::equivalent(std::filesystem::current_path(), Root()), "secondary inherits the image directory");
-#else
     Require(std::filesystem::equivalent(std::filesystem::current_path(), Root() / "app0" / "working"), "exec keeps the working directory");
-#endif
     Require(Events() == "first\nlaunch\n", "exec replaced the image without running exit handlers");
     const std::vector<std::string> entries{SecondEnvironment()};
-#ifdef _WIN32
-    char value[64]{};
-    Require(GetEnvironmentVariableA("EXEC_SECOND", value, 64) == 6 && value == std::string("stage2"),
-            "execve environment entry reached the replacement");
-    Require(GetEnvironmentVariableA("PATH", value, 64) != 0, "execve keeps the inherited host variables");
-    Require(GetEnvironmentVariableA("ANYPS5_LOADEXEC_PARENT", value, 64) == 0, "parent wait variable was retained");
-    Require(GetEnvironmentVariableA("ANYPS5_LOADEXEC_ARGV_SKIP", value, 64) == 0, "argument marker was retained");
-#else
     extern char** environ;
     Require(environ[0] != nullptr, "replacement environment present");
     for (const auto& entry : entries) {
@@ -248,7 +203,6 @@ extern "C" void APS5_VABI ExecSecond_nid_no_patch(const std::uintptr_t* block) {
         hostPath = hostPath || std::strncmp(environ[index], "PATH=", 5) == 0;
     Require(hostPath, "exec keeps the inherited host variables");
     Require(!cleaned, "secondary inherited old runtime state");
-#endif
     RecordPid();
     Record("second");
     std::fflush(nullptr);

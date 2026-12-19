@@ -9,19 +9,12 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #ifdef __linux__
 #include <fcntl.h>
 #include <unistd.h>
 #include <map>
 #include <iterator>
-#endif
 #endif
 #include <algorithm>
 #include <array>
@@ -82,13 +75,6 @@ class GuestBlock {
 public:
     GuestBlock() {
         Require(Memory::WriteWatched(), "native depth BDA clear requires guest write watching");
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, BlockBytes));
-        Require(block != nullptr, "cannot allocate the native depth BDA clear block");
-        section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, BlockBytes, nullptr);
-        Require(section != nullptr, "cannot create the native depth BDA clear backing");
-        GuestArena::GuestArenaMapDirect_nid_postfix(block, BlockBytes, section, 0, PAGE_READWRITE);
-#else
 #ifdef __linux__
         backing = memfd_create("native-depth-bda-clear", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         Require(backing >= 0, "cannot create the native depth BDA clear backing");
@@ -111,7 +97,6 @@ public:
         sharedBlocks.emplace(aligned, SharedBacking{backing, aligned - begin});
 #endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
-#endif
         Require(Memory::Watched(Address(), BlockBytes), "the native depth BDA clear block is not watched");
         std::memset(block, 0xcd, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -119,19 +104,12 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, BlockBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, BlockBytes);
-        GuestArena::GuestArenaForgetSection_nid_postfix(section);
-        CloseHandle(section);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, BlockBytes);
 #ifdef __linux__
         sharedBlocks.erase(Address());
         close(backing);
 #endif
         munmap(block, BlockBytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -145,9 +123,7 @@ public:
 
 private:
     std::uint8_t* block = nullptr;
-#ifdef _WIN32
-    HANDLE section = nullptr;
-#elif defined(__linux__)
+#if defined(__linux__)
     int backing = -1;
 #endif
 };

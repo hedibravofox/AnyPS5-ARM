@@ -8,68 +8,28 @@
 #include <memory>
 #include <string>
 #include <thread>
-#ifdef _WIN32
-#include <io.h>
-#include <process.h>
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 extern "C" {
-#ifndef SYSLOG_RELOAD_TEST
 extern const char* __progname_nid_postfix;
-#endif
 }
 static void Require(bool value) { if (!value) std::abort(); }
 static void RedirectStderr(int descriptor) {
     std::fflush(stderr);
-#ifdef _WIN32
-    Require(::_dup2(descriptor, ::_fileno(stderr)) == 0);
-#else
     Require(::dup2(descriptor, ::fileno(stderr)) == ::fileno(stderr));
-#endif
 }
-#ifdef SYSLOG_RELOAD_TEST
-using Module = HMODULE;
-static Module LoadKernel(const char* path) { return LoadLibraryW(std::filesystem::path(path).c_str()); }
-static const char** ProgramName(Module module) { return reinterpret_cast<const char**>(GetProcAddress(module, "__progname_nid_postfix")); }
-static void UnloadKernel(Module module) { Require(FreeLibrary(module) != 0); }
-#endif
 
 int main(int argc, char** argv) {
-#ifdef SYSLOG_RELOAD_TEST
-    Require(argc == 2);
-#else
     Require(argc == 1);
-#endif
     auto* captured = TemporaryFile::Open();
     Require(captured != nullptr);
     std::fflush(stderr);
-#ifdef _WIN32
-    const int saved = ::_dup(::_fileno(stderr));
-    const int captureDescriptor = ::_fileno(captured);
-#else
     const int saved = ::dup(::fileno(stderr));
     const int captureDescriptor = ::fileno(captured);
-#endif
     Require(saved >= 0);
     RedirectStderr(captureDescriptor);
-#ifdef SYSLOG_RELOAD_TEST
-    const auto loadKernel = [&] {
-        RedirectStderr(saved);
-        auto module = LoadKernel(argv[1]);
-        RedirectStderr(captureDescriptor);
-        Require(module != nullptr);
-        return module;
-    };
-    syslog_nid_postfix(6, "before kernel load");
-    auto kernel = loadKernel();
-    auto* programName = ProgramName(kernel);
-#else
     auto* programName = &__progname_nid_postfix;
     const char* const originalName = *programName;
-#endif
     Require(programName != nullptr && std::strcmp(*programName, "eboot.bin") == 0);
     syslog_nid_postfix(6, "after kernel load");
     closelog_nid_postfix();
@@ -179,40 +139,14 @@ int main(int argc, char** argv) {
     syslog_nid_postfix(6, "embedded%ctail\n", 0);
     syslog_nid_postfix(6, "after embedded nul");
     closelog_nid_postfix();
-#ifdef SYSLOG_RELOAD_TEST
-    auto transientName = std::make_unique<char[]>(10);
-    std::strcpy(transientName.get(), "transient");
-    *programName = transientName.get();
-    syslog_nid_postfix(6, "before kernel unload");
-    UnloadKernel(kernel);
-    transientName.reset();
-    syslog_nid_postfix(6, "after kernel unload");
-    kernel = loadKernel();
-    programName = ProgramName(kernel);
-    Require(programName != nullptr && std::strcmp(*programName, "eboot.bin") == 0);
-    syslog_nid_postfix(6, "after kernel reload");
-    openlog_nid_postfix("persistent", 0, 0);
-    UnloadKernel(kernel);
-    syslog_nid_postfix(6, "explicit identity survives kernel unload");
-    closelog_nid_postfix();
-    syslog_nid_postfix(6, "close clears explicit identity after unload");
-#else
     *programName = originalName;
-#endif
     RedirectStderr(saved);
-#ifdef _WIN32
-    Require(::_close(saved) == 0);
-#else
     Require(::close(saved) == 0);
-#endif
     Require(afterFirst == 2 && *__error_nid_postfix() == 2);
     std::rewind(captured);
     char text[4096]{};
     const auto length = std::fread(text, 1, sizeof(text) - 1, captured);
     const char* expected =
-#ifdef SYSLOG_RELOAD_TEST
-        "[syslog:14] before kernel load\n"
-#endif
         "[syslog:14] eboot.bin: after kernel load\n"
         "[syslog:14] syslog-test: station radio at 128 kbps\n"
         "[syslog:19] syslog-test: open: No such file or directory, %m kept, 50%\n"
@@ -232,11 +166,7 @@ int main(int argc, char** argv) {
         "[syslog:15] syslog-test: counted 7\n";
     const std::string prefix = expected;
     const std::string pid = std::to_string(
-#ifdef _WIN32
-        ::_getpid()
-#else
         ::getpid()
-#endif
     );
     const std::string configured = "[syslog:134] worker[" + pid + "]: configured default facility\n"
         "[syslog:134] worker[" + pid + "]: null identity keeps tag\n"
@@ -259,16 +189,7 @@ int main(int argc, char** argv) {
         "[syslog:14] replacement: after close and storage release\n"
         "[syslog:14] replacement: embedded\n"
         "[syslog:14] replacement: after embedded nul\n";
-#ifdef SYSLOG_RELOAD_TEST
-    const std::string reload =
-        "[syslog:14] transient: before kernel unload\n"
-        "[syslog:14] after kernel unload\n"
-        "[syslog:14] eboot.bin: after kernel reload\n"
-        "[syslog:14] persistent: explicit identity survives kernel unload\n"
-        "[syslog:14] close clears explicit identity after unload\n";
-#else
     const std::string reload;
-#endif
     if (std::string(text, length) != prefix + configured + fallback + reload) {
         std::fprintf(stderr, "Unexpected syslog output:\n%s", text);
         std::abort();

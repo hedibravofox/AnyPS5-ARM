@@ -7,53 +7,31 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
 class GuardPages {
 public:
     GuardPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 3 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        if (!memory) std::abort();
-#else
         const long size = sysconf(_SC_PAGESIZE);
         if (size <= 0) std::abort();
         page = static_cast<std::size_t>(size);
         memory = static_cast<char*>(mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         if (memory == MAP_FAILED) std::abort();
-#endif
     }
 
     ~GuardPages() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 3 * page);
-#endif
     }
 
     GuardPages(const GuardPages&) = delete;
     GuardPages& operator=(const GuardPages&) = delete;
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        if (VirtualProtect(memory + page, page, PAGE_READONLY, &previous) == 0) std::abort();
-        if (VirtualProtect(memory + 2 * page, page, PAGE_NOACCESS, &previous) == 0) std::abort();
-#else
         if (mprotect(memory + page, page, PROT_READ) != 0) std::abort();
         if (mprotect(memory + 2 * page, page, PROT_NONE) != 0) std::abort();
-#endif
     }
 
     char* ReadWrite() const { return memory; }

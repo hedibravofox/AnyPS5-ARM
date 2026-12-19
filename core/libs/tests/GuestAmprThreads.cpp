@@ -21,10 +21,8 @@
 #include <string>
 #include <thread>
 #include <typeinfo>
-#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 struct PadTarget {
     std::atomic<int>* order;
@@ -192,22 +190,6 @@ static void TestThreadSleep() {
     Require(_Thrd_sleep_nid_postfix(&negative, nullptr) == 0);
     Require(RealtimeNanos() >= borrowed.sec * NanosPerSecond + borrowed.nsec);
 
-#ifdef _WIN32
-    for (const auto duration : {100000LL, 2000000LL}) {
-        std::array<std::chrono::nanoseconds, 31> samples{};
-        for (auto& sample : samples) {
-            const auto start = std::chrono::steady_clock::now();
-            const auto shortTarget = XtimeAfter(duration);
-            Require(_Thrd_sleep_nid_postfix(&shortTarget, nullptr) == ThrdSuccess);
-            sample = std::chrono::steady_clock::now() - start;
-            Require(RealtimeNanos() >= shortTarget.sec * NanosPerSecond + shortTarget.nsec);
-        }
-        std::sort(samples.begin(), samples.end());
-        const auto median = samples[samples.size() / 2];
-        std::fprintf(stderr, "_Thrd_sleep(%lld ns) median: %lld ns\n", duration, static_cast<long long>(median.count()));
-        Require(median < std::chrono::milliseconds(12));
-    }
-#endif
 
     bool rejected = false;
     try {
@@ -578,7 +560,6 @@ static void* APS5_VABI DestroyPad(void* arg) {
     return nullptr;
 }
 
-#ifndef _WIN32
 static void APS5_VABI ExitWithSystemErrorCode() {
     const auto* type = __cxa_current_exception_type_nid_postfix();
     const auto* error = static_cast<const GuestSystemError*>(__cxa_current_primary_exception_nid_postfix());
@@ -617,7 +598,6 @@ static void TestCallUnexpected() {
     }) == 42);
     Require(TerminateExitCode(ExitWithCaughtType, [] { __cxa_call_unexpected_nid_postfix(nullptr); }) == 43);
 }
-#endif
 
 static void TestPadErrors() {
     Require(Throws<std::invalid_argument>([] { _ZNSt4_PadC2Ev_nid_postfix(nullptr); }));
@@ -632,9 +612,7 @@ static void TestPadErrors() {
     ConstructPad(pad, order, destroyed, 0, 0);
     Require(Throws<std::invalid_argument>([&] { _ZNSt4_Pad7_LaunchEPP7pthread_nid_postfix(&pad, nullptr); }));
     Require(!pad.started && order.load() == 0);
-#ifndef _WIN32
     Require(TerminateExitCode(ExitWithSystemErrorCode, [&] { _ZNSt4_Pad8_ReleaseEv_nid_postfix(&pad); }) == GuestEbusy);
-#endif
     Require(!pad.started);
 
     ForeignDestroy context{&pad, false};
@@ -660,8 +638,6 @@ int main() {
     TestThreadSleep();
     TestSpinLock();
     TestWcstombs();
-#ifndef _WIN32
     TestCallUnexpected();
-#endif
     return 0;
 }

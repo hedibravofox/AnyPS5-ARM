@@ -12,14 +12,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <thread>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -68,11 +61,7 @@ using ChangeModeFn = int (APS5_VABI*)(int, std::uint32_t);
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libSceNpScoreRanking.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceNpScoreRanking\n", name);
         std::abort();
@@ -165,45 +154,20 @@ void CheckRequests() {
         constexpr std::size_t kArenaBytes = 0x10000;
         auto* const mapped = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(kArenaBytes, kArenaBytes));
         Require(mapped != nullptr, "sceNpScoreWaitAsync", "allocating guest arena watch page failed");
-#ifdef _WIN32
-        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kArenaBytes, nullptr);
-        Require(section != nullptr, "sceNpScoreWaitAsync", "creating guest arena section failed");
-        GuestArena::GuestArenaMap_nid_postfix(mapped, kArenaBytes, section, 0, PAGE_READWRITE);
-        CloseHandle(section);
-        const bool watchedWrites = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         GuestArena::GuestArenaCommit_nid_postfix(mapped, kArenaBytes, 0x04, kArenaBytes);
         const bool watchedWrites = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapped, kArenaBytes);
         }
-#endif
         const auto collectDirty = [&]() -> bool {
             if (!watchedWrites) {
                 return true;
             }
-#ifdef _WIN32
-            bool any = false;
-            for (;;) {
-                std::array<void*, 64> pages{};
-                std::size_t count = pages.size();
-                Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes, pages.data(), &count, true),
-                        "sceNpScoreWaitAsync", "collecting guest arena writes failed");
-                if (count != 0) {
-                    any = true;
-                }
-                if (count < pages.size()) {
-                    break;
-                }
-            }
-            return any;
-#else
             bool dirty = false;
             Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes,
                 [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty),
                 "sceNpScoreWaitAsync", "collecting write-watched pages failed");
             return dirty;
-#endif
         };
         const auto armWatch = [&](void* target) {
             if (!watchedWrites) {
@@ -211,13 +175,7 @@ void CheckRequests() {
             }
             static_cast<void>(collectDirty());
             Require(!collectDirty(), "sceNpScoreWaitAsync", "write-watched page was still dirty");
-#ifdef _WIN32
-            MEMORY_BASIC_INFORMATION mbi{};
-            Require(VirtualQuery(target, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY,
-                    "sceNpScoreWaitAsync", "write-watched page was not armed PAGE_READONLY");
-#else
             static_cast<void>(target);
-#endif
         };
         auto* const watched = reinterpret_cast<int*>(mapped);
         req = NewRequest();
@@ -247,11 +205,9 @@ void CheckRequests() {
         Require(errno == 71, "sceNpScoreWaitAsync", "errno was mutated on read-only wait");
         GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(mapped), kArenaBytes, 0x04);
         sceNpScoreDeleteRequest(req);
-#ifndef _WIN32
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapped, kArenaBytes);
         }
-#endif
         GuestArena::GuestArenaReset_nid_postfix(mapped, kArenaBytes);
         GuestArena::GuestArenaRelease_nid_postfix(mapped, kArenaBytes);
     }

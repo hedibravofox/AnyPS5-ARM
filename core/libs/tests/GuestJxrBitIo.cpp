@@ -14,14 +14,7 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 extern "C" std::uint32_t JxrBitIoReference_nid_no_patch(int operation, void* state, std::uint32_t value, std::uint32_t bits);
 
@@ -344,20 +337,12 @@ void RunAttachReadEdges() {
     Jxr::Stream stream{};
     RequireInvalidArgument([&] { attachISRead_nid_postfix(&io, &stream, nullptr); }, "attach read rejects a missing callback");
     RequireInvalidArgument([] { attachISRead_nid_postfix(nullptr, nullptr, nullptr); }, "attach read rejects null state and stream");
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
-#else
     void* page = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-#endif
     Require(page != nullptr && page != reinterpret_cast<void*>(-1), "cannot map an unwritable bit state");
     auto* const unwritable = static_cast<std::uint8_t*>(page) + 64;
     stream.getPosition = &UnwritableGetPosition;
     RequireInvalidArgument([&] { attachISRead_nid_postfix(reinterpret_cast<Jxr::BitIo*>(unwritable), &stream, nullptr); }, "attach read rejects an unwritable bit state");
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, 4096);
-#endif
 }
 
 Jxr::BitIo* attachingIo = nullptr;
@@ -528,24 +513,15 @@ class NoAccessPage {
 
 public:
     NoAccessPage() {
-#ifdef _WIN32
-        page = VirtualAlloc(nullptr, Size, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
-        Require(page != nullptr, "allocate the no-access page");
-#else
         page = mmap(nullptr, Size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED, "allocate the no-access page");
-#endif
         std::array<std::byte, sizeof(Jxr::BitIo)> probe{};
         Require(!GuestCopyIn_nid_no_patch(probe.data(), page, probe.size()), "qualify the no-access page");
     }
     NoAccessPage(const NoAccessPage&) = delete;
     NoAccessPage& operator=(const NoAccessPage&) = delete;
     ~NoAccessPage() {
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, Size);
-#endif
     }
     template<typename T>
     T* As() const {

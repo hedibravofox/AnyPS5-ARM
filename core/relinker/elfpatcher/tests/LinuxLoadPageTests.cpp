@@ -153,7 +153,7 @@ void ZeroFillBelowTheNextSegment() {
         Load(0x1000, 0x1000, 0x100, 0x1c20, 6),
         Load(0x1c20, 0x2c20, 0x3e0, 0x3e0, 0),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "bss sharing a page with the next segment");
 }
 
@@ -167,7 +167,7 @@ void DataAndZeroFillBelowTheNextSegment() {
         Load(0x1000, 0x1000, 0x1400, 0x1c20, 6),
         Load(0x2c20, 0x2c20, 0x3e0, 0x3e0, 0),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "data and bss sharing a page with the next segment");
 }
 
@@ -180,7 +180,7 @@ void ZeroFileBytesStayInPlace() {
         Load(0x1000, 0x1000, 0x100, 0x1c20, 6),
         Load(0x2c20, 0x2c20, 0x3e0, 0x3e0, 0),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "zero bytes below the next segment");
     Require(OutputOffset(output, 0x2c20) == 0x2c20, "a segment whose page already reads right was moved");
 }
@@ -193,7 +193,7 @@ void EmptyLoadInsideSharedPagePreservesAlignment() {
         Load(0x1000, 0x2000, 0x800, 0x800, 6),
         Load(0x1800, 0x2800, 0, 0x800, 6, 0x8000),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "mid-page zero-file-size segment with a large alignment");
     Require(OutputOffset(output, 0x2800) != 0x1800, "mid-page zero-file-size segment was not moved");
     Require(OutputAlignment(output, 0x2800) == kPage, "moved zero-file-size segment retained its large alignment");
@@ -209,7 +209,7 @@ void DataBelowASegmentWithoutFileBytes() {
         Load(0x1000, 0x1000, 0x800, 0x800, 6),
         Load(0x1800, 0x1800, 0, 0x1000, 6),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "data in the first page of a segment without file bytes");
 }
 
@@ -221,7 +221,7 @@ void ZeroFillBelowASegmentWithoutFileBytes() {
         Load(0x1000, 0x1000, 0, 0x800, 6),
         Load(0x1800, 0x1800, 0, 0x1000, 6),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "bss in the first page of a segment without file bytes");
 }
 
@@ -234,7 +234,7 @@ void IncongruentSegmentWithoutFileBytes() {
         Load(0x1000, 0x1000, 0x800, 0x800, 6),
         Load(0x2010, 0x1800, 0, 0x1000, 6),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "segment without file bytes whose offset differs within its page");
 }
 
@@ -245,7 +245,7 @@ void ZeroPageBelowASegmentWithoutFileBytesStaysInPlace() {
         Load(0x1000, 0x1000, 0x800, 0x800, 6),
         Load(0x1800, 0x1800, 0, 0x1000, 6),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "zero bytes below a segment without file bytes");
     Require(OutputOffset(output, 0x1800) == 0x1800, "a segment without file bytes whose page already reads right was moved");
 }
@@ -273,7 +273,7 @@ void TrampolineDisplacementAcrossInt64Max() {
     site.OriginalBytes = insertq;
     site.Body = {0xE9, 0x00, 0x00, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0xC3};
     site.ReturnBranchOffset = 0;
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {site});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {site});
     const Bytes tail(site.Body.begin() + site.ReturnBranchOffset + kJmpRel32.Size, site.Body.end());
     const auto tailStart = std::search(output.begin(), output.end(), tail.begin(), tail.end());
     Require(tailStart != output.end(), "the trampoline body is missing from the output");
@@ -306,7 +306,7 @@ void TrampolineDisplacementBeyondInt64Range() {
     site.ReturnBranchOffset = 0;
     bool threw = false;
     try {
-        (void)Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {site});
+        (void)Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {site});
     } catch (const Domain::RelinkerException& error) {
         threw = std::string(error.what()).find("rel32") != std::string::npos;
     }
@@ -321,7 +321,7 @@ void IncongruentSegmentAtPageStart() {
         Load(0x400, 0x400, 0x10, 0x10, 5),
         Load(0x1010, 0x1000, 0x100, 0x100, 6),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "segment at a page start with an offset inside a page");
 }
 
@@ -335,7 +335,7 @@ void IncongruentSegmentInsideASharedPage() {
         Load(0x1000, 0x1000, 0x100, 0x220, 6),
         Load(0x1210, 0x1220, 0x100, 0x100, 4),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "segment in a shared page with an offset at another place in its page");
 }
 
@@ -346,7 +346,7 @@ void IncongruentOffsetBelowThePagePrefix() {
         Load(0x400, 0x400, 0x10, 0x10, 5),
         Load(0x100, 0x2300, 0x80, 0x80, 4),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "segment whose offset lies below its page prefix");
 }
 
@@ -359,7 +359,7 @@ void LargeAlignmentMovesToThePage() {
             Load(0x400, 0x400, 0x10, 0x10, 5),
             Load(0x1010, 0x1000, 0x100, 0x100, 6, alignment),
         };
-        const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+        const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
         Require(output.size() <= source.size() + 3 * kPage, "output grew to " + std::to_string(output.size()) + " bytes for alignment " + std::to_string(alignment));
         RequireImage(output, source, headers, "incongruent segment with a large alignment");
         Require(OutputAlignment(output, 0x1000) == kPage, "moved segment declares an alignment its offset does not honour");
@@ -377,7 +377,7 @@ void LargeAlignmentOnASharedPage() {
         Load(0x1000, 0x1000, 0x100, 0x1c20, 6),
         Load(0x1c20, 0x2c20, 0x3e0, 0x3e0, 0, std::uint64_t{0x80000000}),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     Require(output.size() <= source.size() + 3 * kPage, "output grew to " + std::to_string(output.size()) + " bytes on the shared page path");
     RequireImage(output, source, headers, "shared page with a large alignment");
     Require(OutputAlignment(output, 0x2c20) == kPage, "moved segment declares an alignment its offset does not honour");
@@ -394,7 +394,7 @@ void CongruentLargeAlignmentOnASharedPage() {
         Load(0x1000, 0x1000, 0x100, 0x4c20, 6),
         Load(0x1c20, 0x5c20, 0x3e0, 0x3e0, 4, 0x4000),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     Require(output.size() <= source.size() + 3 * kPage, "output grew to " + std::to_string(output.size()) + " bytes for a congruent alignment");
     RequireImage(output, source, headers, "congruent segment with a large alignment on a shared page");
     Require(OutputOffset(output, 0x5c20) != 0x1c20 && OutputOffset(output, 0x5c20) % kPage == 0xc20, "a segment whose page reads other bytes was not moved to a page-congruent offset");
@@ -403,7 +403,7 @@ void CongruentLargeAlignmentOnASharedPage() {
     const auto loads = OutputLoads(output);
     const auto headerBlock = std::find_if(loads.begin(), loads.end(), [](const Domain::ProgramHeader& load) { return load.Offset == 0; });
     Require(headerBlock != loads.end() && headerBlock->Alignment == 0x4000 && headerBlock->MappedAddress % 0x4000 == 0, "the header block does not carry the moved segment's alignment");
-    const auto fixed = Patcher(0x400000).Patch(source, headers, {}, 0, "$ORIGIN/libs", false, false, {});
+    const auto fixed = Patcher(0x400000).Patch(source, headers, {}, 0, "$ORIGIN/libs", false, {});
     Require(MaximumAlignment(fixed) == 0x4000, "the largest PT_LOAD alignment at a fixed base fell to " + std::to_string(MaximumAlignment(fixed)));
 }
 
@@ -414,19 +414,19 @@ void RepairsIncongruentLargeAlignmentAtPageStart() {
         Load(0x400, 0x400, 0x10, 0x10, 5),
         Load(0x1000, 0x5000, 0x100, 0x100, 6, 0x8000),
     };
-    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto output = Patcher().Patch(source, headers, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(output, source, headers, "page-aligned segment with an incongruent large alignment");
     Require(OutputOffset(output, 0x5000) != 0x1000, "segment with an incongruent large alignment was not moved");
     Require(OutputAlignment(output, 0x5000) == kPage, "repaired segment still declares an incongruent large alignment");
     Require(MaximumAlignment(output) == 0x8000, "the original base alignment was not preserved");
-    const auto fixed = Patcher(0x400000).Patch(source, headers, {}, 0, "$ORIGIN/libs", false, false, {});
+    const auto fixed = Patcher(0x400000).Patch(source, headers, {}, 0, "$ORIGIN/libs", false, {});
     Require(MaximumAlignment(fixed) == 0x8000, "the original base alignment was not preserved at a fixed base");
 
     const std::vector<Domain::ProgramHeader> bssHeaders{
         Load(0x400, 0x400, 0x10, 0x10, 5),
         Load(0x1000, 0x5000, 0, 0x100, 6, 0x8000),
     };
-    const auto bssOutput = Patcher().Patch(source, bssHeaders, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto bssOutput = Patcher().Patch(source, bssHeaders, {}, 0, "$ORIGIN/libs", true, {});
     RequireImage(bssOutput, source, bssHeaders, "zero-file-size segment with an incongruent large alignment");
     Require(OutputAlignment(bssOutput, 0x5000) == kPage, "zero-file-size segment still declares an incongruent large alignment");
     Require(MaximumAlignment(bssOutput) == 0x8000, "zero-file-size segment lost the original base alignment");
@@ -435,7 +435,7 @@ void RepairsIncongruentLargeAlignmentAtPageStart() {
         Load(0x400, 0x400, 0x10, 0x10, 5),
         Load(0x1100, 0x5000, 0, 0x100, 6, 0x8000),
     };
-    const auto unalignedBssOutput = Patcher().Patch(source, unalignedBssHeaders, {}, 0, "$ORIGIN/libs", true, false, {});
+    const auto unalignedBssOutput = Patcher().Patch(source, unalignedBssHeaders, {}, 0, "$ORIGIN/libs", true, {});
     Require(OutputAlignment(unalignedBssOutput, 0x5000) == 1, "zero-file-size segment with a page-incongruent offset retained an invalid alignment");
     Require(MaximumAlignment(unalignedBssOutput) == 0x8000, "page-incongruent zero-file-size segment lost the original base alignment");
 }
@@ -450,7 +450,7 @@ void LargeAlignmentAtAFixedBaseIsRefused() {
         };
         std::string message;
         try {
-            Patcher(0x400000).Patch(source, headers, {}, 0, "$ORIGIN/libs", false, false, {});
+            Patcher(0x400000).Patch(source, headers, {}, 0, "$ORIGIN/libs", false, {});
         } catch (const std::exception& error) {
             message = error.what();
         }

@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
@@ -58,10 +51,6 @@ constexpr std::uint32_t Second = 0x9abcdef0u;
 class GuestBlock {
 public:
     explicit GuestBlock(bool watched, std::size_t reserved = BlockBytes) : watched(watched), reserved(reserved) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(reserved, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, reserved + alignment, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -76,7 +65,6 @@ public:
             }
             if (block != nullptr && watched) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
         }
-#endif
         Require(block != nullptr, "upload cache: cannot allocate the guest block");
         Require(!watched || AgcDriver::GuestMemory::Watched(Address(), BlockBytes), "upload cache: the guest block is not write-watched");
         std::fill(reinterpret_cast<std::uint32_t*>(block), reinterpret_cast<std::uint32_t*>(block + BlockBytes), Initial);
@@ -86,13 +74,8 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, BlockBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, reserved);
-#else
         munmap(block, reserved);
         if (watched) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, BlockBytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -183,20 +166,11 @@ void ReplaySparseLayout(const AgcDriver::Graphics::Context& context, const Spars
         Require(offset >= size && bytes && offset % page == 0 && bytes % page == 0 && offset <= SIZE_MAX - bytes, "invalid sparse replay layout");
         size = offset + bytes;
     }
-#ifdef _WIN32
-    auto* data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS));
-    Require(data != nullptr, "sparse replay reservation failed");
-#else
     auto* data = static_cast<std::uint8_t*>(mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(data != MAP_FAILED, "sparse replay reservation failed");
-#endif
     const auto address = reinterpret_cast<std::uintptr_t>(data);
     for (const auto& [offset, bytes] : pieces) {
-#ifdef _WIN32
-        Require(VirtualAlloc(data + offset, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr, "sparse replay commit failed");
-#else
         Require(mprotect(data + offset, bytes, PROT_READ | PROT_WRITE) == 0, "sparse replay commit failed");
-#endif
         std::memset(data + offset, 0x5a, bytes);
         GuestAllocations::Mutation().Add(data + offset, bytes, true, true, true);
     }
@@ -277,11 +251,7 @@ void ReplaySparseLayout(const AgcDriver::Graphics::Context& context, const Spars
         std::printf("overlapping sparse replay: %zu bytes, %zu pieces, median %.3f ms, shared %u of 16\n", size, pieces.size(), (overlapping[7] + overlapping[8]) / 2, shared);
     }
     GuestAllocations::Mutation().Unmap(data, pieces.front().second, [&](const void*, std::size_t bytes, const void*, bool) {
-#ifdef _WIN32
-        Require(VirtualFree(data, bytes, MEM_DECOMMIT) != 0, "sparse replay decommit failed");
-#else
         Require(munmap(data, bytes) == 0, "sparse replay unmap failed");
-#endif
     });
     {
         GuestBufferMemory changedLayout(context);
@@ -289,23 +259,14 @@ void ReplaySparseLayout(const AgcDriver::Graphics::Context& context, const Spars
         verify(changedLayout, true, 0);
     }
     for (std::size_t i = 1; i < pieces.size(); ++i) GuestAllocations::Mutation().Remove(data + pieces[i].first);
-#ifdef _WIN32
-    VirtualFree(data, 0, MEM_RELEASE);
-#else
     munmap(data + pieces.front().second, size - pieces.front().second);
-#endif
 }
 
 void SparsePendingWrite(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::Context& context) {
     constexpr std::size_t page = 65536;
     GuestBlock block(true);
     GuestAllocations::Mutation().Protect(block.Data() + 4 * page, page, false, false, false, [&] {
-#ifdef _WIN32
-        DWORD prior = 0;
-        Require(VirtualProtect(block.Data() + 4 * page, page, PAGE_NOACCESS, &prior) != 0, "cannot protect sparse flush test gap");
-#else
         Require(mprotect(block.Data() + 4 * page, page, PROT_NONE) == 0, "cannot protect sparse flush test gap");
-#endif
     });
     AgcDriver::GuestMemory::Unwatch(block.Address() + 5 * page, page);
     Require(AgcDriver::GuestMemory::Watched(block.Address(), ImageBytes) && !AgcDriver::GuestMemory::Watched(block.Address() + 5 * page, page), "sparse flush fixture requires mixed write tracking");
@@ -369,12 +330,7 @@ void CheckSparseAddressReads(const AgcDriver::Graphics::Context& context) {
     constexpr std::size_t page = 65536;
     auto* gap = block.Data() + page;
     GuestAllocations::Mutation().Protect(gap, page, false, false, false, [&] {
-#ifdef _WIN32
-        DWORD prior = 0;
-        Require(VirtualProtect(gap, page, PAGE_NOACCESS, &prior) != 0, "cannot protect sparse address gap");
-#else
         Require(mprotect(gap, page, PROT_NONE) == 0, "cannot protect sparse address gap");
-#endif
     });
     GuestBufferMemory original(context), equal(context), changed(context), writer(context);
     const auto first = upload(original, false);
@@ -393,13 +349,8 @@ void CheckSparseAddressReads(const AgcDriver::Graphics::Context& context) {
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_NO_LEASE_MIRROR", "1");
-        _putenv_s("APS5_COMPARE_SPARSE_UPLOADS", "1");
-#else
         setenv("APS5_NO_LEASE_MIRROR", "1", 1);
         setenv("APS5_COMPARE_SPARSE_UPLOADS", "1", 1);
-#endif
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const bool watched = AgcDriver::GuestMemory::WriteWatched();

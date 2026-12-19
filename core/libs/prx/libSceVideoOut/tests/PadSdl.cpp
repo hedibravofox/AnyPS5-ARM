@@ -480,13 +480,8 @@ int main() {
         std::ofstream config(configPath);
         Require(config.good());
     }
-#ifdef _WIN32
-    Require(_wputenv_s(L"APS5_PAD_INPUT_FILE", commandPath.c_str()) == 0);
-    Require(_wputenv_s(L"ANYPS5_INPUT_CONFIG", configPath.c_str()) == 0);
-#else
     Require(setenv("APS5_PAD_INPUT_FILE", commandPath.string().c_str(), 1) == 0);
     Require(setenv("ANYPS5_INPUT_CONFIG", configPath.string().c_str(), 1) == 0);
-#endif
 
     const auto controllerSubsystemLive = [] { return (SDL_WasInit(SDL_INIT_GAMECONTROLLER) & SDL_INIT_GAMECONTROLLER) != 0; };
     Require(!controllerSubsystemLive());
@@ -529,11 +524,7 @@ int main() {
         "ANYPS5_PAD_PLAYER_3_SERIAL", "ANYPS5_PAD_PLAYER_4_SERIAL"};
     for (std::size_t slot = 0; slot < serialVariables.size(); ++slot) {
         const char* value = slot == 1 ? "reserved-test-serial" : "";
-#ifdef _WIN32
-        Require(_putenv_s(serialVariables[slot], value) == 0);
-#else
         Require(setenv(serialVariables[slot], value, 1) == 0);
-#endif
     }
 
     {

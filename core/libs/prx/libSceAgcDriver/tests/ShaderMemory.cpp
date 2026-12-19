@@ -64,17 +64,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -3989,9 +3979,7 @@ std::uint32_t* AllocateWatchedTable(std::size_t bytes) {
     auto* heap = static_cast<std::uint32_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
     require(heap != nullptr, "table snapshot reuse: cannot allocate the table in the guest arena");
     GuestArena::GuestArenaCommit_nid_postfix(heap, bytes, 0x04u, bytes);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(heap, bytes);
-#endif
     return heap;
 }
 
@@ -4001,10 +3989,6 @@ AgcDriver::ShaderMemory::PendingWrite NoPendingSpan(std::uint64_t, std::size_t, 
 
 void ProtectTablePage(std::uintptr_t page, std::uint32_t protection) {
     GuestArena::GuestArenaSetProtection_nid_postfix(page, 4096u, protection);
-#ifdef _WIN32
-    DWORD previous = 0;
-    require(VirtualProtect(reinterpret_cast<void*>(page), 4096u, protection, &previous) != 0, "table snapshot reuse: cannot protect a table page");
-#endif
     GuestAllocations::GuestAllocationsInvalidate_nid_postfix(page, 4096u);
 }
 
@@ -5519,12 +5503,8 @@ void verifyImageTables() {
     FillTableSrt(guest, heap.data(), 32u, 4u);
 
     void* reserved = nullptr;
-#ifdef _WIN32
-    reserved = VirtualAlloc(nullptr, 4096, MEM_RESERVE, PAGE_NOACCESS);
-#else
     reserved = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) reserved = nullptr;
-#endif
     require(reserved != nullptr, "image tables: cannot reserve an inaccessible page");
     FillTableSrt(guest, reserved, 32u, 4u);
     const auto unmapped = CompileTable(TableRequest(TableWholeCode, userData));
@@ -5532,11 +5512,7 @@ void verifyImageTables() {
     require(unmappedCodes.size() == 4u && std::all_of(unmappedCodes.begin(), unmappedCodes.end(), [](std::uint32_t code) { return code == Abi::PoisonCode(static_cast<std::uint32_t>(Abi::PoisonReason::Unmapped)); }), "image tables: an unmapped table is not Unmapped poison");
     const auto unmappedRange = std::any_of(unmapped.regions.begin(), unmapped.regions.end(), [&](const MemoryRegion& region) { const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reserved)); return region.guestAddress < address + 4096u && address < region.guestAddress + region.bytes.size(); });
     require(!unmappedRange, "image tables: an unmapped record was read");
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     munmap(reserved, 4096);
-#endif
     FillTableSrt(guest, heap.data(), 32u, 4u);
 
     alignas(4096) static std::array<std::array<std::uint32_t, 8>, 70000> capped{};
@@ -6436,13 +6412,8 @@ void verifyPointerImageTable() {
     constexpr std::size_t Reserved = 0x400000;
     static TableTexture textures[2];
     void* block = nullptr;
-#ifdef _WIN32
-    block = VirtualAlloc(nullptr, Reserved, MEM_RESERVE, PAGE_NOACCESS);
-    require(block != nullptr && VirtualAlloc(block, Committed, MEM_COMMIT, PAGE_READWRITE) == block, "pointer image table: cannot map the root");
-#else
     block = mmap(nullptr, Reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     require(block != MAP_FAILED && mprotect(block, Committed, PROT_READ | PROT_WRITE) == 0, "pointer image table: cannot map the root");
-#endif
     auto* root = static_cast<std::uint32_t*>(block);
     const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(root));
     static std::array<std::uint32_t, 8> keys{};
@@ -6593,11 +6564,7 @@ void verifyPointerImageTable() {
     require(phiTable.capture->snapshot.tables.tables.at(0).codes == snapshot.codes, "pointer image table: a pointer read through a phi captured different records");
 
     keys = {};
-#ifdef _WIN32
-    VirtualFree(block, 0, MEM_RELEASE);
-#else
     munmap(block, Reserved);
-#endif
 }
 
 void verifyPointerTableOffsetCarry() {
@@ -6609,13 +6576,8 @@ void verifyPointerTableOffsetCarry() {
     constexpr std::uint64_t Reserved = High + HighBytes;
     static TableTexture textures[2];
     void* block = nullptr;
-#ifdef _WIN32
-    block = VirtualAlloc(nullptr, static_cast<SIZE_T>(Reserved), MEM_RESERVE, PAGE_NOACCESS);
-    require(block != nullptr && VirtualAlloc(block, Low, MEM_COMMIT, PAGE_READWRITE) == block && VirtualAlloc(static_cast<std::byte*>(block) + High, HighBytes, MEM_COMMIT, PAGE_READWRITE) == static_cast<std::byte*>(block) + High, "pointer table offset carry: cannot map the root");
-#else
     block = mmap(nullptr, Reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     require(block != MAP_FAILED && mprotect(block, Low, PROT_READ | PROT_WRITE) == 0 && mprotect(static_cast<std::byte*>(block) + High, HighBytes, PROT_READ | PROT_WRITE) == 0, "pointer table offset carry: cannot map the root");
-#endif
     auto* root = static_cast<std::uint32_t*>(block);
     const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(root));
     static std::array<std::uint32_t, 8> keys{};
@@ -6644,11 +6606,7 @@ void verifyPointerTableOffsetCarry() {
     require(snapshot.keys == 256u && snapshot.codes[7] == Abi::PoisonCode(static_cast<std::uint32_t>(Abi::PoisonReason::OffsetCarry)), "pointer table offset carry: the record whose second load wraps past 32 bits is not OffsetCarry poison");
     require((snapshot.codes[6] & Abi::PoisonFlag) == 0u && (snapshot.codes[8] & Abi::PoisonFlag) == 0u && snapshot.words.at(snapshot.codes[6]).dwords[0] == root[0x100000010ull / 4u] && snapshot.words.at(snapshot.codes[8]).dwords[0] == root[0x50u / 4u] && root[0x100000010ull / 4u] != root[0x50u / 4u], "pointer table offset carry: the records on either side of the carry were not resolved");
     require(!TableTouched(compiled.regions, root + 0x100000030ull / 4u, 0x20u), "pointer table offset carry: the record whose second load wraps was read");
-#ifdef _WIN32
-    VirtualFree(block, 0, MEM_RELEASE);
-#else
     munmap(block, Reserved);
-#endif
 }
 
 void verifySelectedRecordFallbacks() {
@@ -6688,12 +6646,8 @@ void verifySelectedRecordFallbacks() {
     guest.srt[16] = 2u;
 
     void* reserved = nullptr;
-#ifdef _WIN32
-    reserved = VirtualAlloc(nullptr, 4096, MEM_RESERVE, PAGE_NOACCESS);
-#else
     reserved = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) reserved = nullptr;
-#endif
     require(reserved != nullptr, "selected record fallbacks: cannot reserve an inaccessible page");
     FillTableSrt(guest, reserved, 32u, 4u);
     const auto unmapped = CompileTable(request);
@@ -6719,11 +6673,7 @@ void verifySelectedRecordFallbacks() {
     const auto& lostTable = lost.capture->snapshot.tables.tables.at(0);
     require(lostTable.keys == 0u && lostTable.fault == Abi::PoisonCode(static_cast<std::uint32_t>(Abi::PoisonReason::Unmapped)) && lost.result->imageTableFaults != 0u && lost.result->variantId == loaded.result->variantId, "selected record fallbacks: a key that cannot be read did not fault its table");
     std::copy(materials.begin(), materials.end(), guest.srt.begin() + 8);
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     munmap(reserved, 4096);
-#endif
 
     auto writtenKey = loadedKey;
     const auto store = std::find(writtenKey.begin(), writtenKey.end(), 0x80070000u);
@@ -11989,12 +11939,8 @@ void verifyGuardedDirectRoot() {
     using namespace ShaderRecompiler;
     constexpr std::size_t Reserved = 0x10000;
     void* reserved = nullptr;
-#ifdef _WIN32
-    reserved = VirtualAlloc(nullptr, Reserved, MEM_RESERVE, PAGE_NOACCESS);
-#else
     reserved = mmap(nullptr, Reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) reserved = nullptr;
-#endif
     require(reserved != nullptr, "guarded direct root: cannot reserve an inaccessible range");
     const auto unmapped = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reserved));
     alignas(256) static std::array<std::uint32_t, 64> output{};
@@ -12133,23 +12079,15 @@ void verifyGuardedDirectRoot() {
     static_cast<void>(ValidateAndOptimizeSpirv(skippedResult->spirv, branch.request.target.vulkanVersion, branch.request.target.spirvVersion));
 #endif
     std::cout << "guarded direct root: inaccessible skipped load passed\n";
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     munmap(reserved, Reserved);
-#endif
 }
 
 void verifyGuardedNullPointers() {
     using namespace ShaderRecompiler;
     constexpr std::size_t Reserved = 0x10000;
     void* reserved = nullptr;
-#ifdef _WIN32
-    reserved = VirtualAlloc(nullptr, Reserved, MEM_RESERVE, PAGE_NOACCESS);
-#else
     reserved = mmap(nullptr, Reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (reserved == MAP_FAILED) reserved = nullptr;
-#endif
     require(reserved != nullptr, "guarded pointer: cannot reserve an inaccessible range");
     const auto unmapped = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(reserved));
     alignas(256) static std::array<std::uint32_t, 64> output{};
@@ -12386,11 +12324,7 @@ void verifyGuardedNullPointers() {
     const auto rootlessResult = Recompile(rootless.request, *rootlessCapture);
     require(rootlessResult->poisonedSrtReads >= rootlessCapture->snapshot.nullRootReads, "guarded pointer: a capture through a null user-data pointer is cacheable");
     point(0u);
-#ifdef _WIN32
-    VirtualFree(reserved, 0, MEM_RELEASE);
-#else
     munmap(reserved, Reserved);
-#endif
 }
 
 void verifyQuadMaskNeighbourReads() {
@@ -13912,11 +13846,7 @@ void verifyTableKeep() {
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        _putenv_s("ANYPS5_NO_SHADER_CACHE", "1");
-#else
         setenv("ANYPS5_NO_SHADER_CACHE", "1", 1);
-#endif
         using namespace ShaderRecompiler;
         if (argc == 2 && std::string_view(argv[1]) == "--table-keep") {
             verifyTableKeep();

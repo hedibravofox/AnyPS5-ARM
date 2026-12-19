@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -145,10 +138,6 @@ class Surface {
 public:
     explicit Surface(bool watched = false, std::size_t lead = 0, std::size_t trailing = 0) : watched(watched), regionBytes((lead == 0 ? SurfaceBytes : SurfaceBytes + Block) + trailing) {
         if (watched) {
-#ifdef _WIN32
-            region = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(regionBytes, Block));
-            if (region != nullptr) GuestArena::GuestArenaCommit_nid_postfix(region, regionBytes, PAGE_READWRITE, regionBytes);
-#else
             void* mapped = mmap(nullptr, regionBytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (mapped != MAP_FAILED) {
                 const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -158,7 +147,6 @@ public:
                 region = reinterpret_cast<std::uint8_t*>(aligned);
                 GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(region, regionBytes);
             }
-#endif
             if (region != nullptr) texels = reinterpret_cast<std::uint32_t*>(region + lead);
         } else {
             storage.resize((SurfaceBytes + Block) / 4u);
@@ -173,13 +161,8 @@ public:
     ~Surface() {
         GuestAllocations::Mutation().Remove(allocation);
         if (!watched) return;
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(region, regionBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(region, regionBytes);
-#else
         munmap(region, regionBytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(region, regionBytes);
-#endif
     }
 
     Surface(const Surface&) = delete;

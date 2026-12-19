@@ -22,14 +22,6 @@
 #include <system_error>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <oleauto.h>
-#include <wbemidl.h>
-#endif
 
 extern "C" bool StorageDescriptorAllowsTemperatureQuery_nid_no_patch(const void* descriptor, std::size_t bytes) {
     constexpr std::size_t kBusTypeOffset = 28;
@@ -67,142 +59,6 @@ extern "C" int ExtractStorageTemperature_nid_no_patch(const void* descriptor, st
 
 namespace {
 
-#ifdef _WIN32
-
-void ReadAcpiThermalZones(int celsius[2]) {
-    celsius[0] = celsius[1] = -1;
-    const HRESULT started = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool uninitialize = SUCCEEDED(started);
-    if (FAILED(started) && started != RPC_E_CHANGED_MODE) return;
-    IWbemLocator* locator = nullptr;
-    IWbemServices* services = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_IWbemLocator, reinterpret_cast<void**>(&locator))) && locator != nullptr) {
-        BSTR path = SysAllocString(L"ROOT\\WMI");
-        if (path != nullptr && SUCCEEDED(locator->ConnectServer(path, nullptr, nullptr, nullptr, 0, nullptr, nullptr, &services)) && services != nullptr) {
-            CoSetProxyBlanket(services, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
-            IEnumWbemClassObject* results = nullptr;
-            BSTR language = SysAllocString(L"WQL");
-            BSTR query = SysAllocString(L"SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
-            if (language != nullptr && query != nullptr && SUCCEEDED(services->ExecQuery(language, query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &results)) && results != nullptr) {
-                int found = 0;
-                while (found < 2) {
-                    IWbemClassObject* object = nullptr;
-                    ULONG returned = 0;
-                    if (results->Next(1000, 1, &object, &returned) != S_OK || returned != 1 || object == nullptr) break;
-                    VARIANT value;
-                    VariantInit(&value);
-                    if (SUCCEEDED(object->Get(L"CurrentTemperature", 0, &value, nullptr, nullptr))) {
-                        long long tenthsKelvin = -1;
-                        bool hasValue = true;
-                        switch (value.vt) {
-                            case VT_I4:
-                                tenthsKelvin = value.lVal;
-                                break;
-                            case VT_INT:
-                                tenthsKelvin = value.intVal;
-                                break;
-                            case VT_UI4:
-                                tenthsKelvin = static_cast<long long>(value.ulVal);
-                                break;
-                            case VT_UINT:
-                                tenthsKelvin = static_cast<long long>(value.uintVal);
-                                break;
-                            default:
-                                hasValue = false;
-                                break;
-                        }
-                        if (hasValue) {
-                            int reading = static_cast<int>((tenthsKelvin / 10) - 273);
-                            Plausible(reading);
-                            if (reading >= 0) celsius[found++] = reading;
-                        }
-                    }
-                    VariantClear(&value);
-                    object->Release();
-                }
-                results->Release();
-            }
-            if (language != nullptr) SysFreeString(language);
-            if (query != nullptr) SysFreeString(query);
-            services->Release();
-        }
-        if (path != nullptr) SysFreeString(path);
-        locator->Release();
-    }
-    if (uninitialize) CoUninitialize();
-}
-
-int ReadStorageTemperature() {
-    constexpr ULONG kStorageDeviceTemperatureProperty = 52;
-    constexpr ULONG kLegacyStorageDeviceTemperatureProperty = 22;
-    constexpr ULONG kStorageDeviceProperty = 0;
-    constexpr ULONG kPropertyStandardQuery = 0;
-    constexpr DWORD kIoctlStorageQueryProperty = 0x2D1400;
-    struct Information {
-        USHORT index;
-        SHORT temperature;
-        SHORT overThreshold;
-        SHORT underThreshold;
-        UCHAR overThresholdChangable;
-        UCHAR underThresholdChangable;
-        UCHAR eventGenerated;
-        UCHAR reserved0;
-        ULONG reserved1;
-    };
-    struct Descriptor {
-        ULONG version;
-        ULONG size;
-        SHORT criticalTemperature;
-        SHORT warningTemperature;
-        USHORT infoCount;
-        UCHAR reserved0[2];
-        ULONG reserved1[2];
-        Information information[16];
-    };
-    static_assert(offsetof(Descriptor, infoCount) == 12 && offsetof(Descriptor, information) == 24 &&
-        offsetof(Information, temperature) == 2 && sizeof(Information) == 16);
-    struct Query {
-        ULONG property;
-        ULONG query;
-        UCHAR extra[1];
-    };
-    constexpr ULONG kProperties[] = {kStorageDeviceTemperatureProperty, kLegacyStorageDeviceTemperatureProperty};
-    for (int index = 0; index < 16; ++index) {
-        char name[32];
-        std::snprintf(name, sizeof(name), "\\\\.\\PhysicalDrive%d", index);
-        HANDLE handle = CreateFileA(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) continue;
-        Query deviceQuery{};
-        deviceQuery.property = kStorageDeviceProperty;
-        deviceQuery.query = kPropertyStandardQuery;
-        unsigned char deviceDescriptor[1024]{};
-        DWORD deviceBytes = 0;
-        if (!DeviceIoControl(handle, kIoctlStorageQueryProperty, &deviceQuery, sizeof(deviceQuery), deviceDescriptor, sizeof(deviceDescriptor), &deviceBytes, nullptr)
-            || !StorageDescriptorAllowsTemperatureQuery_nid_no_patch(deviceDescriptor, deviceBytes)) {
-            CloseHandle(handle);
-            continue;
-        }
-        for (ULONG property : kProperties) {
-            Query query{};
-            query.property = property;
-            query.query = kPropertyStandardQuery;
-            Descriptor descriptor{};
-            DWORD returned = 0;
-            const bool ok = DeviceIoControl(handle, kIoctlStorageQueryProperty, &query, sizeof(query), &descriptor, sizeof(descriptor), &returned, nullptr) != 0;
-            if (!ok) continue;
-            const int reading = ExtractStorageTemperature_nid_no_patch(
-                &descriptor, std::min<std::size_t>(returned, sizeof(descriptor)));
-            if (reading >= 0) {
-                CloseHandle(handle);
-                return reading;
-            }
-        }
-        CloseHandle(handle);
-    }
-    return -1;
-}
-
-#endif
 
 int Fail(int error) {
     *__error_nid_postfix() = error;
@@ -210,10 +66,7 @@ int Fail(int error) {
 }
 
 void ReadHostSensorsNow(int celsius[3]) {
-#ifdef _WIN32
-    celsius[2] = ReadStorageTemperature();
-    ReadAcpiThermalZones(celsius);
-#elif defined(__linux__)
+#if defined(__linux__)
     ReadThermalSensors_nid_no_patch("/sys/class", celsius);
 #else
     celsius[0] = celsius[1] = celsius[2] = -1;

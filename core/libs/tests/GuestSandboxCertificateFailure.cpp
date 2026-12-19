@@ -27,14 +27,12 @@ static void Clear(const std::filesystem::path& root) {
 }
 
 int main() {
-#ifndef _WIN32
     const auto bundle = std::filesystem::absolute("host_bundle.pem");
     {
         std::ofstream file(bundle, std::ios::binary | std::ios::trunc);
         file << "-----BEGIN CERTIFICATE-----\nMIIBAA==\n-----END CERTIFICATE-----\n";
     }
     Require(setenv("SSL_CERT_FILE", bundle.c_str(), 1) == 0);
-#endif
     const std::string path = "/common/cert/CA_LIST.cer";
     const auto cache = std::filesystem::current_path() / "cert_cache";
     Clear(cache);

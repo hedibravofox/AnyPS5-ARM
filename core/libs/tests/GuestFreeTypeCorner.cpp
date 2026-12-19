@@ -7,12 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -251,38 +247,21 @@ struct GuardedRegion {
     std::size_t pageSize = 0;
 
     GuardedRegion() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize != 0 ? static_cast<std::size_t>(info.dwPageSize) : static_cast<std::size_t>(4096);
-        data = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(data != nullptr, "allocate guarded pages");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "query page size");
         pageSize = static_cast<std::size_t>(size);
         void* mapped = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "allocate guarded pages");
         data = static_cast<char*>(mapped);
-#endif
     }
 
     ~GuardedRegion() {
         if (!data) return;
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, pageSize * 2);
-#endif
     }
 
     void ProtectNoAccess(std::size_t pageIndex) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(data + pageIndex * pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "protect no-access page");
-#else
         Require(mprotect(data + pageIndex * pageSize, pageSize, PROT_NONE) == 0, "protect no-access page");
-#endif
     }
 };
 

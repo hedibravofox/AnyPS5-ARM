@@ -15,13 +15,9 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value) { if (!value) std::abort(); }
 
@@ -292,22 +288,12 @@ void TestOpusFamilyZeroChannels(std::uint32_t context) {
 }
 
 void TestOpusInputBeyondStatedData(std::uint32_t context, bool multipleFrames) {
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::size_t pageSize = system.dwPageSize;
-    auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtection) != 0);
-#else
     const long hostPageSize = sysconf(_SC_PAGESIZE);
     Require(hostPageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(hostPageSize);
     auto* pages = static_cast<std::uint8_t*>(mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     const std::size_t packetBytes = 2 + (OPUS_STEREO[0] | (std::size_t{OPUS_STEREO[1]} << 8u));
     auto* packet = pages + pageSize - packetBytes;
     std::memcpy(packet, OPUS_STEREO, packetBytes);
@@ -344,30 +330,16 @@ void TestOpusInputBeyondStatedData(std::uint32_t context, bool multipleFrames) {
         Require(sideband.result == 0 && static_cast<std::size_t>(sideband.inputConsumed) == packetBytes && sideband.outputWritten == 960 * 2 * 2);
     }
     Require(sceAjmInstanceDestroy(context, instance) == 0);
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 2 * pageSize) == 0);
-#endif
 }
 
 void TestOpusPacketPastReadableInput(std::uint32_t context) {
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::size_t pageSize = system.dwPageSize;
-    auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtection) != 0);
-#else
     const long hostPageSize = sysconf(_SC_PAGESIZE);
     Require(hostPageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(hostPageSize);
     auto* pages = static_cast<std::uint8_t*>(mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     auto* tail = pages + pageSize - 4;
     tail[0] = 0x6a;
     tail[1] = 0xff;
@@ -396,11 +368,7 @@ void TestOpusPacketPastReadableInput(std::uint32_t context) {
     RunDecode(context, instance, OPUS_STEREO, packetBytes, pcm.data(), pcm.size() * sizeof(std::int16_t), next);
     Require(next.result == 0 && static_cast<std::size_t>(next.inputConsumed) == packetBytes && next.outputWritten == 960 * 2 * 2);
     Require(sceAjmInstanceDestroy(context, instance) == 0);
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 2 * pageSize) == 0);
-#endif
 }
 
 bool ParsesTo(const std::uint8_t* stream, std::uint32_t streamSize, std::uint64_t frameSize, std::uint32_t channels, std::uint32_t samples, std::uint32_t bitrate, std::uint32_t sampleRate) {
@@ -1047,22 +1015,12 @@ void TestBatchBounds(std::uint32_t context) {
     std::int32_t result[2] = {-1, -1};
     Require(sceAjmBatchJobInitialize(&info, 0, parameters, sizeof(parameters), result) == 0);
     const auto completeBytes = info.offset;
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::size_t pageSize = system.dwPageSize;
-    auto* pages = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtection) != 0);
-#else
     const long hostPageSize = sysconf(_SC_PAGESIZE);
     Require(hostPageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(hostPageSize);
     auto* pages = static_cast<std::uint8_t*>(mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     Require(completeBytes < pageSize);
     for (std::size_t bytes = 1; bytes < completeBytes; ++bytes) {
         auto* truncated = pages + pageSize - bytes;
@@ -1094,11 +1052,7 @@ void TestBatchBounds(std::uint32_t context) {
     invalid = {nullptr, 1, 1};
     Require(sceAjmBatchStart(context, &invalid, SCE_AJM_PRIORITY_MIN, nullptr, &batch) == invalidParameter);
     Require(batch == 0xdeadbeef);
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 2 * pageSize) == 0);
-#endif
 }
 
 void TestBatchJobCountRange(std::uint32_t context) {
@@ -2535,15 +2489,9 @@ void TestConsoleHandWrittenJobs(std::uint32_t context) {
 using InlineBuffer = void* (APS5_VABI*)(void*, const void*, std::size_t, const void**);
 
 void* ResolveExport(const char* library, const char* name) {
-#ifdef _WIN32
-    const HMODULE module = LoadLibraryA(library);
-    Require(module != nullptr);
-    auto* symbol = reinterpret_cast<void*>(GetProcAddress(module, name));
-#else
     void* module = dlopen(library, RTLD_NOW);
     Require(module != nullptr);
     auto* symbol = dlsym(module, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by %s\n", name, library ? library : "libSceAjm.native.prx");
         std::abort();
@@ -2581,11 +2529,7 @@ void TestInlineBufferRejectsOversize(InlineBuffer inlineBuffer) {
 }
 
 void TestConsoleInlineBuffer(std::uint32_t context, const char* ajmiLibrary) {
-#ifdef _WIN32
-    const char* nativeLibrary = "libSceAjm.native.prx";
-#else
     const char* nativeLibrary = nullptr;
-#endif
     const InlineBuffer inlineBuffer = reinterpret_cast<InlineBuffer>(ResolveExport(nativeLibrary, "sceAjmBatchJobInlineBuffer"));
     TestInlineBufferLayout(inlineBuffer);
     const auto ajmiInlineBuffer = reinterpret_cast<InlineBuffer>(ResolveExport(ajmiLibrary, "sceAjmBatchJobInlineBuffer_nid_disambig1"));
@@ -2783,11 +2727,7 @@ void TestBuildersRejectUnmapped(InlineBuffer inlineBuffer, RunBufferRa runBuffer
 }
 
 void TestConsoleBuildersRejectUnmapped(const char* ajmiLibrary) {
-#ifdef _WIN32
-    const char* nativeLibrary = "libSceAjm.native.prx";
-#else
     const char* nativeLibrary = nullptr;
-#endif
     TestBuildersRejectUnmapped(reinterpret_cast<InlineBuffer>(ResolveExport(nativeLibrary, "sceAjmBatchJobInlineBuffer")), sceAjmBatchJobRunBufferRa,
         sceAjmBatchJobControlBufferRa, sceAjmBatchJobRunSplitBufferRa);
     TestBuildersRejectUnmapped(reinterpret_cast<InlineBuffer>(ResolveExport(ajmiLibrary, "sceAjmBatchJobInlineBuffer_nid_disambig1")),
@@ -3136,11 +3076,7 @@ void TestRunSidebandStopsAtOversizedField(std::uint32_t context) {
 }
 
 void TestInlineBufferNullAddress(const char* ajmiLibrary) {
-#ifdef _WIN32
-    const char* nativeLibrary = "libSceAjm.native.prx";
-#else
     const char* nativeLibrary = nullptr;
-#endif
     const InlineBuffer nativeInline = reinterpret_cast<InlineBuffer>(ResolveExport(nativeLibrary, "sceAjmBatchJobInlineBuffer"));
     const InlineBuffer ajmiInline = reinterpret_cast<InlineBuffer>(ResolveExport(ajmiLibrary, "sceAjmBatchJobInlineBuffer_nid_disambig1"));
     for (const InlineBuffer inlineBuffer : {nativeInline, ajmiInline}) {

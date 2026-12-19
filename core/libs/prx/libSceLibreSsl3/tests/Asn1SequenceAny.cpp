@@ -17,16 +17,9 @@
 #include <unordered_map>
 #include <vector>
 
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifndef _WIN32
 
 namespace {
 
@@ -124,7 +117,6 @@ void operator delete(void* memory, std::size_t) noexcept { ::operator delete(mem
 void operator delete[](void* memory, std::size_t) noexcept { ::operator delete(memory); }
 void operator delete(void* memory, const std::nothrow_t&) noexcept { ::operator delete(memory); }
 
-#endif
 
 namespace {
 
@@ -403,86 +395,45 @@ void Arguments() {
 }
 
 std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 unsigned char* ReserveWritablePage() {
-#ifdef _WIN32
-    auto* base = static_cast<unsigned char*>(VirtualAlloc(nullptr, PageSize(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(base != nullptr);
-#else
     auto* base = static_cast<unsigned char*>(mmap(nullptr, PageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(base != MAP_FAILED);
-#endif
     return base;
 }
 
 void ProtectPage(unsigned char* base, bool readable, bool writable) {
-#ifdef _WIN32
-    DWORD previous;
-    const DWORD protection = writable ? PAGE_READWRITE : (readable ? PAGE_READONLY : PAGE_NOACCESS);
-    Require(VirtualProtect(base, PageSize(), protection, &previous));
-#else
     const int protection = writable ? (PROT_READ | PROT_WRITE) : (readable ? PROT_READ : PROT_NONE);
     Require(mprotect(base, PageSize(), protection) == 0);
-#endif
 }
 
 void ReleasePage(unsigned char* base) {
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, PageSize());
-#endif
 }
 
 unsigned char* ReserveGuardedPair() {
     const std::size_t page = PageSize();
-#ifdef _WIN32
-    auto* base = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(base != nullptr);
-    DWORD previous;
-    Require(VirtualProtect(base + page, page, PAGE_NOACCESS, &previous));
-#else
     auto* base = static_cast<unsigned char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(base != MAP_FAILED);
     Require(mprotect(base + page, page, PROT_NONE) == 0);
-#endif
     return base;
 }
 
 void ReleaseGuardedPair(unsigned char* base) {
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, 2 * PageSize());
-#endif
 }
 
 unsigned char* ReserveWritablePair() {
     const std::size_t page = PageSize();
-#ifdef _WIN32
-    auto* base = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(base != nullptr);
-#else
     auto* base = static_cast<unsigned char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(base != MAP_FAILED);
-#endif
     return base;
 }
 
 void ReleaseWritablePair(unsigned char* base) {
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, 2 * PageSize());
-#endif
 }
 
 void RejectsUnmappedCursorSlot() {
@@ -749,9 +700,7 @@ void KeepsDisplacedOutputStacksOnPartialRestore() {
     Require(allocations.count(decoded) == 1);
     Require(allocations.size() == 2 * held);
     Require(*cursorSlot == encoding.data());
-#ifndef _WIN32
     Require(*reinterpret_cast<const std::uint32_t*>(slot) == static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(previous)));
-#endif
     ExpectErrors({});
     Release(decoded);
     Release(previous);
@@ -807,31 +756,23 @@ void ThrowsDuringConstructedCollection() {
     std::memcpy(edge, head.data(), head.size());
     const unsigned char* cursor = edge;
     ERR_clear_error_nid_postfix();
-#ifndef _WIN32
     heapRecording = true;
     heapOverflow = false;
     heapFreedResidue = false;
     heapFreedCollected = false;
     liveHeapBlockCount = 0;
     freedHeapBlockCount = 0;
-#endif
     bool threw = false;
     try { d2i_ASN1_SEQUENCE_ANY_nid_postfix(nullptr, &cursor, static_cast<std::int64_t>(page)); }
     catch (const std::invalid_argument&) {
         threw = true;
-#ifndef _WIN32
         heapRecording = false;
-#endif
     }
-#ifndef _WIN32
     heapRecording = false;
-#endif
     Require(threw && cursor == edge);
-#ifndef _WIN32
     Require(!heapOverflow);
     Require(heapFreedCollected);
     Require(!heapFreedResidue);
-#endif
     ExpectErrors({});
     Require(allocations.empty());
     ReleaseGuardedPair(base);

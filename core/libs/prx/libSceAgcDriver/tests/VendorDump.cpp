@@ -25,19 +25,11 @@ void Require(bool condition, const char* message) {
 }
 
 void SetEnv(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value) == 0, "cannot set the test environment");
-#else
     Require(setenv(name, value, 1) == 0, "cannot set the test environment");
-#endif
 }
 
 void UnsetEnv(const char* name) {
-#ifdef _WIN32
-    Require(_putenv_s(name, "") == 0, "cannot clear the test environment");
-#else
     Require(unsetenv(name) == 0, "cannot clear the test environment");
-#endif
 }
 
 VkDevice FakeDevice() {

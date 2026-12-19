@@ -26,10 +26,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#include <shellapi.h>
-#endif
 
 namespace {
 
@@ -296,15 +292,7 @@ bool Replay(const std::filesystem::path& path) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    int wideCount = 0;
-    wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &wideCount);
-    if (wide == nullptr) return 2;
-    const std::vector<std::filesystem::path> paths(wide, wide + wideCount);
-    LocalFree(wide);
-#else
     const std::vector<std::filesystem::path> paths(argv, argv + argc);
-#endif
     std::vector<std::string> arguments;
     for (const auto& path : paths) {
         std::string argument;

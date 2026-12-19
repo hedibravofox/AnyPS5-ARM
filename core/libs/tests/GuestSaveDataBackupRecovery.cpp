@@ -16,15 +16,10 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <process.h>
-#include <windows.h>
-#else
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
-#endif
 
 namespace {
 
@@ -184,16 +179,6 @@ int Child(int argc, char** argv) {
 int Run(const std::filesystem::path& executable, std::initializer_list<const char*> arguments) {
     std::vector<const char*> values{"savedata-backup-recovery", "--child"};
     values.insert(values.end(), arguments.begin(), arguments.end());
-#ifdef _WIN32
-    std::vector<std::wstring> wide;
-    for (const auto value : values) wide.emplace_back(value, value + std::strlen(value));
-    std::vector<const wchar_t*> pointers;
-    for (const auto& value : wide) pointers.push_back(value.c_str());
-    pointers.push_back(nullptr);
-    const auto result = _wspawnv(_P_WAIT, executable.c_str(), pointers.data());
-    Require(result != -1);
-    return static_cast<int>(result);
-#else
     values.push_back(nullptr);
     std::vector<char*> writable;
     for (const auto value : values) writable.push_back(const_cast<char*>(value));
@@ -203,7 +188,6 @@ int Run(const std::filesystem::path& executable, std::initializer_list<const cha
     Require(waitpid(child, &status, 0) == child);
     Require(WIFEXITED(status));
     return WEXITSTATUS(status);
-#endif
 }
 
 void Clean() {
@@ -285,20 +269,6 @@ void RecoveryFailure(const std::filesystem::path& executable) {
     Require(Tree(Backup) == previous && !std::filesystem::exists(Old));
     Require(Run(executable, {"check", "old"}) == 0);
     NoCopies();
-#ifdef _WIN32
-    const auto lockedBackup = Start(executable);
-    const HANDLE lock = CreateFileW(Backup.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                   nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    Require(lock != INVALID_HANDLE_VALUE);
-    const int status = Run(executable, {"backup-locked", "new"});
-    Require(CloseHandle(lock) != 0);
-    Require(status == 0);
-    Require(Tree(Backup) == lockedBackup);
-    NoCopies();
-    Require(Run(executable, {"check", "old"}) == 0);
-    Require(Run(executable, {"backup", "new"}) == 0);
-    Require(Run(executable, {"check", "new"}) == 0);
-#endif
 }
 
 void Retry(const std::filesystem::path& executable) {
@@ -367,7 +337,6 @@ void Delete(const std::filesystem::path& executable) {
     Require(!std::filesystem::exists(Backup));
 }
 
-#ifndef _WIN32
 void DeleteFailure(const std::filesystem::path& executable) {
     for (const bool interrupted : {false, true}) {
         const auto original = Start(executable);
@@ -399,7 +368,6 @@ void DeleteFailure(const std::filesystem::path& executable) {
         Require(Run(executable, {"check", "missing"}) == 0);
     }
 }
-#endif
 
 void Rollback(const std::filesystem::path& executable) {
     for (const char* count : {"1", "2"}) {
@@ -521,7 +489,6 @@ void ObstructedRestore(const std::filesystem::path& executable) {
     }
 }
 
-#ifndef _WIN32
 void Looped(const std::filesystem::path& executable) {
     const auto original = Start(executable);
     const auto param = Read("_sd/kept.param");
@@ -536,7 +503,6 @@ void Looped(const std::filesystem::path& executable) {
     Require(Tree(Backup) == original);
     NoCopies();
 }
-#endif
 
 bool Links(const std::filesystem::path& executable) {
     const auto original = Start(executable);
@@ -582,13 +548,11 @@ int main(int argc, char** argv) {
         else if (operation == "retry") Retry(executable);
         else if (operation == "restore") Restore(executable);
         else if (operation == "delete") Delete(executable);
-#ifndef _WIN32
         else if (operation == "delete_failure") {
             if (geteuid() == 0) result = 77;
             else DeleteFailure(executable);
         }
         else if (operation == "looped") Looped(executable);
-#endif
         else if (operation == "rollback") Rollback(executable);
         else if (operation == "delete_sidecar_failure") DeleteSidecarFailure(executable);
         else if (operation == "invalid") Invalid(executable);

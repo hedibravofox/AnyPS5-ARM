@@ -14,7 +14,7 @@ SYSCALL = bytes.fromhex("0f 05 c3")
 SYSCALL_NUMBER = bytes.fromhex("b8 14 00 00 00")
 TABLE = bytes.fromhex("0c 05 00 00 0f 05 00 b0 0f 05 00 00 10 05 00 50")
 GAP = FUNCTION + FUNCTION_SIZE
-TARGETS = (("linux", []), ("windows", ["--windows"]), ("macos", ["--macos"]))
+TARGETS = (("linux", []), ("macos", ["--macos"]))
 SKIPPED = "Skipped %d syscall byte pattern(s) without a syscall number outside the unwind functions, the first at code offset %#x"
 MOV_EAX_SYSCALL = bytes.fromhex("b8 3b 00 00 00 0f 05 c3")
 UNDECODABLE = bytes.fromhex("0f 78 11 22 33 44")
@@ -115,7 +115,7 @@ def run_module(relinker, work, name, built, flags, expected_errors=()):
     (case / "sce_module").mkdir(parents=True)
     (case / "input.elf").write_bytes(importing_executable([]))
     (case / "sce_module" / "libExample.prx").write_bytes(built)
-    result = subprocess.run([str(relinker), *flags, str(case / "input.elf"), str(case / "output.exe")],
+    result = subprocess.run([str(relinker), *flags, str(case / "input.elf"), str(case / "output.out")],
                             capture_output=True, text=True, timeout=30)
     finish(name, result, (case / "app0" / "sce_module" / "libExample.prx.guest.prx").exists(), expected_errors)
 

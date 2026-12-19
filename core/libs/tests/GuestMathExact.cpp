@@ -12,18 +12,8 @@
 #include <limits>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (value) return;
@@ -859,15 +849,6 @@ static void CheckExpSpecialValues() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        allocation = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(allocation != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(allocation + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         size = static_cast<std::size_t>(page);
@@ -875,25 +856,15 @@ public:
         Require(mapping != MAP_FAILED);
         allocation = static_cast<unsigned char*>(mapping);
         Require(mprotect(allocation + size, size, PROT_NONE) == 0);
-#endif
     }
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(allocation, 0, MEM_RELEASE);
-#else
         munmap(allocation, size * 2);
-#endif
     }
     unsigned char* End() const { return allocation + size; }
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(allocation, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(allocation, size, PROT_READ) == 0);
-#endif
     }
 
 private:

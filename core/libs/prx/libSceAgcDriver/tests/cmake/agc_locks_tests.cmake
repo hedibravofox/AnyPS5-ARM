@@ -7,7 +7,6 @@ target_include_directories(agc_locks_tests PRIVATE
 )
 target_link_libraries(agc_locks_tests PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_locks_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_locks_tests)
 
 if(BUILD_TESTING)
     agc_add_default_test(agc_locks_tests)

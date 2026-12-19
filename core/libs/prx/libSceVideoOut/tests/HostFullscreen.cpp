@@ -4,12 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <chrono>
-#ifdef _WIN32
-#include <process.h>
-#define getpid _getpid
-#else
 #include <unistd.h>
-#endif
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -341,20 +336,11 @@ static int FailedCreateTest() {
 }
 
 static void SetWindowModeSetting(const char* value) {
-#ifdef _WIN32
-    _putenv_s("ANYPS5_WINDOW_MODE", value);
-#else
     SDL_setenv("ANYPS5_WINDOW_MODE", value, 1);
-#endif
 }
 
 static void SetFullscreenSetting(const char* value) {
-#ifdef _WIN32
-    // SDL_setenv on Windows only changes the process block, which std::getenv does not read.
-    _putenv_s("ANYPS5_FULLSCREEN", value);
-#else
     SDL_setenv("ANYPS5_FULLSCREEN", value, 1);
-#endif
     const char* seen = std::getenv("ANYPS5_FULLSCREEN");
     Require(seen != nullptr && std::strcmp(seen, value) == 0, "the fullscreen setting did not reach the environment that production reads");
 }

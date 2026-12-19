@@ -31,7 +31,7 @@ static Bytes Fixture(bool reverse=false) {
 }
 
 int main() {
-    const auto image = Relinker::GuestImageReader().Read("consumer.prx", Fixture(), true);
+    const auto image = Relinker::GuestImageReader().Read("consumer.prx", Fixture());
     if (image.Symbols.size() != 4 || image.Symbols[3].Library != "libmonosgen-2.0.prx") return 4;
     const std::map<std::uint64_t, std::string> modules{{1, "libmonosgen"}};
     const std::array<std::string, 1> matching{"libmonosgen-2.0.prx"};

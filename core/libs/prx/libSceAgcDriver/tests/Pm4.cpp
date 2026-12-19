@@ -40,17 +40,8 @@
 #include <thread>
 #include <tuple>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -905,16 +896,6 @@ void testCopies() {
     expectFailure([&] { execute(state, makePacket(0x50, {0x60200000, low(source.data()), high(source.data()), 0, 0, 4 | (1u << 27u)})); }, "register destination");
     expectFailure([&] { execute(state, makePacket(0x50, {0x60000000 | (1u << 15u), low(source.data()), high(source.data()), low(destination.data()), high(destination.data()), 4})); }, "reserved fields");
     expectFailure([&] { execute(state, makePacket(0x37, {0x100, 0x1000, 0, 1})); }, "guest");
-#ifdef _WIN32
-    auto* memory = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    check(memory != nullptr, "VirtualAlloc failed");
-    DWORD previous = 0;
-    check(VirtualProtect(memory, 4096, PAGE_READONLY, &previous) != 0, "VirtualProtect failed");
-    try {
-        expectFailure([&] { execute(state, makePacket(0x37, {0x100, low(memory), high(memory), 1})); }, "write permission");
-    } catch (...) { VirtualFree(memory, 0, MEM_RELEASE); throw; }
-    check(VirtualFree(memory, 0, MEM_RELEASE) != 0, "VirtualFree failed");
-#endif
 }
 
 void testTraceRegisterWrites() {
@@ -1576,11 +1557,7 @@ void testInvalidRegisterListEntries() {
 }
 
 void testPartlyUpdatedRegisterListSkipsOnlyItsInvalidEntries() {
-#ifdef _WIN32
-    check(_putenv_s("APS5_SKIP_INVALID_INDIRECT_REGISTERS", "1") == 0, "cannot enable skipping invalid register list entries");
-#else
     check(setenv("APS5_SKIP_INVALID_INDIRECT_REGISTERS", "1", 1) == 0, "cannot enable skipping invalid register list entries");
-#endif
     alignas(8) static std::uint32_t gate = 0;
     alignas(8) static std::uint32_t copied = 0;
     static std::array<std::uint32_t, 4> registers{0x038f038fu, 5, 0x11, 9};
@@ -2123,48 +2100,19 @@ void testAsyncMemoryFailure() {
 class CapturedStderr {
 public:
     CapturedStderr() {
-#ifdef _WIN32
-        path = std::filesystem::temp_directory_path() / ("aps5-pm4-ring-" + std::to_string(GetCurrentProcessId()) + ".txt");
-        file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        check(file != INVALID_HANDLE_VALUE, "cannot create the stderr capture file");
-        previous = GetStdHandle(STD_ERROR_HANDLE);
-        check(SetStdHandle(STD_ERROR_HANDLE, file) != 0, "cannot redirect stderr");
-        std::fflush(stderr);
-        savedDescriptor = _dup(_fileno(stderr));
-        HANDLE copy = nullptr;
-        check(savedDescriptor >= 0 && DuplicateHandle(GetCurrentProcess(), file, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS) != 0, "cannot redirect the C runtime's stderr");
-        const int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(copy), _O_WRONLY | _O_BINARY);
-        check(descriptor >= 0, "cannot redirect the C runtime's stderr");
-        const bool redirected = _dup2(descriptor, _fileno(stderr)) == 0;
-        _close(descriptor);
-        check(redirected, "cannot redirect the C runtime's stderr");
-#else
         path = std::filesystem::temp_directory_path() / ("aps5-pm4-ring-" + std::to_string(::getpid()) + ".txt");
         file = ::open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
         check(file >= 0, "cannot create the stderr capture file");
         std::fflush(stderr);
         previous = ::dup(2);
         check(previous >= 0 && ::dup2(file, 2) >= 0, "cannot redirect stderr");
-#endif
     }
 
     ~CapturedStderr() {
-#ifdef _WIN32
-        std::fflush(stderr);
-        if (savedDescriptor >= 0) {
-            _dup2(savedDescriptor, _fileno(stderr));
-            _close(savedDescriptor);
-            SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stderr))));
-        } else {
-            SetStdHandle(STD_ERROR_HANDLE, previous);
-        }
-        CloseHandle(file);
-#else
         std::fflush(stderr);
         ::dup2(previous, 2);
         ::close(previous);
         ::close(file);
-#endif
         std::error_code ignored;
         std::filesystem::remove(path, ignored);
     }
@@ -2190,14 +2138,8 @@ public:
 
 private:
     std::filesystem::path path;
-#ifdef _WIN32
-    HANDLE file = INVALID_HANDLE_VALUE;
-    HANDLE previous = nullptr;
-    int savedDescriptor = -1;
-#else
     int file = -1;
     int previous = -1;
-#endif
 };
 
 void testRejectionReportUsesTheSubmissionQueue() {
@@ -2210,9 +2152,6 @@ void testRejectionReportUsesTheSubmissionQueue() {
         AgcDriverWaitIdle_nid_postfix();
         report = capture.Text();
     }
-#ifdef _WIN32
-    check(GetStdHandle(STD_ERROR_HANDLE) == reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stderr))), "the stderr capture left the standard error handle apart from descriptor 2");
-#endif
     const auto failure = [&](const char* what) { return std::string(what) + "; the report:\n" + report; };
     check(report.find("dwords on queue 0x20 at guest") != std::string::npos, failure("the rejection report does not name the submission's queue").c_str());
     check(report.find("COND_EXEC") != std::string::npos, failure("the rejection report does not list the COND_EXEC").c_str());
@@ -2279,11 +2218,6 @@ void testSubmissionRing() {
 class BlockedStderr {
 public:
     BlockedStderr() {
-#ifdef _WIN32
-        check(CreatePipe(&reader, &writer, nullptr, 0) != 0, "cannot create the stderr pipe");
-        previous = GetStdHandle(STD_ERROR_HANDLE);
-        check(SetStdHandle(STD_ERROR_HANDLE, writer) != 0, "cannot redirect stderr to the pipe");
-#else
         int ends[2]{-1, -1};
         check(::pipe(ends) == 0, "cannot create the stderr pipe");
         reader = ends[0];
@@ -2291,55 +2225,34 @@ public:
         previous = ::dup(2);
         check(previous >= 0 && ::dup2(ends[1], 2) >= 0, "cannot redirect stderr to the pipe");
         ::close(ends[1]);
-#endif
     }
 
     ~BlockedStderr() {
         Release();
-#ifdef _WIN32
-        CloseHandle(reader);
-#else
         ::close(reader);
-#endif
     }
 
     BlockedStderr(const BlockedStderr&) = delete;
     BlockedStderr& operator=(const BlockedStderr&) = delete;
 
     std::size_t Read(char* text, std::size_t size) {
-#ifdef _WIN32
-        DWORD count = 0;
-        return ReadFile(reader, text, static_cast<DWORD>(size), &count, nullptr) != 0 ? count : 0;
-#else
         for (;;) {
             const auto count = ::read(reader, text, size);
             if (count < 0 && errno == EINTR) continue;
             return count > 0 ? static_cast<std::size_t>(count) : 0;
         }
-#endif
     }
 
     void Release() {
         if (released) return;
         released = true;
-#ifdef _WIN32
-        SetStdHandle(STD_ERROR_HANDLE, previous);
-        CloseHandle(writer);
-#else
         ::dup2(previous, 2);
         ::close(previous);
-#endif
     }
 
 private:
-#ifdef _WIN32
-    HANDLE reader = nullptr;
-    HANDLE writer = nullptr;
-    HANDLE previous = nullptr;
-#else
     int reader = -1;
     int previous = -1;
-#endif
     bool released = false;
 };
 
@@ -2460,100 +2373,6 @@ void testSubmissionRingFailureReport() {
     check(recordedWrites(lines) == std::vector<std::string>{"0x0 #2 5a000002", "0x0 #3 5a000003"}, "the failure report does not hold the last submissions in order");
 }
 
-#ifdef _WIN32
-std::atomic<DWORD> heapTrapThread{0};
-std::atomic<std::uint32_t> heapTrapAllocations{0};
-decltype(&HeapAlloc) heapAllocOriginal = nullptr;
-decltype(&HeapReAlloc) heapReAllocOriginal = nullptr;
-
-LPVOID WINAPI trappedHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes) {
-    if (GetCurrentThreadId() == heapTrapThread.load()) heapTrapAllocations.fetch_add(1);
-    return heapAllocOriginal(heap, flags, bytes);
-}
-
-LPVOID WINAPI trappedHeapReAlloc(HANDLE heap, DWORD flags, LPVOID block, SIZE_T bytes) {
-    if (GetCurrentThreadId() == heapTrapThread.load()) heapTrapAllocations.fetch_add(1);
-    return heapReAllocOriginal(heap, flags, block, bytes);
-}
-
-void** importSlot(HMODULE module, const char* function) {
-    auto* base = reinterpret_cast<std::byte*>(module);
-    const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    const auto& directory = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    for (auto* import = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + directory.VirtualAddress); import->Name != 0; ++import) {
-        const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + import->OriginalFirstThunk);
-        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + import->FirstThunk);
-        for (; names->u1.AddressOfData != 0; ++names, ++slots) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-            const auto* byName = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
-            if (std::strcmp(reinterpret_cast<const char*>(byName->Name), function) == 0) return reinterpret_cast<void**>(&slots->u1.Function);
-        }
-    }
-    return nullptr;
-}
-
-void replaceSlot(void** slot, void* value) {
-    DWORD protection = 0;
-    check(VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection) != 0, "cannot unprotect a ucrtbase.dll import");
-    *slot = value;
-    DWORD ignored = 0;
-    check(VirtualProtect(slot, sizeof(void*), protection, &ignored) != 0, "cannot protect a ucrtbase.dll import");
-}
-
-class CrtHeapTrap {
-public:
-    CrtHeapTrap() {
-        const HMODULE runtime = GetModuleHandleW(L"ucrtbase.dll");
-        check(runtime != nullptr, "ucrtbase.dll is not loaded");
-        allocSlot = importSlot(runtime, "HeapAlloc");
-        reAllocSlot = importSlot(runtime, "HeapReAlloc");
-        check(allocSlot != nullptr && reAllocSlot != nullptr, "ucrtbase.dll does not import HeapAlloc and HeapReAlloc");
-        heapAllocOriginal = reinterpret_cast<decltype(&HeapAlloc)>(*allocSlot);
-        heapReAllocOriginal = reinterpret_cast<decltype(&HeapReAlloc)>(*reAllocSlot);
-        replaceSlot(allocSlot, reinterpret_cast<void*>(trappedHeapAlloc));
-        replaceSlot(reAllocSlot, reinterpret_cast<void*>(trappedHeapReAlloc));
-    }
-
-    ~CrtHeapTrap() {
-        replaceSlot(allocSlot, reinterpret_cast<void*>(heapAllocOriginal));
-        replaceSlot(reAllocSlot, reinterpret_cast<void*>(heapReAllocOriginal));
-    }
-
-    CrtHeapTrap(const CrtHeapTrap&) = delete;
-    CrtHeapTrap& operator=(const CrtHeapTrap&) = delete;
-
-    template<typename TAction>
-    std::uint32_t Allocations(TAction action) {
-        heapTrapAllocations.store(0);
-        heapTrapThread.store(GetCurrentThreadId());
-        action();
-        heapTrapThread.store(0);
-        return heapTrapAllocations.load();
-    }
-
-private:
-    void** allocSlot = nullptr;
-    void** reAllocSlot = nullptr;
-};
-
-void testSubmissionRingFailureReportHeap() {
-    alignas(8) static std::uint32_t target = 0;
-    auto words = joinPackets({makePacket(0x13, {0x40}), writeWord(target, 0x5c000001u)});
-    submitWords(words);
-    AgcDriverWaitIdle_nid_postfix();
-    std::vector<std::string> lines;
-    {
-        CrtHeapTrap trap;
-        check(trap.Allocations([&] { check(AgcDriver::Pm4::Name(words[0]) == "INDEX_BUFFER_SIZE", "INDEX_BUFFER_SIZE is misnamed"); }) != 0, "the heap trap does not see the allocation of a packet name");
-        CapturedStderr capture;
-        const auto allocations = trap.Allocations([] { LibcRunFailureReports_nid_no_patch(); });
-        lines = capture.RingLines();
-        check(allocations == 0, "the failure report allocated from the C runtime heap");
-    }
-    check(std::any_of(lines.begin(), lines.end(), [](const std::string& line) { return line.find("+0x0000 INDEX_BUFFER_SIZE 00000040") != std::string::npos; }), "the failure report does not name INDEX_BUFFER_SIZE");
-    check(recordedWrites(lines) == std::vector<std::string>{"0x0 #1 5c000001"}, "the failure report does not hold the submission");
-}
-#endif
 
 bool hasRingLine(const std::vector<std::string>& lines, std::string_view prefix, std::string_view suffix) {
     return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return line.size() >= prefix.size() + suffix.size() && line.starts_with(prefix) && line.ends_with(suffix); });
@@ -3514,15 +3333,8 @@ int main(int argc, char** argv) {
             {"ring-invalid", testInvalidSubmissionRing}, {"ring-report", testSubmissionRingFailureReport}, {"stall-watchdog", testStallWatchdog},
             {"stall-watchdog-invalid", testInvalidStallWatchdog}, {"stall-watchdog-rewind", testStallWatchdogRewind}, {"stall-watchdog-order", testStallWatchdogOrder}, {"order-signal", testOrderHoldWake}, {"order-hold-wait-invalid", testInvalidOrderHoldWait}, {"order-hold-wait-zero", testInvalidOrderHoldWait}, {"stall-clock", testStallClock}, {"stall-stale", testStallStale}, {"ring-words", testSubmissionRingWords}, {"ring-words-invalid", testInvalidSubmissionRingWords}, {"ring-oversized", testOversizedSubmissionRing}, {"stall-prompt-invalid", testInvalidStallPrompt}, {"stall-prompt-off", testStallPromptOff}, {"stall-prompt-zero", testStallPromptOff}, {"stall-prompt-rearm", testStallPromptRearm}, {"stall-prompt-real", testStallPromptRealPath}, {"stall-prompt-reentry", testStallPromptOneAtATime}, {"stall-prompt-quit", testStallPromptQuit}, {"stall-prompt-lock", testStallPromptLock}, {"stall-prompt-lock-unavailable", testStallPromptLockUnavailable}, {"rewind-trace", testRewindTailTrace}, {"rewind-copy", testRewindControlCopy}, {"rewind-size", testRewindSize}};
         if (argc == 2 && std::string(argv[1]) == "ring-report-heap") {
-#ifdef _WIN32
-            testSubmissionRingFailureReportHeap();
-            LibcRunShutdown_nid_postfix();
-            std::puts("PM4 ring-report-heap test passed");
-            return 0;
-#else
             std::puts("the C runtime heap trap needs ucrtbase.dll");
             return 77;
-#endif
         }
         for (const auto& [mode, test] : ringModes) {
             if (argc != 2 || std::string(argv[1]) != mode) continue;

@@ -2,13 +2,7 @@
 #include "prx/libSceLibreSsl/include/Error.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -200,34 +194,18 @@ void RequireRejected(TAction action, const char* message) {
 class FencedPages {
 public:
     FencedPages() {
-#ifdef _WIN32
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "page allocation");
-        DWORD previous = 0;
-        Require(VirtualProtect(data + 4096, 4096, PAGE_NOACCESS, &previous) != 0, "fence protection");
-#else
         void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
         Require(mapped != MAP_FAILED, "page allocation");
         data = static_cast<unsigned char*>(mapped);
         Require(mprotect(data + 4096, 4096, PROT_NONE) == 0, "fence protection");
-#endif
     }
     ~FencedPages() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, 8192);
-#endif
     }
     template<typename T>
     T* ReadOnly(const T& value) {
         std::memcpy(data, &value, sizeof(T));
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(data, 4096, PAGE_READONLY, &previous) != 0, "read-only protection");
-#else
         Require(mprotect(data, 4096, PROT_READ) == 0, "read-only protection");
-#endif
         return reinterpret_cast<T*>(data);
     }
     char** Tail(std::size_t count) { return reinterpret_cast<char**>(data + 4096) - count; }

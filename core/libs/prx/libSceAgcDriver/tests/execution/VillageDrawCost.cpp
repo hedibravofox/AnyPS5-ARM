@@ -6,14 +6,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #ifdef __linux__
 #include <ctime>
 #include <dirent.h>
@@ -175,10 +168,6 @@ void Register(Header& header, const std::uint32_t* code, std::size_t bytes, std:
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t bytes) : bytes(bytes) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -189,7 +178,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
         }
-#endif
         Require(block != nullptr, "village draw cost: cannot allocate a guest block");
         std::memset(block, 0, bytes);
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);

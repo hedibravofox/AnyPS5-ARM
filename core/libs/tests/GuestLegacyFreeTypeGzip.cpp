@@ -1,9 +1,7 @@
 #include "prx/libfreetype/libfreetype.hpp"
 #include "prx/libfreetype/include/GuestStream.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <algorithm>
@@ -17,12 +15,8 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -102,29 +96,17 @@ class ReadOnlyPage {
 
 public:
     explicit ReadOnlyPage(std::uint64_t initialValue) {
-#ifdef _WIN32
-        page = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(page != nullptr);
-        std::memcpy(page, &initialValue, sizeof(initialValue));
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(page, size, PAGE_READONLY, &oldProtect) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096;
         page = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED);
         std::memcpy(page, &initialValue, sizeof(initialValue));
         Require(mprotect(page, size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!page) return;
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, size);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;
@@ -582,16 +564,10 @@ int main() {
     Require(length == output.size() && counter.allocations == counter.frees);
 
     {
-#ifdef _WIN32
-        const std::size_t pageSize = 4096;
-        void* mapping = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(mapping != nullptr);
-#else
         const long configuredPageSize = sysconf(_SC_PAGESIZE);
         const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
         void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED);
-#endif
         auto* base = static_cast<char*>(mapping);
         auto* mappedStream = reinterpret_cast<LegacyFreeType::GuestStreamRec*>(base);
         auto* mappedSource = reinterpret_cast<LegacyFreeType::GuestStreamRec*>(base + 256);
@@ -611,7 +587,6 @@ int main() {
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
         Require(savedErrno == 71);
         Require(g_streamHits == 1 && g_sourceHits == 1);
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping, pageSize);
             if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), pageSize)) {
@@ -629,9 +604,6 @@ int main() {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping, pageSize);
         }
         munmap(mapping, pageSize);
-#else
-        VirtualFree(mapping, 0, MEM_RELEASE);
-#endif
     }
     return 0;
 }

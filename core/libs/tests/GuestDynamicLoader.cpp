@@ -9,16 +9,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #ifdef __linux__
 #include <link.h>
-#endif
 #endif
 #include <stdexcept>
 #include <source_location>
@@ -46,94 +39,12 @@ static bool FailsAsUnrelinked(const std::filesystem::path& module) {
         std::strstr(error, "--module-dir") != nullptr;
 }
 static void CheckUnrelinkedModule(const std::filesystem::path& module) {
-#ifdef _WIN32
-    const UINT processMode = SetErrorMode(0);
-    DWORD threadMode = 0;
-    const bool threadModeSet = SetThreadErrorMode(SEM_NOGPFAULTERRORBOX, &threadMode) != 0;
-#endif
     const bool first = FailsAsUnrelinked(module);
     const bool again = FailsAsUnrelinked(module);
-#ifdef _WIN32
-    const DWORD threadModeAfter = GetThreadErrorMode();
-    SetThreadErrorMode(threadMode, nullptr);
-    SetErrorMode(processMode);
-    Require(threadModeSet && threadModeAfter == SEM_NOGPFAULTERRORBOX);
-#endif
     Require(first && again);
 }
-#ifdef _WIN32
-static void CheckGlobalLookupOrder(const char* path) {
-    const std::filesystem::path other = "anyps5-global-order-for-test.guest.prx";
-    std::filesystem::copy_file(path, other, std::filesystem::copy_options::overwrite_existing);
-    void* local = dlopen_nid_postfix(path, 2);
-    void* earlierGlobal = dlopen_nid_postfix(other.string().c_str(), 2 | 0x100);
-    void* promoted = dlopen_nid_postfix(path, 2 | 0x100);
-    Require(local && earlierGlobal && promoted);
-    void* firstSymbol = dlsym_nid_postfix(local, "GuestModuleAdd");
-    void* earlierSymbol = dlsym_nid_postfix(earlierGlobal, "GuestModuleAdd");
-    Require(firstSymbol && earlierSymbol && firstSymbol != earlierSymbol);
-    const std::array<void*, 2> scopes{nullptr, reinterpret_cast<void*>(-2)};
-    for (void* scope : scopes) Require(dlsym_nid_postfix(scope, "GuestModuleAdd") == earlierSymbol);
-    Require(dlclose_nid_postfix(promoted) == 0);
-    for (void* scope : scopes) Require(dlsym_nid_postfix(scope, "GuestModuleAdd") == earlierSymbol);
-    Require(dlclose_nid_postfix(local) == 0);
-    Require(dlclose_nid_postfix(earlierGlobal) == 0);
-    std::filesystem::remove(other);
-}
-static bool CheckGlobalVisibility(const char* path, bool globalFirst) {
-    using Add = int (APS5_VABI *)(int, int);
-    const std::array<void*, 2> scopes{nullptr, reinterpret_cast<void*>(-2)};
-    const auto requireHidden = [&] {
-        for (void* scope : scopes) {
-            Require(dlsym_nid_postfix(scope, "GuestModuleAdd") == nullptr);
-            Require(dlerror_nid_postfix() != nullptr);
-        }
-    };
-    requireHidden();
-    void* first = dlopen_nid_postfix(path, 2 | (globalFirst ? 0x100 : 0));
-    Require(first != nullptr);
-    if (!globalFirst) requireHidden();
-    void* second = dlopen_nid_postfix(path, 2 | (globalFirst ? 0 : 0x100));
-    Require(second != nullptr && second != first);
-    auto add = reinterpret_cast<Add>(dlsym_nid_postfix(first, "GuestModuleAdd"));
-    Require(add && add(19, 23) == 42);
-    Require(dlsym_nid_postfix(second, "GuestModuleAdd") == reinterpret_cast<void*>(add));
-    for (void* scope : scopes) Require(dlsym_nid_postfix(scope, "GuestModuleAdd") == reinterpret_cast<void*>(add));
-    void* global = globalFirst ? first : second;
-    void* local = globalFirst ? second : first;
-    Require(dlclose_nid_postfix(global) == 0);
-    Require(dlsym_nid_postfix(local, "GuestModuleAdd") == reinterpret_cast<void*>(add));
-    Require(add(20, 22) == 42);
-    bool visible = true;
-    for (void* scope : scopes) {
-        const bool found = dlsym_nid_postfix(scope, "GuestModuleAdd") == reinterpret_cast<void*>(add);
-        if (!found) {
-            std::fprintf(stderr, "RTLD_GLOBAL lost after closing its handle: global_first=%d scope=%s; surviving handle returns %d\n",
-                globalFirst, scope == nullptr ? "NULL" : "-2", add(20, 22));
-            dlerror_nid_postfix();
-
-            visible = false;
-        }
-    }
-    Require(dlclose_nid_postfix(local) == 0);
-    requireHidden();
-    void* reloaded = dlopen_nid_postfix(path, 2);
-    Require(reloaded != nullptr);
-    auto reloadedAdd = reinterpret_cast<Add>(dlsym_nid_postfix(reloaded, "GuestModuleAdd"));
-    Require(reloadedAdd && reloadedAdd(21, 21) == 42);
-    requireHidden();
-    Require(dlclose_nid_postfix(reloaded) == 0);
-    return visible;
-}
-#endif
 static void RegisterModuleImage(const void* code) {
-#ifdef _WIN32
-    HMODULE image = nullptr;
-    Require(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(code), &image) != 0);
-    GuestAllocations::Mutation mutation;
-    mutation.RegisterImage(image);
-    Require(mutation.Overlaps(code, 1));
-#elif defined(__linux__)
+#if defined(__linux__)
     Dl_info info{};
     link_map* map = nullptr;
     Require(::dladdr1(code, &info, reinterpret_cast<void**>(&map), RTLD_DL_LINKMAP) != 0 && map != nullptr);
@@ -231,12 +142,6 @@ int main(int argc, char** argv) {
 #ifdef __linux__
     CheckProgramImageStaysRegistered();
 #endif
-#ifdef _WIN32
-    CheckGlobalLookupOrder(argv[1]);
-    const bool localFirstVisible = CheckGlobalVisibility(argv[1], false);
-    const bool globalFirstVisible = CheckGlobalVisibility(argv[1], true);
-    Require(localFirstVisible && globalFirstVisible);
-#endif
     void* module = dlopen_nid_postfix(argv[1], 2 | 0x100);
     Require(module != nullptr);
     using Add = int (APS5_VABI *)(int, int);
@@ -244,12 +149,10 @@ int main(int argc, char** argv) {
     Require(add && add(17, 25) == 42);
     Require(dlsym_nid_postfix(reinterpret_cast<void*>(-2), "GuestModuleAdd") == reinterpret_cast<void*>(add));
     Require(dlsym_nid_postfix(nullptr, "GuestModuleAdd") == reinterpret_cast<void*>(add));
-#ifndef _WIN32
     auto mul = reinterpret_cast<Add>(dlsym_nid_postfix(module, "GuestModuleMul"));
     Require(mul && mul(6, 7) == 42);
     auto sub = reinterpret_cast<Add>(dlsym_nid_postfix(module, "GuestModuleSub"));
     Require(sub && sub(50, 8) == 42);
-#endif
     Require(dlsym_nid_postfix(module, "missing_symbol") == nullptr);
     std::thread other([] { Require(dlerror_nid_postfix() == nullptr); });
     other.join();
@@ -416,7 +319,6 @@ int main(int argc, char** argv) {
     Require(_sceKernelRtldThreadAtexitIncrement_nid_postfix(nullptr) == -1);
     Require(_sceKernelRtldThreadAtexitDecrement_nid_postfix(&local) == 0);
     Require(_sceKernelRtldThreadAtexitDecrement_nid_postfix(nullptr) == 0);
-#ifndef _WIN32
     Require(dlsym_nid_postfix(nullptr, "malloc") == nullptr);
     Require(dlsym_nid_postfix(nullptr, "dlopen") == nullptr);
     Require(dlsym_nid_postfix(nullptr, "pthread_create") == nullptr);
@@ -441,7 +343,6 @@ int main(int argc, char** argv) {
     }
     Require(dlsym_nid_postfix(nullptr, "malloc") == nullptr);
     Require(::dlclose(host) == 0);
-#endif
     CheckNoLoadAndNoDelete(argv[1]);
     std::puts("guest_dynamic_loader: all checks passed");
 }

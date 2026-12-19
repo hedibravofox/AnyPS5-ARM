@@ -11,8 +11,6 @@ from test_guest_intel_trampolines import (
     elf_loads,
     guest_fixture,
     main_fixture,
-    pe_bytes_at,
-    pe_sections,
 )
 from test_macos_output import MachO
 
@@ -142,16 +140,14 @@ def main():
         work = Path(directory)
 
         for symbol in (b"pathconf", b"oc98+zOImus"):
-            for platform in ("linux", "windows", "macos"):
+            for platform in ("linux", "macos"):
                 case_name = f"{symbol.decode()}_{platform}"
                 source = work / f"{case_name}.elf"
                 output = work / f"{case_name}.out"
                 source.write_bytes(fixture(STUB_191, import_symbol=symbol))
 
                 options = ["--skip-sce-module"]
-                if platform == "windows":
-                    options.append("--windows")
-                elif platform == "macos":
+                if platform == "macos":
                     options.append("--macos")
 
                 result = subprocess.run(
@@ -162,11 +158,7 @@ def main():
                 assert "Routing SDK syscall stub 191 at code offset 0x1000" in result.stdout + result.stderr, (case_name, result.stdout)
 
                 relinked = output.read_bytes()
-                if platform == "windows":
-                    sections = pe_sections(relinked)
-                    code_sec = next(s for s in sections if s[0].startswith(b".elf") and (s[4] & 0x20000000))
-                    stub_bytes = pe_bytes_at(relinked, sections, code_sec[1], 13)
-                elif platform == "macos":
+                if platform == "macos":
                     macho = MachO(relinked)
                     seg = next(s for s in macho.segments if s["name"] == "__ELF1")
                     stub_bytes = relinked[seg["fileoff"]:seg["fileoff"] + 13]
@@ -319,7 +311,7 @@ def main():
         assert "Forbidden syscall instruction" in result.stderr, result.stderr
 
         for symbol in (b"pathconf", b"oc98+zOImus"):
-            for platform in ("linux", "windows", "macos"):
+            for platform in ("linux", "macos"):
                 case_dir = work / f"guest_{symbol.decode()}_{platform}"
                 mods_dir = case_dir / "sce_module"
                 mods_dir.mkdir(parents=True)
@@ -329,9 +321,7 @@ def main():
                 source.write_bytes(main_fixture())
                 output = case_dir / f"output_{platform}.bin"
                 options = []
-                if platform == "windows":
-                    options.append("--windows")
-                elif platform == "macos":
+                if platform == "macos":
                     options.append("--macos")
 
                 result = subprocess.run(
@@ -343,11 +333,7 @@ def main():
 
                 converted = output.parent / "app0" / "sce_module" / "sample.prx.guest.prx"
                 image = converted.read_bytes()
-                if platform == "windows":
-                    sections = pe_sections(image)
-                    base = next(section[1] for section in sections if section[0] == b".elf0")
-                    stub_bytes = pe_bytes_at(image, sections, base + 0x40, 13)
-                elif platform == "macos":
+                if platform == "macos":
                     macho = MachO(image)
                     seg0 = next(s for s in macho.segments if s["name"] == "__ELF0")
                     stub_bytes = image[seg0["fileoff"] + 0x40:seg0["fileoff"] + 0x40 + 13]

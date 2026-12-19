@@ -15,12 +15,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -49,30 +45,17 @@ template<typename T>
 class MappedObject {
 public:
     MappedObject() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size_ = ((sizeof(T) + page - 1) / page) * page;
-        base_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base_ != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size_ = ((sizeof(T) + page - 1) / page) * page;
         base_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base_ != MAP_FAILED);
-#endif
         new (base_) T{};
     }
     ~MappedObject() {
         if (!base_)
             return;
         get()->~T();
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_);
-#endif
     }
     MappedObject(const MappedObject&) = delete;
     MappedObject& operator=(const MappedObject&) = delete;
@@ -224,20 +207,10 @@ void TestBuffers() {
     Require(!toFixed(nullptr, 1.0, 101, nullptr));
     Require(!toFixed(nullptr, 1e21, 0, nullptr));
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const auto pageSize = static_cast<std::size_t>(info.dwPageSize);
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
     const auto pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* pages = static_cast<char*>(mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     DoubleToStringConverter custom = *ecma;
     std::memcpy(pages + pageSize - 4, "Inf", 4);
     custom.infinitySymbol = pages + pageSize - 4;
@@ -250,11 +223,7 @@ void TestBuffers() {
 
     builder = {{buffer.data(), static_cast<int>(buffer.size())}, 0};
     std::memcpy(pages, &builder, sizeof(builder));
-#ifdef _WIN32
-    Require(VirtualProtect(pages, pageSize, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(pages, pageSize, PROT_READ) == 0);
-#endif
     {
         const ScopedHostWriteHook hook;
         g_expectedHostWriteAddress = reinterpret_cast<std::uintptr_t>(pages) + offsetof(DoubleConversionStringBuilder, position);
@@ -276,11 +245,7 @@ void TestBuffers() {
         Require(g_expectedHostWriteHits == 1 && errno == 32);
     }
     Require(builder.position == 0);
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, pageSize * 2) == 0);
-#endif
 }
 
 }  // namespace

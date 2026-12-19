@@ -38,11 +38,7 @@ std::string Utf8(const std::filesystem::path& path) {
 }
 
 void SetPassthrough(bool enabled) {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_USB_STORAGE_PASSTHROUGH", enabled ? "1" : "") == 0, "set the passthrough switch");
-#else
     Require((enabled ? ::setenv("APS5_USB_STORAGE_PASSTHROUGH", "1", 1) : ::unsetenv("APS5_USB_STORAGE_PASSTHROUGH")) == 0, "set the passthrough switch");
-#endif
 }
 
 void TestNoDevice() {

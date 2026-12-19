@@ -114,9 +114,6 @@ struct WakingLock {
     }
     void unlock() {
         native.unlock();
-#ifdef _WIN32
-        TimedWait::Unpark(mutex);
-#endif
     }
 };
 

@@ -166,7 +166,7 @@ def run_module(relinker, work, name, module, flags, expected_error=None):
     (case / "sce_module").mkdir(parents=True)
     (case / "input.elf").write_bytes(importing_executable([]))
     (case / "sce_module" / "libExample.prx").write_bytes(module)
-    result = subprocess.run([str(relinker), *flags, str(case / "input.elf"), str(case / "output.exe")],
+    result = subprocess.run([str(relinker), *flags, str(case / "input.elf"), str(case / "output.elf")],
                             capture_output=True, text=True, timeout=30)
     if expected_error is None:
         assert result.returncode == 0 and (case / "app0" / "sce_module" / "libExample.prx.guest.prx").exists(), (
@@ -178,7 +178,7 @@ def run_module(relinker, work, name, module, flags, expected_error=None):
 
 def run(relinker, work, name, image, flags, expected_error=None):
     source = work / (name + ".elf")
-    output = work / (name + ".exe")
+    output = work / (name + ".out")
     source.write_bytes(image)
     result = subprocess.run([str(relinker), "--skip-sce-module", *flags, str(source), str(output)],
                             capture_output=True, text=True, timeout=20)
@@ -193,7 +193,7 @@ def main():
     relinker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="anyps5-sce-module-code-extent-") as directory:
         work = Path(directory)
-        for system, flags in (("linux", []), ("windows", ["--windows"]), ("macos", ["--macos"])):
+        for system, flags in (("linux", []), ("macos", ["--macos"])):
             run(relinker, work, "sce-loader-path-without-interp-header-" + system, fixture(rodata_address=False, interp_header=False), flags)
             run_module(relinker, work, "sce-module-data-after-code-" + system, sce_module(), flags)
             run_module(relinker, work, "sce-module-gap-embedded-data-" + system, sce_module(gap_embedded_data=True), flags)
@@ -201,8 +201,7 @@ def main():
             run_module(relinker, work, "sce-module-gap-callback-syscall-" + system, sce_module(gap_callback_syscall_undecodable=True), flags, "Forbidden syscall instruction")
             run_module(relinker, work, "sce-module-gap-decoded-padding-syscall-" + system, sce_module(gap_decoded_padding_syscall=True), flags, "Forbidden syscall instruction")
             run_module(relinker, work, "sce-module-gap-stub-then-data-" + system, sce_module(gap_stub_then_data=True), flags, "Forbidden syscall instruction")
-        for system, flags in (("linux-to-intel", ["--to-intel"]), ("windows-to-intel", ["--windows", "--to-intel"]),
-                              ("macos-to-rosetta", ["--macos", "--to-rosetta"])):
+        for system, flags in (("linux-to-intel", ["--to-intel"]), ("macos-to-rosetta", ["--macos", "--to-rosetta"])):
             run_module(relinker, work, "sce-module-gap-embedded-data-" + system, sce_module(gap_embedded_data=True), flags)
             guest = work / ("sce-module-gap-embedded-data-" + system) / "app0" / "sce_module" / "libExample.prx.guest.prx"
             assert bytes.fromhex("0f 78 33 1e") * 8 in guest.read_bytes(), system

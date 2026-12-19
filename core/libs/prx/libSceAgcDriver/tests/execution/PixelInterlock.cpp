@@ -4,12 +4,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -75,22 +69,14 @@ alignas(256) constexpr std::array<std::uint32_t, 30> FaultPixelCode{
 class GuestCounters {
 public:
     GuestCounters() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * GuestBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(GuestBytes, 2 * GuestBytes));
-#endif
         Require(block != nullptr, "pixel interlock: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, GuestBytes, true, true, true);
     }
 
     ~GuestCounters() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestCounters(const GuestCounters&) = delete;

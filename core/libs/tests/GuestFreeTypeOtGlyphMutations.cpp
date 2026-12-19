@@ -15,11 +15,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using FreeType::GuestGlyphRec;
 using FreeType::GuestLibrary;
@@ -71,11 +67,7 @@ void Require(bool condition, const char* message) {
 
 template <typename Function> void Resolve(Function& function, void* library, bool patched, const char* nid, const char* name) {
     const char* symbol = patched ? nid : name;
-#ifdef _WIN32
-    function = reinterpret_cast<Function>(GetProcAddress(static_cast<HMODULE>(library), symbol));
-#else
     function = reinterpret_cast<Function>(dlsym(library, symbol));
-#endif
     if (!function) std::fprintf(stderr, "FreeType Ot glyph mutations: missing %s\n", symbol);
     Require(function != nullptr, "missing export");
 }
@@ -396,13 +388,8 @@ struct LoadedLibraries {
     void* ot = nullptr;
 
     ~LoadedLibraries() {
-#ifdef _WIN32
-        if (ot) FreeLibrary(static_cast<HMODULE>(ot));
-        if (freeType) FreeLibrary(static_cast<HMODULE>(freeType));
-#else
         if (ot) dlclose(ot);
         if (freeType) dlclose(freeType);
-#endif
     }
 };
 
@@ -410,17 +397,9 @@ int main(int argc, char** argv) {
     Require(argc == 4, "expected FreeType provider, OT provider, and export mode");
     const bool patched = std::strcmp(argv[3], "patched") == 0;
     Require(patched || std::strcmp(argv[3], "raw") == 0, "expected raw or patched export mode");
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     LoadedLibraries libraries;
-#ifdef _WIN32
-    libraries.freeType = LoadLibraryA(argv[1]);
-    libraries.ot = LoadLibraryA(argv[2]);
-#else
     libraries.freeType = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     libraries.ot = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
-#endif
     Require(libraries.freeType != nullptr, "load FreeType provider");
     Require(libraries.ot != nullptr, "load OT provider");
     Exports ot;

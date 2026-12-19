@@ -15,13 +15,8 @@ function(add_bundled_cairo)
     file(CONFIGURE OUTPUT ${cairoBinaryDir}/cairo-features.h CONTENT
         "#ifndef CAIRO_FEATURES_H\n#define CAIRO_FEATURES_H\n#define CAIRO_HAS_IMAGE_SURFACE 1\n#define CAIRO_HAS_USER_FONT 1\n#define CAIRO_HAS_MIME_SURFACE 1\n#define CAIRO_HAS_RECORDING_SURFACE 1\n#define CAIRO_HAS_OBSERVER_SURFACE 1\n#define CAIRO_HAS_PNG_FUNCTIONS 1\n#endif\n")
 
-    if(WIN32)
-        set(cairoLongSize 4)
-        set(cairoThreads "")
-    else()
-        set(cairoLongSize 8)
-        set(cairoThreads "#define CAIRO_HAS_PTHREAD 1\n#define CAIRO_HAS_REAL_PTHREAD 1\n#define HAVE_STRNDUP 1\n")
-    endif()
+    set(cairoLongSize 8)
+    set(cairoThreads "#define CAIRO_HAS_PTHREAD 1\n#define CAIRO_HAS_REAL_PTHREAD 1\n#define HAVE_STRNDUP 1\n")
     file(CONFIGURE OUTPUT ${cairoBinaryDir}/config.h CONTENT
         "#define SIZEOF_VOID_P 8\n#define SIZEOF_INT 4\n#define SIZEOF_LONG ${cairoLongSize}\n#define SIZEOF_LONG_LONG 8\n#define SIZEOF_SIZE_T 8\n#define HAVE_STDINT_H 1\n#define HAVE_INTTYPES_H 1\n#define HAVE_UINT64_T 1\n#define HAVE___UINT128_T 1\n#define HAVE_CXX11_ATOMIC_PRIMITIVES 1\n#define HAS_PIXMAN_GLYPHS 1\n${cairoThreads}")
 
@@ -69,14 +64,11 @@ function(add_bundled_cairo)
     add_library(cairo_backend STATIC EXCLUDE_FROM_ALL ${cairoSources})
     target_include_directories(cairo_backend PUBLIC ${cairoSourceDir} ${cairoBinaryDir})
     target_compile_definitions(cairo_backend PRIVATE HAVE_CONFIG_H CAIRO_COMPILATION)
-    if(WIN32)
-        target_compile_definitions(cairo_backend PUBLIC CAIRO_WIN32_STATIC_BUILD)
-    endif()
     target_compile_options(cairo_backend PRIVATE -w -fno-strict-aliasing -include ${cairoBinaryDir}/CairoRename.h)
     set_source_files_properties(${cairoSourceDir}/cairo-gstate.c PROPERTIES COMPILE_OPTIONS
         $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-fno-sanitize=nonnull-attribute>)
     target_link_libraries(cairo_backend PUBLIC pixman_backend png_backend Threads::Threads)
-    if(NOT WIN32 AND NOT APPLE)
+    if(NOT APPLE)
         target_link_libraries(cairo_backend PUBLIC m)
     endif()
     set_target_properties(cairo_backend PROPERTIES

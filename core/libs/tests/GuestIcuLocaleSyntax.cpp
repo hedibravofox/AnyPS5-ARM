@@ -9,15 +9,8 @@
 #include <source_location>
 #include <stdexcept>
 #include <string_view>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -207,22 +200,11 @@ void CheckKeywordErrors() {
 }
 
 void CheckGuestStatus() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     std::memset(page, 0, pageSize);
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
     auto* readOnlyStatus = static_cast<std::int32_t*>(page);
     auto* unmappedStatus = reinterpret_cast<std::int32_t*>(std::uintptr_t{0x10});
     auto rejectsKeepingErrno = [](auto call) {
@@ -248,24 +230,14 @@ void CheckGuestStatus() {
     Require(uloc_setKeywordValue_nid_postfix("currency", "CHF", buffer.data(), 32, readOnlyStatus) == 15);
     Require(std::strcmp(buffer.data(), "de@currency=CHF") == 0);
     Require(*readOnlyStatus == 0);
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
 }
 
 void CheckGuestKeywordStrings() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, 3 * pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(pages != nullptr);
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* mapping = mmap(nullptr, 3 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED);
     auto* pages = static_cast<char*>(mapping);
-#endif
     std::memset(pages, 'Q', 3 * pageSize);
     char* const readOnly = pages;
     char* const writable = pages + pageSize;
@@ -277,14 +249,8 @@ void CheckGuestKeywordStrings() {
     std::strcpy(valueAtEnd, "CHF");
     char* const bufferNearEnd = valueAtEnd - 32;
     std::strcpy(bufferNearEnd, "de");
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(readOnly, pageSize, PAGE_READONLY, &oldProtect) != 0);
-    Require(VirtualProtect(guard, pageSize, PAGE_NOACCESS, &oldProtect) != 0);
-#else
     Require(mprotect(readOnly, pageSize, PROT_READ) == 0);
     Require(mprotect(guard, pageSize, PROT_NONE) == 0);
-#endif
     const auto* const unmapped = reinterpret_cast<char*>(std::uintptr_t{0x10});
     auto rejectsKeepingErrno = [](auto call) {
         errno = 71;
@@ -323,11 +289,7 @@ void CheckGuestKeywordStrings() {
     Require(uloc_setKeywordValue_nid_postfix("currency", unmapped, unterminated, 3, &status) == 0 && status == 1);
     status = 0;
     Require(rejectsKeepingErrno([&] { uloc_setKeywordValue_nid_postfix("currency", "CHF", unterminated, 4, &status); }));
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(mapping, 3 * pageSize);
-#endif
 }
 
 }

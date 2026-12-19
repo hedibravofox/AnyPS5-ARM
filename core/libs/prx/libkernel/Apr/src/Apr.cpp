@@ -13,7 +13,6 @@
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/PreciseWait.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libkernel/Apr/include/AprCommandBuffer.hpp"
 #include "prx/libkernel/Apr/include/AmmPool.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
@@ -40,9 +39,6 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -82,12 +78,6 @@ std::string _foldCase(std::string text) {
     return text;
 }
 
-std::filesystem::path _hostPath(const std::filesystem::path& path) {
-    std::error_code error;
-    auto verbatim = NativeVerbatimPath_nid_no_patch(path, error);
-    return error ? path : verbatim;
-}
-
 void _addListed(std::unordered_map<std::string, ListedFile>& files, std::filesystem::path name, std::uint64_t size) {
     auto [file, added] = files.try_emplace(_foldCase(name.string()), ListedFile{size, name});
     if (!added) file->second.ambiguous = true;
@@ -104,22 +94,6 @@ bool _listedSize(const std::filesystem::path& path, std::uint64_t& bytes, std::f
         auto listed = g_directories.find(directory);
         if (listed == g_directories.end()) {
             std::unordered_map<std::string, ListedFile> sizes;
-#ifdef _WIN32
-            // The find data carries each size; std::filesystem would query every entry again.
-            WIN32_FIND_DATAW entry{};
-            const HANDLE find = FindFirstFileExW((_hostPath(path.parent_path()) / L"*").c_str(), FindExInfoBasic, &entry, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-            if (find != INVALID_HANDLE_VALUE) {
-                do {
-                    if ((entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) continue;
-                    const auto size = (static_cast<std::uint64_t>(entry.nFileSizeHigh) << 32u) | entry.nFileSizeLow;
-                    try {
-                        _addListed(sizes, std::filesystem::path(entry.cFileName), size);
-                    } catch (const std::exception&) {
-                    }
-                } while (FindNextFileW(find, &entry));
-                FindClose(find);
-            }
-#else
             std::error_code error;
             for (std::filesystem::directory_iterator it(path.parent_path(), error), end; !error && it != end; it.increment(error)) {
                 std::error_code entryError;
@@ -127,7 +101,6 @@ bool _listedSize(const std::filesystem::path& path, std::uint64_t& bytes, std::f
                 const auto size = it->file_size(entryError);
                 if (!entryError) _addListed(sizes, it->path().filename(), size);
             }
-#endif
             listed = g_directories.emplace(directory, std::move(sizes)).first;
         }
         if (const auto file = listed->second.find(_foldCase(path.filename().string())); file != listed->second.end() && !file->second.ambiguous) {
@@ -143,7 +116,7 @@ bool _fileSize(const std::filesystem::path& path, std::uint64_t& bytes) {
     if (_listedSize(path, bytes)) return true;
     // Not in the listing (created since, or an unusual name): ask the file system directly.
     std::error_code error;
-    if (!std::filesystem::is_regular_file(_hostPath(path), error)) return false;
+    if (!std::filesystem::is_regular_file(path, error)) return false;
     FileStat stat{};
     File::FillFileStat(path, &stat);
     bytes = static_cast<std::uint64_t>(stat.st_size);
@@ -352,11 +325,10 @@ int _readFile(const Apr::ReadFileCommand& command) {
         }
         return 0;
     }
-    const auto hostPath = _hostPath(file.path);
-    std::ifstream stream(hostPath, std::ios::binary);
+    std::ifstream stream(file.path, std::ios::binary);
     if (!stream) {
         std::error_code missing;
-        return failed(std::filesystem::exists(hostPath, missing) ? SCE_KERNEL_ERROR_EIO : SCE_KERNEL_ERROR_ENOENT, "cannot open the file");
+        return failed(std::filesystem::exists(file.path, missing) ? SCE_KERNEL_ERROR_EIO : SCE_KERNEL_ERROR_ENOENT, "cannot open the file");
     }
     stream.seekg(static_cast<std::streamoff>(command.offset));
     const GuestArena::HostWrite destination(reinterpret_cast<void*>(command.destination), command.size);
@@ -374,7 +346,7 @@ int _readFile(const Apr::ReadFileCommand& command) {
     }
     if (read != command.size) {
         std::error_code sizeError;
-        const auto fileSize = std::filesystem::file_size(hostPath, sizeError);
+        const auto fileSize = std::filesystem::file_size(file.path, sizeError);
         if (!stream.eof() || sizeError || command.offset + read < fileSize) return failed(SCE_KERNEL_ERROR_EIO, "the read came back short before the end of the file");
         if (trace) std::fprintf(stderr, "[apr] read of file %u SHORT: 0x%llx of 0x%llx at offset 0x%llx (rest zero-filled)\n", command.fileId, static_cast<unsigned long long>(read), static_cast<unsigned long long>(command.size), static_cast<unsigned long long>(command.offset));
         std::memset(reinterpret_cast<char*>(command.destination) + read, 0, static_cast<std::size_t>(command.size - read));

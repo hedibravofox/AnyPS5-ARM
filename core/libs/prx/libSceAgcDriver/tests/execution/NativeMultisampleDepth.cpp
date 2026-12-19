@@ -49,19 +49,12 @@
 #include <tuple>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #ifdef __linux__
 #include <fcntl.h>
 #include <unistd.h>
 #include <map>
 #include <iterator>
-#endif
 #endif
 
 namespace AgcDriver {
@@ -137,9 +130,7 @@ void ClearDepthRasterPipelines(VkDevice device) {
 class Device {
 public:
     explicit Device(bool importHost = false, bool sampleImport = false) {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");
@@ -216,7 +207,6 @@ public:
             std::vector<const char*> enabledExtensions;
             if (externalHost) enabledExtensions.insert(enabledExtensions.end(), externalHostNames.begin(), externalHostNames.end());
             bool dmaBufImport = false;
-#ifndef _WIN32
             if (externalHost) {
                 VkDriverId driverId{};
                 if (supported(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
@@ -231,7 +221,6 @@ public:
                     enabledExtensions.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
                 }
             }
-#endif
             VkPhysicalDeviceMaintenance8FeaturesKHR maintenance8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR};
             if (sampleImport && supported(VK_KHR_MAINTENANCE_8_EXTENSION_NAME)) {
                 VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &maintenance8};
@@ -326,10 +315,6 @@ struct SharedBackingScope {
 class TargetMemory {
 public:
     explicit TargetMemory(std::size_t bytes, bool registerAllocation = false, bool initialise = true) : bytes(bytes), registered(registerAllocation) {
-#ifdef _WIN32
-        pointer = GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536u);
-        GuestArena::GuestArenaCommit_nid_postfix(pointer, bytes, PAGE_READWRITE, bytes);
-#else
 #ifdef __linux__
         backing = memfd_create("native-depth-htile-clear", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         Require(backing >= 0, "cannot create the native HTILE backing");
@@ -352,7 +337,6 @@ public:
         sharedBlocks.emplace(aligned, SharedBacking{backing, bytes, aligned - begin});
 #endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pointer, bytes);
-#endif
         Require(pointer != nullptr, "multisample target fixture allocation failed");
         if (initialise) std::memset(pointer, 0xa5, bytes);
         if (registered) GuestAllocations::Mutation().Add(pointer, bytes, true, true, true);
@@ -362,17 +346,12 @@ public:
             GuestAllocations::Mutation mutation;
             if (mutation.Overlaps(pointer, bytes)) mutation.Unmap(pointer, bytes, [](const void*, std::size_t, const void*, bool) {});
         }
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(pointer, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(pointer, bytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pointer, bytes);
 #ifdef __linux__
         sharedBlocks.erase(reinterpret_cast<std::uintptr_t>(pointer));
         close(backing);
 #endif
         munmap(pointer, bytes);
-#endif
     }
     std::byte* Data() const { return static_cast<std::byte*>(pointer); }
     std::uint64_t Address() const { return reinterpret_cast<std::uint64_t>(pointer); }
@@ -1238,12 +1217,7 @@ void CheckDepthPublication(Context context, std::uint32_t samples, PublicationWr
         std::vector<std::pair<void*, std::size_t>> ranges;
         void Restore() {
             for (const auto& [pointer, bytes] : ranges) {
-#ifdef _WIN32
-                DWORD previous = 0u;
-                Require(VirtualProtect(pointer, bytes, PAGE_READWRITE, &previous) != 0, "cannot restore publication fixture pages");
-#else
                 Require(mprotect(pointer, bytes, PROT_READ | PROT_WRITE) == 0, "cannot restore publication fixture pages");
-#endif
             }
             ranges.clear();
         }
@@ -1272,12 +1246,7 @@ void CheckDepthPublication(Context context, std::uint32_t samples, PublicationWr
                 GuestAllocations::Mutation mutation;
                 mutation.Unmap(guest + first, last - first, [&](const void* pointer, std::size_t bytes, const void*, bool) {
                     if (unmap != PublicationUnmap::Inaccessible) return;
-#ifdef _WIN32
-                    DWORD previous = 0u;
-                    Require(VirtualProtect(const_cast<void*>(pointer), bytes, PAGE_NOACCESS, &previous) != 0, "cannot protect publication fixture hole");
-#else
                     Require(mprotect(const_cast<void*>(pointer), bytes, PROT_NONE) == 0, "cannot protect publication fixture hole");
-#endif
                     protectedHoles.ranges.emplace_back(const_cast<void*>(pointer), bytes);
                 });
                 Require(!mutation.Overlaps(guest + first, last - first), "publication fixture did not unmap its hole");
@@ -3920,13 +3889,8 @@ void CheckDriverPathTarget(const Context& context, Recorder& recorder, std::uint
 }
 
 int CheckDriverPath(bool queued) {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "1");
-    _putenv_s("APS5_PIPELINE_DMA", "1");
-#else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
     setenv("APS5_PIPELINE_DMA", "1", 1);
-#endif
     std::shared_ptr<AgcDriver::VulkanDevice> device = OpenVulkanTestDevice();
     if (device == nullptr) return VulkanTestSkipped;
     AgcDriver::DriverDetail::DriverTestAccess::UseDevice(device);
@@ -3938,14 +3902,7 @@ int CheckDriverPath(bool queued) {
         } releaseRasters{context.device};
         auto* recorder = Recorder::Active();
         Require(recorder != nullptr && recorder->Device() == context.device, "the driver's device did not activate its recorder");
-#ifdef _WIN32
-        if (queued && PrepareImportWatch(context) == ImportWatch::Unwatch) {
-            std::printf("skipped, host imports are compared here, not write-watched, and a queued fill's HTILE proof needs a write-watched import\n");
-            return VulkanTestSkipped;
-        }
-#else
         SetImportWatch(context, ImportWatch::Watch);
-#endif
         const auto supported = [&](std::uint32_t samples) { return DepthSupported(context, VK_FORMAT_D32_SFLOAT_S8_UINT, samples) && (context.limits.framebufferStencilSampleCounts & samples) != 0u; };
         Require(supported(4u), "the native depth driver-path regression requires sampled D32S8 with four samples");
         std::uint32_t checked = 0u, unavailable = 0u;
@@ -4472,19 +4429,6 @@ int CheckFillOverPendingImports() {
             std::printf("skipped, the device has no queue to settle host imports on, so they are compared and never wait for a settle: an HTILE fill over a pending import not tested\n");
             return VulkanTestSkipped;
         }
-#ifdef _WIN32
-        {
-            constexpr std::size_t settledBytes = std::size_t{1} << 20u;
-            TargetMemory probe(settledBytes, true);
-            const auto* settled = HostImportFor(context, probe.Address(), settledBytes);
-            const bool compared = settled == nullptr || settled->unwatched;
-            ClearHostImports(context.device);
-            if (compared) {
-                std::printf("skipped, a 1 MiB private host import is compared here, not settled into the write watch, so no import waits for a settle: an HTILE fill over a pending import not tested\n");
-                return VulkanTestSkipped;
-            }
-        }
-#endif
         std::uint32_t checked = 0u, unavailable = 0u;
         for (const auto samples : {2u, 4u, 8u}) {
             if (!DepthSupported(context, VK_FORMAT_D32_SFLOAT, samples)) { ++unavailable; continue; }
@@ -5351,24 +5295,14 @@ void CheckColourOverOwner(Context context, std::uint32_t samples, ColourOver mod
             std::vector<std::pair<void*, std::size_t>> ranges;
             ~ProtectedTail() {
                 for (const auto& [pointer, size] : ranges) {
-#ifdef _WIN32
-                    DWORD previous = 0u;
-                    Require(VirtualProtect(pointer, size, PAGE_READWRITE, &previous) != 0, "cannot restore the colour footprint's tail");
-#else
                     Require(mprotect(pointer, size, PROT_READ | PROT_WRITE) == 0, "cannot restore the colour footprint's tail");
-#endif
                 }
             }
         } tail;
         {
             GuestAllocations::Mutation mutation;
             mutation.Unmap(memory.Data() + mapped, colorBytes - mapped, [&](const void* pointer, std::size_t size, const void*, bool) {
-#ifdef _WIN32
-                DWORD previous = 0u;
-                Require(VirtualProtect(const_cast<void*>(pointer), size, PAGE_NOACCESS, &previous) != 0, "cannot protect the colour footprint's tail");
-#else
                 Require(mprotect(const_cast<void*>(pointer), size, PROT_NONE) == 0, "cannot protect the colour footprint's tail");
-#endif
                 tail.ranges.emplace_back(const_cast<void*>(pointer), size);
             });
             Require(!mutation.Overlaps(memory.Data() + mapped, colorBytes - mapped), "the colour footprint's tail is still mapped");

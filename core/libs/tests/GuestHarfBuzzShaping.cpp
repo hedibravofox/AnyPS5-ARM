@@ -15,12 +15,8 @@
 #include <span>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/resource.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -31,11 +27,7 @@ static void Require(bool condition, std::source_location location = std::source_
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -145,10 +137,8 @@ static void Check(const Api& api) {
     try { api.shape(font, buffer, nullptr, 1); } catch (const std::exception&) { ++throws; }
     try { api.shape(font, buffer, reinterpret_cast<const HarfBuzz::Feature*>(0x10), 1); } catch (const std::exception&) { ++throws; }
     Require(throws == 4 && hb_buffer_get_length(buffer) == 1);
-#ifndef _WIN32
     rusage before{};
     getrusage(RUSAGE_SELF, &before);
-#endif
     bool refused = false;
     try {
         api.shape(font, buffer, reinterpret_cast<const HarfBuzz::Feature*>(0x10), 0x10000000u);
@@ -157,14 +147,12 @@ static void Check(const Api& api) {
         refused = true;
     }
     Require(refused && hb_buffer_get_length(buffer) == 1);
-#ifndef _WIN32
     rusage after{};
     getrusage(RUSAGE_SELF, &after);
 #ifdef __APPLE__
     Require(after.ru_maxrss - before.ru_maxrss < 64 * 1024 * 1024);
 #else
     Require(after.ru_maxrss - before.ru_maxrss < 64 * 1024);
-#endif
 #endif
     api.destroyBuffer(buffer);
     api.destroyFont(font);
@@ -175,13 +163,8 @@ int main(int argc, char** argv) try {
     Require(argc == 3);
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     Require(patched || std::strcmp(argv[2], "unpatched") == 0);
-#ifdef _WIN32
-    auto module = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     Api api{};
     api.shape = Import<decltype(api.shape)>(module, patched ? "dM3hP4y99rM" : "hb_shape_nid_postfix");
@@ -202,11 +185,7 @@ int main(int argc, char** argv) try {
     api.infos = Import<decltype(api.infos)>(module, patched ? "ENsHmJCNG4Q" : "hb_buffer_get_glyph_infos_nid_postfix");
     api.positions = Import<decltype(api.positions)>(module, patched ? "43mnfTQPCbw" : "hb_buffer_get_glyph_positions_nid_postfix");
     Check(api);
-#ifdef _WIN32
-    Require(FreeLibrary(module) != 0);
-#else
     Require(dlclose(module) == 0);
-#endif
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;

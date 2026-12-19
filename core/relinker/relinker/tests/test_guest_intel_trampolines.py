@@ -70,29 +70,6 @@ def elf_bytes_at(data, loads, address, size):
     raise AssertionError(f"Executable ELF address is unmapped: {address:#x}")
 
 
-def pe_sections(data):
-    header, = struct.unpack_from("<I", data, 0x3C)
-    count, = struct.unpack_from("<H", data, header + 6)
-    optional_size, = struct.unpack_from("<H", data, header + 20)
-    offset = header + 24 + optional_size
-    sections = []
-    for index in range(count):
-        current = offset + index * 40
-        name = data[current:current + 8].split(b"\0", 1)[0]
-        _, rva, raw_size, raw_offset = struct.unpack_from("<IIII", data, current + 8)
-        flags, = struct.unpack_from("<I", data, current + 36)
-        sections.append((name, rva, raw_size, raw_offset, flags))
-    return sections
-
-
-def pe_bytes_at(data, sections, address, size):
-    for _, rva, raw_size, raw_offset, flags in sections:
-        if flags & 0x20000000 and rva <= address and address + size <= rva + raw_size:
-            start = raw_offset + address - rva
-            return data[start:start + size]
-    raise AssertionError(f"Executable PE RVA is unmapped: {address:#x}")
-
-
 def check_trampoline(read, site_address):
     patched = read(site_address, len(SITE))
     assert patched[0] == 0xE9 and patched[5] == 0x90, patched.hex()
@@ -129,48 +106,35 @@ def main():
     relinker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="anyps5-guest-intel-") as directory:
         work = Path(directory)
-        for windows in (False, True):
-            for kind, site in CASES:
-                has_stub = kind != "plain"
-                case = work / ("windows" if windows else "linux") / kind
-                module_dir = case / "sce_module"
-                module_dir.mkdir(parents=True)
-                source = case / "input.elf"
-                output = case / ("output.exe" if windows else "output.elf")
-                source.write_bytes(main_fixture())
-                (module_dir / "sample.prx").write_bytes(guest_fixture(site, symbolic=kind == "symbolic"))
-                arguments = [str(relinker), "--to-intel"]
-                if windows:
-                    arguments.append("--windows")
-                result = subprocess.run(arguments + [str(source), str(output)],
-                                        capture_output=True, text=True, timeout=30)
-                assert result.returncode == 0, (windows, has_stub, result.stdout, result.stderr)
-                module = case / "app0" / "sce_module" / "sample.prx.guest.prx"
-                data = module.read_bytes()
-                if windows:
-                    assert data[:2] == b"MZ", (windows, has_stub)
-                    sections = pe_sections(data)
-                    code = next(section for section in sections if section[0] == b".elf0")
-                    site_addresses = (code[1] + 2, code[1] + 0x12)
-                    read = lambda address, size: pe_bytes_at(data, sections, address, size)
-                    assert any(section[0] == b".amdstub" for section in sections) == has_stub
-                else:
-                    assert data[:4] == b"\x7fELF", (windows, has_stub)
-                    loads = elf_loads(data)
-                    site_addresses = SITE_ADDRESSES
-                    read = lambda address, size: elf_bytes_at(data, loads, address, size)
-                if kind == "rip":
-                    for site_address in site_addresses:
-                        check_rip_trampoline(read, site_address)
-                elif kind == "extrq":
-                    for site_address in site_addresses:
-                        check_extrq_trampoline(read, site_address)
-                elif has_stub:
-                    for site_address in site_addresses:
-                        check_trampoline(read, site_address)
-                else:
-                    for site_address in site_addresses:
-                        assert read(site_address, len(SITE)) == PLAIN_SITE
+        for kind, site in CASES:
+            has_stub = kind != "plain"
+            case = work / kind
+            module_dir = case / "sce_module"
+            module_dir.mkdir(parents=True)
+            source = case / "input.elf"
+            output = case / "output.elf"
+            source.write_bytes(main_fixture())
+            (module_dir / "sample.prx").write_bytes(guest_fixture(site, symbolic=kind == "symbolic"))
+            result = subprocess.run([str(relinker), "--to-intel", str(source), str(output)],
+                                    capture_output=True, text=True, timeout=30)
+            assert result.returncode == 0, (has_stub, result.stdout, result.stderr)
+            module = case / "app0" / "sce_module" / "sample.prx.guest.prx"
+            data = module.read_bytes()
+            assert data[:4] == b"\x7fELF", has_stub
+            loads = elf_loads(data)
+            read = lambda address, size: elf_bytes_at(data, loads, address, size)
+            if kind == "rip":
+                for site_address in SITE_ADDRESSES:
+                    check_rip_trampoline(read, site_address)
+            elif kind == "extrq":
+                for site_address in SITE_ADDRESSES:
+                    check_extrq_trampoline(read, site_address)
+            elif has_stub:
+                for site_address in SITE_ADDRESSES:
+                    check_trampoline(read, site_address)
+            else:
+                for site_address in SITE_ADDRESSES:
+                    assert read(site_address, len(SITE)) == PLAIN_SITE
     print("Guest Intel trampoline integration tests passed")
 
 

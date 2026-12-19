@@ -25,12 +25,6 @@
 #include "SampleOrderTestReadStencil_spv.h"
 #include "SampleOrderTestRG32_spv.h"
 #include "SampleOrderTestRGBA32_spv.h"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1054,11 +1048,7 @@ constexpr std::size_t BlockBytes = 65536;
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t bytes) : bytes((bytes + BlockBytes - 1u) & ~(BlockBytes - 1u)) {
-#ifdef _WIN32
-        block = static_cast<std::byte*>(VirtualAlloc(nullptr, this->bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::byte*>(std::aligned_alloc(BlockBytes, this->bytes));
-#endif
         Require(block != nullptr, "sample order test: cannot allocate a guest block");
         std::memset(block, 0, this->bytes);
         GuestAllocations::Mutation().Add(block, this->bytes, true, true, true);

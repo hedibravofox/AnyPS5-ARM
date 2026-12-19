@@ -111,9 +111,7 @@ void deviceSelectionTests() {
 class Device {
 public:
     Device() {
-#ifdef _WIN32
-        library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         library = SDL_LoadObject("libvulkan.so.1");
@@ -301,11 +299,7 @@ std::vector<std::uint32_t> wordsOf(Buffer& buffer, VkExtent2D extent) {
 }
 
 void setEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
     setenv(name, value, 1);
-#endif
 }
 
 bool inside(const OverlayRect& rect, std::int32_t x, std::int32_t y) {

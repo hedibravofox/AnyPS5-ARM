@@ -4,16 +4,12 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libkernel/Socket/include/SocketBorrow.hpp"
 #include "prx/libkernel/Socket/include/SocketPoll.hpp"
-#ifdef _WIN32
-#include <ws2tcpip.h>
-#else
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <netinet/in.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <fcntl.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -42,11 +38,7 @@ std::mutex socketsMutex;
 std::unordered_map<curl_socket_t, std::shared_ptr<Socket>> connections;
 
 int NativeClose(curl_socket_t socket) {
-#ifdef _WIN32
-    return ::closesocket(socket);
-#else
     return ::close(socket);
-#endif
 }
 
 struct NativeGuard {
@@ -145,21 +137,12 @@ void CopyAddressToHost(const GuestAddress& guest, curl_sockaddr& native) {
 std::shared_ptr<Socket> Borrow(curl_socket_t native, bool nonblocking) {
     int family = 0;
     int type = 0;
-#ifdef _WIN32
-    WSAPROTOCOL_INFOW information{};
-    int length = sizeof(information);
-    if (::getsockopt(native, SOL_SOCKET, SO_PROTOCOL_INFOW,
-                     reinterpret_cast<char*>(&information), &length) != 0) return {};
-    family = information.iAddressFamily;
-    type = information.iSocketType;
-#else
     sockaddr_storage address{};
     socklen_t length = sizeof(address);
     socklen_t typeLength = sizeof(int);
     if (::getsockname(native, reinterpret_cast<sockaddr*>(&address), &length) != 0 ||
         ::getsockopt(native, SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type), &typeLength) != 0) return {};
     family = address.ss_family;
-#endif
     auto record = std::make_shared<Socket>();
     record->native = native;
     record->borrowed = true;
@@ -302,22 +285,13 @@ curl_socket_t Native(Multi* context, int descriptor, std::shared_ptr<void>& held
 
 template<class TVisit>
 bool ForEach(const fd_set& set, TVisit visit) {
-#ifdef _WIN32
-    for (u_int index = 0; index < set.fd_count; ++index)
-        if (!visit(set.fd_array[index])) return false;
-#else
     for (int descriptor = 0; descriptor < FD_SETSIZE; ++descriptor)
         if (FD_ISSET(descriptor, &set) && !visit(descriptor)) return false;
-#endif
     return true;
 }
 
 bool Contains(const fd_set& set, curl_socket_t descriptor) {
-#ifdef _WIN32
-    return FD_ISSET(descriptor, &set) != 0;
-#else
     return descriptor >= 0 && descriptor < FD_SETSIZE && FD_ISSET(descriptor, &set);
-#endif
 }
 
 bool Add(guest_fd_set* set, int descriptor) {
@@ -449,9 +423,6 @@ CURLMcode Wait_nid_no_patch(CURLM* multi, guest_curl_waitfd* extra, unsigned cou
                     ++invalid;
                     continue;
                 }
-#ifdef _WIN32
-                NotImplemented_nid_no_patch("libcurl: non-socket extra descriptors on Windows");
-#else
                 struct stat status{};
                 if (::fstat(extra[index].fd, &status) != 0) NotImplemented_nid_no_patch("libcurl: extra descriptor identity failure");
                 if (!S_ISFIFO(status.st_mode) && !S_ISREG(status.st_mode) && !S_ISCHR(status.st_mode))
@@ -461,7 +432,6 @@ CURLMcode Wait_nid_no_patch(CURLM* multi, guest_curl_waitfd* extra, unsigned cou
                 if (lease->socket == CURL_SOCKET_BAD) NotImplemented_nid_no_patch("libcurl: extra descriptor lease failure");
                 descriptor = lease->socket;
                 files.push_back(std::move(lease));
-#endif
             }
             native.push_back({descriptor, extra[index].events, extra[index].revents});
             indices.push_back(index);

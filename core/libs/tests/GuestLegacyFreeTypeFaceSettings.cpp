@@ -16,12 +16,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -39,29 +35,15 @@ std::vector<unsigned char> ReadFont(const char* name) {
 class GuardedTail {
 public:
     explicit GuardedTail(std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED);
         Require(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0);
-#endif
         Require(bytes <= page);
         data = static_cast<unsigned char*>(memory) + page - bytes;
     }
     ~GuardedTail() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     GuardedTail(const GuardedTail&) = delete;
     GuardedTail& operator=(const GuardedTail&) = delete;
@@ -87,11 +69,7 @@ int main() {
     Require(FT_Property_Set_nid_postfix(library, "truetype", "interpreter-version", &interpreterVersion) == 0);
     Require(FT_Property_Get_nid_postfix(library, "truetype", "interpreter-version", &interpreterVersion) == 0);
     Require(interpreterVersion == 40);
-#ifdef _WIN32
-    Require(_putenv_s("FREETYPE_PROPERTIES", "truetype:interpreter-version=38") == 0);
-#else
     Require(setenv("FREETYPE_PROPERTIES", "truetype:interpreter-version=38", 1) == 0);
-#endif
     Require(setenv_nid_postfix("FREETYPE_PROPERTIES", "truetype:interpreter-version=35", 1) == 0);
     FT_Set_Default_Properties_nid_postfix(library);
     Require(FT_Property_Get_nid_postfix(library, "truetype", "interpreter-version", &interpreterVersion) == 0);
@@ -115,11 +93,7 @@ int main() {
     FT_Set_Default_Properties_nid_postfix(library);
     Require(FT_Property_Get_nid_postfix(library, "truetype", "interpreter-version", &interpreterVersion) == 0);
     Require(interpreterVersion == 40);
-#ifdef _WIN32
-    Require(_putenv_s("FREETYPE_PROPERTIES", "") == 0);
-#else
     Require(unsetenv("FREETYPE_PROPERTIES") == 0);
-#endif
     const auto bytes = ReadFont("varc-reset-only.ttf");
     FreeType::GuestFaceRec* face = nullptr;
     Require(FT_New_Memory_Face_nid_postfix(library, bytes.data(), static_cast<std::int64_t>(bytes.size()), 0, &face) == 0);

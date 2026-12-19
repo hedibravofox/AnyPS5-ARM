@@ -6,12 +6,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -54,13 +48,8 @@ class GuestBlock {
 public:
     explicit GuestBlock(GuestBlockOptions options = {}) : registrationPadding(options.wholeAllocation ? 0u : 1u) {
         const std::size_t blocks = options.isolated ? 3 : 1;
-#ifdef _WIN32
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes * blocks, MEM_RESERVE, PAGE_NOACCESS));
-        block = base == nullptr ? nullptr : static_cast<std::uint8_t*>(VirtualAlloc(base + BlockBytes * (blocks / 2), BlockBytes, MEM_COMMIT, PAGE_READWRITE));
-#else
         base = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes * blocks));
         block = base == nullptr ? nullptr : base + BlockBytes * (blocks / 2);
-#endif
         Require(block != nullptr, "copied writer label order: cannot allocate a guest block");
         std::memset(block, 0, BlockBytes);
         GuestAllocations::Mutation().Add(block + registrationPadding, BlockBytes - registrationPadding * 2, true, true, true);
@@ -68,11 +57,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block + registrationPadding);
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         std::free(base);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -240,13 +225,8 @@ void StreamOrderPass(AgcDriver::VulkanDevice& device, const GuestBlock& copied, 
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_CPU_COPIES", "1");
-        _putenv_s("APS5_NO_OPPORTUNISTIC_REAP", "1");
-#else
         setenv("APS5_CPU_COPIES", "1", 1);
         setenv("APS5_NO_OPPORTUNISTIC_REAP", "1", 1);
-#endif
         const GuestBlock copied(GuestBlockOptions{.wholeAllocation = false});
         const GuestBlock direct;
         const GuestBlock labels;

@@ -16,13 +16,9 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using FreeType::GuestOutline;
 using FreeType::GuestVector;
@@ -73,35 +69,17 @@ class ReadOnlyTail {
     void* data;
 public:
     ReadOnlyTail(const void* source, std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info;
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr, "allocate guard pages");
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED, "allocate guard pages");
-#endif
         Require(bytes <= page, "guard fixture size");
         data = static_cast<unsigned char*>(memory) + page - bytes;
         std::memcpy(data, source, bytes);
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0, "read-only input");
-        Require(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0, "inaccessible neighbor");
-#else
         Require(mprotect(memory, page, PROT_READ) == 0, "read-only input");
         Require(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0, "inaccessible neighbor");
-#endif
     }
     ~ReadOnlyTail() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     template<class T> T* As() const { return static_cast<T*>(data); }
     void* End() const { return static_cast<unsigned char*>(memory) + page; }
@@ -227,9 +205,6 @@ void Cases(Query query, bool inside, bool guest) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     if (argc == 2 && std::strcmp(argv[1], "reference") == 0) {
         for (const bool inside : {false, true}) {
             nativeInside = inside;
@@ -243,33 +218,13 @@ int main(int argc, char** argv) {
     const bool patched = std::strcmp(argv[3], "patched") == 0;
     const char* symbol = patched ? (inside ? "Pz262plj20w" : "sKneJjUXWkQ") :
         (inside ? "FT_Outline_GetInsideBorder_nid_postfix" : "FT_Outline_GetOutsideBorder_nid_postfix");
-#ifdef _WIN32
-    const auto library = LoadLibraryA(argv[1]);
-    Require(library != nullptr, "load requested library");
-    const auto checkPath = [](HMODULE module, const std::filesystem::path& expected) {
-        Require(module != nullptr, "load matching runtime module");
-        std::array<wchar_t, 32768> path{};
-        const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-        Require(length != 0 && length < path.size(), "read loaded module path");
-        Require(std::filesystem::equivalent(expected, std::filesystem::path(path.data())), "loaded module variant path");
-    };
-    const auto requested = std::filesystem::absolute(argv[1]);
-    checkPath(library, requested);
-    checkPath(GetModuleHandleW(L"libc.prx"), requested.parent_path() / "libc.prx");
-    auto query = reinterpret_cast<Query>(GetProcAddress(library, symbol));
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
     Require(library != nullptr, "load requested library");
     auto query = reinterpret_cast<Query>(dlsym(library, symbol));
-#endif
     if (!query) std::fprintf(stderr, "Missing %s\n", symbol);
     Require(query != nullptr, "missing outline-border export");
     Cases(query, inside, true);
     std::puts("Guest outline-border cases passed");
-#ifdef _WIN32
-    FreeLibrary(library);
-#else
     dlclose(library);
-#endif
 }

@@ -12,13 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -28,11 +24,7 @@ using FlagArrayFn = int (APS5_VABI*)(const std::uint8_t*, std::uint8_t*);
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libSceNpTrophy.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceNpTrophy\n", name);
         std::abort();
@@ -48,22 +40,12 @@ void Require(bool value, const char* what) {
 
 template <typename TValue, std::size_t TCount, typename TFunction>
 void CheckCountMemory(TFunction function, const std::array<TValue, TCount>& input, int expected, const char* name) {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr, "allocation failed");
-    DWORD previous;
-    Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0, "guard failed");
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     Require(pageSize > 0, "page size unavailable");
     const auto page = static_cast<std::size_t>(pageSize);
     auto* memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED, "allocation failed");
     Require(mprotect(memory + page, page, PROT_NONE) == 0, "guard failed");
-#endif
     constexpr auto extent = TCount * sizeof(TValue);
     for (const auto* pointer : {static_cast<const TValue*>(nullptr), reinterpret_cast<const TValue*>(memory + page), reinterpret_cast<const TValue*>(memory + page - extent / 2)}) {
         bool threw = false;
@@ -76,20 +58,12 @@ void CheckCountMemory(TFunction function, const std::array<TValue, TCount>& inpu
     }
     auto* exact = reinterpret_cast<TValue*>(memory + page - extent);
     std::memcpy(exact, input.data(), extent);
-#ifdef _WIN32
-    Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0, "read-only protection failed");
-#else
     Require(mprotect(memory, page, PROT_READ) == 0, "read-only protection failed");
-#endif
     errno = EDOM;
     Require(function(exact) == expected, "exact read-only input extent failed");
     Require(errno == EDOM, "successful query changed errno");
     Require(std::memcmp(exact, input.data(), extent) == 0, "query changed its input");
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0, "release failed");
-#else
     Require(munmap(memory, page * 2) == 0, "release failed");
-#endif
 }
 
 }

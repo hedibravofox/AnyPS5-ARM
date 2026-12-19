@@ -7,12 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <cstdio>
 #include <source_location>
@@ -71,17 +67,10 @@ void TestTransactionalOutputPointerSafety() {
     const int handle = scePadOpen_nid_postfix(0x10000000, PAD_PORT_TYPE_STANDARD, 0, nullptr);
     Require(handle > 0);
 
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    void* readOnlyPage = VirtualAlloc(nullptr, sysInfo.dwPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY);
-    Require(readOnlyPage != nullptr);
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     Require(pageSize > 0);
     void* readOnlyPage = mmap(nullptr, static_cast<std::size_t>(pageSize), PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(readOnlyPage != MAP_FAILED);
-#endif
 
     errno = 71;
     Require(scePadRead_nid_postfix(handle, reinterpret_cast<PadData*>(0x10), 1) == PAD_ERROR_INVALID_ARG);
@@ -151,22 +140,13 @@ void TestTransactionalOutputPointerSafety() {
     Require(scePadDeviceClassParseData(handle, &validData, static_cast<PadDeviceClassData*>(readOnlyPage)) == PAD_ERROR_INVALID_ARG);
     Require(errno == 71);
 
-#ifdef _WIN32
-    Require(VirtualFree(readOnlyPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(readOnlyPage, static_cast<std::size_t>(pageSize)) == 0);
-#endif
 
-#ifdef _WIN32
-    void* watchedPage = VirtualAlloc(nullptr, sysInfo.dwPageSize, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
-    Require(watchedPage != nullptr);
-#else
     void* watchedPage = mmap(nullptr, static_cast<std::size_t>(pageSize), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(watchedPage != MAP_FAILED);
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(watchedPage, static_cast<std::size_t>(pageSize));
     }
-#endif
 
     PadControllerInformation validInfo{};
     Require(scePadGetControllerInformation(handle, &validInfo) == PAD_OK);
@@ -185,14 +165,10 @@ void TestTransactionalOutputPointerSafety() {
     auto* watchedAddress = static_cast<std::uint64_t*>(watchedPage);
     Require(scePadGetBluetoothAddress(handle, watchedAddress) == PAD_ERROR_DEVICE_NOT_CONNECTED);
 
-#ifdef _WIN32
-    Require(VirtualFree(watchedPage, 0, MEM_RELEASE) != 0);
-#else
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(watchedPage, static_cast<std::size_t>(pageSize));
     }
     Require(munmap(watchedPage, static_cast<std::size_t>(pageSize)) == 0);
-#endif
 
     Require(scePadClose_nid_postfix(handle) == PAD_OK);
 }

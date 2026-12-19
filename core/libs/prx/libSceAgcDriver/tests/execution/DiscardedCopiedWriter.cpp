@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -74,11 +67,7 @@ alignas(256) constexpr std::array<std::uint32_t, 78> LoadsCode{
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
         Require(block != nullptr, "discarded copied writer: cannot allocate a guest block");
         std::memset(block, Fill, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -86,11 +75,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -127,14 +112,6 @@ void RecordDispatch(AgcDriver::VulkanDevice& device, const GuestBlock& input, co
 class WatchedTarget {
 public:
     WatchedTarget() : bytes(TargetLayout.Bytes()), watched(AgcDriver::GuestMemory::WriteWatched()) {
-#ifdef _WIN32
-        if (watched) {
-            block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-            if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-        } else {
-            block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         if (watched) {
             constexpr std::uintptr_t alignment = 65536;
             void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -148,7 +125,6 @@ public:
         } else {
             block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, bytes));
         }
-#endif
         Require(block != nullptr, "discarded copied writer: cannot allocate the color target");
         std::memset(block, 0, bytes);
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);
@@ -157,21 +133,12 @@ public:
     ~WatchedTarget() {
         AgcDriver::Graphics::StorageTexture::FlushPending(Address(), bytes, nullptr, "test release");
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-        } else {
-            VirtualFree(block, 0, MEM_RELEASE);
-        }
-#else
         if (watched) {
             munmap(block, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, bytes);
         } else {
             std::free(block);
         }
-#endif
     }
 
     WatchedTarget(const WatchedTarget&) = delete;
@@ -255,11 +222,7 @@ void Check(bool condition, const std::string& message) {
 }
 
 void SetNoHostImport() {
-#ifdef _WIN32
-    _putenv_s("APS5_NO_HOST_IMPORT", "1");
-#else
     setenv("APS5_NO_HOST_IMPORT", "1", 1);
-#endif
 }
 
 }

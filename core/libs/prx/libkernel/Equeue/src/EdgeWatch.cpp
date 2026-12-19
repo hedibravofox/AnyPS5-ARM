@@ -15,9 +15,6 @@
 #include <unistd.h>
 #endif
 
-#if defined(_WIN32)
-#include "prx/libkernel/Socket/include/SocketRuntime.hpp"
-#endif
 
 namespace EdgeWatch {
 
@@ -86,39 +83,6 @@ bool Watch::TakeEdge() {
         throw std::runtime_error("kevent: EV_CLEAR: retrieving host event failed, host errno " + std::to_string(errno));
     }
     return result > 0;
-}
-
-#elif defined(_WIN32)
-
-std::shared_ptr<Watch> Watch::Open(std::intptr_t, std::intptr_t guestDescriptor, bool write) {
-    auto watch = std::make_shared<Watch>(std::numeric_limits<int>::max());
-    watch->guestDescriptor = guestDescriptor;
-    watch->writeInterest = write;
-    return watch;
-}
-
-Watch::~Watch() = default;
-
-bool Watch::TakeEdge() {
-    std::int64_t data = 0;
-    bool eof = false;
-    if (!GuestSockets::Ready(static_cast<int>(guestDescriptor), writeInterest, &data, &eof)) {
-        lastUnread = -1;
-        sawEof = false;
-        return false;
-    }
-    if (eof) {
-        if (sawEof) return false;
-        sawEof = true;
-        lastUnread = data;
-        return true;
-    }
-    if (data > lastUnread) {
-        lastUnread = data;
-        return true;
-    }
-    lastUnread = data;
-    return false;
 }
 
 #else

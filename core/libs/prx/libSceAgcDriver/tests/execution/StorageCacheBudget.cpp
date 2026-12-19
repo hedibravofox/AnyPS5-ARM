@@ -85,13 +85,8 @@ std::shared_ptr<StorageTexture> Store(AgcDriver::VulkanDevice& device, std::uint
 }
 
 int RetainedBatch() {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_TEXTURE_CACHE_MIB", "32") == 0, "cannot set the test cache budget");
-    Require(_putenv_s("APS5_NO_RESOURCE_CACHE", "1") == 0, "cannot disable the resource cache for the retained-batch test");
-#else
     Require(setenv("APS5_TEXTURE_CACHE_MIB", "32", 1) == 0, "cannot set the test cache budget");
     Require(setenv("APS5_NO_RESOURCE_CACHE", "1", 1) == 0, "cannot disable the resource cache for the retained-batch test");
-#endif
     const auto device = OpenVulkanTestDevice();
     if (!device) return VulkanTestSkipped;
     std::vector<std::uint32_t> storage((SurfaceBytes + MaxSurfaces * Stride + Stride) / 4u, 0u);
@@ -133,13 +128,8 @@ int RetainedBatch() {
 int Stalled(bool enabled) {
     constexpr std::uint64_t Submissions = 16;
     constexpr std::uint64_t Keep = 8;
-#ifdef _WIN32
-    Require(_putenv_s("APS5_TEXTURE_CACHE_MIB", "32") == 0, "cannot set the test cache budget");
-    Require(_putenv_s("APS5_STORAGE_RELEASE_STALLED", enabled ? "16,8" : "") == 0, "cannot set the stalled release rule");
-#else
     Require(setenv("APS5_TEXTURE_CACHE_MIB", "32", 1) == 0, "cannot set the test cache budget");
     Require((enabled ? setenv("APS5_STORAGE_RELEASE_STALLED", "16,8", 1) : unsetenv("APS5_STORAGE_RELEASE_STALLED")) == 0, "cannot set the stalled release rule");
-#endif
     const auto device = OpenVulkanTestDevice();
     if (!device) return VulkanTestSkipped;
     std::vector<std::uint32_t> storage((SurfaceBytes + MaxSurfaces * Stride + Stride) / 4u, 0u);
@@ -246,11 +236,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string(argv[1]) == "--stalled-unset") return Stalled(false);
         const bool budgetOnly = argc == 2 && std::string(argv[1]) == "--budget-only";
         Require(argc == 1 || budgetOnly, "storage cache budget: unknown arguments");
-#ifdef _WIN32
-        Require(_putenv_s("APS5_TEXTURE_CACHE_MIB", "32") == 0, "cannot set the test cache budget");
-#else
         Require(setenv("APS5_TEXTURE_CACHE_MIB", "32", 1) == 0, "cannot set the test cache budget");
-#endif
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         const auto budget = TestBudget;

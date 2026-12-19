@@ -9,12 +9,8 @@
 #include <map>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace SceJson2;
 
@@ -57,12 +53,7 @@ struct Trace {
 };
 
 void SetPageWritable(void* page, std::size_t size, bool writable) {
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    CHECK(VirtualProtect(page, size, writable ? PAGE_READWRITE : PAGE_READONLY, &oldProtect) != 0);
-#else
     CHECK(mprotect(page, size, writable ? (PROT_READ | PROT_WRITE) : PROT_READ) == 0);
-#endif
 }
 
 void* APS5_VABI TrackAllocate(void*, std::size_t bytes, void* context) {
@@ -104,32 +95,17 @@ struct GuardPages {
     std::size_t pageSize = 0;
 
     GuardPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<std::byte*>(VirtualAlloc(nullptr, pageSize * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        CHECK(base != nullptr);
-        DWORD oldProtect = 0;
-        CHECK(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &oldProtect) != 0);
-        CHECK(VirtualProtect(base + pageSize * 2, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, pageSize * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(mapped != MAP_FAILED);
         base = static_cast<std::byte*>(mapped);
         CHECK(mprotect(base + pageSize, pageSize, PROT_NONE) == 0);
         CHECK(mprotect(base + pageSize * 2, pageSize, PROT_READ) == 0);
-#endif
     }
 
     ~GuardPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 3);
-#endif
     }
 
     std::byte* NoAccess() const { return base + pageSize; }

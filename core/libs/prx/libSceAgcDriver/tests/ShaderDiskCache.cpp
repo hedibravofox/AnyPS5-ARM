@@ -35,18 +35,6 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <io.h>
-#include <fcntl.h>
-#include "prx/libc/include/General.hpp"
-#endif
 
 namespace {
 
@@ -57,100 +45,21 @@ void require(bool condition, const std::string& message) {
 }
 
 void setEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 void clearEnvironment(const char* name) {
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
     unsetenv(name);
-#endif
 }
 
 void setPathEnvironment(const char* name, const std::filesystem::path& value) {
-#ifdef _WIN32
-    _wputenv_s(std::filesystem::path(name).wstring().c_str(), value.wstring().c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
-#ifdef _WIN32
-void verifyHostStandardError() {
-    const auto directory = std::filesystem::temp_directory_path() / ("aps5-shader-host-stderr-" + std::to_string(std::random_device{}()));
-    setEnvironment("ANYPS5_NO_SHADER_CACHE", "0");
-    setPathEnvironment("ANYPS5_SHADER_CACHE_DIR", directory);
-    int capture[2], guest[2];
-    require(::_pipe(capture, 65536, _O_BINARY) == 0, "cannot create host capture");
-    require(::_pipe(guest, 65536, _O_BINARY) == 0, "cannot create guest capture");
-    const int original = ::_dup(2);
-    require(original >= 0 && ::_dup2(capture[1], 2) == 0, "cannot capture initial stderr");
-    const int saved = ::_dup(2);
-    require(saved >= 0 && AdoptHostStandardStream_nid_no_patch(2, saved), "cannot preserve host stderr");
-    require(::_dup2(guest[1], 2) == 0, "cannot redirect guest stderr");
-    require(ShaderDiskCache::Enabled(), "shader disk cache was disabled");
-    ShaderDiskCache::Shutdown();
-    std::fflush(stderr);
-    std::fflush(HostStandardErrorFile_nid_no_patch());
-    require(::_dup2(original, 2) == 0, "cannot restore stderr");
-    ::_close(original);
-    DWORD hostBytes = 0, guestBytes = 0;
-    require(::PeekNamedPipe(reinterpret_cast<HANDLE>(::_get_osfhandle(capture[0])), nullptr, 0, nullptr, &hostBytes, nullptr) != 0, "cannot inspect host capture");
-    require(::PeekNamedPipe(reinterpret_cast<HANDLE>(::_get_osfhandle(guest[0])), nullptr, 0, nullptr, &guestBytes, nullptr) != 0, "cannot inspect guest capture");
-    std::string host(hostBytes, '\0');
-    if (hostBytes != 0) require(::_read(capture[0], host.data(), hostBytes) == static_cast<int>(hostBytes), "cannot read host capture");
-    ::_close(capture[0]);
-    ::_close(capture[1]);
-    ::_close(guest[0]);
-    ::_close(guest[1]);
-    std::filesystem::remove_all(directory);
-    require(guestBytes == 0, "shader cache diagnostic entered the guest stderr pipe");
-    require(host.find("[shader-disk-cache]") != std::string::npos, "shader cache diagnostic did not reach host stderr");
-}
-#endif
 
 void removeCacheDirectory(const std::filesystem::path& directory) {
     std::error_code error;
-#ifdef _WIN32
-    std::vector<std::filesystem::path> files;
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(directory)) {
-        if (!entry.is_directory()) files.push_back(entry.path());
-    }
-    constexpr auto dispositionInfoEx = static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
-    constexpr DWORD deleteFile = 0x00000001, posixSemantics = 0x00000002;
-    bool pendingDeletes = false;
-    for (const auto& file : files) {
-        const auto handle = CreateFileW(file.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) error.assign(static_cast<int>(GetLastError()), std::system_category());
-        require(!error, "cannot open " + file.string() + " for deletion: " + error.message());
-        struct Close { HANDLE file; ~Close() { CloseHandle(file); } } close{handle};
-        DWORD flags = deleteFile | posixSemantics;
-        if (!SetFileInformationByHandle(handle, dispositionInfoEx, &flags, sizeof(flags))) {
-            const DWORD failure = GetLastError();
-            FILE_DISPOSITION_INFO disposition{TRUE};
-            if (failure == ERROR_INVALID_PARAMETER) {
-                SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition));
-                pendingDeletes = true;
-            } else {
-                error.assign(static_cast<int>(failure), std::system_category());
-            }
-        }
-        require(!error, "cannot delete " + file.string() + ": " + error.message());
-    }
     std::filesystem::remove_all(directory, error);
-    if (error && pendingDeletes) {
-        std::fprintf(stderr, "shader disk cache: %s has no POSIX delete (ERROR_INVALID_PARAMETER); entries the cache still maps cannot be deleted there, so the directory was left behind\n", directory.string().c_str());
-        return;
-    }
-#else
-    std::filesystem::remove_all(directory, error);
-#endif
     require(!error, "cannot remove the shader cache test directory: " + error.message());
 }
 
@@ -618,10 +527,6 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
         require(!first.artifact.spirv.empty() && words == second.artifact.spirv.Words().data(), "packed SPIR-V was copied instead of sharing its mapping");
     }
     requireSameVariant(variant, first, "packed variant outlives its pack");
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION region{};
-    require(VirtualQuery(words, &region, sizeof(region)) == sizeof(region) && region.Type == MEM_MAPPED, "packed SPIR-V lost its mapping after pack destruction");
-#endif
     auto edited = first.artifact.spirv;
     edited[0] ^= 1u;
     require(edited.Words().data() != words && edited.Words()[0] != first.artifact.spirv.Words()[0], "editing packed SPIR-V modified the shared mapping");
@@ -630,9 +535,6 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
     std::vector<std::byte> published;
     require(ReadWholeFile(path, published) && published == packBytes({{key, EncodeEntry(key, variant)}}), "editing packed SPIR-V modified the cache file");
     second = {};
-#ifdef _WIN32
-    require(VirtualQuery(words, &region, sizeof(region)) == sizeof(region) && region.State == MEM_FREE, "the final packed variant did not release its mapping");
-#endif
     const auto offset = sizeof(PackHeader) + sizeof(PackRecord);
     published.insert(published.begin() + offset, std::byte{});
     PackHeader header;
@@ -777,11 +679,7 @@ int runPrebuiltLoadingProcess() {
 }
 
 int RunSelf(const std::filesystem::path& self, const char* mode) {
-#ifdef _WIN32
-    return _wsystem((L"\"" + self.native() + L"\" " + std::filesystem::path(mode).native()).c_str());
-#else
     return std::system(("\"" + self.string() + "\" " + mode).c_str());
-#endif
 }
 
 void verifyPrebuiltAcrossProcesses(const std::filesystem::path& self, const std::filesystem::path& directory) {
@@ -1143,22 +1041,6 @@ int runLargeFileWrite() {
 
 void verifyAtomicReplacement(const std::filesystem::path& directory) {
     struct Reader {
-#ifdef _WIN32
-        HANDLE file;
-        explicit Reader(const std::filesystem::path& path)
-            : file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)) {
-            require(file != INVALID_HANDLE_VALUE, "cannot retain the cache file");
-        }
-        ~Reader() { CloseHandle(file); }
-        std::vector<std::byte> Read() {
-            require(SetFilePointerEx(file, {}, nullptr, FILE_BEGIN), "cannot seek the retained cache file");
-            std::array<std::byte, 32> bytes{};
-            DWORD count = 0;
-            require(ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr), "cannot read the retained cache file");
-            return {bytes.begin(), bytes.begin() + count};
-        }
-#else
         std::ifstream file;
         explicit Reader(const std::filesystem::path& path) : file(path, std::ios::binary) {
             require(file.is_open(), "cannot retain the cache file");
@@ -1172,7 +1054,6 @@ void verifyAtomicReplacement(const std::filesystem::path& directory) {
             require(file.eof() && !file.bad(), "cannot read the retained cache file");
             return {bytes.begin(), bytes.begin() + file.gcount()};
         }
-#endif
         Reader(const Reader&) = delete;
         Reader& operator=(const Reader&) = delete;
     };
@@ -1181,23 +1062,6 @@ void verifyAtomicReplacement(const std::filesystem::path& directory) {
     const std::vector<std::byte> original{std::byte{0x12}, std::byte{0x00}, std::byte{0x34}};
     const std::vector<std::byte> replacement{std::byte{0xab}, std::byte{0xcd}, std::byte{0x00}, std::byte{0xef}};
     require(WriteFileAtomically(path, original), "cannot write the initial cache entry");
-#ifdef _WIN32
-    {
-        const auto renaming = CreateFileW(path.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        require(renaming != INVALID_HANDLE_VALUE, "cannot retain the cache entry's rename handle");
-        struct Close { HANDLE file; ~Close() { CloseHandle(file); } } close{renaming};
-        std::vector<std::byte> bytes;
-        require(ReadWholeFile(path, bytes) && bytes == original, "cache reader failed while the published entry retained its rename handle");
-    }
-    if (PosixReplaceUnsupported(root)) {
-        std::fprintf(stderr, "shader disk cache: %s has no POSIX rename (ERROR_INVALID_PARAMETER), so an entry another reader holds open cannot be replaced there; skipping that case\n", root.string().c_str());
-        require(std::filesystem::remove(path), "cannot remove the cache entry");
-        require(std::filesystem::is_empty(root), "atomic replacement left a temporary file behind");
-        require(std::filesystem::remove(root), "cannot remove the empty replacement directory");
-        return;
-    }
-#endif
     {
         Reader old(path);
         require(old.Read() == original, "the retained reader did not read the original entry");
@@ -1234,12 +1098,6 @@ void verifyStore() {
 
     std::vector<std::byte> file;
     require(ReadWholeFile(path, file), "cannot read the entry back");
-#ifdef _WIN32
-    if (PosixReplaceUnsupported(path.parent_path())) {
-        std::fprintf(stderr, "shader disk cache: %s has no POSIX rename (ERROR_INVALID_PARAMETER), so the entry the cache has mapped cannot be replaced there; skipping the damaged-entry checks\n", path.parent_path().string().c_str());
-        return;
-    }
-#endif
     require(WriteFileAtomically(path, std::span(file).first(file.size() / 2)), "cannot truncate the entry");
     require(!ShaderDiskCache::Load(key, loaded), "a truncated entry loads");
     auto corrupt = file;
@@ -1273,9 +1131,6 @@ void verifySpecializedStore() {
     const auto path = ShaderDiskCache::EntryDirectory() / ShaderDiskCache::EntryName(key);
     std::vector<std::byte> file;
     require(ReadWholeFile(path, file), "cannot read the specialized entry back");
-#ifdef _WIN32
-    if (PosixReplaceUnsupported(path.parent_path())) return;
-#endif
     require(WriteFileAtomically(path, std::span(file).first(file.size() - 2)), "cannot truncate the specialized entry");
     require(!ShaderDiskCache::LoadSpecialized(key, loaded), "a truncated specialized entry loads");
     auto corrupt = file;
@@ -1319,28 +1174,10 @@ void verifyPersist() {
     const auto persisted = ShaderDiskCache::Persist(key, variant);
     require(persisted != nullptr, "a persisted entry was not read back");
     const auto path = ShaderDiskCache::EntryDirectory() / ShaderDiskCache::EntryName(key);
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION region{};
-    require(VirtualQuery(persisted->artifact.spirv.data(), &region, sizeof(region)) == sizeof(region) && region.Type == MEM_MAPPED, "persisted SPIR-V is not a mapped cache entry");
-    const auto close = [](void* handle) { CloseHandle(handle); };
-    std::unique_ptr<void, decltype(close)> writer(CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr), close);
-    require(writer.get() != INVALID_HANDLE_VALUE, "cannot retain the published cache writer");
-    CompiledVariant loaded;
-    require(ShaderDiskCache::Load(key, loaded), "cannot load a cache entry while its writer retains rename access");
-    const auto& loadedWords = loaded.artifact.spirv;
-    require(VirtualQuery(loadedWords.data(), &region, sizeof(region)) == sizeof(region) && region.Type == MEM_MAPPED, "cache loading with a retained writer did not map the entry");
-    writer.reset();
-#endif
     requireSameVariant(variant, *persisted, "persist round trip");
     auto detached = persisted->artifact.spirv;
     detached[0] ^= 1u;
     require(detached[0] != persisted->artifact.spirv[0], "changing a copied mapped module changed its owner");
-#ifdef _WIN32
-    if (PosixReplaceUnsupported(path.parent_path())) {
-        std::fprintf(stderr, "shader disk cache: %s has no POSIX rename (ERROR_INVALID_PARAMETER), so a mapped persisted entry cannot be replaced there; skipping that check\n", path.parent_path().string().c_str());
-        return;
-    }
-#endif
     require(WriteFileAtomically(path, std::vector<std::byte>(64, std::byte{0x5a})), "cannot replace the persisted entry");
     std::error_code error;
     std::filesystem::remove(path, error);
@@ -1358,69 +1195,11 @@ void verifyReleaseMapped() {
     const auto variant = sampleVariant();
     const auto persisted = ShaderDiskCache::Persist(key, variant);
     require(persisted != nullptr, "a persisted entry was not read back");
-#ifdef _WIN32
-    require(persisted->artifact.spirv.Mapped(), "persisted SPIR-V is not a mapped cache entry");
-#endif
     ShaderDiskCache::ReleaseMapped(persisted->artifact.spirv);
     ShaderDiskCache::ReleaseMapped(persisted->artifact.spirv);
     requireSameArtifact(variant.artifact, persisted->artifact, "a mapped entry whose pages were released");
 }
 
-#ifdef _WIN32
-void verifyLongHostPaths() {
-    using namespace ShaderRecompiler::ShaderDiskCache;
-    auto directory = std::filesystem::temp_directory_path() / ("aps5-cache-long-" + std::to_string(std::random_device{}()));
-    require(directory.native().size() < 224, "temporary path is too long for the cache control");
-    directory /= std::wstring(224 - directory.native().size(), L'd');
-    const auto extended = [](const auto& path) { return std::filesystem::path(L"\\\\?\\" + path.native()); };
-    std::filesystem::create_directories(extended(directory));
-    setEnvironment("ANYPS5_NO_SHADER_CACHE", "0");
-    setPathEnvironment("ANYPS5_SHADER_CACHE_DIR", directory);
-    std::vector<std::filesystem::path> files;
-    std::filesystem::path entries;
-    struct Cleanup {
-        const std::filesystem::path& directory;
-        const std::vector<std::filesystem::path>& files;
-        const std::filesystem::path& entries;
-        ~Cleanup() {
-            ShaderRecompiler::ShaderDiskCache::Shutdown();
-            std::error_code error;
-            for (const auto& file : files) std::filesystem::remove(std::filesystem::path(L"\\\\?\\" + file.native()), error);
-            if (!entries.empty()) std::filesystem::remove(std::filesystem::path(L"\\\\?\\" + entries.native()), error);
-            std::filesystem::remove(std::filesystem::path(L"\\\\?\\" + directory.native()), error);
-        }
-    } cleanup{directory, files, entries};
-    SampleRequest sample;
-    const auto key = sample.Key();
-    const auto variant = sampleVariant();
-    entries = ShaderDiskCache::EntryDirectory();
-    files.push_back(entries / EntryName(key));
-    files.push_back(entries / "last-used");
-    require(files.front().native().size() >= MAX_PATH, "the cache persistence control did not cross MAX_PATH");
-    const auto persisted = ShaderDiskCache::Persist(key, variant);
-    std::vector<std::byte> published;
-    require(ReadWholeFile(files.front(), published) && published == EncodeEntry(key, variant),
-            "the long-path cache entry was not correctly published before mapping");
-    require(persisted != nullptr, "a long-path cache entry was not persisted and mapped");
-    MEMORY_BASIC_INFORMATION region{};
-    require(VirtualQuery(persisted->artifact.spirv.data(), &region, sizeof(region)) == sizeof(region) && region.Type == MEM_MAPPED,
-            "long-path persisted SPIR-V is not mapped");
-    requireSameVariant(variant, *persisted, "long-path persist round trip");
-    CompiledVariant loaded;
-    require(ShaderDiskCache::Load(key, loaded), "a long-path persisted cache entry did not load");
-    requireSameVariant(variant, loaded, "long-path load round trip");
-    const auto packPath = directory / (std::wstring(75, L'p') + L".pack");
-    files.push_back(packPath);
-    require(WriteFileAtomically(packPath, packBytes({{key, EncodeEntry(key, variant)}})), "cannot publish the long-path cache pack");
-    CachePack pack(packPath);
-    require(pack.Valid(), "a long-path cache pack was rejected: " + pack.Error());
-    PackLoadTimings timings;
-    CompiledVariant decoded;
-    require(pack.Load(key, decoded, timings) == LoadStatus::Loaded, "a long-path cache pack entry did not load");
-    requireSameVariant(variant, decoded, "long-path cache pack round trip");
-    std::cout << "long-path shader cache persistence and pack tests passed\n";
-}
-#endif
 
 struct ComputeRequest {
     std::vector<std::uint32_t> code{0xe0700000u, 0x80000000u, 0xbf810000u};
@@ -3153,16 +2932,6 @@ int main(int argc, char** argv) {
             std::cout << "artifact codec tests passed\n";
             return 0;
         }
-#ifdef _WIN32
-        if (argc == 2 && std::string_view(argv[1]) == "--host-stderr") {
-            verifyHostStandardError();
-            return 0;
-        }
-        if (argc == 2 && std::string_view(argv[1]) == "--long-host-paths") {
-            verifyLongHostPaths();
-            return 0;
-        }
-#endif
         if (argc == 3 && (std::string_view(argv[1]) == "--seed-prebuilt-discovery" || std::string_view(argv[1]) == "--verify-prebuilt-discovery")) {
             verifyPrebuiltDiscovery(argv[2], std::string_view(argv[1]) == "--seed-prebuilt-discovery");
             return 0;

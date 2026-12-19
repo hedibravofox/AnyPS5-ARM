@@ -16,12 +16,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <io.h>
-#include "prx/libkernel/File/include/DirectoryDescriptor.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <fcntl.h>
 #include <sys/event.h>
 #include <sys/stat.h>
@@ -59,12 +54,7 @@ constexpr std::uint32_t MAPPED_NOTES = NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | 
 class VnodeWatch {
 public:
     VnodeWatch(const KernelEqueueRef& owner, std::uintptr_t descriptor, std::uint32_t notes) : queue(owner), ident(descriptor), interest(notes) {
-#ifdef _WIN32
-        stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (stopEvent == nullptr) {
-            throw std::runtime_error("EVFILT_VNODE: CreateEvent failed, error=" + std::to_string(::GetLastError()));
-        }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         int ends[2];
         if (::pipe(ends) != 0) {
             throw std::runtime_error("EVFILT_VNODE: pipe failed, errno=" + std::to_string(errno));
@@ -83,9 +73,7 @@ public:
     }
 
     ~VnodeWatch() {
-#ifdef _WIN32
-        ::CloseHandle(stopEvent);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         ::close(stopEvent);
         ::close(stopSignal);
 #else
@@ -98,9 +86,7 @@ public:
 
     void Stop() {
         stopped.store(true);
-#ifdef _WIN32
-        ::SetEvent(stopEvent);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         const char one = 1;
         const auto written = ::write(stopSignal, &one, sizeof(one));
         static_cast<void>(written);
@@ -116,20 +102,14 @@ public:
     std::uint32_t Interest() const { return interest.load(); }
     void SetInterest(std::uint32_t notes) { interest.store(notes); }
 
-#ifdef _WIN32
-    HANDLE StopEvent() const { return stopEvent; }
-#else
     int StopEvent() const { return stopEvent; }
-#endif
 
 private:
     std::weak_ptr<KernelEqueuePrivate> queue;
     std::uintptr_t ident;
     std::atomic<std::uint32_t> interest;
     std::atomic<bool> stopped{false};
-#ifdef _WIN32
-    HANDLE stopEvent = nullptr;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     int stopEvent = -1;
     int stopSignal = -1;
 #else
@@ -154,253 +134,7 @@ void VnodeWatch::Deliver(std::uint32_t hint) {
     owner->TriggerEvent(ident, EVFILT_VNODE, &message);
 }
 
-#ifdef _WIN32
-
-constexpr DWORD VNODE_POLL_MILLISECONDS = 50;
-constexpr DWORD PARENT_CHANGES = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES |
-    FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_SECURITY;
-
-struct Snapshot {
-    std::uint64_t size = 0;
-    std::uint32_t links = 0;
-    std::uint32_t attributes = 0;
-    std::int64_t creation = 0;
-    std::int64_t lastWrite = 0;
-    std::int64_t change = 0;
-    bool deletePending = false;
-    std::wstring path;
-};
-
-bool TakeSnapshot(HANDLE handle, Snapshot& snapshot) {
-    std::wstring path(MAX_PATH, L'\0');
-    auto length = ::GetFinalPathNameByHandleW(handle, path.data(), static_cast<DWORD>(path.size()), FILE_NAME_NORMALIZED);
-    if (length >= path.size()) {
-        path.resize(length);
-        length = ::GetFinalPathNameByHandleW(handle, path.data(), length, FILE_NAME_NORMALIZED);
-    }
-    if (length != 0 && length < path.size()) {
-        path.resize(length);
-        snapshot.path = std::move(path);
-    }
-    FILE_BASIC_INFO basic{};
-    FILE_STANDARD_INFO standard{};
-    FILE_BASIC_INFO settled{};
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        if (!::GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)) ||
-            !::GetFileInformationByHandleEx(handle, FileStandardInfo, &standard, sizeof(standard)) ||
-            !::GetFileInformationByHandleEx(handle, FileBasicInfo, &settled, sizeof(settled))) {
-            return false;
-        }
-        if (settled.LastWriteTime.QuadPart == basic.LastWriteTime.QuadPart && settled.ChangeTime.QuadPart == basic.ChangeTime.QuadPart &&
-            settled.CreationTime.QuadPart == basic.CreationTime.QuadPart && settled.FileAttributes == basic.FileAttributes) {
-            break;
-        }
-    }
-    snapshot.size = static_cast<std::uint64_t>(standard.EndOfFile.QuadPart);
-    snapshot.links = standard.NumberOfLinks;
-    snapshot.deletePending = standard.DeletePending != FALSE;
-    snapshot.attributes = basic.FileAttributes;
-    snapshot.creation = basic.CreationTime.QuadPart;
-    snapshot.lastWrite = basic.LastWriteTime.QuadPart;
-    snapshot.change = basic.ChangeTime.QuadPart;
-    return true;
-}
-
-bool IsDeleted(const Snapshot& snapshot) {
-    return snapshot.deletePending || snapshot.links == 0 || snapshot.path.find(L"\\$Extend\\$Deleted\\") != std::wstring::npos;
-}
-
-std::vector<std::uint32_t> SnapshotHints(const Snapshot& before, const Snapshot& after, bool directory) {
-    std::vector<std::uint32_t> hints;
-    if (!directory) {
-        if (after.size > before.size) {
-            hints.push_back(NOTE_WRITE | NOTE_EXTEND);
-        } else if (after.size == before.size && after.lastWrite != before.lastWrite) {
-            hints.push_back(NOTE_WRITE);
-        }
-        if (after.links > before.links) {
-            hints.push_back(NOTE_LINK);
-        }
-    }
-    if (after.size < before.size || after.attributes != before.attributes || after.creation != before.creation) {
-        hints.push_back(NOTE_ATTRIB);
-    } else if (!directory && hints.empty() && after.change != before.change) {
-        hints.push_back(NOTE_ATTRIB);
-    }
-    if ((after.deletePending && !before.deletePending) || after.links < before.links || (!IsDeleted(before) && IsDeleted(after))) {
-        hints.push_back(NOTE_DELETE);
-    }
-    if (!after.path.empty() && after.path != before.path && !IsDeleted(after)) {
-        hints.push_back(NOTE_RENAME);
-    }
-    return hints;
-}
-
-std::string hostPathText(const std::wstring& path) {
-    const int size = ::WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (size <= 0) {
-        return "<unprintable host path>";
-    }
-    std::string text(static_cast<std::size_t>(size), '\0');
-    if (::WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, text.data(), size, nullptr, nullptr) != size) {
-        return "<unprintable host path>";
-    }
-    text.pop_back();
-    return text;
-}
-
-std::string changeNotificationFailure(const char* watcher, const std::wstring& path, DWORD error) {
-    return "EVFILT_VNODE: the " + std::string(watcher) + " watch of \"" + hostPathText(path) +
-        "\" failed, FindFirstChangeNotification error=" + std::to_string(error);
-}
-
-HANDLE WatchParent(const std::wstring& path) {
-    const auto separator = path.find_last_of(L"\\/");
-    if (separator == std::wstring::npos) {
-        return INVALID_HANDLE_VALUE;
-    }
-    const auto parent = path.substr(0, separator + 1);
-    const HANDLE handle = ::FindFirstChangeNotificationW(parent.c_str(), FALSE, PARENT_CHANGES);
-    const DWORD error = handle == INVALID_HANDLE_VALUE ? ::GetLastError() : ERROR_SUCCESS;
-    if (handle == INVALID_HANDLE_VALUE && error != ERROR_INVALID_FUNCTION) {
-        throw std::runtime_error(changeNotificationFailure("parent", parent, error));
-    }
-    return handle;
-}
-
-HANDLE WatchContents(const std::wstring& path, DWORD changes, const char* watcher) {
-    const HANDLE handle = ::FindFirstChangeNotificationW(path.c_str(), FALSE, changes);
-    if (handle == INVALID_HANDLE_VALUE) {
-        const DWORD error = ::GetLastError();
-        throw std::runtime_error(changeNotificationFailure(watcher, path, error));
-    }
-    return handle;
-}
-
-struct HostWatch {
-    HANDLE target = INVALID_HANDLE_VALUE;
-    HANDLE parent = INVALID_HANDLE_VALUE;
-    HANDLE entries = INVALID_HANDLE_VALUE;
-    HANDLE subdirectories = INVALID_HANDLE_VALUE;
-    bool directory = false;
-    Snapshot last;
-};
-
-void CloseChange(HANDLE& handle) {
-    if (handle != INVALID_HANDLE_VALUE) {
-        ::FindCloseChangeNotification(handle);
-        handle = INVALID_HANDLE_VALUE;
-    }
-}
-
-void CloseHostWatch(HostWatch& host) {
-    CloseChange(host.parent);
-    CloseChange(host.entries);
-    CloseChange(host.subdirectories);
-    if (host.target != INVALID_HANDLE_VALUE) {
-        ::CloseHandle(host.target);
-        host.target = INVALID_HANDLE_VALUE;
-    }
-}
-
-bool Signaled(HANDLE handle) {
-    return handle != INVALID_HANDLE_VALUE && ::WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
-}
-
-void RunHostWatch(std::shared_ptr<VnodeWatch> watch, HostWatch host) {
-    for (;;) {
-        std::vector<HANDLE> handles{watch->StopEvent()};
-        for (const HANDLE handle : {host.parent, host.entries, host.subdirectories}) {
-            if (handle != INVALID_HANDLE_VALUE) {
-                handles.push_back(handle);
-            }
-        }
-        const DWORD result = ::WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, VNODE_POLL_MILLISECONDS);
-        if (result == WAIT_OBJECT_0) {
-            break;
-        }
-        if (result == WAIT_FAILED) {
-            CloseHostWatch(host);
-            throw std::runtime_error("EVFILT_VNODE: WaitForMultipleObjects failed, error=" + std::to_string(::GetLastError()));
-        }
-        std::vector<std::uint32_t> hints;
-        if (Signaled(host.entries)) {
-            hints.push_back(NOTE_WRITE);
-            ::FindNextChangeNotification(host.entries);
-        }
-        if (Signaled(host.subdirectories)) {
-            hints.push_back(NOTE_WRITE | NOTE_LINK);
-            ::FindNextChangeNotification(host.subdirectories);
-        }
-        if (Signaled(host.parent)) {
-            ::FindNextChangeNotification(host.parent);
-        }
-        Snapshot current = host.last;
-        if (TakeSnapshot(host.target, current)) {
-            for (const auto hint : SnapshotHints(host.last, current, host.directory)) {
-                hints.push_back(hint);
-            }
-            if (current.path != host.last.path) {
-                CloseChange(host.parent);
-                if (!IsDeleted(current)) {
-                    host.parent = WatchParent(current.path);
-                }
-            }
-            host.last = std::move(current);
-        }
-        for (const auto hint : hints) {
-            watch->Deliver(hint);
-        }
-    }
-    CloseHostWatch(host);
-}
-
-int OpenHostWatch(int descriptor, std::uint32_t notes, HostWatch& host) {
-    if (const auto directory = File::DirectoryDescriptorPath(descriptor)) {
-        host.directory = true;
-        std::error_code pathError;
-        const auto verbatim = NativeVerbatimPath_nid_no_patch(*directory, pathError);
-        const auto& openPath = pathError ? *directory : verbatim;
-        host.target = ::CreateFileW(openPath.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    } else {
-        const auto handle = reinterpret_cast<HANDLE>(::_get_osfhandle(descriptor));
-        if (handle == INVALID_HANDLE_VALUE) {
-            return GUEST_EBADF;
-        }
-        const DWORD type = ::GetFileType(handle);
-        if (type == FILE_TYPE_PIPE) {
-            return GUEST_EINVAL;
-        }
-        if (type != FILE_TYPE_DISK) {
-            NotImplemented_nid_no_patch("EVFILT_VNODE: a descriptor that is not a file or a directory");
-        }
-        host.target = ::ReOpenFile(handle, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
-    }
-    if (host.target == INVALID_HANDLE_VALUE) {
-        throw std::runtime_error("EVFILT_VNODE: opening the watched file failed, error=" + std::to_string(::GetLastError()));
-    }
-    if (!TakeSnapshot(host.target, host.last) || host.last.path.empty()) {
-        const auto error = ::GetLastError();
-        CloseHostWatch(host);
-        throw std::runtime_error("EVFILT_VNODE: reading the watched file failed, error=" + std::to_string(error));
-    }
-    try {
-        if (!IsDeleted(host.last)) {
-            host.parent = WatchParent(host.last.path);
-        }
-        if (host.directory) {
-            host.entries = WatchContents(host.last.path, FILE_NOTIFY_CHANGE_FILE_NAME, "entries");
-            host.subdirectories = WatchContents(host.last.path, FILE_NOTIFY_CHANGE_DIR_NAME, "subdirectories");
-        }
-    } catch (...) {
-        CloseHostWatch(host);
-        throw;
-    }
-    return 0;
-}
-
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 
 struct HostWatch {
     int notify = -1;

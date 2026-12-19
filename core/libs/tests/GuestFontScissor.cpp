@@ -13,12 +13,8 @@
 #include <limits>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -243,31 +239,16 @@ static void ReopenWatchedSurfaceHook(std::uintptr_t address, std::size_t) {
     const auto base = reinterpret_cast<std::uintptr_t>(g_watchedPage);
     if (address >= base && address < base + g_watchedPageSize) {
         ++g_watchedWriteHooks;
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(g_watchedPage, g_watchedPageSize, PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(g_watchedPage, g_watchedPageSize, PROT_READ | PROT_WRITE) == 0);
-#endif
     }
     errno = 94;
 }
 
 static void CheckGuestPointers() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = static_cast<std::size_t>(info.dwPageSize);
-    auto* region = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(region != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(region + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* region = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(region != MAP_FAILED);
     Require(mprotect(region + page, page, PROT_NONE) == 0);
-#endif
     auto* guard = region + page;
 
     FontStyleFrame frame{};
@@ -308,11 +289,7 @@ static void CheckGuestPointers() {
     watchedSurface->sc_y0 = 22;
     watchedSurface->sc_x1 = 33;
     watchedSurface->sc_y1 = 44;
-#ifdef _WIN32
-    Require(VirtualProtect(region, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(region, page, PROT_READ) == 0);
-#endif
     errno = 84;
     sceFontRenderSurfaceSetScissor(watchedSurface, 4, 8, 20, 30);
     Require(errno == 84);
@@ -329,11 +306,7 @@ static void CheckGuestPointers() {
     Require(errno == 85 && g_watchedWriteHooks >= 1);
     Require(watchedSurface->sc_x0 == 4 && watchedSurface->sc_y0 == 8 && watchedSurface->sc_x1 == 24 && watchedSurface->sc_y1 == 38);
 
-#ifdef _WIN32
-    Require(VirtualProtect(region, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(region, page, PROT_READ) == 0);
-#endif
     g_watchedWriteHooks = 0;
     errno = 86;
     Require(sceFontRenderSurfaceSetStyleFrame(watchedSurface, &frame) == SCE_FONT_OK);
@@ -342,11 +315,7 @@ static void CheckGuestPointers() {
     Require(errno == 86 && g_watchedWriteHooks >= 1);
     Require((watchedSurface->styleFlag & 0x1) != 0 && watchedSurface->reserved_q[0] == reinterpret_cast<std::uintptr_t>(&frame));
 
-#ifdef _WIN32
-    Require(VirtualFree(region, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(region, page * 2) == 0);
-#endif
 }
 
 int main() {

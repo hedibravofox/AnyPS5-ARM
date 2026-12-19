@@ -10,14 +10,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -68,10 +61,6 @@ alignas(256) constexpr std::array<std::uint32_t, 7> StoreGlobalCode{0x7e000208u,
 class GuestBlock {
 public:
     explicit GuestBlock(bool watched, std::size_t bytes = BlockBytes, std::size_t trim = 0) : watched(watched), bytes(bytes), trim(trim) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -82,7 +71,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             if (watched) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
         }
-#endif
         Require(block != nullptr, "storage flush ordering: cannot allocate the guest block");
         Require(!watched || AgcDriver::GuestMemory::Watched(Address(), bytes), "storage flush ordering: the guest block is not write-watched");
         std::fill(Words(), Words() + bytes / 4u, Initial);
@@ -92,13 +80,8 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block + trim);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-#else
         munmap(block, bytes);
         if (watched) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, bytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

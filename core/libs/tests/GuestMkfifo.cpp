@@ -11,10 +11,8 @@
 #include <source_location>
 #include <string>
 #include <sys/stat.h>
-#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (condition) return;
@@ -27,17 +25,6 @@ int main(int argc, char** argv) {
     const std::filesystem::path base = argv[1];
     std::filesystem::remove_all(base);
     Require(std::filesystem::create_directory(base));
-#ifdef _WIN32
-    bool notImplemented = false;
-    try {
-        mkfifo_nid_postfix((base / "pipe").string().c_str(), 0600);
-    } catch (const std::runtime_error&) {
-        notImplemented = true;
-    }
-    Require(notImplemented);
-    std::filesystem::remove_all(base);
-    return 0;
-#else
 
     const std::string fifo = (base / "pipe").string();
     Require(mkfifo_nid_postfix(fifo.c_str(), 0600) == 0);
@@ -78,5 +65,4 @@ int main(int argc, char** argv) {
 
     std::filesystem::remove_all(base);
     return 0;
-#endif
 }

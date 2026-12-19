@@ -12,14 +12,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "DepthFastClearHarness.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -69,16 +62,6 @@ constexpr std::size_t ReadBytes = 7u * 1024u;
 alignas(256) std::array<std::byte, PlaneTexels * 4u> Colors{};
 
 void* AllocateBlocks(std::size_t bytes, bool watched) {
-#ifdef _WIN32
-    void* block = nullptr;
-    if (watched) {
-        block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block);
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-    } else {
-        block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    }
-    Require(block != nullptr, "cannot allocate the depth plane blocks");
-#else
     void* raw = mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(raw != MAP_FAILED, "cannot map the depth plane blocks");
     const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -87,7 +70,6 @@ void* AllocateBlocks(std::size_t bytes, bool watched) {
     if (aligned + bytes != begin + bytes + Block) munmap(reinterpret_cast<void*>(aligned + bytes), begin + Block - aligned);
     void* block = reinterpret_cast<void*>(aligned);
     if (watched) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-#endif
     GuestAllocations::Mutation().Add(block, bytes, true, true, true);
     return block;
 }
@@ -156,13 +138,7 @@ int main(int argc, char** argv) {
         if (partialWatch || (argc == 2 && std::string_view(argv[1]) == "--cpu-write-after-memo")) {
             if (!AgcDriver::GuestMemory::WriteWatched() || !AgcDriver::GuestMemory::Watched(base, PlaneBytes)) return VulkanTestSkipped;
             if (pageWatch) {
-#ifdef _WIN32
-                AgcDriver::GuestMemory::Unwatch(base + 4u * Block, Block);
-                const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> descriptorPage{{{base + 4u * Block + 4096u, base + 4u * Block + 8192u}}};
-                AgcDriver::GuestMemory::Rewatch(descriptorPage);
-#else
                 AgcDriver::GuestMemory::Unwatch(base + 4u * Block + 8192u, 4096u);
-#endif
             } else if (partialWatch) {
                 AgcDriver::GuestMemory::Unwatch(base + 5u * Block, Block);
             }

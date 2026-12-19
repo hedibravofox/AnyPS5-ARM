@@ -4,20 +4,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
 void* Find(const char* name) {
-#ifdef _WIN32
-    return reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libSceAudiodec.prx"), name));
-#else
     return dlsym(RTLD_DEFAULT, name);
-#endif
 }
 
 }

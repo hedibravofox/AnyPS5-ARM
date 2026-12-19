@@ -150,14 +150,11 @@ class TitlesTests(unittest.TestCase):
             title_run.load_titles(self.write({"PPSA00001": {"name": "Light"}}))
 
     def test_default_entry(self):
-        self.assertEqual(title_run.relink_args({}, "windows"), ["--windows"])
         self.assertEqual(title_run.relink_args({}, "linux"), [])
         self.assertEqual(title_run.relink_args({}, "macos"), ["--macos", "--to-rosetta"])
 
     def test_entry_on_each_platform(self):
         entry = {"relink": ["--registry"], "fixed_base": "0x400000", "executables": ["picker/picker.bin"]}
-        self.assertEqual(title_run.relink_args(entry, "windows"),
-                         ["--windows", "--registry", "--windows-fixed-base", "0x400000", "--executable", "picker/picker.bin"])
         self.assertEqual(title_run.relink_args(entry, "linux"),
                          ["--registry", "--linux-fixed-base", "0x400000", "--executable", "picker/picker.bin"])
         self.assertEqual(title_run.relink_args(entry, "macos"),
@@ -165,7 +162,6 @@ class TitlesTests(unittest.TestCase):
 
     def test_intel_host_gets_to_intel(self):
         self.assertEqual(title_run.relink_args({}, "linux", intel_host=True), ["--to-intel"])
-        self.assertEqual(title_run.relink_args({}, "windows", intel_host=True), ["--windows", "--to-intel"])
         self.assertEqual(title_run.relink_args({}, "macos", intel_host=True), ["--macos", "--to-intel"])
 
     def test_amd_host_keeps_the_entry_flags(self):
@@ -1542,7 +1538,6 @@ class NativeRuntimePreparationTests(unittest.TestCase):
 
     def test_prepare_stages_only_the_target_allocator_and_compiler_runtimes(self):
         cases = (("linux", {"libc.prx", "libmimalloc.so"}),
-                 ("windows", {"libc.prx", "mimalloc.dll", "mimalloc-redirect.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"}),
                  ("macos", {"libc.prx", "libmimalloc.dylib"}))
         for platform, names in cases:
             with self.subTest(platform=platform):
@@ -1552,7 +1547,7 @@ class NativeRuntimePreparationTests(unittest.TestCase):
                     self.assertEqual(staged[name], (b"compiler " if name.startswith(("libgcc", "libstdc++", "libwinpthread")) else b"") + name.encode())
 
     def test_prepare_stages_the_enabled_target_tracy_client(self):
-        for platform, name in (("linux", "libTracyClient.so.0.14.1"), ("windows", "libTracyClient.dll"), ("macos", "libTracyClient.0.14.1.dylib")):
+        for platform, name in (("linux", "libTracyClient.so.0.14.1"), ("macos", "libTracyClient.0.14.1.dylib")):
             with self.subTest(platform=platform):
                 staged = self.prepare(platform, "APS5_ENABLE_TRACY:BOOL=ON\n")
                 self.assertEqual(staged.get(name), name.encode())

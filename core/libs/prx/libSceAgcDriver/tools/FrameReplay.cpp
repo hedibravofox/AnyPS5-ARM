@@ -43,10 +43,6 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#include <shellapi.h>
-#endif
 #ifdef __linux__
 #include "prx/libc/include/specifics/linux/HostMapping.hpp"
 #include <sys/mman.h>
@@ -168,16 +164,7 @@ void restore(const FrameCaptureReader& reader, const FrameMemoryChunk& chunk) {
 }
 
 bool committedWritable(std::uint64_t address, std::uint64_t bytes) {
-#ifdef _WIN32
-    for (auto at = address; at < address + bytes;) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (VirtualQuery(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(at)), &info, sizeof(info)) == 0 || info.State != MEM_COMMIT) return false;
-        const auto access = info.Protect & 0xffu;
-        if ((info.Protect & PAGE_GUARD) != 0 || (access != PAGE_READWRITE && access != PAGE_EXECUTE_READWRITE)) return false;
-        at = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
-    }
-    return true;
-#elif defined(__linux__)
+#if defined(__linux__)
     auto cursor = address;
     HostMapping::Walk(address, address + bytes, "frame replay", [&](const HostMapping::Mapping& mapping) {
         if (mapping.start > cursor || !mapping.readable || !mapping.writable) return;
@@ -194,13 +181,6 @@ bool committedWritable(std::uint64_t address, std::uint64_t bytes) {
 void commit(const FrameMemoryChunk& chunk) {
     auto first = chunk.address;
     auto last = chunk.address + chunk.bytes;
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::uint64_t windowsPage = system.dwPageSize;
-    first &= ~(windowsPage - 1);
-    last = (last + windowsPage - 1) & ~(windowsPage - 1);
-#endif
     auto* const pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(first));
     const auto bytes = static_cast<std::size_t>(last - first);
 #ifdef __linux__
@@ -236,27 +216,7 @@ void mapHostRanges(const FrameCaptureReader& reader, Skipped& skipped) {
     for (const auto& chunk : reader.Chunks()) {
         if (chunk.kind == FrameMemoryKind::Range && chunk.rangeKind == FrameRangeKind::Host) host.push_back(&chunk);
     }
-#ifdef _WIN32
-    constexpr std::uint64_t Granularity = 64u * 1024u;
-    std::sort(host.begin(), host.end(), [](const auto* left, const auto* right) { return left->address < right->address; });
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> envelopes;
-    for (const auto* chunk : host) {
-        const auto begin = chunk->address & ~(Granularity - 1);
-        const auto end = (chunk->address + chunk->bytes + Granularity - 1) & ~(Granularity - 1);
-        if (!envelopes.empty() && begin < envelopes.back().second) envelopes.back().second = std::max(envelopes.back().second, end);
-        else envelopes.emplace_back(begin, end);
-    }
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> refused;
-    for (const auto& [begin, end] : envelopes) {
-        if (VirtualAlloc(reinterpret_cast<void*>(static_cast<std::uintptr_t>(begin)), static_cast<SIZE_T>(end - begin), MEM_RESERVE, PAGE_NOACCESS) == nullptr) refused.emplace_back(begin, end);
-    }
-    for (const auto* chunk : host) {
-        const bool blocked = std::any_of(refused.begin(), refused.end(), [&](const auto& range) { return chunk->address < range.second && range.first < chunk->address + chunk->bytes; });
-        if (!blocked && VirtualAlloc(reinterpret_cast<void*>(static_cast<std::uintptr_t>(chunk->address)), static_cast<SIZE_T>(chunk->bytes), MEM_COMMIT, PAGE_READWRITE) != nullptr) continue;
-        if ((chunk->access & FrameRangeAccess::Gpu) != 0) throw std::runtime_error("frame replay: cannot map the GPU-visible host range at " + std::to_string(chunk->address));
-        skipped.Add(*chunk);
-    }
-#elif defined(__linux__)
+#if defined(__linux__)
     const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
     std::sort(host.begin(), host.end(), [](const auto* left, const auto* right) { return left->address < right->address; });
     std::vector<std::pair<std::uint64_t, std::uint64_t>> envelopes;
@@ -1384,46 +1344,6 @@ FrameCheck compareFrames(const FrameCaptureReader& reader, const Options& option
     return check;
 }
 
-#ifdef _WIN32
-constexpr int RelaunchAttempts = 8;
-
-int relaunchAttempt() {
-    const char* const text = std::getenv("APS5_FRAME_REPLAY_ATTEMPT");
-    if (text == nullptr) return 0;
-    const std::string_view value = text;
-    int attempt = 0;
-    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), attempt);
-    if (error != std::errc{} || end != value.data() + value.size() || attempt < 0 || attempt > RelaunchAttempts)
-        throw std::runtime_error("frame replay: APS5_FRAME_REPLAY_ATTEMPT must be a whole number from 0 to " + std::to_string(RelaunchAttempts) + ", not '" + std::string(value) + "'");
-    return attempt;
-}
-
-void relaunchIfHostRegionBlocks(const FrameCaptureReader& reader) {
-    const int attempt = relaunchAttempt() + 1;
-    const auto& chunks = reader.Chunks();
-    const auto blocked = std::find_if(chunks.begin(), chunks.end(), [](const FrameMemoryChunk& chunk) {
-        return chunk.kind == FrameMemoryKind::Range && chunk.rangeKind != FrameRangeKind::Host && (chunk.access & FrameRangeAccess::Gpu) != 0 &&
-               GuestArena::GuestArenaHostRegionOverlaps_nid_postfix(static_cast<std::uintptr_t>(chunk.address), static_cast<std::size_t>(chunk.bytes));
-    });
-    if (blocked == chunks.end()) return;
-    if (attempt > RelaunchAttempts) return;
-    std::fprintf(stderr, "[frame-replay] a host region sits in the captured GPU range 0x%llx+0x%llx; relaunching (%d of %d)\n", static_cast<unsigned long long>(blocked->address),
-                 static_cast<unsigned long long>(blocked->bytes), attempt, RelaunchAttempts);
-    std::fflush(stdout);
-    std::fflush(stderr);
-    if (_putenv_s("APS5_FRAME_REPLAY_ATTEMPT", std::to_string(attempt).c_str()) != 0) throw std::runtime_error("frame replay: cannot pass the relaunch count to the next process");
-    std::wstring commandLine = GetCommandLineW();
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) throw std::runtime_error("frame replay: cannot relaunch, error " + std::to_string(GetLastError()));
-    CloseHandle(process.hThread);
-    WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD code = 2;
-    GetExitCodeProcess(process.hProcess, &code);
-    std::_Exit(static_cast<int>(code));
-}
-#endif
 std::uint64_t contentHash(const std::byte* bytes, std::size_t size) {
     std::uint64_t hash = 0xcbf29ce484222325ull;
     for (std::size_t index = 0; index < size; ++index) {
@@ -1674,9 +1594,6 @@ double percentile(std::vector<double> values, double fraction) {
 int run(const Options& options) {
     const auto loadStart = Clock::now();
     const FrameCaptureReader reader(options.directory);
-#ifdef _WIN32
-    relaunchIfHostRegionBlocks(reader);
-#endif
     if (reader.Truncated()) std::fprintf(stderr, "[frame-replay] the capture is truncated; replaying the complete records\n");
     AgcDriverTrackRewindTails_nid_postfix();
     auto skipped = restoreMemory(reader);
@@ -1782,28 +1699,15 @@ int run(const Options& options) {
 }
 
 void configureEnvironment(const Options& options) {
-#ifdef _WIN32
-    _putenv_s("APS5_FRAME_CAPTURE", "");
-    _putenv_s("APS5_HEADLESS_PIPELINE_CACHE", options.coldPipelines ? "" : "1");
-#else
     unsetenv("APS5_FRAME_CAPTURE");
     if (options.coldPipelines) unsetenv("APS5_HEADLESS_PIPELINE_CACHE");
     else setenv("APS5_HEADLESS_PIPELINE_CACHE", "1", 1);
-#endif
 }
 
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    int wideCount = 0;
-    wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &wideCount);
-    if (wide == nullptr) return usage();
-    const std::vector<std::filesystem::path> paths(wide, wide + wideCount);
-    LocalFree(wide);
-#else
     const std::vector<std::filesystem::path> paths(argv, argv + argc);
-#endif
     std::vector<std::string> arguments;
     for (const auto& path : paths) {
         std::string argument;

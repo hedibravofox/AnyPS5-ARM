@@ -14,11 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -33,26 +29,14 @@ void Require(bool condition, const char* message) {
 }
 
 std::filesystem::path Root() {
-#ifdef _WIN32
-    std::wstring value(32768, L'\0');
-    const auto length = GetEnvironmentVariableW(L"ANYPS5_LOADEXEC_TEST_ROOT", value.data(), static_cast<DWORD>(value.size()));
-    Require(length > 0 && length < value.size(), "missing fixture directory");
-    value.resize(length);
-    return value;
-#else
     const auto* value = std::getenv("ANYPS5_LOADEXEC_TEST_ROOT");
     Require(value != nullptr, "missing fixture directory");
     return std::filesystem::path(reinterpret_cast<const char8_t*>(value));
-#endif
 }
 
 void RecordPid() {
     std::ofstream file(Root() / "pids.txt", std::ios::app);
-#ifdef _WIN32
-    file << GetCurrentProcessId() << '\n';
-#else
     file << getpid() << '\n';
-#endif
     file.close();
     Require(!file.fail(), "writing the process ID file");
 }
@@ -120,11 +104,7 @@ extern "C" void APS5_VABI LoadExecFirst_nid_no_patch(const std::uintptr_t* block
     Reject("/app0/absent.bin", argv);
     Reject("/other/second.bin", argv);
     Reject("/app0/../second.bin", argv);
-#ifdef _WIN32
-    const auto second = Root() / L"picker.second.bin.exe";
-#else
     const auto second = Root() / "picker.second.bin.elf";
-#endif
     auto saved = second;
     saved += ".saved";
     std::filesystem::rename(second, saved);
@@ -143,11 +123,6 @@ extern "C" void APS5_VABI LoadExecSecond_nid_no_patch(const std::uintptr_t* bloc
     std::getline(resource, text);
     Require(text == "resource survives", "secondary resource access");
     Require(Events() == "first\nshutdown\n", "old executable did not end after its shutdown alone");
-#ifdef _WIN32
-    wchar_t value[32]{};
-    Require(GetEnvironmentVariableW(L"ANYPS5_LOADEXEC_PARENT", value, 32) == 0, "parent wait variable was retained");
-    Require(GetEnvironmentVariableW(L"ANYPS5_LOADEXEC_ARGV_SKIP", value, 32) == 0, "argument marker was retained");
-#endif
     Require(!cleaned, "secondary inherited old runtime state");
     RecordPid();
     Record("second");

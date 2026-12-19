@@ -24,11 +24,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     input.ModuleRoot = "/input";
     input.Executable.assign(data + 1, data + size);
     Relinker::ConversionOptions options;
-    switch (selector % 3) {
-    case 0: options.Target = Relinker::TargetSystem::Linux; break;
-    case 1: options.Target = Relinker::TargetSystem::Windows; break;
-    default: options.Target = Relinker::TargetSystem::MacOs; break;
-    }
+    options.Target = selector % 2 == 0 ? Relinker::TargetSystem::Linux : Relinker::TargetSystem::MacOs;
     options.ToIntel = (selector & 0x04) != 0;
     options.UnusedFilterLevel = (selector >> 3) % 3;
     SilentProgress progress;

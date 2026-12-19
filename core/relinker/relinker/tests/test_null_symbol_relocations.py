@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -19,7 +18,7 @@ CHECK_SLOTS = bytes.fromhex(
     "488b0501010000" "4885c0" "751a"
     "488b0dfd000000" "4881f934120000" "750a"
     "b82a000000c3" "cccccccc" "b807000000c3")
-TARGETS = (("linux", [], b"\x7fELF"), ("windows", ["--windows"], b"MZ"), ("macos", ["--macos"], b"\xcf\xfa\xed\xfe"))
+TARGETS = (("linux", [], b"\x7fELF"), ("macos", ["--macos"], b"\xcf\xfa\xed\xfe"))
 
 
 def image_with(symbol=b"", index=1):
@@ -71,9 +70,6 @@ def main():
                     if target == "linux":
                         assert linux_imports(data) == [(DEFAULT_BASE + GLOB_DAT_SLOT, 6, 0, b"", 0x20, 0, 0, 0),
                                                        (DEFAULT_BASE + ABSOLUTE_SLOT, 1, ADDEND, b"", 0x20, 0, 0, 0)], (index, level)
-                    if target == "windows" and os.name == "nt":
-                        run = subprocess.run([str(output)], capture_output=True, timeout=20)
-                        assert run.returncode == 42, (index, level, run.returncode, run.stderr)
         source = work / "named-unnamed.elf"
         source.write_bytes(image_with(struct.pack("<IBBHQQ", 0, 0x12, 0, 0, 0, 0)))
         for target, options, _ in TARGETS:

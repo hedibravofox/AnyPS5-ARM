@@ -1,7 +1,5 @@
-#if defined(_WIN32) || defined(__linux__) || (defined(__APPLE__) && defined(__x86_64__))
-#ifdef _WIN32
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__linux__) || (defined(__APPLE__) && defined(__x86_64__))
+#if defined(__APPLE__)
 #include <cerrno>
 #include <dlfcn.h>
 #include <csignal>
@@ -92,20 +90,9 @@ bool Selected(std::string_view library) {
 }
 
 std::string DefiningLibrary(const void* target) {
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION memory{};
-    if (VirtualQuery(target, &memory, sizeof(memory)) != sizeof(memory)) return {};
-    std::wstring path(32768, L'\0');
-    const auto length = GetModuleFileNameW(static_cast<HMODULE>(memory.AllocationBase), path.data(), static_cast<DWORD>(path.size()));
-    if (length == 0 || length >= path.size()) return {};
-    path.resize(length);
-    const auto filename = std::filesystem::path(path).filename().u8string();
-    return {reinterpret_cast<const char*>(filename.data()), filename.size()};
-#else
     Dl_info info{};
     if (::dladdr(target, &info) == 0 || info.dli_fname == nullptr) return {};
     return std::filesystem::path(info.dli_fname).filename().string();
-#endif
 }
 
 bool WriteCallCounts(const std::filesystem::path& path) {
@@ -124,15 +111,9 @@ bool WriteCallCounts(const std::filesystem::path& path) {
 }
 
 void StartCallCountWriter() {
-#ifdef _WIN32
-    const wchar_t* value = _wgetenv(L"APS5_TRACE_CALLS_FILE");
-    if (value == nullptr || *value == L'\0') return;
-    std::filesystem::path path(value);
-#else
     const char* value = std::getenv("APS5_TRACE_CALLS_FILE");
     if (value == nullptr || *value == '\0') return;
     std::filesystem::path path(value);
-#endif
     std::thread([path = std::move(path)] {
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(10));
@@ -142,9 +123,7 @@ void StartCallCountWriter() {
 }
 
 std::uint64_t CurrentThread() {
-#ifdef _WIN32
-    return GetCurrentThreadId();
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint64_t thread = 0;
     pthread_threadid_np(nullptr, &thread);
     return thread;
@@ -153,17 +132,7 @@ std::uint64_t CurrentThread() {
 #endif
 }
 
-#ifdef _WIN32
-void MapThunkArea() {
-    const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, static_cast<DWORD>(ThunkAreaBytes), nullptr);
-    if (section == nullptr) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "call trace: CreateFileMappingW");
-    g_writable = static_cast<std::uint8_t*>(MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, ThunkAreaBytes));
-    g_executable = static_cast<std::uint8_t*>(MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, ThunkAreaBytes));
-    const DWORD code = GetLastError();
-    CloseHandle(section);
-    if (g_writable == nullptr || g_executable == nullptr) throw std::system_error(static_cast<int>(code), std::system_category(), "call trace: MapViewOfFile");
-}
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 void MapThunkArea() {
     void* writable = mmap(nullptr, ThunkAreaBytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (writable == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "call trace: mmap");
@@ -200,7 +169,6 @@ void MapThunkArea() {
 }
 #endif
 
-#ifndef _WIN32
 struct ModuleSegment {
     std::uint64_t start;
     std::uint64_t end;
@@ -409,7 +377,6 @@ void InstallAbortReport() {
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGABRT, &action, &g_previousAbort) != 0) throw std::system_error(errno, std::generic_category(), "call trace: sigaction");
 }
-#endif
 
 void* WriteThunk(const ImportRecord& record, const std::size_t index) {
     const std::size_t offset = index * ThunkBytes;
@@ -422,11 +389,7 @@ void* WriteThunk(const ImportRecord& record, const std::size_t index) {
     std::memcpy(thunk + 2, &recordAddress, sizeof(recordAddress));
     std::memcpy(thunk + 10, jump, sizeof(jump));
     std::memcpy(thunk + 16, &handler, sizeof(handler));
-#ifdef _WIN32
-    FlushInstructionCache(GetCurrentProcess(), g_executable + offset, ThunkBytes);
-#else
     __builtin___clear_cache(reinterpret_cast<char*>(g_executable + offset), reinterpret_cast<char*>(g_executable + offset + ThunkBytes));
-#endif
     return g_executable + offset;
 }
 

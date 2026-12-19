@@ -2,10 +2,6 @@ add_test_executable(guest_harfbuzz_freetype_shaping_tests ${LIBS_INCLUDE_DIR}/te
 target_include_directories(guest_harfbuzz_freetype_shaping_tests PRIVATE ${LIBS_INCLUDE_DIR})
 target_link_libraries(guest_harfbuzz_freetype_shaping_tests PRIVATE harfbuzz_backend freetype ${CMAKE_DL_LIBS})
 target_compile_definitions(guest_harfbuzz_freetype_shaping_tests PRIVATE HARFBUZZ_TEST_FONTS="${CMAKE_SOURCE_DIR}/3rdparty/harfbuzz/test/shape/data/text-rendering-tests/fonts")
-if(WIN32)
-    target_link_libraries(guest_harfbuzz_freetype_shaping_tests PRIVATE libc)
-endif()
-configure_windows_unwind(guest_harfbuzz_freetype_shaping_tests)
 set(harfbuzzFreeTypeShapingModuleDir ${CMAKE_CURRENT_BINARY_DIR}/guest_harfbuzz_freetype_shaping_modules)
 set(harfbuzzFreeTypeShapingModule ${harfbuzzFreeTypeShapingModuleDir}/libharfbuzz.prx)
 set(harfbuzzFreeTypeShapingFreeType ${harfbuzzFreeTypeShapingModuleDir}/libSceFreeType.prx)
@@ -35,11 +31,7 @@ add_custom_command(TARGET guest_harfbuzz_freetype_shaping_tests POST_BUILD
 add_test(NAME guest_harfbuzz_freetype_shaping COMMAND guest_harfbuzz_freetype_shaping_tests $<TARGET_FILE:libharfbuzz> $<TARGET_FILE:libSceFreeType> unpatched)
 add_test(NAME guest_harfbuzz_freetype_shaping_nid COMMAND ${harfbuzzFreeTypeShapingExecutable} ${harfbuzzFreeTypeShapingModule} ${harfbuzzFreeTypeShapingFreeType} patched)
 set_tests_properties(guest_harfbuzz_freetype_shaping guest_harfbuzz_freetype_shaping_nid PROPERTIES TIMEOUT 20)
-if(WIN32)
-    set_tests_properties(guest_harfbuzz_freetype_shaping PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libharfbuzz>")
-    set_tests_properties(guest_harfbuzz_freetype_shaping_nid PROPERTIES ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${UNPATCHED_DIR};PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_freetype_shaping_tests>;PATH=path_list_prepend:${harfbuzzFreeTypeShapingModuleDir}")
-elseif(APPLE)
+if(APPLE)
     set_tests_properties(guest_harfbuzz_freetype_shaping PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
     set_tests_properties(guest_harfbuzz_freetype_shaping_nid PROPERTIES ENVIRONMENT_MODIFICATION
         "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_freetype_shaping_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzFreeTypeShapingModuleDir}")

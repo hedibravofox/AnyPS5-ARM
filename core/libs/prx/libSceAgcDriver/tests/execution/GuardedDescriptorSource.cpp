@@ -6,18 +6,7 @@
 #include "tests/TemporaryFile.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -136,23 +125,13 @@ public:
         std::fflush(stderr);
         file = TemporaryFile::Open();
         Require(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -170,22 +149,14 @@ private:
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
         Require(block != nullptr, "guarded descriptor source: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

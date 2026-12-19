@@ -10,9 +10,7 @@
 #include <cstring>
 #include <limits>
 
-#ifdef _WIN32
-#include <Windows.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -63,30 +61,7 @@ void CheckInaccessibleObjects() {
 }
 
 void CheckPartiallyAccessibleTitleSecret() {
-#if defined(_WIN32)
-    SYSTEM_INFO systemInfo{};
-    GetSystemInfo(&systemInfo);
-    const std::size_t pageSize = systemInfo.dwPageSize;
-    Require(pageSize >= 0x80, "Windows page size");
-    auto* pages = static_cast<std::byte*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT,
-                                                       PAGE_READWRITE));
-    Require(pages != nullptr, "Windows page allocation");
-    std::memset(pages, 0x5a, pageSize * 2);
-    DWORD previousProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &previousProtection) != 0,
-            "Windows page protection");
-    _ZN3sce2np13NpTitleSecret5ClearEv(pages + pageSize - 0x48);
-    for (std::size_t i = 0; i < pageSize - 0x40; ++i)
-        Require(pages[i] == std::byte{0x5a}, "Windows failed clear preserves bytes before the target");
-    for (std::size_t i = pageSize - 0x40; i < pageSize; ++i)
-        Require(pages[i] == std::byte{0}, "Windows failed clear writes the accessible prefix");
-    DWORD restoredProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_READWRITE, &restoredProtection) != 0,
-            "Windows page protection restore");
-    for (std::size_t i = 0; i < pageSize; ++i)
-        Require(pages[pageSize + i] == std::byte{0x5a}, "Windows failed clear does not modify protected page");
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0, "Windows page release");
-#elif defined(__linux__)
+#if defined(__linux__)
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     Require(configuredPageSize >= 0x80, "Linux page size");
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize);

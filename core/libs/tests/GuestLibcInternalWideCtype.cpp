@@ -9,12 +9,9 @@
 #include <stdexcept>
 #include <new>
 #include <vector>
-#ifndef _WIN32
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifndef _WIN32
 std::size_t hostAllocationLimit = SIZE_MAX;
 void* operator new(std::size_t bytes) {
     if (bytes > hostAllocationLimit) {
@@ -34,22 +31,16 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
 void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-#endif
 
 namespace {
 
 template<typename TCall>
 void Capped(TCall call) {
-#ifndef _WIN32
     hostAllocationLimit = 1 << 20;
-#endif
     call();
-#ifndef _WIN32
     hostAllocationLimit = SIZE_MAX;
-#endif
 }
 
-#ifndef _WIN32
 class GuardedPage {
 public:
     GuardedPage() {
@@ -68,7 +59,6 @@ private:
     unsigned char* end = nullptr;
     std::size_t bytes = 0;
 };
-#endif
 
 constexpr short ClassA = 0x01;
 constexpr short ClassB = 0x02;
@@ -296,7 +286,6 @@ void CheckChunkedRanges(Fixture& first) {
         RequireRejected([&] { sceLibcInternalWideCtypeDoIsRange_nid_no_patch(AsFacet(first), unmapped, unmapped + huge, masks.data()); }, "range classification rejects an oversized unmapped range");
         RequireRejected([&] { sceLibcInternalWideCtypeDoScanNot_nid_no_patch(AsFacet(first), ClassA, unmapped, unmapped + huge); }, "scan_not rejects an oversized unmapped range");
         RequireRejected([&] { sceLibcInternalWideCtypeDoToupperRange_nid_no_patch(AsFacet(first), unmapped, unmapped + huge); }, "range uppercase rejects an oversized unmapped range");
-#ifndef _WIN32
         GuardedPage page;
         auto* text = page.Tail<char16_t>(3);
         text[0] = u'a';
@@ -316,7 +305,6 @@ void CheckChunkedRanges(Fixture& first) {
         text[1] = u'A';
         text[2] = u'A';
         RequireRejected([&] { sceLibcInternalWideCtypeDoScanNot_nid_no_patch(AsFacet(first), ClassA, text, text + huge); }, "scan_not rejects an oversized range of matches before a guard page");
-#endif
     });
     Require(masks == std::array<short, 3>{-1, -1, -1}, "rejected oversized classification writes nothing");
     std::vector<char16_t> text(0x1803);

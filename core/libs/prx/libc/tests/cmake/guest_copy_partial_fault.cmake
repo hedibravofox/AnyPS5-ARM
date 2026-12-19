@@ -1,4 +1,4 @@
-if(BUILD_TESTING AND NOT WIN32)
+if(BUILD_TESTING)
     add_test_executable(guest_copy_partial_fault_tests ${LIBS_INCLUDE_DIR}/tests/GuestCopyPartialFault.cpp)
     target_include_directories(guest_copy_partial_fault_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_copy_partial_fault_tests PRIVATE libc)

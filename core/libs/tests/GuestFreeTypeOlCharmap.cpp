@@ -8,13 +8,8 @@
 #include <cstdlib>
 #include <exception>
 #include <utility>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -33,35 +28,19 @@ struct ProtectedSlot {
     void* mapping = nullptr;
 
     ProtectedSlot() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        mapping = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapping == MAP_FAILED) mapping = nullptr;
-#endif
         REQUIRE(mapping != nullptr);
     }
 
     ~ProtectedSlot() {
         if (!mapping) return;
-#ifdef _WIN32
-        VirtualFree(mapping, 0, MEM_RELEASE);
-#else
         munmap(mapping, pageSize);
-#endif
     }
 
     void SetReadOnly(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        REQUIRE(VirtualProtect(mapping, pageSize, readOnly ? PAGE_READONLY : PAGE_READWRITE, &previous) != 0);
-#else
         REQUIRE(mprotect(mapping, pageSize, readOnly ? PROT_READ : (PROT_READ | PROT_WRITE)) == 0);
-#endif
     }
 
     GuestCMap** Output() { return static_cast<GuestCMap**>(mapping); }

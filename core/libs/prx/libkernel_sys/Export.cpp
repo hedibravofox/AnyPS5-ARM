@@ -18,17 +18,14 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include <ctime>
-#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libkernel/AppMetadata/include/AppMetadata.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libkernel/KernelErrors.hpp"
 #include "prx/libkernel/Pthread/include/Pthread.hpp"
 #include "prx/libkernel/File/include/DirectoryDescriptor.hpp"
@@ -42,33 +39,8 @@
 #include "prx/libkernel/File/include/SharedMemory.hpp"
 #include "prx/libkernel/Equeue/Equeue.hpp"
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#include <sys/stat.h>
-#include "prx/libkernel/File/include/WindowsSymbolicLink.hpp"
-#include "prx/libkernel/File/include/WindowsPermissions.hpp"
-#ifndef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-#define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
-#endif
-#endif
 
 namespace {
-#ifdef _WIN32
-extern "C" _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
-static void IgnoreInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, std::uintptr_t) {}
-static int GuestFstat(int fd, bool* withoutVnode = nullptr) {
-    const auto previous = _set_thread_local_invalid_parameter_handler(IgnoreInvalidParameter);
-    struct _stat64 status{};
-    const int result = ::_fstat64(fd, &status);
-    _set_thread_local_invalid_parameter_handler(previous);
-    if (result == 0 && withoutVnode != nullptr) *withoutVnode = (status.st_mode & _S_IFMT) == _S_IFIFO;
-    return result;
-}
-#endif
 
 constexpr int GuestEnoent = 2;
 constexpr int GuestEperm = 1;
@@ -202,31 +174,8 @@ std::int64_t CopyLinkTarget(const std::string& target, char* buffer, std::size_t
     return static_cast<std::int64_t>(count);
 }
 
-std::filesystem::path HostLongPath(const std::filesystem::path& native) {
-    std::error_code error;
-    auto verbatim = NativeVerbatimPath_nid_no_patch(native, error);
-    if (error || !verbatim.native().starts_with(std::filesystem::path(R"(\\?\)").native())) return native;
-    return verbatim;
-}
-
 bool DirectoryIsEmpty(const std::filesystem::path& directory, std::error_code& error) {
-#ifdef _WIN32
-    WIN32_FIND_DATAW entry{};
-    const HANDLE find = ::FindFirstFileW((directory.wstring() + L"\\*").c_str(), &entry);
-    if (find == INVALID_HANDLE_VALUE) {
-        error.assign(static_cast<int>(::GetLastError()), std::system_category());
-        return false;
-    }
-    bool empty = true;
-    do {
-        const std::wstring_view name(entry.cFileName);
-        if (name != L"." && name != L"..") empty = false;
-    } while (empty && ::FindNextFileW(find, &entry));
-    ::FindClose(find);
-    return empty;
-#else
     return std::filesystem::is_empty(directory, error);
-#endif
 }
 
 bool HasNonDirectoryPrefix(const std::filesystem::path& native) {
@@ -247,30 +196,16 @@ void RequireGuestOwner(const char* call, std::uint32_t uid, std::uint32_t gid) {
 }
 
 bool IsSymbolicLink(const std::filesystem::path& native) {
-#ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(native.wstring().c_str());
-    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-#else
     std::error_code error;
     return std::filesystem::is_symlink(std::filesystem::symlink_status(native, error));
-#endif
 }
 
 bool ReadSymbolicLinkTarget(const std::filesystem::path& native, std::filesystem::path& target) {
-#ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(native.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
-    std::string text;
-    if (!File::WindowsSymbolicLink::Read(native, text, "link")) return false;
-    target = std::filesystem::path(reinterpret_cast<const char8_t*>(text.c_str()));
-    return true;
-#else
     std::error_code error;
     if (!std::filesystem::is_symlink(std::filesystem::symlink_status(native, error))) return false;
     target = std::filesystem::read_symlink(native, error);
     if (error) throw std::system_error(error, "link: read_symlink");
     return true;
-#endif
 }
 
 int SymbolicLinkLimitError(const std::filesystem::path& native, bool followLast, std::filesystem::path* resolved = nullptr) {
@@ -314,23 +249,12 @@ int SymbolicLinkLimitError(const std::filesystem::path& native, bool followLast,
 std::int64_t ReadNativeLink(const std::filesystem::path& requested, char* buffer, std::size_t size) {
     auto resolved = requested;
     if (const int error = SymbolicLinkLimitError(requested, false, &resolved)) return Fail(error);
-    const auto native = HostLongPath(requested);
-    resolved = HostLongPath(resolved);
-#ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(resolved.wstring().c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        std::string target;
-        if (!File::WindowsSymbolicLink::Read(resolved, target, "readlink") && !File::WindowsSymbolicLink::ReadJunction(resolved, target, "readlink"))
-            return Fail(GuestEinval);
-        return CopyLinkTarget(target, buffer, size);
-    }
-#endif
     std::error_code error;
     const auto status = std::filesystem::symlink_status(resolved, error);
     if (error)
-        return Fail(error == std::errc::no_such_file_or_directory && HasNonDirectoryPrefix(native) ? GuestEnotdir : GuestError(error));
+        return Fail(error == std::errc::no_such_file_or_directory && HasNonDirectoryPrefix(requested) ? GuestEnotdir : GuestError(error));
     if (status.type() == std::filesystem::file_type::not_found)
-        return Fail(HasNonDirectoryPrefix(native) ? GuestEnotdir : GuestEnoent);
+        return Fail(HasNonDirectoryPrefix(requested) ? GuestEnotdir : GuestEnoent);
     if (!std::filesystem::is_symlink(status)) return Fail(GuestEinval);
     const auto target = std::filesystem::read_symlink(resolved, error).generic_string();
     if (error) return Fail(GuestError(error));
@@ -426,18 +350,6 @@ int RenamePath(const std::filesystem::path& source, const std::filesystem::path&
         const auto relative = canonicalDestination.lexically_relative(canonicalSource);
         if (!relative.empty() && *relative.begin() != "..") return GuestEinval;
     }
-#ifdef _WIN32
-    if (destinationExists && !sameFile && destinationIsDirectory) {
-        error.clear();
-        if (!fs::is_empty(destination, error)) {
-            return error ? FilesystemError(error) : GuestEnotempty;
-        }
-    }
-    if (!sameFile && sourceIsDirectory && destinationIsDirectory) {
-        error.clear();
-        if (!fs::remove(destination, error)) return error ? FilesystemError(error) : GuestEio;
-    }
-#endif
 
     error.clear();
 #ifdef __APPLE__
@@ -445,9 +357,7 @@ int RenamePath(const std::filesystem::path& source, const std::filesystem::path&
 #else
     fs::rename(source, destination, error);
 #endif
-#ifndef _WIN32
     if (error == std::errc::file_exists) return GuestEnotempty;
-#endif
     return error ? FilesystemError(error) : 0;
 }
 }
@@ -684,16 +594,9 @@ std::int64_t APS5_VABI pathconf_nid_postfix(const char* path, int name) {
 std::int64_t APS5_VABI _fpathconf_nid_postfix(int fd, int name) {
     if (fd < 0) return Fail(GuestEbadf);
     bool withoutVnode = false;
-#ifdef _WIN32
-    if (GuestFstat(fd, &withoutVnode) != 0) return Fail(GuestEbadf);
-    std::shared_ptr<void> owner;
-    std::uintptr_t native = 0;
-    withoutVnode = withoutVnode || KernelLookupSocketNative_nid_no_patch(fd, &owner, &native);
-#else
     struct stat status{};
     if (::fstat(fd, &status) != 0) return Fail(GuestEbadf);
     withoutVnode = S_ISFIFO(status.st_mode) || S_ISSOCK(status.st_mode);
-#endif
     if (name == PcAsyncIo) return PosixAsynchronousIo;
     // Before the pipe test: macOS reports a kqueue as a FIFO to fstat.
     if (IsKqueueDescriptor_nid_no_patch(fd) || File::IsSharedMemoryDescriptor_nid_no_patch(fd)) return Fail(GuestEopnotsupp);
@@ -706,44 +609,12 @@ std::int64_t APS5_VABI fpathconf_nid_postfix(int fd, int name) {
     return _fpathconf_nid_postfix(fd, name);
 }
 
-#ifdef _WIN32
-static int FollowLinkPath(const std::filesystem::path& source, std::filesystem::path& target) {
-    target = source;
-    const DWORD attributes = GetFileAttributesW(source.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return 0;
-    const HANDLE handle = CreateFileW(source.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        const DWORD code = GetLastError();
-        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return GuestEnoent;
-        if (code == ERROR_CANT_RESOLVE_FILENAME) return GuestEloop;
-        throw std::system_error(static_cast<int>(code), std::system_category(), "link: CreateFileW");
-    }
-    std::wstring name(MAX_PATH, L'\0');
-    DWORD length = GetFinalPathNameByHandleW(handle, name.data(), static_cast<DWORD>(name.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (length >= name.size()) {
-        name.resize(length);
-        length = GetFinalPathNameByHandleW(handle, name.data(), static_cast<DWORD>(name.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    }
-    const DWORD code = GetLastError();
-    CloseHandle(handle);
-    if (length == 0 || length >= name.size())
-        throw std::system_error(static_cast<int>(code), std::system_category(), "link: GetFinalPathNameByHandleW");
-    name.resize(length);
-    target = std::filesystem::path(name);
-    return 0;
-}
-#endif
 
 static int LinkSourceError(const std::filesystem::path& source) {
     std::error_code error;
     const auto status = std::filesystem::status(source, error);
     if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return GuestError(error);
     if (!std::filesystem::exists(status)) {
-#ifdef _WIN32
-        std::filesystem::path target;
-        if (const int followError = FollowLinkPath(source, target)) return followError;
-#endif
         return HasNonDirectoryPrefix(source) ? GuestEnotdir : GuestEnoent;
     }
     return std::filesystem::is_directory(status) ? GuestEperm : 0;
@@ -764,13 +635,7 @@ static int LinkDestinationError(const std::filesystem::path& destination) {
 static int LinkNative(const std::filesystem::path& source, const std::filesystem::path& destination) {
     if (const int destinationError = LinkDestinationError(destination)) return static_cast<int>(Fail(destinationError));
     std::error_code error;
-#ifdef _WIN32
-    std::filesystem::path target;
-    if (const int followError = FollowLinkPath(source, target)) return static_cast<int>(Fail(followError));
-    if (std::filesystem::is_directory(target, error)) return static_cast<int>(Fail(GuestEperm));
-#else
     const auto target = std::filesystem::is_symlink(source, error) ? std::filesystem::canonical(source, error) : source;
-#endif
     if (!error) std::filesystem::create_hard_link(target, destination, error);
     if (error == std::errc::cross_device_link) return static_cast<int>(Fail(GuestExdev));
     if (error) return static_cast<int>(Fail(GuestError(error)));
@@ -780,20 +645,10 @@ static int LinkNative(const std::filesystem::path& source, const std::filesystem
 
 static int LinkSymbolicLinkItself(const std::filesystem::path& source, const std::filesystem::path& destination) {
     if (const int error = LinkDestinationError(destination)) return static_cast<int>(Fail(error));
-#ifdef _WIN32
-    if ((GetFileAttributesW(source.c_str()) & FILE_ATTRIBUTE_DIRECTORY) != 0)
-        NotImplemented_nid_no_patch("linkat: a hard link to a directory symbolic link itself on Windows");
-    if (!CreateHardLinkW(destination.c_str(), source.c_str(), nullptr)) {
-        const DWORD error = GetLastError();
-        if (error == ERROR_NOT_SAME_DEVICE) return static_cast<int>(Fail(GuestExdev));
-        return static_cast<int>(Fail(GuestError({static_cast<int>(error), std::system_category()})));
-    }
-#else
     if (::linkat(AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(), 0) != 0) {
         if (errno == EXDEV) return static_cast<int>(Fail(GuestExdev));
         return static_cast<int>(Fail(GuestError({errno, std::generic_category()})));
     }
-#endif
     RecordWrittenPath_nid_no_patch(destination);
     return 0;
 }
@@ -843,9 +698,7 @@ int APS5_VABI fchdir_nid_postfix(int fd) {
     const char* path = GetDirectoryDescriptorPath_nid_no_patch(fd, &error);
     if (path == nullptr && error == GuestEnotdir && DescriptorHasNoVnode_nid_no_patch(fd)) return static_cast<int>(Fail(GuestEinval));
     if (path == nullptr) return static_cast<int>(Fail(error));
-#ifndef _WIN32
     if (::faccessat(fd, ".", X_OK, AT_EACCESS) != 0) return static_cast<int>(Fail(errno));
-#endif
     error = SetWorkingDirectory_nid_no_patch(path);
     if (error != 0) return static_cast<int>(Fail(error));
     return 0;
@@ -980,11 +833,7 @@ static int CreateSymlinkAt(const char* target, int dirfd, const char* created) {
         native = std::filesystem::path(base) / std::filesystem::path(reinterpret_cast<const char8_t*>(created));
     }
     std::error_code error;
-#ifdef _WIN32
-    if (GetFileAttributesW(native.wstring().c_str()) != INVALID_FILE_ATTRIBUTES) return static_cast<int>(Fail(GuestEexist));
-#else
     if (std::filesystem::exists(std::filesystem::symlink_status(native, error))) return static_cast<int>(Fail(GuestEexist));
-#endif
     if (!std::filesystem::is_directory(native.parent_path(), error)) return static_cast<int>(Fail(HasNonDirectoryPrefix(native) ? GuestEnotdir : GuestEnoent));
     if (std::any_of(contents.begin(), contents.end(), [](const std::filesystem::path& part) { return part == ".."; }) &&
         !HostFollowsGuestTarget(created, target, native)) {
@@ -992,23 +841,11 @@ static int CreateSymlinkAt(const char* target, int dirfd, const char* created) {
         return -1;
     }
     const bool directory = std::filesystem::is_directory(native.parent_path() / contents, error);
-#ifdef _WIN32
-    DWORD flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
-    if (directory) flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
-    if (!CreateSymbolicLinkW(native.wstring().c_str(), std::filesystem::path(contents).make_preferred().wstring().c_str(), flags)) {
-        const DWORD code = GetLastError();
-        if (code == ERROR_PRIVILEGE_NOT_HELD) return static_cast<int>(Fail(GuestEperm));
-        if (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) return static_cast<int>(Fail(GuestEexist));
-        if (code == ERROR_PATH_NOT_FOUND) return static_cast<int>(Fail(GuestEnoent));
-        return static_cast<int>(Fail(GuestError(std::error_code(static_cast<int>(code), std::system_category()))));
-    }
-#else
     if (directory)
         std::filesystem::create_directory_symlink(contents, native, error);
     else
         std::filesystem::create_symlink(contents, native, error);
     if (error) return static_cast<int>(Fail(GuestError(error)));
-#endif
     RecordWrittenPath_nid_no_patch(native);
     return 0;
 }
@@ -1024,17 +861,10 @@ int APS5_VABI symlinkat_nid_postfix(const char* target, int directory, const cha
 int APS5_VABI openat_nid_postfix(int fd, const char* path, int flags, ...) {
     int mode = 0;
     if (flags & SCE_KERNEL_O_CREAT) {
-#ifdef _WIN32
-        __builtin_sysv_va_list arguments;
-        __builtin_sysv_va_start(arguments, flags);
-        mode = __builtin_va_arg(arguments, int);
-        __builtin_sysv_va_end(arguments);
-#else
         std::va_list arguments;
         va_start(arguments, flags);
         mode = va_arg(arguments, int);
         va_end(arguments);
-#endif
     }
     if (File::InvalidOpenFlags(flags)) return static_cast<int>(Fail(GuestEinval));
     std::string copy;
@@ -1048,17 +878,10 @@ int APS5_VABI openat_nid_postfix(int fd, const char* path, int flags, ...) {
 int APS5_VABI _openat_nid_postfix(int fd, const char* path, int flags, ...) {
     int mode = 0;
     if (flags & SCE_KERNEL_O_CREAT) {
-#ifdef _WIN32
-        __builtin_sysv_va_list arguments;
-        __builtin_sysv_va_start(arguments, flags);
-        mode = __builtin_va_arg(arguments, int);
-        __builtin_sysv_va_end(arguments);
-#else
         std::va_list arguments;
         va_start(arguments, flags);
         mode = va_arg(arguments, int);
         va_end(arguments);
-#endif
     }
     return openat_nid_postfix(fd, path, flags, mode);
 }
@@ -1075,33 +898,12 @@ int APS5_VABI mkdirat_nid_postfix(int fd, const char* path, std::uint16_t mode) 
     auto native = std::filesystem::path(reinterpret_cast<const char8_t*>(base)) /
                   std::filesystem::path(reinterpret_cast<const char8_t*>(copy.c_str()));
     while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
-#ifdef _WIN32
-    const auto host = HostLongPath(native);
-    if (!CreateDirectoryW(host.wstring().c_str(), nullptr)) {
-        const DWORD code = GetLastError();
-        if (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) return static_cast<int>(Fail(GuestEexist));
-        if (code == ERROR_ACCESS_DENIED) return static_cast<int>(Fail(GuestEperm));
-        if (code == ERROR_FILENAME_EXCED_RANGE) return static_cast<int>(Fail(GuestEnametoolong));
-        if (code == ERROR_CANT_RESOLVE_FILENAME) return static_cast<int>(Fail(GuestEloop));
-        if (code == ERROR_PATH_NOT_FOUND) {
-            if (HasNonDirectoryPrefix(host)) return static_cast<int>(Fail(GuestEnotdir));
-            return static_cast<int>(Fail(GuestEnoent));
-        }
-        return static_cast<int>(Fail(GuestEio));
-    }
-    const auto permissions = static_cast<std::uint16_t>((mode & 0777) & ~File::GetCreationMask_nid_no_patch());
-    if (const DWORD code = File::WindowsPermissions::Store(host, permissions); code != ERROR_SUCCESS) {
-        RemoveDirectoryW(host.wstring().c_str());
-        return static_cast<int>(Fail(GuestError(std::error_code(static_cast<int>(code), std::system_category()))));
-    }
-#else
     if (::mkdir(native.c_str(), static_cast<mode_t>(mode & 0777)) != 0) {
         const int nativeError = errno;
         if ((nativeError == ENOENT || nativeError == ENOTDIR) && HasNonDirectoryPrefix(native))
             return static_cast<int>(Fail(GuestEnotdir));
         return static_cast<int>(Fail(GuestError(std::error_code(nativeError, std::generic_category()))));
     }
-#endif
     RecordWrittenPath_nid_no_patch(native);
     return 0;
 }
@@ -1120,13 +922,8 @@ int APS5_VABI fchmodat_nid_postfix(int fd, const char* path, int mode, int flag)
         native = std::filesystem::path(reinterpret_cast<const char8_t*>(base)) / std::filesystem::path(reinterpret_cast<const char8_t*>(copy.c_str()));
     }
     if (flag == GuestAtSymlinkNofollow) {
-#ifdef _WIN32
-        const DWORD attributes = GetFileAttributesW(native.wstring().c_str());
-        const bool symbolic = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-#else
         std::error_code status;
         const bool symbolic = std::filesystem::is_symlink(std::filesystem::symlink_status(native, status));
-#endif
         if (symbolic) {
 #ifdef __APPLE__
             if (::fchmodat(AT_FDCWD, native.c_str(), static_cast<mode_t>(mode & 07777), AT_SYMLINK_NOFOLLOW) != 0)
@@ -1152,12 +949,8 @@ int APS5_VABI lchmod_nid_postfix(const char* path, std::uint16_t mode) {
 }
 
 int APS5_VABI fchown_nid_postfix(int fd, std::uint32_t uid, std::uint32_t gid) {
-#ifdef _WIN32
-    if (GuestFstat(fd) != 0) return static_cast<int>(Fail(GuestEbadf));
-#else
     struct stat status{};
     if (::fstat(fd, &status) != 0) return static_cast<int>(Fail(GuestEbadf));
-#endif
     if (IsKqueueDescriptor_nid_no_patch(fd)) return static_cast<int>(Fail(GuestEinval));
     RequireGuestOwner("fchown", uid, gid);
     return 0;
@@ -1223,42 +1016,22 @@ int APS5_VABI unlinkat_nid_postfix(int fd, const char* path, int flag) {
                   std::filesystem::path(reinterpret_cast<const char8_t*>(copy.c_str()));
     const bool trailingSlash = !native.has_filename() && native.has_relative_path();
     while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
-    const auto recorded = native;
-    native = HostLongPath(native);
     std::error_code statusError;
     const auto symlinkStatus = std::filesystem::symlink_status(native, statusError);
     if (IsDotOrDotDot(copy.c_str())) return static_cast<int>(Fail(GuestEinval));
     if (flag & GuestAtRemovedir) {
         if (std::filesystem::is_symlink(symlinkStatus)) return static_cast<int>(Fail(GuestEnotdir));
-#ifdef _WIN32
-        const DWORD attributes = GetFileAttributesW(native.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            std::string junctionTarget;
-            if (File::WindowsSymbolicLink::ReadJunction(native, junctionTarget, "unlinkat")) return static_cast<int>(Fail(GuestEnotdir));
-        }
-#endif
         if (!std::filesystem::is_directory(symlinkStatus)) {
             if (HasNonDirectoryPrefix(native) || std::filesystem::exists(symlinkStatus))
                 return static_cast<int>(Fail(GuestEnotdir));
             return static_cast<int>(Fail(GuestEnoent));
         }
-#ifdef _WIN32
-        if (!DirectoryIsEmpty(native, statusError)) return static_cast<int>(Fail(GuestEnotempty));
-        struct _stat64 status{};
-        const bool unlocked = ::_wstat64(native.c_str(), &status) == 0 && !(status.st_mode & _S_IWRITE) &&
-            ::_wchmod(native.c_str(), _S_IREAD | _S_IWRITE) == 0;
-        if (!std::filesystem::remove(native, statusError)) {
-            if (unlocked) ::_wchmod(native.c_str(), _S_IREAD);
-            return static_cast<int>(Fail(GuestEio));
-        }
-#else
         if (::rmdir(native.c_str()) != 0) {
             const int nativeError = errno;
             if ((nativeError == ENOENT || nativeError == ENOTDIR) && HasNonDirectoryPrefix(native))
                 return static_cast<int>(Fail(GuestEnotdir));
             return static_cast<int>(Fail(GuestError(std::error_code(nativeError, std::generic_category()))));
         }
-#endif
     } else {
         if (trailingSlash) {
             if (std::filesystem::is_directory(symlinkStatus)) return static_cast<int>(Fail(GuestEperm));
@@ -1266,38 +1039,15 @@ int APS5_VABI unlinkat_nid_postfix(int fd, const char* path, int flag) {
                 return static_cast<int>(Fail(GuestEnotdir));
             return static_cast<int>(Fail(GuestEnoent));
         }
-#ifdef _WIN32
-        const DWORD attributes = GetFileAttributesW(native.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            std::string junctionTarget;
-            if (File::WindowsSymbolicLink::ReadJunction(native, junctionTarget, "unlinkat")) {
-                if (RemoveDirectoryW(native.c_str()) == 0) return static_cast<int>(Fail(GuestEperm));
-                RecordWrittenPath_nid_no_patch(recorded);
-                return 0;
-            }
-        }
-#endif
         if (std::filesystem::is_directory(symlinkStatus)) return static_cast<int>(Fail(GuestEperm));
-#ifdef _WIN32
-        struct _stat64 status{};
-        const bool unlocked = ::_wstat64(native.c_str(), &status) == 0 && (status.st_mode & _S_IFMT) == _S_IFREG &&
-            !(status.st_mode & _S_IWRITE) && ::_wchmod(native.c_str(), _S_IREAD | _S_IWRITE) == 0;
-        if (::_wunlink(native.c_str()) != 0) {
-            const int nativeError = errno;
-            if (unlocked) ::_wchmod(native.c_str(), _S_IREAD);
-            if (HasNonDirectoryPrefix(native)) return static_cast<int>(Fail(GuestEnotdir));
-            return static_cast<int>(Fail(GuestError(std::error_code(nativeError, std::generic_category()))));
-        }
-#else
         if (::unlink(native.c_str()) != 0) {
             const int nativeError = errno;
             if ((nativeError == ENOENT || nativeError == ENOTDIR) && HasNonDirectoryPrefix(native))
                 return static_cast<int>(Fail(GuestEnotdir));
             return static_cast<int>(Fail(GuestError(std::error_code(nativeError, std::generic_category()))));
         }
-#endif
     }
-    RecordWrittenPath_nid_no_patch(recorded);
+    RecordWrittenPath_nid_no_patch(native);
     return 0;
 }
 
@@ -1333,13 +1083,12 @@ int APS5_VABI renameat_nid_postfix(int oldfd, const char* from, int newfd, const
     const std::string_view fromView(fromCopy);
     const bool oldTrailingSlash = !fromView.empty() && fromView.back() == '/';
     while (!source.has_filename() && source.has_relative_path()) source = source.parent_path();
-    const auto hostSource = HostLongPath(source);
     std::error_code statusError;
-    const auto sourceStatus = std::filesystem::symlink_status(hostSource, statusError);
+    const auto sourceStatus = std::filesystem::symlink_status(source, statusError);
     if (statusError && statusError != std::errc::no_such_file_or_directory)
         return static_cast<int>(Fail(FilesystemError(statusError)));
     if (sourceStatus.type() == std::filesystem::file_type::not_found)
-        return static_cast<int>(Fail(HasNonDirectoryPrefix(hostSource) ? GuestEnotdir : GuestEnoent));
+        return static_cast<int>(Fail(HasNonDirectoryPrefix(source) ? GuestEnotdir : GuestEnoent));
     if (oldTrailingSlash && !std::filesystem::is_directory(sourceStatus)) return static_cast<int>(Fail(GuestEnotdir));
 
     if (const int error = CopyPath(to, toCopy)) return static_cast<int>(Fail(error));
@@ -1366,7 +1115,7 @@ int APS5_VABI renameat_nid_postfix(int oldfd, const char* from, int newfd, const
         !std::filesystem::is_directory(sourceStatus))
         return static_cast<int>(Fail(GuestEnotdir));
 
-    const int error = RenamePath(hostSource, HostLongPath(destination));
+    const int error = RenamePath(source, destination);
     if (error) return static_cast<int>(Fail(error));
     RecordWrittenPath_nid_no_patch(source);
     RecordWrittenPath_nid_no_patch(destination);

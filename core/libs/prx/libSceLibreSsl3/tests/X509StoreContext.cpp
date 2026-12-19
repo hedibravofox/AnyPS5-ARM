@@ -2,9 +2,7 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -23,12 +21,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static_assert(sizeof(LibreSslX509StoreContext) == 240);
 static_assert(offsetof(LibreSslX509StoreContext, param) == 40);
@@ -61,27 +55,15 @@ bool Throws(Function function) {
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         bytes = static_cast<std::size_t>(page);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != nullptr && data != MAP_FAILED);
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     template <typename T>
@@ -95,12 +77,7 @@ public:
     std::size_t Size() const { return bytes; }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0);
-#endif
     }
 
 private:
@@ -338,7 +315,6 @@ void TestGuestPointers() {
         free_nid_postfix(param);
         mappedContext->param = nullptr;
         Require(allocations.empty());
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(writableContextPage.Data(), writableContextPage.Size());
             if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(writableContextPage.Data()), writableContextPage.Size())) {
@@ -354,7 +330,6 @@ void TestGuestPointers() {
             }
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(writableContextPage.Data(), writableContextPage.Size());
         }
-#endif
         Require(allocations.empty());
     }
 
@@ -369,7 +344,6 @@ void TestGuestPointers() {
         Require(X509_STORE_up_ref_nid_postfix(mappedStore) == 1);
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
         Require(errno == EINVAL && g_hostWriteHits == 1 && mappedStore->references == 4);
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(writableStorePage.Data(), writableStorePage.Size());
             if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(writableStorePage.Data()), writableStorePage.Size())) {
@@ -380,7 +354,6 @@ void TestGuestPointers() {
             }
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(writableStorePage.Data(), writableStorePage.Size());
         }
-#endif
     }
 
     Require(allocations.empty());

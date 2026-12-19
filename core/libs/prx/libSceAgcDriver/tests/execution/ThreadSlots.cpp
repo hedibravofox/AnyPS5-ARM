@@ -10,9 +10,6 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -61,28 +58,6 @@ void SlotKindsStayOnTheirThreads() {
 }
 
 void FreedIndexStartsAtZeroOnEveryThread() {
-#ifdef _WIN32
-    const DWORD index = TlsAlloc();
-    Require(index != TLS_OUT_OF_INDEXES, "a thread slot index is available");
-    std::promise<void> heldValue;
-    std::promise<void> reused;
-    std::promise<std::uint64_t> seen;
-    auto reusedFuture = reused.get_future();
-    std::thread bystander([&] {
-        TlsSetValue(index, reinterpret_cast<void*>(std::uintptr_t{0x77}));
-        heldValue.set_value();
-        reusedFuture.wait();
-        seen.set_value(HostThreadSlot<std::uint64_t, ReusedTag>::Get());
-    });
-    heldValue.get_future().wait();
-    TlsFree(index);
-    HostThreadSlot<std::uint64_t, ReusedTag>::Set(0x1234u);
-    reused.set_value();
-    Require(seen.get_future().get() == 0, "a slot allocated after a free is zero on a thread that held a value in the freed index");
-    bystander.join();
-    Require(HostThreadSlot<std::uint64_t, ReusedTag>::Get() == 0x1234u, "a slot allocated after a free keeps its own value on the allocating thread");
-    HostThreadSlot<std::uint64_t, ReusedTag>::Set(0);
-#endif
 }
 
 struct Counted {

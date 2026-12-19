@@ -2,7 +2,7 @@
 
 # Sobre
 
-Ferramenta para portar executáveis automaticamente para Linux e Windows.
+Ferramenta para portar executáveis automaticamente para Linux.
 
 O build somente do relinker roda no macOS, incluindo Apple silicon.
 

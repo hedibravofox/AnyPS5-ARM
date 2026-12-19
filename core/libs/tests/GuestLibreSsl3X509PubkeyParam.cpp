@@ -1,8 +1,6 @@
 #include "prx/libSceLibreSsl3/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <cerrno>
 #include <cstddef>
@@ -14,12 +12,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (condition) return;
@@ -35,27 +29,15 @@ template<typename TAction> static void RequireThrows(TAction action, std::source
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         bytes = static_cast<std::size_t>(page);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != nullptr && data != MAP_FAILED);
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     template <typename T>
@@ -69,12 +51,7 @@ public:
     std::size_t Size() const { return bytes; }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0);
-#endif
     }
 
 private:
@@ -231,7 +208,6 @@ int main() {
         Require(errno == EINVAL && g_hostWriteHits == 2);
         Require(mappedOut->oid == oid && mappedOut->key == keyBytes && mappedOut->length == 5 && mappedOut->algorithm == roAlgor);
 
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             *mappedOut = MappedOutputs{nullptr, nullptr, -1, nullptr};
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(writableOutPage.Data(), writableOutPage.Size());
@@ -244,7 +220,6 @@ int main() {
             }
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(writableOutPage.Data(), writableOutPage.Size());
         }
-#endif
     }
 
     std::puts("libSceLibreSsl3 X509 public-key parameter tests passed");

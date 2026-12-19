@@ -13,7 +13,6 @@
 #include <thread>
 #include <vector>
 
-#ifndef _WIN32
 std::size_t hostAllocationLimit = SIZE_MAX;
 void* operator new(std::size_t bytes) {
     if (bytes > hostAllocationLimit) {
@@ -33,17 +32,12 @@ void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
 void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
-#endif
 
 template<typename TCall>
 void Capped(TCall call) {
-#ifndef _WIN32
     hostAllocationLimit = 1 << 20;
-#endif
     call();
-#ifndef _WIN32
     hostAllocationLimit = SIZE_MAX;
-#endif
 }
 
 namespace {
@@ -231,44 +225,6 @@ void GuestMappedTokens() {
 }
 
 void ReadOnlyGuestTokens() {
-#ifdef _WIN32
-    GuestStorage storage;
-    auto* text = storage.Text();
-    auto** state = storage.State();
-    const std::array<char16_t, 5> initial{0xa55a, 'a', ',', 'b', 0};
-    std::copy(initial.begin(), initial.end(), text);
-    *state = nullptr;
-    storage.Protect(1, 1);
-    {
-        GuestArena::HostWrite rejected(state, sizeof(*state));
-        Require(!rejected.Open());
-    }
-    Require(u_strtok_r_nid_postfix(nullptr, nullptr, state) == nullptr);
-    Throws([&] { u_strtok_r_nid_postfix(text + 1, u",", state); });
-    Require(*state == nullptr && std::equal(initial.begin(), initial.end(), text));
-    storage.Protect(1, 3);
-    *state = text + 1;
-    storage.Protect(1, 1);
-    Throws([&] { u_strtok_r_nid_postfix(nullptr, u",", state); });
-    Require(*state == text + 1 && std::equal(initial.begin(), initial.end(), text));
-    storage.Protect(1, 3);
-    storage.Protect(0, 1);
-    {
-        GuestArena::HostWrite rejected(text + 2, sizeof(*text));
-        Require(!rejected.Open());
-    }
-    Throws([&] { u_strtok_r_nid_postfix(nullptr, u",", state); });
-    Require(*state == text + 1 && std::equal(initial.begin(), initial.end(), text));
-    *state = nullptr;
-    Throws([&] { u_strtok_r_nid_postfix(text + 1, u",", state); });
-    Require(*state == text + 1 && std::equal(initial.begin(), initial.end(), text));
-    Require(u_strtok_r_nid_postfix(nullptr, u"", state) == text + 1 && *state == nullptr);
-    Require(std::equal(initial.begin(), initial.end(), text));
-    Require(u_strtok_r_nid_postfix(text + 2, u",b", state) == nullptr && *state == nullptr);
-    Require(u_strtok_r_nid_postfix(text + 4, u",", state) == nullptr && *state == nullptr);
-    Require(std::equal(initial.begin(), initial.end(), text));
-    storage.CheckCanaries();
-#endif
 }
 
 void InaccessibleGuestText() {

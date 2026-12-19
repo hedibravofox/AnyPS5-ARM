@@ -9,15 +9,8 @@
 #include <cstring>
 #include <stdexcept>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -42,15 +35,6 @@ void RequireRejected(Operation call, const char* description) {
 }
 
 char* GuardedPageEnd() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* bytes = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(bytes != nullptr, "allocate guard pages");
-    DWORD previous = 0;
-    Require(VirtualProtect(bytes + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "protect second page");
-#else
     const long size = sysconf(_SC_PAGESIZE);
     Require(size > 0, "get page size");
     const std::size_t pageSize = static_cast<std::size_t>(size);
@@ -58,7 +42,6 @@ char* GuardedPageEnd() {
     Require(memory != MAP_FAILED, "allocate guard pages");
     auto* bytes = static_cast<char*>(memory);
     Require(mprotect(bytes + pageSize, pageSize, PROT_NONE) == 0, "protect second page");
-#endif
     return bytes + pageSize;
 }
 

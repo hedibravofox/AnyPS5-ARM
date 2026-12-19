@@ -1,12 +1,6 @@
 #include "prx/libc/include/general/ExportMacros.hpp"
 #include "prx/libSceNetCtl/include/InventoryExports.hpp"
 #include "prx/libSceNetCtl/include/NetCtl.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <iphlpapi.h>
-#else
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -23,7 +17,6 @@
 #ifdef __APPLE__
 #include <net/if_dl.h>
 #include <sys/sysctl.h>
-#endif
 #endif
 #include <atomic>
 #include <cerrno>
@@ -160,34 +153,6 @@ static bool HasCallback(const CallbackSlot (&callbacks)[MAX_CALLBACKS]) {
 }
 
 static bool QueryHostHasAddress(int family) {
-#ifdef _WIN32
-    static const int socket_status = [] {
-        WSADATA data{};
-        return WSAStartup(MAKEWORD(2, 2), &data);
-    }();
-    if (socket_status != 0) return false;
-    ULONG size = 0;
-    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    if (GetAdaptersAddresses(family, flags, nullptr, nullptr, &size) != ERROR_BUFFER_OVERFLOW) return false;
-    std::vector<std::uint8_t> storage(size);
-    auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
-    if (GetAdaptersAddresses(family, flags, nullptr, adapters, &size) != NO_ERROR) return false;
-    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
-        if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-        for (auto* address = adapter->FirstUnicastAddress; address; address = address->Next) {
-            if (!address->Address.lpSockaddr) continue;
-            if (address->Address.lpSockaddr->sa_family == AF_INET) {
-                const auto* v4 = reinterpret_cast<const sockaddr_in*>(address->Address.lpSockaddr);
-                const auto host = ntohl(v4->sin_addr.s_addr);
-                if (host != 0 && (host >> 24) != 127) return true;
-            } else if (address->Address.lpSockaddr->sa_family == AF_INET6) {
-                const auto* v6 = reinterpret_cast<const sockaddr_in6*>(address->Address.lpSockaddr);
-                if (!IN6_IS_ADDR_UNSPECIFIED(&v6->sin6_addr) && !IN6_IS_ADDR_LOOPBACK(&v6->sin6_addr)) return true;
-            }
-        }
-    }
-    return false;
-#else
     ifaddrs* interfaces = nullptr;
     if (getifaddrs(&interfaces) != 0) return false;
     bool found = false;
@@ -205,7 +170,6 @@ static bool QueryHostHasAddress(int family) {
     }
     freeifaddrs(interfaces);
     return found;
-#endif
 }
 
 struct HostIpv4Interface {
@@ -216,73 +180,10 @@ struct HostIpv4Interface {
     std::vector<in_addr> dns;
 };
 
-#ifdef _WIN32
-namespace {
-
-struct HostAddressCache {
-    std::mutex lock;
-    bool registered = false;
-    bool tried = false;
-    std::atomic<std::uint64_t> generation{1};
-    std::uint64_t seen[3]{};
-    bool value[3]{};
-    std::uint64_t interfaceSeen = 0;
-    bool interfaceFound = false;
-    HostIpv4Interface interfaceValue;
-};
-
-HostAddressCache& AddressCache() {
-    static HostAddressCache cache;
-    return cache;
-}
-
-void CALLBACK HostAddressChanged(PVOID, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) {
-    AddressCache().generation.fetch_add(1, std::memory_order_acq_rel);
-}
-
-void CALLBACK HostInterfaceChanged(PVOID, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) {
-    AddressCache().generation.fetch_add(1, std::memory_order_acq_rel);
-}
-
-void CALLBACK HostRouteChanged(PVOID, PMIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE) {
-    AddressCache().generation.fetch_add(1, std::memory_order_acq_rel);
-}
-
-void WatchHostAddresses(HostAddressCache& cache) {
-    if (cache.tried) return;
-    cache.tried = true;
-    HANDLE addresses = nullptr;
-    HANDLE interfaces = nullptr;
-    HANDLE routes = nullptr;
-    cache.registered = NotifyUnicastIpAddressChange(AF_UNSPEC, HostAddressChanged, nullptr, FALSE, &addresses) == NO_ERROR &&
-                       NotifyIpInterfaceChange(AF_UNSPEC, HostInterfaceChanged, nullptr, FALSE, &interfaces) == NO_ERROR &&
-                       NotifyRouteChange2(AF_UNSPEC, HostRouteChanged, nullptr, FALSE, &routes) == NO_ERROR;
-    if (!cache.registered) {
-        if (addresses != nullptr) CancelMibChangeNotify2(addresses);
-        if (interfaces != nullptr) CancelMibChangeNotify2(interfaces);
-        if (routes != nullptr) CancelMibChangeNotify2(routes);
-    }
-}
-
-}
-#endif
 
 static bool HostHasAddress(int family) {
     if (std::getenv("APS5_NET_DISCONNECTED") != nullptr) return false;
-#ifdef _WIN32
-    auto& cache = AddressCache();
-    const int slot = family == AF_INET ? 0 : family == AF_INET6 ? 1 : 2;
-    std::lock_guard guard(cache.lock);
-    WatchHostAddresses(cache);
-    const auto generation = cache.generation.load(std::memory_order_acquire);
-    if (cache.registered && cache.seen[slot] == generation) return cache.value[slot];
-    const bool value = QueryHostHasAddress(family);
-    cache.value[slot] = value;
-    cache.seen[slot] = generation;
-    return value;
-#else
     return QueryHostHasAddress(family);
-#endif
 }
 
 static bool UsableIpv4(in_addr address) {
@@ -290,17 +191,6 @@ static bool UsableIpv4(in_addr address) {
     return host != 0 && (host >> 24) != 127;
 }
 
-#ifdef _WIN32
-static const sockaddr_in* Ipv4Of(const SOCKET_ADDRESS& address) {
-    if (!address.lpSockaddr || address.lpSockaddr->sa_family != AF_INET) return nullptr;
-    return reinterpret_cast<const sockaddr_in*>(address.lpSockaddr);
-}
-
-static std::uint32_t PrefixMask(unsigned length) {
-    if (length == 0) return 0;
-    return htonl(length >= 32 ? 0xFFFFFFFFu : 0xFFFFFFFFu << (32 - length));
-}
-#else
 struct HostDefaultRoute {
     std::string name;
     in_addr gateway{};
@@ -405,42 +295,8 @@ static std::vector<in_addr> HostDnsServers() {
     }
     return servers;
 }
-#endif
 
 static bool QueryHostIpv4Interface(HostIpv4Interface& found) {
-#ifdef _WIN32
-    ULONG size = 0;
-    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS;
-    if (GetAdaptersAddresses(AF_INET, flags, nullptr, nullptr, &size) != ERROR_BUFFER_OVERFLOW) return false;
-    std::vector<std::uint8_t> storage(size);
-    auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
-    if (GetAdaptersAddresses(AF_INET, flags, nullptr, adapters, &size) != NO_ERROR) return false;
-    bool chosen = false;
-    bool chosenHasGateway = false;
-    ULONG chosenMetric = 0;
-    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
-        if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-        auto* unicast = adapter->FirstUnicastAddress;
-        while (unicast && !(Ipv4Of(unicast->Address) && UsableIpv4(Ipv4Of(unicast->Address)->sin_addr))) unicast = unicast->Next;
-        if (!unicast) continue;
-        auto* gateway = adapter->FirstGatewayAddress;
-        while (gateway && !Ipv4Of(gateway->Address)) gateway = gateway->Next;
-        if (chosen && !(gateway && (!chosenHasGateway || adapter->Ipv4Metric < chosenMetric))) continue;
-        HostIpv4Interface candidate;
-        candidate.address = Ipv4Of(unicast->Address)->sin_addr;
-        candidate.netmask.s_addr = PrefixMask(unicast->OnLinkPrefixLength);
-        if (gateway) candidate.gateway = Ipv4Of(gateway->Address)->sin_addr;
-        candidate.mtu = adapter->Mtu;
-        for (auto* server = adapter->FirstDnsServerAddress; server; server = server->Next) {
-            if (Ipv4Of(server->Address)) candidate.dns.push_back(Ipv4Of(server->Address)->sin_addr);
-        }
-        found = std::move(candidate);
-        chosen = true;
-        chosenHasGateway = gateway != nullptr;
-        chosenMetric = adapter->Ipv4Metric;
-    }
-    return chosen;
-#else
     ifaddrs* list = nullptr;
     if (getifaddrs(&list) != 0) return false;
     const std::unique_ptr<ifaddrs, void (*)(ifaddrs*)> interfaces(list, freeifaddrs);
@@ -465,30 +321,14 @@ static bool QueryHostIpv4Interface(HostIpv4Interface& found) {
     found.mtu = HostInterfaceMtu(chosen->ifa_name);
     found.dns = HostDnsServers();
     return true;
-#endif
 }
 
 static bool FindHostIpv4Interface(HostIpv4Interface& found) {
     if (std::getenv("APS5_NET_DISCONNECTED") != nullptr) return false;
-#ifdef _WIN32
-    auto& cache = AddressCache();
-    std::lock_guard guard(cache.lock);
-    WatchHostAddresses(cache);
-    const auto generation = cache.generation.load(std::memory_order_acquire);
-    if (!cache.registered || cache.interfaceSeen != generation) {
-        HostIpv4Interface value;
-        cache.interfaceFound = QueryHostIpv4Interface(value);
-        cache.interfaceValue = std::move(value);
-        cache.interfaceSeen = generation;
-    }
-    if (cache.interfaceFound) found = cache.interfaceValue;
-    return cache.interfaceFound;
-#else
     const int savedErrno = errno;
     const bool queried = QueryHostIpv4Interface(found);
     errno = savedErrno;
     return queried;
-#endif
 }
 
 extern "C" std::size_t NetCtlHostDnsServers_nid_no_patch(std::uint32_t* servers, std::size_t capacity) {
@@ -505,23 +345,10 @@ extern "C" bool NetCtlHostIpv4Gateway_nid_no_patch(std::uint32_t* gateway) {
     return true;
 }
 
-#ifdef _WIN32
-using StunSocket = SOCKET;
-static constexpr StunSocket INVALID_STUN_SOCKET = INVALID_SOCKET;
-static void CloseStunSocket(StunSocket descriptor) { closesocket(descriptor); }
-static bool EnsureSocketRuntime() {
-    static const int status = [] {
-        WSADATA data{};
-        return WSAStartup(MAKEWORD(2, 2), &data);
-    }();
-    return status == 0;
-}
-#else
 using StunSocket = int;
 static constexpr StunSocket INVALID_STUN_SOCKET = -1;
 static void CloseStunSocket(StunSocket descriptor) { close(descriptor); }
 static bool EnsureSocketRuntime() { return true; }
-#endif
 
 struct StunEndpoint {
     std::uint32_t address = 0;
@@ -704,37 +531,15 @@ static bool ProbeStunServer(StunSocket descriptor, const sockaddr_in& server, in
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) return false;
         const auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-#ifdef _WIN32
-        fd_set readSet;
-        FD_ZERO(&readSet);
-        FD_SET(descriptor, &readSet);
-        timeval tv{};
-        tv.tv_sec = static_cast<long>(remainingUs / 1000000);
-        tv.tv_usec = static_cast<long>(remainingUs % 1000000);
-        if (tv.tv_sec == 0 && tv.tv_usec == 0) tv.tv_usec = 1000;
-        const int ready = select(0, &readSet, nullptr, nullptr, &tv);
-#else
         pollfd entry{descriptor, POLLIN, 0};
         const int ready = poll(&entry, 1, static_cast<int>((remainingUs + 999) / 1000));
-#endif
         if (ready <= 0) return false;
         std::uint8_t buffer[512];
         sockaddr_in from{};
-#ifdef _WIN32
-        int fromLen = sizeof(from);
-#else
         socklen_t fromLen = sizeof(from);
-#endif
         const auto received = recvfrom(descriptor, reinterpret_cast<char*>(buffer), sizeof(buffer), 0,
                                        reinterpret_cast<sockaddr*>(&from), &fromLen);
-#ifdef _WIN32
-        if (received < 0) {
-            if (WSAGetLastError() == WSAECONNRESET) continue;
-            return false;
-        }
-#else
         if (received < 0) return false;
-#endif
         if (received == 0) return false;
         if (ParseStunBindingResponse(buffer, static_cast<std::size_t>(received), request + 8, response)) return true;
     }
@@ -756,11 +561,6 @@ static NetCtlNatInfo DiscoverNatInfo(in_addr localAddress) {
     const StunSocket descriptor = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (descriptor == INVALID_STUN_SOCKET) return result;
 
-#ifdef _WIN32
-    BOOL newBehavior = FALSE;
-    DWORD bytesReturned = 0;
-    WSAIoctl(descriptor, _WSAIOW(IOC_VENDOR, 12), &newBehavior, sizeof(newBehavior), nullptr, 0, &bytesReturned, nullptr, nullptr);
-#endif
 
     sockaddr_in bindAddr{};
     bindAddr.sin_family = AF_INET;
@@ -772,11 +572,7 @@ static NetCtlNatInfo DiscoverNatInfo(in_addr localAddress) {
     }
 
     sockaddr_in boundAddr{};
-#ifdef _WIN32
-    int boundLen = sizeof(boundAddr);
-#else
     socklen_t boundLen = sizeof(boundAddr);
-#endif
     if (getsockname(descriptor, reinterpret_cast<sockaddr*>(&boundAddr), &boundLen) != 0) {
         CloseStunSocket(descriptor);
         return result;
@@ -895,41 +691,6 @@ struct HostIpv6Selection {
     HostIpv6Address linkLocal;
 };
 
-#ifdef _WIN32
-static HostIpv6Selection QueryHostIpv6Selection() {
-    HostIpv6Selection found;
-    ULONG size = 0;
-    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    if (GetAdaptersAddresses(AF_INET6, flags, nullptr, nullptr, &size) != ERROR_BUFFER_OVERFLOW) return found;
-    std::vector<std::uint8_t> storage(size);
-    auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());
-    if (GetAdaptersAddresses(AF_INET6, flags, nullptr, adapters, &size) != NO_ERROR) return found;
-    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
-        if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-        HostIpv6Address adapterGlobal;
-        HostIpv6Address adapterLinkLocal;
-        for (auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
-            if (!unicast->Address.lpSockaddr || unicast->Address.lpSockaddr->sa_family != AF_INET6) continue;
-            const auto* address = reinterpret_cast<const sockaddr_in6*>(unicast->Address.lpSockaddr);
-            HostIpv6Address candidate;
-            candidate.address = address->sin6_addr;
-            candidate.prefix = unicast->OnLinkPrefixLength;
-            candidate.valid = true;
-            if (Ipv6IsGlobal(address->sin6_addr)) {
-                if (!adapterGlobal.valid) adapterGlobal = candidate;
-            } else if (IN6_IS_ADDR_LINKLOCAL(&address->sin6_addr)) {
-                if (!adapterLinkLocal.valid) adapterLinkLocal = candidate;
-            }
-        }
-        if (adapterGlobal.valid && !found.global.valid) {
-            found.global = adapterGlobal;
-            found.linkLocalOfGlobal = adapterLinkLocal;
-        }
-        if (!found.linkLocal.valid && adapterLinkLocal.valid) found.linkLocal = adapterLinkLocal;
-    }
-    return found;
-}
-#else
 static HostIpv6Address ReadHostIpv6Address(const ifaddrs* item) {
     HostIpv6Address address;
     address.address = reinterpret_cast<const sockaddr_in6*>(item->ifa_addr)->sin6_addr;
@@ -965,7 +726,6 @@ static HostIpv6Selection QueryHostIpv6Selection() {
     }
     return found;
 }
-#endif
 
 static bool WriteInfoV6Address(NetCtlInfoV6* info, const HostIpv6Address& address) {
     char buffer[NET_CTL_IPV6_ADDR_STR_LEN + 1] = {};
@@ -984,17 +744,7 @@ extern "C" std::uint64_t NetCtlReadByteCounter_nid_no_patch(const char* path) {
 static void HostTraffic(std::uint64_t& sent, std::uint64_t& received) {
     sent = 0;
     received = 0;
-#ifdef _WIN32
-    MIB_IF_TABLE2* table = nullptr;
-    if (GetIfTable2(&table) != NO_ERROR) throw std::runtime_error("sceNetCtlGetIfStat: the host interface table is unavailable");
-    for (ULONG index = 0; index < table->NumEntries; ++index) {
-        const auto& row = table->Table[index];
-        if (row.OperStatus != IfOperStatusUp || row.Type == IF_TYPE_SOFTWARE_LOOPBACK || !row.InterfaceAndOperStatusFlags.HardwareInterface) continue;
-        sent += row.OutOctets;
-        received += row.InOctets;
-    }
-    FreeMibTable(table);
-#elif defined(__linux__)
+#if defined(__linux__)
     ifaddrs* interfaces = nullptr;
     if (getifaddrs(&interfaces) != 0) throw std::runtime_error("sceNetCtlGetIfStat: the host interface list is unavailable");
     for (auto* item = interfaces; item; item = item->ifa_next) {

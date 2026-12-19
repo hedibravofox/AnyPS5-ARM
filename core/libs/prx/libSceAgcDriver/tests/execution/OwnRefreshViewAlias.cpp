@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -74,10 +67,6 @@ std::uint64_t AddressOf(const void* data) {
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, BlockBytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -88,7 +77,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
         }
-#endif
         Require(block != nullptr, "own refresh view alias: cannot allocate a guest block");
         std::memset(block, 0, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -97,13 +85,8 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, BlockBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, BlockBytes);
-#else
         munmap(block, BlockBytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, BlockBytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -251,13 +234,8 @@ bool Run(AgcDriver::VulkanDevice& device) {
 }
 
 int main() {
-#ifdef _WIN32
-    if (std::getenv("APS5_TEMPLATE_AUDIT_MS") == nullptr) _putenv_s("APS5_TEMPLATE_AUDIT_MS", "0");
-    if (std::getenv("APS5_VERIFY_PROOFS") == nullptr) _putenv_s("APS5_VERIFY_PROOFS", "1");
-#else
     setenv("APS5_TEMPLATE_AUDIT_MS", "0", 0);
     setenv("APS5_VERIFY_PROOFS", "1", 0);
-#endif
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;

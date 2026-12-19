@@ -12,12 +12,8 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/resource.h>
 #include <unistd.h>
-#endif
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
@@ -52,7 +48,7 @@ static GuestResourceLimit GuestLimit(int resource) {
     return limit;
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 static void RequireDescriptorsEndAt(const GuestResourceLimit& limit) {
     constexpr int GUEST_EMFILE = 24;
     std::vector<int> descriptors;
@@ -70,34 +66,14 @@ static void RequireDescriptorsEndAt(const GuestResourceLimit& limit) {
 }
 #endif
 
-#ifdef _WIN32
-static void RequireStreamsOpen() {
-    const auto path = (std::filesystem::temp_directory_path() / ("aps5-open-streams-" + std::to_string(GetCurrentProcessId()))).string();
-    std::vector<FileStream*> streams;
-    for (int index = 0; index < 1024; ++index) {
-        FileStream* stream = fopen_nid_postfix(path.c_str(), "ab");
-        Require(stream != nullptr);
-        streams.push_back(stream);
-    }
-    for (FileStream* stream : streams) Require(fclose_nid_postfix(stream) == 0);
-    std::filesystem::remove(path);
-}
-#endif
 
 static void CheckOpenFileLimit() {
     const GuestResourceLimit limit = GuestLimit(GUEST_RLIMIT_NOFILE);
     Require(limit.rlim_cur == limit.rlim_max);
-#ifdef _WIN32
-    Require(_getmaxstdio() >= 8192);
-    Require(limit.rlim_cur == 8192);
-    RequireDescriptorsEndAt(limit);
-    RequireStreamsOpen();
-#else
     rlimit host{};
     Require(getrlimit(RLIMIT_NOFILE, &host) == 0);
     Require(host.rlim_cur == host.rlim_max);
     Require(host.rlim_cur == RLIM_INFINITY ? limit.rlim_cur == GUEST_RLIM_INFINITY : limit.rlim_cur == static_cast<std::int64_t>(host.rlim_cur));
-#endif
 #ifdef __linux__
     if (std::FILE* nrOpenFile = std::fopen("/proc/sys/fs/nr_open", "r")) {
         unsigned long long nrOpen = 0;
@@ -121,9 +97,7 @@ static void CheckOpenFileLimit() {
 #endif
     const GuestResourceLimit initialNoFile = GuestLimit(GUEST_RLIMIT_NOFILE);
     std::int64_t expectedInitialTableSize = std::min(initialNoFile.rlim_cur, GUEST_OPEN_FILES_PER_PROCESS);
-#ifndef _WIN32
     expectedInitialTableSize = std::min(expectedInitialTableSize, static_cast<std::int64_t>(::getdtablesize()));
-#endif
     if (expectedInitialTableSize > std::numeric_limits<int>::max())
         expectedInitialTableSize = std::numeric_limits<int>::max();
     Require(getdtablesize_nid_postfix() == static_cast<int>(expectedInitialTableSize));
@@ -156,7 +130,6 @@ static void RequireInvalidOutputPointer(int resource) {
     RequireError(resource, invalid, GUEST_EFAULT);
 }
 
-#ifndef _WIN32
 static std::int64_t Guest(rlim_t value) {
     return value == RLIM_INFINITY ? GUEST_RLIM_INFINITY : static_cast<std::int64_t>(value);
 }
@@ -187,15 +160,10 @@ static void LoweredHostLimitIsReported() {
     Require(GuestLimit(GUEST_RLIMIT_DATA).rlim_cur == static_cast<std::int64_t>(lowered));
 #endif
 }
-#endif
 
 int main() {
-#ifdef _WIN32
-    GuestLimit(GUEST_RLIMIT_DATA);
-#else
     RequireHostLimit(GUEST_RLIMIT_DATA, RLIMIT_DATA);
     LoweredHostLimitIsReported();
-#endif
     for (int resource : {
              GUEST_RLIMIT_CPU,
              GUEST_RLIMIT_FSIZE,
@@ -231,9 +199,7 @@ int main() {
     const GuestResourceLimit nofile = GuestLimit(GUEST_RLIMIT_NOFILE);
     const int tableSize = getdtablesize_nid_postfix();
     std::int64_t expectedTableSize = std::min(nofile.rlim_cur, GUEST_OPEN_FILES_PER_PROCESS);
-#ifndef _WIN32
     expectedTableSize = std::min(expectedTableSize, static_cast<std::int64_t>(::getdtablesize()));
-#endif
     if (expectedTableSize > std::numeric_limits<int>::max())
         expectedTableSize = std::numeric_limits<int>::max();
     Require(tableSize == static_cast<int>(expectedTableSize));

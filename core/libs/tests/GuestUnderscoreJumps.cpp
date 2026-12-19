@@ -14,7 +14,7 @@ int APS5_VABI UnderscoreJumpKeepingCalleeSaved(std::uint64_t* buffer);
 }
 
 #define TEST_ASM_FUNCTION(name) APS5_ASM_FUNCTION(name)
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 #define TEST_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
 #else
 #define TEST_ASM_CALL(name) "    call " name "@PLT\n"

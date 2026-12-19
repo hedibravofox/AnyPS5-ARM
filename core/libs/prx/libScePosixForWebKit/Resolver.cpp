@@ -1,15 +1,9 @@
 #include "prx/libScePosixForWebKit/include/Api.hpp"
 #include "prx/libSceNet/include/Net.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
-#endif
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
@@ -162,12 +156,7 @@ bool NumericAddress(const char* name, std::array<unsigned char, 4>& address) {
 }
 
 bool Ready() {
-#ifdef _WIN32
-    static const int status = [] { WSADATA data{}; return WSAStartup(MAKEWORD(2, 2), &data); }();
-    return status == 0;
-#else
     return true;
-#endif
 }
 
 bool NumericService(const char* text, std::uint32_t& port) {
@@ -221,12 +210,10 @@ bool NamedServicePort(const char* name, int protocol, std::uint16_t& port) {
 #endif
 }
 
-#ifndef _WIN32
 void SetGuestSystemError(int hostError) {
     const int guestError = GuestErrnoFromHost_nid_no_patch(hostError);
     errno = guestError == GuestSockets::GuestErrorIo ? GuestSockets::GuestErrorFromHost(hostError) : guestError;
 }
-#endif
 
 int GuestError(int error) {
     if (error == 0) return 0;
@@ -237,16 +224,12 @@ int GuestError(int error) {
     if (error == EAI_NONAME || error == EAI_NODATA) return 8;
     if (error == EAI_SERVICE) return 9;
     if (error == EAI_SOCKTYPE) return 10;
-#ifdef _WIN32
-    if (error == WSAEFAULT) return 14;
-#else
     if (error == EAI_SYSTEM) {
         SetGuestSystemError(errno);
         return 11;
     }
     if (error == EAI_OVERFLOW) return 14;
     if (error == EAI_ADDRFAMILY) return 8;
-#endif
     return 4;
 }
 
@@ -284,14 +267,7 @@ GuestResolver::HostEntry* ResolveHost(const char* name) {
         hostent nativeEntry{const_cast<char*>(name), numericAliases, AF_INET, 4, numericAddresses};
         hostent* native = &nativeEntry;
         const bool numeric = NumericAddress(name, numericAddress);
-#ifdef _WIN32
-        if (!numeric) native = ::gethostbyname(name);
-        if (!native) {
-            const auto error = WSAGetLastError();
-            *sceNetErrnoLoc() = error == WSAHOST_NOT_FOUND ? 1 : error == WSATRY_AGAIN ? 2 : error == WSANO_DATA ? 4 : 3;
-            return nullptr;
-        }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         // macOS has no gethostbyname_r; its gethostbyname keeps the result per thread.
         if (!numeric) native = ::gethostbyname(name);
         if (!native) {
@@ -369,14 +345,6 @@ GuestResolver::HostEntry* ResolveAddress(const void* guestAddress, std::uint32_t
     try {
         hostent nativeEntry{};
         hostent* native = nullptr;
-#ifdef _WIN32
-        native = ::gethostbyaddr(reinterpret_cast<const char*>(nativeAddress), static_cast<int>(length), nativeFamily);
-        if (!native) {
-            const auto error = WSAGetLastError();
-            *sceNetErrnoLoc() = error == WSAHOST_NOT_FOUND ? 1 : error == WSATRY_AGAIN ? 2 : error == WSANO_DATA ? 4 : 3;
-            return nullptr;
-        }
-#else
         int hostError = 0;
         int error = 0;
 #ifdef __APPLE__
@@ -396,7 +364,6 @@ GuestResolver::HostEntry* ResolveAddress(const void* guestAddress, std::uint32_t
             if (hostError == -1) SetGuestSystemError(error ? error : errno);
             return nullptr;
         }
-#endif
         return StoreHost<TLookupTag>(native, false);
     } catch (const std::bad_alloc&) {
         *sceNetErrnoLoc() = -1;

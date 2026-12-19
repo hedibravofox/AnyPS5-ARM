@@ -15,12 +15,8 @@
 #include <stdexcept>
 #include <thread>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -196,16 +192,6 @@ void TestDeletingDestructor() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize_ = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-        address_ = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize_ * 3, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(address_ != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(address_, pageSize_, PAGE_READONLY, &previous) != 0);
-        Require(VirtualProtect(address_ + pageSize_ * 2, pageSize_, PAGE_NOACCESS, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         pageSize_ = size > 0 ? static_cast<std::size_t>(size) : 4096;
         void* mapped = mmap(nullptr, pageSize_ * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -213,16 +199,11 @@ public:
         address_ = static_cast<unsigned char*>(mapped);
         Require(mprotect(address_, pageSize_, PROT_READ) == 0);
         Require(mprotect(address_ + pageSize_ * 2, pageSize_, PROT_NONE) == 0);
-#endif
     }
     ~GuardedPage() {
         if (!address_)
             return;
-#ifdef _WIN32
-        VirtualFree(address_, 0, MEM_RELEASE);
-#else
         munmap(address_, pageSize_ * 3);
-#endif
     }
     WebRtcNullSocketServer* Server() const {
         return reinterpret_cast<WebRtcNullSocketServer*>(address_ + pageSize_ * 2);

@@ -1,13 +1,8 @@
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #include "prx/libcurl/src/CurlHost.hpp"
 #include "prx/libcurl/libcurl.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -30,24 +25,11 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-using Socket = SOCKET;
-static void CloseSocket(Socket socket) {
-    closesocket(socket);
-}
-#else
 using Socket = int;
 static void CloseSocket(Socket socket) {
     close(socket);
 }
-#endif
 
-#ifdef _WIN32
-extern "C" int CurlHostNonblock_nid_no_patch(curl_socket_t socket, int nonblocking);
-extern "C" int CurlSocketNonblock_nid_no_patch(curl_socket_t socket, int nonblocking) {
-    return CurlHostNonblock_nid_no_patch(socket, nonblocking);
-}
-#endif
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (!value) {
@@ -192,27 +174,18 @@ private:
     void Serve() {
         fd_set readable;
         FD_ZERO(&readable);
-#ifdef _WIN32
-        constexpr int descriptorCount = 0;
-#else
         Require(listener < FD_SETSIZE);
         const int descriptorCount = listener + 1;
-#endif
         FD_SET(listener, &readable);
         timeval acceptTimeout{5, 0};
         if (select(descriptorCount, &readable, nullptr, nullptr, &acceptTimeout) <= 0) return;
         const Socket client = accept(listener, nullptr, nullptr);
         if (client == static_cast<Socket>(-1)) return;
-#ifdef _WIN32
-        const DWORD timeout = 5000;
-        Require(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout)) == 0);
-#else
         const timeval timeout{5, 0};
         Require(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
 #ifdef SO_NOSIGPIPE
         const int noSigPipe = 1;
         Require(setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe)) == 0);
-#endif
 #endif
         char buffer[4096];
         std::size_t headerEnd = std::string::npos;
@@ -589,7 +562,6 @@ static void TestMimeFileGuestPath() {
     Require(remove_nid_postfix(guestPath.c_str()) == 0);
 }
 
-#ifndef _WIN32
 static CURLcode PerformThroughEnvironmentProxy() {
     auto* easy = curl_easy_init_nid_postfix();
     Require(easy);
@@ -628,13 +600,8 @@ static void TestInternalLookupsReadGuestEnvironment() {
     for (const char* name : names) Require(unsetenv_nid_postfix(name) == 0);
     for (const auto& [name, value] : savedHost) Require(::setenv(name.c_str(), value.c_str(), 1) == 0);
 }
-#endif
 
 int main() {
-#ifdef _WIN32
-    WSADATA data;
-    Require(WSAStartup(MAKEWORD(2, 2), &data) == 0);
-#endif
     ApplicationHeapInitialize_nid_no_patch(ApplicationEmptyProcessParameters_nid_no_patch());
     Require(curl_global_init_nid_postfix(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     auto path = std::filesystem::temp_directory_path() /
@@ -648,9 +615,7 @@ int main() {
     auto url = FileUrl(path);
     TestHstsThroughDuplicates(url);
     TestGuestFileOptions();
-#ifndef _WIN32
     TestInternalLookupsReadGuestEnvironment();
-#endif
     auto* easy = curl_easy_init_nid_postfix();
     Require(easy);
     std::string output;
@@ -808,7 +773,4 @@ int main() {
     TestMimeBase64Transfer();
     TestMimeFileGuestPath();
     curl_global_cleanup_nid_postfix();
-#ifdef _WIN32
-    WSACleanup();
-#endif
 }

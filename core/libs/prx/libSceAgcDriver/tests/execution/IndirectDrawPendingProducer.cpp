@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -114,10 +107,6 @@ constexpr Case CpuRecordsReadOnly{"an indexed draw with no INDEX_BUFFER_SIZE beh
 constexpr Case DisabledRecords{"a draw whose records are read on the CPU with APS5_NO_GPU_INDIRECT_DRAW", Shape::Direct, Path::Disabled, Producer::Writer};
 
 std::byte* AllocateWatched(std::size_t bytes) {
-#ifdef _WIN32
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block);
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
     void* raw = mmap(nullptr, bytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (raw == MAP_FAILED) throw std::runtime_error("indirect draw pending producer: cannot map the watched block");
     const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -126,7 +115,6 @@ std::byte* AllocateWatched(std::size_t bytes) {
     if (aligned + bytes != begin + bytes + Block) munmap(reinterpret_cast<void*>(aligned + bytes), begin + Block - aligned);
     void* block = reinterpret_cast<void*>(aligned);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-#endif
     return static_cast<std::byte*>(block);
 }
 
@@ -313,11 +301,7 @@ std::string Run(const Case& test) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    _putenv_s("APS5_PROFILE_DRAW", "1");
-#else
     setenv("APS5_PROFILE_DRAW", "1", 1);
-#endif
     const bool disabled = argc > 1 && std::string(argv[1]) == "--gpu-indirect-disabled";
     try {
         if (disabled) Require(std::getenv("APS5_NO_GPU_INDIRECT_DRAW") != nullptr, "--gpu-indirect-disabled needs APS5_NO_GPU_INDIRECT_DRAW=1");

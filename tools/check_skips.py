@@ -9,12 +9,6 @@ DEVICE_LIMITATION = re.compile(r"skipped,.*(subgroup|the device (has no|reports|
 
 HOST_LIMITATION = re.compile(r"^skipping: (not enough free disk space for a file|cannot allocate a buffer) of more than 2 GiB", re.IGNORECASE | re.MULTILINE)
 
-NO_DISPLAY = re.compile(r"skipped,.*no display", re.IGNORECASE)
-
-NO_VULKAN_DEVICE = re.compile(r"skipped,.*no usable Vulkan device", re.IGNORECASE)
-
-NO_RAW_SOCKET = re.compile(r"skipped,.*cannot create a raw socket", re.IGNORECASE)
-
 HIGH_REFRESH_LIMITATION = re.compile(r"current display does not provide 120 Hz", re.IGNORECASE)
 DEVICE_LOG_SOURCE = re.compile(r"\[[^\]]*:\d+ [^\]]*\] ")
 DEVICE_LOG_SUBSYSTEM = re.compile(r"\[(?:detile|float-controls|gpu|pipeline-cache|pipeline-journal|shader-disk-cache|time|write-watch)\] ")
@@ -25,8 +19,6 @@ HDR_OUTPUT_STATUS = re.compile(
 CTEST_SKIP_STATUS = re.compile(r"SKIP_RETURN_CODE=\d+|SKIP_REGULAR_EXPRESSION_MATCHED", re.IGNORECASE)
 SKIP_REASON = re.compile(r"\b(?:skipped,|skip:)\s*(.*)", re.IGNORECASE)
 
-WINDOWS_PREFIX = "agc"
-
 NO_RESERVED_CORE = "this host reserves no committer core"
 
 ENVIRONMENT_LOADER_RETENTION = "environment binding: skipped unload checks because the platform loader retained libkernel; fallback detachment was not verified"
@@ -35,16 +27,6 @@ ENVIRONMENT_LOADER_RETENTION = "environment binding: skipped unload checks becau
 def device_limitations(output, patterns):
     reasons = [f"skipped, {match.group(1)}" for line in output.splitlines() if (match := SKIP_REASON.search(line))]
     return bool(reasons) and all(any(pattern.search(reason) for pattern in patterns) for reason in reasons)
-
-
-SYMLINK_PRIVILEGE_TESTS = tuple(f"guest_kernel_sys_paths_{case}{suffix}" for case in ("symlinkat", "readlink_limits", "readlinkat_limits") for suffix in ("", "_patched"))
-
-
-def symlink_privilege_limitation(name, output):
-    if name not in SYMLINK_PRIVILEGE_TESTS:
-        return False
-    reasons = [match.group(0).strip() for line in output.splitlines() if (match := SKIP_REASON.search(line))]
-    return bool(reasons) and all(reason == "SKIP: Windows symbolic-link privileges unavailable" for reason in reasons)
 
 
 def emulator_log_line(line):
@@ -126,7 +108,7 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description="fail when a test is skipped that the job's device is not expected to skip")
     parser.add_argument("junit", type=Path, help="the file written by ctest --output-junit")
-    parser.add_argument("--job", choices=("linux", "windows"), default="linux")
+    parser.add_argument("--job", choices=("linux",), default="linux")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="emit skip reasons and policy decisions as JSON")
     output.add_argument("--list", action="store_true", help="print the skipped tests and why the file says they skipped")
@@ -144,13 +126,9 @@ def main(argv=None):
                            if (match := re.search(r"skipped,.*", line, re.IGNORECASE))), "")
             print(f"{name}: {reason}")
         return 0
-    if args.job == "windows":
-        unexpected = [name for name, output in found if not name.startswith(WINDOWS_PREFIX) and not symlink_privilege_limitation(name, output) and not device_limitations(output, (NO_DISPLAY, NO_VULKAN_DEVICE, NO_RAW_SOCKET)) and not high_refresh_limitation(output)]
-        expected = f"any {WINDOWS_PREFIX}* test, which the runner has no Vulkan driver for, or a test that reports no display or Vulkan device, a display without a 120 Hz mode or no permission to create a raw socket, or the symlink creation and readlink limit tests reporting unavailable Windows symbolic-link privileges"
-    else:
-        unexpected = [name for name, output in found if not device_limitations(output, (DEVICE_LIMITATION,)) and not high_refresh_limitation(output)
-                      and not (name == "guest_environment_binding_unload" and environment_loader_retention(output)) and not no_reserved_core(name, output)]
-        expected = "any test that reports the device limitation it needs, such as narrow subgroups, a missing extension, no display for a Vulkan window, a display without a 120 Hz mode or no permission to create a raw socket, or guest_environment_binding_unload reporting loader retention"
+    unexpected = [name for name, output in found if not device_limitations(output, (DEVICE_LIMITATION,)) and not high_refresh_limitation(output)
+                  and not (name == "guest_environment_binding_unload" and environment_loader_retention(output)) and not no_reserved_core(name, output)]
+    expected = "any test that reports the device limitation it needs, such as narrow subgroups, a missing extension, no display for a Vulkan window, a display without a 120 Hz mode or no permission to create a raw socket, or guest_environment_binding_unload reporting loader retention"
     if args.json:
         grouped = {}
         for name, output in found:

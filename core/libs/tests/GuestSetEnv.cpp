@@ -12,13 +12,9 @@
 #include <stdexcept>
 #include <thread>
 #include <xmmintrin.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 struct Environment { std::array<std::uint32_t,7> x87; std::uint32_t mxcsr; };
 static_assert(sizeof(Environment)==32 && alignof(Environment)==4 && offsetof(Environment,mxcsr)==28);
@@ -124,35 +120,17 @@ void TagsAndPointers() {
 
 void BoundsAndErrors() {
     const auto original=Read();
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const auto page=static_cast<std::size_t>(info.dwPageSize);
-    auto* memory=static_cast<unsigned char*>(VirtualAlloc(nullptr,2*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
-    Require(memory!=nullptr,"allocate guard pages");
-    DWORD previous;
-    Require(VirtualProtect(memory+page,page,PAGE_NOACCESS,&previous)!=0,"protect trailing page");
-#else
     const auto page=static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* memory=static_cast<unsigned char*>(mmap(nullptr,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0));
     Require(memory!=MAP_FAILED,"allocate guard pages");
     Require(mprotect(memory+page,page,PROT_NONE)==0,"protect trailing page");
-#endif
     auto* end=reinterpret_cast<Environment*>(memory+page-sizeof(Environment));
     std::memcpy(end,&original,sizeof(original));
-#ifdef _WIN32
-    Require(VirtualProtect(memory,page,PAGE_READONLY,&previous)!=0,"input read-only");
-#else
     Require(mprotect(memory,page,PROT_READ)==0,"input read-only");
-#endif
     const int result=setEnvironment(end);
     const auto after=Read();
     Require(result==0 && Same(after,original),"exact32-byte read at guard-page boundary");
-#ifdef _WIN32
-    Require(VirtualFree(memory,0,MEM_RELEASE)!=0,"release guard pages");
-#else
     Require(munmap(memory,2*page)==0,"release guard pages");
-#endif
     try { throw std::invalid_argument("exception runtime start"); } catch(const std::invalid_argument&) {}
     bool rejected=false;
     *__error_nid_postfix()=123;
@@ -196,32 +174,12 @@ void Threads() {
 }
 
 volatile std::sig_atomic_t returned=0;
-#ifdef _WIN32
-DWORD expectedException;
-unsigned expectedFlag;
-LONG CALLBACK Trap(EXCEPTION_POINTERS* exception) {
-    const auto code=exception->ExceptionRecord->ExceptionCode;
-    const auto& state=exception->ContextRecord->FltSave;
-    const auto active=state.StatusWord & ~state.ControlWord & 0x3f;
-    const bool denormalCode=expectedFlag==2 && code==EXCEPTION_FLT_INVALID_OPERATION;
-    if(returned && (code==expectedException || denormalCode) && active==expectedFlag) std::_Exit(0);
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-#else
 void Trap(int) { std::_Exit(returned ? 0 : 1); }
-#endif
 
 void Pending(unsigned bit) {
     Require(bit<6,"pending exception bit");
     if(!HostKeepsSseTraps()) { std::fprintf(stderr,"fesetenv: the host keeps no unmasked floating-point exception\n"); std::exit(77); }
-#ifdef _WIN32
-    constexpr DWORD codes[]{EXCEPTION_FLT_INVALID_OPERATION,EXCEPTION_FLT_DENORMAL_OPERAND,EXCEPTION_FLT_DIVIDE_BY_ZERO,EXCEPTION_FLT_OVERFLOW,EXCEPTION_FLT_UNDERFLOW,EXCEPTION_FLT_INEXACT_RESULT};
-    expectedException=codes[bit];
-    expectedFlag=1u<<bit;
-    Require(AddVectoredExceptionHandler(1,Trap)!=nullptr,"install trap handler");
-#else
     Require(std::signal(SIGFPE,Trap)!=SIG_ERR,"install trap handler");
-#endif
     auto desired=Read();
     desired.x87[0]=(desired.x87[0]|0x3f)&~(1u<<bit);
     desired.x87[1]=(desired.x87[1]&~0xffu)|(1u<<bit);
@@ -234,22 +192,12 @@ void Pending(unsigned bit) {
 
 int main(int argc,char** argv) {
     Require(argc==2 || argc==3,"expected libc path and optional pending exception bit");
-#ifdef _WIN32
-    const auto library=LoadLibraryW(ArgumentPath(argv,1).c_str());
-    Require(library!=nullptr,"load libc");
-    setEnvironment=reinterpret_cast<SetEnvironment>(GetProcAddress(library,"fesetenv_nid_postfix"));
-#else
     const auto library=dlopen(argv[1],RTLD_NOW);
     Require(library!=nullptr,"load libc");
     setEnvironment=reinterpret_cast<SetEnvironment>(dlsym(library,"fesetenv_nid_postfix"));
-#endif
     Require(setEnvironment!=nullptr,"fesetenv export is missing");
     if(argc==3) Pending(static_cast<unsigned>(std::atoi(argv[2])));
     StateMatrix(); TagsAndPointers(); BoundsAndErrors(); Threads();
-#ifdef _WIN32
-    Require(FreeLibrary(library)!=0,"release lookup handle");
-#else
     Require(dlclose(library)==0,"release lookup handle");
-#endif
     std::puts("fesetenv checks passed:196608 state combinations,4096 mask pairs, bounds/errors/tags/threads");
 }

@@ -10,12 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
-#ifdef _WIN32
-#include <windows.h>
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -25,13 +20,7 @@ bool WriteAllToDescriptor(int descriptor, const char* data, std::size_t length) 
     const int savedErrno = errno;
     std::size_t written = 0;
     while (written < length) {
-#ifdef _WIN32
-        const std::size_t remaining = length - written;
-        const auto chunk = static_cast<unsigned>(remaining > 0x40000000u ? 0x40000000u : remaining);
-        const int count = _write(descriptor, data + written, chunk);
-#else
         const auto count = ::write(descriptor, data + written, length - written);
-#endif
         if (count < 0 && errno == EINTR)
             continue;
         if (count <= 0) {
@@ -107,16 +96,5 @@ extern "C" int APS5_VABI sceKernelSendNotificationRequest(int device, const void
     const auto totalLength = static_cast<std::size_t>(length);
     if (const int host = File::HostStandardError(); host >= 0)
         return WriteAllToDescriptor(host, output.data(), totalLength) ? 0 : ioError;
-#ifdef _WIN32
-    std::size_t written = 0;
-    while (written < totalLength) {
-        DWORD count = 0;
-        if (!WriteFile(GetStdHandle(STD_ERROR_HANDLE), output.data() + written, static_cast<DWORD>(totalLength - written), &count, nullptr) || count == 0)
-            return ioError;
-        written += static_cast<std::size_t>(count);
-    }
-    return 0;
-#else
     return WriteAllToDescriptor(STDERR_FILENO, output.data(), totalLength) ? 0 : ioError;
-#endif
 }

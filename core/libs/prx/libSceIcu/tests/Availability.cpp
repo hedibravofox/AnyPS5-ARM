@@ -4,15 +4,8 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -90,21 +83,11 @@ int main() {
     Require(hostWriteHits >= 2, "uloc_getName did not open HostWrite for status and output");
     Require(errno == 71, "uloc_getName did not preserve errno");
 
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    const std::size_t roSize = sysInfo.dwPageSize;
-    void* const roPage = VirtualAlloc(nullptr, roSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(roPage != nullptr, "allocate read-only page failed");
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, roSize, PAGE_READONLY, &oldProtect) != 0, "protect read-only page failed");
-#else
     const long rawPageSize = sysconf(_SC_PAGESIZE);
     Require(rawPageSize > 0, "query page size failed");
     const std::size_t roSize = static_cast<std::size_t>(rawPageSize);
     void* const roPage = mmap(nullptr, roSize, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(roPage != MAP_FAILED, "allocate read-only page failed");
-#endif
     hostWriteHits = 0;
     errno = 71;
     Require(uloc_addLikelySubtags_nid_postfix("en", static_cast<char*>(roPage), 16, &status) == 0,
@@ -120,10 +103,6 @@ int main() {
     udata_setFileAccess_nid_postfix(0, static_cast<std::int32_t*>(roPage));
     Require(hostWriteHits > 0 && errno == 71, "udata_setFileAccess failed HostWrite or errno check");
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0, "free read-only page failed");
-#else
     Require(munmap(roPage, roSize) == 0, "free read-only page failed");
-#endif
     return 0;
 }

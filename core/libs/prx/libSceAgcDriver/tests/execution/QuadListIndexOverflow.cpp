@@ -15,14 +15,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -34,10 +27,6 @@ alignas(256) constexpr std::array<std::uint32_t, 8> PixelCode{0x7e000200u, 0x7e0
 struct ColorBuffer {
     static constexpr std::size_t Size = 65536;
     ColorBuffer() {
-#ifdef _WIN32
-        data = static_cast<std::byte*>(VirtualAlloc(nullptr, Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "cannot allocate the color target");
-#else
         void* raw = mmap(nullptr, 2 * Size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(raw != MAP_FAILED, "cannot map the color target");
         const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -45,18 +34,13 @@ struct ColorBuffer {
         if (aligned != begin) munmap(raw, aligned - begin);
         if (aligned + Size != begin + 2 * Size) munmap(reinterpret_cast<void*>(aligned + Size), begin + 2 * Size - (aligned + Size));
         data = reinterpret_cast<std::byte*>(aligned);
-#endif
         std::memset(data, 0, Size);
         GuestAllocations::Mutation().Add(data, Size, true, true, true);
     }
     ~ColorBuffer() {
         if (data != nullptr) {
             GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-            VirtualFree(data, 0, MEM_RELEASE);
-#else
             munmap(data, Size);
-#endif
             data = nullptr;
         }
     }

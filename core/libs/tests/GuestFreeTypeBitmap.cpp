@@ -19,13 +19,8 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -43,34 +38,16 @@ class ReadOnlyBitmap {
     GuestBitmap* data;
 public:
     explicit ReadOnlyBitmap(const GuestBitmap& source) {
-#ifdef _WIN32
-        SYSTEM_INFO info;
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr);
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED);
-#endif
         data = reinterpret_cast<GuestBitmap*>(static_cast<unsigned char*>(memory) + page - sizeof(GuestBitmap));
         std::memcpy(data, &source, sizeof(source));
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0);
-        Require(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         Require(mprotect(memory, page, PROT_READ) == 0);
         Require(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0);
-#endif
     }
     ~ReadOnlyBitmap() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     GuestBitmap* Get() const { return data; }
 };

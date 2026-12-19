@@ -6,13 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -26,15 +21,6 @@ void Require(bool value) {
 class GuardedPage {
 public:
     explicit GuardedPage(bool different) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         const long nativePageSize = sysconf(_SC_PAGESIZE);
         Require(nativePageSize > 0);
         pageSize = static_cast<std::size_t>(nativePageSize);
@@ -42,25 +28,16 @@ public:
         Require(allocation != MAP_FAILED);
         memory = static_cast<unsigned char*>(allocation);
         Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0);
-#endif
         std::memset(memory, 0xA5, pageSize);
         if (different) memory[pageSize - 1] ^= 0xFF;
-#ifdef _WIN32
-        Require(VirtualProtect(memory, pageSize, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(memory, pageSize, PROT_READ) == 0);
-#endif
     }
 
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, pageSize * 2);
-#endif
     }
 
     const unsigned char* Tail(std::size_t length) const {

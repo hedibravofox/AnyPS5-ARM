@@ -21,17 +21,6 @@
 #include <set>
 #include <span>
 #include <system_error>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <io.h>
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
-#else
 #include <ctime>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -49,7 +38,6 @@
 #elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#endif
 #endif
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/FatalLine.hpp"
@@ -78,15 +66,9 @@ PathAliases& Aliases() {
 
 std::size_t HostPageSize() {
     static const std::size_t size = [] {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        return static_cast<std::size_t>(info.dwPageSize);
-#else
         const long value = sysconf(_SC_PAGESIZE);
         if (value <= 0) throw std::runtime_error("cannot query the host page size");
         return static_cast<std::size_t>(value);
-#endif
     }();
     return size;
 }
@@ -99,11 +81,7 @@ struct RestoreErrno {
 bool CopyGuestBytes(void* destination, const void* source, std::size_t bytes, bool prepare = true) {
     const RestoreErrno restore;
     if (prepare) GuestArena::GuestArenaPrepareHostRead_nid_no_patch(source, bytes);
-#ifdef _WIN32
-    if (GuestArena::GuestArenaCopyOwned_nid_no_patch(reinterpret_cast<std::uintptr_t>(source), destination, bytes)) return true;
-    SIZE_T copied = 0;
-    return ReadProcessMemory(GetCurrentProcess(), source, destination, bytes, &copied) != 0 && copied == bytes;
-#elif defined(__linux__)
+#if defined(__linux__)
 #if defined(__x86_64__)
     if (GuestFaultCopy::Ready()) return GuestFaultCopy::Copy(destination, source, bytes);
 #endif
@@ -175,51 +153,8 @@ bool SameRelinkedStem(std::string_view filename, std::string_view name) {
     return SameName(NameStem(filename.substr(0, filename.size() - suffix.size())), NameStem(name));
 }
 
-#ifdef _WIN32
-bool CaseInsensitiveDirectoryWindows(const std::filesystem::path& directory) {
-    const auto handle = CreateFileW(directory.c_str(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
-    const std::unique_ptr<void, decltype(&CloseHandle)> owner(handle, &CloseHandle);
-    struct { ULONG flags; } information{};
-    constexpr auto caseSensitiveInfo = static_cast<FILE_INFO_BY_HANDLE_CLASS>(23);
-    if (GetFileInformationByHandleEx(handle, caseSensitiveInfo, &information, sizeof(information)))
-        return (information.flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR) == 0;
-    const auto error = GetLastError();
-    return error == ERROR_CALL_NOT_IMPLEMENTED || error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED ||
-        error == ERROR_INVALID_FUNCTION;
-}
-
-std::error_code MatchNamesWindows(const std::filesystem::path& directory, std::span<NameMatch> names) {
-    for (auto& name : names) {
-        const auto pattern = directory / name.name;
-        WIN32_FIND_DATAW data{};
-        const auto handle = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
-        if (handle == INVALID_HANDLE_VALUE) {
-            const auto error = GetLastError();
-            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_NO_MORE_FILES) continue;
-            return {static_cast<int>(error), std::system_category()};
-        }
-        const std::unique_ptr<void, decltype(&FindClose)> owner(handle, &FindClose);
-        do {
-            const auto filename = std::filesystem::path(data.cFileName);
-            if (!SameName(filename.string(), name.name)) continue;
-            name.ambiguous = name.ambiguous || name.path.has_value();
-            name.path = directory / filename;
-        } while (FindNextFileW(handle, &data));
-        const auto error = GetLastError();
-        if (error != ERROR_NO_MORE_FILES) return {static_cast<int>(error), std::system_category()};
-    }
-    return {};
-}
-#endif
 
 std::error_code MatchNames(const std::filesystem::path& directory, std::span<NameMatch> names) {
-#ifdef _WIN32
-    bool stem = false;
-    for (const auto& name : names) stem = stem || name.stem;
-    if (!stem && CaseInsensitiveDirectoryWindows(directory)) return MatchNamesWindows(directory, names);
-#endif
     std::error_code error;
     std::filesystem::directory_iterator entry(directory, error), end;
     for (; !error && entry != end; entry.increment(error)) {
@@ -282,24 +217,7 @@ std::filesystem::path ResolveHostPath(std::filesystem::path root, const std::vec
     const auto direct = Child(root, JoinNames(relative));
     std::error_code error;
     auto first = relative.begin();
-#ifdef _WIN32
-    const auto attributes = GetFileAttributesW(direct.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return direct;
-    const auto failure = GetLastError();
-    const bool missing = attributes == INVALID_FILE_ATTRIBUTES && (failure == ERROR_FILE_NOT_FOUND || failure == ERROR_PATH_NOT_FOUND);
-    if (!missing && std::filesystem::exists(direct, error)) return direct;
-    for (auto last = relative.end(); last != relative.begin();) {
-        const auto parent = Child(root, JoinNames(std::vector<std::string>(relative.begin(), std::prev(last))));
-        const auto parentAttributes = GetFileAttributesW(parent.c_str());
-        const bool present = parentAttributes != INVALID_FILE_ATTRIBUTES && (parentAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-        if (!present && !std::filesystem::exists(parent, error)) { --last; continue; }
-        root = parent;
-        first = std::prev(last);
-        break;
-    }
-#else
     if (std::filesystem::exists(direct, error)) return direct;
-#endif
     for (auto part = first; part != relative.end(); ++part) {
         const auto candidate = Child(root, *part);
         const auto status = std::filesystem::symlink_status(candidate, error);
@@ -376,11 +294,7 @@ std::optional<std::filesystem::path> ProvidedPath(const WorkingDirectory& state,
 // place of the same files under /app0 and the rest still comes from the game.
 const std::optional<std::filesystem::path>& UpdateFolder() {
     static const auto folder = []() -> std::optional<std::filesystem::path> {
-#ifdef _WIN32
-        const wchar_t* value = _wgetenv(L"ANYPS5_UPDATE_DIR");
-#else
         const char* value = std::getenv("ANYPS5_UPDATE_DIR");
-#endif
         if (value == nullptr || value[0] == 0) return std::nullopt;
         const std::filesystem::path path(value);
         std::error_code error;
@@ -419,29 +333,9 @@ std::filesystem::path HostPath(WorkingDirectory& state, const std::vector<std::s
 void RequireHostDirectory(WorkingDirectory& state, const std::vector<std::string>& names) {
     const auto host = HostPath(state, names);
     std::error_code error;
-#ifdef _WIN32
-    const auto hostStatus = [](const std::filesystem::path& path, std::error_code& failure) {
-        std::error_code verbatimError;
-        const auto verbatim = NativeVerbatimPath_nid_no_patch(path, verbatimError);
-        return std::filesystem::status(verbatimError ? path : verbatim, failure);
-    };
-    const auto status = hostStatus(host, error);
-#else
     const auto status = std::filesystem::status(host, error);
-#endif
     if (std::filesystem::is_directory(status)) return;
     if (!error) error = std::make_error_code(std::filesystem::exists(status) ? std::errc::not_a_directory : std::errc::no_such_file_or_directory);
-#ifdef _WIN32
-    if (error == std::errc::no_such_file_or_directory) {
-        for (auto prefix = host.parent_path(); prefix.has_relative_path(); prefix = prefix.parent_path()) {
-            std::error_code prefixError;
-            const auto prefixStatus = hostStatus(prefix, prefixError);
-            if (!std::filesystem::exists(prefixStatus)) continue;
-            if (!std::filesystem::is_directory(prefixStatus)) error = std::make_error_code(std::errc::not_a_directory);
-            break;
-        }
-    }
-#endif
     throw std::filesystem::filesystem_error("Guest path component is not a directory", host, error);
 }
 void RejectNonDirectory(const std::filesystem::path& host) {
@@ -473,10 +367,6 @@ std::filesystem::path Resolve(WorkingDirectory& state, const char* path, bool mo
         break;
     }
     for (auto& character : text) if (character == '\\') character = '/';
-#ifdef _WIN32
-    // Preserve the existing ability to pass explicit native drive paths.
-    if (std::filesystem::path input(text); input.has_root_name()) return module ? PathOrRelinkedModule(input) : input;
-#endif
     if (text.empty() || text.front() != '/') text = state.current.lexically_relative(state.root).generic_string() + "/" + text;
     std::vector<std::string> names;
     bool trailing = true;
@@ -499,17 +389,6 @@ std::filesystem::path Resolve(WorkingDirectory& state, const char* path, bool mo
     if (directory) RejectNonDirectory(resolved);
     return resolved;
 }
-#ifdef _WIN32
-using WriteMark = FILETIME;
-WriteMark Now() {
-    FILETIME now;
-    GetSystemTimeAsFileTime(&now);
-    return now;
-}
-bool NotBefore(const WriteMark& time, const WriteMark& mark) {
-    return CompareFileTime(&time, &mark) >= 0;
-}
-#else
 using WriteMark = timespec;
 WriteMark Now() {
     timespec now;
@@ -524,7 +403,6 @@ bool NotBefore(const WriteMark& time, const WriteMark& mark) {
     if (time.tv_sec == mark.tv_sec) return time.tv_nsec >= mark.tv_nsec;
     return time.tv_sec >= mark.tv_sec;
 }
-#endif
 struct WrittenPathRegistry {
     std::mutex syncMutex;
     std::mutex mutex;
@@ -532,28 +410,6 @@ struct WrittenPathRegistry {
     WriteMark mark = Now();
 };
 WrittenPathRegistry& Written() { static WrittenPathRegistry registry; return registry; }
-#ifdef _WIN32
-std::optional<WriteMark> WriteTime(const std::filesystem::path& path) {
-    WIN32_FILE_ATTRIBUTE_DATA data;
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return data.ftLastWriteTime;
-    const auto error = GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return std::nullopt;
-    throw std::system_error(static_cast<int>(error), std::system_category(), "Reading the write time of " + path.string());
-}
-void FlushPath(const std::filesystem::path& path) {
-    const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        const auto error = GetLastError();
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return;
-        if (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION) return;
-        throw std::system_error(static_cast<int>(error), std::system_category(), "Opening " + path.string() + " for sync");
-    }
-    const std::unique_ptr<void, decltype(&CloseHandle)> owner(handle, &CloseHandle);
-    if (!FlushFileBuffers(handle))
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Flushing " + path.string());
-}
-#else
 std::optional<WriteMark> WriteTime(const std::filesystem::path& path) {
     struct stat data;
 #ifdef __APPLE__
@@ -575,7 +431,6 @@ void FlushPath(const std::filesystem::path& path) {
     ::close(descriptor);
     if (result != 0 && error != EINVAL) throw std::system_error(error, std::generic_category(), "Flushing " + path.string());
 }
-#endif
 bool ChangedSince(const std::filesystem::path& path, const WriteMark& mark) {
     const auto time = WriteTime(path);
     return time && NotBefore(*time, mark);
@@ -589,95 +444,18 @@ int DirectoryFailure(const std::error_code& error) {
     return 5;
 }
 bool IsDirectory(const std::filesystem::path& path, std::error_code& error) {
-#ifdef _WIN32
-    const auto verbatim = NativeVerbatimPath_nid_no_patch(path, error);
-    if (error) return false;
-    return std::filesystem::is_directory(verbatim, error);
-#else
     return std::filesystem::is_directory(path, error);
-#endif
 }
 
-#ifdef _WIN32
-std::optional<std::filesystem::path> FinalDirectoryPath(const std::filesystem::path& path, bool& notDirectory) {
-    std::error_code error;
-    const auto verbatim = NativeVerbatimPath_nid_no_patch(path, error);
-    if (error) return std::nullopt;
-    const HANDLE handle = ::CreateFileW(verbatim.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return std::nullopt;
-    FILE_BASIC_INFO basic{};
-    std::wstring final(MAX_PATH, L'\0');
-    DWORD length = 0;
-    if (::GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic))) {
-        notDirectory = (basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
-        if (!notDirectory) {
-            length = ::GetFinalPathNameByHandleW(handle, final.data(), static_cast<DWORD>(final.size()), FILE_NAME_NORMALIZED);
-            if (length >= final.size()) {
-                final.resize(length);
-                length = ::GetFinalPathNameByHandleW(handle, final.data(), length, FILE_NAME_NORMALIZED);
-            }
-        }
-    }
-    ::CloseHandle(handle);
-    if (length == 0 || length >= final.size()) return std::nullopt;
-    final.resize(length);
-    if (final.starts_with(LR"(\\?\UNC\)")) final.replace(0, 8, LR"(\\)");
-    else if (final.starts_with(LR"(\\?\)")) final.erase(0, 4);
-    return std::filesystem::path(std::move(final));
-}
-
-int SetLongWorkingDirectory(WorkingDirectory& state, const std::filesystem::path& resolved, const std::error_code& failure) {
-    std::error_code error;
-    const auto verbatim = NativeVerbatimPath_nid_no_patch(resolved, error);
-    if (error || !verbatim.native().starts_with(LR"(\\?\)")) return DirectoryFailure(failure);
-    bool notDirectory = false;
-    const auto target = FinalDirectoryPath(resolved, notDirectory);
-    if (notDirectory) return 20;
-    if (!target) return DirectoryFailure(failure);
-    const auto root = FinalDirectoryPath(state.root, notDirectory);
-    if (!root) return DirectoryFailure(failure);
-    const auto relative = target->lexically_relative(*root);
-    if (relative.empty() || *relative.begin() == "..") return 45;
-    state.current = relative == "." ? state.root : state.root / relative;
-    return 0;
-}
-#endif
 
 int SetWorkingDirectory(WorkingDirectory& state, const std::filesystem::path& resolved) {
     std::error_code error;
     const auto canonical = std::filesystem::canonical(resolved, error);
-#ifdef _WIN32
-    if (error) return SetLongWorkingDirectory(state, resolved, error);
-#else
     if (error) return DirectoryFailure(error);
-#endif
     if (!std::filesystem::is_directory(canonical, error)) return error ? DirectoryFailure(error) : 20;
     auto relative = canonical.lexically_relative(state.root);
-#ifdef _WIN32
-    if (relative.empty() || *relative.begin() == "..") {
-        bool notDirectory = false;
-        const auto target = FinalDirectoryPath(canonical, notDirectory);
-        const auto root = FinalDirectoryPath(state.root, notDirectory);
-        if (target && root) relative = target->lexically_relative(*root);
-    }
-    if (relative.empty() || *relative.begin() == "..") {
-        auto ancestor = canonical;
-        while (!std::filesystem::equivalent(ancestor, state.root, error)) {
-            if (error) return DirectoryFailure(error);
-            const auto parent = ancestor.parent_path();
-            if (parent == ancestor) return 45;
-            ancestor = parent;
-        }
-        relative = canonical.lexically_relative(ancestor);
-    }
-#endif
     if (relative.empty() || *relative.begin() == "..") return 45;
-#ifdef _WIN32
-    state.current = relative == "." ? state.root : state.root / relative;
-#else
     state.current = canonical;
-#endif
     return 0;
 }
 }
@@ -715,7 +493,6 @@ extern "C" int CopyGuestPath_nid_no_patch(const char* source, std::string& desti
     return CopyGuestString_nid_no_patch(source, 1024, destination);
 }
 
-#ifndef _WIN32
 extern "C" void LogRepeatFilterHookStream_nid_no_patch(std::FILE* file, int standard);
 extern "C" void LogRepeatFilterUnhookStream_nid_no_patch(std::FILE* file);
 
@@ -793,63 +570,7 @@ extern "C" int KeepHostStandardOutput_nid_no_patch() {
 extern "C" int DuplicateHostDescriptor_nid_no_patch(int descriptor) {
     return ::fcntl(descriptor, F_DUPFD_CLOEXEC, 3);
 }
-#endif
 
-#ifdef _WIN32
-namespace {
-std::atomic<std::FILE*> g_hostStandardOutputFile{nullptr};
-std::atomic<std::FILE*> g_hostStandardErrorFile{nullptr};
-}
-
-extern "C" bool AdoptHostStandardStream_nid_no_patch(int standard, int saved) {
-    std::fflush(__acrt_iob_func(standard));
-    std::FILE* stream = ::_fdopen(saved, "w");
-    if (stream == nullptr) return false;
-    std::setvbuf(stream, nullptr, _IONBF, 0);
-    (standard == 1 ? g_hostStandardOutputFile : g_hostStandardErrorFile).store(stream, std::memory_order_release);
-    return true;
-}
-
-extern "C" std::FILE* HostStandardOutputFile_nid_no_patch() {
-    if (std::FILE* kept = g_hostStandardOutputFile.load(std::memory_order_acquire)) return kept;
-    return __acrt_iob_func(1);
-}
-
-extern "C" std::FILE* HostStandardErrorFile_nid_no_patch() {
-    if (std::FILE* kept = g_hostStandardErrorFile.load(std::memory_order_acquire)) return kept;
-    return __acrt_iob_func(2);
-}
-
-namespace {
-std::mutex g_hostStandardStreamMutex;
-
-int keepHostStandardStream(int standard) {
-    auto& slot = standard == 1 ? g_hostStandardOutputFile : g_hostStandardErrorFile;
-    if (auto* stream = slot.load(std::memory_order_acquire)) return ::_fileno(stream);
-    const std::unique_ptr<std::FILE, decltype(&::_unlock_file)> unlock(__acrt_iob_func(standard), ::_unlock_file);
-    ::_lock_file(unlock.get());
-    const std::lock_guard lock(g_hostStandardStreamMutex);
-    if (auto* stream = slot.load(std::memory_order_acquire)) return ::_fileno(stream);
-    const int saved = DuplicateHostDescriptor_nid_no_patch(standard);
-    if (saved < 0) return -1;
-    if (!AdoptHostStandardStream_nid_no_patch(standard, saved)) {
-        const int error = errno;
-        ::_close(saved);
-        errno = error;
-        return -1;
-    }
-    return saved;
-}
-}
-
-extern "C" int KeepHostStandardError_nid_no_patch() {
-    return keepHostStandardStream(2);
-}
-
-extern "C" int KeepHostStandardOutput_nid_no_patch() {
-    return keepHostStandardStream(1);
-}
-#endif
 
 extern "C" void AddPathAlias_nid_no_patch(const char* guestPrefix, const char* hostPath) {
     if (guestPrefix == nullptr || hostPath == nullptr) {
@@ -985,13 +706,7 @@ extern "C" bool GuestReadable_nid_no_patch(const void* source, std::size_t bytes
     const auto start = reinterpret_cast<std::uintptr_t>(source);
     if (start == 0 || bytes > UINTPTR_MAX - start) return false;
     for (auto address = start; address < start + bytes;) {
-#ifdef _WIN32
-        MEMORY_BASIC_INFORMATION memory{};
-        if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) != sizeof(memory) || memory.State != MEM_COMMIT ||
-            (memory.Protect & PAGE_GUARD) != 0 ||
-            (memory.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0) return false;
-        address = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-#elif defined(__linux__)
+#if defined(__linux__)
         const auto mapping = HostMapping::Find(address, "GuestReadable");
         if (!mapping || !mapping->readable) return false;
         address = mapping->end;
@@ -1019,13 +734,7 @@ extern "C" bool GuestWritable_nid_no_patch(void* destination, std::size_t bytes)
     const auto start = reinterpret_cast<std::uintptr_t>(destination);
     if (start == 0 || bytes > UINTPTR_MAX - start) return false;
     for (auto address = start; address < start + bytes;) {
-#ifdef _WIN32
-        MEMORY_BASIC_INFORMATION memory{};
-        if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) != sizeof(memory) || memory.State != MEM_COMMIT ||
-            (memory.Protect & PAGE_GUARD) != 0 ||
-            (memory.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0) return false;
-        address = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-#elif defined(__linux__)
+#if defined(__linux__)
         const auto mapping = HostMapping::FindProtection(address, "GuestWritable");
         if (!mapping || !mapping->writable) return false;
         address = mapping->end;
@@ -1050,12 +759,7 @@ extern "C" bool GuestWritable_nid_no_patch(void* destination, std::size_t bytes)
 extern "C" bool GuestExecutableAddress_nid_no_patch(std::uintptr_t address) {
     const RestoreErrno restore;
     if (address == 0) return false;
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION memory{};
-    constexpr DWORD Executable = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    return VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) == sizeof(memory) &&
-        memory.State == MEM_COMMIT && (memory.Protect & PAGE_GUARD) == 0 && (memory.Protect & Executable) != 0;
-#elif defined(__linux__)
+#if defined(__linux__)
     const auto mapping = HostMapping::Find(address, "GuestExecutableAddress");
     return mapping && mapping->executable;
 #elif defined(__APPLE__)
@@ -1081,23 +785,7 @@ extern "C" bool GuestCopyOut_nid_no_patch(void* destination, const void* source,
     const RestoreErrno restore;
     const GuestArena::HostWrite guard(destination, bytes);
     if (!guard.Open()) return false;
-#ifdef _WIN32
-    if (GuestArena::GuestArenaStoreOwned_nid_no_patch(start, source, bytes)) return true;
-    auto* target = static_cast<std::uint8_t*>(destination);
-    const auto* from = static_cast<const std::uint8_t*>(source);
-    for (auto address = start; address < start + bytes;) {
-        MEMORY_BASIC_INFORMATION memory{};
-        if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) != sizeof(memory)) return false;
-        const auto regionEnd = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-        if (regionEnd <= address) return false;
-        const auto chunkEnd = std::min<std::uintptr_t>(regionEnd, start + bytes);
-        if (memory.State != MEM_COMMIT || (memory.Protect & PAGE_GUARD) != 0 ||
-            (memory.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0) return false;
-        std::memcpy(target + (address - start), from + (address - start), chunkEnd - address);
-        address = chunkEnd;
-    }
-    return true;
-#elif defined(__linux__)
+#if defined(__linux__)
 #if defined(__x86_64__)
     if (GuestFaultCopy::Ready()) return GuestFaultCopy::Copy(destination, source, bytes);
 #endif
@@ -1130,32 +818,11 @@ extern "C" bool GuestCopyOutRows_nid_no_patch(void* destination, std::size_t des
     if (start == 0 || rowBytes > UINTPTR_MAX - start || (rows > 1 && destinationPitch > (UINTPTR_MAX - start - rowBytes) / (rows - 1))) return false;
     auto* target = static_cast<std::uint8_t*>(destination);
     const auto* from = static_cast<const std::uint8_t*>(source);
-#if defined(_WIN32) || defined(__linux__)
+#if defined(__linux__)
     const GuestArena::HostWrite guard(destination, (rows - 1) * destinationPitch + rowBytes);
     if (!guard.Open()) return false;
 #endif
-#ifdef _WIN32
-    std::uintptr_t writableStart = 0;
-    std::uintptr_t writableEnd = 0;
-    for (std::size_t row = 0; row < rows; ++row) {
-        const auto rowStart = start + row * destinationPitch;
-        for (auto address = rowStart; address < rowStart + rowBytes;) {
-            if (address >= writableStart && address < writableEnd) {
-                address = writableEnd;
-                continue;
-            }
-            MEMORY_BASIC_INFORMATION memory{};
-            if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) != sizeof(memory) || memory.State != MEM_COMMIT ||
-                (memory.Protect & PAGE_GUARD) != 0 ||
-                (memory.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0) return false;
-            writableStart = reinterpret_cast<std::uintptr_t>(memory.BaseAddress);
-            writableEnd = writableStart + memory.RegionSize;
-            address = writableEnd;
-        }
-    }
-    for (std::size_t row = 0; row < rows; ++row) std::memcpy(target + row * destinationPitch, from + row * sourcePitch, rowBytes);
-    return true;
-#elif defined(__linux__)
+#if defined(__linux__)
     constexpr std::size_t Batch = 1024;
     std::array<iovec, Batch> local{};
     std::array<iovec, Batch> remote{};
@@ -1298,70 +965,6 @@ extern "C" char* APS5_VABI getcwd_nid_postfix(char* buffer, std::size_t size) {
       catch (const std::filesystem::filesystem_error& error) { errno = DirectoryFailure(error.code()); return nullptr; }
 }
 
-#ifdef _WIN32
-extern "C" int WindowsOpenError_nid_no_patch(unsigned long error) {
-    switch (error) {
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-    case ERROR_INVALID_DRIVE:
-    case ERROR_BAD_NETPATH:
-    case ERROR_BAD_NET_NAME:
-    case ERROR_BAD_PATHNAME:
-    case ERROR_FILENAME_EXCED_RANGE:
-        return ENOENT;
-    case ERROR_ACCESS_DENIED:
-    case ERROR_SHARING_VIOLATION:
-    case ERROR_LOCK_VIOLATION:
-    case ERROR_WRITE_PROTECT:
-    case ERROR_NETWORK_ACCESS_DENIED:
-    case ERROR_CANNOT_MAKE:
-    case ERROR_DRIVE_LOCKED:
-        return EACCES;
-    case ERROR_FILE_EXISTS:
-    case ERROR_ALREADY_EXISTS:
-        return EEXIST;
-    case ERROR_TOO_MANY_OPEN_FILES:
-        return EMFILE;
-    case ERROR_NOT_ENOUGH_MEMORY:
-    case ERROR_OUTOFMEMORY:
-        return ENOMEM;
-    case ERROR_DISK_FULL:
-        return ENOSPC;
-    case ERROR_CANT_RESOLVE_FILENAME:
-        return ELOOP;
-    default:
-        return EINVAL;
-    }
-}
-
-extern "C" _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
-static DWORD StandardHandleId(int descriptor) {
-    return descriptor == 0 ? STD_INPUT_HANDLE : descriptor == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE;
-}
-extern "C" void* HostStandardHandle_nid_no_patch(int descriptor) {
-    if (descriptor < 0 || descriptor > 2) return nullptr;
-    const HANDLE current = GetStdHandle(StandardHandleId(descriptor));
-    if (current == nullptr || current == INVALID_HANDLE_VALUE) return nullptr;
-    const auto previous = _set_thread_local_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, std::uintptr_t) {});
-    const auto owned = ::_get_osfhandle(descriptor);
-    _set_thread_local_invalid_parameter_handler(previous);
-    if (reinterpret_cast<HANDLE>(owned) != current) return current;
-    HANDLE kept = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), current, GetCurrentProcess(), &kept, 0, TRUE, DUPLICATE_SAME_ACCESS))
-        throw std::runtime_error("Cannot keep the host standard handle of descriptor " + std::to_string(descriptor));
-    return kept;
-}
-extern "C" void KeepStandardHandle_nid_no_patch(int descriptor, void* handle) {
-    if (handle != nullptr && !SetStdHandle(StandardHandleId(descriptor), handle))
-        throw std::runtime_error("Cannot keep the host standard handle of descriptor " + std::to_string(descriptor));
-}
-extern "C" int DuplicateHostDescriptor_nid_no_patch(int descriptor) {
-    const auto previous = _set_thread_local_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, std::uintptr_t) {});
-    const int kept = ::_dup(descriptor);
-    _set_thread_local_invalid_parameter_handler(previous);
-    return kept;
-}
-#endif
 
 namespace {
 std::atomic<void (*)(const char*)> notImplementedObserver{nullptr};

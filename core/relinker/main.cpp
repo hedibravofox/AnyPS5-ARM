@@ -26,18 +26,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <cwchar>
-#endif
-
 #include "RelinkerRevision.hpp"
-
-#if defined(_WIN32) && defined(__MINGW32__)
-extern "C" {
-int _dowildcard = 0;
-}
-#endif
 
 namespace {
 
@@ -47,7 +36,6 @@ struct ConvertedExecutable {
     Relinker::RelinkResult Result;
     std::vector<Relinker::GuestArtifact> GuestArtifacts;
     std::vector<std::uint8_t> Bytes;
-    std::string Diagnostics;
     std::vector<Relinker::GamePatch::AppliedPatch> AppliedPatches;
     std::optional<std::uint64_t> LinuxBase;
 };
@@ -83,7 +71,7 @@ using OutputKinds = std::map<std::filesystem::path, std::string_view>;
 
 std::string DryRunJson(const Cli::Args& args, const std::vector<ConvertedExecutable>& executables, const std::vector<std::filesystem::path>& paths, const OutputKinds& kinds) {
     const auto& main = executables.front();
-    const auto platform = args.toWindows ? "windows" : args.toMacos ? "macos" : "linux";
+    const auto platform = args.toMacos ? "macos" : "linux";
     std::ostringstream json;
     json.imbue(std::locale::classic());
     json << "{\n  \"schemaVersion\": 1,\n"
@@ -117,14 +105,11 @@ ConvertedExecutable Convert(const Cli::Args& args, const std::string& inputPath,
         input.Modules = std::move(modules.Modules);
         input.RuntimeDirectories = modules.RuntimeDirectories;
     }
-    const auto iconPath = Io::NativePath(args.inputPath).parent_path() / "sce_sys" / "icon0.png";
-    if (args.toWindows && std::filesystem::exists(iconPath)) input.Icon = fileReader.Read(Io::Utf8Path(iconPath));
     Relinker::ConversionOptions options;
-    options.Target = args.toWindows ? Relinker::TargetSystem::Windows : args.toMacos ? Relinker::TargetSystem::MacOs : Relinker::TargetSystem::Linux;
+    options.Target = args.toMacos ? Relinker::TargetSystem::MacOs : Relinker::TargetSystem::Linux;
     options.ToIntel = args.toIntel;
     options.ToRosetta = args.toRosetta;
     options.ToAvx = args.toAvx;
-    options.FrameRedZone = args.frameRedZone;
     options.SkipSyscallCheck = args.skipSyscallCheck;
     options.TrapSdkSyscallStubs = args.trapSdkSyscallStubs;
     options.FunctionSymbolRoots = args.functionSymbolRoots;
@@ -132,10 +117,7 @@ ConvertedExecutable Convert(const Cli::Args& args, const std::string& inputPath,
     options.LazyBinding = args.lazyBinding;
     options.OmitUnavailableDependencies = args.omitUnavailableDependencies;
     options.RunPath = args.runPath;
-    options.WindowsGui = args.windowsGui;
     options.TraceImports = args.traceImports;
-    options.WindowsFixedBase = mainExecutable ? args.windowsFixedBase : std::nullopt;
-    options.WindowsDiagnostics = args.windowsDiagnostics && mainExecutable;
     options.LinuxFixedBase = args.linuxFixedBase;
     options.MacosFixedBase = args.macosFixedBase;
     options.ExcludedModules = args.excludedSceModules;
@@ -146,8 +128,8 @@ ConvertedExecutable Convert(const Cli::Args& args, const std::string& inputPath,
     progress.IncludeFile(Io::Utf8Path(input.OutputPath));
     for (const auto& module : input.Modules) progress.IncludeFile(Io::Utf8Path(module.Path));
     auto converted = Relinker::Conversion(progress).Convert(std::move(input), options);
-    if (!args.skipSceModule) Cli::ReportUnconvertedNeeded(modules, converted.Analysis.DynamicSection.NeededLibraries, args.toWindows, std::cout);
-    return {inputPath, absPath, std::move(converted.Analysis), std::move(converted.Modules), std::move(converted.Executable), std::move(converted.WindowsDiagnostics), std::move(converted.AppliedPatches), converted.LinuxBase};
+    if (!args.skipSceModule) Cli::ReportUnconvertedNeeded(modules, converted.Analysis.DynamicSection.NeededLibraries, std::cout);
+    return {inputPath, absPath, std::move(converted.Analysis), std::move(converted.Modules), std::move(converted.Executable), std::move(converted.AppliedPatches), converted.LinuxBase};
 }
 
 class OutputIdentityDirectory {
@@ -199,23 +181,6 @@ bool SameOutputDestination(const std::filesystem::path& first, const std::filesy
     if (firstPath == secondPath) return true;
     if (std::filesystem::exists(first) && std::filesystem::exists(second)) return SameOutputFile(first, second);
     if (!probeAliases) return false;
-#ifdef _WIN32
-    const auto firstName = firstPath.filename().native();
-    const auto secondName = secondPath.filename().native();
-    const auto comparison = CompareStringOrdinal(firstName.c_str(), -1, secondName.c_str(), -1, TRUE);
-    if (comparison == 0) throw Domain::RelinkerException("Cannot compare output filenames");
-    if (comparison == CSTR_EQUAL && std::filesystem::exists(firstPath.parent_path()) &&
-        std::filesystem::exists(secondPath.parent_path()) && std::filesystem::equivalent(firstPath.parent_path(), secondPath.parent_path())) {
-        OutputIdentityDirectory probe(firstPath.parent_path());
-        auto alternateName = Io::Utf8Path(probe.GetDirectory().filename());
-        for (auto& character : alternateName)
-            if (character >= 'a' && character <= 'z') character = static_cast<char>(character - ('a' - 'A'));
-        const auto alternate = firstPath.parent_path() / Io::NativePath(alternateName);
-        const bool same = std::filesystem::exists(alternate) && std::filesystem::equivalent(probe.GetDirectory(), alternate);
-        probe.Remove();
-        return same;
-    }
-#else
     if (std::filesystem::exists(firstPath.parent_path()) && std::filesystem::exists(secondPath.parent_path()) &&
         std::filesystem::equivalent(firstPath.parent_path(), secondPath.parent_path())) {
         OutputIdentityDirectory probe(firstPath.parent_path());
@@ -227,7 +192,6 @@ bool SameOutputDestination(const std::filesystem::path& first, const std::filesy
         probe.Remove();
         return same;
     }
-#endif
     return false;
 }
 
@@ -357,9 +321,6 @@ int Run(const int argc, char* argv[]) {
     Cli::ConsoleProgress progress(std::cout);
     try {
         if (!args.verifyPatchesPath.empty()) return RunVerifyPatches(args);
-        auto extension = Io::Utf8Path(Io::NativePath(args.outputPath).extension());
-        for (auto& character : extension) if (character >= 'A' && character <= 'Z') character = static_cast<char>(character + ('a' - 'A'));
-        if (!args.toWindows && !args.toMacos && extension == ".exe") std::cerr << "WARNING: Output filename ends with .exe, but --windows was not specified. The output will be a Linux ELF executable.\n";
         Io::FileWriter fileWriter;
 
         if (std::filesystem::exists(Io::NativePath(args.inputPath)) && std::filesystem::exists(Io::NativePath(args.outputPath)) && SameOutputFile(Io::NativePath(args.inputPath), Io::NativePath(args.outputPath)))
@@ -367,13 +328,7 @@ int Run(const int argc, char* argv[]) {
         if (Io::NativePath(args.outputPath).filename().empty() || std::filesystem::is_directory(Io::NativePath(args.outputPath)))
             throw Domain::RelinkerException("Executable output is a directory: " + args.outputPath);
         const auto requestedOutput = Io::NativePath(args.outputPath);
-#ifdef _WIN32
-        const auto& nativeOutput = requestedOutput.native();
-        const bool extendedOutput = nativeOutput.starts_with(L"\\\\?\\") || nativeOutput.starts_with(L"\\\\.\\");
-#else
-        const bool extendedOutput = false;
-#endif
-        const std::string absPath = Io::Utf8Path(extendedOutput ? requestedOutput : std::filesystem::absolute(requestedOutput));
+        const std::string absPath = Io::Utf8Path(std::filesystem::absolute(requestedOutput));
 
         struct ExtraExecutable {
             std::string Argument;
@@ -382,7 +337,6 @@ int Run(const int argc, char* argv[]) {
             std::filesystem::path Output;
         };
         std::vector<ExtraExecutable> extraExecutables;
-        const auto outputDirectory = Io::NativePath(absPath).parent_path();
         const auto moduleRoot = args.executables.empty() ? std::filesystem::path() : std::filesystem::absolute(Io::NativePath(args.sceModulePath)).lexically_normal();
         const auto moduleDirectories = ModuleDirectories(args, moduleRoot);
         for (const auto& executable : args.executables) {
@@ -439,9 +393,9 @@ int Run(const int argc, char* argv[]) {
 
         const Elfpatcher::Linux::LinuxDesktopEntryWriter desktopEntryWriter;
         const auto metadataRoot = Io::NativePath(args.inputPath).parent_path() / "sce_sys";
-        const auto desktopEntry = args.toWindows || args.toMacos ? std::nullopt : desktopEntryWriter.Prepare(metadataRoot, Io::NativePath(absPath));
+        const auto desktopEntry = args.toMacos ? std::nullopt : desktopEntryWriter.Prepare(metadataRoot, Io::NativePath(absPath));
         std::vector<std::filesystem::path> metadataInputs;
-        if (args.toWindows || desktopEntry) metadataInputs.push_back(metadataRoot / "icon0.png");
+        if (desktopEntry) metadataInputs.push_back(metadataRoot / "icon0.png");
         if (desktopEntry) metadataInputs.push_back(metadataRoot / "param.json");
 
         const auto checkOutputInputs = [&](const std::filesystem::path& path, const char* kind) {
@@ -465,8 +419,6 @@ int Run(const int argc, char* argv[]) {
             checkOutputInputs(desktopEntry->IconPath, "Icon");
             checkOutputInputs(desktopEntry->EntryPath, "Desktop entry");
         }
-        const auto windowsDiagnosticsPath = Io::NativePath(absPath).parent_path() / "windows-diagnostics-imports.txt";
-        if (args.windowsDiagnostics) checkOutputInputs(windowsDiagnosticsPath, "Windows import diagnostics");
 
         std::vector<std::filesystem::path> registryPaths;
         std::vector<std::filesystem::path> neededPaths;
@@ -513,7 +465,6 @@ int Run(const int argc, char* argv[]) {
             outputPaths.push_back(desktopEntry->IconPath);
             outputPaths.push_back(desktopEntry->EntryPath);
         }
-        if (args.windowsDiagnostics) outputPaths.push_back(windowsDiagnosticsPath);
         std::vector<std::filesystem::path> canonicalOutputPaths(outputPaths.size());
         for (std::size_t index = 0; index < outputPaths.size(); ++index) {
             if (!args.dryRun && std::filesystem::is_fifo(outputPaths[index]))
@@ -540,7 +491,6 @@ int Run(const int argc, char* argv[]) {
                     kinds.emplace(desktopEntry->IconPath, "desktop-icon");
                     kinds.emplace(desktopEntry->EntryPath, "desktop-entry");
                 }
-                if (args.windowsDiagnostics) kinds.emplace(windowsDiagnosticsPath, "windows-diagnostics");
                 conversionOutput.WriteJson(DryRunJson(args, executables, outputPaths, kinds));
                 return 0;
             }
@@ -553,10 +503,6 @@ int Run(const int argc, char* argv[]) {
             return 0;
         }
 
-        if (args.windowsDiagnostics) {
-            if (!guestArtifacts.empty()) std::filesystem::create_directories(outputDirectory);
-            fileWriter.Write(Io::Utf8Path(windowsDiagnosticsPath), executables.front().Diagnostics);
-        }
         const auto outputCount = guestArtifacts.size() + executables.size();
         progress.Report({Domain::ProgressStage::Write, absPath, 0, outputCount});
         std::size_t written = 0;
@@ -567,11 +513,9 @@ int Run(const int argc, char* argv[]) {
         }
         for (const auto& executable : executables) {
             fileWriter.Write(executable.OutputPath, executable.Bytes);
-            if (!args.toWindows) {
-                std::error_code error;
-                std::filesystem::permissions(Io::NativePath(executable.OutputPath), std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec, std::filesystem::perm_options::add, error);
-                if (error) throw Domain::RelinkerException("Cannot make the output executable: " + executable.OutputPath + " (" + error.message() + ")");
-            }
+            std::error_code error;
+            std::filesystem::permissions(Io::NativePath(executable.OutputPath), std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec, std::filesystem::perm_options::add, error);
+            if (error) throw Domain::RelinkerException("Cannot make the output executable: " + executable.OutputPath + " (" + error.message() + ")");
             progress.Report({Domain::ProgressStage::Write, absPath, ++written, outputCount});
         }
         for (std::size_t index = 0; index < registryContents.size(); ++index) {
@@ -597,11 +541,11 @@ int Run(const int argc, char* argv[]) {
             std::replace(relative.begin(), relative.end(), '\\', '/');
             modulePaths.push_back(std::move(relative));
         }
-        const bool includeBundledLibraries = Cli::RuntimeLayout::IncludesBundledLibraries(args.runPath, args.toWindows);
+        const bool includeBundledLibraries = Cli::RuntimeLayout::IncludesBundledLibraries(args.runPath);
         Cli::RuntimeLayout::Print(std::cout, Io::Utf8Path(Io::NativePath(absPath).filename()), modulePaths, extraPaths, includeBundledLibraries);
         if (args.runPath != "$ORIGIN/libs") std::cout << "Custom library search path (--rpath): " << args.runPath << '\n';
 
-        if (args.autorun) return Cli::Autorun(absPath, args.toWindows);
+        if (args.autorun) return Cli::Autorun(absPath);
 
     } catch (const Domain::RelinkerException& e) {
         progress.Finish();
@@ -625,44 +569,8 @@ int Run(const int argc, char* argv[]) {
     return 0;
 }
 
-#ifdef _WIN32
-
-std::string Utf8Argument(const wchar_t* argument) {
-    const std::size_t argumentSize = std::wcslen(argument);
-    if (argumentSize == 0) return {};
-    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argument, static_cast<int>(argumentSize), nullptr, 0, nullptr, nullptr);
-    if (size <= 0) throw std::runtime_error("Cannot encode the command line as UTF-8");
-    std::string utf8(static_cast<std::size_t>(size), '\0');
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argument, static_cast<int>(argumentSize), utf8.data(), size, nullptr, nullptr) != size)
-        throw std::runtime_error("Cannot encode the command line as UTF-8");
-    return utf8;
-}
-
-}
-
-int wmain(const int argc, wchar_t* argv[]) {
-    try {
-        std::vector<std::string> arguments;
-        arguments.reserve(static_cast<std::size_t>(argc));
-        arguments.emplace_back();
-        for (int index = 1; index < argc; ++index) arguments.push_back(Utf8Argument(argv[index]));
-        std::vector<char*> pointers;
-        pointers.reserve(arguments.size() + 1);
-        for (auto& argument : arguments) pointers.push_back(argument.data());
-        pointers.push_back(nullptr);
-        return Run(static_cast<int>(arguments.size()), pointers.data());
-    } catch (const std::exception& error) {
-        std::cerr << "FAIL: " << error.what() << "\n";
-        return 1;
-    }
-}
-
-#else
-
 }
 
 int main(const int argc, char* argv[]) {
     return Run(argc, argv);
 }
-
-#endif

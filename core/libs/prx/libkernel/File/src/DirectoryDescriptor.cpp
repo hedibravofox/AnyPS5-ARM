@@ -22,19 +22,11 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include "prx/libc/include/FileStream.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sys/param.h>
-#endif
 #endif
 #ifdef __APPLE__
 #include <sys/param.h>
@@ -43,16 +35,9 @@
 namespace {
 
 std::filesystem::path HostPath(const std::filesystem::path& path) {
-#ifdef _WIN32
-    std::error_code error;
-    auto verbatim = NativeVerbatimPath_nid_no_patch(path, error);
-    return error ? path : verbatim;
-#else
     return path;
-#endif
 }
 
-#ifndef _WIN32
 std::filesystem::path HostDescriptorTarget(int fd, std::error_code& error) {
 #ifdef __APPLE__
     char buffer[MAXPATHLEN];
@@ -65,7 +50,6 @@ std::filesystem::path HostDescriptorTarget(int fd, std::error_code& error) {
     return std::filesystem::read_symlink(std::filesystem::path("/proc/self/fd") / std::to_string(fd), error);
 #endif
 }
-#endif
 
 constexpr std::uint8_t GuestUnknownType = 0;
 constexpr std::uint8_t GuestDirectoryType = 4;
@@ -98,10 +82,6 @@ std::map<int, std::shared_ptr<DirectoryState>> g_directories;
 std::atomic<std::size_t> g_directoryCount{0};
 
 int DirectoryError(const std::error_code& code) {
-#ifdef _WIN32
-    if (code.category() == std::system_category())
-        return FilesystemError(std::error_code(WindowsOpenError_nid_no_patch(static_cast<unsigned long>(code.value())), std::generic_category()));
-#endif
     return FilesystemError(code);
 }
 
@@ -112,7 +92,6 @@ std::shared_ptr<DirectoryState> Find(int fd) {
     return found == g_directories.end() ? nullptr : found->second;
 }
 
-#ifndef _WIN32
 std::uint8_t DirectoryEntryType(const std::filesystem::file_status& status) {
     switch (status.type()) {
     case std::filesystem::file_type::regular: return GuestRegularType;
@@ -125,79 +104,6 @@ std::uint8_t DirectoryEntryType(const std::filesystem::file_status& status) {
     default: return 0;
     }
 }
-#else
-bool InsideApp0(const std::filesystem::path& directory) {
-    const auto root = HostPath(ResolveDiskPath_nid_no_patch("/app0"));
-    const auto handle = CreateFileW(root.c_str(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
-    const int descriptor = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(handle), _O_RDONLY | _O_BINARY);
-    if (descriptor < 0) {
-        CloseHandle(handle);
-        return false;
-    }
-    const auto app0 = File::WindowsDescriptorPath_nid_no_patch(descriptor);
-    ::_close(descriptor);
-    if (!app0) return false;
-    auto entry = directory.begin();
-    for (const auto& component : *app0) {
-        if (entry == directory.end()) return false;
-        const auto& left = entry->native();
-        const auto& right = component.native();
-        if (CompareStringOrdinal(left.c_str(), static_cast<int>(left.size()),
-                right.c_str(), static_cast<int>(right.size()), TRUE) != CSTR_EQUAL) return false;
-        ++entry;
-    }
-    return true;
-}
-
-std::vector<std::filesystem::path> ListDirectoryEntries(const std::filesystem::path& directory) {
-    std::vector<std::filesystem::path> entries;
-    WIN32_FIND_DATAW data{};
-    const auto pattern = HostPath(directory / L"*");
-    const HANDLE find = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
-    if (find == INVALID_HANDLE_VALUE) {
-        const DWORD code = GetLastError();
-        if (code == ERROR_FILE_NOT_FOUND) return entries;
-        throw std::system_error(static_cast<int>(code), std::system_category(), "read directory descriptor");
-    }
-    try {
-        do {
-            const std::wstring_view name(data.cFileName);
-            if (name == L"." || name == L"..") continue;
-            entries.push_back(HostPath(directory / data.cFileName));
-        } while (FindNextFileW(find, &data));
-        const DWORD code = GetLastError();
-        if (code != ERROR_NO_MORE_FILES) throw std::system_error(static_cast<int>(code), std::system_category(), "read directory descriptor");
-    } catch (...) {
-        FindClose(find);
-        throw;
-    }
-    FindClose(find);
-    return entries;
-}
-
-std::uint8_t EntryType(const std::filesystem::path& path, bool followLinks) {
-    FileStat status{};
-    if (!File::FillLinkStat(path, &status))
-        return GuestUnknownType;
-    if (followLinks && (status.st_mode & 0170000) == 0120000) {
-        FileStat target{};
-        const int savedErrno = errno;
-        const bool found = File::TryFillFileStat(path, &target);
-        errno = savedErrno;
-        if (found && ((target.st_mode & 0170000) == 0040000 || (target.st_mode & 0170000) == 0100000))
-            status = target;
-    }
-    switch (status.st_mode & 0170000) {
-        case 0040000: return GuestDirectoryType;
-        case 0100000: return GuestRegularType;
-        case 0120000: return GuestSymbolicLinkType;
-        default: NotImplemented_nid_no_patch("getdents of a Windows file type other than a directory, regular file or symbolic link");
-    }
-}
-#endif
 
 void Add(DirectoryState& state, const std::string& name, std::uint64_t fileNumber, std::uint8_t type) {
     if (name.size() > 255) throw DirectoryEntryNameTooLong();
@@ -234,21 +140,6 @@ void Load(DirectoryState& state, int fd) {
     Add(state, "..", parentNumber, GuestDirectoryType);
     if (hasHostDirectory) {
         std::error_code error;
-#ifdef _WIN32
-        const int savedErrno = errno;
-        const bool followLinks = InsideApp0(directoryPath);
-        errno = savedErrno;
-        for (const auto& entryPath : ListDirectoryEntries(hostPath)) {
-            const auto utf8Name = entryPath.filename().u8string();
-            const std::string name(reinterpret_cast<const char*>(utf8Name.data()), utf8Name.size());
-            FileStat entryStatus{};
-            if (!File::FillLinkStat(entryPath, &entryStatus)) {
-                if (errno == ENOENT) continue;
-                throw std::system_error(errno, std::generic_category(), "stat directory entry");
-            }
-            Add(state, name, static_cast<std::uint64_t>(entryStatus.st_ino), EntryType(entryPath, followLinks));
-        }
-#else
         for (std::filesystem::directory_iterator it(directoryPath, error), end; it != end; it.increment(error)) {
             if (error) throw std::system_error(error, "read directory descriptor");
             const auto utf8Name = it->path().filename().u8string();
@@ -262,7 +153,6 @@ void Load(DirectoryState& state, int fd) {
             if (error) throw std::system_error(error, "stat directory entry");
         }
         if (error) throw std::system_error(error, "read directory descriptor");
-#endif
     }
     if (hasArchiveDirectory) {
         std::vector<std::string> hostNames;
@@ -275,46 +165,11 @@ void Load(DirectoryState& state, int fd) {
     state.loaded = true;
 }
 
-#ifdef _WIN32
-int OpenPlaceholder(const std::filesystem::path& path) {
-    std::error_code error;
-    const auto verbatimPath = NativeVerbatimPath_nid_no_patch(path, error, WindowsMaxDirectoryPathLength);
-    const auto& openPath = error ? path : verbatimPath;
-    if (std::filesystem::is_directory(openPath, error)) {
-        SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-        const auto handle = CreateFileW(openPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            &security, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        if (handle == INVALID_HANDLE_VALUE) {
-            errno = WindowsOpenError_nid_no_patch(GetLastError());
-            return -1;
-        }
-        const int fd = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(handle), _O_RDONLY | _O_BINARY);
-        if (fd < 0) CloseHandle(handle);
-        return fd;
-    }
-    return ::_open("NUL", _O_RDONLY | _O_BINARY);
-}
-#else
 int OpenPlaceholder(const std::filesystem::path& path) {
     if (AppArchiveHasDirectory_nid_no_patch(path)) return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
     return ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
-#endif
 
-#ifdef _WIN32
-int OpenStreamDirectory(const wchar_t* path) {
-    return File::OpenDirectoryDescriptor(path);
-}
-
-struct StreamRegistration {
-    StreamRegistration() { LibcRegisterDirectoryStreams_nid_no_patch(&OpenStreamDirectory, &File::ForgetDirectoryDescriptor, &File::DuplicateDirectoryDescriptor); }
-    ~StreamRegistration() { LibcRegisterDirectoryStreams_nid_no_patch(nullptr, nullptr, nullptr); }
-    StreamRegistration(const StreamRegistration&) = delete;
-    StreamRegistration& operator=(const StreamRegistration&) = delete;
-};
-
-const StreamRegistration g_streamRegistration;
-#endif
 
 }
 
@@ -328,11 +183,7 @@ int OpenDirectoryDescriptor(const std::filesystem::path& path) {
     AppArchiveNode archiveNode{};
     const bool archiveDirectory = AppArchiveLookup_nid_no_patch(path, &archiveNode) && archiveNode.Directory;
     state->virtualNamespace = archiveDirectory;
-#ifdef _WIN32
-    state->nativeBacked = hostDirectory;
-#else
     state->nativeBacked = hostDirectory && !AppArchiveHasDirectory_nid_no_patch(path);
-#endif
     const int fd = OpenPlaceholder(path);
     if (fd < 0) return -1;
     try {
@@ -340,11 +191,7 @@ int OpenDirectoryDescriptor(const std::filesystem::path& path) {
         g_directories[fd] = state;
         g_directoryCount.store(g_directories.size(), std::memory_order_relaxed);
     } catch (...) {
-#ifdef _WIN32
-        ::_close(fd);
-#else
         ::close(fd);
-#endif
         throw;
     }
     return fd;
@@ -376,9 +223,7 @@ static std::optional<std::filesystem::path> HostDescriptorPath(int fd) {
 std::optional<std::filesystem::path> DirectoryDescriptorPath(int fd) {
     if (const auto state = Find(fd)) {
         if (!state->nativeBacked) return state->path;
-#ifdef _WIN32
-        return WindowsDescriptorPath_nid_no_patch(fd);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         if (fd < 0) return std::nullopt;
         return HostDescriptorPath(fd);
 #else
@@ -389,9 +234,7 @@ std::optional<std::filesystem::path> DirectoryDescriptorPath(int fd) {
         return target;
 #endif
     }
-#ifdef _WIN32
-    return std::nullopt;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     if (fd < 0) return std::nullopt;
     std::error_code error;
     auto target = HostDescriptorPath(fd);
@@ -513,11 +356,7 @@ extern "C" const char* GetDirectoryDescriptorPath_nid_no_patch(int fd, int* erro
     }
     const auto directory = File::DirectoryDescriptorPath(fd);
     if (!directory) {
-#ifdef _WIN32
-        *error = File::IsDirectoryDescriptor(fd) ? errno : ENOTDIR;
-#else
         *error = ENOTDIR;
-#endif
         return nullptr;
     }
     struct PathTag {};

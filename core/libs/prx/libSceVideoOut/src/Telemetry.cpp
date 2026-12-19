@@ -13,11 +13,7 @@
 #include <string_view>
 #include <utility>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 #include "prx/libSceAgcDriver/TraceRevision.hpp"
 
@@ -35,23 +31,12 @@ std::int64_t steadyNanos() {
 }
 
 std::string configuredDirectory() {
-#ifdef _WIN32
-    const wchar_t* configured = _wgetenv(L"APS5_VIDEOOUT_TELEMETRY_DIR");
-    if (configured == nullptr) return {};
-    const auto text = std::filesystem::path(configured).u8string();
-    return std::string(reinterpret_cast<const char*>(text.data()), text.size());
-#else
     const char* configured = std::getenv("APS5_VIDEOOUT_TELEMETRY_DIR");
     return configured != nullptr ? configured : std::string();
-#endif
 }
 
 std::int64_t processId() {
-#ifdef _WIN32
-    return static_cast<std::int64_t>(::GetCurrentProcessId());
-#else
     return static_cast<std::int64_t>(::getpid());
-#endif
 }
 
 std::string head(std::int64_t timeNanos, const char* event) {

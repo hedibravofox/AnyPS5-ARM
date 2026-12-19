@@ -12,17 +12,9 @@
 #include <vector>
 #include <span>
 #include <string_view>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <process.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -33,22 +25,14 @@ void Require(bool condition, const std::string& message) {
 }
 
 void* Load(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto* module = reinterpret_cast<void*>(LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
-#else
     auto* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr, "cannot load GNM provider " + path.string());
     return module;
 }
 
 void* Symbol(void* module, const char* name) {
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name));
-#else
     auto* address = dlsym(module, name);
-#endif
     Require(address != nullptr, std::string("GNM provider is missing ") + name);
     return address;
 }
@@ -101,11 +85,7 @@ void WriteSfo(const std::filesystem::path& directory, bool neo) {
 class Fixture {
 public:
     explicit Fixture(const std::string& mode) : previous(std::filesystem::current_path()) {
-#ifdef _WIN32
-        const auto pid = _getpid();
-#else
         const auto pid = getpid();
-#endif
         root = std::filesystem::temp_directory_path() / ("gnm_draw_" + std::to_string(pid));
         const auto metadata = root / "app0" / "sce_sys";
         std::filesystem::create_directories(metadata);
@@ -221,27 +201,14 @@ void CheckUnwritable(const Writers& writer) {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size * 2u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        DWORD previous = 0;
-        Require(base != nullptr && VirtualProtect(base + size, size, PAGE_NOACCESS, &previous) != 0, "cannot map a guarded draw page");
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* const mapped = mmap(nullptr, size * 2u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "cannot map a guarded draw page");
         base = static_cast<std::uint8_t*>(mapped);
         Require(mprotect(base + size, size, PROT_NONE) == 0, "cannot guard a draw page");
-#endif
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size * 2u);
-#endif
     }
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;

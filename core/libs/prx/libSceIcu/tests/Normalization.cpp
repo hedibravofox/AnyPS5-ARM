@@ -6,18 +6,8 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -93,30 +83,16 @@ void TestInstances() {
 }
 
 char* GuardedPage(std::size_t& pageSize) {
-#ifdef _WIN32
-    SYSTEM_INFO info {};
-    GetSystemInfo(&info);
-    pageSize = info.dwPageSize;
-    auto* base = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Expect(base != nullptr, "guarded page allocation");
-    DWORD previous {};
-    Expect(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "guard page protection");
-#else
     pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapped = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Expect(mapped != MAP_FAILED, "guarded page allocation");
     auto* base = static_cast<char*>(mapped);
     Expect(mprotect(base + pageSize, pageSize, PROT_NONE) == 0, "guard page protection");
-#endif
     return base + pageSize;
 }
 
 void ReleasePage(char* end, std::size_t pageSize) {
-#ifdef _WIN32
-    VirtualFree(end - pageSize, 0, MEM_RELEASE);
-#else
     munmap(end - pageSize, pageSize * 2);
-#endif
 }
 
 void TestGuestName() {

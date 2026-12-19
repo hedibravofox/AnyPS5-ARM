@@ -11,7 +11,6 @@
 #include <string_view>
 #include <thread>
 
-#ifndef _WIN32
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
@@ -33,13 +32,11 @@ void operator delete(void* memory) noexcept {
 void operator delete(void* memory, std::size_t) noexcept {
     std::free(memory);
 }
-#endif
 
 void Check(bool condition) {
     if (!condition) throw std::runtime_error("input command assertion failed");
 }
 
-#ifndef _WIN32
 void CheckReadAllocationFailure(const std::filesystem::path& path) {
     std::ofstream(path) << "1 0 300\n";
     Pad::InputCommandFile input(path);
@@ -62,7 +59,6 @@ void CheckReadAllocationFailure(const std::filesystem::path& path) {
         throw std::runtime_error("command file descriptor leaked after buffering threw");
     Check(input.Buttons(100000) == 16384);
 }
-#endif
 
 int main() {
     const auto path = std::filesystem::temp_directory_path() /
@@ -70,21 +66,6 @@ int main() {
     const auto write = [&](const std::string& text) { std::ofstream(path) << text; };
     try {
         write("1 16384 300\n");
-#ifdef _WIN32
-        {
-            std::FILE* reader = Pad::Detail::OpenInputCommandFile(path);
-            Check(reader != nullptr);
-            auto replacement = path;
-            replacement += L".next";
-            std::ofstream(replacement) << "2 8 300\n";
-            Check(::ReplaceFileW(path.c_str(), replacement.c_str(), nullptr, 0, nullptr, nullptr) != 0);
-            char old[16]{};
-            Check(std::fgets(old, sizeof(old), reader) != nullptr);
-            Check(std::string_view(old).starts_with("1 16384 300"));
-            Check(std::fclose(reader) == 0);
-            write("1 16384 300\n");
-        }
-#endif
         Pad::InputCommandFile input(path);
         Check(input.Buttons(0) == 0);
         write("APS5_PAD_TIMELINE 1 2 3\n200 100 18432\n500 200 16\n800 100 0\n");
@@ -180,9 +161,6 @@ int main() {
         write("APS5_PAD_TIMELINE 1 17 1\n0 100 8388608\n");
         Check(sticks.Poll(1500000) == Pad::InputCommandFile::Input{});
         std::string terminators(1, '\0');
-#ifdef _WIN32
-        terminators.push_back('\x1a');
-#endif
         for (const auto& pulse : {std::string("2000 16384 300"),
                                   std::string("2000 0 300 0 255 128 128"),
                                   std::string("2000 0 300 touch(100,200,3,1)")}) {
@@ -265,9 +243,7 @@ int main() {
             Check(queue.Read(1) == std::array<std::uint8_t, 2>{22, 66});
             Check(queue.Read(capacity) == std::array<std::uint8_t, 2>{33, 77});
         }
-#ifndef _WIN32
         CheckReadAllocationFailure(path);
-#endif
         std::filesystem::remove(path);
         std::cout << "Controller timeline runtime cases passed\n";
         return 0;

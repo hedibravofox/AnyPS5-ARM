@@ -8,7 +8,7 @@ import tempfile
 
 from test_guest_module_args import ARGS, ARGP, args_module
 from test_guest_symbol_names import dynamic_tags
-from test_windows_import_modules import executable
+from guest_import_fixtures import executable
 
 
 def fini_module(with_init):

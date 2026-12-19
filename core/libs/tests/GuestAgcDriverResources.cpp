@@ -23,15 +23,8 @@ int APS5_VABI sceAgcDriverRequestCaptureStart(const char*);
 int APS5_VABI sceAgcDriverRequestCaptureStop(void);
 int APS5_VABI sceAgcDriverTriggerCapture(void);
 }
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static constexpr int Unavailable = static_cast<int>(0x8A6C9018);
 static void Require(bool value) { if (!value) std::abort(); }
@@ -67,36 +60,19 @@ static void CheckRegistrationLifecycle() {
     Require(sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(reinterpret_cast<std::uint64_t*>(unaligned.data() + 1)) == RegistrationUnavailable);
     Require(unaligned.front() == 0xa5 && unaligned.back() == 0xa5 && errno == 71);
     for (std::size_t index = 1; index != 9; ++index) Require(unaligned[index] == 0);
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     const long size = sysconf(_SC_PAGESIZE);
     Require(size > 0);
     const std::size_t pageSize = static_cast<std::size_t>(size);
     void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     std::memcpy(page, &Sentinel, sizeof(Sentinel));
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
     errno = 71;
     Require(sceAgcDriverQueryResourceRegistrationUserMemoryRequirements(static_cast<std::uint64_t*>(page)) == InvalidOutput);
     std::uint64_t unchanged = 0;
     std::memcpy(&unchanged, page, sizeof(unchanged));
     Require(unchanged == Sentinel && errno == 71);
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, pageSize) == 0);
-#endif
 }
 
 int main() {

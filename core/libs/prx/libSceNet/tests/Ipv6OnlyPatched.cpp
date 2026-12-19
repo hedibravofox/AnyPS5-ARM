@@ -7,11 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <source_location>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (value) return;
@@ -22,11 +18,7 @@ static void Require(bool value, std::source_location location = std::source_loca
 template<typename TFunction>
 static TFunction Function(void* module, const char* name) {
     const auto symbol = Nid::ComputeNid(name, "libSceNet");
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), symbol.c_str()));
-#else
     auto* address = dlsym(module, symbol.c_str());
-#endif
     if (!address) std::fprintf(stderr, "Missing patched function %s (%s)\n", name, symbol.c_str());
     Require(address != nullptr);
     return reinterpret_cast<TFunction>(address);
@@ -35,14 +27,8 @@ static TFunction Function(void* module, const char* name) {
 int main(int argc, char** argv) {
     Require(argc == 2);
     const auto path = std::filesystem::absolute(argv[1]) / "libSceNet.prx";
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS);
-    auto* module = static_cast<void*>(LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
-    if (!module) std::fprintf(stderr, "libSceNet.prx: LoadLibraryEx failed with error %lu\n", GetLastError());
-#else
     auto* module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "libSceNet.prx: %s\n", dlerror());
-#endif
     Require(module != nullptr);
     const auto socket = Function<decltype(&sceNetSocket)>(module, "sceNetSocket");
     const auto set = Function<decltype(&sceNetSetsockopt)>(module, "sceNetSetsockopt");

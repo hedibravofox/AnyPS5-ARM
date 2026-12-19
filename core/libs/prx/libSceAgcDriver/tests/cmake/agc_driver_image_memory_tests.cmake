@@ -14,16 +14,8 @@ if(BUILD_TESTING)
                             $<TARGET_FILE:agc_driver_image_memory_tests> ${skip_args})
                     set_tests_properties(agc_driver_image_memory_dedicated_${mode}_${teardown}_skip PROPERTIES
                             ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_IMAGE_SLABS=1" SKIP_RETURN_CODE 77 TIMEOUT 30)
-                    if(WIN32)
-                        set_tests_properties(agc_driver_image_memory_dedicated_${mode}_${teardown}_skip PROPERTIES ENVIRONMENT_MODIFICATION
-                                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-                    endif()
                 endforeach()
             endforeach()
-        endif()
-        if(WIN32)
-            set_tests_properties(agc_driver_image_memory_hooks PROPERTIES ENVIRONMENT_MODIFICATION
-                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
         endif()
     endif()
     set_tests_properties(agc_driver_image_memory PROPERTIES TIMEOUT 30)
@@ -36,10 +28,6 @@ if(BUILD_TESTING)
         else()
             set_property(TEST agc_driver_image_memory_no_${pool}_pool APPEND PROPERTY ENVIRONMENT "APS5_IMAGE_POOL_MIB=0")
         endif()
-        if(WIN32)
-            set_tests_properties(agc_driver_image_memory_no_${pool}_pool PROPERTIES ENVIRONMENT_MODIFICATION
-                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endif()
     endforeach()
     add_test(NAME agc_driver_image_memory_no_slabs COMMAND agc_driver_image_memory_tests --no-sharing-check)
     set_tests_properties(agc_driver_image_memory_no_slabs PROPERTIES
@@ -51,9 +39,4 @@ if(BUILD_TESTING)
             ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77 TIMEOUT 30)
     set_property(TEST agc_driver_image_memory_no_slabs_teardown_failure APPEND PROPERTY ENVIRONMENT "APS5_NO_IMAGE_SLABS=1")
     set_property(TEST agc_driver_image_memory agc_driver_image_memory_teardown_failure APPEND PROPERTY ENVIRONMENT "APS5_IMAGE_SLABS=1")
-    if(WIN32)
-        set_tests_properties(agc_driver_image_memory_no_slabs agc_driver_image_memory_teardown_failure
-                agc_driver_image_memory_no_slabs_teardown_failure PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()

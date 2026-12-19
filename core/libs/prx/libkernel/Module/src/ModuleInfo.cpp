@@ -15,14 +15,6 @@
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
 #include "prx/libkernel/KernelErrors.hpp"
 #include "prx/libkernel/Module/EhFrame.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
-#include <filesystem>
-#else
 #include <dlfcn.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -35,7 +27,6 @@
 #include <mutex>
 #include <unistd.h>
 #include <unordered_map>
-#endif
 
 extern "C" std::int32_t ModuleIdForImage_nid_no_patch(const void* native);
 
@@ -232,7 +223,7 @@ bool SystemImage(const GuestImage& image) {
     if (!::dladdr(header, &symbol) || symbol.dli_fname == nullptr) return true;
     return !std::string_view(symbol.dli_fname).ends_with(GuestModuleSuffix);
 }
-#elif !defined(_WIN32)
+#else
 template<typename TInfo>
 struct ImageSearch {
     std::uintptr_t address;
@@ -372,149 +363,6 @@ bool SystemImage(const GuestImage& image) {
     const std::string_view path = name ? name : "";
     return !path.empty() && !path.ends_with(GuestModuleSuffix);
 }
-#else
-bool SectionNamed(const IMAGE_SECTION_HEADER& section, const char* name) {
-    return std::strncmp(reinterpret_cast<const char*>(section.Name), name, IMAGE_SIZEOF_SHORT_NAME) == 0;
-}
-
-std::int32_t SectionProtection(const IMAGE_SECTION_HEADER& section) {
-    const auto characteristics = section.Characteristics;
-    return ((characteristics & IMAGE_SCN_MEM_READ) ? ProtRead : 0) | ((characteristics & IMAGE_SCN_MEM_WRITE) ? ProtWrite : 0) | ((characteristics & IMAGE_SCN_MEM_EXECUTE) ? ProtExecute : 0);
-}
-
-std::wstring ModulePath(HMODULE module) {
-    std::wstring path(MAX_PATH, L'\0');
-    for (;;) {
-        const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-        if (length == 0) throw std::runtime_error("module info: GetModuleFileNameW failed with error " + std::to_string(GetLastError()));
-        if (length < path.size()) {
-            path.resize(length);
-            return path;
-        }
-        path.resize(path.size() * 2);
-    }
-}
-
-std::string ImageName(HMODULE module) {
-    const auto path = ModulePath(module);
-    const auto fileName = std::filesystem::path(path).filename().u8string();
-    return ModuleName(std::string(fileName.begin(), fileName.end()));
-}
-
-template<typename TInfo>
-bool Fill(std::uintptr_t address, TInfo& info) {
-    MEMORY_BASIC_INFORMATION memory{};
-    if (VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) != sizeof(memory) || memory.Type != MEM_IMAGE) return false;
-    const auto base = reinterpret_cast<std::uintptr_t>(memory.AllocationBase);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<std::uintptr_t>(dos->e_lfanew));
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
-    SetName(info, ImageName(reinterpret_cast<HMODULE>(base)));
-    const auto* sections = IMAGE_FIRST_SECTION(nt);
-    const auto sectionCount = nt->FileHeader.NumberOfSections;
-    bool relinked = false;
-    for (unsigned i = 0; i < sectionCount; ++i) relinked = relinked || SectionNamed(sections[i], ".elf0");
-    EhFrame::Tables tables;
-    const bool hasEhmeta = EhFrame::ReadEhmeta(base, *nt, Caller, tables);
-    if constexpr (Extended<TInfo>) {
-        if (hasEhmeta) {
-            info.eh_frame_hdr_addr = tables.header;
-            info.eh_frame_hdr_size = ToU32(tables.headerSize, "eh_frame_hdr size");
-            info.eh_frame_addr = tables.frames;
-            info.eh_frame_size = ToU32(tables.framesSize + TerminatorSize, "eh_frame size");
-        }
-    }
-    for (unsigned i = 0; i < sectionCount; ++i) {
-        const auto& section = sections[i];
-        const auto start = base + section.VirtualAddress;
-        if (SectionNamed(section, ".ehmeta")) continue;
-        if (SectionNamed(section, ".ehfram") && !hasEhmeta) {
-            if constexpr (Extended<TInfo>) {
-                const std::uint64_t imageSize = nt->OptionalHeader.SizeOfImage;
-                const auto contains = [&](std::uintptr_t begin, std::uint64_t size) { return begin >= base && begin - base <= imageSize && size <= imageSize - (begin - base); };
-                info.eh_frame_addr = start;
-                info.eh_frame_size = ToU32(EhFrame::FramesSize(contains, start, Caller) + TerminatorSize, "eh_frame size");
-            }
-            continue;
-        }
-        if (relinked && std::strncmp(reinterpret_cast<const char*>(section.Name), ".elf", 4) != 0) continue;
-        const auto prot = SectionProtection(section);
-        if (prot == 0 || info.segment_count >= std::size(info.segments)) continue;
-        auto& segment = info.segments[info.segment_count++];
-        segment.address = start;
-        segment.size = ToU32(section.Misc.VirtualSize, "segment size");
-        segment.prot = prot;
-    }
-    if constexpr (Extended<TInfo>) {
-        info.id = ModuleIdForImage_nid_no_patch(reinterpret_cast<const void*>(base));
-        info.ref_count = 1;
-    }
-    return true;
-}
-
-std::vector<GuestImage> GuestImages() {
-    const HANDLE process = GetCurrentProcess();
-    std::vector<HMODULE> modules(64);
-    for (;;) {
-        DWORD needed = 0;
-        const auto size = static_cast<DWORD>(modules.size() * sizeof(HMODULE));
-        if (!EnumProcessModules(process, modules.data(), size, &needed))
-            throw std::runtime_error("sceKernelGetModuleList: EnumProcessModules failed with error " + std::to_string(GetLastError()));
-        modules.resize(needed / sizeof(HMODULE));
-        if (needed <= size) break;
-    }
-    const HMODULE executable = GetModuleHandleW(nullptr);
-    constexpr std::wstring_view suffix = L".prx";
-    std::vector<GuestImage> images;
-    for (const auto module : modules) {
-        if (module != executable) {
-            const auto path = ModulePath(module);
-            if (path.size() < suffix.size() || CompareStringOrdinal(path.data() + path.size() - suffix.size(), static_cast<int>(suffix.size()), suffix.data(), static_cast<int>(suffix.size()), TRUE) != CSTR_EQUAL)
-                continue;
-        }
-        images.push_back({module, reinterpret_cast<std::uintptr_t>(module)});
-    }
-    return images;
-}
-
-std::uint64_t ImageSegmentBytes(std::uintptr_t base) {
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<std::uintptr_t>(dos->e_lfanew));
-    const auto* sections = IMAGE_FIRST_SECTION(nt);
-    const auto sectionCount = nt->FileHeader.NumberOfSections;
-    bool relinked = false;
-    for (unsigned i = 0; i < sectionCount; ++i) relinked = relinked || SectionNamed(sections[i], ".elf0");
-    std::uint64_t bytes = 0;
-    for (unsigned i = 0; i < sectionCount; ++i) {
-        const auto& section = sections[i];
-        if (SectionProtection(section) == 0 || (relinked && std::strncmp(reinterpret_cast<const char*>(section.Name), ".elf", 4) != 0)) continue;
-        bytes += PageSpan(section.VirtualAddress, section.Misc.VirtualSize);
-    }
-    return bytes;
-}
-
-std::uint64_t GuestSegmentBytes() {
-    const auto executable = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    constexpr std::wstring_view suffix = L".guest.prx";
-    std::uint64_t bytes = 0;
-    for (const auto& image : GuestImages()) {
-        if (image.address != executable) {
-            const auto path = ModulePath(reinterpret_cast<HMODULE>(image.address));
-            if (path.size() < suffix.size() || CompareStringOrdinal(path.data() + path.size() - suffix.size(), static_cast<int>(suffix.size()), suffix.data(), static_cast<int>(suffix.size()), TRUE) != CSTR_EQUAL)
-                continue;
-        }
-        bytes += ImageSegmentBytes(image.address);
-    }
-    return bytes;
-}
-
-bool SystemImage(const GuestImage& image) {
-    if (image.address == reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr))) return false;
-    constexpr std::wstring_view suffix = L".guest.prx";
-    const auto path = ModulePath(reinterpret_cast<HMODULE>(image.address));
-    return path.size() < suffix.size() || CompareStringOrdinal(path.data() + path.size() - suffix.size(), static_cast<int>(suffix.size()), suffix.data(), static_cast<int>(suffix.size()), TRUE) != CSTR_EQUAL;
-}
 #endif
 
 template<typename TInfo>
@@ -528,7 +376,7 @@ int FillModuleInfo(KernelModule handle, TInfo* info, bool titleOnly) {
         if (titleOnly && SystemImage(image)) return SCE_KERNEL_ERROR_EPERM;
         TInfo result{};
         result.st_size = sizeof(TInfo);
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
         if (!Fill(image.address, result)) return SCE_KERNEL_ERROR_ESRCH;
 #else
         ImageSearch<TInfo> search{image.address, &result, false};
@@ -571,12 +419,7 @@ int APS5_VABI sceKernelGetModuleInfoFromAddr(std::uint64_t address, int flags, M
     }
     if (!info) return SCE_KERNEL_ERROR_EFAULT;
     ModuleInfoEx result{};
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION memory{};
-    const bool found = Fill(static_cast<std::uintptr_t>(address), result) &&
-        VirtualQuery(reinterpret_cast<LPCVOID>(address), &memory, sizeof(memory)) == sizeof(memory);
-    const GuestImage image{nullptr, found ? reinterpret_cast<std::uintptr_t>(memory.AllocationBase) : 0};
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     Dl_info symbol{};
     const bool found = Fill(static_cast<std::uintptr_t>(address), result) &&
         ::dladdr(reinterpret_cast<const void*>(address), &symbol) != 0 && symbol.dli_fbase != nullptr;
@@ -631,7 +474,7 @@ std::int32_t APS5_VABI sceKernelGetLibkernelTextLocation_nid_postfix(void** addr
     const auto images = GuestImages();
     if (images.empty()) throw std::runtime_error("sceKernelGetLibkernelTextLocation: the main program is not loaded");
     ModuleInfo info{};
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     const bool found = Fill(images.front().address, info);
 #else
     ImageSearch<ModuleInfo> search{images.front().address, &info, false};

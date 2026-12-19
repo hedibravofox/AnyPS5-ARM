@@ -8,13 +8,9 @@
 #include <cstring>
 #include <exception>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value, const char* message) {
     if (value) return;
@@ -25,34 +21,17 @@ static void Require(bool value, const char* message) {
 class WorkMemory {
 public:
     explicit WorkMemory(std::size_t size) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = (size + info.dwPageSize - 1) / info.dwPageSize * info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr, "allocate work memory");
-#else
         const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         bytes = (size + page - 1) / page * page;
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != MAP_FAILED, "allocate work memory");
-#endif
         std::memset(data, 0xA5, bytes);
     }
     ~WorkMemory() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
     void Protect(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(data, bytes, readOnly ? PAGE_READONLY : PAGE_READWRITE, &previous) != 0, "protect work memory");
-#else
         Require(mprotect(data, bytes, readOnly ? PROT_READ : PROT_READ | PROT_WRITE) == 0, "protect work memory");
-#endif
     }
     void* data = nullptr;
     std::size_t bytes = 0;
@@ -78,24 +57,15 @@ static std::int32_t APS5_VABI ReadChunk(JpegDecInputChunk* chunk, void* argument
 
 template <typename T>
 static T Resolve(void* module, const char* name) {
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name));
-#else
     auto* address = dlsym(module, name);
-#endif
     Require(address != nullptr, name);
     return reinterpret_cast<T>(address);
 }
 
 int main(int argc, char** argv) {
     Require(argc == 3 || argc == 4, "module and raw/nid arguments required");
-#ifdef _WIN32
-    void* module = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    if (!module) std::fprintf(stderr, "LoadLibrary error %lu\n", GetLastError());
-#else
     void* module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "dlopen: %s\n", dlerror());
-#endif
     Require(module != nullptr, "load decoder module");
     const bool nid = std::strcmp(argv[2], "nid") == 0;
     const auto query = Resolve<decltype(&sceJpegDecQueryMemorySize)>(module, nid ? "uNAUmANZMEw" : "sceJpegDecQueryMemorySize");

@@ -1,12 +1,8 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libSceSsl/include/Ssl.hpp"
-#ifdef _WIN32
-#include <winsock2.h>
-#else
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <csignal>
-#endif
 
 #include "prx/libSceSsl/SslTypes.hpp"
 #include "SslCertificateFixture.hpp"
@@ -87,11 +83,7 @@ struct Server {
         mbedtls_ssl_conf_authmode(&config, MBEDTLS_SSL_VERIFY_NONE);
         Require(mbedtls_net_bind(&listener, "127.0.0.1", "0", MBEDTLS_NET_PROTO_TCP) == 0, "bind loopback listener");
         sockaddr_in address{};
-#ifdef _WIN32
-        int size = sizeof(address);
-#else
         socklen_t size = sizeof(address);
-#endif
         Require(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &size) == 0, "read listener port");
         port = ntohs(address.sin_port);
     }
@@ -163,9 +155,7 @@ void CheckRejectedList(const std::string& text, const char* message) {
 
 int main(int argc, char** argv) {
     Require(argc == 2, "usage: system|context|empty|blank");
-#ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
-#endif
     const std::string mode = argv[1];
     if (mode == "empty") {
         CheckRejectedList("", "an empty system CA list did not throw with its path");

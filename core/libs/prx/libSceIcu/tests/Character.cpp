@@ -1,13 +1,6 @@
 #include "prx/libSceIcu/libSceIcu.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#else
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -16,10 +9,8 @@
 #include <limits>
 #include <source_location>
 #include <stdexcept>
-#ifndef _WIN32
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -101,7 +92,6 @@ void IsoComment() {
     status = 0;
     Require(u_getISOComment_nid_postfix(0x41, nullptr, 1, &status) == 0 && status == Illegal && errno == EDOM);
 
-#ifndef _WIN32
     const auto invalid = reinterpret_cast<void*>(std::uintptr_t{0x10});
     const auto rejects = [&](auto&& call) {
         errno = EDOM;
@@ -128,7 +118,6 @@ void IsoComment() {
     rejects([&] { u_getISOComment_nid_postfix(0x41, buffer, 0, static_cast<std::int32_t*>(page)); });
     Require(buffer[0] == 'x' && *static_cast<std::int32_t*>(page) == 0);
     Require(munmap(page, static_cast<std::size_t>(pageSize)) == 0);
-#endif
 }
 
 std::uintptr_t g_expectedStatusAddress = 0;
@@ -141,16 +130,10 @@ void IsoCommentHostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 void IsoCommentHostWriteGuard() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* mapping = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(mapping != nullptr);
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED);
-#endif
     auto* base = static_cast<char*>(mapping);
     auto* status = reinterpret_cast<std::int32_t*>(base);
     auto* destination = base + 64;
@@ -171,7 +154,6 @@ void IsoCommentHostWriteGuard() {
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
     Require(threw && savedErrno == EDOM);
     Require(g_statusHostWriteHits == 1);
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping, pageSize);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), pageSize)) {
@@ -185,9 +167,6 @@ void IsoCommentHostWriteGuard() {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping, pageSize);
     }
     Require(munmap(mapping, pageSize) == 0);
-#else
-    VirtualFree(mapping, 0, MEM_RELEASE);
-#endif
 }
 
 }

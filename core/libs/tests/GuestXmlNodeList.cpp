@@ -11,12 +11,8 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -251,15 +247,6 @@ class GuardedPage {
     std::size_t size;
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        allocation = static_cast<char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(allocation != nullptr, "allocate pages");
-        DWORD previous;
-        Require(VirtualProtect(allocation + size, size, PAGE_NOACCESS, &previous) != 0, "protect page");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "page size");
         size = static_cast<std::size_t>(page);
@@ -267,16 +254,11 @@ public:
         Require(mapped != MAP_FAILED, "allocate pages");
         allocation = static_cast<char*>(mapped);
         Require(mprotect(allocation + size, size, PROT_NONE) == 0, "protect page");
-#endif
         char value = 0;
         Require(!GuestCopyIn_nid_no_patch(&value, allocation + size, 1), "the guard page is unreadable");
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(allocation, 0, MEM_RELEASE);
-#else
         munmap(allocation, size * 2);
-#endif
     }
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;

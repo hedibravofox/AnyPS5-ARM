@@ -18,19 +18,11 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -65,30 +57,17 @@ template <typename T>
 class MappedObject {
 public:
     MappedObject() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size_ = ((sizeof(T) + page - 1) / page) * page;
-        base_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base_ != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size_ = ((sizeof(T) + page - 1) / page) * page;
         base_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base_ != MAP_FAILED);
-#endif
         new (base_) T{};
     }
     ~MappedObject() {
         if (!base_)
             return;
         get()->~T();
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_);
-#endif
     }
     MappedObject(const MappedObject&) = delete;
     MappedObject& operator=(const MappedObject&) = delete;
@@ -273,40 +252,20 @@ static void OffCurveReverseCases() {
 
 
 static std::size_t OutlinePageBytes() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 static void* AllocateOutlinePage(std::size_t bytes) {
-#ifdef _WIN32
-    return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* page = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return page == MAP_FAILED ? nullptr : page;
-#endif
 }
 
 static void ReadOnlyOutlinePage(void* page, std::size_t bytes) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, bytes, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, bytes, PROT_READ) == 0);
-#endif
 }
 
 static void ReleaseOutlinePage(void* page, std::size_t bytes) {
-#ifdef _WIN32
-    (void)bytes;
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, bytes) == 0);
-#endif
 }
 
 static bool ReverseReadOnly(std::array<unsigned char, 2> tags, std::int32_t flags) {

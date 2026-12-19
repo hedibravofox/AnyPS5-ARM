@@ -7,14 +7,7 @@
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
 #include "ExecutionHelpers.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -64,10 +57,6 @@ public:
     GuestBuffer() = default;
 
     void Create() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(Moved, Moved));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, Moved, PAGE_READWRITE, Moved);
-#else
         void* mapped = mmap(nullptr, Moved + Moved, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -77,7 +66,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, Moved);
         }
-#endif
         Require(block != nullptr, "dispatch rebind: cannot allocate the guest buffer");
         GuestAllocations::Mutation().Add(block, Moved, true, true, true);
     }
@@ -85,13 +73,8 @@ public:
     ~GuestBuffer() {
         if (block == nullptr) return;
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, Moved);
-        GuestArena::GuestArenaRelease_nid_postfix(block, Moved);
-#else
         munmap(block, Moved);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, Moved);
-#endif
     }
 
     GuestBuffer(const GuestBuffer&) = delete;

@@ -198,11 +198,7 @@ void Inject(const FakeHost& host, bool first, bool second, bool firstMoved = fal
 }
 
 void SetPassthrough(bool enabled) {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_USB_STORAGE_PASSTHROUGH", enabled ? "1" : "") == 0, "set the passthrough switch");
-#else
     Require((enabled ? ::setenv("APS5_USB_STORAGE_PASSTHROUGH", "1", 1) : ::unsetenv("APS5_USB_STORAGE_PASSTHROUGH")) == 0, "set the passthrough switch");
-#endif
 }
 
 FakeHost CreateHost() {
@@ -453,14 +449,6 @@ void TestDeviceMaps(const FakeHost& host) {
     Require(std::string_view(mountPoint) == "/mnt/usb0" && mountId == 0, "the root is mapped at the mount point");
     Require(sceUsbStorageRequestMap(0, "Music/", 0, 0, mountPoint, nullptr) == 0, "map a directory of the device");
     Require(std::string_view(mountPoint) == "/mnt/usb0/Music", "the directory is mapped below the mount point");
-#ifdef _WIN32
-    Require(ThrowsWith([&] { sceUsbStorageRequestMap(0, "music", 0, 0, mountPoint, nullptr); },
-                       "sceUsbStorageRequestMap: mapping a mapped directory again is not implemented"),
-            "map the same directory with different case did not throw");
-    Require(ThrowsWith([&] { sceUsbStorageRequestMapWSB(0, "MUSIC", 0, 0, mountPoint, nullptr); },
-                       "sceUsbStorageRequestMapWSB: mapping a mapped directory again is not implemented"),
-            "map the same directory with different case through WSB did not throw");
-#endif
     std::error_code linkError;
     const auto alias = host.firstMount / "MusicAlias";
     std::filesystem::create_directory_symlink(host.firstMount / "Music", alias, linkError);
@@ -479,11 +467,7 @@ void TestDeviceMaps(const FakeHost& host) {
     Require(ThrowsWith([&] { sceUsbStorageRequestMap(0, "/Music/../Music", 0, 0, mountPoint, nullptr); },
                        "sceUsbStorageRequestMap: a directory with . or .. components is not implemented"),
             "map a directory with a .. component did not throw");
-#ifdef _WIN32
-    constexpr std::string_view otherDrive = "sceUsbStorageRequestMap: a directory with a root name is not implemented";
-#else
     constexpr std::string_view otherDrive = "sceUsbStorageRequestMap: mapping a directory the device does not hold is not implemented";
-#endif
     Require(ThrowsWith([&] { sceUsbStorageRequestMap(0, "C:/Windows", 0, 0, mountPoint, nullptr); }, otherDrive),
             "map a directory of another drive did not throw");
     Require(ThrowsWith([&] { sceUsbStorageRequestMap(0, "/C:Windows", 0, 0, mountPoint, nullptr); }, otherDrive),

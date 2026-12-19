@@ -7,15 +7,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -48,16 +41,6 @@ void ClobberErrno(std::uintptr_t, std::size_t) {
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<bool*>(VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        *memory = true;
-        DWORD previous;
-        Require(VirtualProtect(memory, pageSize, PAGE_READONLY, &previous) != 0);
-#else
         const long nativePageSize = sysconf(_SC_PAGESIZE);
         Require(nativePageSize > 0);
         pageSize = static_cast<std::size_t>(nativePageSize);
@@ -66,18 +49,13 @@ public:
         memory = static_cast<bool*>(allocation);
         *memory = true;
         Require(mprotect(memory, pageSize, PROT_READ) == 0);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;
     ReadOnlyPage& operator=(const ReadOnlyPage&) = delete;
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, pageSize);
-#endif
     }
 
     bool* Result() const { return memory; }

@@ -1,10 +1,6 @@
 add_test_executable(guest_harfbuzz_lifecycle_tests ${LIBS_INCLUDE_DIR}/tests/GuestHarfBuzzLifecycle.cpp)
 target_include_directories(guest_harfbuzz_lifecycle_tests PRIVATE ${LIBS_INCLUDE_DIR})
 target_link_libraries(guest_harfbuzz_lifecycle_tests PRIVATE harfbuzz_backend freetype ${CMAKE_DL_LIBS})
-if(WIN32)
-    target_link_libraries(guest_harfbuzz_lifecycle_tests PRIVATE libc)
-endif()
-configure_windows_unwind(guest_harfbuzz_lifecycle_tests)
 set(harfbuzzLifecycleModuleDir ${CMAKE_CURRENT_BINARY_DIR}/guest_harfbuzz_lifecycle_modules)
 set(harfbuzzLifecycleModule ${harfbuzzLifecycleModuleDir}/libharfbuzz.prx)
 set(harfbuzzLifecycleFreeType ${harfbuzzLifecycleModuleDir}/libSceFreeType.prx)
@@ -34,11 +30,7 @@ add_custom_command(TARGET guest_harfbuzz_lifecycle_tests POST_BUILD
 add_test(NAME guest_harfbuzz_lifecycle COMMAND guest_harfbuzz_lifecycle_tests $<TARGET_FILE:libharfbuzz> $<TARGET_FILE:libSceFreeType> unpatched)
 add_test(NAME guest_harfbuzz_lifecycle_nid COMMAND ${harfbuzzLifecycleExecutable} ${harfbuzzLifecycleModule} ${harfbuzzLifecycleFreeType} patched)
 set_tests_properties(guest_harfbuzz_lifecycle guest_harfbuzz_lifecycle_nid PROPERTIES TIMEOUT 20)
-if(WIN32)
-    set_tests_properties(guest_harfbuzz_lifecycle PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libharfbuzz>")
-    set_tests_properties(guest_harfbuzz_lifecycle_nid PROPERTIES ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${UNPATCHED_DIR};PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_lifecycle_tests>;PATH=path_list_prepend:${harfbuzzLifecycleModuleDir}")
-elseif(APPLE)
+if(APPLE)
     set_tests_properties(guest_harfbuzz_lifecycle PROPERTIES ENVIRONMENT_MODIFICATION "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR}")
     set_tests_properties(guest_harfbuzz_lifecycle_nid PROPERTIES ENVIRONMENT_MODIFICATION
         "DYLD_LIBRARY_PATH=path_list_prepend:${UNPATCHED_DIR};DYLD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:guest_harfbuzz_lifecycle_tests>;DYLD_LIBRARY_PATH=path_list_prepend:${harfbuzzLifecycleModuleDir}")

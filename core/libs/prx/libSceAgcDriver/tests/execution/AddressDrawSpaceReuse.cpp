@@ -15,16 +15,8 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -150,14 +142,6 @@ std::array<std::uint32_t, 12> SampledResources(std::uint64_t texels) {
 class Pages {
 public:
     explicit Pages(std::size_t bytes) : bytes(bytes) {
-#ifdef _WIN32
-        if (watched) {
-            data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes));
-            if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-        } else {
-            data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         if (watched) {
             void* mapped = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(mapped != MAP_FAILED, "address draw space reuse: cannot map guest pages");
@@ -170,7 +154,6 @@ public:
         } else {
             data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
         }
-#endif
         Require(data != nullptr, "address draw space reuse: cannot allocate guest pages");
         std::memset(data, 0, bytes);
     }
@@ -178,21 +161,12 @@ public:
     ~Pages() {
         AgcDriver::Graphics::StorageTexture::FlushPending(Address(), bytes, nullptr, "test release");
         if (registered) GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-        } else {
-            VirtualFree(data, 0, MEM_RELEASE);
-        }
-#else
         if (watched) {
             munmap(data, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         } else {
             std::free(data);
         }
-#endif
     }
 
     Pages(const Pages&) = delete;
@@ -228,24 +202,14 @@ public:
         std::fflush(stderr);
         file = std::tmpfile();
         Require(file != nullptr, "cannot open a temporary file for stderr");
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        _dup2(_fileno(file), _fileno(stderr));
-#else
         saved = dup(fileno(stderr));
         dup2(fileno(file), fileno(stderr));
-#endif
     }
 
     std::string Finish() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::rewind(file);
         std::string text;
         char buffer[4096];
@@ -263,21 +227,13 @@ private:
 class Unmapped {
 public:
     Unmapped() {
-#ifdef _WIN32
-        data = VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE, PAGE_NOACCESS);
-#else
         data = mmap(nullptr, BlockBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (data == MAP_FAILED) data = nullptr;
-#endif
         Require(data != nullptr, "address draw space reuse: cannot reserve an inaccessible range");
     }
 
     ~Unmapped() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, BlockBytes);
-#endif
     }
 
     Unmapped(const Unmapped&) = delete;
@@ -1092,11 +1048,7 @@ void ShadowCpuOverwrite(Scene& scene) { ShadowedConstants(scene, true); }
 void LimitPinWait() {
     if (std::getenv("APS5_PIN_WAIT_MS") != nullptr) return;
     const auto wait = std::to_string(PinWaitMs);
-#ifdef _WIN32
-    _putenv_s("APS5_PIN_WAIT_MS", wait.c_str());
-#else
     setenv("APS5_PIN_WAIT_MS", wait.c_str(), 1);
-#endif
 }
 
 using Case = void (*)(Scene&);

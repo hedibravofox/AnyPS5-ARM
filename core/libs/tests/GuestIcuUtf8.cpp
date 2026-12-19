@@ -11,18 +11,8 @@
 #include <memory>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -242,27 +232,15 @@ void InvalidArguments() {
 class GuardedPage {
 public:
     explicit GuardedPage(std::size_t count = 1) : pages(count) {
-#ifdef _WIN32
-        SYSTEM_INFO info {};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size * (pages + 2), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(base != nullptr);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size * (pages + 2), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base = static_cast<std::uint8_t*>(mapped);
-#endif
         Protect(base, false, false);
         Protect(End(), false, false);
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size * (pages + 2));
-#endif
     }
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;
@@ -274,12 +252,7 @@ public:
 
 private:
     void Protect(std::uint8_t* page, bool read, bool write) const {
-#ifdef _WIN32
-        DWORD previous {};
-        Require(VirtualProtect(page, size, write ? PAGE_READWRITE : read ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
         Require(mprotect(page, size, (read ? PROT_READ : 0) | (write ? PROT_WRITE : 0)) == 0);
-#endif
     }
 
     std::size_t pages;

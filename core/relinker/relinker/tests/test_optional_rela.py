@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import platform
 import signal
@@ -12,15 +11,14 @@ from signal_run import run_without_core_dump
 from test_dynamic_segment import fixture as base_fixture
 from test_linux_dynamic_strings import dynamic_strings, file_offset
 from test_linux_load_alignment import loads
-from test_windows_import_modules import provider
+from test_guest_module_directories import provider
 
 
 DEFAULT_BASE = 0x400000
 SCE_TAGS = {2: 0x6100002D, 3: 0x61000027, 5: 0x61000035, 6: 0x61000039,
             7: 0x6100002F, 8: 0x61000031, 9: 0x61000033, 10: 0x61000037,
             11: 0x6100003B, 20: 0x6100002B, 23: 0x61000029}
-TARGETS = (("linux", [], b"\x7fELF"), ("windows", ["--windows"], b"MZ"),
-           ("macos", ["--macos"], b"\xcf\xfa\xed\xfe"))
+TARGETS = (("linux", [], b"\x7fELF"), ("macos", ["--macos"], b"\xcf\xfa\xed\xfe"))
 
 
 def guest_provider(code=None):
@@ -82,7 +80,7 @@ def main():
                         modules.mkdir()
                         code = b"\xcc" if target == "linux" else None
                         (modules / "module.prx").write_bytes(guest_provider(code))
-                    output = case / ("output.exe" if target == "windows" else "output.out")
+                    output = case / "output.out"
                     result = subprocess.run([str(relinker), "--registry", *options,
                                              *([] if plt else ["--skip-sce-module"]), str(source), str(output)],
                                             capture_output=True, text=True, timeout=20)
@@ -105,9 +103,6 @@ def main():
                             destination, info, addend = struct.unpack_from("<QQq", data, offset)
                             assert destination == 0x300 + DEFAULT_BASE and info & 0xFFFFFFFF == (7 if plt else 8), case.name
                             assert addend == (0 if plt else 0x210 + DEFAULT_BASE), case.name
-                    if target == "windows" and os.name == "nt":
-                        run = subprocess.run([str(output)], capture_output=True, timeout=20)
-                        assert run.returncode == 42, (case.name, run.returncode, run.stderr)
                     if target == "linux" and plt and sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64"):
                         output.chmod(0o755)
                         run = run_without_core_dump([str(output)], capture_output=True, timeout=20)

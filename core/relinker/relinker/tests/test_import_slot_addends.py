@@ -28,7 +28,7 @@ DEFAULT_BASE = 0x400000
 NOTE = "GLOB_DAT addends ignored per the x86-64 psABI: 1"
 REJECTED = "JUMP_SLOT relocation has a nonzero addend"
 TARGETS = (("linux", [], DEFAULT_BASE, b"\x7fELF"), ("fixed", ["--linux-fixed-base", "0x10000000"], 0x10000000, b"\x7fELF"),
-           ("lazy", ["--lazy-binding"], 0, b"\x7fELF"), ("windows", ["--windows"], DEFAULT_BASE, b"MZ"),
+           ("lazy", ["--lazy-binding"], 0, b"\x7fELF"),
            ("macos", ["--macos"], DEFAULT_BASE, b"\xcf\xfa\xed\xfe"))
 
 

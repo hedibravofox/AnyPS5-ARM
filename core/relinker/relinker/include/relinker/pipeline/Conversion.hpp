@@ -8,7 +8,7 @@
 
 namespace Relinker {
 
-enum class TargetSystem { Linux, Windows, MacOs };
+enum class TargetSystem { Linux, MacOs };
 
 struct ConversionOptions {
     TargetSystem Target = TargetSystem::Linux;
@@ -16,16 +16,12 @@ struct ConversionOptions {
     bool ToIntel = false;
     bool ToRosetta = false;
     bool ToAvx = false;
-    bool FrameRedZone = false;
     bool SkipSyscallCheck = false;
     bool TrapSdkSyscallStubs = false;
     bool FunctionSymbolRoots = false;
     bool LazyBinding = false;
     bool OmitUnavailableDependencies = false;
-    bool WindowsGui = false;
     bool TraceImports = false;
-    std::optional<std::uint64_t> WindowsFixedBase;
-    bool WindowsDiagnostics = false;
     std::optional<std::uint64_t> LinuxFixedBase;
     std::optional<std::uint64_t> MacosFixedBase;
     std::string RunPath = "$ORIGIN/libs";
@@ -42,14 +38,12 @@ struct ConversionInput {
     std::filesystem::path ModuleRoot;
     std::vector<GuestModuleInput> Modules;
     std::vector<std::filesystem::path> RuntimeDirectories;
-    std::optional<std::vector<std::uint8_t>> Icon;
 };
 
 struct ConversionOutput {
     std::vector<std::uint8_t> Executable;
     std::vector<GuestArtifact> Modules;
     RelinkResult Analysis;
-    std::string WindowsDiagnostics;
     std::vector<GamePatch::AppliedPatch> AppliedPatches;
     std::optional<std::uint64_t> LinuxBase;
 };

@@ -4,7 +4,6 @@ import gzip
 import hashlib
 import json
 import os
-import ctypes
 import shutil
 import stat
 import struct
@@ -668,11 +667,6 @@ class ReleasePackageTests(unittest.TestCase):
         (libraries / "unpatched").mkdir()
         self.unpatched = libraries / "unpatched/libc.prx"
         self.unpatched.write_bytes(b"original exports")
-        (libraries / "implib").mkdir()
-        self.implib = libraries / "implib/libc.dll.a"
-        self.implib.write_bytes(b"import archive")
-        self.manifest = self.build / "core/libs/release-implibs.txt"
-        self.manifest.write_text("libc=" + self.implib.as_posix() + "\n", encoding="utf-8")
         binary = self.build / "core/relinker/relinker"
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b"relinker bytes")
@@ -696,7 +690,7 @@ class ReleasePackageTests(unittest.TestCase):
 
     def test_unpatched_archives_preserve_originals_and_exclude_stale_files(self):
         (self.unpatched.parent / "libRemoved.prx").write_bytes(b"obsolete")
-        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (self.library, self.unpatched, self.implib)}
+        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (self.library, self.unpatched)}
         package_release.package("linux", self.build, self.output, "v1")
         with zipfile.ZipFile(self.output / "prx-linux-unpatched-v1.zip") as archive:
             self.assertEqual(archive.namelist(), ["libs/libc.prx", "libs/libmimalloc.so", "libs/licenses/mimalloc.txt"])
@@ -707,31 +701,6 @@ class ReleasePackageTests(unittest.TestCase):
         for path, (content, timestamp) in before.items():
             self.assertEqual(path.read_bytes(), content)
             self.assertEqual(path.stat().st_mtime_ns, timestamp)
-
-    def test_invalid_windows_import_inputs_preserve_existing_output(self):
-        runtime = self.root / "runtime"
-        runtime.mkdir()
-        for name in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
-            (runtime / name).write_bytes(b"runtime")
-        for name in ("mimalloc.dll", "mimalloc-redirect.dll"):
-            (self.library.parent / name).write_bytes(b"allocator")
-        (self.build / "core/relinker/relinker.exe").write_bytes(b"executable")
-        self.output.mkdir()
-        previous = self.output / "prx-windows-v1.zip"
-        previous.write_bytes(b"existing archive")
-        valid = self.manifest.read_text(encoding="utf-8")
-        for manifest in ("", valid + valid, "libc=" + (self.root / "outside.a").as_posix() + "\n", "invalid"):
-            with self.subTest(manifest=manifest), patch.object(package_release, "windows_runtime", return_value=runtime):
-                self.manifest.write_text(manifest, encoding="utf-8")
-                with self.assertRaisesRegex(RuntimeError, "[Ii]mport library"):
-                    package_release.package("windows", self.build, self.output, "v1")
-                self.assertEqual(list(self.output.iterdir()), [previous])
-                self.assertEqual(previous.read_bytes(), b"existing archive")
-        self.manifest.write_text(valid, encoding="utf-8")
-        self.implib.unlink()
-        with patch.object(package_release, "windows_runtime", return_value=runtime), self.assertRaisesRegex(RuntimeError, "Missing or empty release file"):
-            package_release.package("windows", self.build, self.output, "v1")
-        self.assertEqual(previous.read_bytes(), b"existing archive")
 
     def test_missing_unpatched_input_preserves_existing_outputs(self):
         for content in (None, b""):
@@ -914,18 +883,7 @@ class ReleasePackageTests(unittest.TestCase):
 
     def test_fontconfig_notices_in_patched_and_unpatched_archives(self):
         notices = self.fontconfig_notices()
-        runtime = self.root / "toolchain"
-        runtime.mkdir()
-        for name in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
-            (runtime / name).write_bytes(b"runtime")
-        for name in ("mimalloc.dll", "mimalloc-redirect.dll"):
-            (self.library.parent / name).write_bytes(b"allocator")
-        (self.build / "CMakeCache.txt").write_text("CMAKE_CXX_COMPILER:FILEPATH=" + (runtime / "g++.exe").as_posix() + "\n", encoding="utf-8")
-        (self.build / "core/relinker/relinker.exe").write_bytes(b"Windows executable")
-        fontconfig_implib = self.implib.parent / "libfontconfig.dll.a"
-        fontconfig_implib.write_bytes(b"Fontconfig import archive")
-        self.manifest.write_text(self.manifest.read_text(encoding="utf-8") + "libfontconfig=" + fontconfig_implib.as_posix() + "\n", encoding="utf-8")
-        for platform in ("linux", "windows"):
+        for platform in ("linux",):
             with self.subTest(platform=platform):
                 package_release.package(platform, self.build, self.output, "v1")
                 for variant in ("", "-unpatched"):
@@ -956,67 +914,18 @@ class ReleasePackageTests(unittest.TestCase):
                     self.assertEqual((self.unpatched.parent / "libfontconfig.prx").read_bytes(), b"unpatched Fontconfig library")
                     invalid.write_bytes(notices[invalid][1])
 
-    def test_windows_runtime_follows_the_configured_compiler_directory(self):
-        runtime = self.root / "custom toolchain" / "bin"
-        runtime.mkdir(parents=True)
-        names = ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")
-        for name in names:
-            (runtime / name).write_bytes(name.encode())
-        allocator = ("mimalloc.dll", "mimalloc-redirect.dll")
-        for name in allocator:
-            (self.library.parent / name).write_bytes(name.encode())
-        compiler = runtime / "g++.exe"
-        (self.build / "CMakeCache.txt").write_text("CMAKE_CXX_COMPILER:STRING=" + compiler.as_posix() + "\n", encoding="utf-8")
-        (self.build / "core/relinker/relinker.exe").write_bytes(b"Windows executable")
-        package_release.package("windows", self.build, self.output, "v1")
-        with zipfile.ZipFile(self.output / "prx-windows-v1.zip") as archive:
-            self.assertEqual(set(archive.namelist()), {"libs/libc.prx", "libs/licenses/mimalloc.txt", *("libs/" + name for name in names + allocator)})
-            for name in names + allocator:
-                self.assertEqual(archive.read("libs/" + name), name.encode())
-        with tarfile.open(self.output / "prx-windows-v1.tar.gz") as archive:
-            for name in names + allocator:
-                self.assertEqual(archive.extractfile("libs/" + name).read(), name.encode())
-        self.assertEqual((self.output / "relinker-v1.exe").read_bytes(), b"Windows executable")
-        with zipfile.ZipFile(self.output / "prx-windows-unpatched-v1.zip") as archive:
-            self.assertEqual(archive.read("libs/libc.prx"), b"original exports")
-            self.assertEqual(archive.read("libs/implib/libc.dll.a"), b"import archive")
-            self.assertEqual(set(archive.namelist()), {"libs/libc.prx", "libs/implib/libc.dll.a", "libs/licenses/mimalloc.txt", *("libs/" + name for name in names + allocator)})
-        with tarfile.open(self.output / "prx-windows-unpatched-v1.tar.gz") as archive:
-            self.assertEqual(archive.extractfile("libs/libc.prx").read(), b"original exports")
-            self.assertEqual(archive.extractfile("libs/implib/libc.dll.a").read(), b"import archive")
-
-    def test_windows_packages_preserve_unicode_separators_in_compiler_paths(self):
-        names = ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")
-        for name in ("mimalloc.dll", "mimalloc-redirect.dll"):
-            (self.library.parent / name).write_bytes(name.encode())
-        (self.build / "core/relinker/relinker.exe").write_bytes(b"Windows executable")
-        for separator in ("\u0085", "\u2028", "\u2029"):
-            for newline in ("\n", "\r\n"):
-                with self.subTest(separator=repr(separator), newline=repr(newline)):
-                    runtime = self.root / ("tool" + separator + "chain") / "bin"
-                    runtime.mkdir(parents=True, exist_ok=True)
-                    for name in names:
-                        (runtime / name).write_bytes(name.encode())
-                    cache = "CMAKE_CXX_COMPILER:FILEPATH=" + (runtime / "g++.exe").as_posix() + newline
-                    (self.build / "CMakeCache.txt").write_bytes(cache.encode("utf-8"))
-                    package_release.package("windows", self.build, self.output, "v1")
-                    for filename in ("prx-windows-v1.zip", "prx-windows-unpatched-v1.zip"):
-                        with zipfile.ZipFile(self.output / filename) as archive:
-                            for name in names:
-                                self.assertEqual(archive.read("libs/" + name), name.encode())
-
     def test_tracy_cache_records_are_not_created_by_unicode_separators(self):
-        client = self.library.with_name("libTracyClient.dll")
+        client = self.library.with_name("libTracyClient.so.0.14.1")
         client.write_bytes(b"Tracy client")
         for separator in ("\u0085", "\u2028", "\u2029"):
             for newline in ("\n", "\r\n"):
                 with self.subTest(separator=repr(separator), newline=repr(newline)):
                     cache = "OTHER:STRING=value" + separator + "APS5_ENABLE_TRACY:BOOL=ON" + newline
                     (self.build / "CMakeCache.txt").write_bytes(cache.encode("utf-8"))
-                    self.assertEqual(package_release.tracy_runtime("windows", self.build), [])
+                    self.assertEqual(package_release.tracy_runtime("linux", self.build), [])
                     cache += "APS5_ENABLE_TRACY:BOOL=ON" + newline
                     (self.build / "CMakeCache.txt").write_bytes(cache.encode("utf-8"))
-                    self.assertEqual(package_release.tracy_runtime("windows", self.build), [client])
+                    self.assertEqual(package_release.tracy_runtime("linux", self.build), [client])
 
     def test_webrtc_library_archives_include_vad_and_scaler_notices(self):
         (self.source / "core/libs/prx/libwebrtc").mkdir()
@@ -1147,43 +1056,15 @@ class ReleasePackageTests(unittest.TestCase):
             package_release.package("linux", self.build, self.output, "v1")
         self.assertFalse(self.output.exists())
 
-    def test_windows_package_without_configured_compiler_preserves_existing_output(self):
-        (self.build / "CMakeCache.txt").write_text("CMAKE_CXX_COMPILER:FILEPATH=compiler-NOTFOUND\n", encoding="utf-8")
-        (self.build / "core/relinker/relinker.exe").write_bytes(b"Windows executable")
-        self.output.mkdir()
-        previous = self.output / "previous.asset"
-        previous.write_bytes(b"existing output")
-        with self.assertRaisesRegex(RuntimeError, "CMAKE_CXX_COMPILER"):
-            package_release.package("windows", self.build, self.output, "v1")
-        self.assertEqual(list(self.output.iterdir()), [previous])
-        self.assertEqual(previous.read_bytes(), b"existing output")
-
-    def test_windows_runtime_decodes_cmake_cache_with_utf8_bom(self):
-        compiler = self.root / "custom toolchain" / "bin" / "g++.exe"
-        (self.build / "CMakeCache.txt").write_bytes(b"\xef\xbb\xbfCMAKE_CXX_COMPILER:STRING=" + compiler.as_posix().encode("utf-8") + b"\n")
-        self.assertEqual(package_release.windows_runtime(self.build), compiler.parent)
-
-    def test_windows_runtime_finds_a_bare_compiler_name_on_path(self):
-        compiler = self.root / "custom toolchain" / "bin" / "g++.exe"
-        (self.build / "CMakeCache.txt").write_text("CMAKE_CXX_COMPILER:UNINITIALIZED=g++\n", encoding="utf-8")
-        with patch.object(package_release.shutil, "which", return_value=str(compiler)) as which:
-            self.assertEqual(package_release.windows_runtime(self.build), compiler.parent)
-        which.assert_called_once_with("g++")
-        with patch.object(package_release.shutil, "which", return_value=os.path.join(".", "g++.exe")):
-            self.assertEqual(package_release.windows_runtime(self.build), Path.cwd())
-        with patch.object(package_release.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "not on PATH"):
-                package_release.windows_runtime(self.build)
-
     def test_tracy_runtime_decodes_cmake_cache_with_utf8_bom(self):
-        client = self.build / "core/libs/libs/libTracyClient.dll"
+        client = self.build / "core/libs/libs/libTracyClient.so.0.14.1"
         client.write_bytes(b"client")
         (self.build / "CMakeCache.txt").write_bytes(b"\xef\xbb\xbfAPS5_ENABLE_TRACY:BOOL=ON\n")
-        self.assertEqual(package_release.tracy_runtime("windows", self.build), [client])
+        self.assertEqual(package_release.tracy_runtime("linux", self.build), [client])
 
     def test_tracy_packages_include_only_the_target_platform_client(self):
         directory = self.build / "core/libs/libs"
-        for platform, name in (("linux", "libTracyClient.so.0.14.1"), ("windows", "libTracyClient.dll")):
+        for platform, name in (("linux", "libTracyClient.so.0.14.1"),):
             with self.subTest(platform=platform):
                 client = directory / name
                 client.write_bytes(platform.encode() + b" Tracy client")
@@ -1191,17 +1072,6 @@ class ReleasePackageTests(unittest.TestCase):
                 expected = {"libs/libc.prx", "libs/" + name, "libs/licenses/mimalloc.txt"}
                 if platform == "linux":
                     expected.add("libs/libmimalloc.so")
-                if platform == "windows":
-                    runtime = self.root / "toolchain"
-                    runtime.mkdir()
-                    for runtime_name in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
-                        (runtime / runtime_name).write_bytes(runtime_name.encode())
-                        expected.add("libs/" + runtime_name)
-                    for allocator_name in ("mimalloc.dll", "mimalloc-redirect.dll"):
-                        (directory / allocator_name).write_bytes(allocator_name.encode())
-                        expected.add("libs/" + allocator_name)
-                    cache += "CMAKE_CXX_COMPILER:FILEPATH=" + (runtime / "g++.exe").as_posix() + "\n"
-                    (self.build / "core/relinker/relinker.exe").write_bytes(b"Windows executable")
                 (self.build / "CMakeCache.txt").write_text(cache, encoding="utf-8")
                 package_release.package(platform, self.build, self.output, "v1")
                 with zipfile.ZipFile(self.output / f"prx-{platform}-v1.zip") as archive:
@@ -1212,7 +1082,7 @@ class ReleasePackageTests(unittest.TestCase):
                     self.assertEqual(archive.extractfile("libs/" + name).read(), client.read_bytes())
 
     def test_disabled_tracy_does_not_publish_stale_clients(self):
-        for name in ("libTracyClient.dll", "libTracyClient.so.0.14.1"):
+        for name in ("libTracyClient.so.0.14.1",):
             (self.library.parent / name).write_bytes(b"old client")
         for index, value in enumerate(("OFF", "0", "NO", "FALSE", "N", "IGNORE", "NOTFOUND", "TRACY-NOTFOUND", "")):
             with self.subTest(value=value):
@@ -1371,27 +1241,6 @@ class ReleasePackageTests(unittest.TestCase):
                             self.assertEqual((output / name).read_bytes(), content)
                             self.assertEqual((output / name).stat().st_mtime_ns, timestamps[name])
 
-    @unittest.skipUnless(os.name == "nt", "Windows file sharing prevents replacement")
-    def test_locked_destination_restores_previous_native_assets(self):
-        names = sorted(["prx-linux-v1.zip", "prx-linux-v1.tar.gz", "prx-linux-unpatched-v1.zip", "prx-linux-unpatched-v1.tar.gz", "relinker-v1"])
-        for blocked in names:
-            with self.subTest(blocked=blocked), tempfile.TemporaryDirectory() as tmp:
-                output = Path(tmp)
-                package_release.package("linux", self.build, output, "v1")
-                previous = {path.name: path.read_bytes() for path in output.iterdir()}
-                candidate = b"candidate " + blocked.encode()
-                self.library.write_bytes(candidate)
-                self.unpatched.write_bytes(candidate + b" unpatched")
-                (self.build / "core/relinker/relinker").write_bytes(candidate + b" executable")
-                with (output / blocked).open("rb"), self.assertRaises(OSError):
-                    package_release.package("linux", self.build, output, "v1")
-                self.assertEqual({path.name for path in output.iterdir()}, set(previous))
-                self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, previous)
-                package_release.package("linux", self.build, output, "v1")
-                with zipfile.ZipFile(output / "prx-linux-v1.zip") as archive:
-                    self.assertEqual(archive.read("libs/libc.prx"), candidate)
-                self.assertEqual((output / "relinker-v1").read_bytes(), candidate + b" executable")
-
     def test_failed_native_promotion_restores_symlinks(self):
         self.output.mkdir()
         names = ["prx-linux-v1.zip", "prx-linux-v1.tar.gz", "prx-linux-unpatched-v1.zip", "prx-linux-unpatched-v1.tar.gz", "relinker-v1"]
@@ -1479,29 +1328,6 @@ class ReleasePackageTests(unittest.TestCase):
                         self.assertEqual(destination.read_bytes(), b"old " + name.encode())
                 self.assertEqual((output / "unrelated.txt").read_bytes(), b"unrelated")
 
-    @unittest.skipUnless(os.name == "nt", "Windows read-only replacement semantics")
-    def test_readonly_destinations_preserve_all_existing_assets(self):
-        names = ["prx-linux-v1.zip", "prx-linux-v1.tar.gz", "prx-linux-unpatched-v1.zip", "prx-linux-unpatched-v1.tar.gz", "relinker-v1"]
-        for index, blocked in enumerate(names):
-            with self.subTest(blocked=blocked):
-                output = self.output / str(index)
-                output.mkdir(parents=True)
-                previous = {name: b"old " + name.encode() for name in names}
-                previous["unrelated.txt"] = b"unrelated"
-                for name, content in previous.items():
-                    (output / name).write_bytes(content)
-                destination = output / blocked
-                destination.chmod(stat.S_IREAD)
-                try:
-                    with self.assertRaises((OSError, RuntimeError)) as error:
-                        package_release.package("linux", self.build, output, "v1")
-                    self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, previous)
-                    self.assertIn("read-only", str(error.exception))
-                    self.assertFalse(destination.stat().st_mode & stat.S_IWRITE)
-                finally:
-                    destination.chmod(stat.S_IREAD | stat.S_IWRITE)
-
-    @unittest.skipIf(os.name == "nt", "POSIX allows replacement in a writable directory")
     def test_posix_readonly_destination_can_be_replaced(self):
         self.output.mkdir()
         destination = self.output / "prx-linux-v1.zip"
@@ -1514,97 +1340,16 @@ class ReleasePackageTests(unittest.TestCase):
         finally:
             destination.chmod(stat.S_IREAD | stat.S_IWRITE)
 
-    @unittest.skipUnless(os.name == "nt", "Windows directory junction replacement semantics")
-    def test_dangling_directory_junction_preserves_all_existing_assets(self):
-        names = ["prx-linux-v1.zip", "prx-linux-v1.tar.gz", "prx-linux-unpatched-v1.zip", "prx-linux-unpatched-v1.tar.gz", "relinker-v1"]
-        for index, blocked in enumerate(names):
-            with self.subTest(blocked=blocked):
-                output = self.output / str(index)
-                output.mkdir(parents=True)
-                previous = {name: b"old " + name.encode() for name in names if name != blocked}
-                previous["unrelated.txt"] = b"unrelated"
-                for name, content in previous.items():
-                    (output / name).write_bytes(content)
-                target = self.root / f"target-{index}"
-                target.mkdir()
-                destination = output / blocked
-                subprocess.run(["cmd", "/c", "mklink", "/J", str(destination), str(target)],
-                               check=True, capture_output=True)
-                self.addCleanup(destination.rmdir)
-                target.rmdir()
-                self.assertFalse(destination.exists())
-                self.assertTrue(destination.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
-                with self.assertRaises((OSError, RuntimeError)) as error:
-                    package_release.package("linux", self.build, output, "v1")
-                self.assertEqual({path.name: path.read_bytes() for path in output.iterdir() if path != destination}, previous)
-                self.assertTrue(destination.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
-                self.assertFalse(target.exists())
-                self.assertIn("not a file", str(error.exception))
-
     def file_link(self, link, target):
         try:
             link.symlink_to(target)
         except OSError as error:
             self.skipTest(f"File symlinks unavailable: {error}")
 
-    def link_attributes(self, link, attributes):
-        setter = ctypes.WinDLL("kernel32", use_last_error=True).SetFileAttributesW
-        setter.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
-        setter.restype = ctypes.c_int
-        if not setter(str(link), attributes):
-            raise ctypes.WinError(ctypes.get_last_error())
-
-    @unittest.skipUnless(os.name == "nt", "Windows read-only symlink semantics")
-    def test_readonly_dangling_link_preserves_existing_assets(self):
-        self.output.mkdir()
-        tar = self.output / "prx-linux-v1.tar.gz"
-        binary = self.output / "relinker-v1"
-        tar.write_bytes(b"old tar")
-        binary.write_bytes(b"old executable")
-        link = self.output / "prx-linux-v1.zip"
-        self.file_link(link, "missing.zip")
-        self.link_attributes(link, stat.FILE_ATTRIBUTE_READONLY)
-        try:
-            self.assertFalse(link.exists())
-            with self.assertRaisesRegex(RuntimeError, "read-only"):
-                package_release.package("linux", self.build, self.output, "v1")
-            self.assertEqual(tar.read_bytes(), b"old tar")
-            self.assertEqual(binary.read_bytes(), b"old executable")
-            self.assertEqual(link.readlink(), Path("missing.zip"))
-            self.assertTrue(link.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
-            self.assertEqual({path.name for path in self.output.iterdir()}, {tar.name, binary.name, link.name})
-        finally:
-            self.link_attributes(link, stat.FILE_ATTRIBUTE_NORMAL)
-
-    @unittest.skipUnless(os.name == "nt", "Windows link and target attributes are distinct")
-    def test_writable_link_to_readonly_target_can_be_replaced(self):
-        self.output.mkdir()
-        target = self.root / "original.zip"
-        target.write_bytes(b"original target")
-        link = self.output / "prx-linux-v1.zip"
-        self.file_link(link, target)
-        target.chmod(stat.S_IREAD)
-        try:
-            self.assertFalse(link.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
-            package_release.package("linux", self.build, self.output, "v1")
-            self.assertFalse(link.is_symlink())
-            self.assertEqual(target.read_bytes(), b"original target")
-            self.assertFalse(target.stat().st_mode & stat.S_IWRITE)
-            with zipfile.ZipFile(link) as archive:
-                self.assertEqual(archive.read("libs/libc.prx"), b"library bytes")
-        finally:
-            target.chmod(stat.S_IREAD | stat.S_IWRITE)
-
     def test_invalid_tag_creates_no_assets(self):
         with self.assertRaises(ValueError):
             package_release.package("linux", self.build, self.output, "../v1.0")
         self.assertFalse(self.output.exists())
-
-    def test_windows_runtime_missing_cmake_cache_raises_runtime_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(RuntimeError, "Missing CMakeCache.txt"):
-                package_release.windows_runtime(Path(tmp))
-
 
     def test_native_and_web_zip_timestamps_are_clamped_without_changing_files(self):
         import os
@@ -1646,9 +1391,8 @@ class ReleasePackageTests(unittest.TestCase):
         unpatched_font = self.unpatched.parent / "libSceFreeType.prx"
         patched_font.write_bytes(b"patched font backend")
         unpatched_font.write_bytes(b"unpatched font backend")
-        if os.name != "nt":
-            self.library.chmod(0o741)
-            self.unpatched.chmod(0o750)
+        self.library.chmod(0o741)
+        self.unpatched.chmod(0o750)
         archives = []
         with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": str(epoch)}):
             for timestamp in (1610000000, 1720000000):
@@ -2612,12 +2356,10 @@ class NativeAuxiliaryRuntimesTests(unittest.TestCase):
     def test_each_platform_names_its_mimalloc_runtime(self):
         base = Path("build") / "core/libs/libs"
         self.assertEqual(self.runtimes("linux"), [base / "libmimalloc.so"])
-        self.assertEqual(self.runtimes("windows"), [base / "mimalloc.dll", base / "mimalloc-redirect.dll"])
         self.assertEqual(self.runtimes("macos"), [base / "libmimalloc.dylib"])
 
     def test_sanitizer_builds_on_linux_drop_mimalloc(self):
         self.assertEqual(self.runtimes("linux", sanitizer=True), [])
-        self.assertEqual(len(self.runtimes("windows", sanitizer=True)), 2)
 
     def test_tracy_runtime_is_appended(self):
         extra = Path("build") / "tracy.so"

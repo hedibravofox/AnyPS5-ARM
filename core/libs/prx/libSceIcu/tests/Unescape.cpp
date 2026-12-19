@@ -14,14 +14,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -221,38 +215,19 @@ void NegativeCapacity() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 2 * size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = static_cast<char*>(mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + size, size, PROT_NONE) == 0);
-#endif
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 2 * size);
-#endif
     }
     GuardedPage(const GuardedPage&) = delete;
     GuardedPage& operator=(const GuardedPage&) = delete;
     char* Tail(std::size_t bytes) const { return memory + size - bytes; }
     void ReadOnly() const {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(memory, size, PROT_READ) == 0);
-#endif
     }
 
 private:

@@ -61,7 +61,7 @@ def relink(relinker, directory, name, image):
 def header_bounds(relinker, directory):
     encodings = (("fixed", struct.pack("<BBBBQI", 1, 0, 3, 0, 0x900, 0)),
                  ("leb", bytes((1, 1, 1, 0, 0x80, 0x12, 0x80, 0))))
-    for mode, flags in (("linux-strict", ["unused-filter=2"]), ("windows", ["--windows"])):
+    for mode, flags in (("linux-strict", ["unused-filter=2"]),):
         for encoding, data in encodings:
             for size in (len(data), *range(1, len(data))):
                 image = fixture(7)
@@ -99,7 +99,7 @@ def duplicate_headers(relinker, directory):
     for index in (3, 4):
         struct.pack_into("<IIQQQQQQ", module, 64 + index * 56, PT_GNU_EH_FRAME, 4, 0x980, 0x2380, 0x2380, 16, 16, 4)
     struct.pack_into("<BBBBQI", module, 0x980, 1, 0, 3, 0, 0x2390, 0)
-    for mode in ([], ["--windows"], ["--macos"]):
+    for mode in ([], ["--macos"]):
         name = "duplicate-" + ("-".join(flag.lstrip("-") for flag in mode) or "linux")
         output = Path(directory) / (name + ".out")
         result = subprocess.run([str(relinker), "--skip-sce-module", *mode, str(source), str(output)],

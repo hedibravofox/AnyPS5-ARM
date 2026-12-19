@@ -1,14 +1,8 @@
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
 #include "prx/libSceHttp/include/Client.hpp"
 #include "prx/libSceHttp/src/ClientParsing.hpp"
@@ -242,34 +236,19 @@ public:
         for (auto* address = raw; address != nullptr; address = address->ai_next) {
             socket = ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
             if (socket == invalid) continue;
-#ifdef _WIN32
-            u_long enabled = 1;
-            if (ioctlsocket(socket, FIONBIO, &enabled) != 0) { Close(); continue; }
-#else
             if (fcntl(socket, F_SETFL, fcntl(socket, F_GETFL, 0) | O_NONBLOCK) < 0) { Close(); continue; }
-#endif
 #ifdef SO_NOSIGPIPE
             const int enabled = 1;
             setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
 #endif
             if (::connect(socket, address->ai_addr, static_cast<int>(address->ai_addrlen)) == 0) return;
-#ifdef _WIN32
-            const int connectError = WSAGetLastError();
-            const bool pending = connectError == WSAEWOULDBLOCK || connectError == WSAEINPROGRESS || connectError == WSAEINTR;
-#else
             const bool pending = errno == EINPROGRESS || errno == EINTR;
-#endif
             if (pending) {
                 try {
                     Wait(true);
                     int error = 0;
-#ifdef _WIN32
-                    int length = sizeof(error);
-                    if (getsockopt(socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) == 0 && error == 0) return;
-#else
                     socklen_t length = sizeof(error);
                     if (getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0) return;
-#endif
                 } catch (...) {
                     Close();
                     throw;
@@ -344,24 +323,14 @@ private:
     }
 
     static bool Retry() {
-#ifdef _WIN32
-        const int error = WSAGetLastError();
-        return error == WSAEWOULDBLOCK || error == WSAEINTR;
-#else
         return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
-#endif
     }
 
     void Wait(bool write) {
         for (;;) {
             if (stop.load()) throw HttpFailure("HTTP source stopped");
-#ifdef _WIN32
-            WSAPOLLFD entry{socket, static_cast<short>(write ? POLLWRNORM : POLLRDNORM), 0};
-            const int result = WSAPoll(&entry, 1, 100);
-#else
             pollfd entry{socket, static_cast<short>(write ? POLLOUT : POLLIN), 0};
             const int result = poll(&entry, 1, 100);
-#endif
             if (result > 0) return;
             if (result < 0 && !Retry()) throw HttpFailure("HTTP socket polling failed");
         }
@@ -369,27 +338,11 @@ private:
 
     void Close() {
         if (socket == invalid) return;
-#ifdef _WIN32
-        closesocket(socket);
-#else
         ::close(socket);
-#endif
         socket = invalid;
     }
-#ifdef _WIN32
-    struct Runtime {
-        Runtime() {
-            WSADATA data{};
-            if (WSAStartup(MAKEWORD(2, 2), &data) != 0) throw HttpFailure("socket initialization failed");
-        }
-        ~Runtime() { WSACleanup(); }
-    } runtime;
-    static constexpr SOCKET invalid = INVALID_SOCKET;
-    SOCKET socket = invalid;
-#else
     static constexpr int invalid = -1;
     int socket = invalid;
-#endif
     std::string pending;
     std::atomic_bool& stop;
 };

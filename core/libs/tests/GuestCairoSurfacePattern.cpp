@@ -12,9 +12,6 @@
 #include <string_view>
 #include <type_traits>
 
-#ifdef _WIN32
-extern "C" void _cairo_mutex_initialize();
-#endif
 
 static_assert(std::is_same_v<decltype(cairo_pattern_create_for_surface(nullptr)), CairoPattern*>);
 static_assert(std::is_same_v<decltype(cairo_set_source(nullptr, nullptr)), void>);
@@ -215,9 +212,6 @@ void Mask() {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    _cairo_mutex_initialize();
-#endif
     assert(argc == 2);
     const std::string_view mode(argv[1]);
     if (mode == "patterns") Patterns();

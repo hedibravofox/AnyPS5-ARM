@@ -14,8 +14,4 @@ if(BUILD_TESTING)
         ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_SKIP_REFUSED_DRAWS=1" SKIP_RETURN_CODE 77 TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     set_tests_properties(agc_driver_late_test_merge_split_pending_merge PROPERTIES
         ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_ASYNC_DRAW_COMPILE=1" SKIP_RETURN_CODE 77 TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    if(WIN32)
-        set_tests_properties(agc_driver_late_test_merge_split_counting_pixel agc_driver_late_test_merge_split_counting_vertex agc_driver_late_test_merge_split_depth_clear agc_driver_late_test_merge_split_equal_depth agc_driver_late_test_merge_split_narrow_merge agc_driver_late_test_merge_split_mask_export agc_driver_late_test_merge_split_quad_mask agc_driver_late_test_merge_split_counting_query agc_driver_late_test_merge_split_pending_merge PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()

@@ -10,12 +10,8 @@
 #include <fstream>
 #include <thread>
 #include <stdexcept>
-#ifdef _WIN32
-#include <stdlib.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -25,12 +21,8 @@ namespace {
 void Require(bool value) { if (!value) std::abort(); }
 
 void SetEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value == nullptr ? "" : value) == 0);
-#else
     if (value == nullptr) Require(unsetenv(name) == 0);
     else Require(setenv(name, value, 1) == 0);
-#endif
 }
 
 void CheckValidator() {
@@ -235,7 +227,6 @@ void CheckPolicy() {
     }
 }
 
-#ifndef _WIN32
 std::filesystem::path MakeScratchDirectory() {
     const auto directory = std::filesystem::temp_directory_path() / ("anyps5-open-url-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     Require(std::filesystem::create_directories(directory));
@@ -346,7 +337,6 @@ void CheckPosixOutstandingBound() {
     std::filesystem::remove_all(directory);
 }
 
-#endif
 
 void CheckConfirmationText() {
     const std::string url = "https://example.com/" + std::string(500, 'a') + "?q=1";
@@ -557,9 +547,7 @@ int main() {
 #ifdef __linux__
     CheckConfirmationWithoutDisplay();
 #endif
-#ifndef _WIN32
     CheckPosixLauncher();
     CheckPosixOutstandingBound();
-#endif
     return 0;
 }

@@ -42,12 +42,8 @@
 #include <limits>
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include <spirv/unified1/spirv.hpp>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <cerrno>
 #include <sys/mman.h>
-#endif
 #ifdef __APPLE__
 #include <pthread.h>
 #include <sys/qos.h>
@@ -769,12 +765,8 @@ void srgb8FormatProperties(VkPhysicalDevice, VkFormat format, VkFormatProperties
 }
 
 void setProxyVariable(const char* value) {
-#ifdef _WIN32
-    _putenv_s("APS5_SRGB_ATTACHMENT_PROXY", value);
-#else
     if (*value == 0) unsetenv("APS5_SRGB_ATTACHMENT_PROXY");
     else setenv("APS5_SRGB_ATTACHMENT_PROXY", value, 1);
-#endif
 }
 
 void srgb8TargetTests() {
@@ -7230,11 +7222,7 @@ void commandBatchFenceFailureTests() {
 }
 
 void addressSpaceTeardownTests() {
-#ifdef _WIN32
-    _putenv_s("APS5_NO_LEASE_MIRROR", "1");
-#else
     setenv("APS5_NO_LEASE_MIRROR", "1", 1);
-#endif
     auto context = mockContext();
     context.device = makeHandle<VkDevice>();
     context.bufferDeviceAddress = true;
@@ -15016,14 +15004,9 @@ void vertexOverhangTests() {
     constexpr std::size_t page = 65536;
     constexpr std::size_t stride = 44;
     constexpr std::size_t overhang = 8;
-#ifdef _WIN32
-    auto* block = static_cast<std::byte*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE, PAGE_NOACCESS));
-    Require(block != nullptr && VirtualAlloc(block, page, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot reserve the guest pages of the overhang test");
-#else
     void* mapped = mmap(nullptr, page * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED && mprotect(mapped, page, PROT_READ | PROT_WRITE) == 0, "cannot reserve the guest pages of the overhang test");
     auto* block = static_cast<std::byte*>(mapped);
-#endif
     constexpr std::size_t offset = 0x650;
     const auto readable = page - offset;
     std::fill(block + offset, block + page, std::byte{0x7a});
@@ -15037,11 +15020,7 @@ void vertexOverhangTests() {
     }
     expectFailure([&] { CopyZeroPaddedDrawInput(mockContext(), address, readable + stride, readable + stride, stride); }, "is not readable");
     expectFailure([&] { CopyZeroPaddedDrawInput(mockContext(), address, readable + overhang, readable + overhang, 0); }, "is not readable");
-#ifdef _WIN32
-    VirtualFree(block, 0, MEM_RELEASE);
-#else
     munmap(block, page * 2);
-#endif
 }
 
 void vertexZeroFillMergeTests() {
@@ -15374,15 +15353,9 @@ void pipelineStoreReplayGrowthTests() {
             std::filesystem::remove_all(directory, error);
         }
     } cleanup{root};
-#ifdef _WIN32
-    _putenv_s("ANYPS5_NO_SHADER_CACHE", "0");
-    _wputenv_s(L"ANYPS5_SHADER_CACHE_DIR", root.c_str());
-    _putenv_s("APS5_PIPELINE_JOURNAL_THREADS", "1");
-#else
     setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
     setenv("ANYPS5_SHADER_CACHE_DIR", root.string().c_str(), 1);
     setenv("APS5_PIPELINE_JOURNAL_THREADS", "1", 1);
-#endif
     Require(PipelineJournalEnabled(), "the journal is disabled with a shader cache directory set");
     mock = MockVulkan{};
     auto context = mockContext();
@@ -15426,11 +15399,9 @@ void pipelineStoreReplayGrowthTests() {
     Require(mock.live == 0, "pipeline store replay growth tests leaked Vulkan objects");
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 int currentThreadPriority() {
-#ifdef _WIN32
-    return GetThreadPriority(GetCurrentThread());
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     qos_class_t qos = QOS_CLASS_UNSPECIFIED;
     int relative = 0;
     Require(pthread_get_qos_class_np(pthread_self(), &qos, &relative) == 0, "pthread_get_qos_class_np failed");
@@ -15453,15 +15424,9 @@ void pipelineJournalReplayPriorityTests() {
             std::filesystem::remove_all(directory, error);
         }
     } cleanup{root};
-#ifdef _WIN32
-    _putenv_s("ANYPS5_NO_SHADER_CACHE", "0");
-    _wputenv_s(L"ANYPS5_SHADER_CACHE_DIR", root.c_str());
-    _putenv_s("APS5_PIPELINE_JOURNAL_THREADS", "2");
-#else
     setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
     setenv("ANYPS5_SHADER_CACHE_DIR", root.string().c_str(), 1);
     setenv("APS5_PIPELINE_JOURNAL_THREADS", "2", 1);
-#endif
     Require(PipelineJournalEnabled(), "the journal is disabled with a shader cache directory set");
     mock = MockVulkan{};
     auto context = mockContext();
@@ -15502,9 +15467,7 @@ void pipelineJournalReplayPriorityTests() {
     FlushPipelineJournal();
     ClearCachedPipelines(context.device);
     Require(replayPriorities.empty(), "a pipeline built outside a replay counted as replayed");
-#ifdef _WIN32
-    const int expected = THREAD_PRIORITY_BELOW_NORMAL;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     const int expected = static_cast<int>(QOS_CLASS_UTILITY);
     // A process launchd starts without a ProcessType (the GitHub macOS runner's tests) begins at the
     // utility QoS class, the replay's own: the thread is raised first so the replay's lowering shows.
@@ -15552,23 +15515,11 @@ void pipelineJournalTests(bool longPath = false, bool extended = false) {
             std::filesystem::remove_all(directory, error);
         }
     } cleanup{root, {}};
-#ifdef _WIN32
-    if (extended) directory = std::filesystem::path(L"\\\\?\\" + directory.make_preferred().native());
-    _putenv_s("ANYPS5_NO_SHADER_CACHE", "0");
-    _wputenv_s(L"ANYPS5_SHADER_CACHE_DIR", directory.c_str());
-    _putenv_s("APS5_PIPELINE_JOURNAL_THREADS", "2");
-#else
     setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
     setenv("ANYPS5_SHADER_CACHE_DIR", directory.string().c_str(), 1);
     setenv("APS5_PIPELINE_JOURNAL_THREADS", "2", 1);
-#endif
     Require(PipelineJournalEnabled(), "the journal is disabled with a shader cache directory set");
     auto journalFile = PipelineJournalPath();
-#ifdef _WIN32
-    std::error_code pathError;
-    journalFile = ShaderRecompiler::NativeCachePath_nid_no_patch(journalFile, pathError);
-    Require(!pathError, "cannot normalize the journal fixture path");
-#endif
     cleanup.journal = journalFile;
     if (longPath) Require(journalFile.native().size() > 260, "the journal fixture did not cross MAX_PATH");
     const auto module = [](std::uint32_t salt) {
@@ -16652,13 +16603,8 @@ void commandStateTests() {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    _putenv_s("APS5_PIN_WAIT_MS", "200");
-    _putenv_s("APS5_HEAP_MIRROR_MIB", "4");
-#else
     setenv("APS5_PIN_WAIT_MS", "200", 1);
     setenv("APS5_HEAP_MIRROR_MIB", "4", 1);
-#endif
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--table-vram-summary") {
             tableVramSummaryTests();
@@ -16726,7 +16672,7 @@ int main(int argc, char** argv) {
             std::cout << "pipeline library clear waits for active part builds\n";
             return 0;
         }
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
         if (argc == 2 && std::string_view(argv[1]) == "--pipeline-journal-replay-priority") {
             pipelineJournalReplayPriorityTests();
             std::cout << "the pipeline journal replay builds at a lower thread priority\n";
@@ -16892,11 +16838,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc == 2 && (std::string_view(argv[1]) == "--address-copy-cap" || std::string_view(argv[1]) == "--address-copy-cap-remembered" || std::string_view(argv[1]) == "--address-copy-cap-mirror" || std::string_view(argv[1]) == "--unwatched-mirror-import")) {
-#ifdef _WIN32
-            _putenv_s("APS5_ADDRESS_COPY_MAX_MIB", "1");
-#else
             setenv("APS5_ADDRESS_COPY_MAX_MIB", "1", 1);
-#endif
             for (const int frames : {0, 1, 2}) {
                 mock = MockVulkan{};
                 auto context = mockContext();

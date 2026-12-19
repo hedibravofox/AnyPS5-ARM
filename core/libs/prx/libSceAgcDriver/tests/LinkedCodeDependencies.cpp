@@ -20,15 +20,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 namespace AgcDriver::DriverDetail {
 
@@ -169,9 +160,7 @@ void Run(const std::string& mode, std::string_view watch) {
         auto* pointer = GuestArena::GuestArenaAllocate_nid_postfix(ArenaBytes, ArenaBytes);
         Require(pointer != nullptr, "cannot allocate watched linking inputs");
         GuestArena::GuestArenaCommit_nid_postfix(pointer, ArenaBytes, 0x04u, ArenaBytes);
-#ifndef _WIN32
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pointer, ArenaBytes);
-#endif
         arena.reset(new (pointer) Inputs{});
     }
     const bool allWatched = watch == "--watched";
@@ -251,11 +240,7 @@ void Run(const std::string& mode, std::string_view watch) {
             if (mode == "data-hit-verify-stale-data") Data = 19u;
             else First[0] = 0x4a020281u;
             AgcDriver::GuestMemory::BumpCollectEpoch();
-#ifdef _WIN32
-            std::signal(SIGABRT, [](int) { TerminateProcess(GetCurrentProcess(), 0); });
-#else
             std::signal(SIGABRT, [](int) { std::_Exit(0); });
-#endif
             DriverTestAccess::Verify(*shader, request, *original, liveWords, *patched);
             throw std::runtime_error("the data-hit verifier accepted a stale hit");
         }

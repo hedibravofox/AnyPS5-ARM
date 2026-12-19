@@ -15,15 +15,8 @@
 #include <source_location>
 #include <stdexcept>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static constexpr int InitialUserId = 0x10000000;
 
@@ -39,15 +32,6 @@ public:
     std::size_t page = 0;
 
     GuardedOutput() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(data + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         page = static_cast<std::size_t>(pageSize);
@@ -55,24 +39,14 @@ public:
         Require(mapping != MAP_FAILED);
         data = static_cast<unsigned char*>(mapping);
         Require(mprotect(data + page, page, PROT_NONE) == 0);
-#endif
     }
 
     void ProtectFirstReadOnly() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(data, page, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, page, PROT_READ) == 0);
-#endif
     }
 
     ~GuardedOutput() {
-#ifdef _WIN32
-        Require(VirtualFree(data, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(data, page * 2) == 0);
-#endif
     }
 
     GuardedOutput(const GuardedOutput&) = delete;

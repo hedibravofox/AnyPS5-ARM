@@ -2,9 +2,6 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libc/include/HostThreadSlot.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#endif
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -177,15 +174,6 @@ void ThreadSlots() {
     int object = 0;
     HostThreadSlot<int*, PointerSlot>::Set(&object);
     Check(HostThreadSlot<int*, PointerSlot>::Get() == &object, "a pointer round-trips through a thread slot");
-#ifdef _WIN32
-    std::vector<DWORD> held;
-    for (DWORD index = TlsAlloc(); index != TLS_OUT_OF_INDEXES; index = TlsAlloc()) {
-        held.push_back(index);
-        if (index >= 64) break;
-    }
-    SlotIsolation<ExpansionSlot>("an expansion thread slot starts at zero on every thread and keeps its own value");
-    for (const auto index : held) TlsFree(index);
-#endif
     AgcDriver::GuestMemory::PacketTag fresh{};
     AgcDriver::GuestMemory::ReadSite freshSite = AgcDriver::GuestMemory::ReadSite::Count;
     std::thread other([&] {

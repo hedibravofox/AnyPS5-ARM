@@ -1,6 +1,5 @@
-"""Exercise optional PLT metadata through the real ELF-to-PE pipeline."""
+"""Exercise optional PLT metadata through the real ELF conversion pipeline."""
 
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -36,20 +35,16 @@ def main():
 
         def convert(name, tags=(), error=None):
             source = work / (name + ".elf")
-            output = work / (name + ".exe")
+            output = work / (name + ".out")
             source.write_bytes(fixture(tags))
-            result = subprocess.run([str(relinker), "--skip-sce-module", "--windows", str(source), str(output)],
+            result = subprocess.run([str(relinker), "--skip-sce-module", str(source), str(output)],
                                     capture_output=True, text=True, timeout=20)
             if error is not None:
                 if result.returncode != 2 or error not in result.stderr or output.exists():
                     raise AssertionError((name, result.returncode, result.stdout, result.stderr))
                 return
-            if result.returncode != 0 or output.read_bytes()[:2] != b"MZ":
+            if result.returncode != 0 or output.read_bytes()[:4] != b"\x7fELF":
                 raise AssertionError((name, result.stdout, result.stderr))
-            if os.name == "nt":
-                executed = subprocess.run([str(output)], capture_output=True, text=True, timeout=20)
-                if executed.returncode != 42:
-                    raise AssertionError((name, executed.returncode, executed.stdout, executed.stderr))
 
         def convert_strict(name, thunks=(), error=None, invalid_slot=False):
             code_base = 0x1000
@@ -79,15 +74,15 @@ def main():
             for offset, disp, idx in thunks:
                 struct.pack_into("<HiBIB", image, code_base + offset, 0x25ff, disp, 0x68, idx, 0xe9)
             source = work / (name + ".elf")
-            output = work / (name + ".exe")
+            output = work / (name + ".out")
             source.write_bytes(image)
-            result = subprocess.run([str(relinker), "--skip-sce-module", "--windows", "--registry", "unused-filter=2",
+            result = subprocess.run([str(relinker), "--skip-sce-module", "--registry", "unused-filter=2",
                                      str(source), str(output)], capture_output=True, text=True, timeout=20)
             if error is not None:
                 if result.returncode != 2 or error not in result.stderr or output.exists():
                     raise AssertionError((name, result.returncode, result.stdout, result.stderr))
                 return
-            if result.returncode != 0 or output.read_bytes()[:2] != b"MZ":
+            if result.returncode != 0 or output.read_bytes()[:4] != b"\x7fELF":
                 raise AssertionError((name, result.stdout, result.stderr))
 
         convert("no-plt")

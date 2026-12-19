@@ -4,12 +4,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using PthreadSpinlock = PthreadSpinlockPrivate*;
 
@@ -26,27 +22,15 @@ static void Require(bool value) { if (!value) std::abort(); }
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         bytes = static_cast<std::size_t>(page);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != nullptr && data != MAP_FAILED);
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     template <typename T>
@@ -57,12 +41,7 @@ public:
     }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0);
-#endif
     }
 
 private:

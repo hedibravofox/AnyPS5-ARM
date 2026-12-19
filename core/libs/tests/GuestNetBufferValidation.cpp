@@ -1,12 +1,7 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libSceNet/include/Net.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#else
 #include <sys/socket.h>
-#endif
 #include <array>
 #include <climits>
 #include <cstddef>
@@ -105,11 +100,7 @@ int main() {
             for (const int option : {0x1001, 0x1002}) {
                 const auto nativeBuffer = [&] {
                     int value = 0;
-#ifdef _WIN32
-                    int size = sizeof(value);
-#else
                     socklen_t size = sizeof(value);
-#endif
                     Require(::getsockopt(native, SOL_SOCKET, option == 0x1001 ? SO_SNDBUF : SO_RCVBUF,
                         reinterpret_cast<char*>(&value), &size) == 0);
                     return value;

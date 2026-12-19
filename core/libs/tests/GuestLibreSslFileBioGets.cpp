@@ -11,14 +11,8 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -84,13 +78,8 @@ void Check(std::string_view input, int capacity, int length, long consumed, bool
 
 void CheckReadError() {
     int descriptors[2]{-1, -1};
-#ifdef _WIN32
-    Require(_pipe(descriptors, 4096, _O_BINARY) == 0, "create read-error pipe");
-    auto* native = _fdopen(descriptors[1], "wb");
-#else
     Require(::pipe(descriptors) == 0, "create read-error pipe");
     auto* native = ::fdopen(descriptors[1], "wb");
-#endif
     Require(native != nullptr, "create read-error fixture");
     FileStream stream(native);
     auto* bio = BIO_new_fp_nid_postfix(&stream, 0);
@@ -102,11 +91,7 @@ void CheckReadError() {
     Require(ferror_nid_postfix(&stream) != 0 && feof_nid_postfix(&stream) == 0, "failed fgets sets stream error without EOF");
     Require(BIO_free_nid_postfix(bio) == 1, "free read-error BIO");
     Require(stream.Close() == 0, "close read-error writer");
-#ifdef _WIN32
-    Require(_close(descriptors[0]) == 0, "close read-error reader");
-#else
     Require(::close(descriptors[0]) == 0, "close read-error reader");
-#endif
 }
 
 void RequireInvalidArgument(LibreSsl::Bio* bio, char* data, int size, const char* message) {
@@ -139,29 +124,15 @@ void CheckNullArguments() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = static_cast<char*>(VirtualAlloc(nullptr, bytes * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "guarded page allocation");
-        DWORD previous{};
-        Require(VirtualProtect(data + bytes, bytes, PAGE_NOACCESS, &previous) != 0, "guard page protection");
-#else
         bytes = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, bytes * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "guarded page mapping");
         data = static_cast<char*>(mapped);
         Require(mprotect(data + bytes, bytes, PROT_NONE) == 0, "guard page protection");
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes * 2);
-#endif
     }
 
     GuardedPage(const GuardedPage&) = delete;
@@ -173,12 +144,7 @@ public:
     }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "read-only page protection");
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0, "read-only page protection");
-#endif
     }
 
 private:

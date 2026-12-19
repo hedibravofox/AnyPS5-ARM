@@ -10,15 +10,6 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -91,18 +82,9 @@ int main(int argc, char** argv) {
         ("audio-in-ps4-open-" + std::to_string(std::random_device{}()));
     WritePs4ParamSfo(directory);
 
-#ifdef _WIN32
-    std::wstring executable(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    Require(length != 0 && length < executable.size(), "the test executable path must be readable");
-    executable.resize(length);
-    const std::wstring command = L"\"cd /d \"" + directory.wstring() + L"\" && \"" + executable + L"\" ps4-child\"";
-    const int status = _wsystem(command.c_str());
-#else
     const std::string executable = std::filesystem::absolute(argv[0]).string();
     const std::string command = "cd \"" + directory.string() + "\" && \"" + executable + "\" ps4-child";
     const int status = std::system(command.c_str());
-#endif
 
     std::filesystem::remove_all(directory);
     Require(status == 0, "the PS4 child process must pass its AudioIn checks");

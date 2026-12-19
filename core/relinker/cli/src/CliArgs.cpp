@@ -17,15 +17,11 @@ const char* Usage() {
            "       relinker --verify-patches <file> [--verify-output] [options] <path>\n"
            "\n"
            "Output:\n"
-           "  --windows                      Produce a Windows PE executable.\n"
            "  --macos                        Produce an x86-64 Mach-O executable; bundled modules become Mach-O libraries.\n"
-           "  --windows-diagnostics          Include startup dependency diagnostics. Requires --windows.\n"
-           "  --windows-gui                  Select the Windows GUI subsystem. Requires --windows.\n"
            "  --to-intel                     Convert supported AMD-only instructions for Intel CPUs.\n"
            "  --to-rosetta                   Convert as --to-intel and lower what Rosetta lacks too. Implies --to-intel.\n"
            "  --to-avx                       Convert as --to-intel and lower BMI1, BMI2, LZCNT, MOVBE, CLWB and RDPID for\n"
            "                                 CPUs with AVX but without AVX2. Implies --to-intel. Requires --macos.\n"
-           "  --frame-red-zone               Windows: give leaf functions a frame so an exception on a guest thread can unwind.\n"
            "  --rpath <path>                 System library search path. Default: $ORIGIN/libs.\n"
            "  --omit-unavailable-dependencies Linux: leave out a module dependency that no module provides, no import uses\n"
            "                                 and no run path directory holds at conversion time.\n"
@@ -38,7 +34,6 @@ const char* Usage() {
            "  --sce-module-path <path>       Parent of the module directories. Default: the input file's directory.\n"
            "  --module-dir <dir>             Also relink the modules of this directory. Repeatable.\n"
            "  --executable <path>            Also convert another executable of the title. Repeatable.\n"
-           "  --windows-fixed-base <address> Map the lowest load page at a fixed Windows address instead of 0x400000.\n"
            "  --linux-fixed-base <address>   Load the Linux executable at a fixed address instead of 0x400000.\n"
            "  --macos-fixed-base <address>   Map the lowest load page of the macOS executable at a fixed address instead of 0x400000.\n"
            "\n"
@@ -75,8 +70,8 @@ namespace {
 
 constexpr std::string_view kVerifyRejectedOptions[] = {
     "--dry-run", "--dry-run-json",
-    "--windows", "--macos", "--windows-gui", "--windows-diagnostics", "--windows-fixed-base", "--trace-imports", "--linux-fixed-base", "--macos-fixed-base",
-    "--to-intel", "--to-rosetta", "--to-avx", "--frame-red-zone", "--skip-syscall-check", "--trap-sdk-syscall-stubs", "--function-symbol-roots", "unused-filter=",
+    "--macos", "--trace-imports", "--linux-fixed-base", "--macos-fixed-base",
+    "--to-intel", "--to-rosetta", "--to-avx", "--skip-syscall-check", "--trap-sdk-syscall-stubs", "--function-symbol-roots", "unused-filter=",
     "--rpath", "--registry", "--omit-unavailable-dependencies", "--executable-module", "--lazy-binding", "--autorun", "--patches", "--no-patches",
 };
 
@@ -131,11 +126,6 @@ Args ParseArgs(int argc, char* argv[]) {
             args.showHelp = true;
         } else if (arg == "--version") {
             args.showVersion = true;
-        } else if (arg == "--windows-fixed-base") {
-            if (args.windowsFixedBase) throw std::runtime_error("--windows-fixed-base cannot be repeated");
-            if (i + 1 >= argc || std::string(argv[i + 1]).empty() || std::string(argv[i + 1]).starts_with("--"))
-                throw std::runtime_error("--windows-fixed-base requires an address");
-            args.windowsFixedBase = ParseFixedBase(argv[++i], 0x20000, "--windows-fixed-base requires a 64 KiB-aligned address from 0x20000 through 0x7fffffff0000");
         } else if (arg == "--linux-fixed-base") {
             if (args.linuxFixedBase) throw std::runtime_error("--linux-fixed-base cannot be repeated");
             if (i + 1 >= argc || std::string_view(argv[i + 1]).empty() || std::string_view(argv[i + 1]).starts_with("--"))
@@ -176,8 +166,6 @@ Args ParseArgs(int argc, char* argv[]) {
             args.executables.push_back(argv[++i]);
         } else if (arg == "--to-intel") {
             args.toIntel = true;
-        } else if (arg == "--frame-red-zone") {
-            args.frameRedZone = true;
         } else if (arg == "--to-rosetta") {
             args.toRosetta = true;
             args.toIntel = true;
@@ -210,8 +198,6 @@ Args ParseArgs(int argc, char* argv[]) {
                 throw std::runtime_error("--rpath requires a value");
             args.runPath = argv[++i];
             runPathSpecified = true;
-        } else if (arg == "--windows") {
-            args.toWindows = true;
         } else if (arg == "--macos") {
             args.toMacos = true;
         } else if (arg == "--lazy-binding") {
@@ -223,10 +209,6 @@ Args ParseArgs(int argc, char* argv[]) {
         } else if (arg == "--dry-run" || arg == "--dry-run-json") {
             args.dryRun = true;
             args.dryRunJson = args.dryRunJson || arg == "--dry-run-json";
-        } else if (arg == "--windows-diagnostics") {
-            args.windowsDiagnostics = true;
-        } else if (arg == "--windows-gui") {
-            args.windowsGui = true;
         } else if (arg == "--trace-imports") {
             args.traceImports = true;
         } else if (arg.rfind("--", 0) == 0 || arg == "unused-filter") {
@@ -270,30 +252,16 @@ Args ParseArgs(int argc, char* argv[]) {
     if (args.skipSceModule && !args.executables.empty())
         throw std::runtime_error("--executable conflicts with --skip-sce-module");
 
-    if (args.toWindows && args.toMacos)
-        throw std::runtime_error("--windows conflicts with --macos");
-    if (args.toRosetta && args.toWindows)
-        throw std::runtime_error("--to-rosetta conflicts with --windows");
     if (args.toAvx && !args.toMacos)
         throw std::runtime_error("--to-avx requires --macos");
-    if (args.windowsDiagnostics && !args.toWindows)
-        throw std::runtime_error("--windows-diagnostics requires --windows");
-    if (args.frameRedZone && !args.toWindows)
-        throw std::runtime_error("--frame-red-zone requires --windows");
-
-    if (args.windowsGui && !args.toWindows)
-        throw std::runtime_error("--windows-gui requires --windows");
-
-    if (args.windowsFixedBase && !args.toWindows)
-        throw std::runtime_error("--windows-fixed-base requires --windows");
     if (args.traceImports && args.lazyBinding)
         throw std::runtime_error("--trace-imports conflicts with --lazy-binding");
-    if (args.linuxFixedBase && (args.toWindows || args.toMacos))
-        throw std::runtime_error("--linux-fixed-base cannot be used with --windows or --macos");
+    if (args.linuxFixedBase && args.toMacos)
+        throw std::runtime_error("--linux-fixed-base cannot be used with --macos");
     if (args.linuxFixedBase && args.lazyBinding)
         throw std::runtime_error("--linux-fixed-base conflicts with --lazy-binding");
-    if (args.omitUnavailableDependencies && (args.toWindows || args.toMacos))
-        throw std::runtime_error("--omit-unavailable-dependencies cannot be used with --windows or --macos");
+    if (args.omitUnavailableDependencies && args.toMacos)
+        throw std::runtime_error("--omit-unavailable-dependencies cannot be used with --macos");
     if (args.macosFixedBase && !args.toMacos)
         throw std::runtime_error("--macos-fixed-base requires --macos");
 

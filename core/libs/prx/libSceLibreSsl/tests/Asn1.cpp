@@ -19,12 +19,8 @@
 #include <utility>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -305,29 +301,15 @@ void Times() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, bytes * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "guarded page allocation");
-        DWORD previous{};
-        Require(VirtualProtect(data + bytes, bytes, PAGE_NOACCESS, &previous) != 0, "guard page protection");
-#else
         bytes = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, bytes * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "guarded page mapping");
         data = static_cast<unsigned char*>(mapped);
         Require(mprotect(data + bytes, bytes, PROT_NONE) == 0, "guard page protection");
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes * 2);
-#endif
     }
 
     template <typename T>
@@ -337,12 +319,7 @@ public:
     }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "read-only page protection");
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0, "read-only page protection");
-#endif
     }
 
 private:

@@ -12,14 +12,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -92,20 +85,6 @@ std::span<const std::uint32_t> Program() {
 
 struct Block {
     Block(std::size_t bytes, std::uintptr_t at, bool direct = false, std::size_t granule = 0, bool writable = true) : bytes(bytes), arena(AgcDriver::GuestMemory::WriteWatched()) {
-#ifdef _WIN32
-        if (arena && direct) {
-            data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 0x200000));
-            Require(data != nullptr, "cannot allocate the direct memory of the color target");
-            section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_RESERVE, 0, static_cast<DWORD>(bytes), nullptr);
-            Require(section != nullptr, "cannot reserve the backing of the color target's direct memory");
-            GuestArena::GuestArenaMapDirect_nid_postfix(data, bytes, section, 0, PAGE_READWRITE);
-        } else if (arena) {
-            data = static_cast<std::uint8_t*>(at != 0 ? GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(at, bytes, BlockBytes) : GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes));
-            GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, granule != 0 ? granule : bytes);
-        } else {
-            data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
 #ifdef __linux__
         if (direct) {
             Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, bytes, BlockBytes, 0, &physical) == 0, "cannot allocate the Linux color target's direct memory");
@@ -138,7 +117,6 @@ struct Block {
         } else {
             data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
         }
-#endif
         Require(data != nullptr, "cannot allocate the color target");
         GuestAllocations::Mutation mutation;
         mutation.Add(data, bytes, true, writable, true);
@@ -156,25 +134,12 @@ struct Block {
             GuestAllocations::Mutation mutation;
             mutation.Remove(data);
         }
-#ifdef _WIN32
-        if (arena) {
-            GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-        } else {
-            VirtualFree(data, 0, MEM_RELEASE);
-        }
-        if (section != nullptr) {
-            GuestArena::GuestArenaForgetSection_nid_postfix(section);
-            CloseHandle(section);
-        }
-#else
         if (arena) {
             munmap(data, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         } else {
             std::free(data);
         }
-#endif
     }
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;
@@ -185,9 +150,6 @@ struct Block {
     std::uint8_t* data = nullptr;
 #ifdef __linux__
     std::int64_t physical = -1;
-#endif
-#ifdef _WIN32
-    HANDLE section = nullptr;
 #endif
 };
 
@@ -334,47 +296,6 @@ bool Reused(AgcDriver::VulkanDevice& device) {
     return true;
 }
 
-#ifdef _WIN32
-AgcDriver::Graphics::HostImportRequesterCounts ColorTargetCounts() {
-    return AgcDriver::Graphics::HostImportCounters().requesters[static_cast<std::size_t>(AgcDriver::Graphics::ImportRequester::ColorTarget)];
-}
-
-void Direct(AgcDriver::VulkanDevice& device) {
-    const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
-    constexpr std::array<float, 4> seed{1300.0f, 1400.0f, 1500.0f, 1600.0f};
-    Block block(ResidentBytes, 0, true);
-    Seed(block, seed);
-    Require(block.Watched(), "direct memory: the color target is not write-watched");
-    Require(AgcDriver::Graphics::ExistingHostImportFor(context, block.Address(), TargetBytes) == nullptr, "direct memory: the color target has a host import before the draw");
-    Draw(device, block);
-    ExpectRecorded(context, block, "direct memory");
-    device.WaitIdle();
-    Require(block.Watched(), "direct memory: the color target left the write watch after its store");
-    Check(block, seed, "direct memory, after the device wait");
-}
-
-void PrivateGate(AgcDriver::VulkanDevice& device) {
-    using AgcDriver::Graphics::ImportRequester;
-    using AgcDriver::Graphics::ImportWatch;
-    const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
-    Block direct(BlockBytes, 0, true);
-    Block flexible(2 * BlockBytes, 0);
-    GuestArena::GuestArenaCommit_nid_postfix(flexible.data + BlockBytes, BlockBytes, PAGE_READONLY, BlockBytes);
-    const auto decided = AgcDriver::Graphics::PrepareImportWatch(context);
-    const auto before = ColorTargetCounts();
-    AgcDriver::Graphics::SetImportWatch(context, ImportWatch::Unwatch);
-    const auto* compared = AgcDriver::Graphics::HostImportFor(context, direct.Address(), TargetBytes, ImportRequester::ColorTarget);
-    AgcDriver::Graphics::SetImportWatch(context, ImportWatch::Watch);
-    const auto* readOnly = AgcDriver::Graphics::HostImportFor(context, flexible.Address(), TargetBytes, ImportRequester::ColorTarget);
-    const auto refused = ColorTargetCounts();
-    const auto* watched = AgcDriver::Graphics::HostImportFor(context, direct.Address(), TargetBytes, ImportRequester::ColorTarget);
-    const auto made = ColorTargetCounts();
-    AgcDriver::Graphics::SetImportWatch(context, decided);
-    Require(compared == nullptr, "private gate: a color target's import of direct memory under the settle floor was made where it would be compared");
-    Require(readOnly == nullptr && refused.made == before.made && refused.refused == before.refused && refused.failed == before.failed, "private gate: a color target's import was made of private memory committed read-only while registered writable, or a refused color target import was counted");
-    Require(watched != nullptr && made.made == before.made + 1 && made.failed == before.failed, "private gate: a color target's import of direct memory registered writable was not made where imports stay watched");
-}
-#endif
 
 void OutsideWatch(AgcDriver::VulkanDevice& device) {
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
@@ -406,27 +327,6 @@ void ReadOnlyRegistry(AgcDriver::VulkanDevice& device) {
     Check(block, seed, "range registered read-only, after the device wait");
 }
 
-#ifdef _WIN32
-void Rewatched(AgcDriver::VulkanDevice& device) {
-    const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
-    constexpr std::array<float, 4> seed{2100.0f, 2200.0f, 2300.0f, 2400.0f};
-    Block block(SettledBytes, 0, false, BlockBytes);
-    Seed(block, seed);
-    auto* last = block.data + SettledBytes - BlockBytes;
-    AgcDriver::GuestMemory::Unwatch(block.Address() + SettledBytes - BlockBytes, BlockBytes);
-    Draw(device, block);
-    const auto* recorder = AgcDriver::Graphics::Recorder::Active();
-    Require(recorder == nullptr || recorder->Idle(), "run back in the write watch: the draw before the block came back was drawn into a resident image");
-    device.WaitIdle();
-    GuestArena::GuestArenaReset_nid_postfix(last, BlockBytes);
-    GuestArena::GuestArenaCommit_nid_postfix(last, BlockBytes, PAGE_READWRITE, BlockBytes);
-    Require(block.Watched(), "run back in the write watch: committing the block again did not bring it back into the write watch");
-    Draw(device, block);
-    ExpectRecorded(context, block, "run back in the write watch, a refused run whose block came back");
-    device.WaitIdle();
-    Check(block, seed, "run back in the write watch, after the device wait");
-}
-#endif
 
 void Compared(AgcDriver::VulkanDevice& device) {
     using AgcDriver::Graphics::ImportWatch;
@@ -610,7 +510,6 @@ int main(int argc, char** argv) {
         if (only == "--dma-buf-sparse-failure") return DmaBufSparseFailure(*device) ? 0 : VulkanTestSkipped;
         if (only == "--dma-buf-created" || only == "--dma-buf-refused") return DmaBufColorTarget(*device, only == "--dma-buf-refused") ? 0 : VulkanTestSkipped;
 #endif
-#ifndef _WIN32
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
         const auto decided = AgcDriver::Graphics::PrepareImportWatch(context);
         AgcDriver::Graphics::SetImportWatch(context, AgcDriver::Graphics::ImportWatch::Watch);
@@ -619,28 +518,18 @@ int main(int argc, char** argv) {
             AgcDriver::Graphics::ImportWatch decided;
             ~Restore() { AgcDriver::Graphics::SetImportWatch(context, decided); }
         } restore{context, decided};
-#endif
         Block probe(SettledBytes, 0);
         if (AgcDriver::Graphics::HostImportFor(AgcDriver::VulkanDeviceTestAccess::ContextOf(*device), probe.Address(), probe.bytes) == nullptr) {
             std::puts("skipped, host imports are unavailable");
             return VulkanTestSkipped;
         }
         const bool watched = probe.Watched();
-#ifndef _WIN32
         Require(watched, "a host import of write-watched memory left the write watch although imports are set to stay watched");
-#endif
         if (!watched) std::puts("linear target import creation: a host import of write-watched memory does not stay watched on this device; only the compared cases run");
         if (watched && (only.empty() || only == "--created")) Created(*device);
         if (watched && (only.empty() || only == "--reused") && Reused(*device)) std::puts("linear target import reuse passed");
-#ifdef _WIN32
-        if (watched && (only.empty() || only == "--direct")) Direct(*device);
-        if (only.empty() || only == "--private-gate") PrivateGate(*device);
-#endif
         if (watched && (only.empty() || only == "--outside-watch")) OutsideWatch(*device);
         if (watched && (only.empty() || only == "--read-only-registry")) ReadOnlyRegistry(*device);
-#ifdef _WIN32
-        if (watched && (only.empty() || only == "--rewatched")) Rewatched(*device);
-#endif
         if (only.empty() || only == "--compared") Compared(*device);
         std::puts("linear target import creation tests passed");
         return 0;

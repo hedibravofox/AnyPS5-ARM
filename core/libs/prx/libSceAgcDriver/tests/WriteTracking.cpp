@@ -2,16 +2,8 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -40,98 +32,13 @@ namespace {
 using namespace AgcDriver::GuestMemory;
 
 constexpr std::size_t Block = 65536;
-#ifdef _WIN32
-constexpr wchar_t MetadataCommitMode[] = L"--metadata-commit";
-constexpr wchar_t HostHoleMode[] = L"--host-hole";
-constexpr wchar_t HostRegionIndexMode[] = L"--host-region-index";
-constexpr wchar_t ResidentRemapMode[] = L"--resident-direct-remap";
-constexpr wchar_t RewatchImportPagesMode[] = L"--rewatch-import-pages";
-constexpr wchar_t RewatchedSharedMode[] = L"--rewatched-direct-shared";
-constexpr wchar_t ImportAliasSharedMode[] = L"--import-alias-shared";
-constexpr wchar_t SharedGenerationsMode[] = L"--compared-shared-generations";
-constexpr wchar_t CpuWritePinMode[] = L"--cpu-write-pin";
-constexpr wchar_t FreshViewMode[] = L"--fresh-view";
-constexpr wchar_t OwnStoreImagesMode[] = L"--own-store-images";
-#endif
 
 void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-#ifdef _WIN32
-bool CheckMetadataCommit() {
-    std::uintptr_t arena = 0;
-    std::size_t bytes = 0;
-    GuestArena::GuestArenaRange_nid_postfix(&arena, &bytes);
-    if (bytes == 0 || !GuestArena::GuestArenaWriteWatched_nid_postfix()) return false;
-    PROCESS_MEMORY_COUNTERS_EX before{};
-    PROCESS_MEMORY_COUNTERS_EX after{};
-    Require(K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&before), sizeof(before)), "cannot measure private commit before tracking");
-    Require(WriteWatched(), "the arena is not write watched");
-    Require(K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&after), sizeof(after)), "cannot measure private commit after tracking");
-    const auto committed = after.PrivateUsage > before.PrivateUsage ? after.PrivateUsage - before.PrivateUsage : 0;
-    std::cout << "write-tracker initialization: " << committed / 1024 << " KiB private commit for " << (bytes >> 30u) << " GiB guest arena\n";
-    Require(committed < (64u << 20u), "write tracking committed dense generation tables for untouched guest ranges");
-    const auto generation = TrackerGeneration();
-    for (std::uint64_t offset = 0; offset + Block <= bytes; offset += std::uint64_t{1} << 32u) {
-        const bool host = GuestArena::GuestArenaHostRegionOverlaps_nid_postfix(arena + offset, Block);
-        Require(NewestStamp(arena + offset, Block) == 0, "an untouched leaf has a write stamp");
-        Require(UnchangedSince(arena + offset, Block, generation) != host, host ? "an arena host region reads as unchanged" : "an untouched leaf reads as changed");
-    }
-    PROCESS_MEMORY_COUNTERS_EX queried{};
-    Require(K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&queried), sizeof(queried)), "cannot measure private commit after empty-range queries");
-    Require(queried.PrivateUsage < after.PrivateUsage + (4u << 20u), "queries allocated untouched tracking leaves");
-    return true;
-}
-
-void CheckSparseLeafBoundaries() {
-    constexpr std::uintptr_t LeafBytes = std::uintptr_t{1} << 32;
-    std::uintptr_t arena = 0;
-    std::size_t arenaBytes = 0;
-    GuestArena::GuestArenaRange_nid_postfix(&arena, &arenaBytes);
-    const auto boundary = arena + (arenaBytes / (2 * LeafBytes)) * LeafBytes;
-    constexpr std::size_t bytes = 4 * Block;
-    void* memory = GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(boundary - Block, bytes, Block);
-    struct Release {
-        void* memory;
-        ~Release() {
-            GuestArena::GuestArenaReset_nid_postfix(memory, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, bytes);
-        }
-    } release{memory};
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    Require(base == boundary - Block, "the sparse tracking fixture did not straddle its 4 GiB leaf boundary");
-    GuestArena::GuestArenaCommit_nid_postfix(memory, bytes, PAGE_READWRITE, bytes);
-    std::memset(memory, 0x11, bytes);
-    BumpCollectEpoch();
-    const auto collected = CollectWrites(base, bytes);
-    Require(collected != 0, "the cross-leaf range was not collected");
-    MarkWritten(boundary, 4);
-    Require(UnchangedSince(base, Block, collected) && !UnchangedSince(base, bytes, collected), "a driver store across a leaf boundary did not stamp exactly its block");
-    Require(UnchangedSinceCollected(boundary, Block, collected), "the cross-leaf driver store became a CPU store");
-    static_cast<volatile std::uint8_t*>(memory)[0] = 0x22;
-    CollectWritesUncached(base, bytes);
-    Require(!UnchangedSinceCollected(base, Block, collected), "a CPU store before the leaf boundary was missed");
-    Require(UnchangedSinceCollected(boundary, 3 * Block, collected), "the CPU store stamped the other leaf");
-    Unwatch(base, bytes);
-    const auto hint = UntrackedHint(base, bytes);
-    Require(hint != 0, "the cross-leaf untracked range has no hint");
-    static_cast<volatile std::uint8_t*>(memory)[0] = 0x33;
-    static_cast<volatile std::uint8_t*>(memory)[3 * Block] = 0x44;
-    BumpCollectEpoch();
-    const auto changed = UntrackedHint(base, bytes);
-    Require(changed > hint, "cross-leaf CPU stores did not change their untracked hint");
-    Require(UntrackedHint(base, Block) == changed && UntrackedHint(base + 3 * Block, Block) == changed, "a cross-leaf hint store was missed");
-    Require(UntrackedHint(boundary, 2 * Block) == hint, "hint stores changed untouched blocks in the other leaf");
-}
-#endif
 
 void* AllocateWatched(std::size_t bytes, bool crossLeaf = false) {
-#ifdef _WIN32
-    static_cast<void>(crossLeaf);
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block);
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
     const std::size_t alignment = crossLeaf ? std::size_t{1} << 32 : Block;
     const auto prefix = crossLeaf ? Block : 0;
     void* raw = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -142,7 +49,6 @@ void* AllocateWatched(std::size_t bytes, bool crossLeaf = false) {
     if (aligned + bytes != begin + bytes + alignment) munmap(reinterpret_cast<void*>(aligned + bytes), begin + alignment - aligned);
     void* block = reinterpret_cast<void*>(aligned);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
-#endif
     Require(Watched(reinterpret_cast<std::uint64_t>(block), bytes), "the test block is not watched");
     return block;
 }
@@ -230,42 +136,6 @@ void CheckStoredOverUsesPageEvidence() {
     Require(!StoredOver(base + Page, Page, before), "a page-local CPU write made an untouched page in the same block count as stored over");
 }
 
-#ifdef _WIN32
-std::atomic<int> storeWalks{0};
-std::atomic<std::uint8_t*> storeWalkWrite{nullptr};
-
-void WriteInSecondWalk(int point) {
-    if (point == 1 && storeWalks.fetch_add(1) == 1) *storeWalkWrite.load() = 0x7e;
-}
-
-void CheckStoredOverSeesWriteBesideDriverStore() {
-    constexpr std::size_t Page = 4096;
-    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(Block));
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    std::memset(memory, 0x11, Block);
-    const auto before = CollectWrites(base, Block);
-    Require(before != 0, "the stored-over beside-store fixture was not collected");
-
-    const std::vector<std::byte> original(3 * Page, std::byte{0x11});
-    auto current = original;
-    current[0x10] = std::byte{0x5a};
-    storeWalks = 0;
-    storeWalkWrite = memory + 2 * Page + 0x20;
-    struct ResetHook {
-        ~ResetHook() { SetObservationHookForTest(nullptr); }
-    } reset;
-    SetObservationHookForTest(&WriteInSecondWalk);
-    WriteChanged(base, current, original);
-    SetObservationHookForTest(nullptr);
-    Require(storeWalks.load() == 2 && memory[2 * Page + 0x20] == 0x7e && memory[0x10] == 0x5a, "the write-back and the write during it did not both happen");
-
-    Require(StoredOver(base, Page, before), "a driver store was not reported as stored over");
-    Require(StoredOver(base + 2 * Page, Page, before), "a CPU write made during a driver store, in a page the store did not change, was not reported as stored over");
-    Require(!UnchangedSince(base + 2 * Page, Page, before), "a CPU write made during a driver store, in a page the store did not change, reads as unchanged");
-    Require(!UnchangedSinceLastCollect(base + 2 * Page, Page, before), "a CPU write made during a driver store, in a page the store did not change, reads as unchanged since the last collect");
-    Require(!StoredOver(base + Page, Page, before), "a page neither the store nor the write touched was reported as stored over");
-}
-#endif
 
 void CheckRepeatedNeighbourStores() {
     void* memory = AllocateWatched(3 * Block);
@@ -317,13 +187,8 @@ void CheckStoredAllSince() {
     struct Cleanup {
         void* memory;
         ~Cleanup() {
-#ifdef _WIN32
-            GuestArena::GuestArenaReset_nid_postfix(memory, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, bytes);
-#else
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, bytes);
             munmap(memory, bytes);
-#endif
         }
     } cleanup{memory};
     const auto base = reinterpret_cast<std::uint64_t>(memory);
@@ -730,7 +595,6 @@ void CheckPartlyWatchedStore() {
     Require(StoreOwnBytes(unwatched - 64, 128, [&] { std::memset(reinterpret_cast<void*>(unwatched - 64), 0x22, 128); }) == 0, "an own store into partly watched memory is trusted");
     Require(!UnchangedSince(stored, Block, beforeOwn), "an own store into partly watched memory left its watched block unchanged");
     Require(UnchangedSince(base, Block, beforeOwn), "an own store into partly watched memory stamped a block it did not store into");
-#ifndef _WIN32
     void* split = AllocateWatched(Block);
     const auto splitBase = reinterpret_cast<std::uint64_t>(split);
     const auto watchedHalf = splitBase + Block / 2;
@@ -741,10 +605,8 @@ void CheckPartlyWatchedStore() {
     Require(MarkWritten(splitBase + 64, 128) == 0 && UnchangedSince(watchedHalf, Block / 2, beforeSplit), "a driver store into the unwatched half of a split block stamped its watched half");
     Require(MarkWritten(watchedHalf - 64, 128) == 0, "a driver store across the halves of a split block is trusted");
     Require(!UnchangedSince(watchedHalf, Block / 2, beforeSplit), "a driver store across the halves of a split block left its watched half unchanged");
-#endif
 }
 
-#ifndef _WIN32
 void CheckWatchOverlaps() {
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* memory = AllocateWatched(Block);
@@ -778,7 +640,6 @@ void CheckWatchedMiddleStore() {
     Require(StoreOwnBytes(base + page / 2, 3 * page, [&] { std::memset(reinterpret_cast<void*>(base + page / 2), 0x22, 3 * page); }) == 0, "an own store around the watched middle of a block is trusted");
     Require(!UnchangedSince(middle, 2 * page, beforeOwn), "an own store around the watched middle of a block left it unchanged");
 }
-#endif
 
 void CheckCoarseRuns() {
     constexpr std::size_t bytes = 192 * Block;
@@ -797,1098 +658,6 @@ void CheckCoarseRuns() {
     Require(!UnchangedSince(base, bytes, stored), "a CPU store into the last block of the range is not seen");
 }
 
-#ifdef _WIN32
-void CheckDeferredSharedImports() {
-    constexpr std::size_t bytes = 4 * Block;
-    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_RESERVE, 0, bytes, nullptr);
-    Require(section != nullptr, "cannot create shared import backing");
-    auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block));
-    Require(memory != nullptr, "cannot allocate shared import address");
-    GuestArena::GuestArenaMap_nid_postfix(memory, bytes, section, 0, PAGE_READWRITE);
-    const auto base = reinterpret_cast<std::uintptr_t>(memory);
-    const auto protection = [&](std::size_t offset) {
-        MEMORY_BASIC_INFORMATION info{};
-        Require(VirtualQuery(memory + offset, &info, sizeof(info)) == sizeof(info), "cannot query shared import protection");
-        return info.Protect;
-    };
-    Require(ImportWatched(base, bytes, [] { return true; }), "fresh shared import failed");
-    Require(protection(0) == PAGE_READWRITE && protection(bytes - 1) == PAGE_READWRITE, "fresh import armed shared pages");
-    const auto gpu = MarkWritten(base + 4096, 4);
-    Require(gpu != 0 && protection(0) == PAGE_READONLY && protection(Block) == PAGE_READWRITE, "GPU write did not activate only its block");
-    CollectWritesUncached(base, Block);
-    Require(!WrittenSince(base + 4096, 4, gpu) && !StoredOver(base + 4096, 4, gpu), "first collect overwrote a GPU generation");
-    static_cast<volatile std::uint8_t*>(memory)[4096] = 0x44;
-    CollectWritesUncached(base, Block);
-    Require(WrittenSince(base + 4096, 4, gpu) && StoredOver(base + 4096, 4, gpu), "CPU store after GPU write was missed");
-
-    const auto second = base + Block;
-    const auto before = CollectWritesUncached(second, 4096);
-    Require(MarkWritten(second, 4) != 0, "GPU write next to fresh pages failed");
-    Require(UnchangedSinceCollected(second, 4, before), "fresh neighbors were stamped as new CPU writes over a collected page");
-    Require(StoredOver(second + 8 * 4096, 4096, before), "fresh neighbor history was lost");
-    const std::array<std::uint64_t, 1> generations{before};
-    std::array<std::uint8_t, 1> changed{};
-    std::array<std::uint8_t, 1> cpu{};
-    Require(ChangedBlocks(second, Block, generations, changed, cpu) && changed[0] == BlockWritten && cpu[0] == 0, "fresh collection set the block's CPU stamp");
-    const auto generation = TrackerGeneration();
-    Require(MarkWritten(second, 4) == generation + 1, "an already collected GPU block advanced twice");
-
-    const auto third = base + 2 * Block;
-    const auto cached = CollectWritesUncached(third, Block);
-    Require(ImportWatched(third, Block, [&] {
-        static_cast<volatile std::uint8_t*>(memory)[2 * Block] = 0x55;
-        return true;
-    }), "tracked import window failed");
-    Require(!UnchangedSince(third, Block, cached) && WrittenSince(third, Block, cached), "a store of new bytes within a tracked import window was missed");
-    const auto afterImport = CollectWritesUncached(third, Block);
-    static_cast<volatile std::uint8_t*>(memory)[2 * Block] = 0x66;
-    Require(ImportWatched(third, Block, [] { return true; }) && WrittenSince(third, Block, afterImport), "pre-import CPU store was not collected");
-
-    GuestArena::GuestArenaReset_nid_postfix(memory + 3 * Block, 16384);
-    const auto edge = base + 3 * Block + 16384;
-    Require(ImportWatched(edge, Block - 16384, [] { return true; }), "unaligned shared import failed");
-    const auto edgeGpu = MarkWritten(edge, 4);
-    Require(edgeGpu != 0, "fresh collection rejected an unmapped block neighbor");
-    CollectWritesUncached(edge, Block - 16384);
-    Require(!WrittenSince(edge, 4, edgeGpu), "edge block collection overwrote GPU results");
-    GuestArena::GuestArenaReset_nid_postfix(memory, bytes);
-    GuestArena::GuestArenaRelease_nid_postfix(memory, bytes);
-    CloseHandle(section);
-}
-
-
-void CheckFreshViewPagesListed() {
-    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_RESERVE, 0, Block, nullptr);
-    Require(section != nullptr, "cannot create the fresh view backing");
-    auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(Block, Block));
-    Require(memory != nullptr, "cannot allocate the fresh view address");
-    GuestArena::GuestArenaMap_nid_postfix(memory, Block, section, 0, PAGE_READWRITE);
-    const auto base = reinterpret_cast<std::uintptr_t>(memory);
-    Require(ImportWatched(base, Block, [] { return true; }), "the fresh view import failed");
-    const auto before = CollectWritesUncached(base, 4096);
-    Require(before != 0, "the first page of the fresh view was not collected");
-    Require(MarkWritten(base, 4) != 0, "the GPU write next to the fresh pages was not stamped");
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
-    CollectWrittenBlocks(base, Block, before, written);
-    Require(written.size() == 1 && written.front() == std::pair<std::uint64_t, std::uint64_t>{base + 4096, base + Block}, "pages only a fresh collect took were not listed");
-    GuestArena::GuestArenaReset_nid_postfix(memory, Block);
-    GuestArena::GuestArenaRelease_nid_postfix(memory, Block);
-    CloseHandle(section);
-}
-
-void CheckPrivateMappingReuse() {
-    void* memory = AllocateWatched(3 * Block);
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    std::memset(memory, 0x11, 3 * Block);
-    BumpCollectEpoch();
-    const auto before = CollectWrites(base, 3 * Block);
-    Require(before != 0, "the original backing was not collected");
-    Unwatch(base + Block, Block);
-    Require(!Watched(base + Block, Block), "the imported block stayed watched");
-    GuestArena::GuestArenaCommit_nid_postfix(memory, 3 * Block, PAGE_READWRITE, 3 * Block);
-    Require(!Watched(base + Block, Block), "a protection-only commit restored an imported block");
-    const auto neighbour = CollectWrites(base, Block);
-    Require(neighbour != 0, "the neighbouring block was not collected before remapping");
-    GuestArena::GuestArenaReset_nid_postfix(memory, 3 * Block);
-    GuestArena::GuestArenaRelease_nid_postfix(memory, 3 * Block);
-    auto* replacement = GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(base, 3 * Block, Block);
-    Require(replacement == memory, "the released arena address was not reused");
-    GuestArena::GuestArenaCommit_nid_postfix(replacement, 3 * Block, PAGE_READWRITE, 3 * Block);
-    Require(Watched(base, 3 * Block), "fresh backing at an excluded address is not watched");
-    Require(!UnchangedSince(base + Block, Block, before), "fresh backing reused an old import generation");
-    Require(!UnchangedSince(base, Block, neighbour), "fresh backing reused an adjacent block's old generation");
-    const auto after = CollectWrites(base, 3 * Block);
-    Require(after > before && UnchangedSince(base, 3 * Block, after), "fresh backing was not collected");
-    static_cast<volatile std::uint8_t*>(replacement)[Block + 8] = 0x22;
-    CollectWritesUncached(base, 3 * Block);
-    Require(!UnchangedSince(base + Block, Block, after), "a CPU edit in fresh backing was missed");
-    Unwatch(base + Block, Block);
-    Require(!Watched(base + Block, Block) && CollectWrites(base + Block, Block) == 0, "a second import of fresh backing stayed watched");
-    GuestArena::GuestArenaReset_nid_postfix(replacement, 3 * Block);
-    GuestArena::GuestArenaRelease_nid_postfix(replacement, 3 * Block);
-}
-
-void CheckRewatch() {
-    void* memory = GuestArena::GuestArenaAllocate_nid_postfix(4 * Block, Block);
-    GuestArena::GuestArenaCommit_nid_postfix(memory, 4 * Block, PAGE_READWRITE, 16384);
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    Require(Watched(base, 4 * Block), "the rewatch test block is not watched");
-    auto* bytes = static_cast<volatile std::uint8_t*>(memory);
-    const auto imported = base + Block;
-    std::memset(memory, 0x11, 4 * Block);
-    BumpCollectEpoch();
-    const auto before = CollectWrites(base, 4 * Block);
-    Require(before != 0, "the test range was not collected");
-    Unwatch(imported, 2 * Block);
-    const auto unwatched = UnwatchSerial();
-    Require(!Watched(imported, Block) && UntrackedHint(imported, Block) != 0, "the unwatched block does not read as untracked");
-    bytes[Block + 8] = 0x22;
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> unaligned{{{imported + 1, imported + Block}}};
-    Rewatch(unaligned);
-    Require(!Watched(imported + 4096, Block - 4096) && UnwatchSerial() == unwatched, "a range that is not whole pages returned to the write watch");
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> partial{{{imported + 4096, imported + Block}}};
-    Rewatch(partial);
-    Require(Watched(imported + 4096, Block - 4096) && !Watched(imported, 4096) && !Watched(imported, Block), "rewatching part of a block did not return exactly its pages to the write watch");
-    const auto partly = UnwatchSerial();
-    Require(partly != unwatched, "rewatching part of a block did not invalidate what was cached while it was unwatched");
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> first{{{imported, imported + Block}}};
-    Rewatch(first);
-    Require(Watched(imported, Block) && !Watched(imported + Block, Block), "rewatching did not return exactly its block to the write watch");
-    Require(UnwatchSerial() != partly, "rewatching did not invalidate what was cached while the block was unwatched");
-    Require(UntrackedHint(imported, Block) == 0, "a rewatched block still reads as untracked");
-    Require(!UnchangedSince(imported, Block, before) && StoredOver(imported, Block, before), "a block returned to the write watch reads as unchanged since before it left");
-    Require(!UnchangedSinceCollected(imported, Block, before), "a CPU store made while the block was unwatched reads as no CPU store");
-    Require(UnchangedSince(base, Block, before) && UnchangedSince(base + 3 * Block, Block, before), "rewatching stamped the blocks around it");
-    BumpCollectEpoch();
-    const auto after = CollectWrites(imported, Block);
-    Require(after != 0 && UnchangedSince(imported, Block, after), "a rewatched block is not collected");
-    bytes[Block + 16] = 0x33;
-    CollectWritesUncached(imported, Block);
-    Require(!UnchangedSince(imported, Block, after), "a CPU store after rewatching was missed");
-    const auto serial = UnwatchSerial();
-    Rewatch(first);
-    Require(UnwatchSerial() == serial, "rewatching a watched block changed what it covers");
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> uncommitted{{{base + 2 * Block, base + 3 * Block}}};
-    GuestArena::GuestArenaReset_nid_postfix(static_cast<std::uint8_t*>(memory) + 2 * Block, 16384);
-    Rewatch(uncommitted);
-    Require(!Watched(base + 2 * Block, Block), "a block with uncommitted pages returned to the write watch");
-    GuestArena::GuestArenaReset_nid_postfix(memory, 4 * Block);
-    GuestArena::GuestArenaRelease_nid_postfix(memory, 4 * Block);
-}
-
-enum class LostDriverStore { Piece, PossiblePiece, Whole, PossibleWhole };
-
-void CheckRewatchKeepsDriverStores(LostDriverStore kind) {
-    constexpr std::size_t Page = 4096;
-    constexpr std::size_t Bytes = 2 * Block;
-    void* memory = GuestArena::GuestArenaAllocate_nid_postfix(Bytes, Block);
-    GuestArena::GuestArenaCommit_nid_postfix(memory, Bytes, PAGE_READWRITE, 16384);
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    Require(Watched(base, Bytes), "the rewatched driver store fixture is not watched");
-    std::memset(memory, 0x11, Bytes);
-    BumpCollectEpoch();
-    const auto taken = CollectWritesUncached(base, Bytes);
-    Require(taken != 0, "the rewatched driver store fixture was not collected");
-    const auto stored = base + 2 * Page;
-    const auto rewatched = base + 9 * Page;
-    switch (kind) {
-        case LostDriverStore::Piece: Require(MarkWritten(stored + 8, 16) != 0, "the driver store was not stamped"); break;
-        case LostDriverStore::PossiblePiece: Require(MarkPossiblyWritten(stored + 8, 16) != 0, "the possible driver store was not stamped"); break;
-        case LostDriverStore::Whole: Require(MarkWritten(base, Block) != 0, "the whole-block driver store was not stamped"); break;
-        case LostDriverStore::PossibleWhole: Require(MarkPossiblyWritten(base, Block) != 0, "the possible whole-block driver store was not stamped"); break;
-    }
-    Require(!UnchangedSince(stored, Page, taken) && StoredOver(stored, Page, taken), "the driver store does not read as a store before the rewatch");
-    Unwatch(rewatched, Page);
-    Require(!Watched(rewatched, Page), "the rewatched page did not leave the write watch");
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> span{{{rewatched, rewatched + Page}}};
-    Rewatch(span);
-    Require(Watched(base, Bytes), "the page did not return to the write watch");
-    Require(!UnchangedSince(stored, Page, taken), "rewatching another page of the block made a driver store read as unchanged");
-    Require(StoredOver(stored, Page, taken), "rewatching another page of the block made a driver store read as not stored over");
-    GuestArena::GuestArenaReset_nid_postfix(memory, Bytes);
-    GuestArena::GuestArenaRelease_nid_postfix(memory, Bytes);
-}
-
-using RewatchSpan = std::array<std::pair<std::uint64_t, std::uint64_t>, 1>;
-
-RewatchSpan BlockSpan(std::uint64_t address, std::size_t bytes) {
-    return {{{address & ~std::uint64_t{Block - 1}, (address + bytes + Block - 1) & ~std::uint64_t{Block - 1}}}};
-}
-
-RewatchSpan PageSpan(std::uint64_t address, std::size_t bytes) {
-    return {{{address & ~std::uint64_t{4095}, (address + bytes + 4095) & ~std::uint64_t{4095}}}};
-}
-
-void PrintPageState(const char* page, const void* address) {
-    MEMORY_BASIC_INFORMATION info{};
-    Require(VirtualQuery(address, &info, sizeof(info)) == sizeof(info), "cannot query a page next to an import");
-    std::cout << page << ": State 0x" << std::hex << info.State << " Type 0x" << info.Type << " Protect 0x" << info.Protect << std::dec << '\n';
-}
-
-struct ImportFixture {
-    std::uint8_t* memory;
-    std::size_t reserved;
-    ImportFixture(std::size_t reservedBytes, std::size_t committed) : memory(static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(reservedBytes, Block))), reserved(reservedBytes) {
-        Require(memory != nullptr, "cannot reserve an import fixture");
-        GuestArena::GuestArenaCommit_nid_postfix(memory, committed, PAGE_READWRITE, committed);
-        std::memset(memory, 0x11, committed);
-        BumpCollectEpoch();
-        Require(CollectWrites(Base(), committed) != 0, "an import fixture was not collected");
-    }
-    ImportFixture(const ImportFixture&) = delete;
-    ImportFixture& operator=(const ImportFixture&) = delete;
-    ~ImportFixture() {
-        GuestArena::GuestArenaReset_nid_postfix(memory, reserved);
-        GuestArena::GuestArenaRelease_nid_postfix(memory, reserved);
-    }
-    std::uint64_t Base() const {
-        return reinterpret_cast<std::uint64_t>(memory);
-    }
-};
-
-void UnwatchImport(std::uint64_t address, std::size_t bytes) {
-    Require(ImportWatched(address, bytes, [] { return true; }, false) && !Watched(address, bytes), "an import that leaves the watch stayed watched");
-}
-
-void RequireRewatchedStores(std::uint64_t address, std::size_t bytes) {
-    BumpCollectEpoch();
-    const auto collected = CollectWrites(address, bytes);
-    Require(collected != 0 && UnchangedSince(address, bytes, collected), "a rewatched import is not collected");
-    *reinterpret_cast<volatile std::uint8_t*>(address + bytes - 1) = 0x22;
-    CollectWritesUncached(address, bytes);
-    Require(!UnchangedSince(address + bytes - 1, 1, collected), "a CPU store into a rewatched import's last page was missed");
-}
-
-void CheckRewatchWholeBlockImport() {
-    constexpr std::size_t bytes = 4 * Block;
-    ImportFixture fixture(6 * Block, 6 * Block);
-    const auto import = fixture.Base() + Block;
-    const auto before = CollectWrites(fixture.Base(), 6 * Block);
-    UnwatchImport(import, bytes);
-    Require(PageSpan(import, bytes) == BlockSpan(import, bytes), "a whole-block import has a page span unlike its block span");
-    Rewatch(PageSpan(import, bytes));
-    Require(Watched(import, bytes), "a settled whole-block import did not return to the write watch");
-    Require(!UnchangedSince(import, bytes, before) && UnchangedSince(fixture.Base(), Block, before) && UnchangedSince(import + bytes, Block, before), "rewatching a whole-block import did not stamp exactly its blocks");
-    RequireRewatchedStores(import, bytes);
-}
-
-void CheckRewatchImportTail() {
-    constexpr std::size_t bytes = 0xc4000;
-    ImportFixture fixture(13 * Block, bytes);
-    const auto import = fixture.Base();
-    const bool pastWatched = Watched(import + bytes, 4096);
-    UnwatchImport(import, bytes);
-    Require(Watched(import + bytes, 4096) == pastWatched, "unwatching an import ending inside a block changed the page past it");
-    PrintPageState("page past a 0xc4000-byte import", fixture.memory + bytes);
-    const auto unwatched = UnwatchSerial();
-    Rewatch(BlockSpan(import, bytes));
-    Require(!Watched(import, bytes) && UnwatchSerial() == unwatched, "the 64 KiB span past the import's committed pages returned to the write watch");
-    Rewatch(PageSpan(import, bytes));
-    Require(Watched(import, bytes), "a settled import whose size is not a whole block did not return to the write watch");
-    Require(Watched(import + 12 * Block, bytes - 12 * Block) && Watched(import + bytes, 4096) == pastWatched && Watched(import, bytes + 1) == pastWatched, "rewatching an import ending inside a block changed the page past it");
-    Require(UnwatchSerial() != unwatched && UntrackedHint(import, bytes) == 0, "a rewatched import still reads as unwatched");
-    RequireRewatchedStores(import, bytes);
-}
-
-void CheckRewatchUnalignedImport() {
-    constexpr std::size_t offset = 0x1000;
-    constexpr std::size_t bytes = 0xc4000;
-    constexpr std::size_t committed = 0xc8000;
-    ImportFixture fixture(13 * Block, committed);
-    const auto import = fixture.Base() + offset;
-    const bool beforeWatched = Watched(fixture.Base(), offset);
-    const bool pastWatched = Watched(import + bytes, 4096);
-    UnwatchImport(import, bytes);
-    Require(Watched(fixture.Base(), offset) == beforeWatched && Watched(import + bytes, 4096) == pastWatched, "unwatching an import inside its blocks changed the pages around it");
-    PrintPageState("page past an import at block offset 0x1000", fixture.memory + committed);
-    Rewatch(BlockSpan(import, bytes));
-    Require(!Watched(import, bytes), "the 64 KiB span past the committed pages around an import returned to the write watch");
-    Rewatch(PageSpan(import, bytes));
-    Require(Watched(import, bytes), "a settled import that does not start on a block did not return to the write watch");
-    Require(Watched(fixture.Base(), offset) == beforeWatched && Watched(import + bytes, 4096) == pastWatched, "rewatching an import changed the pages around it");
-    RequireRewatchedStores(import, bytes);
-}
-
-void CheckRewatchImportBesideUnwatchedImport() {
-    constexpr std::size_t bytes = 0xc4000;
-    constexpr std::size_t otherBytes = 0x1c000;
-    ImportFixture fixture(14 * Block, 14 * Block);
-    const auto import = fixture.Base();
-    const auto other = import + bytes;
-    UnwatchImport(import, bytes);
-    UnwatchImport(other, otherBytes);
-    Rewatch(PageSpan(import, bytes));
-    Require(Watched(import, bytes), "an import sharing its last block with another unwatched import did not return to the write watch");
-    Require(!Watched(other, 4096) && !Watched(import + 13 * Block - 4096, 4096) && !Watched(other + otherBytes - 4096, 4096), "rewatching an import returned another unwatched import's pages in its last block");
-    Require(UntrackedHint(other, otherBytes) != 0, "an unwatched import beside a rewatched one does not read as untracked");
-    RequireRewatchedStores(import, bytes);
-    Rewatch(PageSpan(other, otherBytes));
-    Require(Watched(import, bytes + otherBytes), "rewatching the second import did not return both to the write watch");
-}
-
-void CheckRewatchIsNotListedAsAStore() {
-    ImportFixture fixture(2 * Block, 2 * Block);
-    const auto import = fixture.Base();
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
-    const auto since = CollectWrittenBlocks(import, Block, std::numeric_limits<std::uint64_t>::max(), written);
-    UnwatchImport(import, Block / 2);
-    *reinterpret_cast<volatile std::uint8_t*>(import + Block - 1) = 0x22;
-    Rewatch(PageSpan(import, Block / 2));
-    const std::vector<std::pair<std::uint64_t, std::uint64_t>> watchedStore{{import + Block - 4096, import + Block}};
-    CollectWrittenBlocks(import, Block, since, written, true);
-    Require(written == watchedStore, "only the page stored to while watched was expected beside a rewatch");
-    CollectWrittenBlocks(import, Block, since, written);
-    Require(written.size() == 2 && written[0] == std::pair(import, import + Block / 2) && written[1] == watchedStore[0], "a caller that keeps rewatched pages did not get them");
-    *reinterpret_cast<volatile std::uint8_t*>(import + 4096) = 0x33;
-    CollectWrittenBlocks(import, Block, since, written, true);
-    Require(written.size() == 2 && written[0] == std::pair(import + 4096, import + 8192) && written[1] == watchedStore[0], "a CPU store after the rewatch was not listed");
-}
-
-void CheckRewatchesOfOneBlockAreNotListed() {
-    ImportFixture fixture(2 * Block, 2 * Block);
-    const auto import = fixture.Base();
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
-    const auto since = CollectWrittenBlocks(import, Block, std::numeric_limits<std::uint64_t>::max(), written);
-    UnwatchImport(import, 4096);
-    UnwatchImport(import + 8192, 4096);
-    Rewatch(PageSpan(import, 4096));
-    Rewatch(PageSpan(import + 8192, 4096));
-    CollectWrittenBlocks(import, Block, since, written, true);
-    Require(written.empty(), "two rewatches of one block were listed as CPU stores");
-    *reinterpret_cast<volatile std::uint8_t*>(import) = 0x22;
-    CollectWrittenBlocks(import, Block, since, written, true);
-    Require(written.size() == 1 && written[0] == std::pair(import, import + 4096), "a CPU store after two rewatches of its block was not listed alone");
-}
-
-void CheckRewatchBeforeSecondUnwatchIsListed() {
-    ImportFixture fixture(2 * Block, 2 * Block);
-    const auto import = fixture.Base();
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
-    const auto since = CollectWrittenBlocks(import, Block, std::numeric_limits<std::uint64_t>::max(), written);
-    UnwatchImport(import, 4096);
-    Rewatch(PageSpan(import, 4096));
-    UnwatchImport(import, 4096);
-    CollectWrittenBlocks(import, Block, since, written, true);
-    Require(written.size() == 1 && written[0] == std::pair(import, import + 4096), "a rewatch before a second unwatch was not listed as a CPU store");
-}
-
-void CheckUnwatchKeepsRewatchOfOtherPages() {
-    ImportFixture fixture(2 * Block, 2 * Block);
-    const auto import = fixture.Base();
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
-    const auto since = CollectWrittenBlocks(import, Block, std::numeric_limits<std::uint64_t>::max(), written);
-    UnwatchImport(import, 4096);
-    UnwatchImport(import + 8192, 4096);
-    Rewatch(PageSpan(import, 4096));
-    Rewatch(PageSpan(import + 8192, 4096));
-    UnwatchImport(import, 4096);
-    CollectWrittenBlocks(import, Block, since, written, true);
-    Require(written.size() == 1 && written[0] == std::pair(import, import + 4096), "a rewatched page was listed as a CPU store after another page of its block left the watch");
-}
-
-void CheckRewatchImportPages() {
-    CheckRewatchWholeBlockImport();
-    CheckRewatchImportTail();
-    CheckRewatchUnalignedImport();
-    CheckRewatchImportBesideUnwatchedImport();
-    CheckRewatchIsNotListedAsAStore();
-    std::string failures;
-    for (const auto check : {&CheckRewatchesOfOneBlockAreNotListed, &CheckRewatchBeforeSecondUnwatchIsListed, &CheckUnwatchKeepsRewatchOfOtherPages}) {
-        try {
-            check();
-        } catch (const std::exception& error) {
-            failures += std::string(failures.empty() ? "" : "; ") + error.what();
-        }
-    }
-    Require(failures.empty(), failures);
-}
-
-void CheckRewatchedDirectMemoryComparedWhenShared() {
-    constexpr std::size_t bytes = 2 * Block;
-    auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(2 * bytes, Block));
-    Require(memory != nullptr, "cannot reserve the compared sharing fixture");
-    struct Cleanup {
-        std::uint8_t* memory;
-        HANDLE section = nullptr;
-        ~Cleanup() {
-            GuestArena::GuestArenaReset_nid_postfix(memory, 2 * bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, 2 * bytes);
-            if (section == nullptr) return;
-            GuestArena::GuestArenaForgetSection_nid_postfix(section);
-            CloseHandle(section);
-        }
-    } cleanup{memory};
-    cleanup.section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, bytes, nullptr);
-    Require(cleanup.section != nullptr, "cannot create the compared sharing backing");
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    const auto native = [](const std::uint8_t* address) {
-        MEMORY_BASIC_INFORMATION info{};
-        Require(VirtualQuery(address, &info, sizeof(info)) == sizeof(info), "cannot query the compared sharing fixture");
-        return info;
-    };
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory, bytes, cleanup.section, 0, PAGE_READWRITE);
-    Require(native(memory).Type == MEM_PRIVATE && Watched(base, bytes), "the direct memory is not resident and watched");
-    Unwatch(base, Block);
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> imported{{{base, base + Block}}};
-    Rewatch(imported);
-    Require(Watched(base, Block), "the rewatched direct memory is not watched");
-    BumpCollectEpoch();
-    Require(CollectWritesUncached(base, Block) != 0, "rewatched resident direct memory is not collected");
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory + bytes, bytes, cleanup.section, 0, PAGE_READWRITE);
-    Require(native(memory).Type == MEM_MAPPED && native(memory + bytes).Type == MEM_MAPPED, "a second mapping kept the direct memory resident");
-    BumpCollectEpoch();
-    Require(CollectWritesUncached(base, Block) == 0 && CollectWritesUncached(base + bytes, Block) == 0, "rewatched direct memory was collected once shared");
-    Require(native(memory).Protect == PAGE_READWRITE && native(memory + bytes).Protect == PAGE_READWRITE, "rewatched direct memory was armed once shared");
-    memory[8] = 0x5a;
-    Require(memory[bytes + 8] == 0x5a, "the second mapping does not see a store into the first");
-    Require(CollectWritesUncached(base + Block, Block) != 0, "shared direct memory that never left the watch stopped being collected");
-    std::cout << "rewatched direct memory: compared once shared, not armed; other shared direct memory still collected\n";
-}
-
-struct ComparedSharing {
-    static constexpr std::size_t bytes = 2 * Block;
-    std::uint8_t* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(2 * bytes, Block));
-    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, bytes, nullptr);
-    std::uint64_t base = reinterpret_cast<std::uint64_t>(memory);
-
-    ComparedSharing() {
-        Require(memory != nullptr && section != nullptr, "cannot create the compared sharing generation fixture");
-        GuestArena::GuestArenaForgetSection_nid_postfix(section);
-        GuestArena::GuestArenaMapDirect_nid_postfix(memory, bytes, section, 0, PAGE_READWRITE);
-        Require(Watched(base, bytes), "the compared sharing generation fixture is not watched");
-        Unwatch(base, Block);
-        const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> imported{{{base, base + Block}}};
-        Rewatch(imported);
-        Require(Watched(base, Block), "the rewatched direct memory of the generation fixture is not watched");
-        BumpCollectEpoch();
-        Require(CollectWritesUncached(base, Block) != 0, "rewatched resident direct memory of the generation fixture is not collected");
-    }
-    ~ComparedSharing() {
-        GuestArena::GuestArenaReset_nid_postfix(memory, 2 * bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(memory, 2 * bytes);
-        GuestArena::GuestArenaForgetSection_nid_postfix(section);
-        CloseHandle(section);
-    }
-    ComparedSharing(const ComparedSharing&) = delete;
-    ComparedSharing& operator=(const ComparedSharing&) = delete;
-
-    void Share() {
-        GuestArena::GuestArenaMapDirect_nid_postfix(memory + bytes, bytes, section, 0, PAGE_READWRITE);
-        MEMORY_BASIC_INFORMATION info{};
-        Require(VirtualQuery(memory, &info, sizeof(info)) == sizeof(info) && info.Type == MEM_MAPPED, "a second mapping kept the generation fixture resident");
-    }
-    std::uint64_t Collect(std::uint64_t address) {
-        BumpCollectEpoch();
-        return CollectWrites(address, Block);
-    }
-};
-
-void CheckComparedSharingGenerations() {
-    {
-        ComparedSharing fixture;
-        const auto g0 = TrackerGeneration();
-        Require(UnchangedSince(fixture.base, Block, g0) && !WrittenSince(fixture.base, Block, g0), "rewatched resident direct memory reads as written before any store");
-        fixture.memory[16] = 0x21;
-        Require(fixture.Collect(fixture.base) != 0 && !UnchangedSince(fixture.base, Block, g0) && WrittenSince(fixture.base, Block, g0), "a store into rewatched resident direct memory was missed before it was shared");
-        const auto cached = TrackerGeneration();
-        Require(UnchangedSince(fixture.base, Block, cached), "rewatched resident direct memory reads as changed after its collect");
-        fixture.Share();
-        fixture.memory[8] = 0x5a;
-        Require(fixture.memory[ComparedSharing::bytes + 8] == 0x5a, "the second mapping does not see the store into the generation fixture");
-        Require(fixture.Collect(fixture.base) == 0, "rewatched direct memory was collected once shared");
-        Require(!UnchangedSince(fixture.base, Block, cached), "a store into rewatched direct memory once shared reads as unchanged since a generation before the sharing");
-        Require(WrittenSince(fixture.base, Block, cached), "a store into rewatched direct memory once shared reads as not written since a generation before the sharing");
-    }
-    {
-        ComparedSharing fixture;
-        const auto g0 = TrackerGeneration();
-        fixture.Share();
-        Require(fixture.Collect(fixture.base) == 0, "rewatched direct memory was collected once shared, before any store");
-        Require(!UnchangedSince(fixture.base, Block, g0) && WrittenSince(fixture.base, Block, g0), "sharing rewatched direct memory did not report it written once");
-        const auto g1 = TrackerGeneration();
-        Require(fixture.Collect(fixture.base) == 0 && fixture.Collect(fixture.base) == 0, "rewatched direct memory was collected again once shared");
-        std::array<std::uint64_t, 1> generations{g1};
-        std::array<std::uint8_t, 1> changed{};
-        std::array<std::uint8_t, 1> cpu{};
-        Require(!WrittenSince(fixture.base, Block, g1) && ChangedBlocks(fixture.base, Block, generations, changed, cpu) && changed[0] == BlockUnchanged && cpu[0] == 0, "refused collects of shared compared memory reported it written again without a store");
-        Require(!UnchangedSince(fixture.base, Block, g1), "shared compared memory read as unchanged since a generation taken after a refused collect");
-        const auto neighbour = fixture.Collect(fixture.base + Block);
-        const auto spanned = std::max(fixture.Collect(fixture.base), neighbour);
-        Require(spanned != 0 && UnchangedSince(fixture.base + Block, Block, spanned), "shared direct memory that never left the watch is not collected beside compared memory");
-        fixture.memory[24] = 0x3c;
-        Require(fixture.Collect(fixture.base) == 0, "rewatched direct memory was collected once shared, after a store");
-        Require(!UnchangedSince(fixture.base, Block, g1), "a store into shared compared memory reads as unchanged since a generation taken after a refused collect");
-        Require(!UnchangedSince(fixture.base, Block, spanned), "a store into shared compared memory reads as unchanged since the newest generation of a collect over several ranges");
-        Require(fixture.Collect(fixture.base + Block) != 0 && UnchangedSince(fixture.base + Block, Block, spanned), "a refused collect of compared memory made its never-compared neighbour read as changed");
-        const std::array<UnchangedQuery, 2> queries{{{fixture.base + Block, Block, spanned}, {fixture.base, Block, spanned}}};
-        Require(!UnchangedSinceAll(queries), "a batch of queries over shared compared memory read as unchanged");
-        const std::array<std::pair<std::uint64_t, std::uint64_t>, 1> committed{{{fixture.base, fixture.base + Block}}};
-        Require(!UnchangedCommittedSince(committed, spanned), "committed ranges over shared compared memory read as unchanged");
-    }
-    std::cout << "shared compared memory: reported written once at the sharing, never unchanged since an older generation, its neighbour still trusted\n";
-}
-
-void CheckImportedDirectMemoryComparedWhenShared() {
-    constexpr std::size_t bytes = 2 * Block;
-    auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(2 * bytes, Block));
-    Require(memory != nullptr, "cannot reserve the imported sharing fixture");
-    struct Cleanup {
-        std::uint8_t* memory;
-        HANDLE section = nullptr;
-        ~Cleanup() {
-            GuestArena::GuestArenaReset_nid_postfix(memory, 2 * bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, 2 * bytes);
-            if (section == nullptr) return;
-            GuestArena::GuestArenaForgetSection_nid_postfix(section);
-            CloseHandle(section);
-        }
-    } cleanup{memory};
-    cleanup.section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, bytes, nullptr);
-    Require(cleanup.section != nullptr, "cannot create the imported sharing backing");
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    const auto native = [](const std::uint8_t* address) {
-        MEMORY_BASIC_INFORMATION info{};
-        Require(VirtualQuery(address, &info, sizeof(info)) == sizeof(info), "cannot query the imported sharing fixture");
-        return info;
-    };
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory, bytes, cleanup.section, 0, PAGE_READWRITE);
-    Require(native(memory).Type == MEM_PRIVATE && Watched(base, bytes), "the imported direct memory is not resident and watched");
-    Require(ImportWatched(base, Block, [] { return true; }), "the watched import of resident direct memory failed");
-    Require(Watched(base, Block), "a watched import of resident direct memory left the write watch");
-    BumpCollectEpoch();
-    Require(CollectWritesUncached(base, Block) != 0, "imported resident direct memory is not collected");
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory + bytes, bytes, cleanup.section, 0, PAGE_READWRITE);
-    Require(native(memory).Type == MEM_MAPPED && native(memory + bytes).Type == MEM_MAPPED, "a second mapping kept the imported direct memory resident");
-    BumpCollectEpoch();
-    Require(CollectWritesUncached(base, Block) == 0 && CollectWritesUncached(base + bytes, Block) == 0, "imported direct memory was collected once shared");
-    Require(native(memory).Protect == PAGE_READWRITE && native(memory + bytes).Protect == PAGE_READWRITE, "imported direct memory was armed once shared");
-    memory[8] = 0x5a;
-    Require(memory[bytes + 8] == 0x5a, "the second mapping does not see a store into the imported first");
-    Require(CollectWritesUncached(base + Block, Block) != 0, "shared direct memory that was never imported stopped being collected");
-    std::cout << "imported direct memory: compared once shared, not armed; unimported shared direct memory still collected\n";
-}
-
-void CheckImportAliasDemotedComparedWhenShared() {
-    constexpr std::size_t page = 0x4000;
-    auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(5 * Block, Block));
-    Require(memory != nullptr, "cannot reserve the import alias fixture");
-    struct Cleanup {
-        std::uint8_t* memory;
-        std::array<HANDLE, 3> sections{};
-        std::array<void*, 3> aliases{};
-        ~Cleanup() {
-            for (const auto alias : aliases) GuestArena::GuestArenaUnmapAlias_nid_postfix(alias);
-            GuestArena::GuestArenaReset_nid_postfix(memory, 5 * Block);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, 5 * Block);
-            for (const auto section : sections) {
-                if (section == nullptr) continue;
-                GuestArena::GuestArenaForgetSection_nid_postfix(section);
-                CloseHandle(section);
-            }
-        }
-    } cleanup{memory};
-    for (auto& section : cleanup.sections) {
-        section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, Block, nullptr);
-        Require(section != nullptr, "cannot create the import alias backing");
-        GuestArena::GuestArenaForgetSection_nid_postfix(section);
-    }
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    const auto native = [](const std::uint8_t* address) {
-        MEMORY_BASIC_INFORMATION info{};
-        Require(VirtualQuery(address, &info, sizeof(info)) == sizeof(info), "cannot query the import alias fixture");
-        return info;
-    };
-    const auto clearingCollect = [](std::uint64_t address) {
-        std::array<void*, 4> pages{};
-        std::size_t count = pages.size();
-        return GuestArena::GuestArenaCollectWrites_nid_postfix(static_cast<std::uintptr_t>(address), page, pages.data(), &count, true);
-    };
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory, page, cleanup.sections[0], 0, PAGE_READWRITE);
-    Require(native(memory).Type == MEM_PRIVATE && Watched(base, page), "the aliased direct memory is not resident and watched");
-    BumpCollectEpoch();
-    Require(CollectWritesUncached(base, page) != 0, "resident direct memory is not collected before its import");
-    cleanup.aliases[0] = GuestArena::GuestArenaMapAlias_nid_postfix(static_cast<std::uintptr_t>(base), page);
-    Require(cleanup.aliases[0] != nullptr && native(memory).Type == MEM_MAPPED, "the import alias did not demote the resident run");
-    Require(ImportWatched(base, page, [] { return true; }) && Watched(base, page), "the import of aliased direct memory did not stay watched");
-    Require(native(memory).Protect == PAGE_READWRITE, "memory an import's alias demoted was armed by the import");
-    Require(!clearingCollect(base), "a clearing collect over memory an import's alias demoted was not refused");
-    Require(native(memory).Protect == PAGE_READWRITE, "memory an import's alias demoted was armed by a clearing collect");
-    BumpCollectEpoch();
-    Require(CollectWritesUncached(base, page) == 0, "memory an import's alias demoted was collected once shared");
-    memory[8] = 0x5a;
-    Require(static_cast<const std::uint8_t*>(cleanup.aliases[0])[8] == 0x5a, "the import alias does not see a store into the guest view");
-
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory + Block, page, cleanup.sections[1], 0, PAGE_READWRITE);
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory + 2 * Block, page, cleanup.sections[1], 0, PAGE_READWRITE);
-    Require(native(memory + Block).Type == MEM_MAPPED && native(memory + 2 * Block).Type == MEM_MAPPED, "a second mapping kept the control direct memory resident");
-    cleanup.aliases[1] = GuestArena::GuestArenaMapAlias_nid_postfix(static_cast<std::uintptr_t>(base + Block), page);
-    Require(cleanup.aliases[1] != nullptr, "the control import alias was refused");
-    Require(ImportWatched(base + Block, page, [] { return true; }) && Watched(base + Block, page), "the control import did not stay watched");
-    Require(clearingCollect(base + Block), "memory shared by a second mapping before its import alias stopped being collected");
-    Require(native(memory + Block).Protect == PAGE_READONLY && native(memory + 2 * Block).Protect == PAGE_READONLY, "memory shared by a second mapping before its import alias was not armed");
-
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory + 3 * Block, page, cleanup.sections[2], 0, PAGE_READWRITE);
-    auto* failed = GuestArena::GuestArenaMapAlias_nid_postfix(static_cast<std::uintptr_t>(base + 3 * Block), page);
-    Require(failed != nullptr && native(memory + 3 * Block).Type == MEM_MAPPED, "the alias of a failed import did not demote the resident run");
-    GuestArena::GuestArenaUnmapAlias_nid_postfix(failed);
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory + 4 * Block, page, cleanup.sections[2], 0, PAGE_READWRITE);
-    cleanup.aliases[2] = GuestArena::GuestArenaMapAlias_nid_postfix(static_cast<std::uintptr_t>(base + 3 * Block), page);
-    Require(cleanup.aliases[2] != nullptr, "the import alias after a second mapping was refused");
-    Require(ImportWatched(base + 3 * Block, page, [] { return true; }) && Watched(base + 3 * Block, page), "the import after a second mapping did not stay watched");
-    Require(clearingCollect(base + 3 * Block), "memory a second mapping shared after an earlier alias demoted it stopped being collected");
-    Require(native(memory + 3 * Block).Protect == PAGE_READONLY && native(memory + 4 * Block).Protect == PAGE_READONLY, "memory a second mapping shared after an earlier alias demoted it was not armed");
-    std::cout << "direct memory an import's alias demoted: compared once shared, not armed; memory shared before the alias still collected\n";
-}
-
-void CheckResidentDirectMappingReuse() {
-    constexpr std::size_t bytes = 5 * Block;
-    auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block));
-    Require(memory != nullptr, "cannot reserve the resident remap fixture");
-    struct Cleanup {
-        std::uint8_t* memory;
-        std::array<HANDLE, 3> sections{};
-        ~Cleanup() {
-            GuestArena::GuestArenaReset_nid_postfix(memory, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, bytes);
-            for (const auto section : sections) {
-                if (section == nullptr) continue;
-                GuestArena::GuestArenaForgetSection_nid_postfix(section);
-                CloseHandle(section);
-            }
-        }
-    } cleanup{memory};
-    GuestArena::GuestArenaCommit_nid_postfix(memory, 3 * Block, PAGE_READWRITE, 3 * Block);
-    GuestArena::GuestArenaCommit_nid_postfix(memory + 3 * Block, 2 * Block, PAGE_READWRITE, 2 * Block);
-    Require(Watched(reinterpret_cast<std::uint64_t>(memory), bytes), "the resident remap fixture is not watched");
-    for (auto& section : cleanup.sections) {
-        section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, 3 * Block, nullptr);
-        Require(section != nullptr, "cannot create the resident remap backing");
-    }
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    const auto nativeType = [&](std::size_t offset) {
-        MEMORY_BASIC_INFORMATION info{};
-        Require(VirtualQuery(memory + offset, &info, sizeof(info)) == sizeof(info), "cannot query the resident remap backing");
-        return info.Type;
-    };
-    for (std::size_t use = 0; use < 2; ++use) {
-        BumpCollectEpoch();
-        const auto before = CollectWrites(base, 3 * Block);
-        Require(before != 0, "the backing before a resident remap was not collected");
-        Unwatch(base + Block, Block);
-        Require(!Watched(base + Block, Block), "the resident remap exclusion was not established");
-        const auto outside = CollectWrites(base + 3 * Block, 2 * Block);
-        const auto mapping = GuestArena::GuestArenaCommitGeneration_nid_postfix();
-        GuestArena::GuestArenaMapDirect_nid_postfix(memory, 3 * Block, cleanup.sections[use], 0, PAGE_READWRITE);
-        Require(nativeType(0) == MEM_PRIVATE && nativeType(2 * Block) == MEM_PRIVATE, "the resident remap did not create private memory");
-        Require(Watched(base, 3 * Block), "a resident direct remap retained an old import exclusion");
-        Require(GuestArena::GuestArenaCommitGeneration_nid_postfix() > mapping, "a resident direct remap reused the mapping generation");
-        Require(!UnchangedSince(base, Block, before) && !UnchangedSince(base + 2 * Block, Block, before), "a resident direct remap reused old neighbour stamps");
-        Require(UnchangedSince(base + 3 * Block, 2 * Block, outside), "a resident direct remap invalidated memory outside its range");
-        const auto after = CollectWritesUncached(base, 3 * Block);
-        Require(after > before && UnchangedSince(base, 3 * Block, after), "the resident remap could not establish a current generation");
-        memory[Block + 9] = static_cast<std::uint8_t>(0x51 + use);
-        CollectWritesUncached(base, 3 * Block);
-        Require(!UnchangedSince(base + Block, Block, after), "a CPU store after a resident direct remap was missed");
-        std::cout << "resident direct remap " << use << ": private, watched, new mapping generation, CPU store collected\n";
-    }
-    Unwatch(base, 3 * Block);
-    GuestArena::GuestArenaMap_nid_postfix(memory, 3 * Block, cleanup.sections[0], 0, PAGE_READWRITE);
-    Require(nativeType(0) == MEM_MAPPED, "the shared remap did not create mapped memory");
-    for (std::size_t block = 0; block < 3; ++block) Require(!Watched(base + block * Block, Block), "an ordinary shared remap restored a private import exclusion");
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory + 3 * Block, 2 * Block, cleanup.sections[2], 0, PAGE_READWRITE);
-    GuestArena::GuestArenaMapDirect_nid_postfix(memory, 3 * Block, cleanup.sections[2], 0, PAGE_READWRITE);
-    Require(nativeType(0) == MEM_MAPPED && nativeType(Block) == MEM_MAPPED && nativeType(2 * Block) == MEM_PRIVATE, "the mixed direct remap did not establish shared and private spans");
-    Require(!Watched(base, Block) && !Watched(base + Block, Block) && Watched(base + 2 * Block, Block), "the mixed direct remap restored an exclusion outside its new private span");
-    std::cout << "resident direct remap controls: shared exclusions retained, only the new private span restored\n";
-    Unwatch(base, 3 * Block);
-    bool refused = false;
-    try {
-        GuestArena::GuestArenaMapDirect_nid_postfix(memory, 3 * Block, cleanup.sections[1], 0, 0);
-    } catch (const std::system_error& error) {
-        Require(error.code().value() == ERROR_INVALID_PARAMETER, "the failed resident remap reported an unexpected error");
-        refused = true;
-    }
-    std::uintptr_t createdBegin = 0;
-    std::uintptr_t createdEnd = 0;
-    Require(refused && GuestArena::GuestArenaResidentSpan_nid_postfix(base, 1, &createdBegin, &createdEnd), "the failing protection change did not leave a new private span");
-    Require(createdBegin == base && createdEnd <= base + 3 * Block && Watched(base, createdEnd - base), "a failed resident remap did not report its completed private span");
-    for (auto block = createdEnd; block < base + 3 * Block; block += Block) Require(!Watched(block, Block), "a failed resident remap restored an uncreated span");
-    std::cout << "resident direct remap failure: completed private span watched, original mapping error retained\n";
-}
-
-void CheckUntrackedHint() {
-    constexpr std::size_t bytes = 4 * Block;
-    auto* memory = static_cast<volatile std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, Block));
-    GuestArena::GuestArenaCommit_nid_postfix(const_cast<std::uint8_t*>(memory), bytes, PAGE_READWRITE, 16384);
-    struct Cleanup {
-        void* memory;
-        ~Cleanup() {
-            GuestArena::GuestArenaReset_nid_postfix(memory, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, bytes);
-        }
-    } cleanup{const_cast<std::uint8_t*>(memory)};
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    const auto hinted = base + Block;
-    constexpr std::size_t hintedBytes = 2 * Block;
-    for (std::size_t offset = 0; offset < bytes; offset += 4096) memory[offset] = 0x11;
-    BumpCollectEpoch();
-    Require(CollectWrites(base, bytes) != 0 && UntrackedHint(base, bytes) == 0, "watched memory has an untracked hint");
-    Unwatch(hinted, hintedBytes);
-    const auto stamp = NewestStamp(hinted, hintedBytes);
-    const auto first = UntrackedHint(hinted, hintedBytes);
-    Require(first != 0, "memory that left the watch has no untracked hint");
-    Require(UntrackedHint(base, bytes) == 0 && UntrackedHint(hinted - 4096, 8192) == 0, "a range with watched blocks has an untracked hint");
-    std::array<std::uint8_t, 64> host{};
-    Require(UntrackedHint(reinterpret_cast<std::uint64_t>(host.data()), host.size()) == 0, "memory outside the arena has an untracked hint");
-    Require(!Watched(hinted, hintedBytes) && CollectWrites(hinted, hintedBytes) == 0 && !UnchangedSince(hinted, hintedBytes, TrackerGeneration()), "a hinted range reads as tracked");
-    std::array<std::uint64_t, 2> generations{first, first};
-    std::array<std::uint8_t, 2> changed{};
-    Require(!ChangedBlocks(hinted, hintedBytes, generations, changed), "a hinted range uses block stamps");
-    for (unsigned epoch = 0; epoch < 8; ++epoch) {
-        BumpCollectEpoch();
-        Require(UntrackedHint(hinted, hintedBytes) == first, "an untracked hint moved without a store");
-    }
-    memory[Block + 3 * 16384 + 8] ^= 1;
-    Require(UntrackedHint(hinted, hintedBytes) == first, "an untracked hint was walked twice in one epoch");
-    BumpCollectEpoch();
-    const auto stored = UntrackedHint(hinted, hintedBytes);
-    Require(stored > first, "a CPU store into a hinted range did not move its hint");
-    Require(UntrackedHint(hinted + Block, Block) == first, "a CPU store moved the hint of another block");
-    BumpCollectEpoch();
-    Require(UntrackedHint(hinted, hintedBytes) == stored, "an untracked hint moved again without a store");
-    memory[Block + 8] = memory[Block + 8];
-    BumpCollectEpoch();
-    const auto rewritten = UntrackedHint(hinted, hintedBytes);
-    Require(rewritten > stored, "a store of the bytes already there did not move the hint");
-    std::thread([&] { memory[2 * Block + 5 * 4096] ^= 1; }).join();
-    BumpCollectEpoch();
-    const auto threaded = UntrackedHint(hinted, hintedBytes);
-    Require(threaded > rewritten, "a store from another thread did not move the hint");
-    Require(UntrackedHint(hinted + Block, Block) == threaded && UntrackedHint(hinted, Block) == rewritten, "a walk stamped a store into the wrong block");
-    Require(NewestStamp(hinted, hintedBytes) == stamp, "untracked hint walks advanced the block stamps");
-    Unwatch(hinted, hintedBytes);
-    BumpCollectEpoch();
-    Require(UntrackedHint(hinted, hintedBytes) == threaded, "unwatching a hinted range again moved its hint");
-    Unwatch(base, Block);
-    const auto own = UntrackedHint(base, Block);
-    Require(own > threaded && UntrackedHint(hinted, hintedBytes) == threaded, "a range leaving the watch did not start a hint of its own");
-    GuestArena::GuestArenaReset_nid_postfix(const_cast<std::uint8_t*>(memory) + Block, hintedBytes);
-    GuestArena::GuestArenaCommit_nid_postfix(const_cast<std::uint8_t*>(memory) + Block, hintedBytes, PAGE_READWRITE, 16384);
-    BumpCollectEpoch();
-    const auto fresh = CollectWrites(hinted, hintedBytes);
-    Require(Watched(hinted, hintedBytes) && fresh != 0 && UnchangedSince(hinted, hintedBytes, fresh), "fresh backing of a hinted range is not watched");
-    memory[Block + 8] = 0x5a;
-    BumpCollectEpoch();
-    Require(UntrackedHint(hinted, hintedBytes) == 0, "watched fresh backing has an untracked hint");
-    CollectWritesUncached(hinted, hintedBytes);
-    Require(!UnchangedSince(hinted, Block, fresh), "an untracked hint walk took a CPU store from watched memory");
-    Unwatch(hinted, hintedBytes);
-    Require(UntrackedHint(hinted, hintedBytes) > own, "fresh backing leaving the watch did not start a new hint");
-}
-
-std::uint64_t ChildHostHole() {
-    std::uintptr_t arena = 0;
-    std::size_t arenaBytes = 0;
-    GuestArena::GuestArenaRange_nid_postfix(&arena, &arenaBytes);
-    return (arena + arenaBytes / 2) & ~(std::uint64_t{Block} - 1);
-}
-
-std::uint64_t ProbedHostHole() {
-    std::uintptr_t arena = 0;
-    std::size_t arenaBytes = 0;
-    GuestArena::GuestArenaRange_nid_postfix(&arena, &arenaBytes);
-    return arena + ((arenaBytes / 2) & ~((std::uint64_t{1} << 32u) - 1));
-}
-
-void CheckHostHoleInChild(const wchar_t* mode, std::uint64_t hole) {
-    std::array<wchar_t, 32768> executable{};
-    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    Require(length != 0 && length < executable.size(), "cannot name the test executable");
-    const std::wstring command = L"\"" + std::wstring(executable.data(), length) + L"\" " + mode;
-    std::vector<wchar_t> commandLine(command.begin(), command.end());
-    commandLine.push_back(L'\0');
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    PROCESS_INFORMATION process{};
-    Require(CreateProcessW(executable.data(), commandLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &startup, &process) != 0, "cannot create the host-hole child");
-    const bool reserved = VirtualAllocEx(process.hProcess, reinterpret_cast<void*>(hole), Block, MEM_RESERVE, PAGE_NOACCESS) != nullptr;
-    const bool resumed = reserved && ResumeThread(process.hThread) != static_cast<DWORD>(-1);
-    const bool exited = resumed && WaitForSingleObject(process.hProcess, 60000) == WAIT_OBJECT_0;
-    if (!exited) {
-        TerminateProcess(process.hProcess, 1);
-        WaitForSingleObject(process.hProcess, INFINITE);
-    }
-    DWORD exitCode = 1;
-    const bool reported = GetExitCodeProcess(process.hProcess, &exitCode) != 0;
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    Require(reserved, "cannot reserve a host range in the child's arena interval");
-    Require(resumed, "cannot resume the host-hole child");
-    Require(exited, "the host-hole child did not exit");
-    Require(reported && exitCode == 0, "the host-hole child failed");
-}
-
-bool ScanHostRegions(const std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& regions, std::uintptr_t start, std::size_t bytes) {
-    for (const auto& [regionStart, regionEnd] : regions) {
-        if (regionStart < start + bytes && start < regionEnd) return true;
-    }
-    return false;
-}
-
-void CheckHostRegionIndex(bool needRegions) {
-    const bool expectIndex = std::getenv("APS5_NO_HOST_REGION_INDEX") == nullptr;
-    Require(GuestArena::GuestArenaHostRegionIndexActive_nid_no_patch() == expectIndex, "the host region index does not follow its switch");
-    const auto count = GuestArena::GuestArenaHostRegions_nid_no_patch(nullptr, 0);
-    std::vector<std::uintptr_t> flat(2 * count);
-    Require(GuestArena::GuestArenaHostRegions_nid_no_patch(flat.data(), count) == count, "the host region list changed while it was read");
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> regions;
-    for (std::size_t index = 0; index < count; ++index) regions.emplace_back(flat[2 * index], flat[2 * index + 1]);
-    Require(!needRegions || !regions.empty(), "the arena has no host region to check");
-    std::size_t touching = 0;
-    for (std::size_t first = 0; first < regions.size(); ++first) {
-        for (std::size_t second = 0; second < regions.size(); ++second) touching += regions[first].second == regions[second].first;
-    }
-    const auto compare = [&](std::uintptr_t start, std::size_t bytes) {
-        Require(GuestArena::GuestArenaHostRegionOverlaps_nid_postfix(start, bytes) == ScanHostRegions(regions, start, bytes), "the host region test differs from a scan of the region list");
-    };
-    std::vector<std::uintptr_t> edges;
-    for (const auto& [regionStart, regionEnd] : regions) {
-        for (const std::uintptr_t offset : {std::uintptr_t{0}, std::uintptr_t{1}, std::uintptr_t{2}}) {
-            for (const auto edge : {regionStart, regionEnd}) {
-                edges.push_back(edge + offset);
-                edges.push_back(edge - offset);
-            }
-        }
-        edges.push_back(regionStart + (regionEnd - regionStart) / 2);
-    }
-    std::sort(edges.begin(), edges.end());
-    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
-    const auto stride = edges.size() / 500 + 1;
-    const std::array<std::size_t, 9> sizes{0, 1, 2, 4096, Block, std::size_t{1} << 20, std::size_t{1} << 32, std::size_t{1} << 40, std::numeric_limits<std::size_t>::max()};
-    for (std::size_t index = 0; index < edges.size(); index += stride) {
-        for (const auto bytes : sizes) {
-            compare(edges[index], bytes);
-            compare(edges[index] - bytes, bytes);
-            compare(edges[index] - bytes, bytes + 1);
-        }
-        for (std::size_t other = 0; other < edges.size(); other += stride) compare(edges[index], static_cast<std::size_t>(edges[other] - edges[index]));
-    }
-    std::mt19937_64 random(0x4e6f);
-    for (unsigned query = 0; query < 200000; ++query) {
-        std::uintptr_t start = random() % (std::uintptr_t{1} << 47);
-        if (!edges.empty() && random() % 2 == 0) start = edges[random() % edges.size()] + random() % 5 - 2;
-        const std::size_t bytes = random() % 8 == 0 ? random() : (std::size_t{1} << (random() % 41)) + random() % 3;
-        compare(start, bytes);
-    }
-    std::cout << "host region index: " << regions.size() << " regions, " << touching << " touching pairs, index " << (expectIndex ? "on" : "off") << "\n";
-}
-
-void CheckHostHole() {
-    CheckHostRegionIndex(true);
-    constexpr std::size_t bytes = 64;
-    const auto hole = ChildHostHole();
-    Require(GuestArena::GuestArenaHostRegionOverlaps_nid_postfix(hole, bytes), "the range reserved before the arena is not an arena host region");
-    const auto before = TrackerGeneration();
-    Require(!Watched(hole, bytes), "an arena host hole reads as watched");
-    Require(CollectWrites(hole, bytes) == 0 && CollectWritesUncached(hole, bytes) == 0, "an arena host hole was collected");
-    auto* watched = static_cast<std::uint8_t*>(AllocateWatched(Block, true));
-    struct Cleanup {
-        void* memory;
-        ~Cleanup() { GuestArena::GuestArenaRelease_nid_postfix(memory, Block); }
-    } cleanup{watched};
-    const auto base = reinterpret_cast<std::uint64_t>(watched);
-    for (unsigned epoch = 0; epoch < 2; ++epoch) {
-        BumpCollectEpoch();
-        watched[7] ^= 1;
-        Require(CollectWrites(base + 7, 1) != 0, "a warm host-hole check could not collect its watched range");
-        for (unsigned repeat = 0; repeat < 3; ++repeat) {
-            Require(CollectWrites(base + 7, 1) != 0, "a warm host-hole check lost its watched range");
-            Require(CollectWrites(hole, bytes) == 0, "a repeated host-hole query hit a collect memo");
-            Require(CollectWrites(hole + 7, 1) == 0, "a page-rounded host-hole query hit a collect memo");
-        }
-    }
-    Require(StoredOver(hole, bytes, before), "an arena host hole reads as not stored over");
-    Require(!UnchangedSince(hole, bytes, before), "an arena host hole reads as unchanged");
-    const std::array queries{UnchangedQuery{hole, bytes, before}};
-    Require(!UnchangedSinceAll(queries), "an arena host hole reads as unchanged in a batch");
-    Require(!UnchangedSinceCollected(hole, bytes, before), "an arena host hole reads as unchanged since a collect");
-    Require(MarkWritten(hole, bytes) == 0, "a driver store into an arena host hole is stamped");
-    Require(StoreOwnBytes(hole, bytes, [] {}) == 0, "an own store into an arena host hole is stamped");
-    Require(!WrittenSince(hole, bytes, before), "an arena host hole reads its stamps as written");
-    std::array<std::uint64_t, 1> generations{before};
-    std::array<std::uint8_t, 1> changed{};
-    std::array<std::uint8_t, 1> cpu{};
-    Require(!ChangedBlocks(hole, bytes, generations, changed, cpu) && changed[0] == BlockWritten && cpu[0] == 1, "an arena host hole uses block stamps");
-    bool imported = false;
-    Require(ImportWatched(hole, bytes, [&] {
-        imported = true;
-        return true;
-    }) && imported, "an import into an arena host hole did not run");
-    Require(!Watched(hole, bytes), "an import made an arena host hole watched");
-}
-
-std::uint64_t failedCollectBegin = 0;
-std::uint64_t failedCollectEnd = 0;
-std::uint64_t unwatchHookBegin = 0;
-std::uint64_t unwatchHookEnd = 0;
-bool unwatchHookProven = true;
-
-void RecordUnwatch(std::uint64_t address, std::size_t bytes) {
-    unwatchHookBegin = address;
-    unwatchHookEnd = address + bytes;
-    unwatchHookProven = UnwatchWritesProven();
-}
-
-bool FailFreshCollect(std::uintptr_t address, std::size_t bytes, void (*)(void*, std::uintptr_t, std::uintptr_t), void*) {
-    failedCollectBegin = address;
-    failedCollectEnd = address + bytes;
-    return false;
-}
-
-#ifdef _WIN32
-std::uint64_t failedCollectInterleavingAddress = 0;
-std::uint64_t failedCollectInterleavingOrder = 0;
-std::uint64_t failedCollectInterleavingProof = 0;
-bool failedCollectInterleavingCalled = false;
-bool failedCollectInterleavingFailed = false;
-
-void MarkDuringFailedCollectUnwatch(std::uint64_t address, std::size_t bytes) {
-    failedCollectInterleavingCalled = true;
-    SetUnwatchHook(nullptr);
-    try {
-        Unwatch(address, bytes);
-        failedCollectInterleavingProof = MarkPossiblyWritten(failedCollectInterleavingAddress, 4, failedCollectInterleavingOrder);
-    } catch (...) {
-        failedCollectInterleavingFailed = true;
-    }
-}
-#endif
-
-void CheckFailedCollectUnwatch() {
-    void* memory = AllocateWatched(3 * Block);
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    std::memset(memory, 0x11, 3 * Block);
-    Require(Watched(base + Block, Block), "the probe block was not watched");
-    SetFreshCollectHook(&FailFreshCollect);
-    SetUnwatchHook(&RecordUnwatch);
-    const auto stored = MarkWritten(base + Block + 0x8000, 4);
-    SetFreshCollectHook(nullptr);
-    SetUnwatchHook(nullptr);
-    Require(stored == 0, "a failed fresh collect produced trusted stamps");
-    Require(!Watched(base + Block, Block), "a failed collect left its block watched");
-    Require(Watched(base, Block) && Watched(base + 2 * Block, Block), "a failed collect unwatched unrelated blocks");
-    Require(failedCollectBegin == base + Block && failedCollectEnd == base + 2 * Block, "the failed fresh collect did not cover its block");
-    Require(unwatchHookBegin <= base + Block && unwatchHookEnd >= base + 2 * Block, "a failed collect did not run the unwatch hook over its block");
-    Require(!unwatchHookProven, "a failed collect ran the unwatch hook as if the CPU writes to its block were proven");
-}
-
-struct CpuWritePinProbe;
-CpuWritePinProbe* cpuWritePinProbe = nullptr;
-
-struct CpuWritePinProbe {
-    std::uint64_t address;
-    std::uint64_t unrelated;
-    std::atomic<bool> entered{false};
-    std::atomic<bool> waited{false};
-    std::atomic<bool> passed{false};
-    std::atomic<bool> unrelatedPassed{false};
-    std::atomic<bool> failed{false};
-    std::thread mutation;
-    std::thread other;
-
-    void Join() {
-        if (mutation.joinable()) mutation.join();
-        if (other.joinable()) other.join();
-    }
-
-    ~CpuWritePinProbe() {
-        Join();
-        GuestAllocations::GuestAllocationsSetPinWaiter_nid_postfix(nullptr);
-        cpuWritePinProbe = nullptr;
-    }
-};
-
-bool ObserveCpuWritePin(std::uintptr_t address, std::size_t bytes) {
-    auto& probe = *cpuWritePinProbe;
-    if (address <= probe.address && probe.address < address + bytes) probe.waited.store(true);
-    std::this_thread::yield();
-    return false;
-}
-
-void CheckCpuWritePinDuringStore(std::uint64_t address, std::size_t bytes) {
-    auto& probe = *cpuWritePinProbe;
-    if (address != probe.address || bytes != 4 || probe.entered.exchange(true)) return;
-    const auto attempt = [&](std::uint64_t target, std::atomic<bool>& passed) {
-        try {
-            GuestAllocations::Mutation mutation;
-            mutation.RequireUnpinned(reinterpret_cast<const void*>(target), 4);
-            passed.store(true);
-        } catch (const std::exception&) {
-            probe.failed.store(true);
-        }
-    };
-    probe.mutation = std::thread(attempt, probe.address, std::ref(probe.passed));
-    probe.other = std::thread(attempt, probe.unrelated, std::ref(probe.unrelatedPassed));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while ((!probe.unrelatedPassed.load() || (!probe.waited.load() && !probe.passed.load())) && !probe.failed.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-    Require(!probe.failed.load(), "the CPU store mutation probe threw");
-    Require(probe.unrelatedPassed.load(), "a CPU store pinned an unrelated registered range");
-    Require(probe.waited.load() && !probe.passed.load(), "a mapping mutation passed its unmap gate during an executing CPU store");
-}
-
-void CheckCpuWritePin() {
-    auto* memory = static_cast<std::byte*>(AllocateWatched(4 * Block));
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    struct Cleanup {
-        std::byte* memory;
-        ~Cleanup() {
-            {
-                GuestAllocations::Mutation mutation;
-                mutation.Remove(memory);
-                mutation.Remove(memory + Block);
-                mutation.Remove(memory + 3 * Block);
-            }
-            GuestArena::GuestArenaReset_nid_postfix(memory, 4 * Block);
-            GuestArena::GuestArenaRelease_nid_postfix(memory, 4 * Block);
-        }
-    } cleanup{memory};
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.Add(memory, Block, true, true, true);
-        mutation.Add(memory + Block, Block, true, true, true);
-        mutation.Add(memory + 3 * Block, Block, true, true, true);
-    }
-    const auto check = [&](std::uint64_t begin, std::size_t bytes, std::uint64_t target, std::uint64_t unrelated, bool throws) {
-        CpuWritePinProbe probe{target, unrelated};
-        cpuWritePinProbe = &probe;
-        GuestAllocations::GuestAllocationsSetPinWaiter_nid_postfix(&ObserveCpuWritePin);
-        const std::vector<std::byte> value(bytes, std::byte{0x6a});
-        bool threw = false;
-        try {
-            StoreOwnBytes(begin, bytes, [&] {
-                CheckCpuWritePinDuringStore(probe.address, 4);
-                if (throws) throw std::logic_error("synthetic CPU store refusal");
-                std::memcpy(reinterpret_cast<void*>(begin), value.data(), bytes);
-            });
-        } catch (const std::logic_error&) {
-            threw = true;
-        }
-        probe.Join();
-        Require(threw == throws, "the CPU store changed its callback exception");
-        Require(probe.entered.load() && probe.waited.load() && probe.passed.load() && probe.unrelatedPassed.load() && !probe.failed.load(), "the CPU store did not release exactly its mapping after the write");
-        if (!throws) Require(std::memcmp(reinterpret_cast<const void*>(begin), value.data(), bytes) == 0, "the pinned CPU store did not reach guest memory");
-    };
-    check(base + 32, 4, base + 32, base + Block, false);
-    check(base, Block, base + 32, base + Block, false);
-    check(base, 3 * Block, base + 32, base + 3 * Block, false);
-    check(base, 3 * Block, base + Block + 32, base + 3 * Block, false);
-    check(base + 32, 4, base + 32, base + Block, true);
-    const std::array<std::byte, 4> value{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
-    Write(base, value, 4);
-    const std::array<std::byte, 4> original{};
-    WriteChanged(base + Block, value, original);
-    constexpr std::uint64_t label = 0x123456789abcdef0;
-    AgcDriverStoreGuestLabel_nid_postfix(reinterpret_cast<std::uint64_t*>(memory + 16), label);
-    Require(*reinterpret_cast<const std::uint64_t*>(memory + 16) == label, "a pinned host label store did not reach guest memory");
-    bool refused = false;
-    try {
-        Write(base + 1, value, 4);
-    } catch (const std::runtime_error&) {
-        refused = true;
-    }
-    Require(refused, "a misaligned CPU write was accepted");
-    {
-        GuestAllocations::Mutation mutation;
-        mutation.RequireUnpinned(memory, 4 * Block);
-    }
-    Require(std::memcmp(memory, value.data(), value.size()) == 0 && std::memcmp(memory + Block, value.data(), value.size()) == 0, "a checked CPU write did not reach guest memory");
-    std::cout << "CPU stores pin both intersecting mappings, exclude adjacent ranges and release pins after success or refusal\n";
-}
-#endif
 
 void CheckVersionRanges() {
     constexpr std::size_t count = 80;
@@ -1897,12 +666,8 @@ void CheckVersionRanges() {
     struct Cleanup {
         void* memory;
         ~Cleanup() {
-#ifdef _WIN32
-            GuestArena::GuestArenaRelease_nid_postfix(memory, bytes);
-#else
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, bytes);
             munmap(memory, bytes);
-#endif
         }
     } cleanup{memory};
     const auto base = reinterpret_cast<std::uint64_t>(memory);
@@ -1972,12 +737,8 @@ void CheckCollectBoundaries() {
     struct Cleanup {
         void* memory;
         ~Cleanup() {
-#ifdef _WIN32
-            GuestArena::GuestArenaRelease_nid_postfix(memory, bytes);
-#else
             Unwatch(reinterpret_cast<std::uint64_t>(memory), bytes);
             munmap(memory, bytes);
-#endif
         }
     } cleanup{memory};
     const auto base = reinterpret_cast<std::uint64_t>(memory);
@@ -2004,7 +765,6 @@ void CheckCollectBoundaries() {
         const auto stored = MarkWritten(base + offset + 2, 1);
         Require(CollectWrites(base + offset, 16) >= stored && !UnchangedSince(base + offset, 16, observed), "a memoized observation hid a driver write");
     }
-#ifndef _WIN32
     BumpCollectEpoch();
     Require(CollectWrites(base, 1) != 0, "initial partial-block observation failed");
     Unwatch(base + 4096, 4096);
@@ -2017,38 +777,9 @@ void CheckCollectBoundaries() {
     Require(CollectWrites(base, 16) > before && !UnchangedSince(base, 16, before), "partial-block collection missed a CPU write");
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory + 4096, 4096);
     Require(CollectWrites(base + 4096, 1) != 0, "a re-registered neighbor stayed unwatched");
-#endif
 }
 }
 
-#ifdef _WIN32
-void CheckWidenedCollectBesideUncommittedPages() {
-    constexpr std::size_t reserved = std::size_t{1} << 30;
-    constexpr std::size_t committed = Block - 4 * 4096;
-    void* range = GuestArena::GuestArenaAllocate_nid_postfix(reserved, Block);
-    struct Cleanup {
-        void* range;
-        ~Cleanup() {
-            GuestArena::GuestArenaReset_nid_postfix(range, reserved);
-            GuestArena::GuestArenaRelease_nid_postfix(range, reserved);
-        }
-    } cleanup{range};
-    void* memory = static_cast<std::uint8_t*>(range) + reserved - Block;
-    MEMORY_BASIC_INFORMATION tail{};
-    Require(VirtualQuery(static_cast<std::uint8_t*>(memory) + committed, &tail, sizeof(tail)) == sizeof(tail) && tail.State == MEM_RESERVE, "the test block's tail is not a placeholder");
-    GuestArena::GuestArenaCommit_nid_postfix(memory, committed, PAGE_READWRITE, committed);
-    Require(VirtualQuery(static_cast<std::uint8_t*>(memory) + committed, &tail, sizeof(tail)) == sizeof(tail) && tail.State == MEM_RESERVE, "committing the test block's head committed its tail");
-    const auto base = reinterpret_cast<std::uint64_t>(memory);
-    auto* bytes = static_cast<volatile std::uint8_t*>(memory);
-    std::memset(memory, 17, committed);
-    BumpCollectEpoch();
-    const auto before = CollectWrites(base + 4096, 64);
-    Require(before != 0, "a collect beside uncommitted pages of its block failed");
-    bytes[4096 + 8] = 19;
-    BumpCollectEpoch();
-    Require(CollectWrites(base + 4096, 64) > before && !UnchangedSince(base + 4096, 64, before), "a collect beside uncommitted pages missed a CPU write");
-}
-#endif
 
 void CheckImportWindow() {
     void* memory = AllocateWatched(3 * Block);
@@ -2435,12 +1166,7 @@ void CheckImportWindowFootprint() {
 }
 
 void ProtectPage(std::uint64_t address, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(reinterpret_cast<void*>(address), 4096, readable ? PAGE_READWRITE : PAGE_NOACCESS, &previous) != 0, "cannot change the protection of a test page");
-#else
     Require(mprotect(reinterpret_cast<void*>(address), 4096, readable ? PROT_READ | PROT_WRITE : PROT_NONE) == 0, "cannot change the protection of a test page");
-#endif
     GuestAllocations::GuestAllocationsInvalidate_nid_postfix(static_cast<std::uintptr_t>(address), 4096);
 }
 
@@ -2499,7 +1225,6 @@ void CheckUnwatchedImport() {
     Require(!Watched(imported, importedBytes) && !Watched(imported, 4096) && !Watched(base + Block, Block), "an import that leaves the watch is still watched");
     Require(Watched(base + 2 * Block, Block), "an import that leaves the watch unwatched a block outside its range");
     Require(UnchangedSince(base + 2 * Block, Block, synced), "an import that leaves the watch stamped a block outside its range");
-#ifndef _WIN32
     Require(Watched(base, Block / 2), "an import that leaves the watch unwatched the pages before its range");
     const std::array<std::uint64_t, 1> generations{synced};
     std::array<std::uint8_t, 1> changed{};
@@ -2511,7 +1236,6 @@ void CheckUnwatchedImport() {
     bytes[0x100] = 0x33;
     static_cast<void>(CollectWritesUncached(base, Block / 2));
     Require(after != 0 && !UnchangedSince(base, Block / 2, after), "a store beside an import that left the watch was missed");
-#endif
 }
 
 struct ImportHookCall {
@@ -2672,7 +1396,6 @@ void CheckUnwatchHooks() {
     Require(ImportWatched(base + 2 * Block, Block, [] { return true; }), "an import that stays watched failed");
     Require(hookCalls.empty() && Watched(base + 2 * Block, Block), "an import whose page walk vouched for its pages ran the unwatch hook or gave up its range");
 
-#ifndef _WIN32
     hookCalls.clear();
     const auto late = base + 4 * Block;
     hookProbe = late;
@@ -2685,7 +1408,6 @@ void CheckUnwatchHooks() {
     RequireHookOver(late, 3 * Block, "an import whose page walk failed after the import");
     Require(!hookedBeforeLoss, "an import whose page walk failed after the import ran the unwatch hook before it");
     Require(!Watched(late, Block), "an import whose page walk failed after the import left its range watched");
-#endif
 }
 
 class PartlyCommitted {
@@ -2693,9 +1415,6 @@ public:
     static constexpr std::size_t Bytes = 4 * Block;
 
     PartlyCommitted() {
-#ifdef _WIN32
-        memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(GuestArena::GuestArenaHighestFree_nid_no_patch(Bytes, Block), Bytes, Block));
-#else
         void* raw = mmap(nullptr, Bytes + Block, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         Require(raw != MAP_FAILED, "cannot reserve the partly committed range");
         const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -2703,42 +1422,27 @@ public:
         if (aligned != begin) munmap(raw, aligned - begin);
         if (aligned + Bytes != begin + Bytes + Block) munmap(reinterpret_cast<void*>(aligned + Bytes), begin + Block - aligned);
         memory = reinterpret_cast<std::uint8_t*>(aligned);
-#endif
         Require(memory != nullptr, "cannot reserve the partly committed range");
     }
 
     ~PartlyCommitted() {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(memory, Bytes);
-        GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address(), Bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(memory, Bytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, Bytes);
         munmap(memory, Bytes);
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address(), Bytes);
-#endif
     }
 
     PartlyCommitted(const PartlyCommitted&) = delete;
     PartlyCommitted& operator=(const PartlyCommitted&) = delete;
 
     void Commit(std::size_t block) {
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(memory + block * Block, Block, PAGE_READWRITE, Block);
-#else
         Require(mmap(memory + block * Block, Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot commit a block of the partly committed range");
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory + block * Block, Block);
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address(block), Block);
     }
 
     void Decommit(std::size_t block) {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(memory + block * Block, Block);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory + block * Block, Block);
         Require(mmap(memory + block * Block, Block, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot decommit a block of the partly committed range");
-#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(Address(block), Block);
     }
 
@@ -2790,34 +1494,6 @@ void CheckCommittedRanges() {
     range.Decommit(2);
     Require(CollectCommitted(range, runs) != 0 && runs == first, "a decommitted block is still described as committed");
 
-#ifdef _WIN32
-    HANDLE firstSection = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_RESERVE, 0, Block, nullptr);
-    HANDLE secondSection = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_RESERVE, 0, Block, nullptr);
-    struct Sections {
-        HANDLE first;
-        HANDLE second;
-        ~Sections() {
-            if (first != nullptr) CloseHandle(first);
-            if (second != nullptr) CloseHandle(second);
-        }
-    } sections{firstSection, secondSection};
-    Require(firstSection != nullptr && secondSection != nullptr, "cannot create the shared backings of the partly committed range");
-    const auto beforeMap = CollectCommitted(range, runs);
-    GuestArena::GuestArenaMap_nid_postfix(range.Data() + 3 * Block, Block, firstSection, 0, PAGE_READWRITE);
-    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(range.Address(3), Block);
-    const Runs viewed{{base, base + Block}, {range.Address(3), range.Address(4)}};
-    const auto mapped = CollectCommitted(range, runs);
-    Require(mapped != 0 && runs == viewed, "a view mapped inside the range is not described");
-    Require(!UnchangedCommittedSince(runs, beforeMap), "a view mapped inside the range reads as unchanged since before the mapping");
-    Require(UnchangedCommittedSince(runs, mapped), "a collected view reads as changed");
-    GuestArena::GuestArenaReset_nid_postfix(range.Data() + 3 * Block, Block);
-    GuestArena::GuestArenaMap_nid_postfix(range.Data() + 3 * Block, Block, secondSection, 0, PAGE_READWRITE);
-    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(range.Address(3), Block);
-    Require(CollectCommitted(range, runs) != 0 && runs == viewed && !UnchangedCommittedSince(runs, mapped), "a view replaced inside the range reads as unchanged");
-    GuestArena::GuestArenaReset_nid_postfix(range.Data() + 3 * Block, Block);
-    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(range.Address(3), Block);
-    Require(CollectCommitted(range, runs) != 0 && runs == first, "an unmapped view is still described as committed");
-#endif
 
     range.Decommit(0);
     Require(CollectCommitted(range, runs) != 0 && runs.empty() && UnchangedCommittedSince(runs, TrackerGeneration()), "a range with no committed page did not collect as empty");
@@ -2924,33 +1600,10 @@ void CheckMarkPossiblyWrittenOrder() {
     advancing.join();
     for (std::size_t i = 0; i < MarkCount; ++i) Require(proofs[i] != 0 && proofs[i] == orders[i], "a concurrent generation increment changed a possible-write order");
 
-#ifdef _WIN32
-    std::array<std::uint8_t, 4> interleavingBuffer{};
-    failedCollectInterleavingAddress = reinterpret_cast<std::uint64_t>(interleavingBuffer.data());
-    failedCollectInterleavingOrder = 0;
-    failedCollectInterleavingProof = 1;
-    failedCollectInterleavingCalled = false;
-    failedCollectInterleavingFailed = false;
-    SetFreshCollectHook(&FailFreshCollect);
-    SetUnwatchHook(&MarkDuringFailedCollectUnwatch);
-    std::uint64_t failedCollectOrder = 0;
-    const auto failedCollectProof = MarkPossiblyWritten(base + Block + 8, 4, failedCollectOrder);
-    SetFreshCollectHook(nullptr);
-    SetUnwatchHook(nullptr);
-    Require(failedCollectProof == 0 && failedCollectBegin == base + Block && failedCollectEnd == base + 2 * Block, "the failed fresh collect did not reach the intended watched block");
-    Require(failedCollectInterleavingCalled && !failedCollectInterleavingFailed, "the failed fresh collect did not allow the intervening mark to complete");
-    Require(failedCollectInterleavingProof == 0, "the intervening mark unexpectedly produced a proof");
-    Require(failedCollectOrder > failedCollectInterleavingOrder, "a failed fresh collect reused the intervening writer's mark order");
-#endif
 }
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        if (std::wstring_view(GetCommandLineW()).ends_with(MetadataCommitMode)) {
-            return CheckMetadataCommit() ? 0 : 77;
-        }
-#endif
         if (!WriteWatched()) {
             std::cout << "no write watching: skipped\n";
             return 77;
@@ -2979,55 +1632,9 @@ int main(int argc, char** argv) {
             std::cout << "mark order test passed\n";
             return 0;
         }
-#ifdef _WIN32
-        if (std::wstring_view(GetCommandLineW()).ends_with(HostHoleMode)) {
-            CheckHostHole();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(HostRegionIndexMode)) {
-            CheckHostRegionIndex(false);
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(ResidentRemapMode)) {
-            CheckResidentDirectMappingReuse();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(RewatchImportPagesMode)) {
-            CheckRewatchImportPages();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(RewatchedSharedMode)) {
-            CheckRewatchedDirectMemoryComparedWhenShared();
-            CheckImportedDirectMemoryComparedWhenShared();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(ImportAliasSharedMode)) {
-            CheckImportAliasDemotedComparedWhenShared();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(SharedGenerationsMode)) {
-            CheckComparedSharingGenerations();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(CpuWritePinMode)) {
-            CheckCpuWritePin();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(FreshViewMode)) {
-            CheckFreshViewPagesListed();
-            return 0;
-        }
-        if (std::wstring_view(GetCommandLineW()).ends_with(OwnStoreImagesMode)) {
-            CheckOwnStoreImages();
-            return 0;
-        }
-#endif
         CheckSharedBlock();
         CheckStoredOverUsesPageEvidence();
         CheckDriverStoredOver();
-#ifdef _WIN32
-        CheckStoredOverSeesWriteBesideDriverStore();
-#endif
         CheckRepeatedNeighbourStores();
         CheckStoredAllSince();
         CheckSharedBlockProofs();
@@ -3037,27 +1644,11 @@ int main(int argc, char** argv) {
         CheckUnwatch();
         CheckNewestStamp();
         CheckPartlyWatchedStore();
-#ifndef _WIN32
         CheckWatchOverlaps();
         CheckWatchedMiddleStore();
-#endif
         CheckCoarseRuns();
-#ifdef _WIN32
-        CheckSparseLeafBoundaries();
-        CheckDeferredSharedImports();
-        CheckPrivateMappingReuse();
-        CheckRewatch();
-        for (const auto kind : {LostDriverStore::Piece, LostDriverStore::PossiblePiece, LostDriverStore::Whole, LostDriverStore::PossibleWhole}) CheckRewatchKeepsDriverStores(kind);
-        CheckUntrackedHint();
-        CheckHostHoleInChild(HostHoleMode, ChildHostHole());
-        CheckHostHoleInChild(MetadataCommitMode, ProbedHostHole());
-        CheckFailedCollectUnwatch();
-#endif
         CheckVersionRanges();
         CheckCollectBoundaries();
-#ifdef _WIN32
-        CheckWidenedCollectBesideUncommittedPages();
-#endif
         CheckImportWindow();
         CheckImportWindowTouchIsNotAStore();
         CheckImportWindowZeroPages();
@@ -3077,9 +1668,7 @@ int main(int argc, char** argv) {
         CheckUnwatchHooks();
         CheckCommittedRanges();
         CheckAdoptLatestEpoch();
-#ifndef _WIN32
         CheckOwnStoreImages();
-#endif
     } catch (const std::exception& error) {
         std::cerr << "write tracking test failed: " << error.what() << "\n";
         return 1;

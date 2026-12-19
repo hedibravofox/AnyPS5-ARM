@@ -9,9 +9,6 @@
 #include <iterator>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -52,14 +49,8 @@ int main(int argc, char**) {
         setup.option = 1;
         setup.init_param = &param;
         result.existed_memory_size = 123;
-#ifdef _WIN32
-        HANDLE lock = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        Require(lock != INVALID_HANDLE_VALUE);
-#else
         const auto permissions = std::filesystem::status(path).permissions();
         std::filesystem::permissions(path, std::filesystem::perms::owner_write);
-#endif
         const bool readable = static_cast<bool>(std::ifstream(path, std::ios::binary));
         int status = 0;
         if (!readable) {
@@ -67,12 +58,7 @@ int main(int argc, char**) {
             Require(std::filesystem::file_size(path) == original.size());
             status = sceSaveDataSetupSaveDataMemory2(&setup, &result);
         }
-#ifdef _WIN32
-        Require(CloseHandle(lock) != 0);
-        Require(!readable);
-#else
         std::filesystem::permissions(path, permissions);
-#endif
         if (readable) {
             std::fprintf(stderr, "Read denial unavailable for this user\n");
             exitCode = 77;

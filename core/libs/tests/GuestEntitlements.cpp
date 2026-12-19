@@ -13,11 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 static void Require(bool value) { if (!value) std::abort(); }
 
@@ -25,22 +21,12 @@ static std::string CaptureStderr(void (*body)()) {
     std::fflush(stderr);
     std::FILE* file = std::tmpfile();
     Require(file != nullptr);
-#ifdef _WIN32
-    const int saved = _dup(_fileno(stderr));
-    _dup2(_fileno(file), _fileno(stderr));
-#else
     const int saved = dup(fileno(stderr));
     dup2(fileno(file), fileno(stderr));
-#endif
     body();
     std::fflush(stderr);
-#ifdef _WIN32
-    _dup2(saved, _fileno(stderr));
-    _close(saved);
-#else
     dup2(saved, fileno(stderr));
     close(saved);
-#endif
     std::rewind(file);
     std::string text;
     char buffer[4096];
@@ -88,11 +74,7 @@ static std::size_t Occurrences(const std::string& text, std::string_view needle)
 }
 
 static void SetEntitlements(const std::filesystem::path& file) {
-#ifdef _WIN32
-    Require(_wputenv_s(L"ANYPS5_ENTITLEMENTS", file.wstring().c_str()) == 0);
-#else
     Require(::setenv("ANYPS5_ENTITLEMENTS", file.c_str(), 1) == 0);
-#endif
 }
 
 int main(int argc, char** argv) {
@@ -130,14 +112,8 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(expansion / "sce_sys");
         std::filesystem::create_directories(license / "sce_sys");
         { std::ofstream data(expansion / "island.pak", std::ios::binary); data << "island"; }
-#ifdef _WIN32
-        // Wide, as the folder name is not in the ANSI code page.
-        const std::wstring folders = expansion.wstring() + L";" + license.wstring() + L";" + (directory / "MISSING000000004").wstring();
-        Require(_wputenv_s(L"ANYPS5_ADDCONT_DIRS", folders.c_str()) == 0);
-#else
         const std::string folders = expansion.string() + ":" + license.string() + ":" + (directory / "MISSING000000004").string();
         Require(::setenv("ANYPS5_ADDCONT_DIRS", folders.c_str(), 1) == 0);
-#endif
         NpEntitlementAccessAddcontEntitlementInfo list[4]{};
         std::uint32_t hits = 0;
         Require(sceNpEntitlementAccessGetAddcontEntitlementInfoList(0, list, 4, &hits) == 0 && hits == 2);

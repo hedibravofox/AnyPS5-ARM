@@ -7,15 +7,8 @@
 #include <cstdlib>
 #include <stdexcept>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -44,15 +37,6 @@ struct ProtectedPages {
     std::size_t size;
 
     ProtectedPages() {
-#if defined(_WIN32)
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        bytes = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(bytes != nullptr, "VirtualAlloc failed");
-        DWORD previous = 0;
-        Require(VirtualProtect(bytes + size, size, PAGE_NOACCESS, &previous) != 0, "guard page failed");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "page size unavailable");
         size = static_cast<std::size_t>(pageSize);
@@ -60,24 +44,14 @@ struct ProtectedPages {
         Require(mapping != MAP_FAILED, "mmap failed");
         bytes = static_cast<std::uint8_t*>(mapping);
         Require(mprotect(bytes + size, size, PROT_NONE) == 0, "mprotect guard failed");
-#endif
     }
 
     void MakeReadOnly() {
-#if defined(_WIN32)
-        DWORD previous = 0;
-        Require(VirtualProtect(bytes, size, PAGE_READONLY, &previous) != 0, "read-only guard failed");
-#else
         Require(mprotect(bytes, size, PROT_READ) == 0, "read-only guard failed");
-#endif
     }
 
     ~ProtectedPages() {
-#if defined(_WIN32)
-        VirtualFree(bytes, 0, MEM_RELEASE);
-#else
         munmap(bytes, size * 2);
-#endif
     }
 };
 

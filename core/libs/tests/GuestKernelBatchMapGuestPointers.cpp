@@ -8,15 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <source_location>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -31,39 +24,20 @@ void Require(bool condition, std::source_location location = std::source_locatio
 }
 
 std::size_t HostPageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 void* AllocateGuardPages(std::size_t count) {
     const std::size_t page = HostPageSize();
-#ifdef _WIN32
-    void* pages = VirtualAlloc(nullptr, count * page, MEM_RESERVE, PAGE_NOACCESS);
-    Require(pages != nullptr);
-    return pages;
-#else
     void* pages = mmap(nullptr, count * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(pages != MAP_FAILED);
     return pages;
-#endif
 }
 
 void ProtectPage(void* pages, std::size_t index, bool readable, bool writable) {
     const std::size_t page = HostPageSize();
-#ifdef _WIN32
-    const DWORD protection = readable ? (writable ? PAGE_READWRITE : PAGE_READONLY) : PAGE_NOACCESS;
-    DWORD old = 0;
-    Require(VirtualAlloc(pages, (index + 1) * page, MEM_COMMIT, PAGE_READWRITE) != nullptr);
-    Require(VirtualProtect(static_cast<char*>(pages) + index * page, page, protection, &old) != 0);
-#else
     const int protection = (readable ? PROT_READ : 0) | (writable ? PROT_WRITE : 0);
     Require(mprotect(static_cast<char*>(pages) + index * page, page, protection) == 0);
-#endif
 }
 
 KernelBatchMapEntry FlexibleMapEntry() {

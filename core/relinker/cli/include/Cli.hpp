@@ -19,18 +19,13 @@ struct Args {
     bool toIntel = false;
     bool toRosetta = false;
     bool toAvx = false;
-    bool frameRedZone = false;
     bool writeRegistry = false;
-    bool toWindows = false;
     bool toMacos = false;
     bool lazyBinding = false;
     bool omitUnavailableDependencies = false;
     bool autorun = false;
     bool dryRun = false;
     bool dryRunJson = false;
-    bool windowsDiagnostics = false;
-    bool windowsGui = false;
-    std::optional<std::uint64_t> windowsFixedBase;
     bool traceImports = false;
     std::optional<std::uint64_t> linuxFixedBase;
     std::optional<std::uint64_t> macosFixedBase;
@@ -53,7 +48,7 @@ Args ParseArgs(int argc, char* argv[]);
 
 const char* Usage();
 
-int Autorun(const std::string& absPath, bool toWindows);
+int Autorun(const std::string& absPath);
 
 }
 

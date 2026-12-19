@@ -8,13 +8,7 @@
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -94,24 +88,13 @@ bool Rejected(TAction action) {
 constexpr std::size_t ReadOnlyBytes = (sizeof(EcGroup) + 4095) & ~std::size_t{4095};
 
 void* MapReadOnly() {
-#ifdef _WIN32
-    void* region = VirtualAlloc(nullptr, ReadOnlyBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(region != nullptr, "VirtualAlloc");
-    DWORD previous = 0;
-    Require(VirtualProtect(region, ReadOnlyBytes, PAGE_READONLY, &previous) != 0, "VirtualProtect");
-#else
     void* region = mmap(nullptr, ReadOnlyBytes, PROT_READ, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(region != MAP_FAILED, "mmap");
-#endif
     return region;
 }
 
 void Unmap(void* region) {
-#ifdef _WIN32
-    Require(VirtualFree(region, 0, MEM_RELEASE) != 0, "VirtualFree");
-#else
     Require(munmap(region, ReadOnlyBytes) == 0, "munmap");
-#endif
 }
 
 void RejectsUnusableGuestPointers() {

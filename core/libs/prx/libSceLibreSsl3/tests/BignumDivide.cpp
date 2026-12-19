@@ -1,9 +1,7 @@
 #include "prx/libSceLibreSsl3/libSceLibreSsl3.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 
 #include <algorithm>
@@ -17,14 +15,8 @@
 #include <new>
 #include <source_location>
 #include <string>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -79,40 +71,21 @@ void InitializeHeap() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = VirtualAlloc(nullptr, 2 * size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(base != nullptr);
-        DWORD previous{};
-        Require(VirtualProtect(static_cast<char*>(base) + size, size, PAGE_NOACCESS, &previous) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         base = mmap(nullptr, 2 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base != MAP_FAILED);
         Require(mprotect(static_cast<char*>(base) + size, size, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, 2 * size);
-#endif
     }
 
     void* Get() const { return base; }
     std::size_t PageSize() const { return size; }
 
     void MakeReadOnly() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(base, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(base, size, PROT_READ) == 0);
-#endif
     }
 
 private:
@@ -347,7 +320,6 @@ int main() {
         Require(errno == 71 && g_bnDivHostWriteHits == 4);
         Require(Hex(trackedQuotient) == "124924924998D0E9A1F8700B8417F46E");
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             *trackedQuotient = Bignum{trackedWords, 0, 8, 0, 0x02};
             std::memset(trackedWords, 0, 8 * sizeof(std::uint64_t));
@@ -361,7 +333,6 @@ int main() {
             }
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(trackedPage.Get(), trackedPage.PageSize());
         }
-#endif
         Require(BN_div_nid_postfix(quotient, remainder, numerator, divisor, context) == 1);
         Require(Hex(quotient) == "124924924998D0E9A1F8700B8417F46E" && Hex(remainder) == "10CE387");
         Require(errno == 71 && ERR_get_error_nid_postfix() == 0);

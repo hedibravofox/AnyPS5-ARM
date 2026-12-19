@@ -22,10 +22,7 @@ extern "C" {
     int APS5_VABI nanosleep_nid_postfix(const KernelTimespec* rqtp, KernelTimespec* rmtp);
     int APS5_VABI clock_gettime_nid_postfix(int clockId, KernelTimespec* tp);
     int APS5_VABI clock_getres_nid_postfix(int clockId, KernelTimespec* res);
-#ifdef _WIN32
-    int APS5_VABI ClockTimeWin32ErrorToGuestErrno_nid_no_patch(std::uint32_t error);
-    bool HostThreadCpuNanos_nid_no_patch(void* thread, std::uint64_t* nanos);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     bool HostMachThreadCpuNanos_nid_no_patch(unsigned int thread, std::uint64_t* nanos);
 #endif
     int APS5_VABI gettimeofday_nid_postfix(KernelTimeval* tv, KernelTimezone* tz);

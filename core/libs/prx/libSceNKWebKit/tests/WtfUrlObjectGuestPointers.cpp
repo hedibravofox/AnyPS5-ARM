@@ -7,11 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using NKWebKit::WtfAbi::String;
 using NKWebKit::WtfAbi::StringView;
@@ -36,31 +32,17 @@ static bool Throws(Function function) {
 }
 
 static unsigned char* MapPages() {
-#ifdef _WIN32
-    void* pages = VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(pages != nullptr);
-#else
     void* pages = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
-#endif
     return static_cast<unsigned char*>(pages);
 }
 
 static void Protect(unsigned char* page, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
     Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
-#endif
 }
 
 static void UnmapPages(unsigned char* pages) {
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 8192) == 0);
-#endif
 }
 
 static String Make(std::string_view text) {

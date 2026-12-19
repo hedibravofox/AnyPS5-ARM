@@ -197,19 +197,11 @@ void RequireQueuedError(unsigned int function, unsigned int reason, std::source_
 }
 
 int WouldBlockCode() {
-#ifdef _WIN32
-    return GuestSockets::GuestErrorFromHost(WSAEWOULDBLOCK);
-#else
     return GuestSockets::GuestErrorFromHost(EAGAIN);
-#endif
 }
 
 int ResetCode() {
-#ifdef _WIN32
-    return GuestSockets::GuestErrorFromHost(WSAECONNRESET);
-#else
     return GuestSockets::GuestErrorFromHost(ECONNRESET);
-#endif
 }
 
 void Settle() { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }

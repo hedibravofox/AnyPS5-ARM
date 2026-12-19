@@ -9,11 +9,7 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -48,23 +44,14 @@ int APS5_VABI PosixAlign_nid_no_patch(void** pointer, std::size_t, std::size_t s
 
 template<typename TFunction>
 TFunction Symbol(void* library, const char* name) {
-#ifdef _WIN32
-    auto address = GetProcAddress(static_cast<HMODULE>(library), name);
-#else
     auto address = dlsym(library, name);
-#endif
     Require(address != nullptr, name);
     return reinterpret_cast<TFunction>(address);
 }
 
 void* Open(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto library = LoadLibraryW(path.c_str());
-    if (!library) std::fprintf(stderr, "LoadLibrary error %lu: %s\n", GetLastError(), path.string().c_str());
-#else
     auto library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(library != nullptr, "library load");
     return library;
 }

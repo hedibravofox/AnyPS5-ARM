@@ -11,7 +11,7 @@ from test_guest_module_args import macos_loader, macho_binds, macho_x86_64
 from test_guest_module_fini import fini_module
 from test_guest_intel_trampolines import main_fixture
 from test_guest_symbol_names import dynamic_tags, file_offset, module_symbols
-from test_guest_zero_initializer import STUB, THREAD_POINTER
+from test_guest_zero_initializer import THREAD_POINTER
 
 
 EXPECTED = 'fini=0000000000000000 argp=0000000000000000 callback=0000000000000000\n'
@@ -39,7 +39,7 @@ def convert(relinker, case, options, base, finalizer, tls=True, deferred=False):
     modules = case / ('plugins' if deferred else 'sce_module')
     modules.mkdir(parents=True)
     (modules / 'fini.prx').write_bytes(finalizer_module(base, finalizer, tls))
-    source, output = case / 'input.elf', case / ('output.exe' if '--windows' in options else 'output.elf')
+    source, output = case / 'input.elf', case / 'output.elf'
     source.write_bytes(main_fixture() if deferred else executable('fini.prx'))
     module_options = ['--module-dir', 'plugins'] if deferred else []
     result = subprocess.run([str(relinker), '--skip-syscall-check', *options, *module_options, str(source), str(output)],
@@ -52,8 +52,8 @@ def convert(relinker, case, options, base, finalizer, tls=True, deferred=False):
     return output, modules.parent / 'app0' / modules.name / 'fini.prx.guest.prx'
 
 
-def check_native(case, output, converted, host, compiler, present, system, loader, deferred=False):
-    native = ('windows' if sys.platform == 'win32' else 'linux' if sys.platform == 'linux' else 'macos')
+def check_native(case, converted, host, present, system, loader, deferred=False):
+    native = 'linux' if sys.platform == 'linux' else 'macos'
     if system != native or platform.machine().lower() not in ('amd64', 'x86_64', 'arm64'):
         return
     if system == 'linux' and platform.machine().lower() != 'x86_64':
@@ -66,13 +66,7 @@ def check_native(case, output, converted, host, compiler, present, system, loade
     shutil.copyfile(host, provider)
     shutil.copyfile(host, libraries / 'libkernel.prx')
     events = case / 'events.txt'
-    if system == 'windows':
-        for name in ('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'libmcfgthread-2.dll'):
-            dependency = compiler.parent / name
-            if dependency.is_file():
-                shutil.copyfile(dependency, libraries / name)
-        command, expected_exit = [str(output)], 42
-    elif system == 'macos':
+    if system == 'macos':
         command, expected_exit = loader + [str(provider), str(converted), '0', '0'], 0
     else:
         command, expected_exit = [sys.executable, __file__, '--load-deferred' if deferred else '--load', str(provider), str(converted)], 0
@@ -96,37 +90,34 @@ def main():
             table[6] = 2
         _ctypes.dlclose(module._handle)
         return
-    relinker, host, compiler = (Path(value).resolve() for value in sys.argv[1:4])
+    relinker, host = (Path(value).resolve() for value in sys.argv[1:3])
     with fixture_directory('anyps5-zero-fini-') as directory:
         root = Path(directory)
         loader = macos_loader(root) if sys.platform == 'darwin' and macho_x86_64(host) else None
-        for system, options in (('linux', []), ('windows', ['--windows']), ('macos', ['--macos'])):
+        for system, options in (('linux', []), ('macos', ['--macos'])):
             for name, base, finalizer in (('zero', 0, 0), ('absent', 0, None), ('nonzero', 0x1000, 0x1000)):
                 case = root / system / name
-                output, converted = convert(relinker, case, options, base, finalizer)
+                _, converted = convert(relinker, case, options, base, finalizer)
                 image = converted.read_bytes()
                 present = finalizer is not None
                 if system == 'linux':
                     assert (dynamic_tags(image).get(13, 0) != 0) == present, (name, dynamic_tags(image))
-                elif system == 'windows':
-                    call = b'\xb9' + struct.pack('<I', 0x10000) + STUB
-                    assert (call in output.read_bytes()) == present, name
                 else:
                     assert (b'___cxa_atexit\0' in macho_binds(image)) == present, name
                 if present and system != 'linux':
                     assert THREAD_POINTER not in image, (system, name, 'the finalizer thread pointer load was not lowered')
                 if system == 'macos':
                     case = root / system / (name + '-native')
-                    output, converted = convert(relinker, case, options, base, finalizer, tls=False)
+                    _, converted = convert(relinker, case, options, base, finalizer, tls=False)
                     binds = macho_binds(converted.read_bytes())
                     assert (b'___cxa_atexit\0' in binds) == present, name
                     assert b'_Aps5GuestTlsAllocate_nid_no_patch\0' not in binds, name
                     assert b'_Aps5GuestTlsRegister_nid_no_patch\0' not in binds, name
-                check_native(case, output, converted, host, compiler, present, system, loader)
+                check_native(case, converted, host, present, system, loader)
             convert(relinker, root / system / 'unmapped', options, 0x1000, 0)
         for name, base, finalizer in (('zero', 0, 0), ('absent', 0, None), ('nonzero', 0x1000, 0x1000)):
             case = root / 'linux-deferred' / name
-            output, converted = convert(relinker, case, [], base, finalizer, tls=False, deferred=True)
+            _, converted = convert(relinker, case, [], base, finalizer, tls=False, deferred=True)
             image = converted.read_bytes()
             tags = dynamic_tags(image)
             present = finalizer is not None
@@ -137,8 +128,8 @@ def main():
                            for offset in range(0, tags[8], tags[9])]
             fini_relocations = [entry for entry in relocations if entry[0] == table + 24]
             assert fini_relocations == ([(table + 24, 8, finalizer)] if present else []), (name, fini_relocations)
-            check_native(case, output, converted, host, compiler, present, 'linux', loader, deferred=True)
-    print('Guest zero finalizer: three output formats, deferred Linux, absent/nonzero controls and unmapped addresses passed')
+            check_native(case, converted, host, present, 'linux', loader, deferred=True)
+    print('Guest zero finalizer: two output formats, deferred Linux, absent/nonzero controls and unmapped addresses passed')
 
 
 if __name__ == '__main__':

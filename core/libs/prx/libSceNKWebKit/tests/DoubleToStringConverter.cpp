@@ -12,12 +12,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -35,30 +31,17 @@ template<typename T>
 class MappedObject {
 public:
     MappedObject() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size_ = ((sizeof(T) + page - 1) / page) * page;
-        base_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base_ != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size_ = ((sizeof(T) + page - 1) / page) * page;
         base_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base_ != MAP_FAILED);
-#endif
         new (base_) T{};
     }
     ~MappedObject() {
         if (!base_)
             return;
         get()->~T();
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_);
-#endif
     }
     MappedObject(const MappedObject&) = delete;
     MappedObject& operator=(const MappedObject&) = delete;
@@ -213,26 +196,12 @@ int main() {
     });
 
     MappedObject<std::array<char, 64>> outBufObj;
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const auto pageSize = static_cast<std::size_t>(info.dwPageSize);
-    auto* readOnlyBuilder = static_cast<DoubleConversionStringBuilder*>(
-        VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(readOnlyBuilder != nullptr);
-#else
     const auto pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* readOnlyBuilder = static_cast<DoubleConversionStringBuilder*>(
         mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(readOnlyBuilder != MAP_FAILED);
-#endif
     *readOnlyBuilder = {{outBufObj.ref().data(), static_cast<int>(outBufObj.ref().size())}, 0};
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(readOnlyBuilder, pageSize, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(readOnlyBuilder, pageSize, PROT_READ) == 0);
-#endif
     {
         const ScopedHostWriteHook hook;
         g_expectedHostWriteAddress = reinterpret_cast<std::uintptr_t>(readOnlyBuilder);
@@ -245,10 +214,6 @@ int main() {
         });
         Require(g_expectedHostWriteHits == 1 && errno == 37);
     }
-#ifdef _WIN32
-    Require(VirtualFree(readOnlyBuilder, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(readOnlyBuilder, pageSize) == 0);
-#endif
     return 0;
 }

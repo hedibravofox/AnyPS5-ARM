@@ -19,11 +19,7 @@
 #include <string_view>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using namespace FreeType;
 
@@ -38,40 +34,23 @@ void Require(bool condition, const char* message, std::source_location location 
 class Module {
 public:
     explicit Module(const char* path) {
-#ifdef _WIN32
-        handle = LoadLibraryW(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(path))).c_str());
-        if (!handle) std::fprintf(stderr, "LoadLibraryW failed for %s: %lu\n", path, GetLastError());
-#else
         handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
         if (!handle) std::fprintf(stderr, "dlopen failed for %s: %s\n", path, dlerror());
-#endif
         Require(handle != nullptr, "load legacy module");
     }
 
     ~Module() {
-#ifdef _WIN32
-        FreeLibrary(handle);
-#else
         dlclose(handle);
-#endif
     }
 
     auto Import(const char* name) const {
-#ifdef _WIN32
-        auto symbol = GetProcAddress(handle, name);
-#else
         auto symbol = dlsym(handle, name);
-#endif
         Require(symbol != nullptr, name);
         return std::bit_cast<decltype(&freetypeLegacyNewGlyph_nid_no_patch)>(symbol);
     }
 
 private:
-#ifdef _WIN32
-    HMODULE handle = nullptr;
-#else
     void* handle = nullptr;
-#endif
 };
 
 using NewGlyph = decltype(&freetypeLegacyNewGlyph_nid_no_patch);
@@ -284,41 +263,6 @@ void AllocationFailure(NewGlyph call) {
     Require(allocator.live == 0, "all native allocations released");
 }
 
-#ifdef _WIN32
-void ReadOnlyOutput(NewGlyph call, GuestLibrary* library) {
-    constexpr std::size_t bytes = 0x4000;
-    std::int64_t physical = 0;
-    void* mapping = nullptr;
-    Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, bytes, 0, 0, &physical) == 0, "allocate guest output page");
-    Require(sceKernelMapDirectMemory(&mapping, bytes, 3, 0, physical, 0) == 0, "map guest output page");
-    std::memset(mapping, 0xA5, bytes);
-    auto** output = reinterpret_cast<GuestGlyphRec**>(static_cast<unsigned char*>(mapping) + 32);
-    const auto* begin = static_cast<const unsigned char*>(mapping);
-    const std::vector<unsigned char> original(begin, begin + bytes);
-    Require(sceKernelMprotect(mapping, bytes, 1) == 0, "protect guest output page");
-    for (const bool hostWritable : {true, false}) {
-        if (hostWritable) {
-            DWORD previous = 0;
-            Require(VirtualProtect(mapping, bytes, PAGE_READWRITE, &previous) != 0, "allow assertion-based host-write control");
-        } else {
-            Require(sceKernelMprotect(mapping, bytes, 3) == 0 && sceKernelMprotect(mapping, bytes, 1) == 0, "restore actual read-only page");
-            MEMORY_BASIC_INFORMATION information{};
-            Require(VirtualQuery(mapping, &information, sizeof(information)) == sizeof(information) && information.Protect == PAGE_READONLY, "verify actual read-only mapping");
-        }
-        for (const auto format : {FT_GLYPH_FORMAT_BITMAP, FT_GLYPH_FORMAT_OUTLINE}) {
-            Require(call(library, format, output) == FT_Err_Invalid_Argument, "refused guest output returns error");
-            Require(std::memcmp(mapping, original.data(), bytes) == 0, "refused guest output preserves whole page");
-        }
-    }
-    Require(sceKernelMprotect(mapping, bytes, 3) == 0, "restore guest output write permission");
-    Require(call(library, FT_GLYPH_FORMAT_BITMAP, output) == 0 && *output, "writable guest output succeeds");
-    FT_Done_Glyph_nid_postfix(*output);
-    std::memcpy(output, original.data() + 32, sizeof(*output));
-    Require(std::memcmp(mapping, original.data(), bytes) == 0, "writable call only changes output pointer");
-    Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapping), bytes) == 0, "unmap guest output page");
-    Require(sceKernelReleaseDirectMemory(physical, bytes) == 0, "release guest output memory");
-}
-#endif
 
 }
 
@@ -337,9 +281,6 @@ int main(int argc, char** argv) {
         CreationAndCopy(call, library, host, FT_GLYPH_FORMAT_BITMAP);
         CreationAndCopy(call, library, host, FT_GLYPH_FORMAT_OUTLINE);
         AllocationFailure(call);
-#ifdef _WIN32
-        ReadOnlyOutput(call, library);
-#endif
     } catch (const std::exception& error) {
         std::fprintf(stderr, "Unexpected glyph exception: %s\n", error.what());
         Require(false, "new glyph export must implement supported formats without throwing");

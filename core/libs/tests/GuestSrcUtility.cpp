@@ -11,11 +11,7 @@
 #include <iterator>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -87,20 +83,11 @@ void CheckPriority() {
 void CheckGuestPointerAccess() {
     constexpr std::size_t kRegionSize = 0xA000;
     std::uint8_t* page = nullptr;
-#ifdef _WIN32
-    page = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kRegionSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     void* mapped = mmap(nullptr, kRegionSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     page = mapped == MAP_FAILED ? nullptr : static_cast<std::uint8_t*>(mapped);
-#endif
     Require(page != nullptr, "a mapped region must be available");
     std::memcpy(page + 0x9470, &MAGIC, sizeof(MAGIC));
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, 4096, PAGE_NOACCESS, &oldProtect) != 0, "first page must become no-access");
-#else
     Require(mprotect(page, 4096, PROT_NONE) == 0, "first page must become no-access");
-#endif
     std::vector<std::uint8_t> handle(HANDLE_SIZE, 0);
     std::memcpy(handle.data() + 0x9470, &MAGIC, sizeof(MAGIC));
     const std::uint32_t stored = 0x0BADF00D;
@@ -113,33 +100,17 @@ void CheckGuestPointerAccess() {
             "get must report an unreadable priority field as invalid handle");
     Require(sceSrcUtilitySetPriority(page, 1) == INVALID_HANDLE && errno == 71,
             "set must report an unwritable handle as invalid handle");
-#ifdef _WIN32
-    Require(VirtualProtect(page, 4096, PAGE_READWRITE, &oldProtect) != 0, "make first page writable for initialization");
-#else
     Require(mprotect(page, 4096, PROT_READ | PROT_WRITE) == 0, "make first page writable for initialization");
-#endif
     std::memset(page, 0, kRegionSize);
     Require(sceSrcUtilityInitialize(1, 0, 44100, 48000, page) == 0, "initialize the mapped handle");
-#ifdef _WIN32
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &oldProtect) != 0, "make the state field read-only");
-#else
     Require(mprotect(page, 4096, PROT_READ) == 0, "make the state field read-only");
-#endif
     float output = 0.0f;
     std::uint32_t produced = 0;
     Require(sceSrcUtilityFlush(page, 1, &output, &produced) == INVALID_HANDLE, "flush reports failure to store terminal state");
-#ifdef _WIN32
-    Require(VirtualProtect(page, 4096, PAGE_READWRITE, &oldProtect) != 0, "restore the writable state field");
-#else
     Require(mprotect(page, 4096, PROT_READ | PROT_WRITE) == 0, "restore the writable state field");
-#endif
     Require(sceSrcUtilityFlush(page, 1, &output, &produced) == 0, "flush can publish terminal state after restoring write access");
     Require(sceSrcUtilityFinalize(page) == 0, "finalize the mapped handle");
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, kRegionSize);
-#endif
 }
 
 void CheckEarlyAnswers() {

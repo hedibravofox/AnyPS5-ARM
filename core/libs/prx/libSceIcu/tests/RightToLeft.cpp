@@ -7,16 +7,8 @@
 #include <exception>
 #include <initializer_list>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -179,31 +171,17 @@ struct GuardedPages {
     std::size_t pageSize = 4096;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        if (!base) std::abort();
-        DWORD previous = 0;
-        if (VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) == 0) std::abort();
-#else
         const long size = sysconf(_SC_PAGESIZE);
         pageSize = size > 0 ? static_cast<std::size_t>(size) : 4096;
         void* mapped = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped == MAP_FAILED) std::abort();
         base = static_cast<unsigned char*>(mapped);
         if (mprotect(base + pageSize, pageSize, PROT_NONE) != 0) std::abort();
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 2);
-#endif
     }
 
     unsigned char* Guard() const { return base + pageSize; }

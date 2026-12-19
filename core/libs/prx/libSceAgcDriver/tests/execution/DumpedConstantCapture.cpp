@@ -6,12 +6,6 @@
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -71,11 +65,7 @@ void Register(Header& header, const std::uint32_t* code, std::size_t bytes, std:
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, BlockBytes));
-#endif
         Require(block != nullptr, "dumped constant capture: cannot allocate the guest block");
         std::memset(block, 0, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -84,11 +74,7 @@ public:
     ~GuestBlock() {
         AgcDriver::Graphics::StorageTexture::FlushPending(Address(), BlockBytes, nullptr, "test release");
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -233,11 +219,7 @@ int CpuWriteAfterTheDumpIsRead() {
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "0");
-#else
     setenv("APS5_PIPELINED_DRAWS", "0", 1);
-#endif
     try {
         {
             const auto device = OpenVulkanTestDevice();

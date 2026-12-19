@@ -1,6 +1,5 @@
 #include "prx/libkernel/Time/include/SleepWake.hpp"
 #include "prx/libkernel/Time/include/TimedWait.hpp"
-#include "prx/libkernel/Pthread/include/WindowsThreadLocal.hpp"
 
 #include <atomic>
 #include <cstdlib>
@@ -16,12 +15,8 @@ struct ThreadState {
 };
 
 ThreadState& State() {
-#ifdef _WIN32
-    return WindowsThreadLocal<ThreadState>::Get();
-#else
     static thread_local ThreadState state;
     return state;
-#endif
 }
 
 std::atomic<std::uint64_t> completions{0};

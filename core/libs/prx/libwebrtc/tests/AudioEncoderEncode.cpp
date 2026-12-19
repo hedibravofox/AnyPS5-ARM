@@ -9,12 +9,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -40,25 +36,14 @@ struct GuardedPage {
     unsigned char* base = nullptr;
 
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         base = mapped == MAP_FAILED ? nullptr : static_cast<unsigned char*>(mapped);
-#endif
         Require(base != nullptr);
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size);
-#endif
     }
 
     GuardedPage(const GuardedPage&) = delete;
@@ -67,12 +52,7 @@ struct GuardedPage {
     template<typename T> T* As() const { return reinterpret_cast<T*>(base); }
 
     void Protect(Access access) const {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, size, access == Access::ReadOnly ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
         Require(mprotect(base, size, access == Access::ReadOnly ? PROT_READ : PROT_NONE) == 0);
-#endif
     }
 };
 

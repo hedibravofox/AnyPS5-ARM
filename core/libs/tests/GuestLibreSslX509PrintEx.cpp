@@ -4,15 +4,8 @@
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <array>
 #include <cerrno>
@@ -820,16 +813,10 @@ void CheckErrorsAndGuardPages() {
         RequireThrows([&] { X509_print_ex_nid_postfix(&bio.bio, &bad.cert, X509FlagCompat, X509FlagCompat); }, "RSA-PSS");
     }
 
-#ifdef _WIN32
-    void* guardPage = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
-    Require(guardPage != nullptr);
-    const auto freeGuard = [guardPage] { VirtualFree(guardPage, 0, MEM_RELEASE); };
-#else
     const long pageSize = sysconf(_SC_PAGESIZE);
     void* guardPage = mmap(nullptr, static_cast<std::size_t>(pageSize), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(guardPage != MAP_FAILED);
     const auto freeGuard = [guardPage, pageSize] { munmap(guardPage, static_cast<std::size_t>(pageSize)); };
-#endif
 
     errno = 33;
     Require(X509_print_ex_nid_postfix(nullptr, static_cast<const LibreSslX509*>(guardPage), X509FlagCompat, X509FlagCompat) == 0);

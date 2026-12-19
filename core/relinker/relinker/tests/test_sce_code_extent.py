@@ -152,13 +152,13 @@ def fixture(sce_block=True, plt_push_offset=8, gap=0, interpreter_pointer=False,
     return image, plt
 
 
-def run(relinker, work, name, built, expected_error=None, target="windows", expected_output=None, absent_bytes=None,
+def run(relinker, work, name, built, expected_error=None, target=None, expected_output=None, absent_bytes=None,
         flags=None):
     image, plt = built
     source = work / (name + ".elf")
     output = work / (name + ".out")
     source.write_bytes(image)
-    result = subprocess.run([str(relinker), "--skip-sce-module", *(["--" + target] if flags is None else flags),
+    result = subprocess.run([str(relinker), "--skip-sce-module", *((["--" + target] if target else []) if flags is None else flags),
                              "--registry", str(source), str(output)], capture_output=True, text=True, timeout=20)
     if expected_error is None:
         assert result.returncode == 0 and output.exists(), (name, result.stdout, result.stderr)
@@ -173,10 +173,6 @@ def run(relinker, work, name, built, expected_error=None, target="windows", expe
 
 def taken_as_data(count, address):
     return "Took %d pointer target(s) outside the unwind functions as data, the first at %#x" % (count, address)
-
-
-def unsupported_tls(target):
-    return "Unsupported " + ("Windows" if target == "windows" else "macOS") + " guest TLS instruction"
 
 
 def lea_function(target, register=0):
@@ -230,8 +226,7 @@ def main():
             "PLT overlaps an unwind function")
         run(relinker, work, "sysv-data-after-plt", fixture(sce_block=False),
             "Cannot decode instruction")
-        for system, flags in (("linux-to-intel", ["--to-intel"]), ("windows-to-intel", ["--windows", "--to-intel"]),
-                              ("macos-to-rosetta", ["--macos", "--to-rosetta"])):
+        for system, flags in (("linux-to-intel", ["--to-intel"]), ("macos-to-rosetta", ["--macos", "--to-rosetta"])):
             for name, sce_block in (("sce", True), ("sysv", False)):
                 built = fixture(sce_block=sce_block, gap_embedded_data=True)
                 run(relinker, work, name + "-gap-embedded-data-" + system, built, flags=flags)
@@ -241,71 +236,69 @@ def main():
                 "Forbidden syscall instruction", flags=flags)
             run(relinker, work, "gap-decoded-padding-syscall-" + system,
                 fixture(sce_block=False, gap_decoded_padding_syscall=True), "Forbidden syscall instruction", flags=flags)
-        for system, flags in (("linux", []), ("windows", ["--windows"]), ("macos", ["--macos"]),
-                              ("linux-to-intel", ["--to-intel"]), ("windows-to-intel", ["--windows", "--to-intel"]),
+        for system, flags in (("linux", []), ("macos", ["--macos"]), ("linux-to-intel", ["--to-intel"]),
                               ("macos-to-rosetta", ["--macos", "--to-rosetta"])):
             run(relinker, work, "sysv-no-eh-gap-embedded-data-" + system,
                 fixture(sce_block=False, gap_embedded_data=True, eh_frame_header=False),
                 "Cannot decode instruction: Unsupported 0F 78 opcode without SSE4A prefix (offset 0x220)", flags=flags)
-        for target in ("windows", "macos"):
-            run(relinker, work, "sce-interpreter-pointer-" + target, fixture(gap=0x60, interpreter_pointer=True),
-                target=target)
-            run(relinker, work, "sce-data-pointer-after-plt-" + target, fixture(data_pointer=True), target=target)
-            for name, address in (("unaligned", 0x1A4), ("aligned", 0x1B0)):
-                run(relinker, work, "sce-pointer-to-" + name + "-gap-data-" + target,
-                    fixture(early_function=True, pointer_target=address, gap_bytes=(address, INVALID)), target=target,
-                    expected_output=taken_as_data(1, address))
-            for name, address, gap_bytes, early in (
-                    ("unaligned-tls", 0x1A4, UNSUPPORTED_TLS, True),
-                    ("far-tls", 0x310, UNSUPPORTED_TLS, False),
-                    ("undecodable-after-nop", 0x1B0, b"\x90" + INVALID, True),
-                    ("run-into-function", 0x1F0, FS_SUBTRACT, True)):
-                run(relinker, work, "sce-pointer-to-" + name + "-" + target,
-                    fixture(gap=0 if early else 0x140, early_function=early, pointer_target=address, gap_bytes=(address, gap_bytes)),
-                    target=target, expected_output=taken_as_data(1, address))
-            for address in (EARLY_FUNCTION + FUNCTION_SIZE, 0x1B0):
-                run(relinker, work, "sce-pointer-to-tail-tls-%x-" % address + target,
-                    fixture(early_function=True, pointer_target=address, gap_bytes=(address, UNSUPPORTED_TLS)),
-                    unsupported_tls(target), target)
-            run(relinker, work, "sce-lea-to-gap-data-" + target, lea_fixture(0x1B0, (0x1B0, INVALID)), target=target,
-                expected_output=taken_as_data(1, 0x1B0))
-            run(relinker, work, "sce-lea-to-tail-tls-" + target, lea_fixture(0x1B0, (0x1B0, UNSUPPORTED_TLS)),
-                unsupported_tls(target), target)
-            run(relinker, work, "sce-pointer-to-far-tls-load-" + target,
-                fixture(gap=0x140, pointer_target=0x310, gap_bytes=(0x310, TLS_LOAD), tls=True), target=target,
-                absent_bytes=TLS_LOAD)
-            run(relinker, work, "sce-pointer-to-far-tls-load-without-tls-" + target,
-                fixture(gap=0x140, pointer_target=0x310, gap_bytes=(0x310, TLS_LOAD)), "Guest TLS access without", target)
-            run(relinker, work, "sce-tls-rewrite-over-data-target-" + target, lea_into_tls_fixture(),
-                "TLS rewrite would overwrite an executable entry point (offset 0x244)", target)
-            run(relinker, work, "sce-code-before-plt-" + target, fixture(gap=0x40, gap_entry=True),
-                "Unsupported " + ("Windows" if target == "windows" else "macOS") + " guest TLS instruction", target)
-            run(relinker, work, "sce-plt-before-code-" + target, fixture(plt_at=PLT_BEFORE_CODE), target=target)
-            run(relinker, work, "sce-data-pointer-after-code-" + target, fixture(plt_at=PLT_BEFORE_CODE, data_pointer=True),
-                target=target)
-            run(relinker, work, "sce-entry-after-code-" + target, fixture(plt_at=PLT_BEFORE_CODE, gap_entry=True),
-                target=target)
-            run(relinker, work, "sce-function-before-plt-" + target,
-                fixture(plt_at=PLT_BEFORE_CODE, early_function=True), target=target)
-            run(relinker, work, "sce-code-after-plt-" + target, fixture(plt_at=PLT_BEFORE_CODE, function_tls=True),
-                "Unsupported " + ("Windows" if target == "windows" else "macOS") + " guest TLS instruction", target)
-            run(relinker, work, "sce-gap-embedded-data-" + target,
-                fixture(sce_block=True, gap_embedded_data=True), target=target)
-            run(relinker, work, "sysv-gap-embedded-data-" + target,
-                fixture(sce_block=False, gap_embedded_data=True), target=target)
-            for name, sce_block in (("sce", True), ("sysv", False)):
-                run(relinker, work, name + "-gap-decoded-padding-syscall-" + target,
-                    fixture(sce_block=sce_block, gap_decoded_padding_syscall=True),
-                    "Forbidden syscall instruction", target=target)
-                run(relinker, work, name + "-gap-stub-then-data-" + target,
-                    fixture(sce_block=sce_block, gap_stub_then_data=True),
-                    "Forbidden syscall instruction", target=target)
-            run(relinker, work, "gap-data-then-syscall-" + target,
-                fixture(sce_block=False, gap_data_then_syscall=True), "Forbidden syscall instruction", target=target)
-            run(relinker, work, "gap-callback-syscall-" + target,
-                fixture(sce_block=False, gap_callback_syscall_undecodable=True), "Forbidden syscall instruction", target=target)
-        run(relinker, work, "sce-tls-rewrite-over-lea-target", entry_overlap_fixture(),
-            "TLS rewrite would overwrite an executable entry point (offset 0x304)")
+        unsupported_tls = "Unsupported macOS guest TLS instruction"
+        run(relinker, work, "sce-interpreter-pointer-macos", fixture(gap=0x60, interpreter_pointer=True),
+            target="macos")
+        run(relinker, work, "sce-data-pointer-after-plt-macos", fixture(data_pointer=True), target="macos")
+        for name, address in (("unaligned", 0x1A4), ("aligned", 0x1B0)):
+            run(relinker, work, "sce-pointer-to-" + name + "-gap-data-macos",
+                fixture(early_function=True, pointer_target=address, gap_bytes=(address, INVALID)), target="macos",
+                expected_output=taken_as_data(1, address))
+        for name, address, gap_bytes, early in (
+                ("unaligned-tls", 0x1A4, UNSUPPORTED_TLS, True),
+                ("far-tls", 0x310, UNSUPPORTED_TLS, False),
+                ("undecodable-after-nop", 0x1B0, b"\x90" + INVALID, True),
+                ("run-into-function", 0x1F0, FS_SUBTRACT, True)):
+            run(relinker, work, "sce-pointer-to-" + name + "-macos",
+                fixture(gap=0 if early else 0x140, early_function=early, pointer_target=address, gap_bytes=(address, gap_bytes)),
+                target="macos", expected_output=taken_as_data(1, address))
+        for address in (EARLY_FUNCTION + FUNCTION_SIZE, 0x1B0):
+            run(relinker, work, "sce-pointer-to-tail-tls-%x-macos" % address,
+                fixture(early_function=True, pointer_target=address, gap_bytes=(address, UNSUPPORTED_TLS)),
+                unsupported_tls, "macos")
+        run(relinker, work, "sce-lea-to-gap-data-macos", lea_fixture(0x1B0, (0x1B0, INVALID)), target="macos",
+            expected_output=taken_as_data(1, 0x1B0))
+        run(relinker, work, "sce-lea-to-tail-tls-macos", lea_fixture(0x1B0, (0x1B0, UNSUPPORTED_TLS)),
+            unsupported_tls, "macos")
+        run(relinker, work, "sce-pointer-to-far-tls-load-macos",
+            fixture(gap=0x140, pointer_target=0x310, gap_bytes=(0x310, TLS_LOAD), tls=True), target="macos",
+            absent_bytes=TLS_LOAD)
+        run(relinker, work, "sce-pointer-to-far-tls-load-without-tls-macos",
+            fixture(gap=0x140, pointer_target=0x310, gap_bytes=(0x310, TLS_LOAD)), "Guest TLS access without", "macos")
+        run(relinker, work, "sce-tls-rewrite-over-data-target-macos", lea_into_tls_fixture(),
+            "TLS rewrite would overwrite an executable entry point (offset 0x244)", "macos")
+        run(relinker, work, "sce-code-before-plt-macos", fixture(gap=0x40, gap_entry=True), unsupported_tls, "macos")
+        run(relinker, work, "sce-plt-before-code-macos", fixture(plt_at=PLT_BEFORE_CODE), target="macos")
+        run(relinker, work, "sce-data-pointer-after-code-macos", fixture(plt_at=PLT_BEFORE_CODE, data_pointer=True),
+            target="macos")
+        run(relinker, work, "sce-entry-after-code-macos", fixture(plt_at=PLT_BEFORE_CODE, gap_entry=True),
+            target="macos")
+        run(relinker, work, "sce-function-before-plt-macos",
+            fixture(plt_at=PLT_BEFORE_CODE, early_function=True), target="macos")
+        run(relinker, work, "sce-code-after-plt-macos", fixture(plt_at=PLT_BEFORE_CODE, function_tls=True),
+            unsupported_tls, "macos")
+        run(relinker, work, "sce-gap-embedded-data-macos",
+            fixture(sce_block=True, gap_embedded_data=True), target="macos")
+        run(relinker, work, "sysv-gap-embedded-data-macos",
+            fixture(sce_block=False, gap_embedded_data=True), target="macos")
+        for name, sce_block in (("sce", True), ("sysv", False)):
+            run(relinker, work, name + "-gap-decoded-padding-syscall-macos",
+                fixture(sce_block=sce_block, gap_decoded_padding_syscall=True),
+                "Forbidden syscall instruction", target="macos")
+            run(relinker, work, name + "-gap-stub-then-data-macos",
+                fixture(sce_block=sce_block, gap_stub_then_data=True),
+                "Forbidden syscall instruction", target="macos")
+        run(relinker, work, "gap-data-then-syscall-macos",
+            fixture(sce_block=False, gap_data_then_syscall=True), "Forbidden syscall instruction", target="macos")
+        run(relinker, work, "gap-callback-syscall-macos",
+            fixture(sce_block=False, gap_callback_syscall_undecodable=True), "Forbidden syscall instruction", target="macos")
+        run(relinker, work, "sce-tls-rewrite-over-lea-target-macos", entry_overlap_fixture(),
+            "TLS rewrite would overwrite an executable entry point (offset 0x304)", "macos")
     print("SCE code extent tests passed")
 
 

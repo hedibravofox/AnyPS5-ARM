@@ -14,14 +14,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -144,10 +137,6 @@ alignas(256) std::array<std::byte, 320 * 320 * 4> Pixels{};
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t size = BlockBytes, bool gpu = true) : bytes(size) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-        if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
         constexpr std::uintptr_t alignment = 65536;
         void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
@@ -158,7 +147,6 @@ public:
             block = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
         }
-#endif
         Require(block != nullptr, "depth plane sampling: cannot allocate the guest block");
         std::memset(block, 0, bytes);
         GuestAllocations::Mutation().Add(block, bytes, true, true, gpu);
@@ -167,13 +155,8 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-#else
         munmap(block, bytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, bytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

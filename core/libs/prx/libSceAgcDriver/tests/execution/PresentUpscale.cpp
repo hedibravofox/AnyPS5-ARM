@@ -6,12 +6,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
 #include <SDL_loadso.h>
-#ifdef _WIN32
-#define SDL_MAIN_HANDLED
-#include <SDL.h>
-#include <SDL_vulkan.h>
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -35,22 +29,14 @@ constexpr std::size_t BlockBytes = 80u * 65536u;
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, BlockBytes));
-#endif
         Require(block != nullptr, "FSR with an overlay plane: cannot allocate the guest block");
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -88,44 +74,6 @@ void drawableSize(void* context, std::uint32_t* width, std::uint32_t* height) {
     *height = headless->height;
 }
 
-#ifdef _WIN32
-struct HiddenWindow {
-    SDL_Window* window = nullptr;
-    std::vector<const char*> extensions;
-
-    HiddenWindow(std::uint32_t width, std::uint32_t height) {
-        SDL_SetMainReady();
-        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) return;
-        window = SDL_CreateWindow("present upscale", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, static_cast<int>(width), static_cast<int>(height), SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
-        unsigned count = 0;
-        if (window == nullptr || !SDL_Vulkan_GetInstanceExtensions(window, &count, nullptr)) return;
-        extensions.resize(count);
-        if (!SDL_Vulkan_GetInstanceExtensions(window, &count, extensions.data())) extensions.clear();
-    }
-
-    ~HiddenWindow() {
-        if (window != nullptr) SDL_DestroyWindow(window);
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    }
-
-    HiddenWindow(const HiddenWindow&) = delete;
-    HiddenWindow& operator=(const HiddenWindow&) = delete;
-};
-
-VkSurfaceKHR createWindowSurface(void* context, VkInstance instance) {
-    VkSurfaceKHR surface = VK_NULL_HANDLE;
-    Require(SDL_Vulkan_CreateSurface(static_cast<HiddenWindow*>(context)->window, instance, &surface) == SDL_TRUE, "SDL_Vulkan_CreateSurface failed");
-    return surface;
-}
-
-void windowDrawableSize(void* context, std::uint32_t* width, std::uint32_t* height) {
-    int w = 0;
-    int h = 0;
-    SDL_Vulkan_GetDrawableSize(static_cast<HiddenWindow*>(context)->window, &w, &h);
-    *width = static_cast<std::uint32_t>(w);
-    *height = static_cast<std::uint32_t>(h);
-}
-#endif
 
 bool headlessSurfaces(PFN_vkGetInstanceProcAddr resolve) {
     const auto enumerate = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(resolve(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties"));
@@ -239,11 +187,7 @@ std::string headlessDevice(PFN_vkGetInstanceProcAddr resolve) {
 }
 
 void setEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
     setenv(name, value, 1);
-#endif
 }
 
 void setUpscale(const char* value) {
@@ -319,9 +263,7 @@ void runChecks(const AgcDriver::PresentationWindow& window) {
 
 int main() {
     try {
-#ifdef _WIN32
-        void* library = SDL_LoadObject("vulkan-1.dll");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         void* library = SDL_LoadObject("libvulkan.1.dylib");
 #else
         void* library = SDL_LoadObject("libvulkan.so.1");
@@ -338,21 +280,8 @@ int main() {
             const char* extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME};
             runChecks(AgcDriver::PresentationWindow{&headless, extensions, createSurface, drawableSize, 3840, 2160, nullptr});
         } else {
-#ifdef _WIN32
-            if (!OpenVulkanTestDevice()) return VulkanTestSkipped;
-            HiddenWindow hidden(1084, 610);
-            std::uint32_t width = 0;
-            std::uint32_t height = 0;
-            if (hidden.window != nullptr) windowDrawableSize(&hidden, &width, &height);
-            if (hidden.extensions.empty() || width != 1084 || height != 610) {
-                std::printf("skipped, the device lacks %s and no hidden 1084x610 window surface is available (drawable %ux%u)\n", VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, width, height);
-                return VulkanTestSkipped;
-            }
-            runChecks(AgcDriver::PresentationWindow{&hidden, hidden.extensions, createWindowSurface, windowDrawableSize, 3840, 2160, nullptr});
-#else
             std::printf("skipped, the device lacks %s\n", VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME);
             return VulkanTestSkipped;
-#endif
         }
         std::cout << "FSR presents only where it upscales, with and without the performance overlay, and an overlay plane is composited over its output\n";
         return 0;

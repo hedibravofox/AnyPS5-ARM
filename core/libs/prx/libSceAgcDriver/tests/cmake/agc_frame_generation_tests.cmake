@@ -12,7 +12,6 @@ target_link_libraries(agc_frame_generation_tests PRIVATE
         libc
 )
 set_target_properties(agc_frame_generation_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_frame_generation_tests)
 
 if(BUILD_TESTING)
     set_target_properties(agc_frame_generation_tests PROPERTIES EXCLUDE_FROM_ALL OFF)

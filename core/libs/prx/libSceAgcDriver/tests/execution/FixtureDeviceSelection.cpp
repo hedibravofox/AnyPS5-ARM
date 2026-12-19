@@ -16,11 +16,7 @@ void Require(bool condition, const std::string& message) {
 }
 
 void SetRequest(const char* value) {
-#ifdef _WIN32
-    if (_putenv_s("ANYPS5_GPU", value) != 0) throw std::runtime_error("cannot set ANYPS5_GPU");
-#else
     if (setenv("ANYPS5_GPU", value, 1) != 0) throw std::runtime_error("cannot set ANYPS5_GPU");
-#endif
 }
 
 VkPhysicalDeviceProperties Properties(const char* name, VkPhysicalDeviceType type) {

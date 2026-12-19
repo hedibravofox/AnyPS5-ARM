@@ -6,9 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#ifndef _WIN32
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -89,12 +87,10 @@ int main() {
     Require(Fails(rename_nid_postfix(throughFile.c_str(), Moved), ErrorNotDirectory), "rename from file/. must fail with ENOTDIR (20)");
     Require(Fails(rename_nid_postfix(Source, throughFile.c_str()), ErrorNotDirectory), "rename to file/. must fail with ENOTDIR (20)");
     std::remove(PlainFile);
-#ifndef _WIN32
     Require(::symlink(Loop, Loop) == 0, "creating the symbolic link loop failed");
     const std::string throughLoop = std::string(Loop) + "/.";
     Require(Fails(rename_nid_postfix(throughLoop.c_str(), Moved), ErrorLoop), "rename from loop/. must fail with ELOOP (62)");
     std::remove(Loop);
-#endif
 
     Require(rename_nid_postfix(Source, Moved) == 0 && Exists(Moved) && !Exists(Source), "an ordinary rename must still work");
     Require(sceKernelRename(Moved, Source) == 0 && Exists(Source) && !Exists(Moved), "an ordinary sceKernelRename must still work");

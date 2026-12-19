@@ -18,8 +18,6 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.47.1
-  WINLIBS_RELEASE: 15.2.0posix-14.0.0-ucrt-r7
-  WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
   # The emulator host's fixture sessions and fake host, which the Mac launcher's
   # Tests/AnyPS5CoreTests/RetroHost plays against its client (anyps5-retro-host docs/protocol.md
@@ -70,7 +68,7 @@ jobs:
   # ---------------------------------------------------------------- engine
 
   # The Linux engine that ships: built on Ubuntu 22.04 with GCC 12, so it asks for glibc 2.35 and
-  # GCC 12's libstdc++ at most (docs/dev/WINDOWS_LINUX_ENGINE.md).
+  # GCC 12's libstdc++ at most (docs/dev/LINUX_ENGINE.md).
   engine-linux:
     name: Engine (Linux build, Ubuntu 22.04, GCC 12)
     needs: eligibility
@@ -190,86 +188,6 @@ jobs:
         if: failure()
         with:
           name: ctest-linux
-          path: |
-            build/ctest.xml
-            build/Testing/Temporary/LastTest.log
-          if-no-files-found: ignore
-
-  engine-windows:
-    name: Engine (Windows, WinLibs GCC 15.2)
-    needs: eligibility
-    if: needs.eligibility.outputs.engine == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 120
-    env:
-      CONFIGURE: >-
-        -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-        -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-        -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          persist-credentials: false
-      # The same toolchain as the owner's Windows builds and upstream's Windows job.
-      - name: Point the WinLibs CMake at the CA bundle of Git for Windows
-        run: |
-          for prefix in ucrt64 mingw64; do
-            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
-            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; exit 0; fi
-          done
-          echo "::error::No CA bundle found in Git for Windows"; exit 1
-      - id: toolchain
-        uses: actions/cache@v6
-        with:
-          path: C:\winlibs
-          key: ${{ env.WINLIBS_ZIP }}
-      - if: steps.toolchain.outputs.cache-hit != 'true'
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_RELEASE/$WINLIBS_ZIP"
-          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
-      - run: echo 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
-      - uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: engine-windows
-          max-size: 3G
-          evict-old-files: job
-      - id: ffmpeg
-        run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: build/externals
-          key: ffmpeg-windows-${{ steps.ffmpeg.outputs.commit }}
-      - name: Configure
-        shell: cmd
-        run: cmake -S . -B build %CONFIGURE% "-DANYPS5_AGC_EXECUTION_TESTS=F16ToF32Unpack;F64FmaSubnormals;RegistrationPrepareShutdown"
-      - name: Build everything and the tests
-        shell: cmd
-        run: cmake --build build
-      - name: Build the patched libraries
-        shell: cmd
-        run: cmake --build build --target libs
-      - name: Leave out the known failures
-        run: |
-          pattern=$(awk -v p=windows '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "CTEST_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
-          echo "Left out: ^($pattern)\$"
-      # From cmd, as upstream does: Git Bash puts its own mingw64/bin (another libstdc++-6.dll) ahead
-      # of WinLibs on PATH, and the patched libraries then fail to load.
-      - name: Run the tests
-        shell: cmd
-        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 4 --no-tests=error --repeat until-pass:3 -E "%CTEST_EXCLUDE%" --output-junit ctest.xml
-      - name: Check that every skip is expected (no Vulkan driver on the runner)
-        if: ${{ !cancelled() && hashFiles('build/ctest.xml') != '' }}
-        shell: cmd
-        run: python tools/check_skips.py build/ctest.xml --job windows
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: ctest-windows
           path: |
             build/ctest.xml
             build/Testing/Temporary/LastTest.log
@@ -487,7 +405,7 @@ jobs:
     # Runs every time: a failed or cancelled job must fail this check, never skip it. The outputs
     # are named only so upstream's ci-gate convention sees the gate.
     if: always() || needs.eligibility.outputs.engine
-    needs: [eligibility, engine-linux, engine-linux-tests, engine-windows, engine-macos, launcher, mobile-test, mobile-android, mobile-ios]
+    needs: [eligibility, engine-linux, engine-linux-tests, engine-macos, launcher, mobile-test, mobile-android, mobile-ios]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

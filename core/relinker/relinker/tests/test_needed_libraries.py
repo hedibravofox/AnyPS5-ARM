@@ -47,7 +47,7 @@ def dependency_names(relinker, work):
     for index, name in enumerate(names):
         source = work / f"dependency-{index}.elf"
         source.write_bytes(executable_needing(name))
-        for target, flags in enumerate(([], ["--lazy-binding"], ["--windows"], ["--macos"])):
+        for target, flags in enumerate(([], ["--lazy-binding"], ["--macos"])):
             output = work / f"dependency-{index}-{target}.out"
             result = subprocess.run([str(relinker), "--skip-sce-module", *flags, str(source), str(output)],
                                     capture_output=True, timeout=20)
@@ -63,7 +63,7 @@ def dependency_names(relinker, work):
 def string_table_without_leading_nul(relinker, work):
     source = work / "leading-name.elf"
     source.write_bytes(executable_needing("Party.prx", b""))
-    for target, flags in enumerate(([], ["--lazy-binding"], ["--windows"], ["--macos"])):
+    for target, flags in enumerate(([], ["--lazy-binding"], ["--macos"])):
         output = work / f"leading-name-{target}.out"
         result = subprocess.run([str(relinker), "--skip-sce-module", *flags, str(source), str(output)],
                                 capture_output=True, timeout=20)
@@ -74,7 +74,7 @@ def string_table_without_leading_nul(relinker, work):
 
 
 def slash_dependency(relinker, work):
-    for target, flags in enumerate(([], ["--windows"], ["--macos"])):
+    for target, flags in enumerate(([], ["--macos"])):
         case = work / f"slash-{target}"
         modules = case / "sce_module"
         modules.mkdir(parents=True)
@@ -90,7 +90,7 @@ def slash_dependency(relinker, work):
 def unprovided_slash_dependency(relinker, work):
     targets = (([], "Unsupported dependency path"), (["--lazy-binding"], "Unsupported dependency path"),
                (["--linux-fixed-base", "0x10000000"], "Unsupported dependency path"),
-               (["--windows"], "Invalid DT_NEEDED library"), (["--macos"], "Unsupported dependency path"))
+               (["--macos"], "Unsupported dependency path"))
     for index, name in enumerate(("dir/Party.prx", "../Party.prx", "/tmp/Party.prx")):
         for modules in (False, True):
             case = work / f"unprovided-slash-{index}-{modules}"
@@ -115,57 +115,53 @@ def main():
         string_table_without_leading_nul(relinker, work)
         slash_dependency(relinker, work)
         unprovided_slash_dependency(relinker, work)
-        for windows in (False, True):
-            for bundled in (False, True):
-                case = work / f"{windows}-{bundled}"
-                modules = case / "sce_module"
-                modules.mkdir(parents=True)
-                source = case / "input.elf"
-                source.write_bytes(executable_with_dependencies([] if bundled else ["Party"]))
-                if bundled:
-                    (modules / "engine.prx").write_bytes(named_module(1))
-                output = case / ("output.exe" if windows else "output.elf")
-                result = subprocess.run([str(relinker), "--registry", "unused-filter=2",
-                                         *(["--windows"] if windows else []), str(source), str(output)],
-                                        capture_output=True, text=True, timeout=20)
-                assert result.returncode == 0, (windows, bundled, result.stdout, result.stderr)
-                registry = case / ("output.engine.prx.guest.prx.registry.json" if bundled else "output.registry.json")
-                assert json.loads(registry.read_text()) == [], (windows, bundled)
-                needed = import_audit.read_needed_registry(import_audit.needed_registry_path(registry))
-                assert needed == ["Party.prx"], (windows, bundled, needed)
-                records, missing = import_audit.audit(import_audit.read_registry(registry), {}, {}, set(), set(), needed_libraries=needed)
-                assert records == [] and missing == {"Party.prx": 0}, (records, missing)
-                (modules / "provider.prx").write_bytes(named_module(14))
-                result = subprocess.run([str(relinker), "--registry", *(["--windows"] if windows else []),
-                                         str(source), str(output)], capture_output=True, text=True, timeout=20)
-                assert result.returncode == 0, (windows, bundled, result.stdout, result.stderr)
-                needed = import_audit.read_needed_registry(import_audit.needed_registry_path(registry))
-                assert needed == [], (windows, bundled, needed)
-                assert import_audit.audit([], {}, {}, set(), set(), needed_libraries=needed) == ([], {})
-        for windows in (False, True):
-            case = work / f"executables-{windows}"
-            picker = case / "picker" / "picker.bin"
-            picker.parent.mkdir(parents=True)
+        for bundled in (False, True):
+            case = work / f"{bundled}"
             modules = case / "sce_module"
-            modules.mkdir()
-            picker.write_bytes(executable_with_dependencies(["Party"]))
+            modules.mkdir(parents=True)
             source = case / "input.elf"
-            source.write_bytes(executable_with_dependencies([]))
-            output = case / ("output.exe" if windows else "output.elf")
-            command = [str(relinker), "--registry", "--executable", "picker/picker.bin",
-                       *(["--windows"] if windows else []), str(source), str(output)]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
-            assert result.returncode == 0, (windows, result.stdout, result.stderr)
-            main_needed = case / "output.needed.json"
-            picker_needed = case / "picker.picker.bin.needed.json"
-            assert import_audit.read_needed_registry(main_needed) == []
-            assert import_audit.read_needed_registry(picker_needed) == ["Party.prx"]
+            source.write_bytes(executable_with_dependencies([] if bundled else ["Party"]))
+            if bundled:
+                (modules / "engine.prx").write_bytes(named_module(1))
+            output = case / "output.elf"
+            result = subprocess.run([str(relinker), "--registry", "unused-filter=2", str(source), str(output)],
+                                    capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, (bundled, result.stdout, result.stderr)
+            registry = case / ("output.engine.prx.guest.prx.registry.json" if bundled else "output.registry.json")
+            assert json.loads(registry.read_text()) == [], bundled
+            needed = import_audit.read_needed_registry(import_audit.needed_registry_path(registry))
+            assert needed == ["Party.prx"], (bundled, needed)
+            records, missing = import_audit.audit(import_audit.read_registry(registry), {}, {}, set(), set(), needed_libraries=needed)
+            assert records == [] and missing == {"Party.prx": 0}, (records, missing)
             (modules / "provider.prx").write_bytes(named_module(14))
-            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
-            assert result.returncode == 0, (windows, result.stdout, result.stderr)
-            assert import_audit.read_needed_registry(main_needed) == []
-            assert import_audit.read_needed_registry(picker_needed) == []
-            assert import_audit.read_needed_registry(case / "output.provider.prx.guest.prx.needed.json") == []
+            result = subprocess.run([str(relinker), "--registry", str(source), str(output)],
+                                    capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, (bundled, result.stdout, result.stderr)
+            needed = import_audit.read_needed_registry(import_audit.needed_registry_path(registry))
+            assert needed == [], (bundled, needed)
+            assert import_audit.audit([], {}, {}, set(), set(), needed_libraries=needed) == ([], {})
+        case = work / "executables"
+        picker = case / "picker" / "picker.bin"
+        picker.parent.mkdir(parents=True)
+        modules = case / "sce_module"
+        modules.mkdir()
+        picker.write_bytes(executable_with_dependencies(["Party"]))
+        source = case / "input.elf"
+        source.write_bytes(executable_with_dependencies([]))
+        output = case / "output.elf"
+        command = [str(relinker), "--registry", "--executable", "picker/picker.bin", str(source), str(output)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        main_needed = case / "output.needed.json"
+        picker_needed = case / "picker.picker.bin.needed.json"
+        assert import_audit.read_needed_registry(main_needed) == []
+        assert import_audit.read_needed_registry(picker_needed) == ["Party.prx"]
+        (modules / "provider.prx").write_bytes(named_module(14))
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert import_audit.read_needed_registry(main_needed) == []
+        assert import_audit.read_needed_registry(picker_needed) == []
+        assert import_audit.read_needed_registry(case / "output.provider.prx.guest.prx.needed.json") == []
     print("Dependency-only library audit tests passed")
 
 

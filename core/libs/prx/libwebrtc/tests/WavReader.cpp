@@ -2,15 +2,8 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <cerrno>
 #include <chrono>
@@ -46,29 +39,16 @@ template<typename TException, typename TAction> void RequireThrows(TAction actio
 class GuardedPage {
 public:
     explicit GuardedPage(std::size_t minBytes = 1) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        pageSize = ((minBytes + page - 1) / page) * page;
-        base = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         pageSize = ((minBytes + page - 1) / page) * page;
         base = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base != MAP_FAILED);
-#endif
     }
 
     ~GuardedPage() {
         if (!base)
             return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize);
-#endif
     }
 
     void* Data() const {
@@ -76,30 +56,15 @@ public:
     }
 
     void MakeReadOnly() const {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(base, pageSize, PROT_READ) == 0);
-#endif
     }
 
     void MakeInaccessible() const {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         Require(mprotect(base, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     void MakeReadWrite() const {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(base, pageSize, PROT_READ | PROT_WRITE) == 0);
-#endif
     }
 
 private:

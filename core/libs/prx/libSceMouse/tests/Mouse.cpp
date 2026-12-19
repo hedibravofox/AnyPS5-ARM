@@ -11,15 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 bool MouseIsOpen_nid_no_patch();
@@ -47,38 +40,20 @@ struct GuardedPages {
     std::size_t pageSize = 0;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE, PAGE_NOACCESS));
-        Require(base != nullptr);
-        Require(VirtualAlloc(base, pageSize, MEM_COMMIT, PAGE_READWRITE) == base);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapping = mmap(nullptr, pageSize * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED);
         base = static_cast<std::uint8_t*>(mapping);
         Require(mprotect(base, pageSize, PROT_READ | PROT_WRITE) == 0);
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 2);
-#endif
     }
 
     void SetWritable(bool writable) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, writable ? PAGE_READWRITE : PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(base, pageSize, writable ? (PROT_READ | PROT_WRITE) : PROT_READ) == 0);
-#endif
     }
 
     template <typename T>

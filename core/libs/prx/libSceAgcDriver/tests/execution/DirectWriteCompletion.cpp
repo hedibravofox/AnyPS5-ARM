@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -122,9 +115,6 @@ void Fill(std::vector<std::uint32_t>& words, const std::uint32_t* texels, const 
 class Reservation {
 public:
     Reservation() {
-#ifdef _WIN32
-        base = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(ReservedBytes, ReservedBytes));
-#else
         void* mapped = mmap(nullptr, 2 * ReservedBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -134,17 +124,12 @@ public:
             base = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base, ReservedBytes);
         }
-#endif
         Require(base != nullptr, "direct write completion: cannot reserve the guest surfaces");
     }
 
     ~Reservation() {
-#ifdef _WIN32
-        GuestArena::GuestArenaRelease_nid_postfix(base, ReservedBytes);
-#else
         munmap(base, ReservedBytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, ReservedBytes);
-#endif
     }
 
     Reservation(const Reservation&) = delete;
@@ -159,9 +144,6 @@ private:
 class Surface {
 public:
     explicit Surface(std::uint8_t* slot) : region(slot) {
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(region, SurfaceBytes, PAGE_READWRITE, SurfaceBytes);
-#endif
         texels = reinterpret_cast<std::uint32_t*>(region);
         std::fill(texels, texels + SurfaceBytes / 4u, Untouched);
         GuestAllocations::Mutation().Add(region, SurfaceBytes, true, true, true);
@@ -169,9 +151,6 @@ public:
 
     ~Surface() {
         GuestAllocations::Mutation().Remove(region);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(region, SurfaceBytes);
-#endif
     }
 
     Surface(const Surface&) = delete;

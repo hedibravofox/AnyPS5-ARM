@@ -9,19 +9,11 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <io.h>
-#define DUPLICATE _dup
-#define REPLACE _dup2
-#define CLOSE _close
-#define FILENO _fileno
-#else
 #include <unistd.h>
 #define DUPLICATE dup
 #define REPLACE dup2
 #define CLOSE close
 #define FILENO fileno
-#endif
 
 namespace {
 

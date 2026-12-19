@@ -19,12 +19,8 @@
 #include <unordered_set>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using FreeRsa = void (APS5_VABI*)(LibreSsl3Rsa*);
 using ReadRsaPublicKey = LibreSsl3Rsa* (APS5_VABI*)(LibreSsl::Bio*, LibreSsl3Rsa**);
@@ -377,22 +373,12 @@ void TestRsaFreeGuestValidation() {
     Throws([] { RSA_free_nid_disambig1_nid_postfix(reinterpret_cast<LibreSsl3Rsa*>(std::uintptr_t{1})); });
     Require(*__error_nid_postfix() == 62);
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages, pageSize, PAGE_READWRITE, &previous) != 0);
-#else
     const long pageResult = sysconf(_SC_PAGESIZE);
     Require(pageResult > 0);
     const std::size_t pageSize = static_cast<std::size_t>(pageResult);
     auto* pages = static_cast<unsigned char*>(mmap(nullptr, pageSize * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages, pageSize, PROT_READ | PROT_WRITE) == 0);
-#endif
 
     std::memset(pages, 0xA5, pageSize);
     auto* readOnlyRsa = reinterpret_cast<LibreSsl3Rsa*>(pages);
@@ -401,11 +387,7 @@ void TestRsaFreeGuestValidation() {
     std::array<unsigned char, sizeof(LibreSsl3Rsa)> snapshot{};
     std::memcpy(snapshot.data(), readOnlyRsa, sizeof(LibreSsl3Rsa));
 
-#ifdef _WIN32
-    Require(VirtualProtect(pages, pageSize, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(pages, pageSize, PROT_READ) == 0);
-#endif
 
     *__error_nid_postfix() = 63;
     Throws([readOnlyRsa] { RSA_free_nid_disambig1_nid_postfix(readOnlyRsa); });
@@ -422,11 +404,7 @@ void TestRsaFreeGuestValidation() {
     Throws([] { RSA_check_key_nid_postfix(reinterpret_cast<const LibreSsl3Rsa*>(std::uintptr_t{1})); });
     Require(*__error_nid_postfix() == 65);
 
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, pageSize * 2) == 0);
-#endif
 }
 
 struct HostWriteRecord {
@@ -460,19 +438,11 @@ bool HasHostWriteRecord(const void* address, std::size_t bytes) {
 }
 
 void TestRsaFreeHostWrite() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096u;
-    auto* page = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(page != nullptr);
-#else
     const long pageResult = sysconf(_SC_PAGESIZE);
     Require(pageResult > 0);
     const std::size_t pageSize = static_cast<std::size_t>(pageResult);
     auto* page = static_cast<unsigned char*>(mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(page != MAP_FAILED);
-#endif
 
     auto* rsa = reinterpret_cast<LibreSsl3Rsa*>(page);
     std::memset(rsa, 0, sizeof(*rsa));
@@ -518,12 +488,7 @@ void TestRsaFreeHostWrite() {
 
     rsa->method = nullptr;
     rsa->references = 2;
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
     {
         const ScopedHostWriteHook hook;
         errno = EBUSY;
@@ -533,11 +498,7 @@ void TestRsaFreeHostWrite() {
         Require(HasHostWriteRecord(rsa, sizeof(*rsa)));
     }
 
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, pageSize) == 0);
-#endif
 }
 
 void TestStructureErrors() {

@@ -13,13 +13,7 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #else
@@ -66,15 +60,7 @@ bool CopyOut(void* destination, const T& value) {
 bool IsExecutableAddress(const void* address) {
     if (address == nullptr) return false;
     const ErrnoGuard savedErrno;
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION info{};
-    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info)) return false;
-    if (info.State != MEM_COMMIT) return false;
-    if ((info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
-    const DWORD protect = info.Protect & 0xffU;
-    return protect == PAGE_EXECUTE || protect == PAGE_EXECUTE_READ ||
-        protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     const mach_vm_address_t query = reinterpret_cast<mach_vm_address_t>(address);
     mach_vm_address_t region = query;
     mach_vm_size_t size = 0;

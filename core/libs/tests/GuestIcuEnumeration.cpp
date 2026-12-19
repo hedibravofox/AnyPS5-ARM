@@ -10,12 +10,8 @@
 #include <functional>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -194,16 +190,6 @@ void FaultedPointers() {
         Require(Rejects(call) && errno == 71, "faulted pointer throws and preserves errno");
     }
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* page = static_cast<std::int32_t*>(VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(page != nullptr, "allocates page");
-    *page = Success;
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0, "protects page");
-#else
     const long hostPage = sysconf(_SC_PAGESIZE);
     Require(hostPage > 0, "reads page size");
     const std::size_t pageSize = static_cast<std::size_t>(hostPage);
@@ -211,7 +197,6 @@ void FaultedPointers() {
     Require(page != MAP_FAILED, "maps page");
     *page = Success;
     Require(mprotect(page, pageSize, PROT_READ) == 0, "protects page");
-#endif
     UEnumeration populated = Enumeration(words);
     for (auto call : {
         std::function<void()>{[&] { uenum_count_nid_postfix(&enumeration, page); }},
@@ -224,11 +209,7 @@ void FaultedPointers() {
         errno = 71;
         Require(Rejects(call) && errno == 71, "read-only status throws");
     }
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
 }
 
 }

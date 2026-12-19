@@ -7,14 +7,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -54,11 +47,6 @@ std::string Hex(std::uint64_t value) {
 class WatchedBlock {
 public:
     WatchedBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(BlockBytes, BlockBytes));
-        Require(block != nullptr, "repeated fill elision: cannot allocate a watched block");
-        GuestArena::GuestArenaCommit_nid_postfix(block, BlockBytes, PAGE_READWRITE, BlockBytes);
-#else
         void* raw = mmap(nullptr, 2 * BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(raw != MAP_FAILED, "repeated fill elision: cannot map a watched block");
         const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -67,20 +55,14 @@ public:
         if (aligned + BlockBytes != begin + 2 * BlockBytes) munmap(reinterpret_cast<void*>(aligned + BlockBytes), begin + BlockBytes - aligned);
         block = reinterpret_cast<std::uint8_t*>(aligned);
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, BlockBytes);
-#endif
         std::memset(block, 0x37, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
     }
 
     ~WatchedBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, BlockBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, BlockBytes);
-#else
         munmap(block, BlockBytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, BlockBytes);
-#endif
     }
 
     WatchedBlock(const WatchedBlock&) = delete;
@@ -229,7 +211,6 @@ int main() {
         }
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-#ifndef _WIN32
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
         const auto decided = Graphics::PrepareImportWatch(context);
         struct Restore {
@@ -246,12 +227,6 @@ int main() {
                 return VulkanTestSkipped;
             }
         }
-#else
-        if (RepeatsAreElidedUntilTheRangeChanges(*device, "imports as decided") == Outcome::NoImport) {
-            std::printf("skipped, the device does not import guest memory\n");
-            return VulkanTestSkipped;
-        }
-#endif
         FillSpanningAdjacentAllocations(*device);
         std::puts("repeated fill elision tests passed");
         return 0;

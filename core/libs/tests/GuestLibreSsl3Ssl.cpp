@@ -16,12 +16,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -38,27 +34,15 @@ void Require(bool condition, const char* message, std::source_location location 
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr, "read-only page allocation failed");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "page size query failed");
         bytes = static_cast<std::size_t>(page);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != nullptr && data != MAP_FAILED, "read-only page allocation failed");
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     template <typename T>
@@ -69,12 +53,7 @@ public:
     }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "read-only page protection failed");
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0, "read-only page protection failed");
-#endif
     }
 
 private:
@@ -85,15 +64,6 @@ private:
 class FencedPage {
 public:
     FencedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, bytes * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "fenced page allocation failed");
-        DWORD previous{};
-        Require(VirtualProtect(data + bytes, bytes, PAGE_NOACCESS, &previous) != 0, "fence protection failed");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "page size query failed");
         bytes = static_cast<std::size_t>(page);
@@ -101,15 +71,10 @@ public:
         Require(mapped != MAP_FAILED, "fenced page allocation failed");
         data = static_cast<unsigned char*>(mapped);
         Require(mprotect(data + bytes, bytes, PROT_NONE) == 0, "fence protection failed");
-#endif
     }
 
     ~FencedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes * 2);
-#endif
     }
 
     unsigned char* data = nullptr;

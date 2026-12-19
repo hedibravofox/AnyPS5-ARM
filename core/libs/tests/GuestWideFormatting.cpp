@@ -20,19 +20,10 @@
 using ListedFormatter = int (APS5_VABI *)(char16_t*, std::size_t, const char16_t*, VaList*);
 
 static int APS5_VABI FormatList(ListedFormatter formatter, char16_t* buffer, std::size_t size, const char16_t* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = formatter(buffer, size, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
@@ -87,19 +78,10 @@ static std::u16string Utf8ToUtf16(std::string_view input) {
 }
 
 static int APS5_VABI Format(char16_t* buffer, std::size_t size, const char16_t* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vswprintf_nid_postfix(buffer, size, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 

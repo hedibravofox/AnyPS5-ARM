@@ -16,12 +16,7 @@
 #include <string>
 #include <utility>
 
-#ifdef _WIN32
-#include <aclapi.h>
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -54,35 +49,6 @@ int APS5_VABI Recorder(const char* path, const void*, int type) {
     return 0;
 }
 
-#ifdef _WIN32
-PACL DenyListing(const std::wstring& directory, PSECURITY_DESCRIPTOR& owner) {
-    HANDLE token = nullptr;
-    Require(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token) != FALSE);
-    DWORD size = 0;
-    ::GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-    std::vector<unsigned char> user(size);
-    const BOOL queried = ::GetTokenInformation(token, TokenUser, user.data(), size, &size);
-    ::CloseHandle(token);
-    Require(queried != FALSE);
-    PACL original = nullptr;
-    Require(::GetNamedSecurityInfoW(directory.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-        nullptr, nullptr, &original, nullptr, &owner) == ERROR_SUCCESS);
-    _EXPLICIT_ACCESS_W denied{};
-    denied.grfAccessPermissions = FILE_LIST_DIRECTORY;
-    denied.grfAccessMode = DENY_ACCESS;
-    denied.grfInheritance = NO_INHERITANCE;
-    denied.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    denied.Trustee.TrusteeType = TRUSTEE_IS_USER;
-    denied.Trustee.ptstrName = static_cast<LPWSTR>(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid);
-    PACL blocked = nullptr;
-    Require(::SetEntriesInAclW(1, &denied, original, &blocked) == ERROR_SUCCESS);
-    const DWORD applied = ::SetNamedSecurityInfoW(const_cast<LPWSTR>(directory.c_str()), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION, nullptr, nullptr, blocked, nullptr);
-    ::LocalFree(blocked);
-    Require(applied == ERROR_SUCCESS);
-    return original;
-}
-#endif
 
 }
 
@@ -158,7 +124,6 @@ int main() {
     Require(ftw_nid_postfix("/anyps5-ftw-test", Recorder, 0) == -1);
     Require(*__error_nid_postfix() == GuestEinval);
 
-#ifndef _WIN32
     std::filesystem::create_symlink(root / "a.txt", root / "link");
     std::filesystem::create_symlink(root / "missing.txt", root / "dangling");
     g_types.clear();
@@ -171,23 +136,14 @@ int main() {
     Require(ftw_nid_postfix("/anyps5-ftw-test", Recorder, 4) == -1);
     Require(*__error_nid_postfix() == 62);
     std::filesystem::remove(root / "d" / "loop");
-#endif
 
     const auto locked = root / "locked";
     Require(std::filesystem::create_directory(locked));
     std::ofstream(locked / "hidden.txt") << "x";
-#ifdef _WIN32
-    PSECURITY_DESCRIPTOR owner = nullptr;
-    const PACL original = DenyListing(locked.wstring(), owner);
-    std::error_code listing;
-    { std::filesystem::directory_iterator probe(locked, listing); }
-    const bool unreadable = static_cast<bool>(listing);
-#else
     std::filesystem::permissions(locked, std::filesystem::perms::none);
     std::error_code listing;
     std::filesystem::directory_iterator probe(locked, listing);
     const bool unreadable = static_cast<bool>(listing);
-#endif
     if (unreadable) {
         const std::pair<std::string, int> entered{"/anyps5-ftw-test/locked", FtwD};
         const std::pair<std::string, int> refused{"/anyps5-ftw-test/locked", FtwDnr};
@@ -208,13 +164,7 @@ int main() {
         g_stopAt = 0;
         g_stopReturn = 0;
     }
-#ifdef _WIN32
-    Require(::SetNamedSecurityInfoW(const_cast<LPWSTR>(locked.wstring().c_str()), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION, nullptr, nullptr, original, nullptr) == ERROR_SUCCESS);
-    ::LocalFree(owner);
-#else
     std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
-#endif
 
     RemovePathAlias_nid_no_patch("/anyps5-ftw-test");
     Require(std::filesystem::remove_all(root) > 0);

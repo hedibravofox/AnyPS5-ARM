@@ -13,15 +13,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -94,46 +88,24 @@ void InitializeHeap() {
 }
 
 static int APS5_VABI CallVasprintf(char** destination, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vasprintf_nid_postfix(destination, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
 static int APS5_VABI CallVdprintf(int descriptor, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     int result;
     try {
         result = vdprintf_nid_postfix(descriptor, format, reinterpret_cast<VaList*>(args));
     } catch (...) {
-#ifdef _WIN32
-        __builtin_sysv_va_end(args);
-#else
         va_end(args);
-#endif
         throw;
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
@@ -172,20 +144,10 @@ int main() {
 
     InitializeHeap();
 
-#ifdef _WIN32
-    SYSTEM_INFO guardInfo{};
-    GetSystemInfo(&guardInfo);
-    const std::size_t guardPage = guardInfo.dwPageSize;
-    auto* guard = static_cast<unsigned char*>(VirtualAlloc(nullptr, guardPage * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(guard != nullptr);
-    DWORD previousProtect{};
-    Require(VirtualProtect(guard + guardPage * 2, guardPage, PAGE_NOACCESS, &previousProtect) != 0);
-#else
     const std::size_t guardPage = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* guard = static_cast<unsigned char*>(mmap(nullptr, guardPage * 3, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(guard != MAP_FAILED);
     Require(mprotect(guard + guardPage * 2, guardPage, PROT_NONE) == 0);
-#endif
     std::memset(guard + guardPage, 'a', guardPage);
     std::memcpy(guard, "hello world", sizeof("hello world") - 1);
 
@@ -214,11 +176,7 @@ int main() {
     free_nid_postfix(pageEnd);
     Require(*__error_nid_postfix() == 7);
 
-#ifdef _WIN32
-    Require(VirtualFree(guard, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(guard, guardPage * 3) == 0);
-#endif
 
     *__error_nid_postfix() = 0;
     char* empty = strndup_nid_postfix(nullptr, 0);
@@ -261,11 +219,7 @@ int main() {
     Require(*__error_nid_postfix() == 22);
 
     const char tempFile[] = "guest_allocating_strings_dprintf.tmp";
-#ifdef _WIN32
-    const int fd = ::_open(tempFile, _O_CREAT | _O_TRUNC | _O_RDWR | _O_BINARY, 0600);
-#else
     const int fd = ::open(tempFile, O_CREAT | O_TRUNC | O_RDWR, 0600);
-#endif
     Require(fd >= 0);
 
     Require(dprintf_nid_postfix(fd, "") == 0);
@@ -276,21 +230,12 @@ int main() {
     const int vdwritten = CallVdprintf(fd, "pi=%.2f\n", 3.14159);
     Require(vdwritten == 8);
 
-#ifdef _WIN32
-    Require(::_lseek(fd, 0, SEEK_SET) == 0);
-    char readBuffer[64]{};
-    const int readBytes = ::_read(fd, readBuffer, sizeof(readBuffer));
-    Require(readBytes == 24);
-    ::_close(fd);
-    ::_unlink(tempFile);
-#else
     Require(::lseek(fd, 0, SEEK_SET) == 0);
     char readBuffer[64]{};
     const int readBytes = static_cast<int>(::read(fd, readBuffer, sizeof(readBuffer)));
     Require(readBytes == 24);
     ::close(fd);
     ::unlink(tempFile);
-#endif
     Require(std::memcmp(readBuffer, "hello 123 world\npi=3.14\n", 24) == 0);
 
     *__error_nid_postfix() = 0;
@@ -439,7 +384,6 @@ int main() {
         LibcSetGuestWriteHook_nid_no_patch(beforeSuccessHook);
     }
 
-#ifndef _WIN32
     LibcSetGuestWriteHook_nid_no_patch(nullptr);
     Require(LibcGetGuestWriteHook_nid_no_patch() == nullptr);
     int pipeFds[2] = {-1, -1};
@@ -563,7 +507,6 @@ int main() {
     Require(::close(pipeFds[0]) == 0);
     Require(::close(pipeFds[1]) == 0);
     LibcSetGuestWriteHook_nid_no_patch(origHook);
-#endif
 
     failAllocation = true;
     allocated = nullptr;

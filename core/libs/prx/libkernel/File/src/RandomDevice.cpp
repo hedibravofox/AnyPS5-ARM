@@ -4,13 +4,8 @@
 #include <mutex>
 #include <set>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -27,11 +22,7 @@ bool IsRandomDevicePath(std::string_view path) {
 }
 
 int OpenRandomDevice() {
-#ifdef _WIN32
-    const int fd = ::_open("NUL", _O_RDONLY | _O_BINARY);
-#else
     const int fd = ::open("/dev/null", O_RDONLY);
-#endif
     if (fd < 0) return -1;
     std::lock_guard lock(g_mutex);
     g_descriptors.insert(fd);
@@ -40,11 +31,7 @@ int OpenRandomDevice() {
 
 int OpenNullDevice(int flags) {
     const int access = flags & 3;
-#ifdef _WIN32
-    const int fd = ::_open("NUL", (access == 0 ? _O_RDONLY : access == 1 ? _O_WRONLY : _O_RDWR) | _O_BINARY);
-#else
     const int fd = ::open("/dev/null", access == 0 ? O_RDONLY : access == 1 ? O_WRONLY : O_RDWR);
-#endif
     if (fd < 0) return -1;
     std::lock_guard lock(g_mutex);
     g_nullDescriptors.insert(fd);

@@ -1,9 +1,5 @@
 #pragma once
-#ifdef _WIN32
-#include <winsock2.h>
-#else
 #include <cerrno>
-#endif
 
 namespace GuestSockets {
 
@@ -11,49 +7,6 @@ constexpr int GuestErrorIo = 5;
 
 constexpr int GuestErrorFromHost(int hostError) {
     switch (hostError) {
-#ifdef _WIN32
-        case WSAEINTR: return 4;
-        case WSAEBADF: return 9;
-        case WSA_INVALID_HANDLE: return 9;
-        case WSA_NOT_ENOUGH_MEMORY: return 12;
-        case WSAEACCES: return 13;
-        case WSAEFAULT: return 14;
-        case WSAEINVAL: return 22;
-        case WSA_INVALID_PARAMETER: return 22;
-        case WSAEMFILE: return 24;
-        case WSAEWOULDBLOCK: return 35;
-        case WSAEINPROGRESS: return 36;
-        case WSAEALREADY: return 37;
-        case WSAENOTSOCK: return 38;
-        case WSAEDESTADDRREQ: return 39;
-        case WSAEMSGSIZE: return 40;
-        case WSAEPROTOTYPE: return 41;
-        case WSAENOPROTOOPT: return 42;
-        case WSAEPROTONOSUPPORT: return 43;
-        case WSAESOCKTNOSUPPORT: return 44;
-        case WSAEOPNOTSUPP: return 45;
-        case WSAEPFNOSUPPORT: return 46;
-        case WSAEAFNOSUPPORT: return 47;
-        case WSAEADDRINUSE: return 48;
-        case WSAEADDRNOTAVAIL: return 49;
-        case WSAENETDOWN: return 50;
-        case WSAENETUNREACH: return 51;
-        case WSAENETRESET: return 52;
-        case WSAECONNABORTED: return 53;
-        case WSAECONNRESET: return 54;
-        case WSAENOBUFS: return 55;
-        case WSAEISCONN: return 56;
-        case WSAENOTCONN: return 57;
-        case WSAESHUTDOWN: return 32;
-        case WSAETOOMANYREFS: return 59;
-        case WSAETIMEDOUT: return 60;
-        case WSAECONNREFUSED: return 61;
-        case WSAELOOP: return 62;
-        case WSAENAMETOOLONG: return 63;
-        case WSAEHOSTDOWN: return 64;
-        case WSAEHOSTUNREACH: return 65;
-        case WSAECANCELLED: return 85;
-#else
         case EPERM: return 1;
         case EINTR: return 4;
         case EBADF: return 9;
@@ -104,7 +57,6 @@ constexpr int GuestErrorFromHost(int hostError) {
         case EHOSTUNREACH: return 65;
         case ECANCELED: return 85;
         case EPROTO: return 92;
-#endif
         default: return GuestErrorIo;
     }
 }

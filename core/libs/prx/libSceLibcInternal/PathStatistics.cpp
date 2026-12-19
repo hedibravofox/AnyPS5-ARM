@@ -1,21 +1,13 @@
 #include "prx/libSceLibcInternal/include/Api.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/General.hpp"
-#ifdef _WIN32
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
-#endif
 #include <cerrno>
 #include <cstdint>
 #include <fcntl.h>
 #include <string>
 #include <string_view>
 #include <system_error>
-#ifdef _WIN32
-#include <windows.h>
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 #ifdef __APPLE__
 #include "prx/libSceLibcInternal/include/Statvfs.hpp"
 #include <cstring>
@@ -79,74 +71,14 @@ struct Descriptor {
     int value;
     ~Descriptor() {
         const int saved = errno;
-#ifdef _WIN32
-        ::_close(value);
-#else
         ::close(value);
-#endif
         errno = saved;
     }
 };
 
 int OpenMetadata(const std::filesystem::path& path, bool directory) {
-#ifdef _WIN32
-    const auto verbatimPath = [](const std::filesystem::path& candidate) {
-        std::error_code verbatimError;
-        const auto verbatim = NativeVerbatimPath_nid_no_patch(candidate, verbatimError);
-        return verbatimError ? candidate : verbatim;
-    };
-    const auto openPath = verbatimPath(path);
-    const HANDLE handle = CreateFileW(openPath.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        const DWORD error = GetLastError();
-        if (error == ERROR_PATH_NOT_FOUND || error == ERROR_INVALID_NAME || error == ERROR_DIRECTORY) {
-            for (auto prefix = path.parent_path(); !prefix.empty();) {
-                const auto attributePath = verbatimPath(prefix);
-                const DWORD attributes = GetFileAttributesW(attributePath.c_str());
-                if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return Fail(20);
-                const auto parent = prefix.parent_path();
-                if (parent == prefix) break;
-                prefix = parent;
-            }
-        }
-        switch (error) {
-            case ERROR_FILE_NOT_FOUND:
-            case ERROR_PATH_NOT_FOUND:
-            case ERROR_INVALID_DRIVE: return Fail(2);
-            case ERROR_ACCESS_DENIED:
-            case ERROR_SHARING_VIOLATION: return Fail(13);
-            case ERROR_DIRECTORY: return Fail(20);
-            case ERROR_INVALID_NAME:
-            case ERROR_INVALID_PARAMETER: return Fail(22);
-            case ERROR_CANT_RESOLVE_FILENAME: return Fail(62);
-            case ERROR_FILENAME_EXCED_RANGE: return Fail(63);
-            default: throw std::system_error(error, std::system_category(), "statvfs: CreateFileW");
-        }
-    }
-    if (directory) {
-        BY_HANDLE_FILE_INFORMATION info{};
-        if (!GetFileInformationByHandle(handle, &info)) {
-            const DWORD error = GetLastError();
-            CloseHandle(handle);
-            throw std::system_error(error, std::system_category(), "statvfs: GetFileInformationByHandle");
-        }
-        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            CloseHandle(handle);
-            return Fail(20);
-        }
-    }
-    const int descriptor = ::_open_osfhandle(reinterpret_cast<std::intptr_t>(handle), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
-    if (descriptor < 0) {
-        const int error = errno;
-        CloseHandle(handle);
-        return Fail(HostError(error));
-    }
-    return descriptor;
-#else
     const int descriptor = ::open(path.c_str(), O_PATH | O_CLOEXEC | (directory ? O_DIRECTORY : 0));
     return descriptor < 0 ? Fail(HostError(errno)) : descriptor;
-#endif
 }
 #endif
 }

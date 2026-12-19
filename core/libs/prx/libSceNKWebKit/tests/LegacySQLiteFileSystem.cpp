@@ -15,13 +15,9 @@
 #include <string>
 #include <system_error>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -103,17 +99,9 @@ std::string NativeText(const std::filesystem::path& path) {
 }
 
 std::filesystem::path TempDirectory(const std::filesystem::path& base, const char* name) {
-#ifdef _WIN32
-    std::error_code error;
-    const auto root = base / (std::string(name) + "-" + std::to_string(GetCurrentProcessId()));
-    std::filesystem::create_directory(root, error);
-    Require(!error);
-    return root;
-#else
     std::string pattern = NativeText(base / (std::string(name) + "-XXXXXX"));
     Require(mkdtemp(pattern.data()) != nullptr);
     return std::filesystem::path(pattern);
-#endif
 }
 
 void WriteFile(const std::filesystem::path& path, const std::string& contents) {
@@ -125,18 +113,8 @@ void WriteFile(const std::filesystem::path& path, const std::string& contents) {
 }
 
 void SetModificationTime(const std::filesystem::path& path, std::int64_t seconds, int milliseconds) {
-#ifdef _WIN32
-    const HANDLE handle = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                      FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    Require(handle != INVALID_HANDLE_VALUE);
-    const std::uint64_t ticks = (static_cast<std::uint64_t>(seconds) + 11644473600ULL) * 10000000ULL + static_cast<std::uint64_t>(milliseconds) * 10000ULL;
-    FILETIME time{static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
-    Require(SetFileTime(handle, nullptr, nullptr, &time) != 0);
-    CloseHandle(handle);
-#else
     const timespec times[2] = {{0, UTIME_OMIT}, {static_cast<time_t>(seconds), milliseconds * 1000000L}};
     Require(utimensat(AT_FDCWD, path.c_str(), times, 0) == 0);
-#endif
 }
 
 void* APS5_VABI TestHeapAllocate(std::size_t size) { return std::malloc(size == 0 ? 1 : size); }

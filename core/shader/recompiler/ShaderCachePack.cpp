@@ -5,20 +5,10 @@
 #include <chrono>
 #include <cstring>
 #include <limits>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace ShaderRecompiler::ShaderDiskCache {
 namespace {
@@ -39,25 +29,6 @@ std::vector<std::filesystem::path> PrebuiltCachePaths(const std::filesystem::pat
 
 CachePack::CachePack(const std::filesystem::path& path) {
     static_assert(std::endian::native == std::endian::little);
-#ifdef _WIN32
-    std::error_code pathError;
-    const auto filename = NativeCachePath_nid_no_patch(path, pathError);
-    if (pathError) { error = "cannot resolve"; return; }
-    const auto handle = CreateFileW(filename.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) { error = "cannot open"; return; }
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(handle, &size) || size.QuadPart < static_cast<LONGLONG>(sizeof(PackHeader)) || static_cast<std::uint64_t>(size.QuadPart) > std::numeric_limits<std::size_t>::max()) {
-        CloseHandle(handle); error = "invalid size"; return;
-    }
-    const auto mapping = CreateFileMappingW(handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    CloseHandle(handle);
-    if (!mapping) { error = "cannot map"; return; }
-    const auto* data = static_cast<const std::byte*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
-    CloseHandle(mapping);
-    if (!data) { error = "cannot map view"; return; }
-    owner = std::shared_ptr<const void>(data, [](const void* view) { UnmapViewOfFile(view); });
-    file = {data, static_cast<std::size_t>(size.QuadPart)};
-#else
     const auto fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) { error = "cannot open"; return; }
     struct stat size{};
@@ -69,7 +40,6 @@ CachePack::CachePack(const std::filesystem::path& path) {
     if (data == MAP_FAILED) { error = "cannot map"; return; }
     owner = std::shared_ptr<const void>(data, [bytes = static_cast<std::size_t>(size.st_size)](const void* view) { munmap(const_cast<void*>(view), bytes); });
     file = {static_cast<const std::byte*>(data), static_cast<std::size_t>(size.st_size)};
-#endif
     Validate();
 }
 

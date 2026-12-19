@@ -2,15 +2,6 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libkernel/System/include/ProcessWait.hpp"
 #include "prx/libc/include/Api.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <psapi.h>
-#include <shellapi.h>
-#include <tlhelp32.h>
-#else
 #include <sched.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -20,21 +11,15 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #endif
-#endif
 #if defined(__linux__) && defined(__x86_64__)
 #include <asm/prctl.h>
 #include <sys/syscall.h>
 #endif
 
-#ifdef _WIN32
-#include "prx/libc/include/ChildProcesses.hpp"
-#else
 #include <sys/wait.h>
-#endif
 #include "SceTypes.hpp"
 #include "prx/libc/include/FilesystemError.hpp"
 #include "prx/libc/include/General.hpp"
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
 #include "prx/libc/include/HostExecutable.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/HostEntropy.hpp"
@@ -67,11 +52,9 @@
 #include <string>
 #include <system_error>
 #include <vector>
-#ifndef _WIN32
 #include <sys/resource.h>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
-#endif
 #endif
 #ifdef __APPLE__
 #include <crt_externs.h>
@@ -119,10 +102,7 @@ bool StoreGuestId(std::uint32_t* output) {
     const GuestArena::HostWrite guard(output, sizeof(*output));
     if (!guard.Open()) return false;
     constexpr std::uint32_t zero = 0;
-#ifdef _WIN32
-    SIZE_T written = 0;
-    return WriteProcessMemory(GetCurrentProcess(), output, &zero, sizeof(zero), &written) != 0 && written == sizeof(zero);
-#elif defined(__linux__)
+#if defined(__linux__)
     iovec local{const_cast<std::uint32_t*>(&zero), sizeof(zero)};
     iovec remote{output, sizeof(zero)};
     const int saved = errno;
@@ -147,10 +127,7 @@ bool ReadGuest(void* destination, const void* source, std::size_t bytes) {
     if (bytes == 0) return true;
     if (!GuestRange(source, bytes)) return false;
     GuestArena::GuestArenaPrepareHostRead_nid_no_patch(source, bytes);
-#ifdef _WIN32
-    SIZE_T copied = 0;
-    return ReadProcessMemory(GetCurrentProcess(), source, destination, bytes, &copied) != 0 && copied == bytes;
-#elif defined(__linux__)
+#if defined(__linux__)
     iovec local{destination, bytes};
     iovec remote{const_cast<void*>(source), bytes};
     const int saved = errno;
@@ -172,10 +149,7 @@ bool WriteGuest(void* destination, const void* source, std::size_t bytes) {
     if (!GuestRange(destination, bytes)) return false;
     const GuestArena::HostWrite guard(destination, bytes);
     if (!guard.Open()) return false;
-#ifdef _WIN32
-    SIZE_T copied = 0;
-    return WriteProcessMemory(GetCurrentProcess(), destination, source, bytes, &copied) != 0 && copied == bytes;
-#elif defined(__linux__)
+#if defined(__linux__)
     iovec local{const_cast<void*>(source), bytes};
     iovec remote{destination, bytes};
     const int saved = errno;
@@ -194,38 +168,11 @@ bool WriteGuest(void* destination, const void* source, std::size_t bytes) {
 std::atomic<std::uint32_t> gpoBits{0};
 constexpr std::array<std::uint8_t, 16> openPsId{'A', 'n', 'y', 'P', 'S', '5', 'O', 'p', 'e', 'n', 'P', 's', 'I', 'd', 0, 1};
 
-#ifdef _WIN32
-std::string toUtf8(const wchar_t* value) {
-    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
-    if (size <= 0)
-        throw std::system_error(GetLastError(), std::system_category(), "Converting a process argument to UTF-8");
-    std::string text(static_cast<std::size_t>(size), '\0');
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, text.data(), size, nullptr, nullptr) != size)
-        throw std::system_error(GetLastError(), std::system_category(), "Converting a process argument to UTF-8");
-    text.pop_back();
-    return text;
-}
-#endif
 
 class ProcessArguments {
 public:
     ProcessArguments() {
-#ifdef _WIN32
-        int count = 0;
-        const std::unique_ptr<LPWSTR, void (*)(LPWSTR*)> values(CommandLineToArgvW(GetCommandLineW(), &count),
-            [](LPWSTR* parsed) { LocalFree(parsed); });
-        if (!values)
-            throw std::system_error(GetLastError(), std::system_category(), "Reading process arguments");
-        for (int index = 0; index < count; ++index)
-            arguments.push_back(toUtf8(values.get()[index]));
-        wchar_t skip[2]{};
-        if (GetEnvironmentVariableW(L"ANYPS5_LOADEXEC_ARGV_SKIP", skip, 2) == 1 && skip[0] == L'1') {
-            if (arguments.size() < 2) throw std::runtime_error("LoadExec: missing guest process arguments");
-            arguments.erase(arguments.begin());
-            if (_wputenv_s(L"ANYPS5_LOADEXEC_ARGV_SKIP", L"") != 0 || !SetEnvironmentVariableW(L"ANYPS5_LOADEXEC_ARGV_SKIP", nullptr))
-                throw std::runtime_error("LoadExec: cannot clear the argument marker");
-        }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         // macOS has no /proc; the C runtime keeps the arguments.
         const int count = *_NSGetArgc();
         char** values = *_NSGetArgv();
@@ -297,27 +244,11 @@ constexpr std::int64_t guestProcessLimit = 1604;
 constexpr std::int64_t guestProcessLimitPerUser = 1443;
 constexpr std::int64_t guestOpenFileLimitPerProcess = 12555;
 
-#ifdef _WIN32
-std::int64_t hostMemoryLimit() {
-    BOOL inJob = FALSE;
-    if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob))
-        throw std::system_error(GetLastError(), std::system_category(), "getrlimit: IsProcessInJob failed");
-    if (!inJob)
-        return guestRlimitInfinity;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    if (!QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr))
-        throw std::system_error(GetLastError(), std::system_category(), "getrlimit: QueryInformationJobObject failed");
-    if ((limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) == 0 || limits.ProcessMemoryLimit > static_cast<SIZE_T>(guestRlimitInfinity))
-        return guestRlimitInfinity;
-    return static_cast<std::int64_t>(limits.ProcessMemoryLimit);
-}
-#else
 std::int64_t toGuestLimit(rlim_t value) {
     if (value == RLIM_INFINITY || value > static_cast<rlim_t>(guestRlimitInfinity))
         return guestRlimitInfinity;
     return static_cast<std::int64_t>(value);
 }
-#endif
 
 }
 
@@ -344,14 +275,9 @@ bool ExecProgramFound(std::string_view name, bool search, int& error, std::strin
         }
         const bool trailingSlash = !native.has_filename() && native.has_relative_path();
         while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
-        const auto verbatim = NativeVerbatimPath_nid_no_patch(native, probe);
-        if (probe) {
-            error = FilesystemError(probe);
-            return false;
-        }
-        const auto status = std::filesystem::status(verbatim, probe);
+        const auto status = std::filesystem::status(native, probe);
         if (status.type() == std::filesystem::file_type::not_found) {
-            error = NotFoundError_nid_no_patch(verbatim);
+            error = NotFoundError_nid_no_patch(native);
             return false;
         }
         if (probe) {
@@ -362,7 +288,7 @@ bool ExecProgramFound(std::string_view name, bool search, int& error, std::strin
             error = errnoNotDir;
             return false;
         }
-        if (!std::filesystem::is_regular_file(status) || !ExecutePermission_nid_no_patch(verbatim)) {
+        if (!std::filesystem::is_regular_file(status) || !ExecutePermission_nid_no_patch(native)) {
             error = errnoAccess;
             return false;
         }
@@ -385,9 +311,8 @@ bool ExecProgramFound(std::string_view name, bool search, int& error, std::strin
         std::error_code probe;
         if (ResolvePathError_nid_no_patch(candidate.c_str(), native) == 0) {
             while (!native.has_filename() && native.has_relative_path()) native = native.parent_path();
-            const auto verbatim = NativeVerbatimPath_nid_no_patch(native, probe);
-            if (!probe && std::filesystem::exists(verbatim, probe)) {
-                if (std::filesystem::is_regular_file(verbatim, probe) && ExecutePermission_nid_no_patch(verbatim)) return true;
+            if (std::filesystem::exists(native, probe)) {
+                if (std::filesystem::is_regular_file(native, probe) && ExecutePermission_nid_no_patch(native)) return true;
                 inaccessible = true;
             }
         }
@@ -425,139 +350,6 @@ std::vector<std::string> ExecArgumentVector(char* const* arguments) {
     return values;
 }
 
-#ifdef _WIN32
-void ExecDuplicate(HANDLE source, DWORD access, HANDLE* target) {
-    if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), target, access, TRUE, access ? 0 : DUPLICATE_SAME_ACCESS))
-        throw std::system_error(GetLastError(), std::system_category(), "exec: duplicating a handle");
-}
-
-void ExecCloseHandle(HANDLE value) { CloseHandle(value); }
-
-bool ExecWindowsImage(const std::filesystem::path& target) {
-    std::ifstream image(target, std::ios::binary);
-    std::array<char, 64> dos{};
-    if (!image.read(dos.data(), dos.size()) || dos[0] != 'M' || dos[1] != 'Z') return false;
-    const auto header = static_cast<std::size_t>(static_cast<unsigned char>(dos[63])) << 24 |
-                        static_cast<std::size_t>(static_cast<unsigned char>(dos[62])) << 16 |
-                        static_cast<std::size_t>(static_cast<unsigned char>(dos[61])) << 8 |
-                        static_cast<std::size_t>(static_cast<unsigned char>(dos[60]));
-    if (header < dos.size()) return false;
-    image.seekg(static_cast<std::streamoff>(header));
-    std::array<char, 6> coff{};
-    if (!image.read(coff.data(), coff.size())) return false;
-    return coff[0] == 'P' && coff[1] == 'E' && coff[2] == '\0' && coff[3] == '\0' &&
-           static_cast<unsigned char>(coff[4]) == 0x64 && static_cast<unsigned char>(coff[5]) == 0x86;
-}
-
-[[noreturn]] void ExecReplaceWindows(const std::filesystem::path& target, const std::vector<std::string>& arguments, bool implicitEnvironment,
-                                     char* const* environment) {
-    constexpr wchar_t ParentVariable[] = L"ANYPS5_LOADEXEC_PARENT=";
-    constexpr wchar_t SkipVariable[] = L"ANYPS5_LOADEXEC_ARGV_SKIP=";
-    const wchar_t* parentPrefix = ParentVariable;
-    const wchar_t* skipPrefix = SkipVariable;
-    const std::size_t parentPrefixLength = std::size(ParentVariable) - 1;
-    const std::size_t skipPrefixLength = std::size(SkipVariable) - 1;
-    std::wstring command = HostExecutable::QuotedArgument(target.wstring());
-    for (const auto& argument : arguments) {
-        if (!command.empty()) command += L' ';
-        command += HostExecutable::QuotedArgument(HostExecutable::Wide(argument, "exec"));
-    }
-    if (command.size() >= 32767) throw std::runtime_error("exec: command line is too long");
-    std::vector<std::wstring> entries;
-    const std::unique_ptr<wchar_t, decltype(&FreeEnvironmentStringsW)> inherited(GetEnvironmentStringsW(), FreeEnvironmentStringsW);
-    if (!inherited) throw std::runtime_error("exec: cannot read the process environment");
-    for (const wchar_t* at = inherited.get(); *at;) {
-        const std::wstring entry(at);
-        at += entry.size() + 1;
-        entries.push_back(std::move(entry));
-    }
-    if (!implicitEnvironment) {
-        const auto name = [](const std::wstring& entry) {
-            const std::size_t separator = entry.find(L'=');
-            return separator == std::wstring::npos ? entry : entry.substr(0, separator);
-        };
-        for (std::size_t index = 0; environment[index] != nullptr; ++index) {
-            std::wstring replaced = HostExecutable::Wide(environment[index], "exec");
-            const std::wstring replacedName = name(replaced);
-            for (std::size_t existing = 0; existing < entries.size();) {
-                if (name(entries[existing]) == replacedName) {
-                    entries.erase(entries.begin() + existing);
-                    continue;
-                }
-                ++existing;
-            }
-            entries.push_back(std::move(replaced));
-        }
-    }
-    entries.erase(std::remove_if(entries.begin(), entries.end(),
-                                 [parentPrefix, parentPrefixLength, skipPrefix, skipPrefixLength](const std::wstring& entry) {
-                                     return _wcsnicmp(entry.c_str(), parentPrefix, parentPrefixLength) == 0 ||
-                                            _wcsnicmp(entry.c_str(), skipPrefix, skipPrefixLength) == 0;
-                                 }),
-                  entries.end());
-    std::unique_ptr<void, void (*)(HANDLE)> parent(nullptr, ExecCloseHandle);
-    {
-        HANDLE shared = nullptr;
-        ExecDuplicate(GetCurrentProcess(), SYNCHRONIZE, &shared);
-        parent.reset(shared);
-    }
-    std::vector<HANDLE> inheritedHandles{parent.get()};
-    std::vector<std::unique_ptr<void, void (*)(HANDLE)>> standard;
-    STARTUPINFOEXW startup{};
-    startup.StartupInfo.cb = sizeof(startup);
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    HANDLE* outputs[] = {&startup.StartupInfo.hStdInput, &startup.StartupInfo.hStdOutput, &startup.StartupInfo.hStdError};
-    const DWORD identifiers[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
-    for (std::size_t index = 0; index < 3; ++index) {
-        const HANDLE source = GetStdHandle(identifiers[index]);
-        if (source && source != INVALID_HANDLE_VALUE) {
-            HANDLE handle = nullptr;
-            ExecDuplicate(source, 0, &handle);
-            standard.emplace_back(handle, ExecCloseHandle);
-            inheritedHandles.push_back(handle);
-            *outputs[index] = handle;
-        }
-    }
-    SIZE_T bytes = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
-    std::vector<std::max_align_t> storage((bytes + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
-    auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &bytes))
-        throw std::system_error(GetLastError(), std::system_category(), "exec: creating process attributes");
-    const std::unique_ptr<_PROC_THREAD_ATTRIBUTE_LIST, void (*)(LPPROC_THREAD_ATTRIBUTE_LIST)> cleanup(attributes, DeleteProcThreadAttributeList);
-    if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles.data(),
-                                   inheritedHandles.size() * sizeof(HANDLE), nullptr, nullptr))
-        throw std::system_error(GetLastError(), std::system_category(), "exec: selecting inherited handles");
-    startup.lpAttributeList = attributes;
-    std::wostringstream value;
-    value << ParentVariable << std::hex << reinterpret_cast<std::uintptr_t>(parent.get());
-    entries.push_back(value.str());
-    entries.push_back(std::wstring(SkipVariable) + L"1");
-    std::sort(entries.begin(), entries.end(), [](const auto& left, const auto& right) { return _wcsicmp(left.c_str(), right.c_str()) < 0; });
-    std::vector<wchar_t> block;
-    for (const auto& entry : entries) {
-        block.insert(block.end(), entry.begin(), entry.end());
-        block.push_back(0);
-    }
-    block.push_back(0);
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(target.c_str(), command.data(), nullptr, nullptr, TRUE,
-                        CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, block.data(), nullptr,
-                        &startup.StartupInfo, &process))
-        throw std::system_error(GetLastError(), std::system_category(), "exec: creating the converted executable");
-    const std::unique_ptr<void, void (*)(HANDLE)> child(process.hProcess, ExecCloseHandle);
-    const std::unique_ptr<void, void (*)(HANDLE)> thread(process.hThread, ExecCloseHandle);
-    try {
-        if (ResumeThread(process.hThread) == static_cast<DWORD>(-1))
-            throw std::system_error(GetLastError(), std::system_category(), "exec: starting the converted executable");
-        TerminateProcess(GetCurrentProcess(), 0);
-    } catch (...) {
-        TerminateProcess(process.hProcess, 1);
-        throw;
-    }
-    std::abort();
-}
-#endif
 }
 
 extern "C" {
@@ -587,11 +379,7 @@ int APS5_VABI getpagesize_nid_postfix(void) {
 }
 
 int APS5_VABI getpid_nid_postfix(void) {
-#ifdef _WIN32
-    const auto pid = GetCurrentProcessId();
-#else
     const auto pid = ::getpid();
-#endif
     if (pid == 0 || static_cast<std::uint64_t>(pid) > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
         throw std::runtime_error("Process identifier is outside the guest range");
     return static_cast<int>(pid);
@@ -629,26 +417,7 @@ int APS5_VABI setpgrp_nid_postfix(int pid, int pgrp) {
 }
 
 int APS5_VABI getppid_nid_postfix(void) {
-#ifdef _WIN32
-    const DWORD self = GetCurrentProcessId();
-    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE)
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "getppid: CreateToolhelp32Snapshot");
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    bool found = false;
-    DWORD pid = 0;
-    for (BOOL more = Process32FirstW(snapshot, &entry); more && !found; more = Process32NextW(snapshot, &entry)) {
-        if (entry.th32ProcessID == self) {
-            pid = entry.th32ParentProcessID;
-            found = true;
-        }
-    }
-    CloseHandle(snapshot);
-    if (!found) throw std::runtime_error("getppid: the process is missing from the process snapshot");
-#else
     const auto pid = ::getppid();
-#endif
     if (static_cast<std::uint64_t>(pid) > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
         throw std::runtime_error("Parent process identifier is outside the guest range");
     return static_cast<int>(pid);
@@ -733,12 +502,6 @@ int APS5_VABI system_nid_postfix(const char* command) {
     return command == nullptr ? 1 : shellNotExecuted;
 }
 
-#ifdef _WIN32
-static KernelTimeval TimevalFromHundredNanoseconds(std::uint64_t ticks) {
-    const std::uint64_t micros = ticks / 10ULL;
-    return KernelTimeval{static_cast<std::int64_t>(micros / 1000000ULL), static_cast<std::int64_t>(micros % 1000000ULL)};
-}
-#else
 static GuestResourceUsage ResourceUsage(const struct rusage& native) {
     GuestResourceUsage result{};
     result.ru_utime.tv_sec = static_cast<std::int64_t>(native.ru_utime.tv_sec);
@@ -765,7 +528,6 @@ static GuestResourceUsage ResourceUsage(const struct rusage& native) {
     result.ru_nivcsw = static_cast<std::int64_t>(native.ru_nivcsw);
     return result;
 }
-#endif
 
 int APS5_VABI waitpid_nid_postfix(int pid, int* status, int options) {
     return WaitProcess_nid_no_patch(pid, status, options, nullptr);
@@ -776,31 +538,6 @@ int WaitProcess_nid_no_patch(int pid, int* status, int options, GuestResourceUsa
         *__error_nid_postfix() = errnoInvalidArgument;
         return -1;
     }
-#ifdef _WIN32
-    int encoded = 0;
-    ChildProcessTimes times{};
-    const std::int64_t reaped = WaitChildProcess_nid_no_patch(pid, static_cast<unsigned>(options), &encoded, usage != nullptr ? &times : nullptr);
-    if (reaped == -2) {
-        *__error_nid_postfix() = errnoNoChild;
-        return -1;
-    }
-    if (reaped == -1) return -1;
-    if (reaped == 0) return 0;
-    if (status != nullptr && !WriteGuest(status, &encoded, sizeof(encoded))) {
-        *__error_nid_postfix() = guestFault;
-        return -1;
-    }
-    if (usage != nullptr) {
-        GuestResourceUsage resources{};
-        resources.ru_utime = TimevalFromHundredNanoseconds(times.user);
-        resources.ru_stime = TimevalFromHundredNanoseconds(times.kernel);
-        if (!WriteGuest(usage, &resources, sizeof(resources))) {
-            *__error_nid_postfix() = guestFault;
-            return -1;
-        }
-    }
-    return static_cast<int>(reaped);
-#else
     unsigned hostOptions = static_cast<unsigned>(options) & 3u;
     if ((static_cast<unsigned>(options) & 4u) != 0) hostOptions |= static_cast<unsigned>(WCONTINUED);
     int encoded = 0;
@@ -849,7 +586,6 @@ int WaitProcess_nid_no_patch(int pid, int* status, int options, GuestResourceUsa
         }
     }
     return result;
-#endif
 }
 
 int APS5_VABI setrlimit_nid_postfix(int resource, const GuestResourceLimit* limit) {
@@ -915,10 +651,7 @@ int ExecProgram(const char* file, char* const* arguments, char* const* environme
     std::string program;
     if (!ExecProgramFound(file, search, error, program)) return fail(error);
     const auto target = ExecConvertedTarget(program);
-#ifdef _WIN32
-    if (!ExecWindowsImage(target)) return fail(errnoNoExec);
-    ExecReplaceWindows(target, ExecArgumentVector(arguments), implicitEnvironment, entries);
-#elif defined(__linux__)
+#if defined(__linux__)
     const int descriptor = ::open(target.c_str(), O_RDONLY | O_CLOEXEC);
     if (descriptor < 0) throw std::system_error(errno, std::generic_category(), "exec: opening the converted executable");
     std::array<unsigned char, 20> header{};
@@ -984,98 +717,42 @@ std::vector<char*> CollectArguments(const char* first, const void* (*next)(void*
     return arguments;
 }
 
-#ifdef _WIN32
-struct SysVVaList {
-    unsigned int gpOffset;
-    unsigned int fpOffset;
-    void* overflowArea;
-    void* registerSaveArea;
-};
-
-const void* NextVaPointer(void* list) {
-    auto* state = static_cast<SysVVaList*>(list);
-    const void* address;
-    if (state->gpOffset < 48) {
-        address = static_cast<const char*>(state->registerSaveArea) + state->gpOffset;
-        state->gpOffset += 8;
-    } else {
-        address = state->overflowArea;
-        state->overflowArea = static_cast<char*>(state->overflowArea) + 8;
-    }
-    const void* value;
-    std::memcpy(&value, address, sizeof(value));
-    return value;
-}
-#else
 const void* NextVaPointer(void* list) {
     return va_arg(*static_cast<va_list*>(list), const void*);
 }
-#endif
 
 }
 
 int APS5_VABI execl_nid_postfix(const char* path, const char* arg, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list list;
-    __builtin_sysv_va_start(list, arg);
-    auto arguments = CollectArguments(arg, NextVaPointer, &list);
-    __builtin_sysv_va_end(list);
-#else
     va_list list;
     va_start(list, arg);
     auto arguments = CollectArguments(arg, NextVaPointer, &list);
     va_end(list);
-#endif
     arguments.push_back(nullptr);
     return execv_nid_postfix(path, arguments.data());
 }
 
 int APS5_VABI execle_nid_postfix(const char* path, const char* arg, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list list;
-    __builtin_sysv_va_start(list, arg);
-    auto arguments = CollectArguments(arg, NextVaPointer, &list);
-    char* const* environment = static_cast<char* const*>(const_cast<void*>(NextVaPointer(&list)));
-    __builtin_sysv_va_end(list);
-#else
     va_list list;
     va_start(list, arg);
     auto arguments = CollectArguments(arg, NextVaPointer, &list);
     char* const* environment = static_cast<char* const*>(const_cast<void*>(NextVaPointer(&list)));
     va_end(list);
-#endif
     arguments.push_back(nullptr);
     return execve_nid_postfix(path, arguments.data(), environment);
 }
 
 int APS5_VABI execlp_nid_postfix(const char* file, const char* arg, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list list;
-    __builtin_sysv_va_start(list, arg);
-    auto arguments = CollectArguments(arg, NextVaPointer, &list);
-    __builtin_sysv_va_end(list);
-#else
     va_list list;
     va_start(list, arg);
     auto arguments = CollectArguments(arg, NextVaPointer, &list);
     va_end(list);
-#endif
     arguments.push_back(nullptr);
     return execvp_nid_postfix(file, arguments.data());
 }
 
 int APS5_VABI sceKernelGetCurrentCpu(void) {
-#ifdef _WIN32
-    PROCESSOR_NUMBER processor{};
-    GetCurrentProcessorNumberEx(&processor);
-    unsigned index = processor.Number;
-    for (WORD group = 0; group < processor.Group; ++group) {
-        const auto count = GetActiveProcessorCount(group);
-        if (count == 0)
-            throw std::system_error(GetLastError(), std::system_category(), "Reading processor group size");
-        index += count;
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::size_t cpu = 0;
     if (const int error = ::pthread_cpu_number_np(&cpu); error != 0)
         throw std::system_error(error, std::generic_category(), "Reading current processor");
@@ -1265,7 +942,7 @@ int APS5_VABI sysarch(int operation, void* parameters) {
     const bool i386 = operation == i386GetFsBase || operation == i386GetGsBase;
     if (!i386 && operation != getFsBase && operation != getGsBase && operation != setGsBase && operation != i386SetGsBase)
         NotImplemented_nid_no_patch(("sysarch: operation " + std::to_string(operation)).c_str());
-#if (defined(__linux__) || defined(_WIN32) || defined(__APPLE__)) && defined(__x86_64__)
+#if (defined(__linux__) || defined(__APPLE__)) && defined(__x86_64__)
     if (parameters == nullptr) {
         *__error_nid_postfix() = guestFault;
         return -1;
@@ -1283,7 +960,7 @@ int APS5_VABI sysarch(int operation, void* parameters) {
             *__error_nid_postfix() = guestInvalid;
             return -1;
         }
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
         GuestGsSet_nid_no_patch(base);
 #else
         if (::syscall(SYS_arch_prctl, ARCH_SET_GS, base) != 0) throw std::system_error(errno, std::generic_category(), "sysarch: setting the GS base");
@@ -1291,7 +968,7 @@ int APS5_VABI sysarch(int operation, void* parameters) {
         return 0;
     }
     const bool fs = operation == getFsBase || operation == i386GetFsBase;
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     if (fs) NotImplemented_nid_no_patch(("sysarch: operation " + std::to_string(operation)).c_str());
     base = GuestGsGet_nid_no_patch();
 #else
@@ -1329,48 +1006,16 @@ int APS5_VABI getrusage_nid_postfix(int who, GuestResourceUsage* usage) {
     }
     GuestResourceUsage result{};
     if (who == -1) {
-#ifdef _WIN32
-        const auto times = GetReapedChildProcessTimes_nid_no_patch();
-        result.ru_utime = TimevalFromHundredNanoseconds(times.user);
-        result.ru_stime = TimevalFromHundredNanoseconds(times.kernel);
-#else
         struct rusage native{};
         if (::getrusage(RUSAGE_CHILDREN, &native) != 0)
             throw std::system_error(errno, std::generic_category(), "getrusage: getrusage failed");
         result = ResourceUsage(native);
-#endif
         if (!WriteGuest(usage, &result, sizeof(result))) {
             *__error_nid_postfix() = guestFault;
             return -1;
         }
         return 0;
     }
-#ifdef _WIN32
-    FILETIME creation{};
-    FILETIME exitTime{};
-    FILETIME kernel{};
-    FILETIME user{};
-    if (who == 0) {
-        if (!GetProcessTimes(GetCurrentProcess(), &creation, &exitTime, &kernel, &user))
-            throw std::system_error(GetLastError(), std::system_category(), "getrusage: GetProcessTimes failed");
-    } else {
-        if (!GetThreadTimes(GetCurrentThread(), &creation, &exitTime, &kernel, &user))
-            throw std::system_error(GetLastError(), std::system_category(), "getrusage: GetThreadTimes failed");
-    }
-    const auto toMicros = [](const FILETIME& time) {
-        return ((static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime) / 10ULL;
-    };
-    const auto userMicros = toMicros(user);
-    const auto kernelMicros = toMicros(kernel);
-    result.ru_utime.tv_sec = static_cast<std::int64_t>(userMicros / 1000000ULL);
-    result.ru_utime.tv_usec = static_cast<std::int64_t>(userMicros % 1000000ULL);
-    result.ru_stime.tv_sec = static_cast<std::int64_t>(kernelMicros / 1000000ULL);
-    result.ru_stime.tv_usec = static_cast<std::int64_t>(kernelMicros % 1000000ULL);
-    PROCESS_MEMORY_COUNTERS memory{};
-    if (!GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)))
-        throw std::system_error(GetLastError(), std::system_category(), "getrusage: GetProcessMemoryInfo failed");
-    result.ru_maxrss = static_cast<std::int64_t>(memory.PeakWorkingSetSize / 1024);
-#else
     struct rusage native{};
 #ifdef __APPLE__
     if (who == 0) {
@@ -1394,7 +1039,6 @@ int APS5_VABI getrusage_nid_postfix(int who, GuestResourceUsage* usage) {
         throw std::system_error(errno, std::generic_category(), "getrusage: getrusage failed");
 #endif
     result = ResourceUsage(native);
-#endif
     if (!WriteGuest(usage, &result, sizeof(result))) {
         *__error_nid_postfix() = guestFault;
         return -1;
@@ -1414,26 +1058,16 @@ int APS5_VABI getrlimit_nid_postfix(int resource, GuestResourceLimit* limit) {
     GuestResourceLimit result{};
     switch (resource) {
     case guestRlimitData: {
-#ifdef _WIN32
-        const std::int64_t memory = hostMemoryLimit();
-        result.rlim_cur = memory;
-        result.rlim_max = memory;
-#else
         rlimit native{};
         if (::getrlimit(RLIMIT_DATA, &native) != 0)
             throw std::system_error(errno, std::generic_category(), "getrlimit: getrlimit failed");
         result.rlim_cur = toGuestLimit(native.rlim_cur);
         result.rlim_max = toGuestLimit(native.rlim_max);
-#endif
         break;
     }
     case guestRlimitNofile: {
         std::lock_guard lock(openFileLimitMutex);
         if (!guestOpenFileLimit) {
-#ifdef _WIN32
-            constexpr std::int64_t crtDescriptors = 8192;
-            guestOpenFileLimit = GuestResourceLimit{crtDescriptors, crtDescriptors};
-#else
             rlimit native{};
             if (::getrlimit(RLIMIT_NOFILE, &native) != 0)
                 throw std::system_error(errno, std::generic_category(), "getrlimit: getrlimit failed");
@@ -1446,7 +1080,6 @@ int APS5_VABI getrlimit_nid_postfix(int resource, GuestResourceLimit* limit) {
             native.rlim_cur = std::min(native.rlim_cur, native.rlim_max);
 #endif
             guestOpenFileLimit = GuestResourceLimit{toGuestLimit(native.rlim_cur), toGuestLimit(native.rlim_max)};
-#endif
         }
         result = *guestOpenFileLimit;
         break;
@@ -1529,7 +1162,7 @@ int APS5_VABI getdtablesize_nid_postfix(void) {
 
     constexpr std::int64_t ConsoleMaxFilesPerProc = 12555;
     std::int64_t tableSize = std::min(limit.rlim_cur, ConsoleMaxFilesPerProc);
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
     tableSize = std::min(tableSize, static_cast<std::int64_t>(::getdtablesize()));
 #endif
     if (tableSize > std::numeric_limits<int>::max())

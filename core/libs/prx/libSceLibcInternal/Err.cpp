@@ -48,15 +48,9 @@ void Report(const char* format, VaList* args, const int* code) {
 
 }
 
-#ifdef _WIN32
-#define APS5_ERR_VA_LIST __builtin_sysv_va_list
-#define APS5_ERR_VA_START(list, last) __builtin_sysv_va_start(list, last)
-#define APS5_ERR_VA_END(list) __builtin_sysv_va_end(list)
-#else
 #define APS5_ERR_VA_LIST std::va_list
 #define APS5_ERR_VA_START(list, last) va_start(list, last)
 #define APS5_ERR_VA_END(list) va_end(list)
-#endif
 
 extern "C" {
 

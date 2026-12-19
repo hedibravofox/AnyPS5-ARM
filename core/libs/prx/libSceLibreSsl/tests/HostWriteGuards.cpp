@@ -4,13 +4,9 @@
 #include "prx/libSceLibreSsl/libSceLibreSsl.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
-#else
-#include <windows.h>
-#endif
 #include <array>
 #include <cerrno>
 #include <cstddef>
@@ -37,41 +33,20 @@ struct MappedPage {
     std::size_t size = 0;
 
     explicit MappedPage(bool readOnly) {
-#ifdef _WIN32
-        SYSTEM_INFO info {};
-        GetSystemInfo(&info);
-        size = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096;
-        ptr = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(ptr != nullptr);
-        if (readOnly) {
-            DWORD oldProtect = 0;
-            Require(VirtualProtect(ptr, size, PAGE_READONLY, &oldProtect) != 0);
-        }
-#else
         const long page = sysconf(_SC_PAGESIZE);
         size = static_cast<std::size_t>(page > 0 ? page : 4096);
         ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(ptr != MAP_FAILED);
         if (readOnly) Require(mprotect(ptr, size, PROT_READ) == 0);
-#endif
     }
 
     ~MappedPage() {
         if (!ptr) return;
-#ifdef _WIN32
-        VirtualFree(ptr, 0, MEM_RELEASE);
-#else
         munmap(ptr, size);
-#endif
     }
 
     void SetReadOnly() {
-#ifdef _WIN32
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(ptr, size, PAGE_READONLY, &oldProtect) != 0);
-#else
         Require(mprotect(ptr, size, PROT_READ) == 0);
-#endif
     }
 };
 
@@ -129,7 +104,6 @@ void TestBignumHex2Bn() {
         *rwSlot = nullptr;
     }
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(rwPage.ptr, rwPage.size);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(rwPage.ptr), rwPage.size)) {
@@ -143,7 +117,6 @@ void TestBignumHex2Bn() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(rwPage.ptr, rwPage.size);
     }
-#endif
 }
 
 void TestEvpMdCtxDestroy() {
@@ -217,7 +190,6 @@ void TestOcspBasicAdd1Cert() {
         Require(cert->references == 2);
     }
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(certPage.ptr, certPage.size);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(certPage.ptr), certPage.size)) {
@@ -229,7 +201,6 @@ void TestOcspBasicAdd1Cert() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(certPage.ptr, certPage.size);
     }
-#endif
 }
 
 void TestSslCtxCallbacks() {
@@ -282,7 +253,6 @@ void TestSslCtxCallbacks() {
         Require(internal->appVerifyArg == reinterpret_cast<void*>(0x9abc));
     }
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(internalPage.ptr, internalPage.size);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(internalPage.ptr), internalPage.size)) {
@@ -294,7 +264,6 @@ void TestSslCtxCallbacks() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(internalPage.ptr, internalPage.size);
     }
-#endif
 }
 
 void TestSslSocketBio() {
@@ -368,7 +337,6 @@ void TestSslSocketBio() {
         Require(rwBio->flags == 0);
     }
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(rwPage.ptr, rwPage.size);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(rwPage.ptr), rwPage.size)) {
@@ -389,7 +357,6 @@ void TestSslSocketBio() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(rwPage.ptr, rwPage.size);
     }
-#endif
 }
 
 }

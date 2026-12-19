@@ -268,12 +268,8 @@ Context mockContext() {
 }
 
 void SetBatchFences(bool enabled) {
-#ifdef _WIN32
-    _putenv_s("APS5_BATCH_FENCES", enabled ? "1" : "");
-#else
     if (enabled) setenv("APS5_BATCH_FENCES", "1", 1);
     else unsetenv("APS5_BATCH_FENCES");
-#endif
 }
 
 std::array<std::byte, 0x20000> memory{};

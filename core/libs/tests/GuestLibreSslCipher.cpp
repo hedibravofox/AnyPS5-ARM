@@ -9,12 +9,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 struct alignas(8) RawCipher {
     std::array<std::byte, 80> prefix;
@@ -39,27 +35,15 @@ static void RequireString(const char* actual, const char* expected) {
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr, "page alloc");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "page size");
         bytes = static_cast<std::size_t>(page);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != nullptr && data != MAP_FAILED, "page mmap");
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     template <typename T>
@@ -70,12 +54,7 @@ public:
     }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "VirtualProtect");
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0, "mprotect");
-#endif
     }
 
 private:
@@ -180,15 +159,6 @@ int main() {
     {
         std::size_t pageSize = 0;
         unsigned char* mappedBase = nullptr;
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        mappedBase = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(mappedBase != nullptr, "straddling VirtualAlloc");
-        DWORD prevProtect = 0;
-        Require(VirtualProtect(mappedBase, pageSize, PAGE_NOACCESS, &prevProtect) != 0, "straddling VirtualProtect");
-#else
         const long pageBytes = sysconf(_SC_PAGESIZE);
         Require(pageBytes > 0, "straddling page size");
         pageSize = static_cast<std::size_t>(pageBytes);
@@ -196,7 +166,6 @@ int main() {
         Require(mapped != nullptr && mapped != MAP_FAILED, "straddling mmap");
         mappedBase = static_cast<unsigned char*>(mapped);
         Require(mprotect(mappedBase, pageSize, PROT_NONE) == 0, "straddling mprotect");
-#endif
         unsigned char* readablePage = mappedBase + pageSize;
         constexpr std::int32_t expectedAlgorithmBits = 256;
         std::memcpy(readablePage, &expectedAlgorithmBits, sizeof(expectedAlgorithmBits));
@@ -204,11 +173,7 @@ int main() {
         std::int32_t partialOut = 0x12345678;
         Rejects([&] { SSL_CIPHER_get_bits_nid_postfix(partialCipher, &partialOut); });
         Require(partialOut == 0x12345678, "partial cipher fault leaves algorithmBits unchanged");
-#ifdef _WIN32
-        VirtualFree(mappedBase, 0, MEM_RELEASE);
-#else
         munmap(mappedBase, pageSize * 2);
-#endif
     }
     return 0;
 }

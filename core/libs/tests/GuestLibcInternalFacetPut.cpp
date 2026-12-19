@@ -18,11 +18,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 extern "C" {
 extern GuestLocale::Implementation* _ZSt21_sceLibcClassicLocale_nid_postfix;
@@ -49,20 +45,12 @@ int APS5_VABI TestPosixAlign(void** pointer, std::size_t, std::size_t size) {
     return *pointer ? 0 : 12;
 }
 
-#ifdef _WIN32
-HMODULE g_library = nullptr;
-#else
 void* g_library = nullptr;
-#endif
 
 template<typename TFunction>
 TFunction Export(const char* nid) {
     const std::string name = std::string(nid) + "_nid_no_patch_cut";
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(g_library, name.c_str()));
-#else
     void* address = dlsym(g_library, name.c_str());
-#endif
     Require(address != nullptr, "missing export");
     return reinterpret_cast<TFunction>(address);
 }
@@ -604,12 +592,10 @@ void CheckWideTimePutDoPut() {
     const auto* first = reinterpret_cast<const std::uint16_t*>(pattern.data());
     const GuestLocale::OutputIterator patternOut = Export<WideTimePutPatternExport>("Sc0lXhQG5Ko")(&facet, GuestLocale::OutputIterator{false, &patternStream.buffer}, &ios, g_wideFill, &time, first, first + pattern.size());
     Require(!patternOut.failed && patternStream.accepted == u"2026-11-14 09:05:07 26 中 %", "the wide pattern formats through do_put");
-#ifndef _WIN32
     Require(setenv_nid_postfix("TZ", "ABCDEFGHIJKLMNO0", 1) == 0, "set a zone with a 15-letter name");
     Require(WideDoPut(time, 'Z', '\0') == u"ABCDEFGHIJKLMNO", "do_put retries with a larger buffer when the first leaves no room for the terminator");
     Require(setenv_nid_postfix("TZ", "ABCDEFGHIJKLMNOP0", 1) == 0, "set a zone with a 16-letter name");
     Require(WideDoPut(time, 'Z', '\0').empty(), "do_put writes nothing when a zone name does not fit in the first buffer");
-#endif
 }
 
 using WideTimePutGetcatExport = std::size_t (APS5_VABI*)(GuestLocale::Facet**, const GuestLocale::Implementation* const*);
@@ -721,15 +707,8 @@ void CheckWideNumPutConstruction() {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     Require(argc == 2, "expected the libSceLibcInternal path");
-#ifdef _WIN32
-    g_library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-#else
     g_library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-#endif
     Require(g_library != nullptr, "load libSceLibcInternal");
     const std::array<void*, 10> api{
         reinterpret_cast<void*>(&TestAllocate), reinterpret_cast<void*>(&TestFree),

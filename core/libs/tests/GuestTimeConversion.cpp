@@ -2,7 +2,6 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/GuestTime.hpp"
-#include "prx/libc/include/GuestTimeZoneName.hpp"
 #include "prx/libc/include/General.hpp"
 #include "SceTypes.hpp"
 #include <array>
@@ -20,9 +19,6 @@
 #include <string>
 #include <thread>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 extern "C" {
 
@@ -305,69 +301,13 @@ static void CheckLocalRange() {
     Require(localtime_s_nid_postfix(&overflow, &scratch) == nullptr, "Unrepresentable negative local time was accepted");
 }
 
-#ifdef _WIN32
-
-struct DaylightBiasFixture {
-    long saved = *__dstbias();
-    ~DaylightBiasFixture() { *__dstbias() = saved; }
-    void Apply() const { *__dstbias() = -3600; }
-};
-
-struct ZoneOffset {
-    const char* zone;
-    std::int64_t timer;
-    long offset;
-    int isdst;
-};
-
-static void CheckPosixFormZoneOffsets() {
-    DaylightBiasFixture bias;
-    constexpr std::array<ZoneOffset, 4> expectations{{
-        {"PST8PDT", 979560000, -28800, 0},
-        {"PST8PDT", 995198400, -25200, 1},
-        {"EST5EDT", 979560000, -18000, 0},
-        {"EST5EDT", 995198400, -14400, 1},
-    }};
-    for (const ZoneOffset& expected : expectations) {
-        Require(setenv_nid_postfix("TZ", expected.zone, 1) == 0, "Could not set the POSIX-form time zone");
-        tzset_nid_postfix();
-        bias.Apply();
-        GuestTm local{};
-        Require(localtime_s_nid_postfix(&expected.timer, &local) == &local, "Local conversion in a POSIX-form zone failed");
-        if (local.tm_gmtoff != expected.offset || local.tm_isdst != expected.isdst) {
-            long hostTimezone = -1;
-            long hostDstBias = -1;
-            _get_timezone(&hostTimezone);
-            _get_dstbias(&hostDstBias);
-            std::tm hostLocal{};
-            const __time64_t hostTimer = expected.timer;
-            _localtime64_s(&hostLocal, &hostTimer);
-            std::fprintf(stderr, "%s at %lld: offset %ld daylight %d, expected %ld daylight %d (host timezone %ld dstbias %ld daylight %d)\n", expected.zone, static_cast<long long>(expected.timer), static_cast<long>(local.tm_gmtoff), local.tm_isdst, expected.offset, expected.isdst, hostTimezone, hostDstBias, hostLocal.tm_isdst);
-            std::abort();
-        }
-    }
-    Require(setenv_nid_postfix("TZ", "UTC-2", 1) == 0, "Could not restore the guest time zone");
-    tzset_nid_postfix();
-}
-#endif
 
 static void CheckRegionZones() {
-#ifdef _WIN32
-    constexpr std::array<const char*, 2> zones{"PST8PDT", "EST5EDT"};
-    constexpr std::array<std::int64_t, 11> timers{-62135553600, -12609691200, -5016340800, -5000011200, -2732356800, -2209032000, -2208988800, -2208945600, -631108800, 979560000, 995198400};
-#else
     constexpr std::array<const char*, 4> zones{"America/Los_Angeles", "Europe/Berlin", "Asia/Kolkata", "America/Argentina/Buenos_Aires"};
     constexpr std::array<std::int64_t, 9> timers{-62135553600, -12609691200, -5016340800, -5000011200, -2732356800, -2209032000, -2208988800, -2208945600, -631108800};
-#endif
-#ifdef _WIN32
-    DaylightBiasFixture bias;
-#endif
     for (const char* zone : zones) {
         Require(setenv_nid_postfix("TZ", zone, 1) == 0, "Could not set the region time zone");
         tzset_nid_postfix();
-#ifdef _WIN32
-        bias.Apply();
-#endif
         for (const std::int64_t timer : timers) {
             GuestTm local{};
             Require(localtime_s_nid_postfix(&timer, &local) == &local, "Local conversion in a region zone failed");
@@ -429,48 +369,6 @@ static void CheckGuestZone() {
 
 }
 
-#ifdef _WIN32
-static void CheckWindowsZoneNameEncoding() {
-    const std::string ansiName{"C\xe4T", 3};
-    Require(GuestTimeZoneNameToUtf8(ansiName.c_str(), 1252) == "C\xc3\xa4T", "Windows zone name was not converted from the ANSI code page to UTF-8");
-    Require(GuestTimeZoneNameToUtf8("UTC", 1252) == "UTC", "ASCII Windows zone name changed during UTF-8 conversion");
-
-    std::string previousZone;
-    const bool hadPreviousZone = CopyGuestEnvironment_nid_no_patch("TZ", previousZone);
-    if (hadPreviousZone) Require(unsetenv_nid_postfix("TZ") == 0, "Could not use the system time zone");
-    tzset_nid_postfix();
-    std::array<std::string, 2> expectedNames;
-    std::array<const char*, 2> publishedNames{};
-    for (std::size_t index = 0; index < expectedNames.size(); ++index) {
-        expectedNames[index] = GuestTimeZoneNameToUtf8(_tzname[index], CP_ACP);
-        if (index == 1 && _daylight == 0) expectedNames[index] = "   ";
-        publishedNames[index] = tzname_nid_postfix[index];
-        Require(publishedNames[index] != nullptr && std::strcmp(publishedNames[index], expectedNames[index].c_str()) == 0,
-            "tzname did not expose the Windows zone name as UTF-8");
-    }
-    constexpr std::array<std::int64_t, 4> instants{0, 172800, 946684800, 1709164800};
-    for (const auto instant : instants) {
-        GuestTm local{};
-        Require(localtime_s_nid_postfix(&instant, &local) == &local, "Windows localtime conversion failed");
-        for (std::size_t index = 0; index < expectedNames.size(); ++index)
-            Require(tzname_nid_postfix[index] == publishedNames[index] && std::strcmp(tzname_nid_postfix[index], expectedNames[index].c_str()) == 0,
-                "localtime invalidated the published tzname storage");
-        const std::size_t zoneIndex = local.tm_isdst > 0 ? 1 : 0;
-        Require(local.tm_zone == publishedNames[zoneIndex] && std::strcmp(local.tm_zone, expectedNames[zoneIndex].c_str()) == 0,
-            "localtime tm_zone did not retain the UTF-8 zone name");
-        char formatted[64]{};
-        Require(strftime_nid_postfix(formatted, sizeof(formatted), "%Z", &local) > 0, "strftime rejected a localtime result");
-        for (std::size_t index = 0; index < expectedNames.size(); ++index)
-            Require(tzname_nid_postfix[index] == publishedNames[index] && std::strcmp(tzname_nid_postfix[index], expectedNames[index].c_str()) == 0,
-                "strftime invalidated the published tzname storage");
-        Require(local.tm_zone == publishedNames[zoneIndex] && std::strcmp(local.tm_zone, expectedNames[zoneIndex].c_str()) == 0,
-            "strftime released the tm_zone of a localtime result under an unchanged zone");
-    }
-    if (hadPreviousZone) Require(setenv_nid_postfix("TZ", previousZone.c_str(), 1) == 0, "Could not restore the guest time zone");
-    else Require(unsetenv_nid_postfix("TZ") == 0, "Could not restore the guest time zone");
-    tzset_nid_postfix();
-}
-#endif
 
 static bool ZoneFieldsConsistent(const GuestTm& time, std::int64_t instant, int hour) {
     const std::int64_t localSeconds = ((instant + time.tm_gmtoff) % 86400 + 86400) % 86400;
@@ -517,26 +415,6 @@ static void CheckZoneRace() {
 
 }
 
-#ifdef _WIN32
-static void CheckRejectedZone() {
-    const std::int64_t moment = 172800;
-    const std::string oversized = "UTC-5" + std::string(40000, 'x');
-    Require(setenv_nid_postfix("TZ", oversized.c_str(), 1) == 0, "The guest environment rejected a long TZ");
-    GuestTm result{};
-    bool thrown = false;
-    try {
-        localtime_s_nid_postfix(&moment, &result);
-
-    } catch (const std::runtime_error&) {
-        thrown = true;
-    }
-    Require(thrown, "localtime accepted a TZ the host cannot hold");
-    Require(setenv_nid_postfix("TZ", "UTC-2", 1) == 0, "Could not restore the guest time zone");
-    tzset_nid_postfix();
-
-    Require(localtime_s_nid_postfix(&moment, &result) == &result && result.tm_gmtoff == 7200, "localtime did not recover after a rejected TZ");
-}
-#endif
 
 int main(int argc, char** argv) {
     const int startupErrno = errno;
@@ -661,9 +539,6 @@ int main(int argc, char** argv) {
     CheckConsoleConversions();
     CheckLocalRange();
     CheckRegionZones();
-#ifdef _WIN32
-    CheckPosixFormZoneOffsets();
-#endif
     CheckLiteralConversions();
 
     CheckConcurrent(libc_gmtime_nid_postfix, gmtime_r_nid_postfix, "Concurrent libc_gmtime returned another thread's date");
@@ -671,13 +546,7 @@ int main(int argc, char** argv) {
     CheckConcurrent(libc_localtime_nid_postfix, localtime_s_nid_postfix, "Concurrent libc_localtime returned another thread's date");
     CheckConcurrent(localtime_nid_postfix, localtime_s_nid_postfix, "Concurrent localtime returned another thread's date");
     CheckGuestZone();
-#ifdef _WIN32
-    CheckWindowsZoneNameEncoding();
-#endif
     CheckZoneRace();
-#ifdef _WIN32
-    CheckRejectedZone();
-#endif
     Require(setenv_nid_postfix("TZ", "UTC-5", 1) == 0, "Could not set the guest time zone");
     tzset_nid_postfix();
 

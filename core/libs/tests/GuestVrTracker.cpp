@@ -10,13 +10,8 @@
 #include <cstring>
 #include <stdexcept>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -61,15 +56,6 @@ public:
     std::uint8_t* data = nullptr;
 
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "guard page allocation");
-        DWORD previous = 0;
-        Require(VirtualProtect(data + size, size, PAGE_NOACCESS, &previous) != 0, "guard page protection");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "page size");
         size = static_cast<std::size_t>(pageSize);
@@ -77,15 +63,10 @@ public:
         Require(mapping != MAP_FAILED, "guard page allocation");
         data = static_cast<std::uint8_t*>(mapping);
         Require(mprotect(data + size, size, PROT_NONE) == 0, "guard page protection");
-#endif
     }
 
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, size * 2);
-#endif
     }
 
     GuardedPage(const GuardedPage&) = delete;

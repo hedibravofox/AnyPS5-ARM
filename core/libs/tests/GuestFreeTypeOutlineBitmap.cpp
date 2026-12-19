@@ -12,12 +12,8 @@
 #include <cstring>
 #include <initializer_list>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -32,29 +28,15 @@ static void Check(bool value, int line) {
 class GuardedTail {
 public:
     explicit GuardedTail(std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED);
         Require(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0);
-#endif
         Require(bytes <= page);
         data = static_cast<unsigned char*>(memory) + page - bytes;
     }
     ~GuardedTail() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     GuardedTail(const GuardedTail&) = delete;
     GuardedTail& operator=(const GuardedTail&) = delete;

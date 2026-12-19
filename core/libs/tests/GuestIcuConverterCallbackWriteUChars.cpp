@@ -9,12 +9,8 @@
 #include <cstdlib>
 #include <exception>
 #include <type_traits>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -63,31 +59,16 @@ struct Converter {
 class ReadOnlyStatus {
 public:
     explicit ReadOnlyStatus(std::int32_t value) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        status = static_cast<std::int32_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(status != nullptr, "allocate status page");
-        *status = value;
-        DWORD previous = 0;
-        Require(VirtualProtect(status, bytes, PAGE_READONLY, &previous) != 0, "protect status page");
-#else
         bytes = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         auto* page = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED, "allocate status page");
         status = static_cast<std::int32_t*>(page);
         *status = value;
         Require(mprotect(status, bytes, PROT_READ) == 0, "protect status page");
-#endif
     }
 
     ~ReadOnlyStatus() {
-#ifdef _WIN32
-        VirtualFree(status, 0, MEM_RELEASE);
-#else
         munmap(status, bytes);
-#endif
     }
 
     std::int32_t* status = nullptr;

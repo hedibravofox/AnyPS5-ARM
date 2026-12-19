@@ -66,7 +66,7 @@ def main():
             (modules / "module.prx").write_bytes(module())
             source = case / "input.elf"
             source.write_bytes(image)
-            output = case / ("output.exe" if target == "windows" else "output.out")
+            output = case / "output.out"
             result = subprocess.run([str(relinker), "--registry", *options, str(source), str(output)],
                                     capture_output=True, text=True, timeout=10)
             return result, output
@@ -80,7 +80,7 @@ def main():
                 check_output(output.read_bytes(), target, False, local, plt)
         offset, info, addend = local[0]
         conflicting, _, _ = with_second_entry((offset, info, addend + 8))
-        result, output = convert("conflicting", "windows", ["--windows"], conflicting)
+        result, output = convert("conflicting", "macos", ["--macos"], conflicting)
         assert result.returncode == 2 and "Overlapping ELF relocation targets" in result.stderr and not output.exists(), (
             result.stdout, result.stderr)
         result, output = strict_convert(relinker, work, "single", strict_fixture())

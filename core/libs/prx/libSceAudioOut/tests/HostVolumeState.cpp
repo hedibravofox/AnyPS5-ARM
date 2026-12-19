@@ -15,12 +15,8 @@ void require(bool condition, const char* message) {
 }
 
 void setEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    require(_putenv_s(name, value != nullptr ? value : "") == 0, "set the environment variable");
-#else
     if (value != nullptr) require(::setenv(name, value, 1) == 0, "set the environment variable");
     else require(::unsetenv(name) == 0, "unset the environment variable");
-#endif
 }
 
 bool refusesNaming(const char* volume, const char* flag, const char* name) {

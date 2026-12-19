@@ -11,11 +11,7 @@
 #include <source_location>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -80,16 +76,10 @@ void Run(Getter getter) {
 
 int main(int argc, char** argv) {
     Require(argc == 2);
-#ifdef _WIN32
-    const auto library = LoadLibraryExW(std::filesystem::path(argv[1]).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    Require(library != nullptr);
-    const auto getter = std::bit_cast<Getter>(GetProcAddress(library, "z8fsXF8JuL0"));
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
     Require(library != nullptr);
     const auto getter = reinterpret_cast<Getter>(dlsym(library, "z8fsXF8JuL0"));
-#endif
     Require(getter != nullptr);
     try { Run(getter); }
     catch (const std::exception& error) {

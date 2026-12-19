@@ -27,11 +27,7 @@ void Require(bool condition, const char* message) {
 }
 
 void SetIdentifyMode(const char* value) {
-#ifdef _WIN32
-    _putenv_s("ANYPS5_PAD_IDENTIFY", value);
-#else
     setenv("ANYPS5_PAD_IDENTIFY", value, 1);
-#endif
 }
 
 std::vector<Clock::time_point> pulseEdges;

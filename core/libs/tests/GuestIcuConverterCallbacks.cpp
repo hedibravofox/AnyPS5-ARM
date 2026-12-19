@@ -11,15 +11,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #undef ucnv_setFromUCallBack
 #undef ucnv_setToUCallBack
@@ -455,20 +448,12 @@ void GetterRoundTrip() {
 }
 
 void SetterHostWrite() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* page = static_cast<char*>(VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(page != nullptr, "allocate read-only callback output page");
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect callback output page");
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate read-only callback output page");
     auto* page = static_cast<char*>(mapping);
     Require(mprotect(page, pageSize, PROT_READ) == 0, "protect callback output page");
-#endif
 
     std::int32_t error = 0;
     UConverter* converter = u_getDefaultConverter_nid_postfix(&error);
@@ -552,11 +537,7 @@ void SetterHostWrite() {
     }
 
     u_releaseDefaultConverter_nid_postfix(converter);
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
 }
 
 }

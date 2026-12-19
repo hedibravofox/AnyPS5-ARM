@@ -14,12 +14,6 @@
 #include <span>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -40,22 +34,14 @@ alignas(256) constexpr std::array<std::uint32_t, 7> AddressWriterCode{0x7e000202
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        data = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, Bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         data = static_cast<std::uint32_t*>(std::aligned_alloc(Bytes, Bytes));
-#endif
         Require(data != nullptr, "cannot allocate parameters");
         std::fill_n(data, Bytes / 4, 0);
         GuestAllocations::Mutation().Add(data, Bytes, true, true, true);
     }
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         std::free(data);
-#endif
     }
     GuestBlock(const GuestBlock&) = delete;
     GuestBlock& operator=(const GuestBlock&) = delete;

@@ -9,9 +9,6 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 extern "C" {
 void* JxrRowsMake_nid_no_patch(std::uint32_t seed, std::size_t channels, std::int32_t format, std::int32_t secondary);
@@ -196,80 +193,6 @@ void TestCodingContext() {
     RequireInvalidArgument([] { ResetCodingContext_nid_postfix(nullptr); }, "null coding context");
 }
 
-#ifdef _WIN32
-class GuestPages {
-public:
-    static constexpr std::size_t Page = 0x4000;
-    static constexpr std::size_t Pages = 7;
-
-    GuestPages() {
-        Require(sceKernelAllocateDirectMemory(0, 0x7fffffffffll, Page * Pages, 0, 0, &physical) == 0, "allocate");
-        Require(sceKernelMapDirectMemory(&mapping, Page * Pages, 3, 0, physical, 0) == 0, "map");
-        Require(GuestArena::GuestArenaContains_nid_postfix(mapping, Page * Pages), "guest mapping");
-    }
-
-    ~GuestPages() {
-        Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapping), Page * Pages) == 0, "unmap");
-        Require(sceKernelReleaseDirectMemory(physical, Page * Pages) == 0, "release");
-    }
-
-    unsigned char* At(std::size_t page) const { return static_cast<unsigned char*>(mapping) + Page * page; }
-
-    void Protect(std::size_t first, std::size_t count, int protection) const {
-        Require(sceKernelMprotect(At(first), Page * count, protection) == 0, "protect");
-        if (protection != 1) return;
-        MEMORY_BASIC_INFORMATION information{};
-        Require(VirtualQuery(At(first), &information, sizeof(information)) == sizeof(information), "query");
-        Require(information.Protect == PAGE_READONLY, "read-only page");
-    }
-
-    template<typename TAction>
-    void Reject(TAction action, const char* message) const {
-        const std::vector<unsigned char> before(At(0), At(Pages));
-        RequireInvalidArgument(action, message);
-        Require(std::memcmp(At(0), before.data(), before.size()) == 0, message);
-    }
-
-private:
-    std::int64_t physical = 0;
-    void* mapping = nullptr;
-};
-
-void TestReadOnlyOutputs() {
-    const std::size_t codecBytes = JxrRowsCodecBytes_nid_no_patch();
-    Require(codecBytes <= GuestPages::Page * 3, "codec fits three pages");
-    Pair pair(50, 3, Yuv444, true);
-    GuestPages pages;
-    unsigned char* codec = pages.At(0);
-    unsigned char* secondary = pages.At(3);
-    unsigned char* context = pages.At(6);
-    std::memcpy(codec, JxrRowsCodec_nid_no_patch(pair.guest, 0), codecBytes);
-    std::memcpy(secondary, JxrRowsCodec_nid_no_patch(pair.guest, 1), codecBytes);
-    std::memcpy(context, JxrRowsContext_nid_no_patch(pair.guest), ContextBytes);
-    JxrRowsLink_nid_no_patch(codec, secondary);
-    pages.Protect(0, GuestPages::Pages, 1);
-    Require(checkImageBuffer_nid_postfix(codec, 1, 1) == JxrRowsReferenceCheck_nid_no_patch(pair.native, 1, 1),
-            "checkImageBuffer reads a read-only codec");
-    pages.Reject([&] { getTilePos_nid_postfix(codec, 0, 0); }, "getTilePos on a read-only codec");
-    pages.Reject([&] { initMRPtr_nid_postfix(codec); }, "initMRPtr on a read-only codec");
-    pages.Reject([&] { advanceMRPtr_nid_postfix(codec); }, "advanceMRPtr on a read-only codec");
-    pages.Reject([&] { swapMRPtr_nid_postfix(codec); }, "swapMRPtr on a read-only codec");
-    pages.Reject([&] { advanceOneMBRow_nid_postfix(codec); }, "advanceOneMBRow on a read-only codec");
-    pages.Reject([&] { ResetCodingContext_nid_postfix(context); }, "ResetCodingContext on a read-only context");
-    pages.Protect(0, 3, 3);
-    pages.Reject([&] { initMRPtr_nid_postfix(codec); }, "initMRPtr with a read-only alpha codec");
-    pages.Reject([&] { advanceMRPtr_nid_postfix(codec); }, "advanceMRPtr with a read-only alpha codec");
-    pages.Reject([&] { swapMRPtr_nid_postfix(codec); }, "swapMRPtr with a read-only alpha codec");
-    pages.Reject([&] { advanceOneMBRow_nid_postfix(codec); }, "advanceOneMBRow with a read-only alpha codec");
-    getTilePos_nid_postfix(codec, 0, 0);
-    pages.Protect(3, 4, 3);
-    initMRPtr_nid_postfix(codec);
-    ResetCodingContext_nid_postfix(context);
-    JxrRowsReferenceReset_nid_no_patch(pair.native);
-    Require(std::memcmp(context, JxrRowsContext_nid_no_patch(pair.native), ContextBytes) == 0,
-            "ResetCodingContext after write access is restored");
-}
-#endif
 
 } // namespace
 
@@ -278,8 +201,5 @@ int main() {
     TestTiles();
     TestRowPointers();
     TestCodingContext();
-#ifdef _WIN32
-    TestReadOnlyOutputs();
-#endif
     return 0;
 }

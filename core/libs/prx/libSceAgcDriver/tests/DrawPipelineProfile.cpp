@@ -23,11 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace AgcDriver::DriverDetail {
 
@@ -57,26 +53,15 @@ class StderrCapture {
 public:
     StderrCapture() : path(std::filesystem::temp_directory_path() / ("aps5_pipeline_profile_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt")) {
         std::fflush(stderr);
-#ifdef _WIN32
-        saved = _dup(_fileno(stderr));
-        Check(saved >= 0, "cannot save stderr");
-        Check(_wfreopen(path.wstring().c_str(), L"wb", stderr) != nullptr, "cannot redirect stderr");
-#else
         saved = dup(fileno(stderr));
         Check(saved >= 0, "cannot save stderr");
         Check(std::freopen(path.c_str(), "wb", stderr) != nullptr, "cannot redirect stderr");
-#endif
     }
 
     ~StderrCapture() {
         std::fflush(stderr);
-#ifdef _WIN32
-        _dup2(saved, _fileno(stderr));
-        _close(saved);
-#else
         dup2(saved, fileno(stderr));
         close(saved);
-#endif
         std::error_code error;
         std::filesystem::remove(path, error);
     }

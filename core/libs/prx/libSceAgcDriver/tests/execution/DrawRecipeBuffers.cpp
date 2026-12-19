@@ -12,14 +12,7 @@
 #include "DrawRecipeBorderColor_spv.h"
 #include "DrawRecipeBuffers_spv.h"
 #include "DrawRecipeData_spv.h"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -49,11 +42,6 @@ constexpr std::size_t Unit = 65536;
 class Block {
 public:
     Block() {
-#ifdef _WIN32
-        data = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(Bytes, Unit));
-        Require(data != nullptr, "cannot reserve recipe test memory");
-        GuestArena::GuestArenaCommit_nid_postfix(data, Bytes, PAGE_READWRITE, Bytes);
-#else
         void* raw = mmap(nullptr, Bytes + Unit, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(raw != MAP_FAILED, "cannot map recipe test memory");
         const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -62,19 +50,13 @@ public:
         if (aligned + Bytes != begin + Bytes + Unit) munmap(reinterpret_cast<void*>(aligned + Bytes), begin + Unit - aligned);
         data = reinterpret_cast<std::byte*>(aligned);
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(data, Bytes);
-#endif
         std::fill_n(data, Bytes, std::byte{0});
         GuestAllocations::Mutation().Add(data, Bytes, true, true, true);
     }
     ~Block() {
         GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(data, Bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(data, Bytes);
-#else
         munmap(data, Bytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, Bytes);
-#endif
     }
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;

@@ -26,11 +26,7 @@ inline int FormatLogTimestamp(char* out, std::size_t capacity, long long micros)
     return std::snprintf(out, capacity, "[+%llu.%06llu s] ", static_cast<unsigned long long>(micros / 1000000), static_cast<unsigned long long>(micros % 1000000));
 }
 
-#ifdef __MINGW_PRINTF_FORMAT
-[[gnu::format(__MINGW_PRINTF_FORMAT, 2, 3)]]
-#else
 [[gnu::format(printf, 2, 3)]]
-#endif
 inline int WriteLogLine(std::FILE* stream, const char* format, ...) {
     char small[1024];
     std::size_t prefixLength = 0;

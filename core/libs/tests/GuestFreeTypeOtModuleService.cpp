@@ -10,13 +10,9 @@
 #include <initializer_list>
 #include <limits>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -191,22 +187,11 @@ void InvalidRecords() {
     const auto nearMax = std::numeric_limits<std::uintptr_t>::max() - 7;
     RequireThrows([&] { Lookup(reinterpret_cast<GuestServiceModuleRec*>(nearMax), nullptr); });
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = static_cast<std::size_t>(info.dwPageSize);
-    auto* region = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(region != nullptr, "cannot allocate test pages");
-    DWORD previous = 0;
-    Require(VirtualProtect(region, page, PAGE_READONLY, &previous) != 0, "cannot mark readonly page");
-    Require(VirtualProtect(region + page, page, PAGE_NOACCESS, &previous) != 0, "cannot mark guard page");
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* region = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(region != MAP_FAILED, "cannot allocate test pages");
     Require(mprotect(region, page, PROT_READ) == 0, "cannot mark readonly page");
     Require(mprotect(region + page, page, PROT_NONE) == 0, "cannot mark guard page");
-#endif
     auto* guard = region + page;
     RequireThrows([&] { Lookup(reinterpret_cast<GuestServiceModuleRec*>(guard), "local"); });
     RequireThrows([&] { Lookup(reinterpret_cast<GuestServiceModuleRec*>(guard - 8), "local"); });
@@ -232,11 +217,7 @@ void InvalidRecords() {
     library.modules[0] = reinterpret_cast<GuestServiceModuleRec*>(guard);
     RequireThrows([&] { Lookup(&own.record, "local"); });
 
-#ifdef _WIN32
-    Require(VirtualFree(region, 0, MEM_RELEASE) != 0, "cannot release test pages");
-#else
     Require(munmap(region, page * 2) == 0, "cannot release test pages");
-#endif
 }
 
 }
@@ -246,15 +227,9 @@ int main(int argc, char** argv) {
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     Require(patched || std::strcmp(argv[2], "raw") == 0, "unknown library mode");
     const char* symbol = patched ? "uSNqxrARpEQ" : "ft_module_get_service_nid_postfix";
-#ifdef _WIN32
-    const auto library = LoadLibraryA(argv[1]);
-    Require(library != nullptr, "cannot load library");
-    lookupService = reinterpret_cast<decltype(lookupService)>(GetProcAddress(library, symbol));
-#else
     void* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     Require(library != nullptr, "cannot load library");
     lookupService = reinterpret_cast<decltype(lookupService)>(dlsym(library, symbol));
-#endif
     Require(lookupService != nullptr, "module service export not found");
     try {
         Search();

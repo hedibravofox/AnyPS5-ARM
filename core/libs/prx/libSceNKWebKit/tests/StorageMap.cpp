@@ -13,12 +13,8 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using NKWebKit::WebCoreAbi::CreateStorageMapImpl;
 using NKWebKit::WebCoreAbi::DerefStorageMapImpl;
@@ -128,30 +124,17 @@ template <typename T>
 class MappedObject {
 public:
     MappedObject() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size_ = ((sizeof(T) + page - 1) / page) * page;
-        base_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base_ != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size_ = ((sizeof(T) + page - 1) / page) * page;
         base_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base_ != MAP_FAILED);
-#endif
         new (base_) T{};
     }
     ~MappedObject() {
         if (!base_)
             return;
         get()->~T();
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_);
-#endif
     }
     MappedObject(const MappedObject&) = delete;
     MappedObject& operator=(const MappedObject&) = delete;
@@ -933,14 +916,8 @@ void TestRandomOperations() {
 }
 
 void SetPageProtection(void* address, std::size_t size, bool readable, bool writable) {
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    const DWORD protect = !readable ? PAGE_NOACCESS : (writable ? PAGE_READWRITE : PAGE_READONLY);
-    Require(VirtualProtect(address, size, protect, &oldProtect) != 0);
-#else
     const int prot = !readable ? PROT_NONE : (writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
     Require(mprotect(address, size, prot) == 0);
-#endif
 }
 
 struct GuardedPages {
@@ -950,21 +927,6 @@ struct GuardedPages {
     void* boundary = nullptr;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        unmapped = VirtualAlloc(nullptr, pageSize, MEM_RESERVE, PAGE_NOACCESS);
-        Require(unmapped != nullptr);
-        readOnly = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(readOnly != nullptr);
-        std::memset(readOnly, 0, pageSize);
-        SetPageProtection(readOnly, pageSize, true, false);
-        boundary = VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(boundary != nullptr);
-        std::memset(boundary, 0, pageSize * 2);
-        SetPageProtection(static_cast<std::byte*>(boundary) + pageSize, pageSize, false, false);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         unmapped = mmap(nullptr, pageSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(unmapped != MAP_FAILED);
@@ -976,19 +938,12 @@ struct GuardedPages {
         Require(boundary != MAP_FAILED);
         std::memset(boundary, 0, pageSize * 2);
         SetPageProtection(static_cast<std::byte*>(boundary) + pageSize, pageSize, false, false);
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(unmapped, 0, MEM_RELEASE);
-        VirtualFree(readOnly, 0, MEM_RELEASE);
-        VirtualFree(boundary, 0, MEM_RELEASE);
-#else
         munmap(unmapped, pageSize);
         munmap(readOnly, pageSize);
         munmap(boundary, pageSize * 2);
-#endif
     }
 };
 

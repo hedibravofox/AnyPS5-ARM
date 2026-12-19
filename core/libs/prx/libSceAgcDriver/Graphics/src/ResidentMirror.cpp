@@ -5,12 +5,10 @@
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/specifics/linux/HostMapping.hpp"
 #include <fcntl.h>
 #include <sys/types.h>
 #include <unistd.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -209,7 +207,6 @@ bool allZero(std::uint64_t begin, std::uint64_t end) {
     return true;
 }
 
-#ifndef _WIN32
 struct Mapping {
     std::uint64_t begin = 0;
     std::uint64_t end = 0;
@@ -272,20 +269,9 @@ void populatedPages(std::vector<Candidate>& maybe, const Mapping& mapping) {
     }
     close(file);
 }
-#endif
 
 std::vector<Candidate> possiblyNonzero(std::uint64_t begin, std::uint64_t end) {
     std::vector<Candidate> maybe;
-#ifdef _WIN32
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> zero;
-    GuestArena::GuestArenaKnownZero_nid_no_patch(static_cast<std::uintptr_t>(begin), static_cast<std::size_t>(end - begin), [](void* context, std::uintptr_t first, std::uintptr_t last) { static_cast<std::vector<std::pair<std::uintptr_t, std::uintptr_t>>*>(context)->emplace_back(first, last); }, &zero);
-    auto cursor = begin;
-    for (const auto& [first, last] : zero) {
-        if (first > cursor) maybe.push_back({cursor, first, true});
-        cursor = std::max<std::uint64_t>(cursor, last);
-    }
-    if (cursor < end) maybe.push_back({cursor, end, true});
-#else
     for (const auto& mapping : mappings(begin, end)) {
         int file = -1;
         std::uint64_t offset = 0;
@@ -303,21 +289,13 @@ std::vector<Candidate> possiblyNonzero(std::uint64_t begin, std::uint64_t end) {
             maybe.push_back({mapping.begin, mapping.end, mapping.readable});
         }
     }
-#endif
     return maybe;
 }
 
 }
 
 bool GuestBytesZero(std::uint64_t begin, std::uint64_t end) {
-#ifdef _WIN32
-    for (const auto& candidate : possiblyNonzero(begin, end)) {
-        if (!allZero(candidate.begin, candidate.end)) return false;
-    }
-    return true;
-#else
     return allZero(begin, end);
-#endif
 }
 
 GuestRuns GuestNonzeroBlocks(const GuestRuns& candidates) {

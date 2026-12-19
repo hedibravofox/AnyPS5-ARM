@@ -24,17 +24,7 @@
 #include <limits>
 #include <new>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -260,14 +250,8 @@ int MatchPattern(const char* pattern, const char* string, int flags) {
 
 std::size_t HostPageSize() {
     static const std::size_t size = [] {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        return info.dwPageSize != 0 ? static_cast<std::size_t>(info.dwPageSize) : static_cast<std::size_t>(4096);
-#else
         const long value = ::sysconf(_SC_PAGESIZE);
         return value > 0 ? static_cast<std::size_t>(value) : static_cast<std::size_t>(4096);
-#endif
     }();
     return size;
 }

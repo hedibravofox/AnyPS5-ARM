@@ -47,17 +47,6 @@ int main() {
     Require(fcntl_nid_postfix(file, 1) == 1);
     Require(DescriptorIsOpen_nid_no_patch(file));
     Require(close_nid_postfix(file) == 0);
-#ifdef _WIN32
-    const int advanced = open_nid_postfix(root.string().c_str(), 0x20000, 0);
-    Require(advanced >= 0);
-    Require(lseek_nid_postfix(advanced, 2, 0) == 2);
-    void* rest = fdopendir_nid_postfix(advanced);
-    Require(rest != nullptr);
-    std::map<std::string, int> remaining;
-    while (auto* entry = readdir_nid_postfix(rest)) remaining[entry->name] = entry->type;
-    Require(remaining.size() == 2 && remaining.count("sample.txt") == 1 && remaining.count("subdirectory") == 1);
-    Require(closedir_nid_postfix(rest) == 0);
-#endif
     std::filesystem::remove(root / "sample.txt");
     std::filesystem::remove(root / "subdirectory");
     std::filesystem::remove(root);

@@ -4,12 +4,10 @@
 #include <cstdlib>
 #include <stdexcept>
 
-#ifndef _WIN32
 #include <csignal>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 extern unsigned char _ZSt10adopt_lock_nid_postfix;
@@ -66,7 +64,6 @@ int main() {
     Require(_ZSt14_Raise_handler_nid_postfix == nullptr);
     Require(&__cxa_call_unexpected_nid_postfix != nullptr);
 
-#ifndef _WIN32
     const pid_t child = fork();
     Require(child >= 0);
     if (child == 0) {
@@ -76,6 +73,5 @@ int main() {
     int status = 0;
     Require(waitpid(child, &status, 0) == child);
     Require(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
-#endif
     return 0;
 }

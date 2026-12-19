@@ -13,19 +13,9 @@
 #include <stdexcept>
 #include <string_view>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -50,32 +40,17 @@ template<typename TAction> void RequireFault(TAction action, std::source_locatio
 class ReadOnlyPage {
 public:
     explicit ReadOnlyPage(const void* initial = nullptr, std::size_t size = 0) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _page = VirtualAlloc(nullptr, _size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(_page != nullptr);
-        if (initial && size > 0) std::memcpy(_page, initial, size);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(_page, _size, PAGE_READONLY, &oldProtect) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         _page = mmap(nullptr, _size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(_page != MAP_FAILED);
         if (initial && size > 0) std::memcpy(_page, initial, size);
         Require(mprotect(_page, _size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!_page) return;
-#ifdef _WIN32
-        VirtualFree(_page, 0, MEM_RELEASE);
-#else
         munmap(_page, _size);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;
@@ -196,18 +171,11 @@ void Run(Factors factors, CrtParams crtParams) {
 
 int main(int argc, char** argv) {
     Require(argc == 2);
-#ifdef _WIN32
-    const auto library = LoadLibraryExW(std::filesystem::path(argv[1]).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    Require(library != nullptr);
-    const auto factors = std::bit_cast<Factors>(GetProcAddress(library, "PcUZS7XHwHk"));
-    const auto crtParams = std::bit_cast<CrtParams>(GetProcAddress(library, "eyrIagsax0w"));
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
     Require(library != nullptr);
     const auto factors = reinterpret_cast<Factors>(dlsym(library, "PcUZS7XHwHk"));
     const auto crtParams = reinterpret_cast<CrtParams>(dlsym(library, "eyrIagsax0w"));
-#endif
     Require(factors != nullptr && crtParams != nullptr);
     bool failed = false;
     try { factors(nullptr, nullptr, nullptr); }

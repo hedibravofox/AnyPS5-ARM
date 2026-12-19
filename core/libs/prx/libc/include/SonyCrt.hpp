@@ -45,33 +45,10 @@ struct SonyHostTimeZone {
     std::int64_t daylight;
 };
 
-#ifdef _WIN32
-inline void SonyRefreshHostZone_nid_no_patch() {
-    _tzset();
-    const char* zone = std::getenv("TZ");
-    if (zone != nullptr && zone[0] != 0) {
-        int daylight = 0;
-        _get_daylight(&daylight);
-        if (daylight != 0) _dstbias = -3600;
-    }
-}
-#endif
 
 inline SonyHostTimeZone SonyHostZoneAt_nid_no_patch(std::int64_t utcTime) {
     std::tm local{};
     constexpr std::int64_t cycleSeconds = 146097LL * 86400LL;
-#ifdef _WIN32
-    constexpr std::int64_t lastHostSecond = 32535215999LL;
-    const std::int64_t cycles = utcTime >= 0 && utcTime <= lastHostSecond ? 0 : (utcTime >= 0 ? utcTime / cycleSeconds : -((-(utcTime + 1)) / cycleSeconds + 1));
-    const std::time_t t = static_cast<std::time_t>(utcTime - cycles * cycleSeconds);
-    SonyRefreshHostZone_nid_no_patch();
-    if (localtime_s(&local, &t) != 0) throw std::runtime_error(std::string(__func__) + ": no host local time for " + std::to_string(utcTime));
-    long standardBias = 0;
-    long daylightBias = 0;
-    _get_timezone(&standardBias);
-    _get_dstbias(&daylightBias);
-    return {-static_cast<std::int64_t>(standardBias), local.tm_isdst > 0 ? -static_cast<std::int64_t>(daylightBias) : 0};
-#else
     std::time_t t = static_cast<std::time_t>(utcTime);
     ::tzset();
     if (localtime_r(&t, &local) == nullptr) {
@@ -81,7 +58,6 @@ inline SonyHostTimeZone SonyHostZoneAt_nid_no_patch(std::int64_t utcTime) {
     }
     const std::int64_t daylight = local.tm_isdst > 0 ? static_cast<std::int64_t>(local.tm_gmtoff) + ::timezone : 0;
     return {static_cast<std::int64_t>(local.tm_gmtoff) - daylight, daylight};
-#endif
 }
 
 inline std::int64_t SonyHostDaylightAmount_nid_no_patch(std::int64_t utcTime) {
@@ -97,16 +73,6 @@ inline std::int64_t SonyHostDaylightAmount_nid_no_patch(std::int64_t utcTime) {
 
 template<typename TInteger>
 inline TInteger ParseInteger(const char* text, char** end, int base, TInteger (*parse)(const char*, char**, int)) {
-#ifdef _WIN32
-    if constexpr (std::is_unsigned_v<TInteger>) {
-        const int saved = errno;
-        errno = 0;
-        const TInteger value = parse(text, end, base);
-        if (errno == ERANGE) return std::numeric_limits<TInteger>::max();
-        if (errno == 0) errno = saved;
-        return value;
-    }
-#endif
 #ifdef __APPLE__
     const int saved = errno;
     char* parsedEnd = nullptr;

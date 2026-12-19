@@ -10,11 +10,7 @@
 #include "prx/libSceNet/libSceNet.hpp"
 #include "prx/libkernel/libkernel.hpp"
 #include "prx/libkernel/Socket/include/SocketPoll.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 #define Require(condition) RequireAt((condition), __LINE__)
 
@@ -40,11 +36,7 @@ static int Close(bool net, int descriptor) {
 }
 
 static char* UnreadablePage() {
-#ifdef _WIN32
-    return static_cast<char*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-#else
     return static_cast<char*>(mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-#endif
 }
 
 static void CheckDatagram(bool net) {

@@ -31,9 +31,6 @@ struct HostVolume {
 };
 
 std::vector<HostVolume> ScanSysfsVolumes(const std::filesystem::path& mountInfo, const std::filesystem::path& sysRoot);
-#ifdef _WIN32
-std::vector<HostVolume> ScanWindowsVolumes();
-#endif
 std::vector<HostVolume> ScanHostVolumes();
 std::optional<HostVolume> HostFolderVolume(std::string_view folder);
 std::vector<HostVolume> HostFolderVolumes();

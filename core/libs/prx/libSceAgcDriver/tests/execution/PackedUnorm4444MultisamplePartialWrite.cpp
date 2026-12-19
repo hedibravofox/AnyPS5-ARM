@@ -9,12 +9,6 @@
 #include "Recompiler.hpp"
 #include "Optimization/ResourceProgram.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -144,11 +138,7 @@ std::span<const std::uint32_t> DepthAsXProgram(std::array<float, 4> rgba) {
 
 struct Block {
     explicit Block(std::size_t bytes) : bytes(bytes) {
-#ifdef _WIN32
-        data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
-#endif
         Require(data != nullptr, "cannot allocate the multisampled color target");
         std::memset(data, 0, bytes);
         GuestAllocations::Mutation mutation;
@@ -159,11 +149,7 @@ struct Block {
             GuestAllocations::Mutation mutation;
             mutation.Remove(data);
         }
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         std::free(data);
-#endif
     }
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;

@@ -3,12 +3,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <thread>
 #include <atomic>
@@ -30,11 +24,7 @@ constexpr std::size_t ReservationBytes = AllocationBytes + BlockBytes * 2;
 class GuestAllocation {
 public:
     GuestAllocation() {
-#ifdef _WIN32
-        allocation = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, ReservationBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         allocation = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, ReservationBytes));
-#endif
         Require(allocation != nullptr, "host import at map: cannot allocate the guest memory");
         memory = allocation + BlockBytes;
         std::memset(memory, 0, AllocationBytes);
@@ -43,11 +33,7 @@ public:
 
     ~GuestAllocation() {
         if (registered) Unregister();
-#ifdef _WIN32
-        VirtualFree(allocation, 0, MEM_RELEASE);
-#else
         std::free(allocation);
-#endif
     }
 
     GuestAllocation(const GuestAllocation&) = delete;
@@ -104,11 +90,7 @@ bool Imported(VkDevice device, std::uint64_t address, std::size_t bytes) {
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_PIN_WAIT_MS", "2000");
-#else
         setenv("APS5_PIN_WAIT_MS", "2000", 1);
-#endif
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         GuestAllocation first;

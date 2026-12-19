@@ -17,7 +17,6 @@ void Check(bool condition, const char* message) {
     }
 }
 
-#ifndef _WIN32
 void CheckSysfsDuplicateMounts(const std::filesystem::path& base) {
     namespace fs = std::filesystem;
     const auto sys = base / "sys";
@@ -60,7 +59,6 @@ void CheckSysfsDuplicateMounts(const std::filesystem::path& base) {
     Check(volumes.size() == 1 && volumes.front().root == firstMount,
           "sysfs scan did not select the first accessible mount after a stale entry");
 }
-#endif
 
 }  // namespace
 
@@ -80,7 +78,6 @@ int main() {
     Check(!UsbStorage::HostFolderVolume((base / "file").string()).has_value(), "a regular file is mounted as a folder");
     Check(!UsbStorage::HostFolderVolume("").has_value(), "an empty path is mounted");
 
-#ifndef _WIN32
     CheckSysfsDuplicateMounts(base);
     ::unsetenv("ANYPS5_STORAGE_FOLDER");
     Check(UsbStorage::HostFolderVolumes().empty(), "a folder is mounted without ANYPS5_STORAGE_FOLDER");
@@ -89,15 +86,6 @@ int main() {
     ::setenv("ANYPS5_STORAGE_FOLDER", (base / "missing").string().c_str(), 1);
     Check(UsbStorage::HostFolderVolumes().empty(), "ANYPS5_STORAGE_FOLDER mounts a missing folder");
     ::unsetenv("ANYPS5_STORAGE_FOLDER");
-#else
-    const auto wide = base / L"caf\u00e9\u4e2d";
-    fs::create_directories(wide);
-    _wputenv_s(L"ANYPS5_STORAGE_FOLDER", wide.c_str());
-    const auto mounted = UsbStorage::HostFolderVolumes();
-    Check(mounted.size() == 1, "ANYPS5_STORAGE_FOLDER does not mount a folder with non-ASCII characters");
-    Check(mounted.size() == 1 && mounted[0].root == wide, "ANYPS5_STORAGE_FOLDER mounts a different folder than it names");
-    _wputenv_s(L"ANYPS5_STORAGE_FOLDER", L"");
-#endif
 
     fs::remove_all(base);
     if (correct) std::puts("USB host volume tests passed");

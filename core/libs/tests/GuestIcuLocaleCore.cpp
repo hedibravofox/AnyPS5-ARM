@@ -12,15 +12,8 @@
 #include <string_view>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -108,28 +101,15 @@ struct GuardedPage {
     std::size_t size = 0;
 
     GuardedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        page = static_cast<char*>(VirtualAlloc(nullptr, 3 * size, MEM_RESERVE, PAGE_NOACCESS));
-        assert(page != nullptr && VirtualAlloc(page, 2 * size, MEM_COMMIT, PAGE_READWRITE) != nullptr);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapping = mmap(nullptr, 3 * size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         assert(mapping != MAP_FAILED);
         page = static_cast<char*>(mapping);
         assert(mprotect(page + 2 * size, size, PROT_NONE) == 0);
-#endif
     }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD old = 0;
-        assert(VirtualProtect(page + size, size, PAGE_READONLY, &old) != 0);
-#else
         assert(mprotect(page + size, size, PROT_READ) == 0);
-#endif
     }
 
     char* Writable() const { return page; }

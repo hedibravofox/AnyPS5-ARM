@@ -131,11 +131,7 @@ int main(int argc, char** argv) {
         std::filesystem::remove_all(directory);
         std::filesystem::create_directories(directory);
         std::filesystem::current_path(directory);
-#ifdef _WIN32
-        Require(_putenv_s("APS5_DUMP_SHADERS", policy) == 0, "cannot enable shader capture");
-#else
         Require(setenv("APS5_DUMP_SHADERS", policy, 1) == 0, "cannot enable shader capture");
-#endif
         Run(failureOnly);
         try { AgcDriverShutdown_nid_postfix(); } catch (const std::exception&) {}
         std::filesystem::current_path(directory.parent_path());

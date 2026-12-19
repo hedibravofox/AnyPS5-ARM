@@ -3,12 +3,8 @@
 
 #include "prx/libkernel/Socket/include/SocketPoll.hpp"
 #include "prx/libkernel/include/Api.hpp"
-#ifdef _WIN32
-#include <winsock2.h>
-#else
 #include <cerrno>
 #include <sys/socket.h>
-#endif
 
 #include <atomic>
 #include <cstddef>
@@ -26,25 +22,13 @@ inline constexpr int GuestReceiveTimeout = 0x1006;
 inline constexpr int FakeDescriptor = 0x3f00;
 
 inline constexpr int HostWouldBlockCode =
-#ifdef _WIN32
-    WSAEWOULDBLOCK;
-#else
     EAGAIN;
-#endif
 
 inline constexpr int HostInterruptedCode =
-#ifdef _WIN32
-    WSAEINTR;
-#else
     EINTR;
-#endif
 
 inline constexpr int HostBadDescriptorCode =
-#ifdef _WIN32
-    WSAEBADF;
-#else
     EBADF;
-#endif
 
 struct GuestTimeval {
     std::int64_t seconds;
@@ -91,20 +75,11 @@ inline int FakeTransfer(KernelSocketPoll::NativeOwner* owner, bool send, void* b
     ++fake.calls;
     if (send) ++fake.sendCalls;
     if (const int error = fake.failNext.exchange(0)) {
-#ifdef _WIN32
-        WSASetLastError(error);
-#else
         errno = error;
-#endif
         return -1;
     }
-#ifdef _WIN32
-    return send ? ::send(static_cast<SOCKET>(fake.native), static_cast<const char*>(buffer), length, 0)
-                : ::recv(static_cast<SOCKET>(fake.native), static_cast<char*>(buffer), length, 0);
-#else
     return static_cast<int>(send ? ::send(static_cast<int>(fake.native), buffer, static_cast<std::size_t>(length), MSG_NOSIGNAL)
                                  : ::recv(static_cast<int>(fake.native), buffer, static_cast<std::size_t>(length), 0));
-#endif
 }
 
 inline std::shared_ptr<FakeSocket> InstallFake(int backingFd) {

@@ -12,12 +12,8 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 alignas(16) std::array<std::byte, 0x40> process{};
@@ -92,15 +88,6 @@ void RequireSecondRegistrationRefused() {
 void RequireEarlyTerminatorSkipsUnreadableMiddle() {
     std::size_t page = 0;
     char* memory = nullptr;
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    page = info.dwPageSize;
-    memory = static_cast<char*>(VirtualAlloc(nullptr, page * 3, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const auto pageSize = sysconf(_SC_PAGESIZE);
     Require(pageSize > 0);
     page = static_cast<std::size_t>(pageSize);
@@ -108,16 +95,11 @@ void RequireEarlyTerminatorSkipsUnreadableMiddle() {
     Require(mapping != MAP_FAILED);
     memory = static_cast<char*>(mapping);
     Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
     memory[page - 2] = 'a';
     memory[page - 1] = '\0';
     memory[3 * page - 1] = 'x';
     sceCoredumpDebugTextOut(memory + page - 2, static_cast<int>(2 * page + 2));
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(memory, page * 3) == 0);
-#endif
 }
 }
 

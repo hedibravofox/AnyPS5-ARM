@@ -13,11 +13,7 @@ namespace {
 void Require(bool value) { if (!value) std::abort(); }
 
 void SetLanguage(const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s("ANYPS5_LANGUAGE", value != nullptr ? value : "") == 0);
-#else
     Require((value != nullptr ? ::setenv("ANYPS5_LANGUAGE", value, 1) : ::unsetenv("ANYPS5_LANGUAGE")) == 0);
-#endif
 }
 
 int Language() {

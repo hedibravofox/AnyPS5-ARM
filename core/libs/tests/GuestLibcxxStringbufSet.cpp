@@ -206,20 +206,11 @@ public:
     static constexpr std::size_t Size = 0x4000;
 
     Pages() {
-#ifdef _WIN32
-        data = static_cast<char*>(VirtualAlloc(nullptr, Size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr);
-#else
         data = static_cast<char*>(mmap(nullptr, Size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(data != MAP_FAILED);
-#endif
     }
     ~Pages() {
-#ifdef _WIN32
-        Require(VirtualFree(data, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(data, Size * 2) == 0);
-#endif
     }
     Pages(const Pages&) = delete;
     Pages& operator=(const Pages&) = delete;
@@ -227,21 +218,11 @@ public:
     char* Data() { return data; }
 
     void MakeFirstReadOnly() {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(data, Size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, Size, PROT_READ) == 0);
-#endif
     }
 
     void MakeSecondInaccessible() {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(data + Size, Size, PAGE_NOACCESS, &previous) != 0);
-#else
         Require(mprotect(data + Size, Size, PROT_NONE) == 0);
-#endif
     }
 
 private:

@@ -8,12 +8,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
-#ifdef _WIN32
-#include "prx/libc/include/WindowsFormatting.hpp"
-#include <process.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 constexpr int priorityMask = 0x07;
@@ -39,11 +34,7 @@ void Emit(int priority, const std::string& message) {
     std::fprintf(stderr, "[syslog:%d] ", priority);
     if (identity) std::fputs(identity, stderr);
     if (logOptions & logPid) {
-#ifdef _WIN32
-        std::fprintf(stderr, "[%d]", ::_getpid());
-#else
         std::fprintf(stderr, "[%d]", static_cast<int>(::getpid()));
-#endif
     }
     if (identity) std::fputs(": ", stderr);
     const std::size_t visibleLength = std::strlen(message.c_str());
@@ -75,11 +66,6 @@ std::string ExpandErrorText(const char* format, int error) {
 }
 
 std::string Format(const char* format, VaList* args) {
-#ifdef _WIN32
-    std::string buffer;
-    LibcDetail::FormatWindows(nullptr, 0, format, args, &buffer);
-    return buffer;
-#else
     const int size = vsnprintf_nid_postfix(nullptr, 0, format, args);
     if (size <= 0) return {};
     std::string buffer(static_cast<std::size_t>(size) + 1, '\0');
@@ -87,7 +73,6 @@ std::string Format(const char* format, VaList* args) {
 
     buffer.resize(static_cast<std::size_t>(size));
     return buffer;
-#endif
 }
 }
 
@@ -137,19 +122,10 @@ void APS5_VABI vsyslog_nid_postfix(int priority, const char* format, VaList* arg
 }
 
 void APS5_VABI syslog_nid_postfix(int priority, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     vsyslog_nid_postfix(priority, format, reinterpret_cast<VaList*>(args));
 
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
 }
 }

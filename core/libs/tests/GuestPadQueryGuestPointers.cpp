@@ -3,12 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition) { if (!condition) std::abort(); }
 
@@ -59,19 +55,11 @@ int main() {
     Require(scePadParseUniqueDataLeonardo(12345, localData, unwritableLeonardoUniqueData) == PAD_ERROR_INVALID_ARG);
     Require(errno == 71);
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY);
-    Require(page != nullptr);
-#else
     const long size = sysconf(_SC_PAGESIZE);
     Require(size > 0);
     const std::size_t pageSize = static_cast<std::size_t>(size);
     void* page = mmap(nullptr, pageSize, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     Require(scePadGetDeviceId(12345, static_cast<std::int32_t*>(page)) == PAD_ERROR_INVALID_ARG);
     Require(scePadControllerUpdateIsUpdateNeeded2(12345, nullptr, static_cast<std::uint16_t*>(page)) == PAD_ERROR_INVALID_ARG);
     Require(errno == 71);
@@ -111,9 +99,5 @@ int main() {
     Require(scePadGetSphereRadius(12345, reinterpret_cast<float*>(0x10)) == PAD_ERROR_INVALID_ARG);
     Require(scePadGetBluetoothAddress(12345, reinterpret_cast<std::uint64_t*>(0x10)) == PAD_ERROR_INVALID_ARG);
     Require(scePadClose_nid_postfix(special) == PAD_OK);
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, static_cast<std::size_t>(size)) == 0);
-#endif
 }

@@ -1,12 +1,8 @@
 #include "prx/libc/include/CallTrace.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "tests/CommandLineArgument.hpp"
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <unistd.h>
-#endif
 #include <atomic>
 #include <csignal>
 #include <cstdarg>
@@ -47,23 +43,14 @@ static double APS5_VABI Mixed(int a, double b, const char* c, float d, std::uint
 }
 
 static double APS5_VABI Variadic(int count, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, count);
-#else
     std::va_list arguments;
     va_start(arguments, count);
-#endif
     double sum = 0;
     for (int index = 0; index < count; ++index) {
         sum += static_cast<double>(__builtin_va_arg(arguments, std::uint64_t)) * (index + 1);
         sum += __builtin_va_arg(arguments, double) * (index + 1);
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(arguments);
-#else
     va_end(arguments);
-#endif
     return sum;
 }
 
@@ -76,23 +63,13 @@ static std::uint64_t APS5_VABI Unlabeled(std::uint64_t value) {
 }
 
 static std::uint64_t CurrentThread() {
-#ifdef _WIN32
-    return GetCurrentThreadId();
-#else
     return static_cast<std::uint64_t>(gettid());
-#endif
 }
 
 static const void* ImageOf(const void* address) {
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION memory{};
-    if (VirtualQuery(address, &memory, sizeof(memory)) != sizeof(memory)) return nullptr;
-    return memory.AllocationBase;
-#else
     Dl_info info{};
     if (dladdr(address, &info) == 0) return nullptr;
     return info.dli_fbase;
-#endif
 }
 
 template <typename TFunction>
@@ -101,21 +78,12 @@ static TFunction* Traced(TFunction* function, const char* name, const char* libr
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    Require(_putenv_s("APS5_TRACE_CALLS", "libTraced,libOther.prx") == 0);
-#else
     Require(setenv("APS5_TRACE_CALLS", "libTraced,libOther.prx", 1) == 0);
-#endif
     if (argc > 1 && (std::strcmp(argv[1], "abort") == 0 || std::strcmp(argv[1], "abort-race") == 0)) {
-#ifndef _WIN32
         Require(std::signal(SIGABRT, [](int) { _exit(3); }) != SIG_ERR);
-#endif
         const auto first = Traced(&Integers, "Integers", "libTraced.prx");
         const auto second = Traced(&Blocks, "Blocks", "libOther.prx");
         Require(first(1, 2, 3, 4, 5, 6, 7, 8) == 204 && second(7).words[3] == 10);
-#ifdef _WIN32
-        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#else
         std::atomic<bool> locked{false};
         std::thread([&locked] {
             flockfile(stderr);
@@ -133,7 +101,6 @@ int main(int argc, char** argv) {
             }).detach();
             go.store(true);
         }
-#endif
         std::abort();
     }
     CallTraceEntry entries[16];
@@ -233,11 +200,7 @@ int main(int argc, char** argv) {
 
     Require(Traced(&Unlabeled, "Unlabeled", "") == &Unlabeled);
     const auto executable = ArgumentPath(argv, 0).filename().string();
-#ifdef _WIN32
-    Require(_putenv_s("APS5_TRACE_CALLS", executable.c_str()) == 0);
-#else
     Require(setenv("APS5_TRACE_CALLS", executable.c_str(), 1) == 0);
-#endif
     const auto unlabeled = Traced(&Unlabeled, "Unlabeled", "");
     Require(unlabeled != &Unlabeled && unlabeled(39) == 42);
     const auto tracedCount = CopyCallCounts_nid_no_patch(counts, 8, &total);

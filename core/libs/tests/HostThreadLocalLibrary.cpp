@@ -16,11 +16,7 @@ struct First {};
 struct Second {};
 }
 
-#ifdef _WIN32
-#define TEST_EXPORT __declspec(dllexport)
-#else
 #define TEST_EXPORT
-#endif
 
 extern "C" TEST_EXPORT void TouchHostThreadLocal() {
     auto& first = HostThreadLocal<Value, First>();

@@ -4,12 +4,6 @@
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -53,18 +47,8 @@ public:
 };
 
 void CreateSizedFile(const std::filesystem::path& path, std::uintmax_t bytes) {
-#ifdef _WIN32
-    const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Require(file != INVALID_HANDLE_VALUE, "cannot create sized file");
-    LARGE_INTEGER size{};
-    size.QuadPart = static_cast<LONGLONG>(bytes);
-    const bool sized = SetFilePointerEx(file, size, nullptr, FILE_BEGIN) && SetEndOfFile(file);
-    CloseHandle(file);
-    Require(sized, "cannot size file");
-#else
     Require(std::ofstream(path, std::ios::binary).good(), "cannot create sized file");
     std::filesystem::resize_file(path, bytes);
-#endif
 }
 
 void CheckRoundTrip() {

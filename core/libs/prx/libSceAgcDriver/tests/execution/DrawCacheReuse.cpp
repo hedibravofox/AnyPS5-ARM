@@ -524,11 +524,7 @@ void GraphicsRequestDumps(std::string_view mode) {
         if (mode == "--dump-filtered") {
             std::ostringstream address;
             address << std::hex << reinterpret_cast<std::uintptr_t>(PixelCode.data());
-#ifdef _WIN32
-            Require(_putenv_s("APS5_DUMP_SHADERS", address.str().c_str()) == 0, "cannot select the pixel shader");
-#else
             Require(setenv("APS5_DUMP_SHADERS", address.str().c_str(), 1) == 0, "cannot select the pixel shader");
-#endif
         }
         Registered(TriangleVertexHeader, TriangleVertexCode.data(), sizeof(TriangleVertexCode), 2);
         Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
@@ -601,11 +597,7 @@ void FullVertexPushDataLeavesRoomForTheFragment(bool libraries) {
 }
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    _putenv_s("APS5_NO_GPU_UNFOLDED_INDIRECT", "1");
-#else
     setenv("APS5_NO_GPU_UNFOLDED_INDIRECT", "1", 1);
-#endif
     try {
         SightingsKeepCollidingKeys();
         bool libraries = false;

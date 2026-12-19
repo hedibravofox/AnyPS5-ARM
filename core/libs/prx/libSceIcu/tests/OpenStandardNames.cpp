@@ -21,13 +21,8 @@
 #include <string>
 #include <type_traits>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static_assert(std::is_same_v<decltype(&ucnv_openStandardNames_nid_postfix),
                              UEnumeration* (APS5_VABI*)(const char*, const char*, std::int32_t*)>);
@@ -80,27 +75,15 @@ void Require(bool value, std::source_location location = std::source_location::c
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        data = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         size = static_cast<std::size_t>(pageSize);
         data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != MAP_FAILED);
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, size);
-#endif
     }
 
     std::int32_t* Status(std::int32_t value) {
@@ -109,12 +92,7 @@ public:
     }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(data, size, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, size, PROT_READ) == 0);
-#endif
     }
 
 private:

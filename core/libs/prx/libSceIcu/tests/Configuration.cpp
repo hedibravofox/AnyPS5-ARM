@@ -14,15 +14,8 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -216,29 +209,16 @@ void TimeZoneDirectory() {
 }
 
 char* GuardPages(std::size_t& pageSize) {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    pageSize = info.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, 3 * pageSize, MEM_RESERVE, PAGE_NOACCESS));
-    Require(pages != nullptr && VirtualAlloc(pages, 2 * pageSize, MEM_COMMIT, PAGE_READWRITE) != nullptr);
-#else
     pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapping = mmap(nullptr, 3 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED);
     auto* pages = static_cast<char*>(mapping);
     Require(mprotect(pages + 2 * pageSize, pageSize, PROT_NONE) == 0);
-#endif
     return pages;
 }
 
 void MakeReadOnly(char* page, std::size_t pageSize) {
-#ifdef _WIN32
-    DWORD old = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &old) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
 }
 
 void GuestPointers() {

@@ -18,25 +18,11 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <winioctl.h>
-#include <fcntl.h>
-#include <io.h>
-using AllocateFunction = PVOID (WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
-using MapFunction = PVOID (WINAPI*)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
-static int MakePipe(int* ends) { return ::_pipe(ends, 64, _O_BINARY); }
-static int ClosePipe(int end) { return ::_close(end); }
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 static int MakePipe(int* ends) { return ::pipe(ends); }
 static int ClosePipe(int end) { return ::close(end); }
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -130,34 +116,6 @@ static void ConcurrentRecords(const std::filesystem::path& path) {
     }
     for (const auto count : seen) Require(count == 1);
     Require(sceKernelLseek(descriptors[0], 0, SEEK_CUR) == static_cast<std::int64_t>(bytes.size()));
-#ifdef _WIN32
-    std::array<std::thread, Workers> positioned;
-    for (std::size_t worker = 0; worker < Workers; ++worker) {
-        positioned[worker] = std::thread([&, worker] {
-            std::array<std::uint16_t, Parts> record{};
-            std::array<KernelIovec, Parts> pieces;
-            for (std::size_t part = 0; part < Parts; ++part) pieces[part] = {&record[part], sizeof(record[part])};
-            start.arrive_and_wait();
-            for (std::size_t iteration = 0; iteration < Records; ++iteration) {
-                std::int64_t transferred;
-                if (worker % 2 == 0) {
-                    record.fill(static_cast<std::uint16_t>(0x8000 + worker * Records + iteration));
-                    transferred = worker == 0 ? sceKernelPwritev(descriptors[worker], pieces.data(), static_cast<int>(pieces.size()), 0)
-                                              : pwritev_nid_postfix(descriptors[worker], pieces.data(), static_cast<int>(pieces.size()), 0);
-
-                } else {
-                    transferred = worker == 1 ? sceKernelPreadv(descriptors[worker], pieces.data(), static_cast<int>(pieces.size()), 0)
-                                              : preadv_nid_postfix(descriptors[worker], pieces.data(), static_cast<int>(pieces.size()), 0);
-
-                    for (const auto label : record) Require(label == record[0]);
-                }
-                Require(transferred == RecordBytes);
-            }
-        });
-    }
-    for (auto& transfer : positioned) transfer.join();
-    Require(sceKernelLseek(descriptors[0], 0, SEEK_CUR) == static_cast<std::int64_t>(bytes.size()));
-#endif
     for (const auto descriptor : descriptors) Require(sceKernelClose(descriptor) == 0);
 }
 
@@ -168,20 +126,6 @@ static void LargeTransfers(const std::filesystem::path& root) {
     constexpr std::size_t Gib = std::size_t{1} << 30;
     constexpr auto Length = static_cast<std::int64_t>(Span - Slot);
     constexpr auto Moved = static_cast<std::int64_t>(Gib);
-#ifdef _WIN32
-    const auto kernelBase = ::GetModuleHandleW(L"KernelBase.dll");
-    const auto allocate = reinterpret_cast<AllocateFunction>(::GetProcAddress(kernelBase, "VirtualAlloc2"));
-    const auto map = reinterpret_cast<MapFunction>(::GetProcAddress(kernelBase, "MapViewOfFile3"));
-    Require(allocate != nullptr && map != nullptr);
-    const HANDLE memory = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, static_cast<DWORD>(Slot), nullptr);
-    Require(memory != nullptr);
-    auto* const region = static_cast<char*>(allocate(::GetCurrentProcess(), nullptr, Wide + Gib, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0));
-    Require(region != nullptr);
-    for (std::size_t offset = 0; offset < Wide; offset += Slot) {
-        Require(::VirtualFree(region + offset, Slot, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER));
-        Require(map(memory, ::GetCurrentProcess(), region + offset, 0, Slot, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0) == region + offset);
-    }
-#else
     const auto backing = root / "large-buffer.bin";
     const int memory = ::open(backing.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
     Require(memory >= 0 && ::ftruncate(memory, static_cast<off_t>(Slot)) == 0);
@@ -190,14 +134,9 @@ static void LargeTransfers(const std::filesystem::path& root) {
     for (std::size_t offset = 0; offset < Wide; offset += Slot) {
         Require(::mmap(region + offset, Slot, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, memory, 0) == region + offset);
     }
-#endif
     const auto path = (root / "large.bin").string();
     const int file = sceKernelOpen(path.c_str(), SCE_KERNEL_O_RDWR | SCE_KERNEL_O_CREAT | SCE_KERNEL_O_TRUNC, 0644);
     Require(file >= 0);
-#ifdef _WIN32
-    DWORD returned = 0;
-    Require(::DeviceIoControl(reinterpret_cast<HANDLE>(::_get_osfhandle(file)), FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr));
-#endif
     Require(sceKernelFtruncate(file, Length) == 0);
     Require(sceKernelPwrite(file, "abcdefghijklmnop", 16, Gib - 8) == 16);
     Require(sceKernelPwrite(file, "ABCDEFGHIJKLMNOP", 16, 2 * Gib - 8) == 16);
@@ -287,12 +226,7 @@ static void LargeTransfers(const std::filesystem::path& root) {
     Require(sceKernelFtruncate(appender, 0) == 0);
     Require(sceKernelClose(appender) == 0);
 
-#ifdef _WIN32
-    for (std::size_t offset = 0; offset < Wide; offset += Slot) Require(::UnmapViewOfFile(region + offset));
-    Require(::VirtualFree(region + Wide, 0, MEM_RELEASE) && ::CloseHandle(memory));
-#else
     Require(::munmap(region, Wide + Gib) == 0 && ::close(memory) == 0);
-#endif
 }
 
 int main() {
@@ -486,11 +420,9 @@ int main() {
     Require(sceKernelPwritev(ends[1], message, 1, -1) == ErrorEspipe);
     Require(preadv_nid_postfix(ends[0], reads, 2, -1) == -1 && *__error_nid_postfix() == 29);
     Require(pwritev_nid_postfix(ends[1], message, 1, -1) == -1 && *__error_nid_postfix() == 29);
-#ifndef _WIN32
     Require(::fcntl(ends[0], F_SETFL, ::fcntl(ends[0], F_GETFL) | O_NONBLOCK) == 0);
     Require(sceKernelReadv(ends[0], reads, 2) == ErrorEagain);
     Require(readv_nid_postfix(ends[0], reads, 2) == -1 && *__error_nid_postfix() == 35);
-#endif
     Require(ClosePipe(ends[0]) == 0 && ClosePipe(ends[1]) == 0);
 
     const int queue = kqueue_nid_postfix();

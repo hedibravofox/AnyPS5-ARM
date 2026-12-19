@@ -7,8 +7,7 @@ import tempfile
 from test_guest_intel_trampolines import main_fixture
 
 
-MODES = ([], ["--windows"], ["--to-intel"], ["--windows", "--to-intel"],
-         ["--macos"], ["--macos", "--to-rosetta"])
+MODES = ([], ["--to-intel"], ["--macos"], ["--macos", "--to-rosetta"])
 
 
 def identification_cases(relinker, directory):
@@ -40,11 +39,7 @@ def identification_cases(relinker, directory):
                 assert not output.exists() and not registry.exists(), (mode, name, "output written for unsupported ELF identification")
             else:
                 assert result.returncode == 0 and registry.is_file(), (mode, name, result)
-                magic = b"\x7fELF"
-                if "--windows" in flags:
-                    magic = b"MZ"
-                elif "--macos" in flags:
-                    magic = b"\xcf\xfa\xed\xfe"
+                magic = b"\xcf\xfa\xed\xfe" if "--macos" in flags else b"\x7fELF"
                 assert output.read_bytes().startswith(magic), (mode, name)
 
 
@@ -104,11 +99,7 @@ def object_type_cases(relinker, directory):
                     assert not output.exists() and not registry.exists(), (case.name, "output written")
                 else:
                     assert result.returncode == 0 and registry.is_file(), (case.name, result)
-                    magic = b"\x7fELF"
-                    if "--windows" in flags:
-                        magic = b"MZ"
-                    elif "--macos" in flags:
-                        magic = b"\xcf\xfa\xed\xfe"
+                    magic = b"\xcf\xfa\xed\xfe" if "--macos" in flags else b"\x7fELF"
                     assert output.read_bytes().startswith(magic), (case.name, "wrong output format")
 
 

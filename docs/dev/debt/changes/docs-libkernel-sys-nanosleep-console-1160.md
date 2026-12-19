@@ -1,8 +1,6 @@
 # libkernel
 
-## change [Sleeps shorter than 50 us on Windows]
-
-- [Sleeps shorter than 50 us on Windows](../../../core/libs/prx/libkernel/Time/TimedWait.cpp) (libkernel) - on a firmware 11.60 payload process `nanosleep`, `sceKernelNanosleep` and `usleep(1)` never woke early and overshot by ~100 us (1 ns and 1 us: median 107 to 110 us; 100 us: 206 to 210 us). Here it never returns early: the thread spins to the deadline, exact to under a microsecond but keeping a core busy. Once a thread has issued such sleeps back to back for 1 ms (each starting sooner after the previous one ended than its own length), the next ones block on its high-resolution timer, which frees the core and stretches each to the host timer period (about 0.5 ms on Windows 11, 1 ms or more without a high-resolution timer), until the thread stays awake for at least the length of a request. A polling loop so reacts up to one timer period late after 1 ms of finding no work. These sleeps are not ended by GPU or flip completions. Linux and macOS pass the request to the host `nanosleep`
+## remove [Sleeps shorter than 50 us on Windows]
 
 # libkernel_sys
 

@@ -35,7 +35,7 @@ struct ParsedParam {
     std::string text;
 };
 
-#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
 inline bool ReadGuest(void* destination, const void* source, std::size_t bytes) {
     const int savedErrno = errno;
     bool read = false;

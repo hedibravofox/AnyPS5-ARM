@@ -16,14 +16,7 @@
 #include "Optimization/ResourceProgram.hpp"
 #include "DepthFastClearHarness.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -139,14 +132,6 @@ std::span<const std::uint32_t> Program(const Color& color, std::uint32_t exportF
 
 struct Block {
     explicit Block(std::size_t bytes) : bytes(bytes), watched(AgcDriver::GuestMemory::WriteWatched()) {
-#ifdef _WIN32
-        if (watched) {
-            data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes));
-            GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-        } else {
-            data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         if (watched) {
             void* raw = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(raw != MAP_FAILED, "cannot map the color target");
@@ -159,7 +144,6 @@ struct Block {
         } else {
             data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
         }
-#endif
         Require(data != nullptr, "cannot allocate the color target");
         Require(!watched || AgcDriver::GuestMemory::Watched(Address(), bytes), "the color target is not write-watched");
         GuestAllocations::Mutation mutation;
@@ -171,21 +155,12 @@ struct Block {
             GuestAllocations::Mutation mutation;
             mutation.Remove(data);
         }
-#ifdef _WIN32
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-        } else {
-            VirtualFree(data, 0, MEM_RELEASE);
-        }
-#else
         if (watched) {
             munmap(data, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         } else {
             std::free(data);
         }
-#endif
     }
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;
@@ -1066,7 +1041,6 @@ void DccRefillTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSampl
             AgcDriver::Graphics::ClearCachedTextures(device.Device());
         }
     } clearTargets{device};
-#ifndef _WIN32
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
     const auto decided = AgcDriver::Graphics::PrepareImportWatch(context);
     struct Restore {
@@ -1074,7 +1048,6 @@ void DccRefillTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSampl
         AgcDriver::Graphics::ImportWatch decided;
         ~Restore() { AgcDriver::Graphics::SetImportWatch(context, decided); }
     } restore{context, decided};
-#endif
     const auto fill = [](const Block& block, std::size_t bytes, std::uint32_t pattern) {
         for (std::size_t offset = 0; offset + sizeof(pattern) <= bytes; offset += sizeof(pattern)) std::memcpy(block.data + offset, &pattern, sizeof(pattern));
         AgcDriver::Graphics::NoteColorMetadataFill(block.Address(), bytes, pattern);
@@ -1088,11 +1061,7 @@ void DccRefillTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSampl
                     if (mode == 4 && !cmasked) continue;
                     if (code == 0x20u && (mode == 2 || mode == 3 || mode == 4)) continue;
                     const auto refill = code * 0x01010101u;
-#ifdef _WIN32
-                    if (mode == 6) continue;
-#else
                     AgcDriver::Graphics::SetImportWatch(context, mode == 5 ? AgcDriver::Graphics::ImportWatch::Watch : mode == 6 ? AgcDriver::Graphics::ImportWatch::Unwatch : decided);
-#endif
                     blocks.push_back(std::make_unique<Block>(layout.Bytes() * samples));
                     auto& source = *blocks.back();
                     std::memset(source.data, 0, source.bytes);
@@ -1134,12 +1103,7 @@ void DccRefillTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSampl
                         record(metadata, dccBytes, refill);
                         if (cmask != nullptr) record(*cmask, target.cmaskBytes, 0xccccccccu);
                         const bool unwatched = !AgcDriver::GuestMemory::Watched(metadata.Address(), dccBytes) || (cmask != nullptr && !AgcDriver::GuestMemory::Watched(cmask->Address(), target.cmaskBytes));
-#ifdef _WIN32
-                        if (unwatched) expected = "requires watched guest memory";
-                        rewatchable = unwatched;
-#else
                         Require(unwatched == (mode == 6), "a GPU fill of multisampled DCC metadata did not take the write-watch mode of its host import");
-#endif
                     } else if (mode == 2) {
                         fill(metadata, dccBytes / 2u, 0xc0c0c0c0u);
                         expected = "writes to a resident multisampled DCC";
@@ -1192,11 +1156,6 @@ void DccRefillTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSampl
 }
 
 void DccReplacementTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSamples) {
-#ifdef _WIN32
-    static_cast<void>(device);
-    static_cast<void>(selectedSamples);
-    return;
-#else
     const ColorTargetLayout layout(Width, Height, ColorTileMode::RenderTarget, 8);
     std::vector<std::unique_ptr<Block>> blocks;
     struct ClearTargets {
@@ -1274,7 +1233,6 @@ void DccReplacementTests(AgcDriver::VulkanDevice& device, std::uint32_t selected
             programCount = 0;
         }
     }
-#endif
 }
 
 void DccImportWindowTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSamples) {
@@ -1361,11 +1319,7 @@ void MutateDccDuringCopy() {
 void DccUnwatchTests(AgcDriver::VulkanDevice& device) {
     Require(AgcDriver::GuestMemory::WriteWatched(), "color unwatch test requires the guest write watch");
     const ColorTargetLayout layout(Width, Height, ColorTileMode::RenderTarget, 8);
-#ifdef _WIN32
-    constexpr auto modeCount = 11u;
-#else
     constexpr auto modeCount = 10u;
-#endif
     for (auto mode = 0u; mode < modeCount; ++mode) {
         const auto samples = mode >= 7u ? 8u : 4u;
         Block source(layout.Bytes() * samples);
@@ -1628,7 +1582,6 @@ void ResolvePublicationOrderTests(AgcDriver::VulkanDevice& device) {
     cleanup.Finish();
 }
 
-#ifndef _WIN32
 const char* DccComparedImportTests(AgcDriver::VulkanDevice& device, std::uint32_t selectedSamples) {
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
     if (context.hostImportAlignment == 0) return "skipped, the device imports no host memory, so no multisampled DCC plane lies in a compared host import";
@@ -1790,7 +1743,6 @@ const char* DccComparedImportTests(AgcDriver::VulkanDevice& device, std::uint32_
     }
     return nullptr;
 }
-#endif
 
 int main(int argc, char** argv) {
     try {
@@ -1860,10 +1812,6 @@ int main(int argc, char** argv) {
         if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "--dcc-compared-import") {
             const auto samples = argc == 2 ? 0u : std::string_view(argv[2]) == "2" ? 2u : std::string_view(argv[2]) == "4" ? 4u : std::string_view(argv[2]) == "8" ? 8u : 0u;
             Require(argc == 2 || samples != 0, "unknown DCC test sample count");
-#ifdef _WIN32
-            std::puts("skipped, Linux comparison mode only: Windows host imports settle on a second queue or keep their write watch");
-            return VulkanTestSkipped;
-#else
             const char* skipped = nullptr;
             try {
                 skipped = DccComparedImportTests(*device, samples);
@@ -1878,7 +1826,6 @@ int main(int argc, char** argv) {
             }
             std::cout << "Multisampled DCC compared host import tests passed\n";
             return 0;
-#endif
         }
         if (argc == 2) {
             const std::string_view arg(argv[1]);

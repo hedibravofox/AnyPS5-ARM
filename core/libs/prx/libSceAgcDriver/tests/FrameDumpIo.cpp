@@ -8,12 +8,7 @@
 #include <filesystem>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -25,30 +20,17 @@ void Check(bool condition, const char* message) {
 }
 
 void Close(int descriptor) {
-#ifdef _WIN32
-    _close(descriptor);
-#else
     close(descriptor);
-#endif
 }
 
 int Read(int descriptor, void* bytes, unsigned count) {
-#ifdef _WIN32
-    return _read(descriptor, bytes, count);
-#else
     return static_cast<int>(read(descriptor, bytes, count));
-#endif
 }
 
 std::FILE* Pipe(int& reader) {
     int descriptors[2];
-#ifdef _WIN32
-    Check(_pipe(descriptors, 4096, _O_BINARY) == 0, "cannot create test pipe");
-    auto* file = _fdopen(descriptors[1], "wb");
-#else
     Check(pipe(descriptors) == 0, "cannot create test pipe");
     auto* file = fdopen(descriptors[1], "wb");
-#endif
     Check(file != nullptr, "cannot open test pipe writer");
     reader = descriptors[0];
     return file;
@@ -199,9 +181,7 @@ void DisableAfterFailure() {
 }
 
 int main() {
-#ifndef _WIN32
     const auto previous = std::signal(SIGPIPE, SIG_IGN);
-#endif
     SuccessfulBytes();
     OpaqueRows();
     InvalidInputs();
@@ -209,9 +189,7 @@ int main() {
     PixelFailure();
     CloseFailure();
     DisableAfterFailure();
-#ifndef _WIN32
     std::signal(SIGPIPE, previous);
-#endif
     std::puts("frame dump I/O tests passed: bytes/opaque/inputs/header/pixels/close/disable");
     return 0;
 }

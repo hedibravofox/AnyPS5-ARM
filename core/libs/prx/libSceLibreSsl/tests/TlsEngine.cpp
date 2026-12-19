@@ -4,20 +4,10 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include <cerrno>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <csignal>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <mbedtls/x509.h>
 
@@ -800,9 +790,7 @@ void AbruptClose() {
         std::size_t transferred = 5;
         Require(Retry([&] { return tls.Read(out.data(), out.size(), transferred, false); }) == Result::Syscall && transferred == 0,
             "a reset connection must be a syscall error");
-#ifndef _WIN32
         Require(tls.SystemError() == ECONNRESET, "the reset errno is exposed for SSL_ERROR_SYSCALL");
-#endif
     };
     Run(reset);
 }
@@ -949,7 +937,6 @@ void LargeRecordSendTimeout() {
     Run(scenario);
 }
 
-#ifndef _WIN32
 void IgnoreSignal(int) {}
 
 void SignalInterruptsBlockingRead() {
@@ -993,7 +980,6 @@ void SignalInterruptsBlockingRead() {
     Run(scenario);
     Require(sigaction(SIGUSR2, &previous, nullptr) == 0, "restore the signal handler");
 }
-#endif
 
 void ConsultsNativeOwnerTransfer() {
     Gate first;
@@ -1119,31 +1105,16 @@ void ReassignedSocket() {
 class ReadOnlyBytePage {
 public:
     explicit ReadOnlyBytePage(unsigned char initialValue) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr, "read-only byte page allocation");
-        data[0] = initialValue;
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "read-only byte page protection");
-#else
         bytes = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "read-only byte page mapping");
         data = static_cast<unsigned char*>(mapped);
         data[0] = initialValue;
         Require(mprotect(data, bytes, PROT_READ) == 0, "read-only byte page protection");
-#endif
     }
 
     ~ReadOnlyBytePage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     unsigned char* Byte() { return data; }
@@ -1325,9 +1296,7 @@ int main(int argc, char** argv) {
             run("ReceiveTimeout", ReceiveTimeout);
             run("SendTimeout", SendTimeout);
             run("LargeRecordSendTimeout", LargeRecordSendTimeout);
-#ifndef _WIN32
             run("SignalInterruptsBlockingRead", SignalInterruptsBlockingRead);
-#endif
             run("ConsultsNativeOwnerTransfer", ConsultsNativeOwnerTransfer);
             run("ClosedDescriptor", ClosedDescriptor);
             run("ReassignedSocket", ReassignedSocket);

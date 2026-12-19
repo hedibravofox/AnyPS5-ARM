@@ -15,12 +15,8 @@
 #include <thread>
 #include <vector>
 #include <xmmintrin.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using ContextEntry = void (APS5_VABI*)();
 
@@ -165,14 +161,8 @@ void Require(bool value, const char* what) {
 }
 
 std::size_t SystemPageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     const long size = sysconf(_SC_PAGESIZE);
     return size > 0 ? static_cast<std::size_t>(size) : 0;
-#endif
 }
 
 void CheckSignalcontextPartialWrite() {
@@ -192,12 +182,7 @@ void CheckSignalcontextPartialWrite() {
     const UserUcontext originalContext = context;
     std::vector<std::uint8_t> originalStack(StackBytes);
     std::memcpy(originalStack.data(), g_signalFailureStack.bytes, StackBytes);
-#ifdef _WIN32
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(reinterpret_cast<void*>(readOnlyPage), pageSize, PAGE_READONLY, &oldProtection) != 0, "protect the signal frame page read-only");
-#else
     Require(mprotect(reinterpret_cast<void*>(readOnlyPage), pageSize, PROT_READ) == 0, "protect the signal frame page read-only");
-#endif
     const auto savedAddress = static_cast<std::uintptr_t>((context.mcontext.rsp - 128 - sizeof(UserUcontext)) & ~static_cast<std::uint64_t>(15));
     const auto infoAddress = (savedAddress - 80) & ~static_cast<std::uintptr_t>(15);
     const auto stackBegin = infoAddress - 3 * sizeof(std::uint64_t) - 16;
@@ -207,12 +192,7 @@ void CheckSignalcontextPartialWrite() {
     *__error_nid_postfix() = 0;
     const int result = signalcontext_nid_postfix(&context, 15, nullptr);
     const int guestError = *__error_nid_postfix();
-#ifdef _WIN32
-    DWORD ignoredProtection = 0;
-    const bool restored = VirtualProtect(reinterpret_cast<void*>(readOnlyPage), pageSize, oldProtection, &ignoredProtection) != 0;
-#else
     const bool restored = mprotect(reinterpret_cast<void*>(readOnlyPage), pageSize, PROT_READ | PROT_WRITE) == 0;
-#endif
     Require(restored, "restore the signal frame page protection");
     Require(result == -1 && guestError == GuestEfault, "signalcontext rejects a partially writable stack frame");
     Require(std::memcmp(&context, &originalContext, sizeof(context)) == 0, "signalcontext leaves context unchanged after stack preflight failure");
@@ -262,15 +242,8 @@ std::uint64_t Pattern(unsigned index) {
 }
 
 void CheckStackBounds(const Stack* stack, const char* what) {
-#ifdef _WIN32
-    ULONG_PTR low = 0;
-    ULONG_PTR high = 0;
-    GetCurrentThreadStackLimits(&low, &high);
-    Require(low == reinterpret_cast<ULONG_PTR>(stack->bytes) && high == reinterpret_cast<ULONG_PTR>(stack->bytes + StackBytes), what);
-#else
     (void)stack;
     (void)what;
-#endif
 }
 
 void ThrowAndCatch() {
@@ -576,11 +549,6 @@ void CheckConsoleOffsets() {
 }
 
 void CheckMakecontext() {
-#ifdef _WIN32
-    ULONG_PTR threadLow = 0;
-    ULONG_PTR threadHigh = 0;
-    GetCurrentThreadStackLimits(&threadLow, &threadHigh);
-#endif
     UserUcontext caller{};
     UserUcontext context{};
     volatile int phase = 0;
@@ -604,12 +572,6 @@ void CheckMakecontext() {
     const auto stackLow = reinterpret_cast<std::uint64_t>(g_contextStack.bytes);
     Require(EntryStackPointer > stackLow && EntryStackPointer < stackLow + StackBytes, "the made context runs on its own stack");
     Require((EntryStackPointer + 8) % 16 == 0, "the made context's function starts with an aligned stack");
-#ifdef _WIN32
-    ULONG_PTR low = 0;
-    ULONG_PTR high = 0;
-    GetCurrentThreadStackLimits(&low, &high);
-    Require(low == threadLow && high == threadHigh, "the stack bounds follow setcontext back to the thread stack");
-#endif
 }
 
 void CheckJumpBuffers(bool signalJumps) {
@@ -617,11 +579,6 @@ void CheckJumpBuffers(bool signalJumps) {
     g_jobRuns = 0;
     g_dispatcher = {};
     g_job = {};
-#ifdef _WIN32
-    ULONG_PTR threadLow = 0;
-    ULONG_PTR threadHigh = 0;
-    GetCurrentThreadStackLimits(&threadLow, &threadHigh);
-#endif
     Require(getcontext_nid_postfix(&g_job.context) == 0, "capture the job template");
     g_job.context.stackPointer = g_jobStack.bytes;
     g_job.context.stackSize = StackBytes;
@@ -631,12 +588,6 @@ void CheckJumpBuffers(bool signalJumps) {
     for (int round = 1; round <= 4; ++round) {
         Switch(&g_dispatcher, &g_job);
         Require(g_jobRuns == round, "the job runs once per switch");
-#ifdef _WIN32
-        ULONG_PTR low = 0;
-        ULONG_PTR high = 0;
-        GetCurrentThreadStackLimits(&low, &high);
-        Require(low == threadLow && high == threadHigh, signalJumps ? "the stack bounds follow siglongjmp back to the thread stack" : "the stack bounds follow longjmp back to the thread stack");
-#endif
     }
 }
 

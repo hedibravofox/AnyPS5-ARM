@@ -16,9 +16,6 @@
 #include <cstring>
 #include <map>
 #include <mutex>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 #include "prx/libc/include/PreciseWait.hpp"
 #include <algorithm>
 #include <array>
@@ -87,11 +84,7 @@ private:
 }
 
 void PollSleep() {
-#ifdef _WIN32
-    PreciseSleepWaitableTimerWithHandle(PreciseWaitThreadTimer(), 2000);
-#else
     std::this_thread::sleep_for(std::chrono::microseconds(200));
-#endif
 }
 
 bool OwnStoreRejects(std::span<const std::uint32_t> packet, std::uint64_t awaited, std::size_t bytes, std::uint32_t queue) {

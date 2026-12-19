@@ -7,10 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value) {
     if (!value) std::abort();

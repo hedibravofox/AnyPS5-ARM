@@ -11,12 +11,8 @@
 #include <cstring>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include <vector>
 
 namespace {
@@ -29,15 +25,8 @@ void Require(bool condition, std::source_location location = std::source_locatio
 
 template <typename Function>
 Function Exported(Function linked, const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libSceJxr.prx"), name));
-    Require(symbol != nullptr);
-    (void)linked;
-    return reinterpret_cast<Function>(symbol);
-#else
     (void)name;
     return linked;
-#endif
 }
 
 int liveBlocks = 0;
@@ -126,30 +115,15 @@ struct ReadOnlySlot {
     std::size_t size = 0;
 
     explicit ReadOnlySlot(Jxr::Stream* value) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        page = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(page != nullptr);
-        std::memcpy(page, &value, sizeof(value));
-        DWORD previous = 0;
-        Require(VirtualProtect(page, size, PAGE_READONLY, &previous) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         page = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED);
         std::memcpy(page, &value, sizeof(value));
         Require(mprotect(page, size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlySlot() {
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, size);
-#endif
     }
 
     Jxr::Stream** Slot() const { return static_cast<Jxr::Stream**>(page); }

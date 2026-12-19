@@ -1,8 +1,4 @@
 #include "prx/libc/include/GuestAllocations.hpp"
-#ifdef _WIN32
-#include "prx/libc/include/GuestArena.hpp"
-#include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -18,12 +14,7 @@
 #include <iterator>
 #include <map>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include <cstring>
 #include <dlfcn.h>
@@ -211,42 +202,13 @@ struct MutationState {
 };
 
 void resolveTrapsUnlocked(MutationState* state, std::uintptr_t address, std::size_t bytes) {
-#ifdef _WIN32
-    if (state == nullptr || bytes == 0 || !state->lock.owns_lock()) return;
-    auto begin = address;
-    auto end = address + bytes;
-    std::uintptr_t start = 0;
-    std::uintptr_t stop = 0;
-    if (GuestArena::GuestArenaResidentSpan_nid_postfix(address, bytes, &start, &stop)) {
-        begin = std::min(begin, start);
-        end = std::max(end, stop);
-    }
-    const auto pointer = reinterpret_cast<const void*>(begin);
-    const auto span = static_cast<std::size_t>(end - begin);
-    if (!GuestWriteWatch::GuestWriteWatchBeginUntrappedAccess_nid_postfix(pointer, span)) {
-        state->lock.unlock();
-        try {
-            GuestWriteWatch::GuestWriteWatchBeginHostWrite_nid_postfix(pointer, span);
-        } catch (...) {
-            state->lock.lock();
-            throw;
-        }
-        state->lock.lock();
-    }
-    state->untrapped.emplace_back(begin, span);
-#else
     static_cast<void>(state);
     static_cast<void>(address);
     static_cast<void>(bytes);
-#endif
 }
 
 void endUntrapped(MutationState* state) noexcept {
-#ifdef _WIN32
-    for (const auto& [address, bytes] : state->untrapped) GuestWriteWatch::GuestWriteWatchEndHostWrite_nid_postfix(reinterpret_cast<const void*>(address), bytes);
-#else
     static_cast<void>(state);
-#endif
 }
 
 void recordChange(void* mutation, const void* pointer, std::size_t bytes) {
@@ -265,7 +227,7 @@ void noteMapChange(void* mutation) {
     if (mutation != nullptr) static_cast<MutationState*>(mutation)->mapChanged = true;
 }
 
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 std::vector<std::pair<std::uintptr_t, std::size_t>> fileBackedWritableImage() {
     const auto image = std::filesystem::read_symlink("/proc/self/exe").string();
     std::ifstream maps("/proc/self/maps");
@@ -414,65 +376,6 @@ void GuestAllocationsSetPinWaiter_nid_postfix(bool (*callback)(std::uintptr_t, s
     pinWaiter.store(callback, std::memory_order_release);
 }
 
-#ifdef _WIN32
-namespace {
-void registerImage(const void* image) {
-    auto& state = registry();
-    if (state.registeredImages.contains(reinterpret_cast<std::uintptr_t>(image))) return;
-    auto replacement = state.ranges;
-    auto cursor = reinterpret_cast<std::uintptr_t>(image);
-    bool registered = false;
-    for (;;) {
-        MEMORY_BASIC_INFORMATION memory{};
-        require(VirtualQuery(reinterpret_cast<const void*>(cursor), &memory, sizeof(memory)) == sizeof(memory), "cannot query a guest image");
-        if (memory.AllocationBase != image) break;
-        require(memory.Type == MEM_IMAGE && (memory.State == MEM_COMMIT || memory.State == MEM_RESERVE), "unsupported guest image mapping");
-        require(reinterpret_cast<std::uintptr_t>(memory.BaseAddress) == cursor && memory.RegionSize != 0 && memory.RegionSize <= std::numeric_limits<std::uintptr_t>::max() - cursor, "invalid guest image range");
-        if (memory.State == MEM_COMMIT) {
-            require((memory.Protect & PAGE_GUARD) == 0, "guarded guest image pages are not supported");
-            const auto protection = memory.Protect & 0xffu;
-            const bool writable = protection == PAGE_READWRITE || protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
-            const bool readable = writable || protection == PAGE_READONLY || protection == PAGE_EXECUTE_READ;
-            require(readable || protection == PAGE_NOACCESS || protection == PAGE_EXECUTE, "unsupported guest image protection");
-            const auto next = replacement.lower_bound(cursor);
-            require(next == replacement.end() || cursor + memory.RegionSize <= next->first, "guest image overlaps a registered allocation");
-            if (next != replacement.begin()) {
-                const auto& previous = *std::prev(next)->second;
-                require(previous.address + previous.bytes <= cursor, "guest image overlaps a registered allocation");
-            }
-            replacement.emplace(cursor, std::make_shared<const Range>(Range{cursor, memory.RegionSize, readable, writable, cursor, memory.RegionSize, false, false, freshBacking()}));
-            registered = true;
-        }
-        cursor += memory.RegionSize;
-    }
-    require(registered, "guest image has no committed pages");
-    state.ranges.swap(replacement);
-    state.registeredImages.emplace(reinterpret_cast<std::uintptr_t>(image), cursor);
-}
-}
-
-void GuestAllocationsRegisterMainImage_nid_postfix(void* mutation) {
-    markUntracked(mutation);
-    auto& state = registry();
-    if (state.mainImageRegistered) return;
-    const auto image = GetModuleHandleW(nullptr);
-    require(image != nullptr, "cannot locate the main guest image");
-    const bool registered = state.registeredImages.contains(reinterpret_cast<std::uintptr_t>(image));
-    registerImage(image);
-    state.mainImageRegistered = true;
-    if (!registered) noteMapChange(mutation);
-}
-
-void GuestAllocationsRegisterImage_nid_postfix(void* mutation, const void* image) {
-    markUntracked(mutation);
-    require(image != nullptr, "cannot register a guest image without a base");
-    auto& state = registry();
-    if (state.registeredImages.contains(reinterpret_cast<std::uintptr_t>(image))) return;
-    registerImage(image);
-    noteMapChange(mutation);
-}
-
-#else
 namespace {
 struct ImagePages {
     struct Page {
@@ -630,7 +533,6 @@ void GuestAllocationsRegisterImage_nid_postfix(void* mutation, const void* image
     state.registeredImages.emplace(base, registerImagePages(collected));
     noteMapChange(mutation);
 }
-#endif
 
 void GuestAllocationsUnregisterImage_nid_postfix(void* mutation, const void* image) {
     auto& state = registry();

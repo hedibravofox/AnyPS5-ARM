@@ -6,7 +6,7 @@
 
 ## change [FT_Stream_OpenGzip and FT_Stream_OpenLZW]
 
-- [FT_Stream_OpenGzip and FT_Stream_OpenLZW](../../../core/libs/prx/libfreetype/src/CompressedStreams.cpp) (libfreetype) - the console signatures, version, and stream behavior are unverified. The guest stream record follows FreeType's LP64 public layout; a Windows host stream has 32-bit `unsigned long`, so source size and position above `ULONG_MAX` and output reads above that range throw. Guest read callbacks and memory allocators run through adapters; a source stream must stay alive until the output is closed. The bundled FreeType 2.15.0 decompresses with internal zlib and LZW. Tests cover a small in-memory gzip stream, a larger callback-backed source and streamed output, seeked reads, a literal-coded LZW stream, and allocation release on close. A compressed output stream cannot yet be passed into libSceFreeType's `FT_Open_Face`, which still rejects `FT_OPEN_STREAM`.
+- [FT_Stream_OpenGzip and FT_Stream_OpenLZW](../../../core/libs/prx/libfreetype/src/CompressedStreams.cpp) (libfreetype) - the console signatures, version, and stream behavior are unverified. The guest stream record follows FreeType's LP64 public layout. Guest read callbacks and memory allocators run through adapters; a source stream must stay alive until the output is closed. The bundled FreeType 2.15.0 decompresses with internal zlib and LZW. Tests cover a small in-memory gzip stream, a larger callback-backed source and streamed output, seeked reads, a literal-coded LZW stream, and allocation release on close. A compressed output stream cannot yet be passed into libSceFreeType's `FT_Open_Face`, which still rejects `FT_OPEN_STREAM`.
 
 ## add Functional
 

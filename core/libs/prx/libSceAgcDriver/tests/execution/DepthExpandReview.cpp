@@ -9,12 +9,6 @@
 #include "prx/libSceAgcDriver/Submit/include/Dcb.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -111,11 +105,7 @@ RegisteredShader VertexShader{};
 RegisteredShader PixelShader{};
 
 std::uint8_t* NewBlock(std::size_t bytes) {
-#ifdef _WIN32
-    auto* block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* block = static_cast<std::uint8_t*>(std::aligned_alloc(Block, bytes));
-#endif
     Require(block != nullptr, "depth expand review: cannot allocate a guest block");
     std::memset(block, 0, bytes);
     GuestAllocations::Mutation().Add(block, bytes, true, true, true);
@@ -761,18 +751,12 @@ int main(int argc, char** argv) {
             LiveSurfacePartlyCovered(reader);
             std::puts("depth expand review refusal test passed");
             std::fflush(stdout);
-#ifdef _WIN32
-            TerminateProcess(GetCurrentProcess(), 0);
-#endif
             std::_Exit(0);
         }
         if (argc > 1 && (std::string_view(argv[1]) == "--live-stencil-plane" || std::string_view(argv[1]) == "--live-d16-stencil-plane")) {
             LiveStencilPlaneOnly(reader, std::string_view(argv[1]) == "--live-d16-stencil-plane");
             std::puts("depth expand review refusal test passed");
             std::fflush(stdout);
-#ifdef _WIN32
-            TerminateProcess(GetCurrentProcess(), 0);
-#endif
             std::_Exit(0);
         }
         DepthOnlySurface(reader);

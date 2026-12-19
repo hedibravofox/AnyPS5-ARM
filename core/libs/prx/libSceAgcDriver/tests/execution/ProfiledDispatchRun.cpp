@@ -6,12 +6,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -35,11 +29,7 @@ alignas(256) constexpr std::array<std::uint32_t, 5> StoreOne{0x34020082u, 0x4a04
 alignas(256) constexpr std::array<std::uint32_t, 5> StoreTwo{0x34020082u, 0x4a040082u, 0xe0701000u, 0x80000201u, 0xbf810000u};
 
 std::uint32_t* NewBlock() {
-#ifdef _WIN32
-    auto* block = static_cast<std::uint32_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* block = static_cast<std::uint32_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
     if (block == nullptr) throw std::runtime_error("profiled dispatch run: cannot allocate a guest block");
     std::memset(block, 0, BlockBytes);
     GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -93,11 +83,7 @@ void Round(std::uint32_t round, std::uint32_t* staged, std::uint32_t* inPlace) {
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_PROFILE_GPU", "1");
-#else
         setenv("APS5_PROFILE_GPU", "1", 1);
-#endif
         {
             const auto probe = OpenVulkanTestDevice();
             if (!probe) return VulkanTestSkipped;

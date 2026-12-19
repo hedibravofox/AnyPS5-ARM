@@ -15,12 +15,8 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -154,37 +150,19 @@ void GuestPointerValidation() {
         std::size_t pageSize = 0;
         std::uint8_t* base = nullptr;
         ProtectedPages() {
-#ifdef _WIN32
-            SYSTEM_INFO info{};
-            GetSystemInfo(&info);
-            pageSize = info.dwPageSize;
-            base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-            Require(base != nullptr);
-#else
             const long size = sysconf(_SC_PAGESIZE);
             pageSize = size > 0 ? static_cast<std::size_t>(size) : 4096u;
             void* mapped = mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(mapped != MAP_FAILED);
             base = static_cast<std::uint8_t*>(mapped);
-#endif
         }
         ~ProtectedPages() {
             if (!base) return;
-#ifdef _WIN32
-            VirtualFree(base, 0, MEM_RELEASE);
-#else
             munmap(base, 2 * pageSize);
-#endif
         }
         void Protect() {
-#ifdef _WIN32
-            DWORD previous = 0;
-            Require(VirtualProtect(base, pageSize, PAGE_READONLY, &previous) != 0);
-            Require(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
             Require(mprotect(base, pageSize, PROT_READ) == 0);
             Require(mprotect(base + pageSize, pageSize, PROT_NONE) == 0);
-#endif
         }
     } pages;
 
@@ -288,19 +266,11 @@ bool HasHostWriteRecord(const void* address, std::size_t bytes) {
 }
 
 void HostWriteGuards() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : 4096u;
-    auto* page = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(page != nullptr);
-#else
     const long pageResult = sysconf(_SC_PAGESIZE);
     Require(pageResult > 0);
     const std::size_t pageSize = static_cast<std::size_t>(pageResult);
     auto* page = static_cast<unsigned char*>(mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(page != MAP_FAILED);
-#endif
 
     auto* stack = reinterpret_cast<LibreSslStack*>(page);
     auto** elements = reinterpret_cast<char**>(page + 128);
@@ -330,18 +300,10 @@ void HostWriteGuards() {
         }
     }
 
-#ifdef _WIN32
-    auto* roPage = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(roPage != nullptr);
-    std::memset(roPage, 0, 128);
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     auto* roPage = static_cast<unsigned char*>(mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roPage != MAP_FAILED);
     std::memset(roPage, 0, 128);
     Require(mprotect(roPage, pageSize, PROT_READ) == 0);
-#endif
 
     stack->data = reinterpret_cast<char**>(roPage);
     stack->num = 0;
@@ -361,13 +323,8 @@ void HostWriteGuards() {
         Require(HasHostWriteRecord(roPage, sizeof(char*)));
     }
 
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0);
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(roPage, pageSize) == 0);
     Require(munmap(page, pageSize) == 0);
-#endif
 }
 
 }

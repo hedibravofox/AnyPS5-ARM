@@ -29,10 +29,6 @@
 #include <sanitizer/asan_interface.h>
 #endif
 
-#ifdef _WIN32
-#include <windows.h>
-#include "prx/libc/include/GuestArena.hpp"
-#else
 #include <sys/mman.h>
 #include <unistd.h>
 #ifdef APS5_ASAN
@@ -40,7 +36,6 @@
 #endif
 #ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #endif
 
 #ifdef APS5_ASAN
@@ -143,113 +138,6 @@ static void CompletePendingSuspend() {
     }
 }
 
-#ifdef _WIN32
-
-extern "C" void Aps5FiberSwitchStack_nid_no_patch(void** save, void** load, Fiber* start);
-extern "C" void Aps5FiberTrampoline_nid_no_patch();
-
-asm(R"(
-    .text
-    .globl Aps5FiberSwitchStack_nid_no_patch
-    .def Aps5FiberSwitchStack_nid_no_patch; .scl 2; .type 32; .endef
-Aps5FiberSwitchStack_nid_no_patch:
-    push %rbp
-    push %rbx
-    push %rdi
-    push %rsi
-    push %r12
-    push %r13
-    push %r14
-    push %r15
-    sub $0xa8, %rsp
-    movaps %xmm6, 0x00(%rsp)
-    movaps %xmm7, 0x10(%rsp)
-    movaps %xmm8, 0x20(%rsp)
-    movaps %xmm9, 0x30(%rsp)
-    movaps %xmm10, 0x40(%rsp)
-    movaps %xmm11, 0x50(%rsp)
-    movaps %xmm12, 0x60(%rsp)
-    movaps %xmm13, 0x70(%rsp)
-    movaps %xmm14, 0x80(%rsp)
-    movaps %xmm15, 0x90(%rsp)
-    stmxcsr 0xa0(%rsp)
-    fnstcw 0xa4(%rsp)
-    mov %rsp, (%rcx)
-    mov (%rdx), %rsp
-    test %r8, %r8
-    jz 1f
-    mov %r8, %r12
-    jmp Aps5FiberTrampoline_nid_no_patch
-1:
-    movaps 0x00(%rsp), %xmm6
-    movaps 0x10(%rsp), %xmm7
-    movaps 0x20(%rsp), %xmm8
-    movaps 0x30(%rsp), %xmm9
-    movaps 0x40(%rsp), %xmm10
-    movaps 0x50(%rsp), %xmm11
-    movaps 0x60(%rsp), %xmm12
-    movaps 0x70(%rsp), %xmm13
-    movaps 0x80(%rsp), %xmm14
-    movaps 0x90(%rsp), %xmm15
-    ldmxcsr 0xa0(%rsp)
-    fldcw 0xa4(%rsp)
-    add $0xa8, %rsp
-    pop %r15
-    pop %r14
-    pop %r13
-    pop %r12
-    pop %rsi
-    pop %rdi
-    pop %rbx
-    pop %rbp
-    ret
-
-    .globl Aps5FiberTrampoline_nid_no_patch
-    .def Aps5FiberTrampoline_nid_no_patch; .scl 2; .type 32; .endef
-Aps5FiberTrampoline_nid_no_patch:
-    mov %r12, %rcx
-    and $-16, %rsp
-    push $0
-    push $0
-    mov %rsp, %rbp
-    sub $32, %rsp
-    call )" APS5_FIBER_ENTRY_SYMBOL R"(
-    ud2
-)");
-
-struct InitialFrame {
-    std::uint8_t xmm[0xa0];
-    std::uint32_t mxcsr;
-    std::uint16_t fpuControl;
-    std::uint16_t padding;
-    std::uint64_t r15, r14, r13, r12, rsi, rdi, rbx, rbp;
-    std::uint64_t returnAddress;
-};
-static_assert(sizeof(InitialFrame) == 0xa8 + 8 * 8 + 8, "initial fiber frame must match Aps5FiberSwitchStack_nid_no_patch");
-
-static StackBounds CurrentBounds() {
-    auto* tib = reinterpret_cast<NT_TIB*>(NtCurrentTeb());
-    auto* teb = reinterpret_cast<std::uint8_t*>(tib);
-    return {tib->StackBase, tib->StackLimit, *reinterpret_cast<void**>(teb + 0x1478)};
-}
-
-static void SetBounds(const StackBounds& bounds) {
-    auto* tib = reinterpret_cast<NT_TIB*>(NtCurrentTeb());
-    auto* teb = reinterpret_cast<std::uint8_t*>(tib);
-    tib->StackBase = bounds.base;
-    tib->StackLimit = bounds.limit;
-    *reinterpret_cast<void**>(teb + 0x1478) = bounds.deallocation;
-}
-
-static void PinStack(const void* context, std::uint64_t bytes) {
-    GuestArena::GuestArenaPinWritable_nid_postfix(context, static_cast<std::size_t>(bytes));
-}
-
-static void UnpinStack(const void* context, std::uint64_t bytes) {
-    GuestArena::GuestArenaUnpinWritable_nid_postfix(context, static_cast<std::size_t>(bytes));
-}
-
-#else
 
 extern "C" void Aps5FiberSwitchStack_nid_no_patch(void** save, void** load, Fiber* start);
 extern "C" void Aps5FiberTrampoline_nid_no_patch();
@@ -340,41 +228,7 @@ static void PinStack(const void*, std::uint64_t) {}
 static void UnpinStack(const void*, std::uint64_t) {}
 #endif
 
-#endif
 
-#ifdef _WIN32
-
-static std::uint64_t HostStackGuardBytes() {
-    static const std::uint64_t bytes = [] {
-        SYSTEM_INFO system{};
-        GetSystemInfo(&system);
-        return static_cast<std::uint64_t>(system.dwPageSize);
-    }();
-    return bytes;
-}
-
-static void AllocateHostStack(Fiber* fiber) {
-    const auto page = HostStackGuardBytes();
-    const auto bytes = (fiber->contextSize + FIBER_HOST_STACK_MARGIN + page - 1) / page * page + page;
-    auto* mapping = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    if (mapping == nullptr) throw std::runtime_error(std::string("sceFiberInitialize: no host stack of ") + std::to_string(bytes) + " bytes for fiber '" + fiber->name + "' (error " + std::to_string(GetLastError()) + ")");
-    DWORD previous = 0;
-    if (!VirtualProtect(mapping, page, PAGE_NOACCESS, &previous)) {
-        const auto error = GetLastError();
-        VirtualFree(mapping, 0, MEM_RELEASE);
-        throw std::runtime_error(std::string("sceFiberInitialize: cannot protect the guard page of the host stack of fiber '") + fiber->name + "' (error " + std::to_string(error) + ")");
-    }
-    fiber->hostStack = mapping;
-    fiber->hostStackBytes = bytes;
-}
-
-static void ReleaseHostStack(Fiber* fiber) {
-    if (fiber->hostStack && !VirtualFree(fiber->hostStack, 0, MEM_RELEASE)) throw std::runtime_error(std::string("sceFiberFinalize: cannot release the host stack of fiber '") + fiber->name + "' (error " + std::to_string(GetLastError()) + ")");
-    fiber->hostStack = nullptr;
-    fiber->hostStackBytes = 0;
-}
-
-#else
 
 static std::uint64_t HostStackGuardBytes() {
     static const std::uint64_t bytes = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
@@ -405,7 +259,6 @@ static void ReleaseHostStack(Fiber* fiber) {
     fiber->hostStackBytes = 0;
 }
 
-#endif
 
 static std::uint8_t* StackTop(const Fiber* fiber) {
     return fiber->hostStack ? fiber->hostStack + fiber->hostStackBytes : fiber->context + fiber->contextSize;

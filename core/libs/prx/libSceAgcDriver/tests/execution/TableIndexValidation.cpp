@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -93,10 +86,6 @@ std::array<std::uint32_t, 8> ArrayImage(const void* texels) {
 class GuestBlocks {
 public:
     explicit GuestBlocks(std::size_t bytes) : bytes(bytes) {
-#ifdef _WIN32
-        base = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes));
-        if (base != nullptr) GuestArena::GuestArenaCommit_nid_postfix(base, bytes, PAGE_READWRITE, bytes);
-#else
         void* mapped = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -106,7 +95,6 @@ public:
             base = reinterpret_cast<std::uint8_t*>(aligned);
             if (GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base, bytes);
         }
-#endif
         Require(base != nullptr, "table index: cannot allocate guest memory");
         GuestAllocations::Mutation mutation;
         mutation.Add(base, bytes, true, true, true);
@@ -117,13 +105,8 @@ public:
             GuestAllocations::Mutation mutation;
             mutation.Remove(base);
         }
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(base, bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(base, bytes);
-#else
         munmap(base, bytes);
         if (GuestMemory::WriteWatched()) GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, bytes);
-#endif
     }
 
     GuestBlocks(const GuestBlocks&) = delete;
@@ -362,10 +345,6 @@ void PendingWrite(AgcDriver::VulkanDevice& device) {
 }
 
 void Remap(AgcDriver::VulkanDevice& device) {
-#ifdef _WIN32
-    static_cast<void>(device);
-    std::puts("remap: skipped on Windows");
-#else
     auto& scene = NewScene();
     Build(device, scene);
     Settle(device, scene, "remap");
@@ -396,7 +375,6 @@ void Remap(AgcDriver::VulkanDevice& device) {
     const auto outcome = Draw(device, scene);
     Require(outcome.accepted == 0.0 && outcome.brightest == 0u, "remap: the draw after a remap of the sampled texture took the O(1) proof or sampled the old mapping (" + outcome.Describe() + ")");
     Settle(device, scene, "remap (after)", 0u);
-#endif
 }
 
 void Compared(AgcDriver::VulkanDevice& device) {
@@ -467,11 +445,7 @@ void Imported(AgcDriver::VulkanDevice& device) {
 }
 
 void SetSnapshotLimit(const char* mib) {
-#ifdef _WIN32
-    _putenv_s("APS5_DRAW_SNAPSHOT_MAX_MIB", mib);
-#else
     setenv("APS5_DRAW_SNAPSHOT_MAX_MIB", mib, 1);
-#endif
 }
 
 void ClearTarget() {
@@ -538,11 +512,7 @@ void OverflowedHistory(AgcDriver::VulkanDevice& device) {
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_TABLE_INDEX", "1");
-#else
         setenv("APS5_TABLE_INDEX", "1", 1);
-#endif
         std::vector<std::string> args(argv + 1, argv + argc);
         if (const auto flag = std::find(args.begin(), args.end(), "outcome"); flag != args.end()) {
             OutcomeOnly = true;

@@ -761,11 +761,7 @@ void testCorrupt(const std::filesystem::path& directory) {
 int main() {
     std::filesystem::path scratch;
     try {
-#ifdef _WIN32
-        const wchar_t* captured = _wgetenv(L"APS5_DUMP_SUBMITS");
-#else
         const char* captured = std::getenv("APS5_DUMP_SUBMITS");
-#endif
         check(captured != nullptr && *captured != 0, "set APS5_DUMP_SUBMITS to the capture directory of this test");
         const std::filesystem::path directory = captured;
         std::filesystem::remove_all(directory);

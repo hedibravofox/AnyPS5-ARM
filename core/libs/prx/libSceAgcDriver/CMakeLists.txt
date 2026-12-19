@@ -8,14 +8,9 @@ if(BUILD_TESTING)
             $<TARGET_PROPERTY:shader_recompiler_agc_driver,INTERFACE_INCLUDE_DIRECTORIES>
             ${ANYPS5_VULKAN_HEADERS_INCLUDE_DIR})
     target_link_libraries(agc_preparation_inputs_tests PRIVATE libc)
-    configure_windows_unwind(agc_preparation_inputs_tests)
     foreach(mode enabled disabled selected failure failure-only concurrent write-failure capture-write-failure)
         add_test(NAME agc_preparation_inputs_${mode} COMMAND agc_preparation_inputs_tests ${mode})
         set_tests_properties(agc_preparation_inputs_${mode} PROPERTIES TIMEOUT 20)
-        if(WIN32)
-            set_tests_properties(agc_preparation_inputs_${mode} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endif()
     endforeach()
 endif()
 
@@ -52,27 +47,13 @@ endfunction()
 
 ensure_agc_glslang()
 
-if(BUILD_TESTING AND WIN32)
-    add_test_executable(agc_process_sampler_stack_tests tests/ProcessSamplerStack.cpp Execution/src/WorkerSampler.cpp)
-    target_include_directories(agc_process_sampler_stack_tests PRIVATE ${LIBS_INCLUDE_DIR})
-    target_link_libraries(agc_process_sampler_stack_tests PRIVATE libc)
-    configure_windows_unwind(agc_process_sampler_stack_tests)
-    add_test(NAME agc_process_sampler_stack COMMAND agc_process_sampler_stack_tests)
-    set_tests_properties(agc_process_sampler_stack PROPERTIES TIMEOUT 20 ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-endif()
 
 if(BUILD_TESTING)
     add_test_executable(agc_aspect_fit_tests tests/AspectFit.cpp Execution/src/AspectFit.cpp)
     target_include_directories(agc_aspect_fit_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(agc_aspect_fit_tests PRIVATE libc)
-    configure_windows_unwind(agc_aspect_fit_tests)
     add_test(NAME agc_aspect_fit COMMAND agc_aspect_fit_tests)
     set_tests_properties(agc_aspect_fit PROPERTIES TIMEOUT 20)
-    if(WIN32)
-        set_tests_properties(agc_aspect_fit PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()
 
 set(agcTextureDetileShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/TextureDetile.comp)
@@ -533,7 +514,6 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Driver/Synchronization/WaitMemory.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Driver/Synchronization/WaitStatistics.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/WorkerSampler.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/HostAllocator.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/PerformanceTrace.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/PerformanceTraceThread.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/TraceFile.cpp
@@ -544,7 +524,6 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/SubgroupClock.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/HostReport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/HostReportSources.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/HostMemorySplit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/HostReportVulkan.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/ShaderDeviceProfile.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Pm4.cpp
@@ -706,9 +685,6 @@ target_link_libraries(libSceAgcDriver PRIVATE
         libzstd_static
         ${CMAKE_DL_LIBS}
 )
-if(WIN32)
-    target_link_libraries(libSceAgcDriver PRIVATE pdh)
-endif()
 set(APS5_AGC_PROFILE "" CACHE STRING "Profile-guided build of the AGC driver: generate or use")
 if(APS5_AGC_PROFILE STREQUAL "generate")
     foreach(agcProfileTarget libSceAgcDriver shader_recompiler_agc_driver)
@@ -729,25 +705,12 @@ if(APS5_ENABLE_TRACY)
     target_link_libraries(libSceAgcDriver PUBLIC TracyClient)
 endif()
 # ld64 has no --exclude-libs; the Mach-O prx exports only the symbols it marks visible.
-if(MINGW OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(libSceAgcDriver PRIVATE LINKER:--exclude-libs,$<TARGET_FILE_NAME:decoder_png>)
 endif()
 
 set_target_properties(libSceAgcDriver PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(libSceAgcDriver)
-if(WIN32)
-    target_link_options(libSceAgcDriver PRIVATE LINKER:--exclude-symbols=_Znwy:_Znay:_ZnwyRKSt9nothrow_t:_ZnayRKSt9nothrow_t:_ZdlPv:_ZdaPv:_ZdlPvy:_ZdaPvy:_ZdlPvRKSt9nothrow_t:_ZdaPvRKSt9nothrow_t)
-endif()
-if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    set(agcStdExportScript "${CMAKE_CURRENT_BINARY_DIR}/libSceAgcDriverStdExports.ver")
-    file(CONFIGURE OUTPUT "${agcStdExportScript}" CONTENT "{\n  local:\n    _ZSt*;\n    _ZNSt*;\n    _ZNKSt*;\n    _ZNRSt*;\n    _ZNKRSt*;\n    _ZNOSt*;\n    _ZNKOSt*;\n    _ZNSa*;\n    _ZNKSa*;\n};\n")
-    target_link_options(libSceAgcDriver PRIVATE "LINKER:--version-script=${agcStdExportScript}")
-    set_property(TARGET libSceAgcDriver APPEND PROPERTY LINK_DEPENDS "${agcStdExportScript}")
-endif()
 
-if(WIN32)
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/GuestMemory.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/Driver/Lifecycle.cpp PROPERTIES COMPILE_DEFINITIONS _WIN32_WINNT=0x0602)
-endif()
 
 foreach(runtimeLinkFlag IN ITEMS -static-libgcc -static-libstdc++ -static)
     string(REPLACE "${runtimeLinkFlag}" "" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
@@ -855,7 +818,7 @@ set(agcExecutionTestNames)
 foreach(agcExecutionTestSource IN LISTS agcExecutionTestSources)
     get_filename_component(agcExecutionTestName ${agcExecutionTestSource} NAME_WE)
     list(APPEND agcExecutionTestNames "${agcExecutionTestName}")
-    if(NOT WIN32 AND agcExecutionTestName STREQUAL "CommittedReadMapping")
+    if(agcExecutionTestName STREQUAL "CommittedReadMapping")
         continue()
     endif()
     if(NOT APPLE AND agcExecutionTestName STREQUAL "ImportOverReadTrap")
@@ -879,12 +842,7 @@ foreach(agcExecutionTestSource IN LISTS agcExecutionTestSources)
     )
     target_link_libraries(${agcExecutionTest} PRIVATE libSceAgcDriver SDL2-static libc)
     set_target_properties(${agcExecutionTest} PROPERTIES CXX_EXTENSIONS OFF)
-    configure_windows_unwind(${agcExecutionTest})
     target_compile_definitions(${agcExecutionTest} PRIVATE VK_ENABLE_BETA_EXTENSIONS)
-    if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        target_compile_options(${agcExecutionTest} PRIVATE
-                -include ${CMAKE_CURRENT_SOURCE_DIR}/tests/execution/TestEnvironment.hpp)
-    endif()
     if(NOT agcExecutionTestObjects)
         if(agcExecutionPchTarget)
             target_precompile_headers(${agcExecutionTest} REUSE_FROM ${agcExecutionPchTarget})
@@ -906,14 +864,9 @@ add_test_executable(agc_read_lane_elimination_tests EXCLUDE_FROM_ALL tests/ReadL
 target_include_directories(agc_read_lane_elimination_tests PRIVATE ${CMAKE_SOURCE_DIR}/core/shader/recompiler)
 target_link_libraries(agc_read_lane_elimination_tests PRIVATE shader_recompiler_agc_driver libc)
 set_target_properties(agc_read_lane_elimination_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_read_lane_elimination_tests)
 if(BUILD_TESTING)
     set_target_properties(agc_read_lane_elimination_tests PROPERTIES EXCLUDE_FROM_ALL OFF)
     add_test(NAME agc_read_lane_elimination COMMAND agc_read_lane_elimination_tests)
-    if(WIN32)
-        set_tests_properties(agc_read_lane_elimination PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()
 
 function(agc_add_default_test agcTest)
@@ -921,23 +874,13 @@ function(agc_add_default_test agcTest)
     set_target_properties(${agcTest} PROPERTIES EXCLUDE_FROM_ALL OFF)
     add_test(NAME ${agcTestName} COMMAND ${agcTest})
     set_tests_properties(${agcTestName} PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    if(WIN32)
-        set_tests_properties(${agcTestName} PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endfunction()
 
 function(agc_add_draw_pipeline_test agcTestName)
     add_test(NAME ${agcTestName}_draw_pipeline COMMAND ${agcTestName}_tests)
     set_tests_properties(${agcTestName}_draw_pipeline PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=32;APS5_PIPELINE_DISPATCH=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    if(WIN32)
-        set_tests_properties(${agcTestName}_draw_pipeline PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
     add_test(NAME ${agcTestName}_plan_verify COMMAND ${agcTestName}_tests)
     set_tests_properties(${agcTestName}_plan_verify PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=32;APS5_PIPELINE_DISPATCH=1;APS5_VERIFY_DRAW_PLAN=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    if(WIN32)
-        set_tests_properties(${agcTestName}_plan_verify PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endfunction()
 
 function(agc_add_spirv_mode_tests agcTest)
@@ -963,10 +906,6 @@ function(agc_add_spirv_mode_tests agcTest)
         endif()
         if(agcTest STREQUAL "agc_driver_constant_store_tests")
             set_tests_properties(${agcTestName} PROPERTIES RUN_SERIAL TRUE)
-        endif()
-        if(WIN32)
-            set_tests_properties(${agcTestName} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
         endif()
     endforeach()
 endfunction()
@@ -1000,27 +939,17 @@ if(BUILD_TESTING)
     set_tests_properties(agc_driver_msaa_dcc_state ${multisampledDccClearTests} PROPERTIES
             ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     set_tests_properties(${multisampledDccClearTests} PROPERTIES SKIP_RETURN_CODE 77)
-    if(WIN32)
-        set_tests_properties(agc_driver_dithered_alpha_to_coverage agc_driver_two_sample_dithered_alpha_to_coverage agc_driver_alpha_to_coverage_sample_mask_export agc_driver_two_sample_alpha_to_coverage_sample_mask_export ${multisampledDccClearTests} PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()
 
 if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         set(prebuiltDiscoveryModes plain relative plain-long)
-        if(WIN32)
-            list(APPEND prebuiltDiscoveryModes extended extended-forward device extended-long)
-        endif()
         foreach(prebuiltDiscoveryMode IN LISTS prebuiltDiscoveryModes)
             set(prebuiltDiscoveryTest agc_shader_prebuilt_discovery_${prebuiltDiscoveryMode})
             add_test(NAME ${prebuiltDiscoveryTest} COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shader_cache_prebuilt_discovery.py
                 $<TARGET_FILE:agc_shader_disk_cache_tests> ${prebuiltDiscoveryMode})
             set_tests_properties(${prebuiltDiscoveryTest} PROPERTIES TIMEOUT 20)
-            if(WIN32)
-                set_tests_properties(${prebuiltDiscoveryTest} PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-            endif()
         endforeach()
     endif()
 
@@ -1029,10 +958,6 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77 TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     set_tests_properties(agc_driver_guest_memory_lifetime_heap_uncached PROPERTIES
             ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_PIN_WAIT_MS=1000;APS5_HEAP_CACHE_MIB=0")
-    if(WIN32)
-        set_tests_properties(${agcGuestMemoryLifetimeTests} PROPERTIES ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND Python3_Interpreter_FOUND AND ANYPS5_RELINKER_CLI)
         add_library(agc_guest_memory_lifetime_fixture SHARED tests/GuestMemoryLifetimeFixture.cpp)
         target_include_directories(agc_guest_memory_lifetime_fixture PRIVATE
@@ -1048,10 +973,6 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME agc_driver_depth_expand_out_of_place_inline COMMAND agc_driver_depth_expand_out_of_place_tests)
     set_tests_properties(agc_driver_depth_expand_out_of_place_inline PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_PIPELINED_DRAWS=0" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-    if(WIN32)
-        set_tests_properties(agc_driver_depth_expand_out_of_place_inline PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 
     add_test(NAME agc_driver_split_table_call_driver_gpu_rounds COMMAND agc_driver_split_table_call_driver_tests)
     add_test(NAME agc_driver_split_table_call_driver_cpu_rounds COMMAND agc_driver_split_table_call_driver_tests --cpu-rounds)
@@ -1081,23 +1002,13 @@ if(BUILD_TESTING)
     set_tests_properties(agc_driver_split_table_call_driver_misaligned_callee PROPERTIES PASS_REGULAR_EXPRESSION "driver failure: compute shader 0x[0-9a-f]+: AGC driver: compute shader 0x[0-9a-f]+ splits the call to a target loaded from a table at program counter 0x4c, but its callee address 0x[0-9a-f]+ is not dword aligned")
     set_tests_properties(agc_driver_split_table_call_driver_long_callees PROPERTIES PASS_REGULAR_EXPRESSION "driver failure: compute shader 0x[0-9a-f]+: AGC driver: compute shader 0x[0-9a-f]+ splits the call to a target loaded from a table at program counter 0x4c, but its call table's 68 distinct targets hold more than 67108864 bytes of callee code. at most 67108864 are split")
     set_tests_properties(agc_driver_split_table_call_driver_targets_over PROPERTIES PASS_REGULAR_EXPRESSION "driver failure: compute shader 0x[0-9a-f]+: AGC driver: compute shader 0x[0-9a-f]+ splits the call to a target loaded from a table at program counter 0x4c, but its call table holds 2049 distinct targets. at most 2048 are split")
-    if(WIN32)
-        set_tests_properties(agc_driver_split_table_call_driver_gpu_rounds agc_driver_split_table_call_driver_cpu_rounds ${splitTableCallDriverModes} PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 
     add_test(NAME agc_driver_lookahead_recompile_refusal_skipped COMMAND agc_driver_lookahead_recompile_refusal_tests)
     set_tests_properties(agc_driver_lookahead_recompile_refusal_skipped PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_SKIP_REFUSED_DISPATCHES=1;APS5_GROUP_CAPTURE_ALL_QUEUES=1" TIMEOUT 60 SKIP_RETURN_CODE 77 PASS_REGULAR_EXPRESSION "lookahead recompile refusal test passed" FAIL_REGULAR_EXPRESSION "APS5_SKIP_REFUSED_DISPATCHES: skipping")
-    if(WIN32)
-        set_tests_properties(agc_driver_lookahead_recompile_refusal_skipped PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 
     foreach(partialStoreTest agc_driver_depth_plane_partial_store_unimported agc_driver_depth_plane_partial_store_image_copy agc_driver_depth_plane_partial_store_buffer_copy agc_driver_depth_plane_partial_store_upload_image)
         set_tests_properties(${partialStoreTest} PROPERTIES
                 ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_NO_HOST_IMPORT=1" TIMEOUT 30 SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-        if(WIN32)
-            set_tests_properties(${partialStoreTest} PROPERTIES ENVIRONMENT_MODIFICATION
-                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-        endif()
     endforeach()
     foreach(preparedExecution IN ITEMS agc_driver_prepared_graphics agc_driver_prepared_publication agc_driver_prepared_exports agc_driver_prepared_unregistered_graphics)
         if(TEST ${preparedExecution})
@@ -1166,40 +1077,7 @@ if(AGC_BUILD_VISUAL_TEST)
     add_dependencies(agc_driver_visual_test agc_trace_revision)
 
     set_target_properties(agc_driver_visual_test PROPERTIES CXX_EXTENSIONS OFF)
-    configure_windows_unwind(agc_driver_visual_test)
 
-    if(WIN32)
-        set(visualRuntimeFiles "$<TARGET_FILE:libc>" "$<TARGET_FILE:libkernel>")
-
-        if(MINGW)
-            get_filename_component(visualCompilerDirectory "${CMAKE_CXX_COMPILER}" DIRECTORY)
-
-            foreach(runtimeName IN ITEMS
-                    libgcc_s_seh-1.dll
-                    libstdc++-6.dll
-                    libwinpthread-1.dll
-            )
-                set(runtimePath "${visualCompilerDirectory}/${runtimeName}")
-
-                if(NOT EXISTS "${runtimePath}")
-                    message(FATAL_ERROR "Cannot locate MinGW runtime: ${runtimeName}")
-                endif()
-
-                list(APPEND visualRuntimeFiles "${runtimePath}")
-            endforeach()
-        endif()
-
-        add_custom_target(agc_driver_visual_runtime
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                ${visualRuntimeFiles}
-                "$<TARGET_FILE_DIR:agc_driver_visual_test>"
-                DEPENDS libc libkernel
-                COMMAND_EXPAND_LISTS
-                VERBATIM
-        )
-
-        add_dependencies(agc_driver_visual_test agc_driver_visual_runtime)
-    endif()
 endif()
 
 include(PostCompile.cmake)
@@ -1213,7 +1091,6 @@ if(ANYPS5_ENABLE_SPIRV_TOOLS)
     target_link_libraries(agc_shader_replay PRIVATE SPIRV-Tools-static)
 endif()
 set_target_properties(agc_shader_replay PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_shader_replay)
 
 add_executable(agc_frame_replay EXCLUDE_FROM_ALL
         tools/FrameReplay.cpp
@@ -1221,11 +1098,7 @@ add_executable(agc_frame_replay EXCLUDE_FROM_ALL
 )
 target_include_directories(agc_frame_replay PRIVATE ${LIBS_INCLUDE_DIR})
 target_link_libraries(agc_frame_replay PRIVATE libSceAgcDriver libkernel libc libzstd_static)
-if(WIN32)
-    target_link_options(agc_frame_replay PRIVATE LINKER:--image-base=0x500000000000)
-endif()
 set_target_properties(agc_frame_replay PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_frame_replay)
 
 add_executable(agc_pm4_replay EXCLUDE_FROM_ALL
         tools/Pm4Replay.cpp
@@ -1234,24 +1107,7 @@ add_executable(agc_pm4_replay EXCLUDE_FROM_ALL
 target_include_directories(agc_pm4_replay PRIVATE ${LIBS_INCLUDE_DIR})
 target_link_libraries(agc_pm4_replay PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_pm4_replay PROPERTIES CXX_EXTENSIONS OFF)
-if(MINGW)
-    target_link_options(agc_pm4_replay PRIVATE -municode)
-endif()
-configure_windows_unwind(agc_pm4_replay)
 
-if(MINGW)
-    get_filename_component(replayCompilerDirectory "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    foreach(replayTool IN ITEMS agc_shader_replay agc_pm4_replay)
-        add_custom_command(TARGET ${replayTool} POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${replayCompilerDirectory}/libgcc_s_seh-1.dll"
-                "${replayCompilerDirectory}/libstdc++-6.dll"
-                "${replayCompilerDirectory}/libwinpthread-1.dll"
-                "$<TARGET_FILE_DIR:${replayTool}>"
-                VERBATIM
-        )
-    endforeach()
-endif()
 
 add_executable(agc_compute_pipeline_replay EXCLUDE_FROM_ALL tools/ComputePipelineReplay.cpp)
 target_include_directories(agc_compute_pipeline_replay PRIVATE
@@ -1262,7 +1118,6 @@ target_include_directories(agc_compute_pipeline_replay PRIVATE
 )
 target_link_libraries(agc_compute_pipeline_replay PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_compute_pipeline_replay PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_compute_pipeline_replay)
 
 add_library(agc_oracle_support STATIC tools/OracleCodeObject.cpp tools/OracleDispatch.cpp)
 target_include_directories(agc_oracle_support PUBLIC
@@ -1278,7 +1133,6 @@ set_target_properties(agc_oracle_support PROPERTIES CXX_EXTENSIONS OFF)
 add_executable(agc_oracle_runner EXCLUDE_FROM_ALL tools/OracleRunner.cpp)
 target_link_libraries(agc_oracle_runner PRIVATE agc_oracle_support)
 set_target_properties(agc_oracle_runner PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_oracle_runner)
 
 if(BUILD_TESTING AND ANYPS5_ENABLE_SPIRV_TOOLS)
     add_test(NAME agc_compute_pipeline_inspection COMMAND ${CMAKE_COMMAND}
@@ -1287,9 +1141,6 @@ if(BUILD_TESTING AND ANYPS5_ENABLE_SPIRV_TOOLS)
             -DOUTPUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/capture-tests
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/ComputePipelineInspectRun.cmake)
     set_tests_properties(agc_compute_pipeline_inspection PROPERTIES TIMEOUT 60 SKIP_REGULAR_EXPRESSION "compute pipeline inspection: skipped")
-    if(WIN32)
-        set_tests_properties(agc_compute_pipeline_replay agc_compute_pipeline_capture_run agc_compute_pipeline_inspection PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()
 
 if(BUILD_TESTING)
@@ -1305,10 +1156,6 @@ if(BUILD_TESTING)
     set_property(TEST agc_driver_fill_completion_labels_inline APPEND PROPERTY ENVIRONMENT "APS5_LABEL_RUNS_INLINE=1")
     set_property(TEST agc_driver_fill_completion_labels_chain APPEND PROPERTY ENVIRONMENT "APS5_FILL_CHAIN=1")
     set_property(TEST agc_driver_fill_completion_labels_late APPEND PROPERTY ENVIRONMENT "APS5_LABEL_TRUST_LATE=1")
-    if(WIN32)
-        set_tests_properties(agc_driver_fill_completion_labels_cpu_overlap agc_driver_fill_completion_labels_cpu_disjoint agc_driver_fill_completion_labels_submitted agc_driver_fill_completion_labels_inline agc_driver_fill_completion_labels_chain agc_driver_fill_completion_labels_late PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()
 
 if(BUILD_TESTING)
@@ -1325,15 +1172,10 @@ add_test_executable(agc_run_report_shader_failure_tests EXCLUDE_FROM_ALL tests/R
 target_link_libraries(agc_run_report_shader_failure_tests PRIVATE shader_recompiler_agc_driver libc)
 target_include_directories(agc_run_report_shader_failure_tests PRIVATE ${LIBS_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/3rdparty/Vulkan-Headers/include)
 set_target_properties(agc_run_report_shader_failure_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_run_report_shader_failure_tests)
 if(BUILD_TESTING)
     set_target_properties(agc_run_report_shader_failure_tests PROPERTIES EXCLUDE_FROM_ALL OFF)
     add_test(NAME agc_run_report_shader_failure COMMAND agc_run_report_shader_failure_tests)
     set_tests_properties(agc_run_report_shader_failure PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1")
-    if(WIN32)
-        set_tests_properties(agc_run_report_shader_failure PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
-    endif()
 endif()
 
 target_sources(agc_driver_scattered_runs_tests PRIVATE tests/AllocationFailure.cpp)

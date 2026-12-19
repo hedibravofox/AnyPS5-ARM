@@ -5,12 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
-#endif
 
 using GetU32 = int(APS5_VABI*)(std::int32_t, std::uint32_t, std::uint32_t*, void*);
 using SetU32 = int(APS5_VABI*)(std::int32_t, std::uint32_t, std::uint32_t, const void*);
@@ -29,11 +25,7 @@ constexpr std::uint32_t ChannelBoth = 3;
 using AudioGetData = int (APS5_VABI*)(void*);
 
 AudioGetData ResolveAudio(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libSceCamera.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceCamera\n", name);
         std::abort();
@@ -183,30 +175,16 @@ void CheckAttribute() {
     for (std::size_t i = sizeof(CameraAttribute); i < buffer.size(); ++i) {
         Require(buffer[i] == 0x5a, "bytes after 112-byte struct must stay untouched");
     }
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr, "VirtualAlloc failed");
-#else
     void* page = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED, "mmap failed");
-#endif
     auto* roAttribute = static_cast<CameraAttribute*>(page);
     roAttribute->sizeThis = sizeof(CameraAttribute);
     roAttribute->channel = Channel0;
-#ifdef _WIN32
-    DWORD previousProtect;
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &previousProtect) != 0, "VirtualProtect failed");
-#else
     Require(mprotect(page, 4096, PROT_READ) == 0, "mprotect failed");
-#endif
     errno = 71;
     Require(sceCameraGetAttribute(1, roAttribute) == ErrorParam, "read-only attribute pointer must report PARAM");
     Require(errno == 71, "errno preserved");
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, 4096);
-#endif
     errno = 71;
     Require(sceCameraGetAttribute(1, reinterpret_cast<CameraAttribute*>(0x10)) == ErrorParam, "an unmapped attribute pointer must report PARAM");
     Require(errno == 71, "errno preserved");

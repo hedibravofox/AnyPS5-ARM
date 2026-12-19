@@ -166,17 +166,10 @@ struct PrintStreamScope {
 };
 
 void APS5_VABI JscDumpPrintf_nid_no_patch(PrintStream* out, VprintfFunction vprintfFn, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, format);
-    vprintfFn(out, format, reinterpret_cast<VaList*>(arguments));
-    __builtin_sysv_va_end(arguments);
-#else
     std::va_list arguments;
     va_start(arguments, format);
     vprintfFn(out, format, reinterpret_cast<VaList*>(arguments));
     va_end(arguments);
-#endif
 }
 
 void PrintText(PrintStream* out, const char* text, const char* function) {

@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import platform
 import struct
 import subprocess
@@ -27,7 +26,7 @@ def main():
     if sys.argv[1] == "--load":
         import ctypes
         library = ctypes.CDLL(sys.argv[2])
-        function = getattr(library, "shared" if os.name == "nt" else "shared#guest")
+        function = getattr(library, "shared#guest")
         function.restype = ctypes.c_int
         assert function() == 42
         address = ctypes.cast(function, ctypes.c_void_p).value
@@ -46,8 +45,8 @@ def main():
             guest.write_bytes(image)
             source = case / "input.elf"
             source.write_bytes(main_fixture())
-            output = case / ("output.exe" if system == "windows" else "output.elf")
-            flags = {"linux": [], "windows": ["--windows"], "macos": ["--macos"]}[system]
+            output = case / "output.elf"
+            flags = {"linux": [], "macos": ["--macos"]}[system]
             result = subprocess.run([str(relinker), *flags, str(source), str(output)],
                                     capture_output=True, text=True, timeout=10)
             assert guest.read_bytes() == image
@@ -56,11 +55,11 @@ def main():
         for sce in (False, True):
             for index, lifecycle in ((1, False), (3, False), (1, True)):
                 image = fixture(sce, index, lifecycle)
-                for system in ("linux", "windows", "macos"):
+                for system in ("linux", "macos"):
                     result, artifact, output = convert(f"{sce}-{index}-{lifecycle}", system, image)
                     assert result.returncode == 0, (sce, index, lifecycle, system, result.stdout, result.stderr)
                     check_output(artifact.read_bytes(), system, [(TARGET, 8, FUNCTION), (TARGET + 8, 8, FUNCTION)], [], UNCHANGED)
-                    native = (system == "linux" and sys.platform == "linux") or (system == "windows" and os.name == "nt")
+                    native = system == "linux" and sys.platform == "linux"
                     if native and platform.machine().lower() in ("x86_64", "amd64") and not lifecycle:
                         executed = subprocess.run([sys.executable, __file__, "--load", str(artifact)],
                                                   capture_output=True, text=True, timeout=10)

@@ -8,13 +8,8 @@
 #include <string>
 #include <system_error>
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -22,11 +17,7 @@ constexpr std::uint16_t GuestRegularMode = 0100444;
 constexpr std::uint16_t GuestDirectoryMode = 0040555;
 
 int OpenPlaceholder() {
-#ifdef _WIN32
-    return ::_open("NUL", _O_RDONLY | _O_BINARY);
-#else
     return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-#endif
 }
 
 void FillNode(const AppArchiveNode& node, FileStat* sb) {

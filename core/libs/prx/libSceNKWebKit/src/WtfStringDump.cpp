@@ -133,17 +133,10 @@ String CopyGuestString(const StringImpl* guestImpl, const char* function) {
 }
 
 void APS5_VABI StringDumpPrintf_nid_no_patch(PrintStream* out, VprintfFunction vprintfFn, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, format);
-    vprintfFn(out, format, reinterpret_cast<VaList*>(arguments));
-    __builtin_sysv_va_end(arguments);
-#else
     std::va_list arguments;
     va_start(arguments, format);
     vprintfFn(out, format, reinterpret_cast<VaList*>(arguments));
     va_end(arguments);
-#endif
 }
 
 void PrintCString(PrintStream* out, VprintfFunction vprintfFn, const char* string) {

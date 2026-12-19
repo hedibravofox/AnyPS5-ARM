@@ -8,13 +8,8 @@
 #include <source_location>
 #include <string>
 
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -29,20 +24,11 @@ std::string Dumped(const char* text, int length, int expected) {
     std::fflush(stdout);
     auto* captured = TemporaryFile::Open();
     Require(captured != nullptr);
-#ifdef _WIN32
-    const int saved = ::_dup(::_fileno(stdout));
-    Require(saved >= 0 && ::_dup2(::_fileno(captured), ::_fileno(stdout)) == 0);
-#else
     const int saved = ::dup(::fileno(stdout));
     Require(saved >= 0 && ::dup2(::fileno(captured), ::fileno(stdout)) == ::fileno(stdout));
-#endif
     const int result = sceNpDbgDumpText(text, length);
     std::fflush(stdout);
-#ifdef _WIN32
-    Require(::_dup2(saved, ::_fileno(stdout)) == 0 && ::_close(saved) == 0);
-#else
     Require(::dup2(saved, ::fileno(stdout)) == ::fileno(stdout) && ::close(saved) == 0);
-#endif
     Require(result == expected);
     std::rewind(captured);
     std::string output;
@@ -54,22 +40,12 @@ std::string Dumped(const char* text, int length, int expected) {
 }
 
 const char* ReadableEndBeforeGuard() {
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::size_t pageSize = system.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, 2 * pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtection) != 0);
-#else
     const long hostPageSize = sysconf(_SC_PAGESIZE);
     Require(hostPageSize > 0);
     const std::size_t pageSize = static_cast<std::size_t>(hostPageSize);
     auto* pages = static_cast<char*>(mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     std::memset(pages, 'w', pageSize);
     return pages + pageSize;
 }

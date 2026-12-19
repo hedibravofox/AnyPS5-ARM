@@ -24,13 +24,6 @@
 #endif
 #include <tuple>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <sys/utsname.h>
 #ifdef __linux__
 #include <sys/sysinfo.h>
@@ -49,9 +42,8 @@
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 #endif
-#endif
 
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
 extern char** environ;
 #endif
 
@@ -306,18 +298,6 @@ SystemInfo ProbeHost() {
     size = sizeof(buffer);
     std::memset(buffer, 0, sizeof(buffer));
     if (!info.cpu && sysctlbyname("machdep.cpu.brand_string", buffer, &size, nullptr, 0) == 0) info.cpu = CollapseSpaces(buffer);
-#elif defined(_WIN32)
-    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
-    if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
-        if (const auto function = reinterpret_cast<RtlGetVersionFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlGetVersion")))) {
-            OSVERSIONINFOW version{};
-            version.dwOSVersionInfoSize = sizeof(version);
-            if (function(&version) == 0) info.osVersion = "Windows " + std::to_string(version.dwMajorVersion) + "." + std::to_string(version.dwMinorVersion) + " build " + std::to_string(version.dwBuildNumber);
-        }
-    }
-    MEMORYSTATUSEX memory{};
-    memory.dwLength = sizeof(memory);
-    if (GlobalMemoryStatusEx(&memory)) info.ramGiB = WholeGiB(memory.ullTotalPhys);
 #endif
     if (info.ramGiB && *info.ramGiB < 1) info.ramGiB.reset();
     return info;
@@ -335,11 +315,7 @@ std::string GenerateRunId() {
 std::string FormatUtc(std::chrono::system_clock::time_point time) {
     const std::time_t seconds = std::chrono::system_clock::to_time_t(time);
     std::tm parts{};
-#ifdef _WIN32
-    gmtime_s(&parts, &seconds);
-#else
     gmtime_r(&seconds, &parts);
-#endif
     char text[24];
     std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &parts);
     return text;
@@ -399,8 +375,6 @@ std::vector<std::string> OsIdentityWords() {
     words = OsIdentityFromOsRelease(release);
 #elif defined(__APPLE__)
     words.push_back("macos");
-#elif defined(_WIN32)
-    words.push_back("windows");
 #endif
     return words;
 }
@@ -464,28 +438,6 @@ HostIdentifiers CurrentHostIdentifiers() {
     for (const char* name : {"HOSTNAME", "COMPUTERNAME"}) {
         if (const char* value = std::getenv(name); value != nullptr && *value != '\0') add(host.hosts, value);
     }
-#ifdef _WIN32
-    wchar_t account[257] = {};
-    DWORD accountSize = static_cast<DWORD>(std::size(account));
-    if (GetUserNameW(account, &accountSize) && account[0] != L'\0') {
-        const int bytes = WideCharToMultiByte(CP_UTF8, 0, account, -1, nullptr, 0, nullptr, nullptr);
-        if (bytes > 1) {
-            std::string utf8(static_cast<std::size_t>(bytes - 1), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, account, -1, utf8.data(), bytes, nullptr, nullptr);
-            add(host.users, std::move(utf8));
-        }
-    }
-    wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1] = {};
-    DWORD computerSize = static_cast<DWORD>(std::size(computer));
-    if (GetComputerNameW(computer, &computerSize) && computer[0] != L'\0') {
-        const int bytes = WideCharToMultiByte(CP_UTF8, 0, computer, -1, nullptr, 0, nullptr, nullptr);
-        if (bytes > 1) {
-            std::string utf8(static_cast<std::size_t>(bytes - 1), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, computer, -1, utf8.data(), bytes, nullptr, nullptr);
-            add(host.hosts, std::move(utf8));
-        }
-    }
-#else
     char buffer[1024];
     passwd entry{};
     passwd* found = nullptr;
@@ -495,7 +447,6 @@ HostIdentifiers CurrentHostIdentifiers() {
     }
     char name[256] = {};
     if (gethostname(name, sizeof(name) - 1u) == 0 && name[0] != '\0') add(host.hosts, name);
-#endif
     for (auto* category : {&host.users, &host.hosts}) {
         const auto count = category->size();
         for (std::size_t index = 0; index < count; ++index) {
@@ -567,19 +518,7 @@ std::optional<std::string> FlagFromArguments(const std::vector<std::string>& arg
 
 std::vector<std::string> CommandLineArguments() {
     std::vector<std::string> arguments;
-#if defined(_WIN32)
-    int count = 0;
-    if (LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
-        for (int index = 0; index < count; ++index) {
-            const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide[index], -1, nullptr, 0, nullptr, nullptr);
-            if (bytes <= 1) continue;
-            std::string utf8(static_cast<std::size_t>(bytes - 1), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, wide[index], -1, utf8.data(), bytes, nullptr, nullptr);
-            arguments.push_back(std::move(utf8));
-        }
-        LocalFree(wide);
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     char** argv = *_NSGetArgv();
     for (int index = 0; index < *_NSGetArgc(); ++index) arguments.emplace_back(argv[index]);
 #else
@@ -619,25 +558,12 @@ EnvironmentVariables RecipeEnvironment(const EnvironmentVariables& all) {
 
 EnvironmentVariables ProcessEnvironment() {
     std::vector<std::string> entries;
-#if defined(_WIN32)
-    if (const wchar_t* block = GetEnvironmentStringsW()) {
-        for (const wchar_t* entry = block; *entry != L'\0'; entry += std::wcslen(entry) + 1u) {
-            const int bytes = WideCharToMultiByte(CP_UTF8, 0, entry, -1, nullptr, 0, nullptr, nullptr);
-            if (bytes <= 1) continue;
-            std::string utf8(static_cast<std::size_t>(bytes - 1), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, entry, -1, utf8.data(), bytes, nullptr, nullptr);
-            entries.push_back(std::move(utf8));
-        }
-        FreeEnvironmentStringsW(const_cast<wchar_t*>(block));
-    }
-#else
 #if defined(__APPLE__)
     char** variables = *_NSGetEnviron();
 #else
     char** variables = ::environ;
 #endif
     for (char** entry = variables; entry != nullptr && *entry != nullptr; ++entry) entries.emplace_back(*entry);
-#endif
     EnvironmentVariables all;
     for (const auto& entry : entries) {
         const auto equals = entry.find('=');
@@ -661,13 +587,7 @@ std::vector<std::string> ConfigFileNames(const EnvironmentVariables& environment
 
 fs::path ExecutableDirectory() {
     std::error_code error;
-#if defined(_WIN32)
-    std::wstring path(32768u, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-    if (length == 0u || length >= path.size()) return {};
-    path.resize(length);
-    return fs::path(path).parent_path();
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::string path(size, '\0');
@@ -680,9 +600,7 @@ fs::path ExecutableDirectory() {
 }
 
 fs::path UserStateDirectory() {
-#if defined(_WIN32)
-    if (const char* base = std::getenv("LOCALAPPDATA"); base != nullptr && *base != '\0') return fs::path(base) / "AnyPS5";
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') return fs::path(home) / "Library" / "Application Support" / "AnyPS5";
 #else
     if (const char* base = std::getenv("XDG_DATA_HOME"); base != nullptr && *base == '/') return fs::path(base) / "AnyPS5";
@@ -1046,49 +964,6 @@ std::string Serialize(const Report& original, const HostIdentifiers& host) {
 
 namespace {
 
-#ifdef _WIN32
-bool ReparseOrMissing(const fs::path& path, bool& reparse, bool& directory) {
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES) return false;
-    reparse = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-    directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    return true;
-}
-
-class PinnedChain {
-public:
-    PinnedChain() = default;
-    PinnedChain(const PinnedChain&) = delete;
-    PinnedChain& operator=(const PinnedChain&) = delete;
-    ~PinnedChain() {
-        for (const HANDLE handle : handles) CloseHandle(handle);
-    }
-    bool Pin(const fs::path& folder) {
-        const auto absolute = fs::absolute(folder).lexically_normal();
-        auto at = absolute.root_path();
-        if (at.empty()) return false;
-        std::vector<fs::path> chain{at};
-        for (const auto& part : absolute.relative_path()) {
-            if (part.empty() || part == L".") continue;
-            at /= part;
-            chain.push_back(at);
-        }
-        for (const auto& path : chain) {
-            const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-            if (handle == INVALID_HANDLE_VALUE) return false;
-            handles.push_back(handle);
-            BY_HANDLE_FILE_INFORMATION information{};
-            if (!GetFileInformationByHandle(handle, &information) || (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-                (information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
-        }
-        return true;
-    }
-
-private:
-    std::vector<HANDLE> handles;
-};
-#else
 int OpenFolderNoFollow(const fs::path& folder) {
     const auto absolute = fs::absolute(folder).lexically_normal();
     std::vector<fs::path> parts;
@@ -1131,7 +1006,6 @@ int OpenFolderNoFollow(const fs::path& folder) {
     }
     return current;
 }
-#endif
 
 }
 
@@ -1139,52 +1013,6 @@ bool WriteAtomically(const fs::path& target, std::string_view bytes, std::string
     const auto parent = target.parent_path().empty() ? fs::path(".") : target.parent_path();
     const auto leaf = target.filename().string();
     const auto temporaryName = "." + leaf + "." + std::string(uniqueName) + ".tmp";
-#ifdef _WIN32
-    bool reparse = false, directory = false;
-    PinnedChain chain;
-    if (!chain.Pin(parent)) {
-        error = "the destination folder is missing, a link or not a folder";
-        return false;
-    }
-    if (ReparseOrMissing(target, reparse, directory) && (reparse || directory)) {
-        error = "the destination is a link or a folder";
-        return false;
-    }
-    const auto temporary = parent / temporaryName;
-    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        error = "creating the temporary file failed";
-        return false;
-    }
-    bool written = true;
-    for (std::size_t done = 0; written && done < bytes.size();) {
-        DWORD count = 0;
-        written = WriteFile(file, bytes.data() + done, static_cast<DWORD>(std::min<std::size_t>(bytes.size() - done, 1u << 20u)), &count, nullptr) && count != 0u;
-        done += count;
-    }
-    written = written && FlushFileBuffers(file);
-    CloseHandle(file);
-    if (!written) {
-        DeleteFileW(temporary.c_str());
-        error = "writing the temporary file failed";
-        return false;
-    }
-    DWORD replaceError = 0;
-    bool replaced = false;
-    for (int attempt = 0; attempt < 20 && !replaced; ++attempt) {
-        replaced = MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-        if (replaced) break;
-        replaceError = GetLastError();
-        if (replaceError != ERROR_ACCESS_DENIED && replaceError != ERROR_SHARING_VIOLATION && replaceError != ERROR_LOCK_VIOLATION) break;
-        Sleep(5);
-    }
-    if (!replaced) {
-        DeleteFileW(temporary.c_str());
-        error = "replacing the destination failed (Windows error " + std::to_string(replaceError) + ")";
-        return false;
-    }
-    return true;
-#else
     const int folder = OpenFolderNoFollow(parent);
     if (folder < 0) {
         error = "the destination folder is missing, a link or not a folder";
@@ -1232,39 +1060,16 @@ bool WriteAtomically(const fs::path& target, std::string_view bytes, std::string
     ::close(folder);
     if (!flushed) error = "flushing the destination folder failed";
     return flushed;
-#endif
 }
 
 bool FolderIsReachable(const fs::path& folder) {
-#ifdef _WIN32
-    PinnedChain chain;
-    return chain.Pin(folder);
-#else
     const int descriptor = OpenFolderNoFollow(folder);
     if (descriptor >= 0) ::close(descriptor);
     return descriptor >= 0;
-#endif
 }
 
 bool ReadBounded(const fs::path& path, std::size_t limit, std::string& bytes) {
     bytes.clear();
-#ifdef _WIN32
-    PinnedChain chain;
-    if (!chain.Pin(path.parent_path())) return false;
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    BY_HANDLE_FILE_INFORMATION information{};
-    bool ok = GetFileInformationByHandle(file, &information) && !(information.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY));
-    char buffer[4096];
-    while (ok && bytes.size() <= limit) {
-        DWORD count = 0;
-        if (!ReadFile(file, buffer, static_cast<DWORD>(std::min<std::size_t>(sizeof(buffer), limit + 1u - bytes.size())), &count, nullptr)) { ok = false; break; }
-        if (count == 0u) break;
-        bytes.append(buffer, count);
-    }
-    CloseHandle(file);
-    return ok && bytes.size() <= limit;
-#else
     const int folder = OpenFolderNoFollow(path.parent_path().empty() ? fs::path(".") : path.parent_path());
     if (folder < 0) return false;
     const int descriptor = ::openat(folder, path.filename().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
@@ -1282,7 +1087,6 @@ bool ReadBounded(const fs::path& path, std::size_t limit, std::string& bytes) {
     }
     ::close(descriptor);
     return ok && bytes.size() <= limit;
-#endif
 }
 
 namespace {
@@ -1463,9 +1267,7 @@ Report Collector::Snapshot(Exit exit, Stop stop, std::optional<std::int64_t> exi
         if (!std::regex_match(*report.game.contentVersion, version)) report.game.contentVersion.reset();
     }
     if (report.game.name) report.game.name = SafeText(*report.game.name, host);
-#if defined(_WIN32)
-    report.os = "windows";
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     report.os = "macos";
 #else
     report.os = "linux";
@@ -1860,9 +1662,7 @@ bool StartRunReport() noexcept {
             return false;
         }
         collector = created;
-#ifndef _WIN32
         std::atexit(FinishAtExit);
-#endif
         return true;
     } catch (...) {
         return false;

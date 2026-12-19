@@ -17,9 +17,6 @@ env:
     -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
     -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
     -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-  WINLIBS_RELEASE: 15.2.0posix-14.0.0-ucrt-r7
-  WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip
-  WINLIBS_SHA256: cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815
 
 jobs:
   build:
@@ -31,9 +28,6 @@ jobs:
           - platform: linux
             runner: ubuntu-24.04
             timeout: 120
-          - platform: windows
-            runner: windows-latest
-            timeout: 120
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     defaults:
@@ -44,28 +38,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           submodules: recursive
-      - name: Point the WinLibs CMake at the CA bundle of Git for Windows
-        if: matrix.platform == 'windows'
-        shell: bash
-        run: |
-          for prefix in ucrt64 mingw64; do
-            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
-            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; exit 0; fi
-          done
-          echo "::error::No CA bundle found in Git for Windows"; exit 1
-      - id: toolchain
-        if: matrix.platform == 'windows'
-        uses: actions/cache@v6
-        with:
-          path: C:\winlibs
-          key: ${{ env.WINLIBS_ZIP }}
-      - if: matrix.platform == 'windows' && steps.toolchain.outputs.cache-hit != 'true'
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_RELEASE/$WINLIBS_ZIP"
-          echo "$WINLIBS_SHA256  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
-          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs
-      - if: matrix.platform == 'windows'
-        run: echo 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
       - uses: hendrikmuhs/ccache-action@v1.2.26
         with:
           key: ${{ matrix.platform }}
@@ -76,16 +48,8 @@ jobs:
       - name: Configure Linux
         if: matrix.platform == 'linux'
         run: cmake -S . -B build $CONFIGURE
-      - name: Configure Windows
-        if: matrix.platform == 'windows'
-        shell: cmd
-        run: cmake -S . -B build %CONFIGURE%
       - name: Build project and tests (Linux)
         if: matrix.platform == 'linux'
-        run: cmake --build build
-      - name: Build project and tests (Windows)
-        if: matrix.platform == 'windows'
-        shell: cmd
         run: cmake --build build
       - name: Run tests (Linux)
         if: matrix.platform == 'linux'
@@ -93,16 +57,8 @@ jobs:
         env:
           ANYPS5_REQUIRE_VULKAN: 1
           GALLIUM_OVERRIDE_CPU_CAPS: avx
-      - name: Run tests (Windows)
-        if: matrix.platform == 'windows'
-        shell: cmd
-        run: ctest --test-dir build --output-on-failure --timeout 120 --stop-on-failure --no-tests=error
       - name: Build patched libraries (Linux)
         if: matrix.platform == 'linux'
-        run: cmake --build build --target libs
-      - name: Build patched libraries (Windows)
-        if: matrix.platform == 'windows'
-        shell: cmd
         run: cmake --build build --target libs
       - name: Package release files
         run: python tools/package_release.py --platform "${{ matrix.platform }}" --build build --output dist --version "$RELEASE_TAG"
@@ -165,7 +121,7 @@ jobs:
       - name: Check release files and collect documentation
         shell: bash
         run: |
-          for file in "prx-windows-$RELEASE_TAG.zip" "prx-windows-$RELEASE_TAG.tar.gz" "prx-linux-$RELEASE_TAG.zip" "prx-linux-$RELEASE_TAG.tar.gz" "prx-windows-unpatched-$RELEASE_TAG.zip" "prx-windows-unpatched-$RELEASE_TAG.tar.gz" "prx-linux-unpatched-$RELEASE_TAG.zip" "prx-linux-unpatched-$RELEASE_TAG.tar.gz" "relinker-$RELEASE_TAG.exe" "relinker-$RELEASE_TAG" "web-$RELEASE_TAG.zip"; do
+          for file in "prx-linux-$RELEASE_TAG.zip" "prx-linux-$RELEASE_TAG.tar.gz" "prx-linux-unpatched-$RELEASE_TAG.zip" "prx-linux-unpatched-$RELEASE_TAG.tar.gz" "relinker-$RELEASE_TAG" "web-$RELEASE_TAG.zip"; do
             test -s "dist/$file"
           done
           python tools/package_release.py --docs docs/user --output dist

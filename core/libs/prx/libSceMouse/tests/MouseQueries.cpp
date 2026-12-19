@@ -7,12 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -41,28 +37,16 @@ void Require(bool condition, const char* message) {
 class ProtectedPosition {
 public:
     ProtectedPosition() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr, "VirtualAlloc failed");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "page size unavailable");
         page = static_cast<std::size_t>(size);
         memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED, "mmap failed");
-#endif
         std::memset(memory, 0xa5, page);
         setAccess(memory + page, false);
     }
     ~ProtectedPosition() {
-#ifdef _WIN32
-        Require(VirtualFree(memory, 0, MEM_RELEASE) != 0, "VirtualFree failed");
-#else
         Require(munmap(memory, page * 2) == 0, "munmap failed");
-#endif
     }
     ProtectedPosition(const ProtectedPosition&) = delete;
     ProtectedPosition& operator=(const ProtectedPosition&) = delete;
@@ -74,12 +58,7 @@ public:
     }
 private:
     void setAccess(void* address, bool readable) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(address, page, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0, "VirtualProtect failed");
-#else
         Require(mprotect(address, page, readable ? PROT_READ : PROT_NONE) == 0, "mprotect failed");
-#endif
     }
     unsigned char* memory;
     std::size_t page;

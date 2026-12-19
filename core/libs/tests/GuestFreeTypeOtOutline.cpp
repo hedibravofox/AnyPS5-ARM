@@ -11,13 +11,9 @@
 #include <filesystem>
 #include <memory>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -230,17 +226,9 @@ void HostMemory(const Api& api) {
 void HostWriteGuard(const Api& api) {
     Recorder recorder;
     Reset(recorder);
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* roOutline = static_cast<GuestOutline*>(VirtualAlloc(nullptr, page, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY));
-    Require(roOutline != nullptr, "read-only outline page allocates");
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roOutline = static_cast<GuestOutline*>(mmap(nullptr, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roOutline != MAP_FAILED, "read-only outline page maps");
-#endif
     {
         const ScopedHostWriteHook hook;
         g_expectedHostWriteAddress = reinterpret_cast<std::uintptr_t>(roOutline);
@@ -255,31 +243,19 @@ void HostWriteGuard(const Api& api) {
         Require(api.doneOutline(&recorder.memory, roOutline) == 0x06 && recorder.freed.empty(), "doneOutline rejects read-only outline");
         Require(g_expectedHostWriteHits == 1 && errno == 0x62, "doneOutline probes HostWrite and preserves errno");
     }
-#ifdef _WIN32
-    Require(VirtualFree(roOutline, 0, MEM_RELEASE) != 0, "read-only outline page frees");
-#else
     Require(munmap(roOutline, page) == 0, "read-only outline page unmaps");
-#endif
 }
 
 template <typename T>
 void Resolve(T& target, void* module, const char* symbol) {
-#ifdef _WIN32
-    target = std::bit_cast<T>(GetProcAddress(static_cast<HMODULE>(module), symbol));
-#else
     target = std::bit_cast<T>(dlsym(module, symbol));
-#endif
     if (!target) std::fprintf(stderr, "FreeType Ot outline: missing %s\n", symbol);
     Require(target != nullptr, "every entry resolves");
 }
 
 void* Open(const char* path) {
-#ifdef _WIN32
-    void* module = LoadLibraryW(std::filesystem::path(path).c_str());
-#else
     void* module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr, "the module loads");
     return module;
 }
@@ -296,11 +272,7 @@ int main(int count, char** arguments) {
     Resolve(api.doneOutline, ot, patched ? "umIqupy8UU0" : "FT_Outline_Done_Internal_nid_postfix");
     Resolve(api.newMemory, ot, patched ? "tCMhTh7h8D4" : "FT_New_Memory_nid_postfix");
     Resolve(api.doneMemory, ot, patched ? "UTumVjeIQtg" : "FT_Done_Memory_nid_postfix");
-#ifdef _WIN32
-    g_setHostWriteHook = &GuestArena::GuestArenaSetHostWriteHook_nid_no_patch;
-#else
     Resolve(g_setHostWriteHook, ot, "GuestArenaSetHostWriteHook_nid_no_patch");
-#endif
     NullArguments(api);
     Allocation(api);
     Failures(api);

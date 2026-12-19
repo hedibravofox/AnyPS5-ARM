@@ -17,9 +17,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #define Construct _ZN3sce3Job10JobManagerC1Ev
 #define Destruct _ZN3sce3Job10JobManagerD1Ev
@@ -662,10 +659,6 @@ struct HeldWorker {
 struct SpinClock {
     int guest = 0;
     std::int64_t reference = 0;
-#ifdef _WIN32
-    HANDLE thread = nullptr;
-    ~SpinClock() { if (thread != nullptr) CloseHandle(thread); }
-#endif
 };
 
 static std::int64_t SpinCpuUnits(const SpinClock& clock);
@@ -673,10 +666,6 @@ static std::int64_t SpinCpuUnits(const SpinClock& clock);
 static void APS5_VABI CaptureSpinClock(void* argument, std::uint32_t) {
     auto& clock = *static_cast<SpinClock*>(argument);
     CaptureWorkerClock(&clock.guest, 0);
-#ifdef _WIN32
-    clock.thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
-    Require(clock.thread != nullptr);
-#endif
     const auto before = SpinCpuUnits(clock);
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
     while (std::chrono::steady_clock::now() < until) {}
@@ -685,13 +674,7 @@ static void APS5_VABI CaptureSpinClock(void* argument, std::uint32_t) {
 }
 
 static std::int64_t SpinCpuUnits(const SpinClock& clock) {
-#ifdef _WIN32
-    ULONG64 cycles = 0;
-    Require(QueryThreadCycleTime(clock.thread, &cycles));
-    return static_cast<std::int64_t>(cycles);
-#else
     return CpuNanos(clock.guest);
-#endif
 }
 
 static void APS5_VABI HoldWorker(void* argument, std::uint32_t) {
@@ -814,11 +797,7 @@ static void WorkerSpinCase() {
     const auto& parked = samples.parked;
     const auto& spinning = samples.spinning;
     const auto& noPending = samples.noPending;
-#ifdef _WIN32
-    constexpr const char* units = "cycles";
-#else
     constexpr const char* units = "ns";
-#endif
     std::fprintf(stderr, "idle worker CPU over %u pulses (%s): spin=0 %lld, spin=50 %lld, no pending work %lld, 5ms active reference %lld\n", rounds, units,
         static_cast<long long>(parked.consumed), static_cast<long long>(spinning.consumed), static_cast<long long>(noPending.consumed), static_cast<long long>(spinning.reference));
     const auto interval = spinning.reference * rounds / 100;

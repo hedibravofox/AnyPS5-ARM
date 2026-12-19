@@ -76,12 +76,7 @@ std::int32_t U_CALLCONV Swap(const UDataSwapper*, const void* inData, std::int32
 }
 
 void U_CALLCONV PrintError(void* context, const char* format, va_list arguments) {
-#ifdef _WIN32
-    VaList list{48, 176, arguments, nullptr};
-    Guest->printError(context, format, &list);
-#else
     Guest->printError(context, format, reinterpret_cast<VaList*>(arguments));
-#endif
 }
 
 class Session {

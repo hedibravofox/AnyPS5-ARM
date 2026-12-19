@@ -8,68 +8,11 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <stdlib.h>
-#else
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
-#ifdef _WIN32
-extern "C" _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
-#endif
 
 namespace {
-#ifdef _WIN32
-constexpr std::intptr_t NoStreamHandle = -2;
-
-std::intptr_t StandardHandle(int descriptor) {
-    const auto previous = _set_thread_local_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, std::uintptr_t) {});
-    const std::intptr_t handle = ::_get_osfhandle(descriptor);
-    _set_thread_local_invalid_parameter_handler(previous);
-    return handle;
-}
-
-}
-
-extern "C" void PrepareStandardStreams_nid_no_patch() {
-    static const bool ready = [] {
-        const int savedErrno = errno;
-        for (int descriptor = 0; descriptor <= 2; ++descriptor) {
-            const std::intptr_t handle = StandardHandle(descriptor);
-            if (handle != -1 && handle != NoStreamHandle && handle != 0) continue;
-            auto* const stream = __acrt_iob_func(descriptor);
-            const int existing = ::_fileno(stream);
-            if (existing >= 0) {
-                const std::intptr_t existingHandle = StandardHandle(existing);
-                if (existingHandle != -1 && existingHandle != NoStreamHandle) {
-                    if (::_dup2(existing, descriptor) != 0)
-                        throw std::runtime_error("cannot restore a standard descriptor from its stream");
-                    continue;
-                }
-            }
-            const int opened = ::_open("NUL", (descriptor == 0 ? _O_RDONLY : _O_WRONLY) | _O_BINARY);
-            if (opened < 0) throw std::runtime_error("cannot open NUL for a missing standard descriptor");
-            if (opened > descriptor) {
-                const int moved = ::_dup2(opened, descriptor);
-                ::_close(opened);
-                if (moved != 0) throw std::runtime_error("cannot restore a missing standard descriptor");
-            }
-            if (::_fileno(stream) != descriptor && ::_close(descriptor) != 0)
-                throw std::runtime_error("cannot release a restored standard descriptor");
-            if (::_wfreopen(L"NUL", descriptor == 0 ? L"rb" : L"wb", stream) != stream || ::_fileno(stream) != descriptor)
-                throw std::runtime_error("cannot attach a standard stream to its NUL descriptor");
-        }
-        errno = savedErrno;
-        return true;
-    }();
-    static_cast<void>(ready);
-}
-
-namespace {
-#else
 const bool standardDescriptorsOpen = [] {
     const int savedErrno = errno;
     for (int descriptor = 0; descriptor <= 2; ++descriptor) {
@@ -83,7 +26,6 @@ const bool standardDescriptorsOpen = [] {
     errno = savedErrno;
     return true;
 }();
-#endif
 FileStream input{stdin};
 }
 extern "C" {
@@ -93,7 +35,7 @@ FileStream* __stdoutp_nid_postfix = &_Stdout_nid_postfix;
 FileStream* __stderrp_nid_postfix = &_Stderr_nid_postfix;
 int __isthreaded_nid_postfix = 1;
 int _thread_autoinit_dummy_decl_nid_postfix = 0;
-#if defined(__EMSCRIPTEN__) || defined(_MSC_VER)
+#if defined(__EMSCRIPTEN__)
 int _thread_autoinit_dummy_decl_stub_nid_postfix = 0;
 #elif defined(__APPLE__)
 __asm__(".globl \"__thread_autoinit_dummy_decl_stub_nid_postfix\"\n\t"
@@ -225,11 +167,7 @@ int APS5_VABI getc_unlocked_nid_postfix(FileStream* stream) {
     const int previousError = errno;
     errno = 0;
     if (!stream->SwitchToReadingUnlocked(false)) { errno = errno != 0 ? GuestErrnoFromHost_nid_no_patch(errno) : previousError; return -1; }
-#ifdef _WIN32
-    const int result = _fgetc_nolock(native);
-#else
     const int result = getc_unlocked(native);
-#endif
     const int nativeError = errno;
     stream->SyncUnlockedStatus();
     if (nativeError != 0) errno = GuestErrnoFromHost_nid_no_patch(nativeError);
@@ -372,11 +310,7 @@ int APS5_VABI putc_unlocked_nid_postfix(int value, FileStream* stream) {
     const bool writable = stream->OpenForWriting();
     const int previousError = errno;
     errno = 0;
-#ifdef _WIN32
-    const int result = _fputc_nolock(value, native);
-#else
     const int result = putc_unlocked(value, native);
-#endif
     const int nativeError = errno;
     if (result == EOF) stream->DropFailedUnbufferedWrite();
     stream->SyncUnlockedStatus();
@@ -451,11 +385,7 @@ void APS5_VABI clearerr_nid_postfix(FileStream* stream) {
 }
 static int StreamDescriptor(FileStream* stream) {
     if (stream && !stream->IsOpen()) { errno = 9; return -1; }
-#ifdef _WIN32
-    const int descriptor = _fileno(GetNativeStream(stream));
-#else
     const int descriptor = ::fileno(GetNativeStream(stream));
-#endif
     stream->GuestState().descriptor = static_cast<std::int16_t>(descriptor);
     return descriptor;
 }
@@ -485,22 +415,7 @@ int APS5_VABI setvbuf_nid_postfix(FileStream* stream, char* buffer, int mode, st
         size = BUFSIZ;
     }
     auto* handle = GetStreamHandle(stream);
-#ifdef _WIN32
-    if (handle == __acrt_iob_func(1) && KeepHostStandardOutput_nid_no_patch() < 0) return -1;
-    if (handle == __acrt_iob_func(2) && KeepHostStandardError_nid_no_patch() < 0) return -1;
-    buffer = nullptr;
-    if (native != _IONBF) {
-        if (size > 0x7FFFFFFFu) throw std::length_error("setvbuf: buffer size above the host C library's limit");
-        if (size < 2) size = 2;
-    }
-    ::_lock_file(handle);
-    const int result = std::setvbuf(handle, buffer, native, size);
-    if (result == 0 && native == _IONBF) reinterpret_cast<UcrtStreamState*>(handle)->bufferSize = 1;
-    ::_unlock_file(handle);
-    return result;
-#else
     return std::setvbuf(handle, buffer, native, size);
-#endif
 }
 void APS5_VABI setbuf_nid_postfix(FileStream* stream, char* buffer) {
     setvbuf_nid_postfix(stream, buffer, buffer ? 0 : 2, buffer ? 1024 : 0);

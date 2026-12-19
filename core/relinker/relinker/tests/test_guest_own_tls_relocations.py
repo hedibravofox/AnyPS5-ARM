@@ -68,8 +68,8 @@ def main():
             guest.write_bytes(image)
             source = case / "input.elf"
             source.write_bytes(main_fixture())
-            output = case / ("output.exe" if system == "windows" else "output.elf")
-            flags = {"linux": [], "windows": ["--windows"], "macos": ["--macos"]}[system]
+            output = case / "output.elf"
+            flags = {"linux": [], "macos": ["--macos"]}[system]
             result = subprocess.run([str(relinker), *flags, str(source), str(output)],
                                     capture_output=True, text=True, timeout=10)
             assert guest.read_bytes() == image
@@ -79,7 +79,7 @@ def main():
             for info in (3, 6):
                 for kind, addend in ((DTPMOD64, 0), (DTPOFF64, 4)) + (((TPOFF64, 4),) if info == 6 else ()):
                     image = fixture(sce, info=info, kind=kind, addend=addend)
-                    for system in ("linux", "windows", "macos"):
+                    for system in ("linux", "macos"):
                         result, artifact, output = convert(f"{sce}-{info}-{kind}", system, image)
                         assert result.returncode == 0, (sce, info, kind, system, result.stdout, result.stderr)
                         if system == "linux":
@@ -110,11 +110,11 @@ def main():
                         continue
                     if info == 6 and section == 1:
                         image = fixture(sce, info=info, section=section, kind=kind, addend=addend)
-                        for system in ("linux", "windows", "macos"):
+                        for system in ("linux", "macos"):
                             result, artifact, output = convert(f"{sce}-defined-{kind}", system, image)
                             assert result.returncode == 0, (sce, kind, system, result.stdout, result.stderr)
                     image = fixture(sce, info=info, section=section, kind=kind, addend=addend, symbol=symbol, tls_memory=0)
-                    for system in ("linux", "windows", "macos"):
+                    for system in ("linux", "macos"):
                         name = f"{sce}-{symbol}-{info}-{section}-{kind}-empty-tls"
                         result, artifact, output = convert(name, system, image)
                         assert result.returncode == 2 and "Invalid guest TLS relocation" in result.stderr, (name, system, result.stdout, result.stderr)
@@ -122,7 +122,7 @@ def main():
             for section in (0, 1):
                 for flags in (0x10, 0x18):
                     image = with_flags(fixture(sce, info=6, section=section, kind=TPOFF64, addend=4), flags)
-                    for system in ("linux", "windows", "macos"):
+                    for system in ("linux", "macos"):
                         result, artifact, output = convert(f"{sce}-static-tls-{section}-{flags}", system, image)
                         assert result.returncode == 0, (sce, section, flags, system, result.stdout, result.stderr)
                         if system == "linux":

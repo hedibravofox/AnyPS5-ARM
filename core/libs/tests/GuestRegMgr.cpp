@@ -10,12 +10,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value) { if (!value) std::abort(); }
 
@@ -125,21 +121,11 @@ static void CheckRemovedRangeKeys() {
 }
 
 static void CheckStringPageBoundary() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, page * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* pages = static_cast<char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE,
                                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + page, page, PROT_NONE) == 0);
-#endif
     constexpr int bad = static_cast<int>(0x80820001u);
     constexpr int absent = static_cast<int>(0x80820002u);
     char text[32]{};
@@ -168,11 +154,7 @@ static void CheckStringPageBoundary() {
     Require(errno == 71);
     Require(sceRegMgrGetStr(0x2010, text, sizeof(text)) == 0 && std::strcmp(text, "ok") == 0);
     Require(sceRegMgrIsChange(0x2010, 0x0d010001u) == 0);
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, page * 2) == 0);
-#endif
 }
 
 static void CheckStringLengthCap() {
@@ -208,21 +190,11 @@ static void CheckZeroLengthCalls() {
 }
 
 static void CheckStringAndMemsetHelpers() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, page * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* pages = static_cast<char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE,
                                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + page, page, PROT_NONE) == 0);
-#endif
     void* const errorPtr = reinterpret_cast<void*>(static_cast<std::uintptr_t>(1));
     char* const errorStr = reinterpret_cast<char*>(static_cast<std::uintptr_t>(1));
 
@@ -288,11 +260,7 @@ static void CheckStringAndMemsetHelpers() {
     Require(errno == 71);
     Require(copied[0] == 0x5A);
 
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, page * 2) == 0);
-#endif
 }
 
 int main() {

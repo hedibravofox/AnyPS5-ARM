@@ -7,11 +7,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -31,32 +27,17 @@ static bool FaultsAsNotImplemented(double* base, unsigned count) {
 }
 
 static unsigned char* MapPages(std::size_t count) {
-#ifdef _WIN32
-    void* pages = VirtualAlloc(nullptr, count * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(pages != nullptr);
-#else
     void* pages = mmap(nullptr, count * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
-#endif
     return static_cast<unsigned char*>(pages);
 }
 
 static void Protect(unsigned char* page, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
     Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
-#endif
 }
 
 static void UnmapPages(unsigned char* pages, std::size_t count) {
-#ifdef _WIN32
-    static_cast<void>(count);
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, count * 4096) == 0);
-#endif
 }
 
 static std::uint64_t Bits(const unsigned char* page, std::size_t index) {

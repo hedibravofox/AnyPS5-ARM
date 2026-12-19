@@ -8,14 +8,7 @@
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -342,10 +335,6 @@ void BufferValueWordsKeyByNothing() {
 
 void* ArenaBlock(std::size_t bytes) {
     void* block = nullptr;
-#ifdef _WIN32
-    block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, bytes);
-    if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
     void* mapped = mmap(nullptr, bytes * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapped != MAP_FAILED) {
         const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -355,7 +344,6 @@ void* ArenaBlock(std::size_t bytes) {
         block = reinterpret_cast<void*>(aligned);
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
     }
-#endif
     Require(block != nullptr, "cannot reserve a guest block above 4 GiB");
     std::memset(block, 0, bytes);
     GuestAllocations::Mutation().Add(block, bytes, true, true, true);

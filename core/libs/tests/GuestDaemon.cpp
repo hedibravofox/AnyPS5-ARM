@@ -3,12 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -27,18 +23,12 @@ struct StandardIdentity {
 StandardIdentity CaptureStandardDescriptors() {
     StandardIdentity identity;
     for (int descriptor = 0; descriptor <= 2; ++descriptor) {
-#ifdef _WIN32
-        const intptr_t handle = ::_get_osfhandle(descriptor);
-        identity.valid[descriptor] = handle != -1 && handle != -2;
-        identity.first[descriptor] = static_cast<std::uint64_t>(handle);
-#else
         struct stat status {};
         identity.valid[descriptor] = ::fstat(descriptor, &status) == 0;
         if (identity.valid[descriptor]) {
             identity.first[descriptor] = static_cast<std::uint64_t>(status.st_dev);
             identity.second[descriptor] = static_cast<std::uint64_t>(status.st_ino);
         }
-#endif
     }
     return identity;
 }

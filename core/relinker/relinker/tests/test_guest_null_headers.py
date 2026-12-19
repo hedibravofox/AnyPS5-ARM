@@ -21,8 +21,7 @@ def main():
         ("load-past-eof", 1, (4, 0x100000, 0x3000, 0x3000, 0x4000, 0x4000, 4), "Segment offset out of bounds"),
         ("note-past-eof", 4, (4, 0x100000, 0x3000, 0x3000, 0x4000, 0x4000, 4), "ELF range exceeds file"),
     )
-    targets = (("linux", (), b"\x7fELF"), ("windows", ("--windows",), b"MZ"),
-               ("macos", ("--macos",), b"\xcf\xfa\xed\xfe"))
+    targets = (("linux", (), b"\x7fELF"), ("macos", ("--macos",), b"\xcf\xfa\xed\xfe"))
     with tempfile.TemporaryDirectory(prefix="anyps5-null-headers-") as directory:
         for name, kind, fields, error in cases:
             for target, options, magic in targets:
@@ -34,7 +33,7 @@ def main():
                 (case / "sce_module" / "null.prx").write_bytes(image)
                 source = case / "input.elf"
                 source.write_bytes(main_fixture())
-                output = case / ("output.exe" if target == "windows" else "output.elf")
+                output = case / "output.elf"
                 result = subprocess.run([str(relinker), *options, str(source), str(output)],
                                         capture_output=True, text=True, timeout=30)
                 artifact = case / "app0" / "sce_module" / "null.prx.guest.prx"

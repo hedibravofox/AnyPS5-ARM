@@ -55,7 +55,7 @@ final class CustomOptionsTests: XCTestCase {
     }
 
     func testWhatTheLauncherChoosesOrWhatBreaksTheGameIsRefused() {
-        for option in ["--windows", "--windows-gui", "--macos", "--to-intel", "--to-rosetta", "--sce-module-path", "--module-dir", "--executable", "--rpath", "--patches", "--no-patches"] {
+        for option in ["--macos", "--to-intel", "--to-rosetta", "--sce-module-path", "--module-dir", "--executable", "--rpath", "--patches", "--no-patches"] {
             XCTAssertEqual(problem(CustomRelinkerOptions.check("--lazy-binding \(option) x")), .launcherOption(option))
         }
         for option in ["--skip-sce-module", "--dry-run", "--autorun", "--verify-patches", "--verify-output", "--help", "--version"] {
@@ -75,7 +75,7 @@ final class CustomOptionsTests: XCTestCase {
         XCTAssertEqual(problem(CustomRelinkerOptions.check("--registry -- x")), .positional("--"))
         XCTAssertEqual(problem(CustomRelinkerOptions.check("-v")), .positional("-v"))
         XCTAssertEqual(problem(CustomRelinkerOptions.check("''")), .positional("\"\""))
-        XCTAssertEqual(problem(CustomRelinkerOptions.check("--dry-run --windows")), .breaksGame("--dry-run"), "the first problem from the left")
+        XCTAssertEqual(problem(CustomRelinkerOptions.check("--dry-run --macos")), .breaksGame("--dry-run"), "the first problem from the left")
         XCTAssertEqual(problem(CustomRelinkerOptions.check("--registry 'x")), .openQuote)
     }
 

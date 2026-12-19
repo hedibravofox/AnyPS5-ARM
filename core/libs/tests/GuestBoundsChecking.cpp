@@ -11,12 +11,8 @@
 #include <fstream>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 
@@ -75,22 +71,12 @@ class Pages {
 
 public:
     Pages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        allocation = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(allocation != nullptr, "allocate guard pages");
-        DWORD previous = 0;
-        Require(VirtualProtect(allocation + size, size, PAGE_NOACCESS, &previous) != 0, "protect guard page");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "page size");
         size = static_cast<std::size_t>(page);
         allocation = static_cast<unsigned char*>(mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(allocation != MAP_FAILED, "allocate guard pages");
         Require(mprotect(allocation + size, size, PROT_NONE) == 0, "protect guard page");
-#endif
         std::memset(allocation, 0xa5, size);
         char value = 0;
         Require(!GuestCopyIn_nid_no_patch(&value, allocation + size, 1), "qualify unreadable page");
@@ -98,32 +84,18 @@ public:
     }
 
     ~Pages() {
-#ifdef _WIN32
-        Require(VirtualFree(allocation, 0, MEM_RELEASE) != 0, "release guard pages");
-#else
         Require(munmap(allocation, size * 2) == 0, "release guard pages");
-#endif
     }
 
     unsigned char* Begin() { return allocation; }
     unsigned char* End() { return allocation + size; }
 
     void ProtectReadOnly() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(allocation, size, PAGE_READONLY, &previous) != 0, "protect read-only page");
-#else
         Require(mprotect(allocation, size, PROT_READ) == 0, "protect read-only page");
-#endif
     }
 
     void ProtectReadWrite() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(allocation, size, PAGE_READWRITE, &previous) != 0, "protect read-write page");
-#else
         Require(mprotect(allocation, size, PROT_READ | PROT_WRITE) == 0, "protect read-write page");
-#endif
     }
 };
 

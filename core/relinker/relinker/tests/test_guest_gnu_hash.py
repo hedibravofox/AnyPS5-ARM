@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import struct
 import subprocess
 import sys
@@ -9,7 +8,8 @@ from test_gnu_hash_analysis import name_hash
 from test_guest_intel_trampolines import main_fixture
 from test_guest_module_directories import module_with_symbol, needed_libraries
 from test_guest_symbol_names import dynamic_tags, file_offset, imported_symbols
-from test_windows_import_modules import dynamic, executable, provider
+from guest_import_fixtures import dynamic, executable
+from test_guest_module_directories import provider
 
 
 HASH = 0xA00
@@ -70,31 +70,22 @@ def check_import_only(relinker):
     image.extend(struct.pack("<IIQQQQIIQQ", 0, 3, 2, STRINGS + 0x1A00, STRINGS, len(strings), 0, 0, 1, 0))
 
     with tempfile.TemporaryDirectory(prefix="anyps5-gnu-hash-import-only-") as directory:
-        for windows in (False, True):
-            case = Path(directory) / str(windows)
-            (case / "sce_module").mkdir(parents=True)
-            (case / "Media/Plugins").mkdir(parents=True)
-            (case / "sce_module/provider.prx").write_bytes(module_with_symbol(True))
-            (case / "Media/Plugins/consumer.prx").write_bytes(image)
-            source = case / "input.elf"
-            source.write_bytes(main_fixture())
-            output = case / ("output.exe" if windows else "output.elf")
-            options = ["--windows"] if windows else []
-            result = subprocess.run([str(relinker), *options, "--module-dir", "Media/Plugins", str(source), str(output)],
-                                    capture_output=True, text=True, timeout=10)
-            assert result.returncode == 0, (windows, result.stdout, result.stderr)
-            artifact = case / "app0/Media/Plugins/consumer.prx.guest.prx"
-            if not windows:
-                data = artifact.read_bytes()
-                needed = needed_libraries(data)
-                assert needed == ["$ORIGIN/../../sce_module/provider.prx.guest.prx"], needed
-                imports = imported_symbols(data)
-                assert imports == {"shared#guest"}, imports
-            else:
-                assert artifact.read_bytes().startswith(b"MZ")
-                if os.name == "nt":
-                    run = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
-                    assert run.returncode == 42, (run.returncode, run.stdout, run.stderr)
+        case = Path(directory) / "case"
+        (case / "sce_module").mkdir(parents=True)
+        (case / "Media/Plugins").mkdir(parents=True)
+        (case / "sce_module/provider.prx").write_bytes(module_with_symbol(True))
+        (case / "Media/Plugins/consumer.prx").write_bytes(image)
+        source = case / "input.elf"
+        source.write_bytes(main_fixture())
+        output = case / "output.elf"
+        result = subprocess.run([str(relinker), "--module-dir", "Media/Plugins", str(source), str(output)],
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        data = (case / "app0/Media/Plugins/consumer.prx.guest.prx").read_bytes()
+        needed = needed_libraries(data)
+        assert needed == ["$ORIGIN/../../sce_module/provider.prx.guest.prx"], needed
+        imports = imported_symbols(data)
+        assert imports == {"shared#guest"}, imports
 
 
 def main():
@@ -102,16 +93,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix="anyps5-guest-gnu-hash-") as directory:
         work = Path(directory)
 
-        def convert(label, windows, image, names):
-            case = work / label / str(windows)
+        def convert(label, image, names):
+            case = work / label
             modules = case / "sce_module"
             modules.mkdir(parents=True)
             guest = modules / "provider.prx"
             guest.write_bytes(image)
             source = case / "input.elf"
             source.write_bytes(executable("provider.prx", names[-1] + "#A#B") if names else main_fixture())
-            output = case / ("output.exe" if windows else "output.elf")
-            result = subprocess.run([str(relinker), *(["--windows"] if windows else []), str(source), str(output)],
+            output = case / "output.elf"
+            result = subprocess.run([str(relinker), str(source), str(output)],
                                     capture_output=True, text=True, timeout=10)
             assert guest.read_bytes() == image
             return result, output, case / "app0/sce_module/provider.prx.guest.prx"
@@ -121,17 +112,12 @@ def main():
                                                 ("one-symbol", ("alpha",), 3),
                                                 ("no-hashed-symbols", (), 3)):
             image, names = module(requested, bucket_count)
-            for windows in (False, True):
-                result, output, artifact = convert(label, windows, image, names)
-                assert result.returncode == 0, (label, windows, result.stdout, result.stderr)
-                if windows and os.name == "nt":
-                    run = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
-                    assert run.returncode == (40 + len(names) if names else 42), (label, run.returncode, run.stdout, run.stderr)
-                if not windows:
-                    data = artifact.read_bytes()
-                    tags = dynamic_tags(data)
-                    symbol_count, = struct.unpack_from("<I", data, file_offset(data, tags[4]) + 4)
-                    assert symbol_count == len(names) + 1, (label, symbol_count)
+            result, output, artifact = convert(label, image, names)
+            assert result.returncode == 0, (label, result.stdout, result.stderr)
+            data = artifact.read_bytes()
+            tags = dynamic_tags(data)
+            symbol_count, = struct.unpack_from("<I", data, file_offset(data, tags[4]) + 4)
+            assert symbol_count == len(names) + 1, (label, symbol_count)
 
         for label, offset, value, error in (("zero-buckets", 0, 0, "Invalid GNU hash header"),
                                              ("zero-bloom", 8, 0, "Invalid GNU hash header"),
@@ -139,14 +125,14 @@ def main():
                                              ("large-bloom", 8, 0xFFFFFFFF, "Unmapped ELF address")):
             image, names = module()
             struct.pack_into("<I", image, HASH + offset, value)
-            result, output, artifact = convert(label, False, image, names)
+            result, output, artifact = convert(label, image, names)
             assert result.returncode == 2 and error in result.stderr, (label, result.stderr)
             assert not output.exists() and not artifact.exists()
 
         image, names = module()
         struct.pack_into("<Q", image, 0x600 + 4 * 16 + 8, 0x29E0)
         struct.pack_into("<IIIIQII", image, 0xFE0, 1, 1, 1, 5, 0, 1, 2)
-        result, output, artifact = convert("unterminated-chain", False, image, names)
+        result, output, artifact = convert("unterminated-chain", image, names)
         assert result.returncode == 2 and "Unmapped ELF address" in result.stderr, result.stderr
         assert not output.exists() and not artifact.exists()
     print("GNU hash guest module tests passed")

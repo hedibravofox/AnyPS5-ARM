@@ -8,11 +8,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using namespace Jsc::WtfAbi;
 
@@ -37,31 +33,17 @@ bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 unsigned char* MapPage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return static_cast<unsigned char*>(page);
 }
 
 void ProtectReadOnly(void* page) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, 4096, PROT_READ) == 0);
-#endif
 }
 
 void UnmapPage(void* page) {
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096) == 0);
-#endif
 }
 
 constexpr std::uintptr_t InlineFlag = std::uintptr_t{1} << 63;

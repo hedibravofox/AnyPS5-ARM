@@ -10,11 +10,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using NKWebKit::JscAbi::ProtoCallFrame;
 
@@ -174,33 +170,19 @@ bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 std::uint8_t* MapReadOnlyCopy(const Frame& frame, const std::array<std::uint64_t, 2>& arguments) {
-#ifdef _WIN32
-    auto* page = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(page != nullptr);
-#else
     void* mapped = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* page = static_cast<std::uint8_t*>(mapped);
-#endif
     std::memcpy(page, frame.bytes.data(), frame.bytes.size());
     std::memcpy(page + 128, arguments.data(), sizeof(arguments));
     auto* args = reinterpret_cast<std::uint64_t*>(page + 128);
     std::memcpy(page + 40, &args, sizeof(args));
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, 4096, PROT_READ) == 0);
-#endif
     return page;
 }
 
 void UnmapPage(void* page) {
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096) == 0);
-#endif
 }
 
 void TestGuestPointers() {

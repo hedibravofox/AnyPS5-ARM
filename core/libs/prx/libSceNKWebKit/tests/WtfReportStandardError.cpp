@@ -6,11 +6,7 @@
 #include <source_location>
 #include <string>
 
-#ifdef _WIN32
-#include <io.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -44,21 +40,12 @@ std::string Captured(Function function) {
     std::fflush(stderr);
     auto* captured = TemporaryFile::Open();
     Require(captured != nullptr);
-#ifdef _WIN32
-    const int saved = ::_dup(::_fileno(stderr));
-    Require(saved >= 0 && ::_dup2(::_fileno(captured), ::_fileno(stderr)) == 0);
-#else
     const int saved = ::dup(::fileno(stderr));
     Require(saved >= 0 && ::dup2(::fileno(captured), ::fileno(stderr)) == ::fileno(stderr));
-#endif
     function();
     std::fflush(stdout);
     std::fflush(stderr);
-#ifdef _WIN32
-    Require(::_dup2(saved, ::_fileno(stderr)) == 0 && ::_close(saved) == 0);
-#else
     Require(::dup2(saved, ::fileno(stderr)) == ::fileno(stderr) && ::close(saved) == 0);
-#endif
     std::rewind(captured);
     std::string text;
     char buffer[256];

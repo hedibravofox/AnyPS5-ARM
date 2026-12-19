@@ -1,10 +1,9 @@
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
 
-from test_guest_intel_trampolines import elf_bytes_at, elf_loads, guest_fixture, main_fixture, pe_bytes_at, pe_sections
+from test_guest_intel_trampolines import elf_bytes_at, elf_loads, guest_fixture, main_fixture
 
 
 GENERIC_STUB = bytes.fromhex(
@@ -27,37 +26,30 @@ def main():
     relinker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="anyps5-guest-syscall-trap-") as directory:
         work = Path(directory)
-        for windows in (False, True):
-            case = work / ("windows" if windows else "linux")
-            modules = case / "sce_module"
-            modules.mkdir(parents=True)
-            module = bytearray(guest_fixture(b"\x90" * 6))
-            for offset, stub in ((0x400, GENERIC_STUB), (0x440, NUMBERED_STUB),
-                                 (0x450, MPROTECT_INLINE), (0x490, MMAP_INLINE), (0x4b8, MMAP_EXEC_INLINE)):
-                module[offset:offset + len(stub)] = stub
-            (modules / "sample.prx").write_bytes(module)
-            source = case / "input.elf"
-            source.write_bytes(main_fixture())
-            output = case / ("output.exe" if windows else "output.elf")
-            options = ["--windows"] if windows else []
-            result = subprocess.run(
-                [str(relinker), *options, "--trap-sdk-syscall-stubs", str(source), str(output)],
-                capture_output=True, text=True, timeout=30)
-            assert result.returncode == 0, (windows, result.stdout, result.stderr)
+        case = work / "linux"
+        modules = case / "sce_module"
+        modules.mkdir(parents=True)
+        module = bytearray(guest_fixture(b"\x90" * 6))
+        for offset, stub in ((0x400, GENERIC_STUB), (0x440, NUMBERED_STUB),
+                             (0x450, MPROTECT_INLINE), (0x490, MMAP_INLINE), (0x4b8, MMAP_EXEC_INLINE)):
+            module[offset:offset + len(stub)] = stub
+        (modules / "sample.prx").write_bytes(module)
+        source = case / "input.elf"
+        source.write_bytes(main_fixture())
+        output = case / "output.elf"
+        result = subprocess.run(
+            [str(relinker), "--trap-sdk-syscall-stubs", str(source), str(output)],
+            capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, (result.stdout, result.stderr)
 
-            converted = output.parent / "app0" / "sce_module" / "sample.prx.guest.prx"
-            image = converted.read_bytes()
-            if windows:
-                sections = pe_sections(image)
-                base = next(section[1] for section in sections if section[0] == b".elf0")
-                converted_code = pe_bytes_at(image, sections, base, 0x100)
-            else:
-                converted_code = elf_bytes_at(image, elf_loads(image), 0x1000, 0x100)
-            expected = bytearray(module[0x400:0x500])
-            for offset in (0x17, 0x4a, 0x7a, 0xa1, 0xcf):
-                assert expected[offset:offset + 2] == b"\x0f\x05"
-                expected[offset:offset + 2] = b"\x0f\x0b"
-            assert converted_code == expected, (windows, converted_code.hex(), expected.hex())
+        converted = output.parent / "app0" / "sce_module" / "sample.prx.guest.prx"
+        image = converted.read_bytes()
+        converted_code = elf_bytes_at(image, elf_loads(image), 0x1000, 0x100)
+        expected = bytearray(module[0x400:0x500])
+        for offset in (0x17, 0x4a, 0x7a, 0xa1, 0xcf):
+            assert expected[offset:offset + 2] == b"\x0f\x05"
+            expected[offset:offset + 2] = b"\x0f\x0b"
+        assert converted_code == expected, (converted_code.hex(), expected.hex())
 
 
 if __name__ == "__main__":

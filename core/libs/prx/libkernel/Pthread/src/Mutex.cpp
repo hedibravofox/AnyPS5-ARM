@@ -155,18 +155,8 @@ int MutexOperations::Timedlock(PthreadMutex* mutex, const KernelTimespec* abstim
     const auto deadline = std::chrono::system_clock::time_point(std::chrono::duration_cast<std::chrono::system_clock::duration>(duration));
     auto* current = resolveMutex(mutex, true);
     return acquireMutex(current, [&](auto& native) {
-#ifdef _WIN32
-        for (;;) {
-            const auto now = std::chrono::system_clock::now();
-            if (now >= deadline) return native.try_lock();
-            const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
-            const std::uint64_t slice = TimedWait::NowNanos() + static_cast<std::uint64_t>(std::min<std::int64_t>(remaining, 100000000));
-            if (TimedWait::ParkAcquire(current, [&] { return native.try_lock(); }, &slice)) return true;
-        }
-#else
         static_cast<void>(current);
         return native.try_lock_until(deadline);
-#endif
     }, sceTimedOut, false);
 }
 
@@ -266,13 +256,9 @@ int APS5_VABI scePthreadMutexDestroy(PthreadMutex* mutex) {
 int APS5_VABI scePthreadMutexLock(PthreadMutex* mutex) {
     auto* current = resolveMutex(mutex, true);
     return acquireMutex(current, [current](auto& native) {
-#ifdef _WIN32
-        return TimedWait::ParkAcquire(current, [&] { return native.try_lock(); }, nullptr);
-#else
         static_cast<void>(current);
         native.lock();
         return true;
-#endif
     }, 0, false);
 }
 
@@ -294,11 +280,7 @@ int APS5_VABI scePthreadMutexUnlock(PthreadMutex* mutex) {
         current->_owner.store(std::thread::id{}, std::memory_order_release);
         current->_mtx.unlock();
     }
-#ifdef _WIN32
-    if (released) TimedWait::Unpark(current);
-#else
     static_cast<void>(released);
-#endif
     return 0;
 }
 

@@ -1,10 +1,4 @@
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -16,30 +10,13 @@ namespace {
 enum class Outcome { Device, Skipped, Unavailable, Failed };
 
 void SetVariable(const char* name, const char* value) {
-#ifdef _WIN32
-    if (_putenv_s(name, value) != 0) throw std::runtime_error(std::string("cannot set ") + name);
-#else
     if ((*value == '\0' ? unsetenv(name) : setenv(name, value, 1)) != 0) throw std::runtime_error(std::string("cannot set ") + name);
-#endif
 }
 
 void Require(const bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-#ifdef _WIN32
-bool HighIntegrity() {
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
-    alignas(TOKEN_MANDATORY_LABEL) unsigned char label[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE];
-    DWORD size = 0;
-    const bool queried = GetTokenInformation(token, TokenIntegrityLevel, label, sizeof(label), &size) != FALSE;
-    CloseHandle(token);
-    if (!queried) return false;
-    const PSID sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(label)->Label.Sid;
-    return *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1u) >= SECURITY_MANDATORY_HIGH_RID;
-}
-#endif
 
 Outcome Open(std::string& message) {
     message.clear();
@@ -81,12 +58,6 @@ int NoDriverTests() {
     SetVariable("ANYPS5_GPU", "");
     std::string message;
     const auto optional = Open(message);
-#ifdef _WIN32
-    if (optional == Outcome::Device && HighIntegrity()) {
-        std::cout << "skipped, the Vulkan loader ignores VK_DRIVER_FILES in an elevated process and opened " << message << '\n';
-        return VulkanTestSkipped;
-    }
-#endif
     Require(optional == Outcome::Skipped, "without a Vulkan driver the optional device was not skipped: " + message);
 
     SetVariable("ANYPS5_REQUIRE_VULKAN", "1");

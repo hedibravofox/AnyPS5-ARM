@@ -6,11 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <sstream>
-#ifdef _WIN32
-#include <process.h>
-#else
 #include <unistd.h>
-#endif
 #include <cstdlib>
 #include <functional>
 #include <optional>
@@ -21,11 +17,7 @@ namespace AgcDriver::DriverDetail {
 namespace {
 
 std::string captureSession() {
-#ifdef _WIN32
-    const auto process = _getpid();
-#else
     const auto process = getpid();
-#endif
     return std::to_string(process) + "-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
 }
 

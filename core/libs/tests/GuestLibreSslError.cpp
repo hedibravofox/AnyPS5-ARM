@@ -12,15 +12,8 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool value, const char* what) {
     if (value) return;
@@ -47,15 +40,6 @@ struct GuardedPagePair {
     std::size_t pageSize = 0;
 
     GuardedPagePair() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr, "allocate guarded pages");
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &oldProtect) != 0, "protect guard page");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "query page size");
         pageSize = static_cast<std::size_t>(size);
@@ -63,16 +47,11 @@ struct GuardedPagePair {
         Require(mapping != MAP_FAILED, "allocate guarded pages");
         Require(mprotect(static_cast<unsigned char*>(mapping) + pageSize, pageSize, PROT_NONE) == 0, "protect guard page");
         base = static_cast<unsigned char*>(mapping);
-#endif
     }
 
     ~GuardedPagePair() {
         if (base == nullptr) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 2);
-#endif
     }
 
     GuardedPagePair(const GuardedPagePair&) = delete;

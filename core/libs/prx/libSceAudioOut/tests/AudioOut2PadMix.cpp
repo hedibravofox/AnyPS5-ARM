@@ -13,19 +13,11 @@ static void Require(bool value, const char*) {
 }
 
 static void SetEnvironment(const char* name, const std::string& value) {
-#ifdef _WIN32
-    _putenv_s(name, value.c_str());
-#else
     setenv(name, value.c_str(), 1);
-#endif
 }
 
 static void UnsetEnvironment(const char* name) {
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
     unsetenv(name);
-#endif
 }
 
 static void RequireGain(const char* text, float expected, const char* message) {

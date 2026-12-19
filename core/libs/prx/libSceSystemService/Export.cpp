@@ -17,9 +17,7 @@
 #include <system_error>
 #include <type_traits>
 #include <vector>
-#if defined(_WIN32)
-#include <windows.h>
-#elif defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -74,11 +72,7 @@ constexpr MeasuredParameter RegistryParameters[] = {
 SystemServiceDateTime::ConsoleTimeZone HostTimeZone() {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
-#if defined(_WIN32)
-    const bool converted = localtime_s(&local, &now) == 0;
-#else
     const bool converted = localtime_r(&now, &local) != nullptr;
-#endif
     if (!converted) throw std::runtime_error("sceSystemServiceParamGetInt: the host local time is unavailable");
     return SystemServiceDateTime::ToConsoleTimeZone(now, local);
 }
@@ -96,9 +90,6 @@ int WriteStatusOrRefuse(bool* status, bool value, int nullOutputError) {
 constexpr char MainExecutable[] = "/app0/eboot.bin";
 constexpr char ApplicationRoot[] = "/app0/";
 constexpr char MainExecutableVariable[] = "APS5_EBOOT";
-#if defined(_WIN32)
-constexpr wchar_t MainExecutableVariableWide[] = L"APS5_EBOOT";
-#endif
 
 [[noreturn]] void UnconvertedExecutable(const std::string& message) {
     throw std::runtime_error("sceSystemServiceLoadExec: " + message);
@@ -110,51 +101,7 @@ void RequireExecutableBeside(const std::filesystem::path& directory, const std::
     }
 }
 
-#if defined(_WIN32)
-struct HostLaunch {
-    std::wstring executable;
-    std::wstring commandLine;
-};
-
-HostLaunch PrepareLaunch(const char* path, const char* const* arguments) {
-    const std::wstring own = HostExecutable::Own("sceSystemServiceLoadExec").wstring();
-    HostLaunch launch;
-    const std::filesystem::path ownPath(own);
-    std::wstring recorded(32768, L'\0');
-    const DWORD recordedLength = GetEnvironmentVariableW(MainExecutableVariableWide, recorded.data(), static_cast<DWORD>(recorded.size()));
-    const std::filesystem::path main = recordedLength > 0 && recordedLength < recorded.size() ? std::filesystem::path(recorded.substr(0, recordedLength)) : ownPath;
-    if (std::strcmp(path, MainExecutable) == 0) {
-        launch.executable = main.wstring();
-    } else {
-        const auto target = ownPath.parent_path() / (HostExecutable::Wide(HostExecutable::ConvertedName(path, UnconvertedExecutable), "sceSystemServiceLoadExec") + main.extension().wstring());
-        RequireExecutableBeside(ownPath.parent_path(), target, path);
-        if (!std::filesystem::is_regular_file(target)) {
-            UnconvertedExecutable(std::string(path) + " without its converted executable; relink with --executable " + (path + std::size(ApplicationRoot) - 1));
-        }
-        launch.executable = target.wstring();
-    }
-    if (GetEnvironmentVariableW(MainExecutableVariableWide, nullptr, 0) == 0 && !SetEnvironmentVariableW(MainExecutableVariableWide, own.c_str())) {
-        throw std::runtime_error(std::string("sceSystemServiceLoadExec: cannot set ") + MainExecutableVariable);
-    }
-    launch.commandLine = L"\"" + launch.executable + L"\"";
-    for (std::size_t index = 0; arguments != nullptr && arguments[index] != nullptr; ++index) {
-        launch.commandLine += L" " + HostExecutable::QuotedArgument(HostExecutable::Wide(arguments[index], "sceSystemServiceLoadExec"));
-    }
-    return launch;
-}
-
-void StartHostExecutable(HostLaunch& launch) {
-    LogFileRelease_nid_no_patch();
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    if (!CreateProcessW(launch.executable.c_str(), launch.commandLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) {
-        throw std::runtime_error("sceSystemServiceLoadExec: CreateProcessW failed with error " + std::to_string(GetLastError()));
-    }
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-}
-#elif defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
 struct HostLaunch {
     std::string executable;
     std::vector<std::string> arguments;
@@ -391,7 +338,7 @@ int APS5_VABI sceSystemServiceLoadExec(const char* guestPath, const char* const*
     if (!*path) return SYSTEM_SERVICE_ERROR_PARAMETER;
     if (std::strcmp(path, "exit") == 0) LibcExitWithoutHandlers_nid_no_patch(0);
     auto launch = PrepareLaunch(path, arguments);
-#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__)
     LoadConvertedExecutable_nid_no_patch(std::filesystem::path(launch.executable), arguments);
 #endif
     LibcStartExit_nid_postfix();

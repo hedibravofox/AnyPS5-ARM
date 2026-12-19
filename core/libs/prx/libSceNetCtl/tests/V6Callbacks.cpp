@@ -6,12 +6,8 @@
 #include <cstdlib>
 #include <source_location>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
@@ -36,33 +32,16 @@ static void APS5_VABI Record(int event, void* argument) {
 class ReadOnlyId {
 public:
     ReadOnlyId() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0);
         bytes = static_cast<std::size_t>(page);
         memory = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED);
-#endif
         *Get() = -123;
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, bytes, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(memory, bytes, PROT_READ) == 0);
-#endif
     }
     ~ReadOnlyId() {
-#ifdef _WIN32
-        Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(memory, bytes) == 0);
-#endif
     }
     ReadOnlyId(const ReadOnlyId&) = delete;
     ReadOnlyId& operator=(const ReadOnlyId&) = delete;

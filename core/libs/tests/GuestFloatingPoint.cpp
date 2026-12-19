@@ -13,9 +13,6 @@
 #include <stdexcept>
 #include <thread>
 #include <xmmintrin.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #if defined(__linux__) && defined(__x86_64__)
 #include <signal.h>
@@ -23,7 +20,6 @@
 #endif
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -276,7 +272,7 @@ void CheckTraps() {
     WriteEnvironment(seeded);
 }
 
-#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+#if (defined(__linux__) && defined(__x86_64__))
 struct FeraiseTrapState {
     volatile std::sig_atomic_t active = 0;
     volatile std::sig_atomic_t caught = 0;
@@ -285,22 +281,6 @@ struct FeraiseTrapState {
 
 FeraiseTrapState gFeraiseTrap;
 
-#ifdef _WIN32
-LONG CALLBACK FeraiseTrapHandler(PEXCEPTION_POINTERS info) {
-    if (gFeraiseTrap.active == 0 || info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    const DWORD code = info->ExceptionRecord->ExceptionCode;
-    if (code != EXCEPTION_FLT_DIVIDE_BY_ZERO && code != EXCEPTION_FLT_OVERFLOW &&
-        code != EXCEPTION_FLT_UNDERFLOW && code != EXCEPTION_FLT_INVALID_OPERATION) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    gFeraiseTrap.trappedErrno = *__error_nid_postfix();
-    gFeraiseTrap.caught = 1;
-    info->ContextRecord->FltSave.ControlWord |= 0x3fu;
-    return EXCEPTION_CONTINUE_EXECUTION;
-}
-#else
 void FeraiseTrapHandler(int, siginfo_t*, void* context) {
     if (gFeraiseTrap.active == 0) {
         return;
@@ -312,23 +292,17 @@ void FeraiseTrapHandler(int, siginfo_t*, void* context) {
     }
 }
 #endif
-#endif
 
 void CheckFeraiseTrapErrno() {
-#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+#if (defined(__linux__) && defined(__x86_64__))
     if (!HostKeepsSseTraps()) return;
     const auto saved = SeedFlags(0, 0);
-#ifdef _WIN32
-    PVOID handler = AddVectoredExceptionHandler(1, FeraiseTrapHandler);
-    Require(handler != nullptr, "install vectored exception handler");
-#else
     struct sigaction action{};
     action.sa_sigaction = FeraiseTrapHandler;
     sigemptyset(&action.sa_mask);
     action.sa_flags = SA_SIGINFO;
     struct sigaction previous{};
     Require(sigaction(SIGFPE, &action, &previous) == 0, "install SIGFPE handler");
-#endif
     SeedFlags(0, 0);
     feenableexcept_nid_postfix(0x04);
     *__error_nid_postfix() = 0;
@@ -354,11 +328,7 @@ void CheckFeraiseTrapErrno() {
     Require(gFeraiseTrap.trappedErrno == 33, "_Feraise sets EDOM before trapping on FE_INVALID");
     Require((ReadEnvironment().x87[1] & 0x3fu) == 0x01u, "_Feraise preserves raised FE_INVALID flag");
     Require(*__error_nid_postfix() == 33, "_Feraise preserves EDOM after trapping");
-#ifdef _WIN32
-    Require(RemoveVectoredExceptionHandler(handler) != 0, "remove vectored exception handler");
-#else
     Require(sigaction(SIGFPE, &previous, nullptr) == 0, "restore SIGFPE handler");
-#endif
     WriteEnvironment(saved);
     *__error_nid_postfix() = 0;
 #endif
@@ -412,26 +382,12 @@ void CheckHoldExcept(HoldExcept hold) {
     Require(threw, "feholdexcept rejects null storage");
     const auto afterNull = ReadEnvironment();
     Require(SameEnvironment(original, afterNull), "null feholdexcept preserves the environment");
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr, "allocate feholdexcept guard pages");
-    DWORD oldProtection;
-    Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &oldProtection) != 0, "protect feholdexcept trailing page");
-#else
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED, "allocate feholdexcept guard pages");
     Require(mprotect(memory + page, page, PROT_NONE) == 0, "protect feholdexcept trailing page");
-#endif
     CheckHold(hold, reinterpret_cast<Environment*>(memory + page - sizeof(Environment)));
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0, "release feholdexcept guard pages");
-#else
     Require(munmap(memory, page * 2) == 0, "release feholdexcept guard pages");
-#endif
     WriteEnvironment(original);
     std::barrier ready(2);
     const auto worker = [&](unsigned mode) {
@@ -459,15 +415,9 @@ void CheckHoldExcept(HoldExcept hold) {
 
 int main(int argc, char** argv) {
     Require(argc == 2, "expected libc path");
-#ifdef _WIN32
-    const auto library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    Require(library != nullptr, "load libc for feholdexcept");
-    const auto hold = reinterpret_cast<HoldExcept>(GetProcAddress(library, "feholdexcept_nid_postfix"));
-#else
     const auto library = dlopen(argv[1], RTLD_NOW);
     Require(library != nullptr, "load libc for feholdexcept");
     const auto hold = reinterpret_cast<HoldExcept>(dlsym(library, "feholdexcept_nid_postfix"));
-#endif
     const auto original = ReadEnvironment();
     CheckRounding();
     CheckEnabledExceptions();
@@ -477,10 +427,6 @@ int main(int argc, char** argv) {
     CheckThreads();
     CheckHoldExcept(hold);
     WriteEnvironment(original);
-#ifdef _WIN32
-    FreeLibrary(library);
-#else
     dlclose(library);
-#endif
     std::puts("floating-point environment checks passed");
 }

@@ -17,14 +17,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 #ifdef __APPLE__
 extern "C" void Aps5RunOnMainThread_nid_no_patch(void (*function)(void*), void* context);
@@ -135,12 +128,6 @@ std::size_t keptWords() {
 }
 
 bool writeLine(const char* text, std::size_t length) {
-#ifdef _WIN32
-    const HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
-    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    return WriteFile(handle, text, static_cast<DWORD>(length), &written, nullptr) != 0 && written == length;
-#else
     while (length != 0) {
         const auto written = ::write(2, text, length);
         if (written < 0 && errno == EINTR) continue;
@@ -149,7 +136,6 @@ bool writeLine(const char* text, std::size_t length) {
         length -= static_cast<std::size_t>(written);
     }
     return true;
-#endif
 }
 
 class Line {

@@ -5,12 +5,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -46,11 +40,7 @@ alignas(256) constexpr std::array<std::uint32_t, 6> StoreCode{
 class HostBlock {
 public:
     explicit HostBlock(bool registered) : registered(registered) {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
         Require(block != nullptr, "unregistered label behind a write-back: cannot allocate a host block");
         std::memset(block, 0, BlockBytes);
         if (registered) GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -58,11 +48,7 @@ public:
 
     ~HostBlock() {
         if (registered) GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     HostBlock(const HostBlock&) = delete;
@@ -235,11 +221,7 @@ bool WideStoreWithoutWriteBack(AgcDriver::VulkanDevice& device, const HostBlock&
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_NO_OPPORTUNISTIC_REAP", "1");
-#else
         setenv("APS5_NO_OPPORTUNISTIC_REAP", "1", 1);
-#endif
         const HostBlock records(false);
         const HostBlock labels(false);
         const HostBlock direct(true);

@@ -1,6 +1,5 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/FileStream.hpp"
-#include "prx/libc/include/HostStandardStreams.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <cerrno>
 #include <chrono>
@@ -12,15 +11,9 @@
 #include <string>
 #include <mutex>
 #include <vector>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#include <sys/stat.h>
-#else
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 
@@ -33,19 +26,11 @@ static void Require(bool value, const char* what) {
     if (!value) failures += std::string("freopen host log: ") + what + "\n";
 }
 
-#ifdef _WIN32
-static int HostDup(int descriptor) { return ::_dup(descriptor); }
-static int HostDup2(int from, int to) { return ::_dup2(from, to); }
-static int HostClose(int descriptor) { return ::_close(descriptor); }
-static int HostFileno(std::FILE* stream) { return ::_fileno(stream); }
-static void HostWrite(int descriptor, const std::string& text) { ::_write(descriptor, text.data(), static_cast<unsigned>(text.size())); }
-#else
 static int HostDup(int descriptor) { return ::dup(descriptor); }
 static int HostDup2(int from, int to) { return ::dup2(from, to) == to ? 0 : -1; }
 static int HostClose(int descriptor) { return ::close(descriptor); }
 static int HostFileno(std::FILE* stream) { return ::fileno(stream); }
 static void HostWrite(int descriptor, const std::string& text) { [[maybe_unused]] const auto written = ::write(descriptor, text.data(), text.size()); }
-#endif
 
 static std::string Contents(const std::string& name) {
     std::ifstream stream(name, std::ios::binary);
@@ -54,7 +39,6 @@ static std::string Contents(const std::string& name) {
 
 static bool Has(const std::string& text, const char* needle) { return text.find(needle) != std::string::npos; }
 
-#ifndef _WIN32
 static int KeepFailure(const std::string& stamp) {
     const auto outName = "anyps5-freopen-host-log-keep-failure-" + stamp + ".txt";
     rlimit original{};
@@ -105,91 +89,7 @@ static int KeepFailure(const std::string& stamp) {
     HostWrite(2, failures);
     return failures.empty() ? 0 : 1;
 }
-#endif
 
-#ifdef _WIN32
-static std::FILE* releaseForOpen = nullptr;
-static int openEntryError = 0;
-static int openCalls = 0;
-
-static int OpenMissingAfterRelease(const std::filesystem::path& filename, const std::string&) {
-    openEntryError = errno;
-    ++openCalls;
-    if (releaseForOpen) {
-        Require(std::fclose(releaseForOpen) == 0, "cannot release the callback's stream slot");
-        releaseForOpen = nullptr;
-    }
-    return ::_wopen(filename.c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE);
-}
-
-static int KeepReturnFailure(int descriptor, const std::string& stamp) {
-    const auto missing = std::filesystem::path("anyps5-freopen-host-log-missing-" + stamp) / "output.txt";
-    const auto native = __acrt_iob_func(descriptor);
-    Require((descriptor == 1 ? stdout : stderr) == native, "the host stream was already kept");
-    Require(!std::filesystem::exists(missing.parent_path()), "the missing parent unexpectedly exists");
-    if (!failures.empty()) { HostWrite(2, failures); return 2; }
-    bool reopened = false;
-    bool threw = false;
-    int openError = 0;
-    {
-        struct Cleanup {
-            int descriptor;
-            int saved;
-            int limit;
-            std::vector<std::FILE*> fillers;
-            ~Cleanup() {
-                if (releaseForOpen) {
-                    std::fclose(releaseForOpen);
-                    releaseForOpen = nullptr;
-                }
-                for (auto* stream : fillers) std::fclose(stream);
-                Require(::_setmaxstdio(limit) == limit, "cannot restore the child stream limit");
-                if (saved >= 0) {
-                    Require(HostDup2(saved, descriptor) == 0, "cannot restore the child descriptor");
-                    Require(HostClose(saved) == 0, "cannot close the saved child descriptor");
-                }
-            }
-        } cleanup{descriptor, HostDup(descriptor), ::_getmaxstdio(), {}};
-        if (cleanup.saved < 0 || ::_setmaxstdio(64) != 64) return 3;
-        for (int i = 0; i < 64; ++i) {
-            auto* stream = std::fopen("NUL", "r");
-            if (!stream) break;
-            cleanup.fillers.push_back(stream);
-        }
-        Require(errno == EMFILE && !cleanup.fillers.empty(), "the child stream table was not filled");
-        const int duplicate = HostDup(descriptor);
-        Require(duplicate >= 0, "low-level descriptors were exhausted instead of stream slots");
-        if (duplicate >= 0) HostClose(duplicate);
-        errno = 0;
-        const int kept = descriptor == 1 ? KeepHostStandardOutput_nid_no_patch() : KeepHostStandardError_nid_no_patch();
-        const int keepError = errno;
-        Require(kept < 0 && keepError == EMFILE, "the real keep did not return the stream-slot failure");
-        Require((descriptor == 1 ? stdout : stderr) == native, "a failed keep replaced the host stream");
-        if (!failures.empty()) { HostWrite(2, failures); return 4; }
-        releaseForOpen = cleanup.fillers.back();
-        cleanup.fillers.pop_back();
-        errno = E2BIG;
-        try {
-            auto* stream = descriptor == 1 ? __stdoutp_nid_postfix : __stderrp_nid_postfix;
-            auto lease = AcquireFileStreamLease_nid_no_patch(stream, true);
-            Require(lease.Valid(), "cannot lease the standard stream");
-            if (lease.Valid()) {
-                const std::lock_guard<std::recursive_mutex> gate(*lease.Gate());
-                reopened = stream->Reopen(missing, "w", OpenMissingAfterRelease);
-            }
-        } catch (...) {
-            threw = true;
-        }
-        openError = errno;
-    }
-    Require(!threw, "a return failure escaped from Reopen");
-    Require(openCalls == 1, "the real native-open callback did not run exactly once");
-    Require(openEntryError == E2BIG, "a keep failure leaked errno into the native open");
-    Require(!reopened && openError == ENOENT, "the actual native-open failure was replaced");
-    HostWrite(2, failures);
-    return failures.empty() ? 0 : 1;
-}
-#else
 static int NativeClosedStdout(const std::string& stamp, const std::filesystem::path& record) {
     const auto temporary = record.string() + ".tmp";
     std::error_code ignored;
@@ -294,19 +194,13 @@ static int KeepReturnFailure(const std::filesystem::path& record) {
     HostWrite(2, failures);
     return failures.empty() ? 0 : 1;
 }
-#endif
 
 int main(int argc, char** argv) {
     const auto stamp = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-#ifndef _WIN32
     if (argc > 1 && std::string(argv[1]) == "keep-failure") return KeepFailure(stamp);
     if (argc > 2 && std::string(argv[1]) == "native-closed-stdout") return NativeClosedStdout(stamp, argv[2]);
     if (argc > 2 && std::string(argv[1]) == "keep-return-failure") return KeepReturnFailure(argv[2]);
     if (argc > 1 && (std::string(argv[1]) == "native-closed-stdout" || std::string(argv[1]) == "keep-return-failure")) return 2;
-#else
-    if (argc > 1 && std::string(argv[1]) == "keep-return-stdout") return KeepReturnFailure(1, stamp);
-    if (argc > 1 && std::string(argv[1]) == "keep-return-stderr") return KeepReturnFailure(2, stamp);
-#endif
     const auto consoleName = "anyps5-freopen-host-log-console-" + stamp + ".txt";
     const auto outName = "anyps5-freopen-host-log-out-" + stamp + ".txt";
     const auto errName = "anyps5-freopen-host-log-err-" + stamp + ".txt";

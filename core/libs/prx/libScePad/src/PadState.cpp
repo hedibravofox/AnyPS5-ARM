@@ -328,11 +328,7 @@ PadData WithdrawnData(std::uint64_t changeTime) {
 
 Pad::InputCommandFile& InjectedCommands() {
     static Pad::InputCommandFile commands([] {
-#ifdef _WIN32
-        const auto* path = _wgetenv(L"APS5_PAD_INPUT_FILE");
-#else
         const auto* path = std::getenv("APS5_PAD_INPUT_FILE");
-#endif
         return path ? std::filesystem::path(path) : std::filesystem::path{};
     }());
     return commands;
@@ -354,13 +350,8 @@ std::uint64_t EnvironmentNumber(const char* name) {
 
 Pad::InputScript* Script() {
     static const std::unique_ptr<Pad::InputScript> script = [] () -> std::unique_ptr<Pad::InputScript> {
-#ifdef _WIN32
-        const auto* pathValue = _wgetenv(L"APS5_PAD_SCRIPT");
-        const auto* liveValue = _wgetenv(L"APS5_PAD_SCRIPT_LIVE");
-#else
         const auto* pathValue = std::getenv("APS5_PAD_SCRIPT");
         const auto* liveValue = std::getenv("APS5_PAD_SCRIPT_LIVE");
-#endif
         const std::filesystem::path path = pathValue ? std::filesystem::path(pathValue) : std::filesystem::path{};
         const std::filesystem::path live = liveValue ? std::filesystem::path(liveValue) : std::filesystem::path{};
         if (path.empty() && live.empty()) return nullptr;
@@ -418,13 +409,8 @@ Pad::InputCommandFile::Input InjectedTitleInput(std::uint64_t now) {
 }
 
 std::filesystem::path EnvironmentPath(const wchar_t* wide, const char* narrow) {
-#ifdef _WIN32
-    static_cast<void>(narrow);
-    const auto* path = _wgetenv(wide);
-#else
     static_cast<void>(wide);
     const auto* path = std::getenv(narrow);
-#endif
     return path ? std::filesystem::path(path) : std::filesystem::path{};
 }
 

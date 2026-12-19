@@ -43,10 +43,7 @@ class RelinkerTestStepTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         steps = [line for line in text.splitlines() if "ctest --test-dir build-relinker " in line]
         self.assertEqual(len(steps), 1)
-        self.assertIn('--repeat "$repeat"', steps[0])
-        job = text[text.index("\n  relinker:\n"):text.index("\n  relinker-asan:\n")]
-        self.assertIn("repeat=until-pass:2", job)
-        self.assertIn('if [ "$RUNNER_OS" = Windows ]; then repeat=until-pass:3; fi', job)
+        self.assertIn("--repeat until-pass:2", steps[0])
 
     def test_relinker_job_reports_tests_slower_than_30_seconds(self):
         text = WORKFLOW.read_text(encoding="utf-8")
@@ -65,7 +62,7 @@ class RelinkerTestStepTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("awk"), "needs awk")
     def test_flaky_report_names_each_test_that_passed_on_a_retry(self):
         reports = [line.strip() for line in WORKFLOW.read_text(encoding="utf-8").splitlines() if "title=Flaky test::" in line]
-        self.assertEqual(len(reports), 2)
+        self.assertEqual(len(reports), 1)
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "ctest.log"
             log.write_text(RETRIED_LOG, encoding="utf-8")

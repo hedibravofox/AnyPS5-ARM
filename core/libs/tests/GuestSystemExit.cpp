@@ -17,12 +17,8 @@
 #ifdef __APPLE__
 #include "prx/libc/include/specifics/macos/ExecutablePath.hpp"
 #endif
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <vector>
@@ -65,35 +61,18 @@ void APS5_VABI QuickFirst() {
 }
 void Require(bool value) { if (!value) std::abort(); }
 void UnexpectedCleanup() { std::_Exit(3); }
-#ifdef _WIN32
-void WINAPI UnexpectedDetach(PVOID) { TerminateProcess(GetCurrentProcess(), 4); }
-#endif
 constexpr char RelaunchMarker[] = "ANYPS5_TEST_RELAUNCH_MARKER";
 constexpr char MainExecutable[] = "ANYPS5_TEST_MAIN_EXECUTABLE";
 void SetVariable(const char* name, const std::filesystem::path& value) {
-#ifdef _WIN32
-    const std::wstring wideName = std::filesystem::path(name).wstring();
-    Require(SetEnvironmentVariableW(wideName.c_str(), value.c_str()) != 0);
-    Require(_wputenv_s(wideName.c_str(), value.c_str()) == 0);
-#else
     Require(setenv(name, value.c_str(), 1) == 0);
-#endif
 }
 std::filesystem::path PathVariable(const char* name) {
-#ifdef _WIN32
-    const wchar_t* value = _wgetenv(std::filesystem::path(name).wstring().c_str());
-#else
     const char* value = std::getenv(name);
-#endif
     Require(value != nullptr);
     return value;
 }
 std::filesystem::path OwnExecutable() {
-#ifdef _WIN32
-    std::wstring executable(32768, L'\0');
-    executable.resize(GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size())));
-    return executable;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
@@ -130,19 +109,6 @@ void APS5_VABI CheckShutdownStillRunning(void*) {
     AppendMarker("guest finalizer");
 }
 int RunChild(const std::filesystem::path& self, const char* mode) {
-#ifdef _WIN32
-    std::wstring commandLine = L"\"" + self.wstring() + L"\" " + std::wstring(mode, mode + std::strlen(mode));
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    Require(CreateProcessW(self.c_str(), commandLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process) != 0);
-    WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD code = 1;
-    GetExitCodeProcess(process.hProcess, &code);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    return static_cast<int>(code);
-#else
     const pid_t child = fork();
     Require(child >= 0);
     if (child == 0) {
@@ -152,7 +118,6 @@ int RunChild(const std::filesystem::path& self, const char* mode) {
     int status = 0;
     Require(waitpid(child, &status, 0) == child);
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-#endif
 }
 int DriveNestedExit() {
     const auto self = OwnExecutable();
@@ -252,10 +217,6 @@ int main(int argc, char** argv) {
     if (argc > firstArgument && std::strcmp(argv[firstArgument], "--immediate") == 0) {
         LibcRegisterShutdown_nid_postfix(UnexpectedCleanup);
         Require(std::atexit(UnexpectedCleanup) == 0);
-#ifdef _WIN32
-        auto slot = FlsAlloc(UnexpectedDetach);
-        Require(slot != FLS_OUT_OF_INDEXES && FlsSetValue(slot, &slot));
-#endif
         _Exit_nid_postfix(0);
 
         return 2;
@@ -348,9 +309,5 @@ int main(int argc, char** argv) {
             Require(rejected);
         }
     }
-#ifdef _WIN32
-    Require(GetEnvironmentVariableA("APS5_EBOOT", nullptr, 0) == 0);
-#else
     Require(std::getenv("APS5_EBOOT") == nullptr);
-#endif
 }

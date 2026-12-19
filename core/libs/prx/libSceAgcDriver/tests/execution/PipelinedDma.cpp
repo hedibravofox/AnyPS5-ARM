@@ -73,11 +73,7 @@ void ExpectNoDrain(std::uint32_t opcode, std::uint64_t before, const char* what)
 }
 
 int main() {
-#ifdef _WIN32
-    _putenv_s("APS5_PIPELINED_DRAWS", "1");
-#else
     setenv("APS5_PIPELINED_DRAWS", "1", 1);
-#endif
     try {
         alignas(256) static std::array<std::uint32_t, 1024> first{};
         alignas(256) static std::array<std::uint32_t, 1024> second{};

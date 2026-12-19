@@ -2,7 +2,7 @@
 
 # Sobre
 
-Eina per portar executables automàticament a Linux i Windows.
+Eina per portar executables automàticament a Linux.
 
 La compilació que només inclou el relinker funciona a macOS, inclòs Apple silicon.
 

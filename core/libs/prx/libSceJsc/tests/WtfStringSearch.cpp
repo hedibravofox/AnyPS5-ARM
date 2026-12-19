@@ -9,13 +9,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using Jsc::WtfAbi::StringImpl;
 using Jsc::WtfAbi::StringView;
@@ -339,26 +333,15 @@ void TestDefaultWritingDirection() {
 }
 
 unsigned char* MapGuardedPages() {
-#ifdef _WIN32
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Check(pages != nullptr, __LINE__);
-    DWORD previous = 0;
-    Check(VirtualProtect(pages + 4096, 4096, PAGE_NOACCESS, &previous) != 0, __LINE__);
-#else
     void* mapped = mmap(nullptr, 2 * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Check(mapped != MAP_FAILED, __LINE__);
     auto* pages = static_cast<unsigned char*>(mapped);
     Check(mprotect(pages + 4096, 4096, PROT_NONE) == 0, __LINE__);
-#endif
     return pages;
 }
 
 void UnmapGuardedPages(unsigned char* pages) {
-#ifdef _WIN32
-    Check(VirtualFree(pages, 0, MEM_RELEASE) != 0, __LINE__);
-#else
     Check(munmap(pages, 2 * 4096) == 0, __LINE__);
-#endif
 }
 
 template<typename Function> bool RejectsKeepingErrno(Function function) {

@@ -90,13 +90,8 @@ void findDump(const std::vector<std::vector<std::byte>>& dumps, const std::vecto
 }
 
 int run() {
-#ifdef _WIN32
-    _putenv_s("APS5_DUMP_FRAMES", "64");
-    _putenv_s("APS5_DUMP_SCALE", "1");
-#else
     setenv("APS5_DUMP_FRAMES", "64", 1);
     setenv("APS5_DUMP_SCALE", "1", 1);
-#endif
     VideoOutTestEnvironment environment;
     int handle = 0;
     try {

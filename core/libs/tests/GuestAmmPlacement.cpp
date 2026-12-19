@@ -25,9 +25,7 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #else
@@ -45,13 +43,7 @@ static void Require(bool condition, const char* message) {
 static bool HostReserved(std::uintptr_t start, std::size_t bytes) {
     const std::uintptr_t end = start + bytes;
     std::uintptr_t cursor = start;
-#ifdef _WIN32
-    while (cursor < end) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &info, sizeof(info)) != sizeof(info) || info.State == MEM_FREE) return false;
-        cursor = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     while (cursor < end) {
         mach_vm_address_t address = cursor;
         mach_vm_size_t size = 0;
@@ -406,11 +398,7 @@ static void CheckUnmappedWindowUnwatched(std::uint64_t start) {
 }
 
 static bool HostAccessible(std::uintptr_t address) {
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION info{};
-    if (VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)) != sizeof(info) || info.State != MEM_COMMIT) return false;
-    return (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     mach_vm_address_t region = address;
     mach_vm_size_t size = 0;
     vm_region_basic_info_data_64_t info{};
@@ -437,7 +425,7 @@ static void IgnoreTrappedRead(std::uintptr_t, std::uintptr_t) {}
 
 static bool ArmReadTrap(std::uintptr_t address, std::size_t bytes, const char* check, const char* failure) {
     bool skip = !GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() || !GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix(&IgnoreTrappedRead);
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     skip = skip || !GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(address, bytes);
 #endif
     if (skip) {
@@ -475,14 +463,7 @@ static void CheckPoolReserveIntoWatchedOutput(std::uint64_t page) {
     auto** const out = static_cast<void**>(first);
     *out = nullptr;
     const auto address = reinterpret_cast<std::uintptr_t>(first);
-#ifdef _WIN32
-    for (int pass = 0; pass < 4 && GuestWritable_nid_no_patch(out, sizeof(*out)); ++pass) {
-        std::array<void*, 64> pages{};
-        std::size_t count = pages.size();
-        GuestArena::GuestArenaCollectWrites_nid_postfix(address, bytes, pages.data(), &count, true);
-    }
-    Require(!GuestWritable_nid_no_patch(out, sizeof(*out)), "the shared output view was not armed for write tracking");
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(address, bytes))
         Require(!GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(address, bytes), "a read trap was armed on an aliased view of direct memory");
 #else
@@ -515,26 +496,7 @@ static void CheckFindNextBelowWindow(std::uint64_t start, std::uint64_t page) {
 }
 
 static void CheckSuperpagePrivateFileMapInReservation(std::uint64_t page) {
-#ifdef _WIN32
-    constexpr int AlignedSuper = 0x1000000;
-    constexpr std::uint64_t huge = 2ull << 20;
-    void* reserved = nullptr;
-    Require(sceKernelReserveVirtualRange(&reserved, 2 * page, 0, 0) == 0, "the user reservation for the superpage private file mmap was not reserved");
-    const auto base = reinterpret_cast<std::uintptr_t>(reserved);
-    void* const target = reinterpret_cast<void*>(base % huge == 0 ? base + page : base);
-    const auto path = WriteSeedFile("anyps5-amm-super-private-", page);
-    const int fd = sceKernelOpen(path.string().c_str(), SCE_KERNEL_O_RDONLY, 0);
-    void* const mapped = fd >= 0 ? mmap_nid_postfix(target, page, 1, Private | Fixed | AlignedSuper, fd, 0) : MapFailed;
-    const bool seeded = mapped == target && *static_cast<volatile char*>(mapped) == 0x5a;
-    if (fd >= 0) sceKernelClose(fd);
-    std::error_code removed;
-    std::filesystem::remove(path, removed);
-    Require(fd >= 0, "the file for the superpage private file mmap did not open");
-    Require(seeded, "a fixed superpage private file mmap at a page-aligned address in a user reservation was not mapped from the file");
-    Require(sceKernelMunmap(base, 2 * page) == 0, "the user reservation for the superpage private file mmap was not released");
-#else
     static_cast<void>(page);
-#endif
 }
 
 static void CheckReleaseOfPooledMemory(std::uint64_t page) {

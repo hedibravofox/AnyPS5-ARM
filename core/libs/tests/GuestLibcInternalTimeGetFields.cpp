@@ -18,16 +18,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 extern GuestLocale::Implementation* _ZSt21_sceLibcClassicLocale_nid_postfix;
@@ -90,11 +83,7 @@ const GuestLocale::StreambufVtable g_wideOutVtable{{}, OverflowWide};
 
 void* g_lastFreed = nullptr;
 std::size_t g_freeCount = 0;
-#ifdef _WIN32
-HMODULE g_library = nullptr;
-#else
 void* g_library = nullptr;
-#endif
 
 void* APS5_VABI TestHeapAllocate(std::size_t size) { return std::malloc(size); }
 void APS5_VABI TestHeapFree(void* pointer) {
@@ -119,11 +108,7 @@ void Require(bool condition, const char* message) {
 
 template<typename TFunction>
 TFunction ResolveExport(const char* symbol) {
-#ifdef _WIN32
-    auto* address = reinterpret_cast<void*>(GetProcAddress(g_library, symbol));
-#else
     void* address = dlsym(g_library, symbol);
-#endif
     Require(address != nullptr, "missing exported symbol");
     return reinterpret_cast<TFunction>(address);
 }
@@ -1199,17 +1184,9 @@ void CheckGroup5RemainingTimeGet(bool hasLibrary) {
         _ZNSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEEC1EPKcm_nid_postfix(&wideFacet.base, "C", 0);
         const auto* vt = reinterpret_cast<const GuestLocale::TimeGetVtable*>(wideFacet.base.vtable);
         Require(vt->getDate != nullptr && vt->getWeekday != nullptr && vt->get != nullptr, "wide vtable remaining slots non-null");
-#ifdef _WIN32
-        if (HMODULE loadedLib = GetModuleHandleA("libSceLibcInternal.prx"); loadedLib != nullptr) {
-            Require(reinterpret_cast<void*>(vt->getDate) == reinterpret_cast<void*>(GetProcAddress(loadedLib, "_ZNKSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE11do_get_dateES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateEP2tm_nid_postfix")), "wide vtable getDate wired");
-            Require(reinterpret_cast<void*>(vt->getWeekday) == reinterpret_cast<void*>(GetProcAddress(loadedLib, "_ZNKSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE14do_get_weekdayES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateEP2tm_nid_postfix")), "wide vtable getWeekday wired");
-            Require(reinterpret_cast<void*>(vt->get) == reinterpret_cast<void*>(GetProcAddress(loadedLib, "_ZNKSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateEP2tmcc_nid_postfix")), "wide vtable get wired");
-        }
-#else
         Require(vt->getDate == &_ZNKSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE11do_get_dateES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateEP2tm_nid_postfix, "wide vtable getDate wired");
         Require(vt->getWeekday == &_ZNKSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE14do_get_weekdayES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateEP2tm_nid_postfix, "wide vtable getWeekday wired");
         Require(vt->get == &_ZNKSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateEP2tmcc_nid_postfix, "wide vtable get wired");
-#endif
         CheckRemainingTyped<char16_t>(
             &wideFacet.base, false, vt->getDate, vt->getWeekday, vt->get,
             &_ZNKSt8time_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE7_GetfmtES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateEP2tmPKc_nid_postfix);
@@ -1305,15 +1282,6 @@ void RequireInvalid(TCall call, const char* text) {
 class GuardedPages {
 public:
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<std::byte*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr, "guarded allocation succeeds");
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "guard page protection succeeds");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "host page size is available");
         pageSize = static_cast<std::size_t>(size);
@@ -1321,15 +1289,10 @@ public:
         Require(allocation != MAP_FAILED, "guarded allocation succeeds");
         memory = static_cast<std::byte*>(allocation);
         Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0, "guard page protection succeeds");
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, pageSize * 2);
-#endif
     }
 
     GuardedPages(const GuardedPages&) = delete;
@@ -1339,12 +1302,7 @@ public:
     TElement* Last(std::size_t count) { return reinterpret_cast<TElement*>(memory + pageSize) - count; }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, pageSize, PAGE_READONLY, &previous) != 0, "read-only protection succeeds");
-#else
         Require(mprotect(memory, pageSize, PROT_READ) == 0, "read-only protection succeeds");
-#endif
     }
 
 private:
@@ -1950,16 +1908,9 @@ void CheckGroup6WideGetloctxt(bool hasLibrary) {
 } // namespace
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-#endif
     bool hasLibrary = false;
     if (argc >= 2) {
-#ifdef _WIN32
-        g_library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-#else
         g_library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-#endif
         Require(g_library != nullptr, "load libSceLibcInternal");
         hasLibrary = true;
     }

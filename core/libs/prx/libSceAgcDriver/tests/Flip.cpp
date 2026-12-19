@@ -19,19 +19,11 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#define APS5_DUP _dup
-#define APS5_DUP2 _dup2
-#define APS5_CLOSE _close
-#define APS5_FILENO _fileno
-#else
 #include <unistd.h>
 #define APS5_DUP dup
 #define APS5_DUP2 dup2
 #define APS5_CLOSE close
 #define APS5_FILENO fileno
-#endif
 
 namespace {
 
@@ -492,11 +484,7 @@ void testFailureLog() {
     std::fflush(stderr);
     const int saved = APS5_DUP(APS5_FILENO(stderr));
     check(saved >= 0, "stderr could not be saved");
-#ifdef _WIN32
-    check(_wfreopen(path.wstring().c_str(), L"wb", stderr) != nullptr, "stderr could not be redirected");
-#else
     check(std::freopen(path.c_str(), "wb", stderr) != nullptr, "stderr could not be redirected");
-#endif
     std::string message;
     std::string error;
     try {

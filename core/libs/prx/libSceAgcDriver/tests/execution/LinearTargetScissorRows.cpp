@@ -10,14 +10,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -68,14 +61,6 @@ std::array<std::uint32_t, 4> BufferDescriptor(const void* data, std::uint32_t st
 
 struct Block {
     explicit Block(std::size_t bytes) : bytes(bytes), watched(AgcDriver::GuestMemory::WriteWatched()) {
-#ifdef _WIN32
-        if (watched) {
-            data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes));
-            GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-        } else {
-            data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         if (watched) {
             void* raw = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(raw != MAP_FAILED, "cannot map the color target");
@@ -88,7 +73,6 @@ struct Block {
         } else {
             data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
         }
-#endif
         Require(data != nullptr, "cannot allocate the color target");
         Require(!watched || AgcDriver::GuestMemory::Watched(Address(), bytes), "the color target is not write-watched");
         GuestAllocations::Mutation mutation;
@@ -100,21 +84,12 @@ struct Block {
             GuestAllocations::Mutation mutation;
             mutation.Remove(data);
         }
-#ifdef _WIN32
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-        } else {
-            VirtualFree(data, 0, MEM_RELEASE);
-        }
-#else
         if (watched) {
             munmap(data, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         } else {
             std::free(data);
         }
-#endif
     }
     Block(const Block&) = delete;
     Block& operator=(const Block&) = delete;
@@ -281,11 +256,7 @@ void Check(AgcDriver::VulkanDevice& device, std::uint32_t height, VkRect2D sciss
 
 int main() {
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_NO_RESIDENT_LINEAR", "1");
-#else
         setenv("APS5_NO_RESIDENT_LINEAR", "1", 1);
-#endif
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         Check(*device, 64, {{0, 0}, {Width, 64}}, {}, "whole-target scissor");

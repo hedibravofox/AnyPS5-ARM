@@ -13,12 +13,8 @@
 #include <limits>
 #include <stdexcept>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 
 static void Require(bool value) { if (!value) std::abort(); }
@@ -647,20 +643,12 @@ static void CurrentOwnsAnswersForEverySlotState() {
 }
 
 static void** ReadOnlyHandleSlot(void* value) {
-#ifdef _WIN32
-    auto* page = static_cast<void**>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(page != nullptr);
-    *page = value;
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &previous) != 0);
-#else
     const auto size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapping = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED);
     auto* page = static_cast<void**>(mapping);
     *page = value;
     Require(mprotect(page, size, PROT_READ) == 0);
-#endif
     return page;
 }
 

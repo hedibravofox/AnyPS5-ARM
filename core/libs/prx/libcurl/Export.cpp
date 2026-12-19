@@ -30,15 +30,9 @@
 #include <unordered_set>
 #include <vector>
 
-#ifdef _WIN32
-#define CURL_ARGS_START(last) __builtin_sysv_va_list args; __builtin_sysv_va_start(args, last)
-#define CURL_ARG(type) __builtin_va_arg(args, type)
-#define CURL_ARGS_END() __builtin_sysv_va_end(args)
-#else
 #define CURL_ARGS_START(last) std::va_list args; va_start(args, last)
 #define CURL_ARG(type) va_arg(args, type)
 #define CURL_ARGS_END() va_end(args)
-#endif
 
 static char RawUpper(char value) {
     return value >= 'a' && value <= 'z' ? static_cast<char>('A' + value - 'a') : value;
@@ -1029,7 +1023,6 @@ std::shared_ptr<ShareContext> FindShare(CURLSH* share) {
 
 extern "C" {
 
-#ifndef _WIN32
 char* CurlGuestGetenv_nid_no_patch(const char* variable) {
     thread_local std::string value;
     try {
@@ -1038,7 +1031,6 @@ char* CurlGuestGetenv_nid_no_patch(const char* variable) {
         return nullptr;
     }
 }
-#endif
 
 int Push_nid_no_patch(CURL* parent, CURL* easy, size_t numHeaders, struct curl_pushheaders* headers, void* opaque) {
     auto* context = static_cast<MultiContext*>(opaque);
@@ -1536,15 +1528,9 @@ std::int32_t APS5_VABI curl_share_setopt_nid_postfix(CURLSH* share_handle, std::
     const auto option = static_cast<CURLSHoption>(guestOption);
     auto context = FindShare(share_handle);
     if (!context) return CURLSHE_INVALID;
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, guestOption);
-#define CURL_SHARE_ARG(type) __builtin_va_arg(args, type)
-#else
     std::va_list args;
     va_start(args, guestOption);
 #define CURL_SHARE_ARG(type) va_arg(args, type)
-#endif
     CURLSHcode result;
     switch (option) {
     case CURLSHOPT_SHARE:
@@ -1576,11 +1562,7 @@ std::int32_t APS5_VABI curl_share_setopt_nid_postfix(CURLSH* share_handle, std::
         break;
     }
 #undef CURL_SHARE_ARG
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 

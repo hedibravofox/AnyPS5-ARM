@@ -22,19 +22,11 @@ void require(bool condition, const char* message) {
 }
 
 void setVariable(const char* name, const char* value) {
-#ifdef _WIN32
-    ::_putenv_s(name, value);
-#else
     ::setenv(name, value, 1);
-#endif
 }
 
 void unsetVariable(const char* name) {
-#ifdef _WIN32
-    ::_putenv_s(name, "");
-#else
     ::unsetenv(name);
-#endif
 }
 
 template <typename T>

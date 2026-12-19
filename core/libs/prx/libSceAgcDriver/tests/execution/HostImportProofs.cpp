@@ -4,12 +4,6 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -42,11 +36,7 @@ std::string Hex(std::uint64_t value) {
 class GuestBlock {
 public:
     explicit GuestBlock(std::uint64_t size, std::uint64_t alignment = GuestAlignment) : bytes(size) {
-#ifdef _WIN32
-        reserved = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes + OtherBytes + alignment, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         reserved = static_cast<std::uint8_t*>(std::aligned_alloc(alignment, (bytes + OtherBytes + alignment - 1) / alignment * alignment));
-#endif
         Require(reserved != nullptr, "host import proofs: cannot allocate a guest block of " + Hex(bytes));
         const auto address = reinterpret_cast<std::uintptr_t>(reserved);
         block = reserved + ((alignment - address % alignment) % alignment);
@@ -56,11 +46,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(reserved, 0, MEM_RELEASE);
-#else
         std::free(reserved);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

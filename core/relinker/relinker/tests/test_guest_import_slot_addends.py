@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_guest_intel_trampolines import main_fixture, pe_sections
+from test_guest_intel_trampolines import main_fixture
 from test_guest_none_relocations import UNCHANGED, TARGET, module
 from test_guest_symbol_names import dynamic_tags, file_offset
 from test_macos_output import MachO
@@ -40,8 +40,8 @@ def outputs(relinker, sce, jump_slot_addend, glob_dat_addend):
                                                     plt=[(SECOND_TARGET, (1 << 32) | 7, jump_slot_addend)], sce=sce))
         source = case / "input.elf"
         source.write_bytes(main_fixture())
-        for system, flags, magic in (("linux", [], b"\x7fELF"), ("windows", ["--windows"], b"MZ"), ("macos", ["--macos"], b"\xcf\xfa\xed\xfe")):
-            output = case / ("output.exe" if system == "windows" else "output.elf")
+        for system, flags, magic in (("linux", [], b"\x7fELF"), ("macos", ["--macos"], b"\xcf\xfa\xed\xfe")):
+            output = case / "output.elf"
             result = subprocess.run([str(relinker), *flags, str(source), str(output)],
                                     capture_output=True, text=True, timeout=10)
             artifact = modules.parent / "app0" / "sce_module" / "module.prx.guest.prx"
@@ -77,17 +77,6 @@ def main():
                     executed = subprocess.run([sys.executable, __file__, "--load", str(artifact)],
                                               capture_output=True, text=True, timeout=10)
                     assert executed.returncode == 0, (sce, executed.stdout, executed.stderr)
-                continue
-            if system == "windows":
-                sections = pe_sections(data)
-                code = next(section for section in sections if section[0] == b".elf0")
-                writable = next(section for section in sections if section[0] == b".elf1")
-                pe_header, = struct.unpack_from("<I", data, 0x3C)
-                base, = struct.unpack_from("<Q", data, pe_header + 24 + 24)
-                bound = base + code[1]
-                for target in (TARGET, SECOND_TARGET):
-                    value, = struct.unpack_from("<Q", data, writable[3] + target - 0x2000)
-                    assert value == bound, (sce, system, hex(target), hex(value), hex(bound))
                 continue
             macho = MachO(data)
             code = macho.segment("__ELF0")

@@ -11,15 +11,8 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -39,39 +32,20 @@ void Reject(TAction action) {
 class Pages {
 public:
     Pages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        data = static_cast<char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(data + size, size, PAGE_NOACCESS, &previous));
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         data = static_cast<char*>(mmap(nullptr, size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(data != MAP_FAILED);
         Require(mprotect(data + size, size, PROT_NONE) == 0);
-#endif
     }
 
     ~Pages() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, size * 2);
-#endif
     }
 
     char* End(std::size_t bytes = 0) { return data + size - bytes; }
 
     void ReadOnly() {
-#ifdef _WIN32
-        DWORD previous;
-        Require(VirtualProtect(data, size, PAGE_READONLY, &previous));
-#else
         Require(mprotect(data, size, PROT_READ) == 0);
-#endif
     }
 
 private:

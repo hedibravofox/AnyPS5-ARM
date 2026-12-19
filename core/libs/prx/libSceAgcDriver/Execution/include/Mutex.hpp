@@ -50,14 +50,8 @@ private:
 };
 
 inline const void* CurrentThreadToken() noexcept {
-#if defined(_WIN32) && defined(__x86_64__) && defined(__GNUC__)
-    const void* block;
-    __asm__("movq %%gs:0x30, %0" : "=r"(block));
-    return block;
-#else
     thread_local char token;
     return &token;
-#endif
 }
 
 }

@@ -14,12 +14,8 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -45,31 +41,16 @@ struct ReadOnlyPage {
     std::size_t size = 0;
 
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        address = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(address != nullptr);
-        std::memset(address, 0, size);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(address, size, PAGE_READONLY, &oldProtect) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         address = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(address != MAP_FAILED);
         Require(mprotect(address, size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!address)
             return;
-#ifdef _WIN32
-        VirtualFree(address, 0, MEM_RELEASE);
-#else
         munmap(address, size);
-#endif
     }
 };
 
@@ -77,19 +58,10 @@ template<typename T>
 class MappedObject {
 public:
     MappedObject() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-        size_ = ((sizeof(T) + page - 1) / page) * page;
-        base_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(base_ != nullptr);
-#else
         const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         size_ = ((sizeof(T) + page - 1) / page) * page;
         base_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(base_ != MAP_FAILED);
-#endif
         new (base_) T{};
     }
     explicit MappedObject(const T& value) : MappedObject() {
@@ -99,11 +71,7 @@ public:
         if (!base_)
             return;
         get()->~T();
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, size_);
-#endif
     }
     MappedObject(const MappedObject&) = delete;
     MappedObject& operator=(const MappedObject&) = delete;

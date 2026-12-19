@@ -9,12 +9,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -388,11 +382,7 @@ bool SampledImages(const Context& context, TextureDetiler& detiler, Hooks& nativ
 class GuestBlock {
 public:
     explicit GuestBlock(std::size_t bytes = ImageCount * GuestStride) {
-#ifdef _WIN32
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
         data = std::aligned_alloc(GuestStride, bytes);
-#endif
         Require(data != nullptr, "image memory: cannot allocate guest texture bytes");
         std::memset(data, 0, bytes);
         GuestAllocations::Mutation().Add(data, bytes, true, true, true);
@@ -400,11 +390,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         std::free(data);
-#endif
     }
 
     std::uint64_t Address(std::size_t i) const {

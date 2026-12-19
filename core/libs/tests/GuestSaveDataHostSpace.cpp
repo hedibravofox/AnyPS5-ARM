@@ -13,9 +13,6 @@
 #include <random>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -45,15 +42,11 @@ void Check(bool condition, const std::string& what) {
 }
 
 void SetFreeSpaceVariable(const char* value) {
-#ifdef _WIN32
-    _putenv_s("ANYPS5_FREE_SPACE", value != nullptr ? value : "");
-#else
     if (value == nullptr) {
         unsetenv("ANYPS5_FREE_SPACE");
     } else {
         setenv("ANYPS5_FREE_SPACE", value, 1);
     }
-#endif
 }
 
 int Mount(const char* name, std::uint32_t mode, std::uint64_t blocks, SaveDataMountResult* result) {
@@ -103,7 +96,6 @@ void CheckInvalidValueStopsMount() {
     SetFreeSpaceVariable(nullptr);
 }
 
-#ifndef _WIN32
 void CheckEmptyValueStopsMount() {
     SetFreeSpaceVariable("");
     SaveDataMountResult result{};
@@ -117,7 +109,6 @@ void CheckEmptyValueStopsMount() {
     Check(!std::filesystem::exists("_sd/HS_EMPTY"), "an empty ANYPS5_FREE_SPACE stops the mount before a save is created");
     SetFreeSpaceVariable(nullptr);
 }
-#endif
 
 void CheckHostRoom() {
     SetFreeSpaceVariable("host");
@@ -281,9 +272,7 @@ int main() {
     CheckHostRoom();
     CheckHostFreeBlocks();
     CheckDefaultVolumeQuery();
-#ifndef _WIN32
     CheckEmptyValueStopsMount();
-#endif
 
     sceSaveDataTerminate();
     std::filesystem::current_path(previous);

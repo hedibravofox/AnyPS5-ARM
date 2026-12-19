@@ -12,15 +12,6 @@
 #include <cstring>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 using namespace SceVideodec2;
 
@@ -282,21 +273,12 @@ struct GuestMetadataMapping {
     static constexpr std::size_t block = 0x10000;
     unsigned char* memory = nullptr;
     bool watched = false;
-#ifdef _WIN32
-    HANDLE section = nullptr;
-#endif
 
     GuestMetadataMapping() {
         Require(GuestArena::GuestArenaAvailable_nid_postfix(), "guest arena unavailable");
         memory = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(2 * block, block));
         Require(memory && GuestArena::GuestArenaContains_nid_postfix(memory, 2 * block), "allocate guest metadata mapping");
-#ifdef _WIN32
-        section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_RESERVE, 0, 2 * block, nullptr);
-        Require(section != nullptr, "create guest metadata section");
-        GuestArena::GuestArenaMap_nid_postfix(memory, 2 * block, section, 0, PAGE_READWRITE);
-#else
         GuestArena::GuestArenaCommit_nid_postfix(memory, 2 * block, 0x04, block);
-#endif
         watched = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watched) GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory, 2 * block);
     }
@@ -306,10 +288,6 @@ struct GuestMetadataMapping {
         Protect(memory, 2 * block, 0x04);
         GuestArena::GuestArenaReset_nid_postfix(memory, 2 * block);
         GuestArena::GuestArenaRelease_nid_postfix(memory, 2 * block);
-#ifdef _WIN32
-        GuestArena::GuestArenaForgetSection_nid_postfix(section);
-        Require(CloseHandle(section), "close guest metadata section");
-#endif
     }
 
     Videodec2Hevc::PictureInfo* Info() const {
@@ -317,20 +295,6 @@ struct GuestMetadataMapping {
     }
 
     void Protect(void* pointer, std::size_t bytes, std::uint32_t protection) {
-#ifdef _WIN32
-        auto cursor = reinterpret_cast<std::uintptr_t>(pointer);
-        const auto end = cursor + bytes;
-        while (cursor < end) {
-            MEMORY_BASIC_INFORMATION region{};
-            Require(VirtualQuery(reinterpret_cast<void*>(cursor), &region, sizeof(region)) == sizeof(region), "query guest metadata section");
-            const auto regionEnd = reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize;
-            Require(region.State == MEM_COMMIT && regionEnd > cursor, "guest metadata section is not committed");
-            const auto span = std::min(end - cursor, regionEnd - cursor);
-            DWORD previous = 0;
-            Require(VirtualProtect(reinterpret_cast<void*>(cursor), span, protection, &previous), "protect guest metadata section");
-            cursor += span;
-        }
-#endif
         GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(pointer), bytes, protection);
     }
 
@@ -368,16 +332,6 @@ void GuestArgumentWrites() {
         Require(query() == pointerError, "guest-mapped argument error result");
         Require(std::memcmp(mapping.memory, expected.data(), expected.size()) == 0, "guest-mapped argument prefix changed more than validity words");
         if (mapping.watched) Require(mapping.Collect() != 0, "guest argument prefix write not reported");
-#ifdef _WIN32
-        for (const std::size_t block : {0u, 1u}) {
-            if (!generic && block == 1) continue;
-            mapping.Initialize();
-            expected.assign(mapping.memory, mapping.memory + 2 * GuestMetadataMapping::block);
-            mapping.Protect(mapping.memory + block * GuestMetadataMapping::block, GuestMetadataMapping::block, 0x02);
-            Rejects(query, "read-only early argument destination did not refuse");
-            Require(std::memcmp(mapping.memory, expected.data(), expected.size()) == 0, "rejected early scope partially cleared either destination");
-        }
-#endif
     }
 }
 
@@ -432,20 +386,6 @@ void GuestMetadataWrites() {
                 Require(std::memcmp(first, initial.data(), initial.size()) == 0, "invalid-picture mapping changes only validity word");
             }
             if (mapping.watched) Require(mapping.Collect() != 0, "guest metadata write not reported");
-#ifdef _WIN32
-            mapping.Initialize();
-            std::memcpy(initial.data(), first, initial.size());
-            const auto refused = mapping.memory + (owned ? GuestMetadataMapping::block : 0);
-            mapping.Protect(refused, GuestMetadataMapping::block, 0x02);
-            {
-                GuestArena::HostWrite access(owned ? static_cast<void*>(mapping.Info()) : static_cast<void*>(&mapping.Info()->isValid),
-                    owned ? sizeof(*mapping.Info()) : sizeof(std::uint32_t));
-                Require(!access.Open(), "read-only metadata mapping unexpectedly writable");
-            }
-            Rejects(query, "read-only metadata query did not reject access");
-            if (owned) std::memset(initial.data() + 16 + offsetof(Videodec2Hevc::PictureInfo, isValid), 0, 4);
-            Require(std::memcmp(first, initial.data(), initial.size()) == 0, "rejected payload write changed more than its early validity word");
-#endif
         }
     }
 }

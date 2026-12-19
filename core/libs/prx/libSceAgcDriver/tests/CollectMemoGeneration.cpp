@@ -20,12 +20,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -39,7 +33,6 @@ void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-#ifndef _WIN32
 struct FakeWatch {
     std::mutex mutex;
     std::condition_variable changed;
@@ -57,11 +50,9 @@ FakeWatch& Fake() {
     static FakeWatch fake;
     return fake;
 }
-#endif
 
 }
 
-#ifndef _WIN32
 namespace GuestWriteWatch {
 
 extern "C" {
@@ -107,13 +98,11 @@ bool GuestWriteWatchCollect_nid_postfix(std::uintptr_t address, std::size_t byte
 }
 
 }
-#endif
 
 namespace {
 
 using namespace AgcDriver::GuestMemory;
 
-#ifndef _WIN32
 void CheckMemoHitDuringWalk() {
     auto& fake = Fake();
     BumpCollectEpoch();
@@ -171,28 +160,6 @@ void Store(std::uint64_t address) {
     const std::lock_guard lock(fake.mutex);
     fake.written.emplace_back(address & ~(Page - 1), (address & ~(Page - 1)) + Page);
 }
-#else
-struct Arena {
-    static constexpr std::size_t Bytes = 128 * Block;
-    void* memory = nullptr;
-    Arena() {
-        memory = GuestArena::GuestArenaAllocate_nid_postfix(Bytes, Block);
-        Require(memory != nullptr, "the guest arena allocation failed");
-        GuestArena::GuestArenaCommit_nid_postfix(memory, Bytes, PAGE_READWRITE, Bytes);
-        std::memset(memory, 0x11, Bytes);
-        Base = reinterpret_cast<std::uint64_t>(memory);
-    }
-    ~Arena() {
-        GuestArena::GuestArenaReset_nid_postfix(memory, Bytes);
-        GuestArena::GuestArenaRelease_nid_postfix(memory, Bytes);
-    }
-};
-
-void Store(std::uint64_t address) {
-    auto* byte = reinterpret_cast<volatile std::uint8_t*>(address);
-    *byte = static_cast<std::uint8_t>(*byte + 1);
-}
-#endif
 
 bool Walked(std::uint64_t address, std::size_t bytes, std::uint64_t probe, bool cached = true) {
     const auto before = TrackerGeneration();
@@ -201,7 +168,6 @@ bool Walked(std::uint64_t address, std::size_t bytes, std::uint64_t probe, bool 
     return !UnchangedSince(probe & ~(Page - 1), Page, before);
 }
 
-#ifndef _WIN32
 void CheckSubBlockCollectThatCannotWidenIsObservedOnce() {
     auto& fake = Fake();
     fake.maxCoverBytes = 4 * Page;
@@ -220,7 +186,6 @@ void CheckSubBlockCollectThatCannotWidenIsObservedOnce() {
     Require(Walked(address, Page, probe), "a new epoch inherited the exact observation");
     fake.maxCoverBytes = 0;
 }
-#endif
 
 void CheckUnalignedRepeatReachesKernelOnce() {
     BumpCollectEpoch();
@@ -499,16 +464,11 @@ void CheckMappingChangeForcesWalk() {
 
 void CheckFailedRequestPublishesNothing() {
     BumpCollectEpoch();
-#ifdef _WIN32
-    const auto address = Base + 127 * Block;
-    Require(Observe(address, 3 * Block).status != Observation::Status::Complete, "a request past the committed range completed");
-#else
     const auto address = Base + 94 * Block;
     Require(Observe(Base + Span - Page, 2 * Page).status == Observation::Status::Uncovered, "a request past the covered range was not reported uncovered");
     SetFailing(true);
     Require(Observe(address, 2 * Block).status == Observation::Status::Failed, "a failing walk did not report failure");
     SetFailing(false);
-#endif
     const auto before = OsWalks();
     Require(CollectWrites(address + Page, Page) != 0 && OsWalks() == before + 1, "a block of an incomplete request was answered without a walk");
 }
@@ -727,17 +687,9 @@ int main(int argc, char** argv) {
     try {
         SetCollectPrefetch(false);
         SetObservationHookForTest(&Hook);
-#ifdef _WIN32
-        if (!WriteWatched()) {
-            std::cout << "collect memo generation test skipped: the guest arena is not write watched\n";
-            return 77;
-        }
-        const Arena arena;
-#else
         CheckMemoHitDuringWalk();
         CheckFailedWalkIsRetried();
         CheckSubBlockCollectThatCannotWidenIsObservedOnce();
-#endif
         if (argc == 2) {
             const std::string selected = argv[1];
             if (selected == "--interior") CheckInteriorCoverageAfterRingEviction();

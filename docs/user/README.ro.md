@@ -2,7 +2,7 @@
 
 # Despre
 
-Instrument pentru portarea automată a executabilelor în Linux și Windows.
+Instrument pentru portarea automată a executabilelor în Linux.
 
 Versiunea care conține exclusiv relinker-ul rulează pe macOS, inclusiv pe Apple silicon.
 

@@ -17,12 +17,8 @@ static void Require(bool condition) {
     }
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 template<class T>
 static void Prefix(const T* data) {
@@ -30,13 +26,8 @@ static void Prefix(const T* data) {
 }
 
 static char* UnwritablePage() {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
-    Require(page != nullptr);
-#else
     void* page = mmap(nullptr, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     return static_cast<char*>(page);
 }
 
@@ -49,11 +40,7 @@ static void UnwritableDestination() {
         Require(stpcpy_nid_postfix(const_cast<char*>(destination), source) == nullptr);
         Require(*__error_nid_postfix() == 14);
     }
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, 4096) == 0);
-#endif
 }
 
 int main() {

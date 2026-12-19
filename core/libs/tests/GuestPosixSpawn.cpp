@@ -19,19 +19,12 @@
 #include <thread>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include "prx/libc/include/WindowsVerbatimPath.hpp"
-#include <windows.h>
-#else
 extern "C" int kill(int, int);
-#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
 
-#ifndef _WIN32
 extern char** environ;
-#endif
 
 static void Require(bool condition, int line) {
     if (!condition) {
@@ -239,12 +232,7 @@ static void CheckSpawn() {
 }
 
 static std::filesystem::path OwnExecutablePath() {
-#ifdef _WIN32
-    std::wstring own(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
-    own.resize(length);
-    return std::filesystem::path(own);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
@@ -264,25 +252,10 @@ struct ChildEnvironment {
 
 static ChildEnvironment BuildRoleEnvironment(const char* role) {
     ChildEnvironment result;
-#ifdef _WIN32
-    const LPWCH block = GetEnvironmentStringsW();
-    Check(block != nullptr);
-    for (const wchar_t* entry = block; *entry != L'\0'; entry += std::wcslen(entry) + 1) {
-        const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry, -1, nullptr, 0, nullptr, nullptr);
-        Check(size > 0);
-        std::string narrow(static_cast<std::size_t>(size), '\0');
-        Check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry, -1, narrow.data(), size, nullptr, nullptr) == size);
-        narrow.pop_back();
-        if (narrow.rfind("ANYPS5_POSIX_SPAWN_ROLE=", 0) != 0)
-            result.storage.push_back(std::move(narrow));
-    }
-    FreeEnvironmentStringsW(block);
-#else
     for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
         if (std::strncmp(*entry, "ANYPS5_POSIX_SPAWN_ROLE=", 24) != 0)
             result.storage.push_back(*entry);
     }
-#endif
     result.storage.push_back(std::string("ANYPS5_POSIX_SPAWN_ROLE=") + role);
     result.pointers.reserve(result.storage.size() + 1);
     for (auto& entry : result.storage)
@@ -386,32 +359,9 @@ static void CheckOrderedFileActions(const std::string& order) {
 }
 
 static void RemoveDirectoryTree(const std::filesystem::path& path) {
-#ifdef _WIN32
-    std::error_code error;
-    const auto verbatim = NativeVerbatimPath_nid_no_patch(path, error);
-    const auto& target = error ? path : verbatim;
-    const DWORD attributes = GetFileAttributesW(target.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES) return;
-    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        Check(DeleteFileW(target.c_str()) != 0);
-        return;
-    }
-    WIN32_FIND_DATAW entry{};
-    const std::wstring pattern = target.native() + L"\\*";
-    const HANDLE find = FindFirstFileW(pattern.c_str(), &entry);
-    if (find != INVALID_HANDLE_VALUE) {
-        do {
-            if (std::wcscmp(entry.cFileName, L".") == 0 || std::wcscmp(entry.cFileName, L"..") == 0) continue;
-            RemoveDirectoryTree(path / entry.cFileName);
-        } while (FindNextFileW(find, &entry) != 0);
-        FindClose(find);
-    }
-    Check(RemoveDirectoryW(target.c_str()) != 0);
-#else
     std::error_code removeError;
     std::filesystem::remove_all(path, removeError);
     Check(!removeError);
-#endif
 }
 
 static void CheckOpenActionContract() {
@@ -589,7 +539,6 @@ static void CheckConcurrentWaiters() {
     CleanupChild();
 }
 
-#ifndef _WIN32
 static void CheckStoppedChild() {
     const std::int32_t processId = SpawnChild("child-stop");
     int status = -1;
@@ -611,21 +560,6 @@ static void CheckKilledChild(const char* role, int guestSignal) {
     Check(waitpid_nid_postfix(processId, &status, 0) == -1 && *__error_nid_postfix() == 10);
     CleanupChild();
 }
-#else
-static void CheckTerminatedChild(const char* role, unsigned code, int guestSignal) {
-    const std::int32_t processId = SpawnChild(role);
-    const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(processId));
-    Check(process != nullptr);
-    Check(TerminateProcess(process, code) != 0);
-    CloseHandle(process);
-    int status = -1;
-    Check(waitpid_nid_postfix(processId, &status, 0) == processId);
-    Check(code == 0xFFFFFFFFu ? ((status & 0x7f) == 0 && ((status >> 8) & 0xff) == 255)
-                              : ((status & 0x7f) == guestSignal && (status & 0x80) == 0));
-    Check(waitpid_nid_postfix(processId, &status, 0) == -1 && *__error_nid_postfix() == 10);
-    CleanupChild();
-}
-#endif
 
 int main() {
     if (const char* role = std::getenv("ANYPS5_POSIX_SPAWN_ROLE")) {
@@ -638,7 +572,6 @@ int main() {
         }
         if (std::strcmp(role, "child-exit-42") == 0) std::_Exit(42);
         if (std::strcmp(role, "child-exit-neg") == 0) std::exit(-1);
-#ifndef _WIN32
         if (std::strcmp(role, "child-stop") == 0) {
             std::raise(SIGSTOP);
             std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -647,7 +580,6 @@ int main() {
         if (std::strcmp(role, "child-kill-bus") == 0) std::raise(SIGBUS);
         if (std::strcmp(role, "child-kill-sys") == 0) std::raise(SIGSYS);
         if (std::strcmp(role, "child-kill-usr1") == 0) std::raise(SIGUSR1);
-#endif
         if (std::strcmp(role, "child-sleep") == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
             std::_Exit(43);
@@ -678,17 +610,8 @@ int main() {
     CheckSpawnedChild("child-sleep", 43);
     CheckSpawnedChild("child-exit-neg", 255);
     CheckConcurrentWaiters();
-#ifndef _WIN32
     CheckStoppedChild();
     CheckKilledChild("child-kill-bus", 10);
     CheckKilledChild("child-kill-sys", 12);
     CheckKilledChild("child-kill-usr1", 30);
-#else
-    CheckTerminatedChild("child-laze", 0xC0000005u, 11);
-    CheckTerminatedChild("child-laze", 0xC0000096u, 4);
-    CheckTerminatedChild("child-laze", 0x80000003u, 5);
-    CheckTerminatedChild("child-laze", 0xC0000094u, 8);
-    CheckTerminatedChild("child-laze", 0xC0000409u, 6);
-    CheckTerminatedChild("child-laze", 0xFFFFFFFFu, 0);
-#endif
 }

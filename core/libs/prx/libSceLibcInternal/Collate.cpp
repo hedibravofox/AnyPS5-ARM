@@ -15,13 +15,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <unistd.h>
@@ -87,14 +81,8 @@ bool CopyOut(void* destination, const T& value) {
 
 std::size_t HostPageSize() {
     static const std::size_t pageSize = [] {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        return info.dwPageSize ? static_cast<std::size_t>(info.dwPageSize) : std::size_t{4096};
-#else
         const long size = sysconf(_SC_PAGESIZE);
         return size > 0 ? static_cast<std::size_t>(size) : std::size_t{4096};
-#endif
     }();
     return pageSize;
 }
@@ -102,15 +90,7 @@ std::size_t HostPageSize() {
 bool IsExecutableAddress(const void* address) {
     if (!address) return false;
     const ErrnoGuard savedErrno;
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION info{};
-    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info)) return false;
-    if (info.State != MEM_COMMIT) return false;
-    if ((info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
-    const DWORD protect = info.Protect & 0xffU;
-    return protect == PAGE_EXECUTE || protect == PAGE_EXECUTE_READ ||
-        protect == PAGE_EXECUTE_READWRITE || protect == PAGE_EXECUTE_WRITECOPY;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     const mach_vm_address_t target = reinterpret_cast<mach_vm_address_t>(address);
     mach_vm_address_t region = target;
     mach_vm_size_t size = 0;

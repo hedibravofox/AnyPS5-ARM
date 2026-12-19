@@ -16,13 +16,9 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifndef _WIN32
 #include <pthread.h>
-#endif
 
-#ifndef _WIN32
 #include <pthread.h>
-#endif
 
 enum class MutexType : std::uint32_t {
     ErrorCheck = 1,
@@ -136,12 +132,7 @@ inline std::atomic<std::int64_t> nextThreadId{100000};
 
 struct PthreadPrivate {
     std::int64_t tid = nextThreadId.fetch_add(1, std::memory_order_relaxed);
-#ifdef _WIN32
-    void* nativeHandle = nullptr;
-    bool hostAdopted = false;
-#else
     pthread_t hostThread{};
-#endif
     std::thread::id threadId;
     std::atomic<unsigned> references{2};
     std::atomic<bool> inWait{false};
@@ -161,7 +152,6 @@ struct PthreadPrivate {
     int cpuClockThread = 0;
     bool cpuClockRetired = false;
     std::atomic<bool> initialThread{false};
-#ifndef _WIN32
 #ifdef __APPLE__
     // macOS reads another thread's CPU time from its Mach thread, not from a clock id.
     unsigned hostMachThread = 0;
@@ -172,7 +162,6 @@ struct PthreadPrivate {
     void* guestStack = nullptr;
     std::size_t guestStackBytes = 0;
     int hostTid = 0;
-#endif
     std::mutex nameLock;
     std::string name;
     std::atomic<bool> _finished;
@@ -201,9 +190,6 @@ struct PthreadPrivate {
 bool GuestThreadStack(std::uintptr_t address, std::uintptr_t* start, std::uintptr_t* end);
 bool GuestThreadStackHostRangeOverlaps(std::uintptr_t start, std::uintptr_t end);
 void NoteGuestStackProtection(std::uintptr_t start, std::size_t bytes, bool readWrite);
-#ifdef _WIN32
-bool ReplaceGuestThreadStack(std::uintptr_t start, std::size_t bytes, bool readWrite, const std::function<bool()>& replace);
-#endif
 int GuestThreadCpuClockId(const PthreadPrivate* thread);
 bool GuestThreadCpuNanos(int cpuClockThread, std::uint64_t* nanos);
 bool GuestProcessCpuTimes_nid_no_patch(std::uint64_t* userNanos, std::uint64_t* systemNanos);
@@ -218,9 +204,6 @@ std::unique_lock<std::mutex> LockMainGuestThread_nid_no_patch(PthreadPrivate*& t
 std::unique_lock<std::mutex> LockLiveGuestThread(const PthreadPrivate* thread);
 std::unique_lock<std::mutex> LockRegisteredGuestThread(const PthreadPrivate* thread);
 extern "C" int ResumeGuestThread_nid_no_patch(PthreadPrivate* thread);
-#ifdef _WIN32
-extern "C" void DeliverPendingException_nid_no_patch(PthreadPrivate* thread);
-#endif
 extern "C" void ResumeAllGuestThreads_nid_no_patch();
 bool LiveGuestThreadExists(std::int64_t tid);
 extern "C" bool LiveGuestThreadName_nid_no_patch(std::int64_t tid, char* name, std::size_t capacity);

@@ -18,12 +18,8 @@
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -161,28 +157,15 @@ void CheckHostWriteGuards(const std::array<unsigned char, 32>& reference) {
     Require(g_hitsB >= 2, "RegisterCodec 11 opens HostWrite for flag check and write");
     Require(errno == 41, "RegisterCodec 11 writable preserves errno");
 
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    const std::size_t pageSize = sysInfo.dwPageSize;
-    void* const roPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(roPage != nullptr, "allocate readonly page");
-#else
     const long page = sysconf(_SC_PAGESIZE);
     Require(page > 0, "page size");
     const std::size_t pageSize = static_cast<std::size_t>(page);
     void* const roPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(roPage != MAP_FAILED, "allocate readonly page");
-#endif
     std::memset(roPage, 0, 64);
     auto* const roLock = reinterpret_cast<unsigned char*>((reinterpret_cast<std::uintptr_t>(roPage) + 0xFu) & ~static_cast<std::uintptr_t>(7u));
     std::memcpy(roLock + 0xC, &flagVal, sizeof(flagVal));
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect readonly page");
-#else
     Require(mprotect(roPage, pageSize, PROT_READ) == 0, "protect readonly page");
-#endif
 
     g_expectedAddressA = reinterpret_cast<std::uintptr_t>(roLock);
     g_expectedSizeA = sizeof(PthreadRwlock);
@@ -196,11 +179,7 @@ void CheckHostWriteGuards(const std::array<unsigned char, 32>& reference) {
     Require(g_hitsB == 0, "RegisterCodec 11 readonly stops after lock check");
     Require(errno == 42, "RegisterCodec 11 readonly preserves errno");
 
-#ifdef _WIN32
-    Require(VirtualFree(roPage, 0, MEM_RELEASE) != 0, "release readonly page");
-#else
     Require(munmap(roPage, pageSize) == 0, "release readonly page");
-#endif
 }
 
 void CheckDecoderRelease(void* context, std::uint32_t ajmi, std::uint32_t ajm) {
@@ -250,11 +229,7 @@ int main(int argc, char** argv) {
             {"sceAudiodecRegisterCodec"},
             {"sceAudiodecTerminate"},
         };
-#ifdef _WIN32
-        void* library = LoadLibraryA(libraryPath);
-#else
         void* library = dlopen(libraryPath, RTLD_NOW | RTLD_LOCAL);
-#endif
         Require(library != nullptr, "failed to load module library");
         for (const auto& entry : exports) {
             Require(LibraryExportsName(library, entry.name), entry.name);

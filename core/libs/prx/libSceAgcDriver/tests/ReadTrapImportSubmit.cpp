@@ -1,18 +1,11 @@
 #include "prx/libSceAgcDriver/Execution/include/ReadTrapsOverHostPointerImports.hpp"
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/udmabuf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -35,40 +28,6 @@ struct Skip : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-#ifdef _WIN32
-constexpr const char* VulkanLibrary = "vulkan-1.dll";
-
-void* OpenVulkan() {
-    return reinterpret_cast<void*>(LoadLibraryA(VulkanLibrary));
-}
-
-void* VulkanSymbol(void* library, const char* name) {
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name));
-}
-
-void CloseVulkan(void* library) {
-    FreeLibrary(static_cast<HMODULE>(library));
-}
-
-std::size_t PageBytes() {
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    return system.dwPageSize;
-}
-
-void* MapPrivate(std::size_t bytes) {
-    return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-}
-
-void UnmapPrivate(void* mapping, std::size_t) {
-    VirtualFree(mapping, 0, MEM_RELEASE);
-}
-
-bool SetAccessible(void* pointer, std::size_t bytes, bool accessible) {
-    DWORD previous = 0;
-    return VirtualProtect(pointer, bytes, accessible ? PAGE_READWRITE : PAGE_NOACCESS, &previous) != 0;
-}
-#else
 constexpr const char* VulkanLibrary = "libvulkan.so.1";
 
 void* OpenVulkan() {
@@ -99,7 +58,6 @@ void UnmapPrivate(void* mapping, std::size_t bytes) {
 bool SetAccessible(void* pointer, std::size_t bytes, bool accessible) {
     return ::mprotect(pointer, bytes, accessible ? PROT_READ | PROT_WRITE : PROT_NONE) == 0;
 }
-#endif
 
 void Check(VkResult result, const char* what) {
     if (result != VK_SUCCESS) throw std::runtime_error(std::string(what) + " returned " + std::to_string(static_cast<int>(result)));
@@ -354,7 +312,6 @@ bool HostPointerImport(const Gpu& gpu) {
     return true;
 }
 
-#ifndef _WIN32
 class Descriptor {
 public:
     explicit Descriptor(int value) : file(value) {}
@@ -426,7 +383,6 @@ bool DmaBufImport(const Gpu& gpu) {
     ::munmap(mapping, bytes);
     return true;
 }
-#endif
 
 }
 
@@ -443,15 +399,11 @@ int main() {
         } else {
             std::printf("host pointer import: not run, the device reports a host pointer import alignment larger than the test range\n");
         }
-#ifdef _WIN32
-        std::printf("dma-buf import: not run, Windows has no dma-buf imports\n");
-#else
         if (gpu.dmaBuf && DmaBufImport(gpu)) {
             ++ran;
         } else {
             std::printf("dma-buf import: not run, no dma-buf import support, no access to /dev/udmabuf, or the device cannot import a udmabuf\n");
         }
-#endif
         if (ran == 0) {
             std::printf("skipped, the device lacks an import kind that label read traps are set over\n");
             return 77;

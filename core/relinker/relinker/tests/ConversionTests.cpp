@@ -93,7 +93,7 @@ Relinker::ConversionInput input() {
 void convert() {
     TestProgress progress;
     const Relinker::Conversion converter(progress);
-    for (const auto target : {Relinker::TargetSystem::Windows, Relinker::TargetSystem::Linux}) {
+    for (const auto target : {Relinker::TargetSystem::MacOs, Relinker::TargetSystem::Linux}) {
         Relinker::ConversionOptions options;
         options.Target = target;
         options.ToIntel = true;
@@ -101,24 +101,12 @@ void convert() {
         source.Modules.push_back({"virtual/title/sce_module/plugin.prx", fixture()});
         const auto output = converter.Convert(std::move(source), options);
         require(output.Executable.size() > 64, "No executable returned");
-        require(output.Executable.front() == (target == Relinker::TargetSystem::Windows ? 'M' : 0x7f), "Wrong target format");
+        require(output.Executable.front() == (target == Relinker::TargetSystem::MacOs ? 0xcf : 0x7f), "Wrong target format");
         require(output.Modules.size() == 1, "Module was not converted");
         require(output.Modules.front().Path.generic_string() == "virtual/output/app0/sce_module/plugin.prx.guest.prx", "Wrong module layout");
         require(output.Modules.front().Bytes.front() == output.Executable.front(), "Wrong module format");
         require(progress.Events.back().Stage == Domain::ProgressStage::Executable && progress.Events.back().Completed == 1, "Conversion did not finish");
         for (const auto& event : progress.Events) require(event.Completed <= event.Total, "Invalid counters");
-        if (target == Relinker::TargetSystem::Windows) {
-            std::uint64_t previous = 0;
-            bool intermediate = false;
-            for (const auto& event : progress.Events) {
-                if (event.Stage != Domain::ProgressStage::Image) continue;
-                require(event.Input == "virtual/title/custom-name.bin", "Lost image input identity");
-                require(event.Total == 10000 && event.Completed >= previous, "Image progress moved backwards");
-                intermediate |= event.Completed > 0 && event.Completed < event.Total;
-                previous = event.Completed;
-            }
-            require(intermediate && previous == 10000, "Missing image progress");
-        }
         progress.Events.clear();
     }
     auto source = input();
@@ -129,18 +117,13 @@ void convert() {
     source.Modules.push_back(source.Modules.front());
     reject([&] { converter.Convert(source, {}); });
     source = input();
-    source.Icon = std::vector<std::uint8_t>{};
-    Relinker::ConversionOptions windows;
-    windows.Target = Relinker::TargetSystem::Windows;
-    reject([&] { converter.Convert(source, windows); });
-    source = input();
     source.Executable = {};
     reject([&] { converter.Convert(source, {}); });
     require(progress.Events.back().Completed != 1 || progress.Events.back().Stage != Domain::ProgressStage::Executable, "Failed conversion reported completion");
 }
 
 void backupCopies() {
-    for (const auto target : {Relinker::TargetSystem::Windows, Relinker::TargetSystem::Linux}) {
+    for (const auto target : {Relinker::TargetSystem::MacOs, Relinker::TargetSystem::Linux}) {
         TestProgress progress;
         Relinker::ConversionOptions options;
         options.Target = target;
@@ -158,7 +141,7 @@ void backupCopies() {
     source.Modules.push_back({"virtual/title/sce_module/libSceFace.prx.esbak", fixture({}, "libSceFaceOld.prx")});
     const auto output = Relinker::Conversion(progress).Convert(std::move(source), {});
     require(output.Modules.size() == 2 && progress.Messages.find("Skipping backup copy") == std::string::npos, "A module with another SONAME was skipped as a backup copy");
-    for (const auto target : {Relinker::TargetSystem::Windows, Relinker::TargetSystem::Linux}) {
+    for (const auto target : {Relinker::TargetSystem::MacOs, Relinker::TargetSystem::Linux}) {
         TestProgress unnamed;
         Relinker::ConversionOptions options;
         options.Target = target;
@@ -225,13 +208,11 @@ void fixedBase() {
     require(standard.LinuxBase == 0x400000 && fixed.LinuxBase == *options.LinuxFixedBase && !independent.LinuxBase, "Conversion reported the wrong Linux base");
     require(Io::ReadU64(fixed.Executable, 24) == Io::ReadU64(standard.Executable, 24) + *options.LinuxFixedBase - 0x400000, "Fixed entry was not rebased above 4 GiB");
     require(fixed.Modules.front().Bytes == standard.Modules.front().Bytes, "Executable fixed base changed a bundled module");
-    for (const auto target : {Relinker::TargetSystem::Windows, Relinker::TargetSystem::MacOs}) {
-        Relinker::ConversionOptions other;
-        other.Target = target;
-        require(!converter.Convert(source, other).LinuxBase, "A non-Linux conversion reported a Linux base");
-        options.Target = target;
-        reject([&] { converter.Convert(source, options); });
-    }
+    Relinker::ConversionOptions other;
+    other.Target = Relinker::TargetSystem::MacOs;
+    require(!converter.Convert(source, other).LinuxBase, "A non-Linux conversion reported a Linux base");
+    options.Target = Relinker::TargetSystem::MacOs;
+    reject([&] { converter.Convert(source, options); });
 }
 
 void scanning() {
@@ -344,7 +325,7 @@ void fsAccessAfterShortAmdOnlySite() {
     TestProgress progress;
     const Relinker::Conversion converter(progress);
     const std::array<std::uint8_t, 14> code{0xc5, 0xf8, 0x53, 0xe2, 0x64, 0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0xc3};
-    for (const auto target : {Relinker::TargetSystem::Windows, Relinker::TargetSystem::Linux}) {
+    for (const auto target : {Relinker::TargetSystem::MacOs, Relinker::TargetSystem::Linux}) {
         Relinker::ConversionOptions options;
         options.Target = target;
         options.ToIntel = true;
@@ -360,7 +341,7 @@ void fsAccessAfterShortAmdOnlySite() {
         Io::WriteU64(source.Executable, tls + 40, 0x10);
         Io::WriteU64(source.Executable, tls + 48, 0x10);
         const auto output = converter.Convert(std::move(source), options);
-        require(output.Executable.front() == (target == Relinker::TargetSystem::Windows ? 'M' : 0x7f), "An FS access after a short AMD-only instruction did not convert");
+        require(output.Executable.front() == (target == Relinker::TargetSystem::MacOs ? 0xcf : 0x7f), "An FS access after a short AMD-only instruction did not convert");
     }
 }
 
@@ -432,9 +413,7 @@ void cancellation() {
     for (const auto stage : {Domain::ProgressStage::Decode, Domain::ProgressStage::Image}) {
         CancellingProgress progress;
         progress.Stage = stage;
-        Relinker::ConversionOptions options;
-        options.Target = Relinker::TargetSystem::Windows;
-        try { Relinker::Conversion(progress).Convert(input(), options); }
+        try { Relinker::Conversion(progress).Convert(input(), {}); }
         catch (const std::runtime_error& error) {
             require(std::string(error.what()) == "cancelled", "Callback exception was replaced");
             continue;
@@ -454,123 +433,6 @@ void baseRelocations() {
     const auto spanning = builder.BuildBaseRelocations({0x10ffc, 0x10fff});
     require(spanning.size() == 12 && Io::ReadU32(spanning, 0) == 0x10000, "A page-spanning base relocation was not placed in its first page");
     require(Io::ReadU16(spanning, 8) == 0xaffc && Io::ReadU16(spanning, 10) == 0xafff, "Wrong page-spanning base relocation entries");
-}
-
-std::size_t fileOffset(const std::vector<std::uint8_t>& pe, std::uint32_t address) {
-    const auto header = Io::ReadU32(pe, 0x3c);
-    const auto sections = header + 24 + Io::ReadU16(pe, header + 20);
-    for (std::size_t index = 0; index < Io::ReadU16(pe, header + 6); ++index) {
-        const auto at = sections + index * 40;
-        const auto start = Io::ReadU32(pe, at + 12);
-        if (address >= start && address - start < Io::ReadU32(pe, at + 16)) return Io::ReadU32(pe, at + 20) + address - start;
-    }
-    throw std::runtime_error("Unmapped PE address");
-}
-
-bool exports(const std::vector<std::uint8_t>& pe, std::string_view name) {
-    const auto address = Io::ReadU32(pe, Io::ReadU32(pe, 0x3c) + 24 + 112);
-    if (address == 0) return false;
-    const auto directory = fileOffset(pe, address);
-    const auto names = fileOffset(pe, Io::ReadU32(pe, directory + 32));
-    for (std::size_t index = 0; index < Io::ReadU32(pe, directory + 24); ++index) {
-        if (reinterpret_cast<const char*>(pe.data() + fileOffset(pe, Io::ReadU32(pe, names + index * 4))) == name) return true;
-    }
-    return false;
-}
-
-bool zeroFilled(const std::vector<std::uint8_t>& pe, std::uint32_t address) {
-    const auto header = Io::ReadU32(pe, 0x3c);
-    const auto sections = header + 24 + Io::ReadU16(pe, header + 20);
-    for (std::size_t index = 0; index < Io::ReadU16(pe, header + 6); ++index) {
-        const auto at = sections + index * 40;
-        const auto start = Io::ReadU32(pe, at + 12);
-        if (address >= start && address - start < std::max(Io::ReadU32(pe, at + 8), Io::ReadU32(pe, at + 16))) return Io::ReadU32(pe, at + 16) == 0;
-    }
-    throw std::runtime_error("Unmapped PE address");
-}
-
-std::vector<std::string> deferredNames(const std::vector<std::uint8_t>& pe, std::uint32_t wanted) {
-    const auto directory = fileOffset(pe, Io::ReadU32(pe, Io::ReadU32(pe, 0x3c) + 24 + 112));
-    const auto names = fileOffset(pe, Io::ReadU32(pe, directory + 32));
-    const auto ordinals = fileOffset(pe, Io::ReadU32(pe, directory + 36));
-    const auto functions = fileOffset(pe, Io::ReadU32(pe, directory + 28));
-    for (std::size_t index = 0; index < Io::ReadU32(pe, directory + 24); ++index) {
-        if (std::string_view(reinterpret_cast<const char*>(pe.data() + fileOffset(pe, Io::ReadU32(pe, names + index * 4)))) != Relinker::GuestInitializeExport) continue;
-        const auto address = Io::ReadU32(pe, functions + Io::ReadU16(pe, ordinals + index * 2) * 4);
-        std::vector<std::string> result;
-        if (zeroFilled(pe, address)) return result;
-        const auto table = fileOffset(pe, address);
-        auto position = table + 8 + static_cast<std::size_t>(Io::ReadU32(pe, table + 4)) * 4;
-        for (int block = 0; block < 2; ++block) {
-            const auto magic = Io::ReadU32(pe, position);
-            if (magic != Relinker::GuestDeferredDependenciesMagic && magic != Relinker::GuestDeferredSweepMagic) break;
-            const auto count = Io::ReadU32(pe, position + 4);
-            position += 8;
-            for (std::uint32_t listed = 0; listed < count; ++listed) {
-                const std::string name(reinterpret_cast<const char*>(pe.data() + position));
-                if (magic == wanted) result.push_back(name);
-                position += name.size() + 1;
-            }
-        }
-        return result;
-    }
-    throw std::runtime_error("No deferred initialization table");
-}
-
-std::vector<std::string> deferredDependencies(const std::vector<std::uint8_t>& pe) { return deferredNames(pe, Relinker::GuestDeferredDependenciesMagic); }
-
-std::vector<std::string> deferredSweep(const std::vector<std::uint8_t>& pe) { return deferredNames(pe, Relinker::GuestDeferredSweepMagic); }
-
-void runtimeDirectories() {
-    TestProgress progress;
-    const Relinker::Conversion converter(progress);
-    Relinker::ConversionOptions options;
-    options.Target = Relinker::TargetSystem::Windows;
-    for (const auto* directory : {"sce_module", "sce_modules", "prx", "Media/Modules"}) {
-        auto source = input();
-        const auto parent = source.ModuleRoot / directory;
-        source.Executable = fixture("needed.prx");
-        source.Modules.push_back({parent / "needed.prx", fixture()});
-        source.RuntimeDirectories.push_back(parent);
-        const auto output = converter.Convert(std::move(source), options);
-        require(output.Modules.size() == 1, "Module was not converted");
-        require(exports(output.Modules.front().Bytes, Relinker::GuestInitializeExport) == (std::string_view(directory) == "Media/Modules"), "Wrong start of a runtime module the executable needs");
-    }
-    for (const auto* directory : {"sce_module", "sce_modules", "prx", "Media/Modules"}) {
-        auto source = input();
-        const auto parent = source.ModuleRoot / directory;
-        const auto plugins = source.ModuleRoot / "Media/Plugins";
-        source.Modules.push_back({plugins / "plugin.prx", fixture("needed.prx")});
-        source.Modules.push_back({parent / "needed.prx", fixture()});
-        source.RuntimeDirectories.push_back(plugins);
-        source.RuntimeDirectories.push_back(parent);
-        const auto output = converter.Convert(std::move(source), options);
-        require(output.Modules.size() == 2, "Modules were not converted");
-        for (const auto& module : output.Modules) {
-            const bool plugin = module.SourcePath.filename() == "plugin.prx";
-            require(exports(module.Bytes, Relinker::GuestInitializeExport) == (plugin || std::string_view(directory) == "Media/Modules"), "Wrong start of a runtime module another runtime module needs");
-            if (plugin) {
-                const auto listed = deferredDependencies(module.Bytes);
-                require(listed == (std::string_view(directory) == "Media/Modules" ? std::vector<std::string>{"needed.prx.guest.prx"} : std::vector<std::string>{}), "Wrong deferred dependencies of a plugin");
-            } else if (exports(module.Bytes, Relinker::GuestInitializeExport)) require(deferredDependencies(module.Bytes).empty(), "A module without dependencies lists some");
-        }
-    }
-    {
-        auto source = input();
-        const auto plugins = source.ModuleRoot / "Media/Plugins";
-        source.Modules.push_back({plugins / "core.prx", fixture("common.prx")});
-        source.Modules.push_back({plugins / "common.prx", fixture()});
-        source.Modules.push_back({plugins / "other.prx", fixture()});
-        source.RuntimeDirectories.push_back(plugins);
-        const auto output = converter.Convert(std::move(source), options);
-        require(output.Modules.size() == 3, "Modules were not converted");
-        for (const auto& module : output.Modules) {
-            const auto name = module.SourcePath.filename().string();
-            require(exports(module.Bytes, Relinker::GuestInitializeExport), "A plugin was not deferred");
-            require(deferredSweep(module.Bytes) == std::vector<std::string>{"common.prx.guest.prx"}, ("Wrong sweep list of " + name).c_str());
-            require(deferredDependencies(module.Bytes) == (name == "core.prx" ? std::vector<std::string>{"common.prx.guest.prx"} : std::vector<std::string>{}), ("Wrong dependencies of " + name).c_str());
-        }
-    }
 }
 
 void relocationValidation() {
@@ -691,7 +553,6 @@ int main() {
         diagnosticContext();
         cancellation();
         baseRelocations();
-        runtimeDirectories();
         relocationValidation();
         sysvHashBoundsInCodeInstructionCollector();
     } catch (const std::exception& error) {

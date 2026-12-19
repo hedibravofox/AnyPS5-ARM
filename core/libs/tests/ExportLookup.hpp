@@ -2,18 +2,10 @@
 
 #include <cstddef>
 #include <cstdio>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 inline bool LibraryExportsName(void* library, const char* name) {
-#ifdef _WIN32
-    return GetProcAddress(static_cast<HMODULE>(library), name) != nullptr;
-#else
     return dlsym(library, name) != nullptr;
-#endif
 }
 
 template <typename Export, std::size_t Count>
@@ -22,11 +14,7 @@ bool ExportsResolveByName(const char* path, const Export (&exports)[Count], cons
         std::fprintf(stderr, "no library path was given\n");
         return false;
     }
-#ifdef _WIN32
-    void* library = LoadLibraryA(path);
-#else
     void* library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-#endif
     if (library == nullptr) {
         std::fprintf(stderr, "%s did not load\n", path);
         return false;

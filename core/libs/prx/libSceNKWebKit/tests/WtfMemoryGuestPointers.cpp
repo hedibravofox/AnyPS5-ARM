@@ -9,11 +9,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -34,34 +30,18 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static unsigned char* MapGuardedPage() {
-#ifdef _WIN32
-    void* pages = VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(static_cast<unsigned char*>(pages) + 4096, 4096, PAGE_NOACCESS, &previous) != 0);
-#else
     void* pages = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
     Require(mprotect(static_cast<unsigned char*>(pages) + 4096, 4096, PROT_NONE) == 0);
-#endif
     return static_cast<unsigned char*>(pages);
 }
 
 static void ProtectReadOnly(void* page) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, 4096, PROT_READ) == 0);
-#endif
 }
 
 static void UnmapPages(void* pages) {
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 8192) == 0);
-#endif
 }
 
 static std::uintptr_t g_expectedHostWriteAddress = 0;

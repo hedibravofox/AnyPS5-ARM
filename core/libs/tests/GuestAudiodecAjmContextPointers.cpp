@@ -9,13 +9,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -35,11 +31,7 @@ using UnregisterCodecFn = int (APS5_VABI*)(const void*, std::uint32_t);
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libSceAudiodec.native.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceAudiodec.native\n", name);
         std::abort();
@@ -56,32 +48,17 @@ void Require(bool condition, const char* message) {
 class ReadOnlyPage {
 public:
     explicit ReadOnlyPage(const void* data, std::size_t size) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _page = VirtualAlloc(nullptr, _size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(_page != nullptr, "VirtualAlloc failed");
-        std::memcpy(_page, data, size);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(_page, _size, PAGE_READONLY, &oldProtect) != 0, "VirtualProtect failed");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         _page = mmap(nullptr, _size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(_page != MAP_FAILED, "mmap failed");
         std::memcpy(_page, data, size);
         Require(mprotect(_page, _size, PROT_READ) == 0, "mprotect failed");
-#endif
     }
 
     ~ReadOnlyPage() {
         if (_page == nullptr) return;
-#ifdef _WIN32
-        VirtualFree(_page, 0, MEM_RELEASE);
-#else
         munmap(_page, _size);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;

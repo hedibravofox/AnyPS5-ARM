@@ -11,18 +11,8 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -65,14 +55,6 @@ struct PageMapping {
     std::size_t pageSize = 0;
 
     explicit PageMapping(std::size_t pageCount) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        size = pageSize * pageCount;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        check(base != nullptr, "VirtualAlloc failed");
-#else
         const long rawSize = sysconf(_SC_PAGESIZE);
         check(rawSize > 0, "sysconf(_SC_PAGESIZE) failed");
         pageSize = static_cast<std::size_t>(rawSize);
@@ -80,38 +62,23 @@ struct PageMapping {
         void* mapped = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         check(mapped != MAP_FAILED, "mmap failed");
         base = static_cast<std::uint8_t*>(mapped);
-#endif
     }
 
     ~PageMapping() {
         if (base == nullptr) {
             return;
         }
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, size);
-#endif
     }
 
     void protectReadOnly(std::size_t pageIndex) {
         std::uint8_t* page = base + pageIndex * pageSize;
-#ifdef _WIN32
-        DWORD previous = 0;
-        check(VirtualProtect(page, pageSize, PAGE_READONLY, &previous) != 0, "VirtualProtect PAGE_READONLY failed");
-#else
         check(mprotect(page, pageSize, PROT_READ) == 0, "mprotect PROT_READ failed");
-#endif
     }
 
     void protectNoAccess(std::size_t pageIndex) {
         std::uint8_t* page = base + pageIndex * pageSize;
-#ifdef _WIN32
-        DWORD previous = 0;
-        check(VirtualProtect(page, pageSize, PAGE_NOACCESS, &previous) != 0, "VirtualProtect PAGE_NOACCESS failed");
-#else
         check(mprotect(page, pageSize, PROT_NONE) == 0, "mprotect PROT_NONE failed");
-#endif
     }
 };
 

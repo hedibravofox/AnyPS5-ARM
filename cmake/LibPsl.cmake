@@ -55,15 +55,11 @@ function(add_bundled_libpsl)
             PSL_DISTFILE="public_suffix_list.dat"
     )
 
-    if(WIN32)
-        target_link_libraries(psl PRIVATE ws2_32)
-    endif()
-
     set_target_properties(psl PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         C_VISIBILITY_PRESET hidden
     )
-    if(MINGW OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(psl INTERFACE LINKER:--exclude-libs,libpsl.a)
     endif()
 endfunction()

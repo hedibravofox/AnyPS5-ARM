@@ -21,9 +21,9 @@ def main():
         (work / "sce_module").write_text("must not inspect the working directory when a path is supplied")
 
         def run(label, options, cwd=work, error=None, artifact=False):
-            output = work / label / "test.exe"
+            output = work / label / "test.elf"
             output.parent.mkdir()
-            result = subprocess.run([str(relinker), str(source), str(output), "--windows", *options], cwd=cwd, capture_output=True, text=True, timeout=30)
+            result = subprocess.run([str(relinker), str(source), str(output), *options], cwd=cwd, capture_output=True, text=True, timeout=30)
             if error:
                 assert result.returncode != 0 and error in result.stderr, (label, result.stdout, result.stderr)
                 assert not output.exists(), label

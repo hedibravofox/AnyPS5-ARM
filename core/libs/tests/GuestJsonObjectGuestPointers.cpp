@@ -9,12 +9,8 @@
 #include <map>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace SceJson2;
 
@@ -57,12 +53,7 @@ struct Trace {
 };
 
 void SetPageWritable(void* page, std::size_t size, bool writable) {
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    CHECK(VirtualProtect(page, size, writable ? PAGE_READWRITE : PAGE_READONLY, &oldProtect) != 0);
-#else
     CHECK(mprotect(page, size, writable ? (PROT_READ | PROT_WRITE) : PROT_READ) == 0);
-#endif
 }
 
 void* APS5_VABI TrackAllocate(void*, std::size_t bytes, void* context) {
@@ -106,20 +97,6 @@ struct ProtectedPages {
     void* scratch = nullptr;
 
     ProtectedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        unmapped = VirtualAlloc(nullptr, pageSize, MEM_RESERVE, PAGE_NOACCESS);
-        CHECK(unmapped != nullptr);
-        readOnly = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        CHECK(readOnly != nullptr);
-        std::memset(readOnly, 0, pageSize);
-        SetPageWritable(readOnly, pageSize, false);
-        scratch = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        CHECK(scratch != nullptr);
-        std::memset(scratch, 0, pageSize);
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         unmapped = mmap(nullptr, pageSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(unmapped != MAP_FAILED);
@@ -130,19 +107,12 @@ struct ProtectedPages {
         scratch = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(scratch != MAP_FAILED);
         std::memset(scratch, 0, pageSize);
-#endif
     }
 
     ~ProtectedPages() {
-#ifdef _WIN32
-        if (unmapped) VirtualFree(unmapped, 0, MEM_RELEASE);
-        if (readOnly) VirtualFree(readOnly, 0, MEM_RELEASE);
-        if (scratch) VirtualFree(scratch, 0, MEM_RELEASE);
-#else
         if (unmapped) munmap(unmapped, pageSize);
         if (readOnly) munmap(readOnly, pageSize);
         if (scratch) munmap(scratch, pageSize);
-#endif
     }
 };
 

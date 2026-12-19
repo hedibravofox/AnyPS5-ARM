@@ -15,12 +15,8 @@
 #include <type_traits>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static_assert(std::is_same_v<decltype(&cairo_transform), void (APS5_VABI*)(CairoContext*, const CairoMatrix*)>);
 static_assert(std::is_same_v<decltype(&cairo_set_matrix), void (APS5_VABI*)(CairoContext*, const CairoMatrix*)>);
@@ -57,16 +53,6 @@ struct ReadOnlyPage {
     std::size_t size = 0;
 
     explicit ReadOnlyPage(const void* data, std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        address = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        CHECK(address != nullptr);
-        std::memcpy(address, data, bytes);
-        DWORD previous = 0;
-        CHECK(VirtualProtect(address, size, PAGE_READONLY, &previous) != 0);
-#else
         const long page = sysconf(_SC_PAGESIZE);
         CHECK(page > 0);
         size = static_cast<std::size_t>(page);
@@ -74,16 +60,11 @@ struct ReadOnlyPage {
         CHECK(address != MAP_FAILED);
         std::memcpy(address, data, bytes);
         CHECK(mprotect(address, size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!address) return;
-#ifdef _WIN32
-        VirtualFree(address, 0, MEM_RELEASE);
-#else
         munmap(address, size);
-#endif
     }
 };
 
@@ -149,27 +130,14 @@ struct GuardedDoubles {
     double* data = nullptr;
 
     explicit GuardedDoubles(std::size_t count) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         CHECK(pageSize > 0);
         const auto page = static_cast<std::size_t>(pageSize);
-#endif
         const std::size_t readable = (count * sizeof(double) + page - 1) / page * page;
         bytes = readable + page;
-#ifdef _WIN32
-        base = VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        CHECK(base != nullptr);
-        DWORD previous = 0;
-        CHECK(VirtualProtect(static_cast<char*>(base) + readable, page, PAGE_NOACCESS, &previous) != 0);
-#else
         base = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(base != MAP_FAILED);
         CHECK(mprotect(static_cast<char*>(base) + readable, page, PROT_NONE) == 0);
-#endif
         data = reinterpret_cast<double*>(static_cast<char*>(base) + readable) - count;
         for (std::size_t i = 0; i < count; ++i)
             data[i] = 1.0 + static_cast<double>(i % 5);
@@ -177,11 +145,7 @@ struct GuardedDoubles {
 
     ~GuardedDoubles() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, bytes);
-#endif
     }
 };
 

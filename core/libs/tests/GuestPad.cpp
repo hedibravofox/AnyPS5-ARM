@@ -1800,11 +1800,7 @@ int main() {
     auto commandPath = path;
     commandPath += std::filesystem::path(u8"-žluťoučký-漢字");
     Cleanup cleanup{commandPath};
-#ifdef _WIN32
-    Require(_wputenv_s(L"APS5_PAD_INPUT_FILE", commandPath.c_str()) == 0);
-#else
     Require(setenv("APS5_PAD_INPUT_FILE", commandPath.string().c_str(), 1) == 0);
-#endif
     {
         std::uint32_t sequence = 0;
         PadOutputState snapshot;

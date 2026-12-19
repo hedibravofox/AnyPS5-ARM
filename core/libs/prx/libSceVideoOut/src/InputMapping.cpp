@@ -354,13 +354,8 @@ std::string pathToUtf8(const std::filesystem::path& path) {
 }
 
 std::filesystem::path configuredPath() {
-#ifdef _WIN32
-    const wchar_t* configured = _wgetenv(L"ANYPS5_INPUT_CONFIG");
-    return configured != nullptr ? std::filesystem::path(configured) : std::filesystem::path{};
-#else
     const char* configured = std::getenv("ANYPS5_INPUT_CONFIG");
     return configured != nullptr ? pathFromUtf8(configured) : std::filesystem::path{};
-#endif
 }
 
 [[noreturn]] void invalidLine(std::string_view source, std::size_t line, const std::string& reason) {

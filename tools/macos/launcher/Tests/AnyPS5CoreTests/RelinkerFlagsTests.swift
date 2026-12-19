@@ -69,7 +69,7 @@ final class RelinkerFlagsTests: XCTestCase {
     func testOnlyOptionsTheLauncherKnowsAreChosen() {
         var settings = GameSettings()
         XCTAssertEqual(settings.chosenRelinkerFlags, [])
-        settings.relinkerFlags = ["--windows", "--trace-imports", "--rpath", "/tmp/evil"]
+        settings.relinkerFlags = ["--macos", "--trace-imports", "--rpath", "/tmp/evil"]
         XCTAssertEqual(settings.chosenRelinkerFlags, [.traceImports])
         settings.setRelinkerFlag(.traceImports, false)
         XCTAssertNil(settings.relinkerFlags, "nothing chosen leaves nothing behind")
@@ -84,7 +84,7 @@ final class RelinkerFlagsTests: XCTestCase {
         XCTAssertEqual(restored.relinkerFlags, ["--trace-imports"])
         let older = #"{"fullscreen":false,"windowSize":75,"vsync":true,"overlay":"off"}"#
         XCTAssertNil(try JSONDecoder().decode(GameSettings.self, from: Data(older.utf8)).relinkerFlags)
-        let odd = #"{"fullscreen":false,"windowSize":75,"vsync":true,"overlay":"off","relinkerFlags":"--windows"}"#
+        let odd = #"{"fullscreen":false,"windowSize":75,"vsync":true,"overlay":"off","relinkerFlags":"--macos"}"#
         XCTAssertEqual(try JSONDecoder().decode(GameSettings.self, from: Data(odd.utf8)).chosenRelinkerFlags, [])
     }
 

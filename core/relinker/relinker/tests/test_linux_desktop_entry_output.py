@@ -1,6 +1,5 @@
 from pathlib import Path
 import json
-import os
 import shutil
 import struct
 import subprocess
@@ -87,16 +86,15 @@ def main():
         assert fields["Name"] == "Sample Title", fields
         assert unquote(unescape(fields["Exec"])) == str(output), fields
         assert unescape(fields["Path"]) == str(work) and unescape(fields["Icon"]) == str(icon), fields
-        assert os.name == "nt" or desktop.stat().st_mode & 0o111
+        assert desktop.stat().st_mode & 0o111
         validator = shutil.which("desktop-file-validate")
         if validator:
             checked = subprocess.run([validator, str(desktop)], capture_output=True, text=True)
             assert checked.returncode == 0 and not checked.stdout.strip(), checked.stdout
 
-        for name, option in (("macos", "--macos"), ("windows.exe", "--windows")):
-            result, output, desktop, icon = relink(name, option)
-            assert result.returncode == 0, (name, result.stdout, result.stderr)
-            assert output.exists() and not desktop.exists() and not icon.exists(), name
+        result, output, desktop, icon = relink("macos", "--macos")
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert output.exists() and not desktop.exists() and not icon.exists()
 
         (app / "sce_sys" / "icon0.png").write_bytes(b"not a PNG")
         result, output, desktop, icon = relink("bad-icon")

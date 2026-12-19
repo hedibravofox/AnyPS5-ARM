@@ -75,11 +75,7 @@ std::shared_ptr<StorageTexture> Store(AgcDriver::VulkanDevice& device, std::uint
 }
 
 void SetVariable(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value) == 0, std::string("cannot set ") + name);
-#else
     Require(setenv(name, value, 1) == 0, std::string("cannot set ") + name);
-#endif
 }
 
 void InUse(AgcDriver::VulkanDevice& device, std::uint64_t base, bool budget) {

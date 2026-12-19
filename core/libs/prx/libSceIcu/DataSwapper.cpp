@@ -387,19 +387,10 @@ std::int32_t APS5_VABI udata_swapInvStringBlock_nid_postfix(const Icu::DataSwapp
 void APS5_VABI udata_printError_nid_postfix(const Icu::DataSwapper* swapper, const char* format, ...) {
     if (!swapper) APS5_INVALID_ARG_EX;
     if (!swapper->printError) return;
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     swapper->printError(swapper->printErrorContext, format, args);
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
 }
 
 std::int32_t APS5_VABI udata_swapDataHeader_nid_postfix(const Icu::DataSwapper* swapper, const void* inData,

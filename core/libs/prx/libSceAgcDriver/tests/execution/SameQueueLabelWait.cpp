@@ -6,15 +6,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libkernel/Time/include/SleepWake.hpp"
-#ifndef _WIN32
 #include <sys/mman.h>
-#endif
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -60,11 +52,7 @@ struct Slot {
 class GuestBlock {
 public:
     GuestBlock() {
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, BlockBytes));
-#endif
         Require(block != nullptr, "same-queue label wait: cannot allocate the guest block");
         std::memset(block, 0, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, true, true);
@@ -72,11 +60,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -92,10 +76,6 @@ class WatchedFlag {
 public:
     WatchedFlag() {
         if (!AgcDriver::GuestMemory::WriteWatched()) return;
-#ifdef _WIN32
-        block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(FlagBytes, BlockBytes));
-        GuestArena::GuestArenaCommit_nid_postfix(block, FlagBytes, PAGE_READWRITE, FlagBytes);
-#else
         void* raw = mmap(nullptr, FlagBytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(raw != MAP_FAILED, "same-queue label wait: cannot map the watched block");
         const auto begin = reinterpret_cast<std::uintptr_t>(raw);
@@ -104,7 +84,6 @@ public:
         if (aligned + FlagBytes != begin + FlagBytes + BlockBytes) munmap(reinterpret_cast<void*>(aligned + FlagBytes), begin + BlockBytes - aligned);
         block = reinterpret_cast<std::uint8_t*>(aligned);
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, FlagBytes);
-#endif
         Require(AgcDriver::GuestMemory::Watched(reinterpret_cast<std::uint64_t>(block), FlagBytes), "same-queue label wait: the flag block is not write-watched");
         GuestAllocations::Mutation().Add(block, FlagBytes, true, true, true);
     }
@@ -112,13 +91,8 @@ public:
     ~WatchedFlag() {
         if (block == nullptr) return;
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(block, FlagBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(block, FlagBytes);
-#else
         munmap(block, FlagBytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, FlagBytes);
-#endif
     }
 
     WatchedFlag(const WatchedFlag&) = delete;

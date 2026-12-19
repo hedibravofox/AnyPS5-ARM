@@ -167,19 +167,10 @@ std::int64_t APS5_VABI sceFiosPrintTimeStamps() {
 }
 
 int APS5_VABI sceFiosPrintf(const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = Vprintf(format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 

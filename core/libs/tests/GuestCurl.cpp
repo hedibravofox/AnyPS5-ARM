@@ -10,12 +10,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -243,30 +239,16 @@ class GuardedInput {
 
 public:
     GuardedInput() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        allocation = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(allocation != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(allocation + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         pageSize = static_cast<std::size_t>(size);
         allocation = static_cast<char*>(mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(allocation != MAP_FAILED);
         Require(mprotect(allocation + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedInput() {
-#ifdef _WIN32
-        Require(VirtualFree(allocation, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(allocation, pageSize * 2) == 0);
-#endif
     }
 
     GuardedInput(const GuardedInput&) = delete;

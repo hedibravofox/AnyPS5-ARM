@@ -1,9 +1,7 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/general/AsmMacros.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "prx/libSceNKWebKit/libSceNKWebKit.hpp"
 
 #include <cerrno>
@@ -15,18 +13,8 @@
 #include <exception>
 #include <initializer_list>
 #include <limits>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 
 extern "C" {
@@ -876,42 +864,20 @@ void HostWriteHook(std::uintptr_t address, std::size_t bytes) {
 class MappedPage {
 public:
     MappedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         bytes = static_cast<std::size_t>(pageSize);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != MAP_FAILED);
-#endif
     }
     ~MappedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
     void ProtectReadOnly() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0);
-#endif
     }
     void ProtectReadWrite() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(data, bytes, PROT_READ | PROT_WRITE) == 0);
-#endif
     }
     void* Data() const { return data; }
     std::size_t Size() const { return bytes; }
@@ -998,7 +964,6 @@ void TestPlatformTimeRangesHostWriteGuards() {
         const WTF::MediaTime end0 = _ZNK7WebCore18PlatformTimeRanges3endEj(dest, 0);
         Require(_ZNK3WTF9MediaTime8toDoubleEv(&end0) == 5.0);
 
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(destPage.Data(), destPage.Size());
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(bufPage.Data(), bufPage.Size());
@@ -1019,7 +984,6 @@ void TestPlatformTimeRangesHostWriteGuards() {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(bufPage.Data(), bufPage.Size());
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(destPage.Data(), destPage.Size());
         }
-#endif
     }
 
     {
@@ -1060,7 +1024,6 @@ void TestPlatformTimeRangesHostWriteGuards() {
         Require(errno == EINVAL && g_hostWriteHits == 2);
         Require(self->m_ranges.m_capacity == 3 && source->m_capacity == 0);
 
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             source->m_buffer = nullptr;
             source->m_capacity = 5;
@@ -1082,7 +1045,6 @@ void TestPlatformTimeRangesHostWriteGuards() {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(sourcePage.Data(), sourcePage.Size());
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(selfPage.Data(), selfPage.Size());
         }
-#endif
     }
 }
 

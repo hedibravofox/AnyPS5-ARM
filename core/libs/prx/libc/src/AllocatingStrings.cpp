@@ -12,13 +12,7 @@
 #include <memory>
 #include <new>
 #include <string>
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-extern "C" _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 std::atomic<GuestWriteHook_nid_no_patch> g_guestWriteHook{nullptr};
@@ -72,19 +66,10 @@ char* APS5_VABI strdup_nid_postfix(const char* source) {
 }
 
 int APS5_VABI asprintf_nid_postfix(char** destination, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vasprintf_nid_postfix(destination, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
@@ -114,16 +99,8 @@ int APS5_VABI vdprintf_nid_postfix(int descriptor, const char* format, VaList* a
                 break;
             }
         } else {
-#ifdef _WIN32
-            const auto ignore = +[](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, std::uintptr_t) {};
-            const auto previous = _set_thread_local_invalid_parameter_handler(ignore);
-            written = ::_write(descriptor, ptr, static_cast<unsigned int>(remaining));
-            const int nativeError = errno;
-            _set_thread_local_invalid_parameter_handler(previous);
-#else
             written = ::write(descriptor, ptr, remaining);
             const int nativeError = errno;
-#endif
             if (written <= 0) {
                 writeError = written < 0 ? GuestErrnoFromHost_nid_no_patch(nativeError) : nativeError;
                 break;
@@ -142,19 +119,10 @@ int APS5_VABI vdprintf_nid_postfix(int descriptor, const char* format, VaList* a
 }
 
 int APS5_VABI dprintf_nid_postfix(int descriptor, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vdprintf_nid_postfix(descriptor, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 

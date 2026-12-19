@@ -9,30 +9,9 @@
 #include <cstring>
 #include <stdexcept>
 #include <thread>
-#if defined(_WIN32)
-#include <windows.h>
-#else
 #include <link.h>
 #include <sys/mman.h>
-#endif
 
-#if defined(_WIN32)
-extern "C" ULONG _tls_index;
-
-namespace {
-
-using Cell = char;
-constexpr Cell Initial = 0;
-
-KernelTlsIndex CellIndex() { return {reinterpret_cast<std::uintptr_t>(&_tls_index), 0}; }
-
-Cell* ThreadCell() {
-    auto* blocks = *reinterpret_cast<char***>(reinterpret_cast<char*>(NtCurrentTeb()) + 0x58);
-    return blocks[_tls_index];
-}
-
-}
-#else
 namespace {
 
 using Cell = std::uint32_t;
@@ -62,7 +41,6 @@ KernelTlsIndex CellIndex() {
 Cell* ThreadCell() { return &Value; }
 
 }
-#endif
 
 namespace {
 
@@ -99,22 +77,12 @@ int main() {
     try { __tls_get_addr_nid_postfix(nullptr); } catch (const std::invalid_argument&) { threw = true; }
     Require(threw);
 
-#if defined(_WIN32)
-    auto* memory = static_cast<char*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(memory != nullptr);
-#else
     constexpr std::size_t Page = 0x4000;
     auto* memory = static_cast<char*>(mmap(nullptr, Page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED);
-#endif
     KernelTlsIndex guest{};
     std::memcpy(memory, &guest, sizeof(guest));
-#if defined(_WIN32)
-    DWORD old = 0;
-    Require(VirtualProtect(memory, 0x1000, PAGE_NOACCESS, &old) != FALSE);
-#else
     Require(mprotect(memory, Page, PROT_NONE) == 0);
-#endif
     errno = EAGAIN;
     bool unreadableThrew = false;
     try { __tls_get_addr_nid_postfix(reinterpret_cast<const KernelTlsIndex*>(memory)); } catch (const std::invalid_argument&) { unreadableThrew = true; }

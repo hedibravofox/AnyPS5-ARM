@@ -16,12 +16,8 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -129,17 +125,9 @@ int main() {
     Require(FT_Outline_Done_nid_postfix(&library, &borrowed) == 0);
     Require(borrowed.n_points == 0 && !borrowed.points && borrowedContours[0] == 1);
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* roOutline = static_cast<GuestOutline*>(VirtualAlloc(nullptr, page, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY));
-    Require(roOutline != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* roOutline = static_cast<GuestOutline*>(mmap(nullptr, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(roOutline != MAP_FAILED);
-#endif
     {
         const ScopedHostWriteHook hook;
         g_expectedHostWriteAddress = reinterpret_cast<std::uintptr_t>(roOutline);
@@ -149,10 +137,6 @@ int main() {
         Require(FT_Outline_Done_nid_postfix(&library, roOutline) == FT_Err_Invalid_Outline);
         Require(g_expectedHostWriteHits == 1 && errno == 0x56);
     }
-#ifdef _WIN32
-    Require(VirtualFree(roOutline, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(roOutline, page) == 0);
-#endif
     Require(FT_Done_FreeType(library.host) == 0 && FT_Done_FreeType(native) == 0);
 }

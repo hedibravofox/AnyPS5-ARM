@@ -45,7 +45,7 @@ struct OutputMode {
 };
 
 const std::vector<OutputMode>& OutputModes() {
-    static const std::vector<OutputMode> modes{{"--windows", "windows"}, {"--to-intel", "intel"}};
+    static const std::vector<OutputMode> modes{{"--macos", "macos"}, {"--to-intel", "intel"}};
     return modes;
 }
 

@@ -7,12 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -41,22 +37,12 @@ void CheckUriEscapeInputs() {
     std::size_t required = 123;
     RequireErrno(sceHttpUriEscape(output, &required, sizeof(output), reinterpret_cast<const char*>(0x10)), invalidValue);
     Require(required == 123 && std::strcmp(output, "marker") == 0);
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
     const long hostPageSize = sysconf(_SC_PAGESIZE);
     Require(hostPageSize > 0);
     const auto pageSize = static_cast<std::size_t>(hostPageSize);
     auto* pages = static_cast<char*>(mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     RequireErrno(sceHttpUriEscape(output, &required, sizeof(output), pages + pageSize), invalidValue);
     Require(required == 123 && std::strcmp(output, "marker") == 0);
     pages[pageSize - 1] = 'x';
@@ -70,11 +56,7 @@ void CheckUriEscapeInputs() {
     Require(required == 4);
     RequireErrno(sceHttpUriEscape(output, &required, sizeof(output), pages + pageSize - 1), 0);
     Require(required == 1 && output[0] == '\0');
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, pageSize * 2) == 0);
-#endif
 }
 
 }

@@ -6,7 +6,7 @@
 
 ## change [mkdirat]
 
-- [mkdirat](../../../core/libs/prx/libkernel_sys/Export.cpp) (libkernel_sys) passes `AT_FDCWD` (-100) and absolute paths to `mkdir`. Any other relative path is joined to the descriptor's host directory, found the same way as for `fchdir`, so guest path aliases and case-insensitive name matching do not apply to it, and a `..` component is not kept inside the guest root. It returns `EBADF` for a descriptor that is not open and `ENOTDIR` for one that is not a directory. On Windows, `mode` is ignored. On a PS5 payload process (firmware 11.60) `mkdirat` through a directory descriptor created a directory, returned `EEXIST` for an existing name and `ENOENT` for a missing parent; invalid descriptors and a title process were not measured.
+- [mkdirat](../../../core/libs/prx/libkernel_sys/Export.cpp) (libkernel_sys) passes `AT_FDCWD` (-100) and absolute paths to `mkdir`. Any other relative path is joined to the descriptor's host directory, found the same way as for `fchdir`, so guest path aliases and case-insensitive name matching do not apply to it, and a `..` component is not kept inside the guest root. It returns `EBADF` for a descriptor that is not open and `ENOTDIR` for one that is not a directory. On a PS5 payload process (firmware 11.60) `mkdirat` through a directory descriptor created a directory, returned `EEXIST` for an existing name and `ENOENT` for a missing parent; invalid descriptors and a title process were not measured.
 
 ## change [readlinkat]
 

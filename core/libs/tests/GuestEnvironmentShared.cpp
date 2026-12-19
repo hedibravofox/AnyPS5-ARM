@@ -268,13 +268,8 @@ void GrowthKeepsUnrelatedValue() {
 }
 
 void HostEnvironmentIsolated() {
-#ifdef _WIN32
-    Require(_putenv_s("HOME", "anyps5-host-home-63c9") == 0, "host HOME setup failed");
-    Require(_putenv_s("PATH", "anyps5-host-path-63c9") == 0, "host PATH setup failed");
-#else
     Require(::setenv("HOME", "anyps5-host-home-63c9", 1) == 0, "host HOME setup failed");
     Require(::setenv("PATH", "anyps5-host-path-63c9", 1) == 0, "host PATH setup failed");
-#endif
     CheckAbsent("HOME");
     CheckAbsent("PATH");
     Require(setenv_nid_postfix("HOME", "/guest/home", 1) == 0, "guest HOME setup failed");

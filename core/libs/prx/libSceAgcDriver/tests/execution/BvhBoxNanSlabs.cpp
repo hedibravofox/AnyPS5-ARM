@@ -3,14 +3,7 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -141,15 +134,8 @@ class GuestBlock {
 public:
     GuestBlock() {
         constexpr std::uintptr_t hint = std::uintptr_t{1} << 40u;
-#ifdef _WIN32
-        for (std::uintptr_t attempt = 0; block == nullptr && attempt < 16u; ++attempt) {
-            block = static_cast<std::uint8_t*>(VirtualAlloc(reinterpret_cast<void*>(hint + (attempt << 32u)), BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-        if (block == nullptr) block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         void* mapped = mmap(reinterpret_cast<void*>(hint), BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         block = mapped == MAP_FAILED ? nullptr : static_cast<std::uint8_t*>(mapped);
-#endif
         Require(block != nullptr, "bvh box nan slabs: cannot allocate the guest block");
         std::memset(block, 0, BlockBytes);
         GuestAllocations::Mutation().Add(block, BlockBytes, true, false, true);
@@ -157,11 +143,7 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         munmap(block, BlockBytes);
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

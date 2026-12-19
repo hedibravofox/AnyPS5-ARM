@@ -32,19 +32,11 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using namespace FreeType;
 
@@ -524,29 +516,15 @@ static void Trigonometry() {
 class GuardedTail {
 public:
     explicit GuardedTail(std::size_t bytes) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(static_cast<unsigned char*>(memory) + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         memory = mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(memory != MAP_FAILED);
         Require(mprotect(static_cast<unsigned char*>(memory) + page, page, PROT_NONE) == 0);
-#endif
         Require(bytes <= page);
         data = static_cast<unsigned char*>(memory) + page - bytes;
     }
     ~GuardedTail() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, page * 2);
-#endif
     }
     GuardedTail(const GuardedTail&) = delete;
     GuardedTail& operator=(const GuardedTail&) = delete;
@@ -1581,41 +1559,22 @@ static std::size_t SizeOutputFailurePageBytes = 0;
 static unsigned SizeOutputFailureCalls = 0;
 
 static std::size_t SizeOutputPageBytes() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     const long bytes = sysconf(_SC_PAGESIZE);
     Require(bytes > 0);
     return static_cast<std::size_t>(bytes);
-#endif
 }
 
 static void ProtectSizeOutputPage(void* page, std::size_t bytes, bool writable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, bytes, writable ? PAGE_READWRITE : PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, bytes, writable ? PROT_READ | PROT_WRITE : PROT_READ) == 0);
-#endif
 }
 
 static void* AllocateSizeOutputPage(std::size_t bytes) {
-#ifdef _WIN32
-    return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* page = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return page == MAP_FAILED ? nullptr : page;
-#endif
 }
 
 static void ReleaseSizeOutputPage(void* page, std::size_t bytes) {
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, bytes) == 0);
-#endif
 }
 
 static void FailSecondSizeOutputCopy(std::uintptr_t address, std::size_t bytes) {

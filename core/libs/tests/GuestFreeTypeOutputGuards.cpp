@@ -21,9 +21,6 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 using namespace FreeType;
 
@@ -104,13 +101,6 @@ public:
 
     void Protect(std::size_t page, int protection) const {
         Require(sceKernelMprotect(static_cast<unsigned char*>(mapping) + Page * page, Page, protection) == 0);
-#ifdef _WIN32
-        if (protection == 1) {
-            MEMORY_BASIC_INFORMATION information{};
-            Require(VirtualQuery(At<unsigned char>(page), &information, sizeof(information)) == sizeof(information));
-            Require(information.Protect == PAGE_READONLY);
-        }
-#endif
     }
 
     template <typename TCall>
@@ -141,20 +131,6 @@ static void CheckNames(GuestFaceRec* face) {
     GuestOutput output;
     auto* name = output.At<GuestSfntName>(0);
     auto* glyph = output.At<char>(1);
-#ifdef _WIN32
-    FT_SfntName nativeName{};
-    char nativeGlyph[16]{};
-    output.Protect(0, 1);
-    output.Protect(1, 1);
-    output.Reject([&] { return FT_Get_Sfnt_Name_nid_postfix(face, 0, name); });
-    output.Reject([&] { return FT_Get_Sfnt_Name_nid_postfix(face, 7, name); });
-    output.Reject([&] { return FT_Get_Sfnt_Name_nid_postfix(nullptr, 0, name); }, FT_Get_Sfnt_Name(nullptr, 0, &nativeName));
-    output.Reject([&] { return FT_Get_Glyph_Name_nid_postfix(face, 1, glyph, 16); });
-    output.Reject([&] { return FT_Get_Glyph_Name_nid_postfix(face, 9, glyph, 16); });
-    output.Reject([&] { return FT_Get_Glyph_Name_nid_postfix(nullptr, 1, glyph, 16); }, FT_Get_Glyph_Name(nullptr, 1, nativeGlyph, 16));
-    output.Protect(0, 3);
-    output.Protect(1, 3);
-#endif
     Require(FT_Get_Sfnt_Name_nid_postfix(face, 0, name) == 0 && name->name_id == 6 && name->string_len == 8);
     Require(FT_Get_Glyph_Name_nid_postfix(face, 1, glyph, 16) == 0 && std::strcmp(glyph, "alpha") == 0);
     Require(FT_Get_Glyph_Name_nid_postfix(face, 9, glyph, 16) == FT_Err_Invalid_Glyph_Index && glyph[0] == 0);
@@ -165,29 +141,6 @@ static void CheckTables(GuestFaceRec* face) {
     auto* tag = output.At<std::uint64_t>(0);
     auto* length = output.At<std::uint64_t>(1);
     auto* buffer = output.At<unsigned char>(0) + 32;
-#ifdef _WIN32
-    FT_ULong nativeTag = 0;
-    for (const auto [tagPage, lengthPage] : {std::pair{1, 3}, std::pair{3, 1}, std::pair{1, 1}}) {
-        output.Protect(0, tagPage);
-        output.Protect(1, lengthPage);
-        output.Reject([&] { return FT_Sfnt_Table_Info_nid_postfix(face, 0, tag, length); });
-        output.Protect(0, 3);
-        output.Protect(1, 3);
-    }
-    output.Protect(0, 1);
-    output.Reject([&] { return FT_Sfnt_Table_Info_nid_postfix(face, 0, tag, nullptr); });
-    output.Reject([&] { return FT_Sfnt_Table_Info_nid_postfix(nullptr, 0, tag, nullptr); }, FT_Sfnt_Table_Info(nullptr, 0, &nativeTag, nullptr));
-    *length = 4;
-    output.Reject([&] { return FT_Load_Sfnt_Table_nid_postfix(face, FT_MAKE_TAG('h', 'e', 'a', 'd'), 0, buffer, length); });
-    output.Protect(0, 3);
-    output.Protect(1, 1);
-    output.Reject([&] { return FT_Sfnt_Table_Info_nid_postfix(face, 0, nullptr, length); });
-    output.Protect(1, 3);
-    *length = 0;
-    output.Protect(1, 1);
-    output.Reject([&] { return FT_Load_Sfnt_Table_nid_postfix(face, FT_MAKE_TAG('h', 'e', 'a', 'd'), 0, nullptr, length); });
-    output.Protect(1, 3);
-#endif
     Require(FT_Sfnt_Table_Info_nid_postfix(face, 0, tag, length) == 0 && *tag != 0 && *length != 0);
     *length = 0;
     Require(FT_Load_Sfnt_Table_nid_postfix(face, FT_MAKE_TAG('h', 'e', 'a', 'd'), 0, nullptr, length) == 0 && *length >= 4);
@@ -199,13 +152,6 @@ static void CheckTables(GuestFaceRec* face) {
 static void CheckPostScript(GuestFaceRec* face) {
     GuestOutput output;
     auto* info = output.At<GuestPSFontInfo>(0);
-#ifdef _WIN32
-    PS_FontInfoRec nativeInfo{};
-    output.Protect(0, 1);
-    output.Reject([&] { return FT_Get_PS_Font_Info_nid_postfix(face, info); });
-    output.Reject([&] { return FT_Get_PS_Font_Info_nid_postfix(nullptr, info); }, FT_Get_PS_Font_Info(nullptr, &nativeInfo));
-    output.Protect(0, 3);
-#endif
     static const GuestPSFontInfo readOnlyInfo{nullptr, nullptr, nullptr, nullptr, nullptr, 123, 0, -10, 5};
     errno = 71;
     Require(FT_Get_PS_Font_Info_nid_postfix(face, const_cast<GuestPSFontInfo*>(&readOnlyInfo)) == FT_Err_Invalid_Argument);

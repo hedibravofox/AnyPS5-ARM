@@ -26,9 +26,7 @@
 #include <string>
 #include <vector>
 
-#ifndef _WIN32
 #include <poll.h>
-#endif
 
 namespace {
 
@@ -97,7 +95,6 @@ int Kqueues(KernelSocketPoll::Entry* entries, int count, int timeoutMilliseconds
     }
 }
 
-#ifndef _WIN32
 
 short HostEventFlags(short events) {
     short flags = 0;
@@ -151,24 +148,6 @@ bool SettleUnpollable(PollGroup& hosts, std::vector<KernelSocketPoll::Entry>& re
     }
     return true;
 }
-#endif
-#else
-
-int HostPoll(KernelSocketPoll::Entry* descriptors, int count, int timeoutMilliseconds) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMilliseconds);
-    for (;;) {
-        int ready = 0;
-        for (int index = 0; index < count; ++index) {
-            auto& entry = descriptors[index];
-            if (!DescriptorIsOpen_nid_no_patch(entry.descriptor)) return -GuestEbadf;
-            if (!GuestSockets::PipeReady(entry.descriptor, entry.events, entry.revents)) entry.revents = KernelSocketPoll::Unknown;
-            if (entry.revents != 0) ++ready;
-        }
-        if (ready > 0 || std::chrono::steady_clock::now() >= deadline) return ready;
-        PreciseSleepUntil(std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(1)));
-    }
-}
-
 #endif
 
 }

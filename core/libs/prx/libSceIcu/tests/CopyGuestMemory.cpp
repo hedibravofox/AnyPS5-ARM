@@ -13,12 +13,7 @@
 #include <set>
 #include <source_location>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <unistd.h>
 #endif
 
@@ -68,12 +63,7 @@ struct Watch {
     std::size_t page = 0;
 
     explicit Watch(Mapping& value) : mapping(value) {
-#ifdef _WIN32
-        enabled = GuestArena::GuestArenaWriteWatched_nid_postfix();
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         enabled = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         page = static_cast<std::size_t>(getpagesize());
         if (enabled && !GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping.data), MappingBytes)) {
@@ -91,12 +81,7 @@ struct Watch {
     std::set<std::uintptr_t> Collect() {
         std::set<std::uintptr_t> written;
         if (!enabled) return written;
-#ifdef _WIN32
-        std::array<void*, MappingBytes / 4096 + 2> pages{};
-        auto count = pages.size();
-        Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping.data), MappingBytes, pages.data(), &count, true));
-        for (std::size_t index = 0; index < count; ++index) written.insert(reinterpret_cast<std::uintptr_t>(pages[index]));
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
         struct Target { std::set<std::uintptr_t>* written; std::size_t page; } target{&written, page};
         Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping.data), MappingBytes,
             [](void* context, std::uintptr_t begin, std::uintptr_t end) {
@@ -179,14 +164,6 @@ void ReadOnly(Mapping& mapping, Watch& watch) {
         Require(u_strncat_nid_postfix(destination, nullptr, count) == destination);
         Require(u_memcpy_nid_postfix(destination, nullptr, count) == destination);
     }
-#ifdef _WIN32
-    for (const auto& writer : Writers) {
-        bool rejected = false;
-        try { writer.call(destination, u"ABC", writer.count); }
-        catch (const std::exception&) { rejected = true; }
-        Require(rejected);
-    }
-#endif
     Require(std::equal(before.begin(), before.end(), mapping.data));
     Require(watch.Collect().empty());
     Require(sceKernelMprotect(mapping.data, MappingBytes, 3) == 0);

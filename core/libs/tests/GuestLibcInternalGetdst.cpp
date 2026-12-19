@@ -6,12 +6,8 @@
 #include <cstring>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -38,19 +34,6 @@ class Pages {
     std::size_t total = 0;
 public:
     Pages(std::size_t count, bool guard) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        readable = size * count;
-        total = size * (count + (guard ? 1 : 0));
-        allocation = static_cast<char*>(VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(allocation != nullptr, "allocate pages");
-        if (guard) {
-            DWORD previous;
-            Require(VirtualProtect(allocation + readable, size, PAGE_NOACCESS, &previous) != 0, "protect page");
-        }
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "page size");
         size = static_cast<std::size_t>(page);
@@ -60,7 +43,6 @@ public:
         Require(mapped != MAP_FAILED, "allocate pages");
         allocation = static_cast<char*>(mapped);
         if (guard) Require(mprotect(allocation + readable, size, PROT_NONE) == 0, "protect page");
-#endif
         std::memset(allocation, 0xa5, readable);
         if (guard) {
             char value = 0;
@@ -68,11 +50,7 @@ public:
         }
     }
     ~Pages() {
-#ifdef _WIN32
-        Require(VirtualFree(allocation, 0, MEM_RELEASE) != 0, "release pages");
-#else
         Require(munmap(allocation, total) == 0, "release pages");
-#endif
     }
     Pages(const Pages&) = delete;
     Pages& operator=(const Pages&) = delete;

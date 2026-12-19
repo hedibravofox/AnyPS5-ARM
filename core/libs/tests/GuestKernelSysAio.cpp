@@ -17,22 +17,11 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -100,39 +89,20 @@ int Error() {
 class GuardedMemory {
 public:
     GuardedMemory() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         page = static_cast<std::size_t>(size);
         memory = static_cast<char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedMemory() {
-#ifdef _WIN32
-        Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
         Require(munmap(memory, 2 * page) == 0);
-#endif
     }
 
     void ProtectReadOnly(bool readOnly) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(memory, page, readOnly ? PAGE_READONLY : PAGE_READWRITE, &previous) != 0);
-#else
         Require(mprotect(memory, page, readOnly ? PROT_READ : PROT_READ | PROT_WRITE) == 0);
-#endif
     }
 
     const KernelTimespec* UnreadableTimeout() const {
@@ -183,33 +153,17 @@ void Wait(GuestAiocb& request) {
 }
 
 std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    return system.dwPageSize;
-#else
     return static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
-#endif
 }
 
 char* Pages(std::size_t bytes) {
-#ifdef _WIN32
-    auto* memory = static_cast<char*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr);
-#else
     auto* memory = static_cast<char*>(::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED);
-#endif
     return memory;
 }
 
 void Protect(void* address, std::size_t size, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(address, size, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
     Require(::mprotect(address, size, readable ? PROT_READ : PROT_NONE) == 0);
-#endif
 }
 
 void BeforeUse() {
@@ -883,11 +837,7 @@ void SocketPartialWrites() {
     Require(aio_write_nid_postfix(&nonblocking) == 0);
     Wait(nonblocking);
     const auto part = aio_return_nid_postfix(&nonblocking);
-#if defined(_WIN32)
-    Require(part > 0 && part <= static_cast<std::int64_t>(beyond.size()));
-#else
     Require(part > 0 && part < static_cast<std::int64_t>(beyond.size()));
-#endif
     Require(close_nid_postfix(pair[0]) == 0 && close_nid_postfix(pair[1]) == 0);
 }
 

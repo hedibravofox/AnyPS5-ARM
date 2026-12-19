@@ -13,18 +13,8 @@
 #include <source_location>
 #include <stdexcept>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 constexpr std::size_t ContextBytes = 168;
 constexpr std::size_t CipherOffset = 0;
@@ -1535,27 +1525,14 @@ static void TestGuestPointers() {
     Require(errno == EBUSY && g_expectedHostWriteHits == 1);
     Require(EVP_CIPHER_CTX_cleanup_nid_postfix(Context(context)) == 1);
 
-#ifdef _WIN32
-    SYSTEM_INFO info {};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(page != nullptr);
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* page = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
     auto* readOnly = static_cast<unsigned char*>(page);
     Require(EVP_CipherInit_ex_nid_postfix(Context(readOnly), cbc, nullptr, key.data(), iv.data(), 1) == 1);
     unsigned char snapshot[ContextBytes];
     std::memcpy(snapshot, readOnly, sizeof(snapshot));
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0);
-#endif
     RejectsPreservingErrno([&] { EVP_CIPHER_CTX_init_nid_postfix(Context(readOnly)); });
     RejectsPreservingErrno([&] { EVP_CIPHER_CTX_set_padding_nid_postfix(Context(readOnly), 0); });
     g_expectedHostWriteAddress = reinterpret_cast<std::uintptr_t>(readOnly);
@@ -1567,20 +1544,12 @@ static void TestGuestPointers() {
     RejectsPreservingErrno([&] { EVP_CipherInit_ex_nid_postfix(Context(readOnly), cbc, nullptr, key.data(), iv.data(), 0); });
     Require(g_expectedHostWriteHits == 1);
     Require(std::memcmp(snapshot, readOnly, sizeof(snapshot)) == 0);
-#ifdef _WIN32
-    Require(VirtualProtect(page, pageSize, PAGE_READWRITE, &previous) != 0);
-#else
     Require(mprotect(page, pageSize, PROT_READ | PROT_WRITE) == 0);
-#endif
     const auto plain = Hex("6bc1bee22e409f96e93d7e117393172a");
     Require(EVP_CipherUpdate_nid_postfix(Context(readOnly), out, &outl, plain.data(), static_cast<int>(plain.size())) == 1);
     Require(outl == 16 && Bytes(out, out + outl) == Hex("7649abac8119b246cee98e9b12e9197d"));
     Require(EVP_CIPHER_CTX_cleanup_nid_postfix(Context(readOnly)) == 1);
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
 }
 
 int main() {

@@ -85,22 +85,6 @@ int main() {
     Require(sceRudpPollWait(poll, events.data(), eventCount, 20000) == 0);
     Require(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(20));
 
-#ifdef _WIN32
-    for (const auto timeout : {100ULL, 1000ULL}) {
-        std::array<std::chrono::nanoseconds, 31> samples{};
-        for (auto& sample : samples) {
-            const auto before = std::chrono::steady_clock::now();
-            Require(sceRudpPollWait(poll, events.data(), eventCount, timeout) == 0);
-            sample = std::chrono::steady_clock::now() - before;
-            Require(sample >= std::chrono::microseconds(timeout));
-        }
-        std::sort(samples.begin(), samples.end());
-        const auto median = samples[samples.size() / 2];
-        std::fprintf(stderr, "sceRudpPollWait(%llu us) median: %lld ns\n", timeout,
-                     static_cast<long long>(median.count()));
-        Require(median < std::chrono::milliseconds(12));
-    }
-#endif
 
     Require(sceRudpTerminate(second) == 0);
     Require(sceRudpPollControl(poll, add, first, read) == 0);

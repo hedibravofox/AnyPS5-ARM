@@ -13,31 +13,15 @@
 #include <iomanip>
 #include <iostream>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 static void Require(bool value) {
     if (!value) std::abort();
 }
 
-#ifdef _WIN32
-static void RequireCpuBound(std::uint64_t cpuNanos, std::uint64_t wallNanos, const char* name) {
-    Require(wallNanos != 0);
-    std::cout << name << ": calling-thread CPU " << std::fixed << std::setprecision(1)
-              << (100.0 * static_cast<double>(cpuNanos) / static_cast<double>(wallNanos))
-              << "% (limit <= 40%)" << std::defaultfloat << std::endl;
-    Require(cpuNanos <= (wallNanos * 40ULL) / 100ULL);
-}
-#endif
 
 constexpr int WAIT_ITERATIONS = 500;
 constexpr int SHORT_WAIT_ITERATIONS = 1000;
-#ifdef _WIN32
-constexpr std::uint64_t P99_WAIT_MAX_NANOS = 3000000ULL;
-#else
 constexpr std::uint64_t P99_WAIT_MAX_NANOS = 10000000ULL;
-#endif
 
 template<std::size_t N>
 static bool LatencyWithinBounds(std::array<std::uint64_t, N> samples, std::uint64_t requestedNanos, const char* name) {
@@ -50,24 +34,9 @@ static bool LatencyWithinBounds(std::array<std::uint64_t, N> samples, std::uint6
     return within;
 }
 
-#ifdef _WIN32
-static std::uint64_t CurrentThreadCpuNanos() {
-    FILETIME creation{}, exit{}, kernel{}, user{};
-    Require(GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user) != 0);
-    ULARGE_INTEGER k, u;
-    k.LowPart = kernel.dwLowDateTime;
-    k.HighPart = kernel.dwHighDateTime;
-    u.LowPart = user.dwLowDateTime;
-    u.HighPart = user.dwHighDateTime;
-    return (k.QuadPart + u.QuadPart) * 100ULL;
-}
-#endif
 
 static bool TestUsleep500us() {
     std::array<std::uint64_t, WAIT_ITERATIONS> samples{};
-#ifdef _WIN32
-    const auto cpuStart = CurrentThreadCpuNanos();
-#endif
     const auto wallStart = std::chrono::steady_clock::now();
 
     for (int i = 0; i < WAIT_ITERATIONS; ++i) {
@@ -80,20 +49,11 @@ static bool TestUsleep500us() {
     }
 
     const auto wallEnd = std::chrono::steady_clock::now();
-#ifdef _WIN32
-    const auto cpuEnd = CurrentThreadCpuNanos();
-    const auto wallNanos = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(wallEnd - wallStart).count());
-    const auto cpuNanos = cpuEnd - cpuStart;
-    RequireCpuBound(cpuNanos, wallNanos, "sceKernelUsleep(500 us)");
-#endif
     return LatencyWithinBounds(samples, 500000ULL, "sceKernelUsleep(500 us)");
 }
 
 static bool TestUsleep100us() {
     std::array<std::uint64_t, SHORT_WAIT_ITERATIONS> samples{};
-#ifdef _WIN32
-    const auto cpuStart = CurrentThreadCpuNanos();
-#endif
     const auto wallStart = std::chrono::steady_clock::now();
 
     for (int i = 0; i < SHORT_WAIT_ITERATIONS; ++i) {
@@ -106,12 +66,6 @@ static bool TestUsleep100us() {
     }
 
     const auto wallEnd = std::chrono::steady_clock::now();
-#ifdef _WIN32
-    const auto cpuEnd = CurrentThreadCpuNanos();
-    const auto wallNanos = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(wallEnd - wallStart).count());
-    const auto cpuNanos = cpuEnd - cpuStart;
-    RequireCpuBound(cpuNanos, wallNanos, "sceKernelUsleep(100 us)");
-#endif
     return LatencyWithinBounds(samples, 100000ULL, "sceKernelUsleep(100 us)");
 }
 
@@ -123,9 +77,6 @@ static bool TestCondTimedwait500us() {
     Require(scePthreadCondInit(&cond, nullptr, nullptr) == 0);
     Require(scePthreadMutexLock(&mutex) == 0);
 
-#ifdef _WIN32
-    const auto cpuStart = CurrentThreadCpuNanos();
-#endif
     const auto wallStart = std::chrono::steady_clock::now();
 
     for (int i = 0; i < WAIT_ITERATIONS; ++i) {
@@ -139,12 +90,6 @@ static bool TestCondTimedwait500us() {
     }
 
     const auto wallEnd = std::chrono::steady_clock::now();
-#ifdef _WIN32
-    const auto cpuEnd = CurrentThreadCpuNanos();
-    const auto wallNanos = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(wallEnd - wallStart).count());
-    const auto cpuNanos = cpuEnd - cpuStart;
-    RequireCpuBound(cpuNanos, wallNanos, "scePthreadCondTimedwait(500 us)");
-#endif
 
     Require(scePthreadMutexUnlock(&mutex) == 0);
     Require(scePthreadCondDestroy(&cond) == 0);
@@ -182,57 +127,6 @@ static bool TestKsemTimedwait500us() {
     return LatencyWithinBounds(samples, 500000ULL, "ksem_timedwait(500 us)");
 }
 
-#ifdef _WIN32
-constexpr std::uint64_t LATE_TIMER_NANOS = 200000ULL;
-constexpr std::uint64_t DEADLINE_WAIT_NANOS = 5000000ULL;
-constexpr std::size_t DEADLINE_WAITS = 100;
-
-template<class TWait>
-static std::uint64_t OvershootNanos(TWait wait, bool guest) {
-    const auto start = std::chrono::steady_clock::now();
-    wait();
-    const auto elapsed = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
-    if (guest) Require(elapsed >= DEADLINE_WAIT_NANOS);
-    return elapsed > DEADLINE_WAIT_NANOS ? elapsed - DEADLINE_WAIT_NANOS : 0;
-}
-
-static std::uint64_t Median(std::array<std::uint64_t, DEADLINE_WAITS> samples) {
-    std::sort(samples.begin(), samples.end());
-    return samples[DEADLINE_WAITS / 2];
-}
-
-static bool TestDeadlinesWithLateHostTimer() {
-    const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    Require(timer != nullptr);
-    PthreadMutex mutex = nullptr;
-    PthreadCond cond = nullptr;
-    Require(scePthreadMutexInit(&mutex, nullptr, nullptr) == 0);
-    Require(scePthreadCondInit(&cond, nullptr, nullptr) == 0);
-    Require(scePthreadMutexLock(&mutex) == 0);
-    std::array<std::uint64_t, DEADLINE_WAITS> host{}, condition{}, slept{};
-    for (std::size_t i = 0; i < DEADLINE_WAITS; ++i) {
-        host[i] = OvershootNanos([&] {
-            LARGE_INTEGER due{};
-            due.QuadPart = -static_cast<LONGLONG>(DEADLINE_WAIT_NANOS / 100ULL);
-            Require(SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != 0);
-            Require(WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0);
-        }, false);
-        condition[i] = OvershootNanos([&] { Require(scePthreadCondTimedwait(&cond, &mutex, DEADLINE_WAIT_NANOS / 1000) == SCE_KERNEL_ERROR_ETIMEDOUT); }, true);
-        slept[i] = OvershootNanos([] { Require(sceKernelUsleep_nid_postfix(DEADLINE_WAIT_NANOS / 1000) == 0); }, true);
-    }
-    Require(scePthreadMutexUnlock(&mutex) == 0);
-    Require(scePthreadCondDestroy(&cond) == 0);
-    Require(scePthreadMutexDestroy(&mutex) == 0);
-    CloseHandle(timer);
-    const std::uint64_t hostLate = Median(host), conditionLate = Median(condition), sleepLate = Median(slept);
-    std::cout << "5000 us median overshoot: high-resolution timer " << hostLate / 1000 << " us, scePthreadCondTimedwait "
-              << conditionLate / 1000 << " us, sceKernelUsleep " << sleepLate / 1000 << " us" << std::endl;
-    if (hostLate < LATE_TIMER_NANOS) return true;
-    const bool within = conditionLate < hostLate / 4 && sleepLate < hostLate / 4;
-    std::cout << "limit < " << hostLate / 4000 << " us" << (within ? "" : " EXCEEDED") << std::endl;
-    return within;
-}
-#endif
 
 int main() {
     constexpr int ATTEMPTS = 3;
@@ -240,8 +134,5 @@ int main() {
     RequireWithinBoundsInOneOfAttempts(TestUsleep500us, ATTEMPTS);
     RequireWithinBoundsInOneOfAttempts(TestCondTimedwait500us, ATTEMPTS);
     RequireWithinBoundsInOneOfAttempts(TestKsemTimedwait500us, ATTEMPTS);
-#ifdef _WIN32
-    RequireWithinBoundsInOneOfAttempts(TestDeadlinesWithLateHostTimer, ATTEMPTS);
-#endif
     return 0;
 }

@@ -4,9 +4,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
-#ifdef _WIN32
-#include "prx/libc/include/HostExecutable.hpp"
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
 
@@ -123,9 +121,7 @@ std::optional<Font::SystemFontFile> FirstExisting(const std::filesystem::path& d
 }
 
 std::filesystem::path ExecutableDirectory() {
-#ifdef _WIN32
-    return HostExecutable::Own("libSceFont").parent_path();
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
@@ -151,11 +147,7 @@ std::vector<Font::SystemFontFile> Font::SystemFontCandidates(std::uint32_t fontS
 }
 
 std::filesystem::path Font::SystemFontDirectory() {
-#ifdef _WIN32
-    const wchar_t* configured = _wgetenv(L"ANYPS5_SYSTEM_FONTS");
-#else
     const char* configured = std::getenv("ANYPS5_SYSTEM_FONTS");
-#endif
     if (!configured || configured[0] == 0) return ExecutableDirectory() / "anyps5-fonts";
     const std::filesystem::path directory(configured);
     std::error_code error;

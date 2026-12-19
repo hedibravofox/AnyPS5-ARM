@@ -8,9 +8,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <source_location>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 namespace {
 
@@ -22,15 +19,8 @@ void Require(bool condition, std::source_location location = std::source_locatio
 
 template <typename Function>
 Function Exported(Function linked, const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libSceJxr.prx"), name));
-    Require(symbol != nullptr);
-    (void)linked;
-    return reinterpret_cast<Function>(symbol);
-#else
     (void)name;
     return linked;
-#endif
 }
 
 int liveBlocks = 0;

@@ -3,9 +3,6 @@
 #include "SDL.h"
 #include <cerrno>
 #include <mutex>
-#ifdef _WIN32
-#include <mmdeviceapi.h>
-#endif
 
 namespace {
 
@@ -29,22 +26,5 @@ int InitializeSdlAudio_nid_no_patch() {
 }
 
 bool WasapiDefaultOutputAbsent_nid_no_patch() {
-#ifdef _WIN32
-    const ErrnoGuard errnoGuard;
-    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    bool absent = false;
-    if (SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE) {
-        IMMDeviceEnumerator* enumerator = nullptr;
-        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator))) && enumerator != nullptr) {
-            IMMDevice* device = nullptr;
-            absent = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device) == HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-            if (device != nullptr) device->Release();
-            enumerator->Release();
-        }
-        if (SUCCEEDED(initialized)) CoUninitialize();
-    }
-    return absent;
-#else
     return false;
-#endif
 }

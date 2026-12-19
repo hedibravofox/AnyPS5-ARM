@@ -357,13 +357,8 @@ static void BlockSize() {
 }
 
 static void SetHostZone(const char* zone) {
-#ifdef _WIN32
-    Require(_putenv_s("TZ", zone == nullptr ? "" : zone) == 0, "TZ could not be set");
-    _tzset();
-#else
     Require((zone == nullptr ? unsetenv("TZ") : setenv("TZ", zone, 1)) == 0, "TZ could not be set");
     tzset();
-#endif
 }
 
 static void UnsetParamsReportDirectoryTime() {

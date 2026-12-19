@@ -15,11 +15,6 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #define LOWERING_EXECUTION_AVAILABLE 1
-#elif defined(_WIN32) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-#include <windows.h>
-#undef far
-#undef near
-#define LOWERING_EXECUTION_AVAILABLE 1
 #else
 #define LOWERING_EXECUTION_AVAILABLE 0
 #endif
@@ -54,21 +49,6 @@ inline State InitialState() {
 
 #if LOWERING_EXECUTION_AVAILABLE
 
-#if defined(_WIN32)
-inline std::uint8_t* AllocatePages(std::size_t size) {
-    return static_cast<std::uint8_t*>(VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-}
-
-inline bool ProtectPages(std::uint8_t* pages, std::size_t size, bool executable, bool writable) {
-    DWORD previous = 0;
-    const DWORD protection = executable ? PAGE_EXECUTE_READ : writable ? PAGE_READWRITE : PAGE_NOACCESS;
-    return VirtualProtect(pages, size, protection, &previous) != 0 && (!executable || FlushInstructionCache(GetCurrentProcess(), pages, size) != 0);
-}
-
-inline void FreePages(std::uint8_t* pages, std::size_t) {
-    if (pages) VirtualFree(pages, 0, MEM_RELEASE);
-}
-#else
 inline std::uint8_t* AllocatePages(std::size_t size) {
     void* pages = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return pages == MAP_FAILED ? nullptr : static_cast<std::uint8_t*>(pages);
@@ -82,100 +62,18 @@ inline bool ProtectPages(std::uint8_t* pages, std::size_t size, bool executable,
 inline void FreePages(std::uint8_t* pages, std::size_t size) {
     if (pages) munmap(pages, size);
 }
-#endif
 
 inline std::size_t PageSize() {
-#if defined(_WIN32)
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 inline std::size_t AppendHostEntry(Bytes& bytes) {
-#if defined(_WIN32)
-    constexpr std::uint32_t kFrame = 8 + 10 * 16;
-    const auto append32 = [&bytes](std::uint32_t value) {
-        for (unsigned shift = 0; shift < 32; shift += 8) bytes.push_back(static_cast<std::uint8_t>(value >> shift));
-    };
-    const auto moveXmm = [&](std::uint8_t opcode, unsigned reg, std::uint32_t displacement) {
-        if (reg >= 8) bytes.push_back(0x44);
-        bytes.insert(bytes.end(), {0x0F, opcode, static_cast<std::uint8_t>(0x84 | ((reg & 7) << 3)), 0x24});
-        append32(displacement);
-    };
-    const auto entry = bytes.size();
-    bytes.insert(bytes.end(), {0x56, 0x57, 0x48, 0x81, 0xEC});
-    append32(kFrame);
-    for (unsigned reg = 6; reg < 16; ++reg) moveXmm(0x11, reg, (reg - 6) * 16);
-    bytes.insert(bytes.end(), {0x48, 0x89, 0xCF, 0xE8});
-    append32(static_cast<std::uint32_t>(static_cast<std::int32_t>(0 - static_cast<std::int64_t>(bytes.size() + 4))));
-    for (unsigned reg = 6; reg < 16; ++reg) moveXmm(0x10, reg, (reg - 6) * 16);
-    bytes.insert(bytes.end(), {0x48, 0x81, 0xC4});
-    append32(kFrame);
-    bytes.insert(bytes.end(), {0x5F, 0x5E, 0xC3});
-    return entry;
-#else
     (void)bytes;
     return 0;
-#endif
 }
 
 inline void Call(const std::uint8_t* code, std::size_t entry, void* argument) { reinterpret_cast<void (*)(void*)>(const_cast<std::uint8_t*>(code + entry))(argument); }
 
-#if defined(_WIN32)
-inline std::uint8_t*& ProbeCode() {
-    static std::uint8_t* code = nullptr;
-    return code;
-}
-
-inline std::size_t& ProbeLength() {
-    static std::size_t length = 0;
-    return length;
-}
-
-inline bool& ProbeFaulted() {
-    static bool faulted = false;
-    return faulted;
-}
-
-inline LONG CALLBACK ProbeHandler(EXCEPTION_POINTERS* info) {
-    const EXCEPTION_RECORD* const record = info->ExceptionRecord;
-    const auto* const address = static_cast<const std::uint8_t*>(record->ExceptionAddress);
-    if (record->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION || !ProbeCode() || address < ProbeCode() || address >= ProbeCode() + ProbeLength()) return EXCEPTION_CONTINUE_SEARCH;
-    ProbeFaulted() = true;
-    info->ContextRecord->Rip = reinterpret_cast<DWORD64>(ProbeCode() + ProbeLength());
-    return EXCEPTION_CONTINUE_EXECUTION;
-}
-
-inline bool HostExecutes(const Bytes& instruction) {
-    std::uint8_t* const code = AllocatePages(4096);
-    if (!code) throw std::runtime_error("Cannot allocate the instruction probe page");
-    std::memcpy(code, instruction.data(), instruction.size());
-    code[instruction.size()] = 0xC3;
-    if (!ProtectPages(code, 4096, true, false)) {
-        FreePages(code, 4096);
-        throw std::runtime_error("Cannot make the instruction probe executable");
-    }
-    ProbeCode() = code;
-    ProbeLength() = instruction.size();
-    ProbeFaulted() = false;
-    void* const handler = AddVectoredExceptionHandler(1, ProbeHandler);
-    alignas(64) std::uint8_t scratch[64] = {};
-    asm volatile(
-        "sub $128, %%rsp\n\t"
-        "call *%[code]\n\t"
-        "add $128, %%rsp\n\t"
-        :
-        : [code] "r"(code), "D"(scratch)
-        : "rax", "rcx", "rdx", "xmm0", "memory", "cc");
-    if (handler) RemoveVectoredExceptionHandler(handler);
-    ProbeCode() = nullptr;
-    FreePages(code, 4096);
-    return !ProbeFaulted();
-}
-#else
 inline sigjmp_buf& ProbeJump() {
     static sigjmp_buf jump;
     return jump;
@@ -211,7 +109,6 @@ inline bool HostExecutes(const Bytes& instruction) {
     munmap(code, 4096);
     return executed;
 }
-#endif
 
 class Execution {
 public:

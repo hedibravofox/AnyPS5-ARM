@@ -11,15 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -59,15 +52,6 @@ public:
     unsigned char* data = nullptr;
     std::size_t size = 0;
     GuardedBefore() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        data = static_cast<unsigned char*>(VirtualAlloc(nullptr, size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(data != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(data, size, PAGE_NOACCESS, &previous) != 0);
-#else
         const auto pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         size = static_cast<std::size_t>(pageSize);
@@ -75,14 +59,9 @@ public:
         Require(mapping != MAP_FAILED);
         data = static_cast<unsigned char*>(mapping);
         Require(mprotect(data, size, PROT_NONE) == 0);
-#endif
     }
     ~GuardedBefore() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, size * 2);
-#endif
     }
     GuardedBefore(const GuardedBefore&) = delete;
     GuardedBefore& operator=(const GuardedBefore&) = delete;

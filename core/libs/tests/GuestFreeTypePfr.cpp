@@ -13,11 +13,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using namespace FreeType;
 
@@ -123,36 +119,19 @@ static void Reference(const std::vector<unsigned char>& font) {
     Require(FT_Done_Face(face) == 0 && FT_Done_FreeType(library) == 0);
 }
 
-#ifdef _WIN32
-using Module = HMODULE;
-#else
 using Module = void*;
-#endif
 
 static Module Open(const std::filesystem::path& path) {
-#ifdef _WIN32
-    const auto module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    Require(module != nullptr);
-    std::array<wchar_t, 32768> selected{};
-    const auto length = GetModuleFileNameW(module, selected.data(), static_cast<DWORD>(selected.size()));
-    Require(length != 0 && length < selected.size());
-    Require(std::filesystem::equivalent(path, std::filesystem::path(selected.data())));
-#else
     const auto module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
     Require(module != nullptr);
-#endif
     return module;
 }
 
 template<typename TFunction>
 static TFunction Resolve(Module module, const std::string& name, bool patched) {
     const auto symbol = patched ? Nid::ComputeNid(name, "") : name + "_nid_postfix";
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, symbol.c_str());
-#else
     const auto address = dlsym(module, symbol.c_str());
-#endif
     if (!address) std::fprintf(stderr, "Missing %s (%s)\n", name.c_str(), symbol.c_str());
     Require(address != nullptr);
     return reinterpret_cast<TFunction>(address);

@@ -12,15 +12,8 @@
 #include <cstring>
 #include <exception>
 #include <memory>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #ifdef __linux__
 #include <linux/ioctl.h>
 #include <sys/syscall.h>
@@ -291,43 +284,22 @@ bool RejectsKeepingErrno(F call) {
 }
 
 std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     const long size = sysconf(_SC_PAGESIZE);
     return size > 0 ? static_cast<std::size_t>(size) : 4096;
-#endif
 }
 
 char* MapPages(std::size_t bytes) {
-#ifdef _WIN32
-    void* pages = VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(pages != nullptr, "pages are mapped");
-#else
     void* pages = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(pages != MAP_FAILED, "pages are mapped");
-#endif
     return static_cast<char*>(pages);
 }
 
 void Protect(char* page, std::size_t bytes, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, bytes, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0, "a page is protected");
-#else
     Require(mprotect(page, bytes, readable ? PROT_READ : PROT_NONE) == 0, "a page is protected");
-#endif
 }
 
 void UnmapPages(char* pages, std::size_t bytes) {
-#ifdef _WIN32
-    (void)bytes;
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, bytes);
-#endif
 }
 
 void LargeBlocks() {
@@ -386,36 +358,20 @@ void GuestPointers() {
         constexpr std::size_t kArenaBytes = 0x10000;
         void* const watchedPage = GuestArena::GuestArenaAllocate_nid_postfix(kArenaBytes, kArenaBytes);
         Require(watchedPage != nullptr, "allocate write-watched error page");
-#ifdef _WIN32
-        const HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, kArenaBytes, nullptr);
-        Require(section != nullptr, "create write-watched error section");
-        GuestArena::GuestArenaMap_nid_postfix(watchedPage, kArenaBytes, section, 0, PAGE_READWRITE);
-        CloseHandle(section);
-        const bool watchedWrites = GuestArena::GuestArenaWriteWatched_nid_postfix();
-#else
         GuestArena::GuestArenaCommit_nid_postfix(watchedPage, kArenaBytes, 0x04, kArenaBytes);
         const bool watchedWrites = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(watchedPage, kArenaBytes);
         }
-#endif
         const auto collectDirty = [&]() -> bool {
             if (!watchedWrites) {
                 return true;
             }
-#ifdef _WIN32
-            std::array<void*, 16> pages{};
-            std::size_t count = pages.size();
-            Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(watchedPage), kArenaBytes, pages.data(), &count, true),
-                    "collect write-watched error writes");
-            return count != 0;
-#else
             bool dirty = false;
             Require(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(watchedPage), kArenaBytes,
                 [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &dirty),
                 "collect write-watched error writes");
             return dirty;
-#endif
         };
         const auto armWatch = [&](void* target) {
             if (!watchedWrites) {
@@ -423,12 +379,7 @@ void GuestPointers() {
             }
             static_cast<void>(collectDirty());
             Require(!collectDirty(), "write-watched error page was still dirty");
-#ifdef _WIN32
-            MEMORY_BASIC_INFORMATION mbi{};
-            Require(VirtualQuery(target, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.Protect == PAGE_READONLY, "arm write-watched error page");
-#else
             static_cast<void>(target);
-#endif
         };
         auto* watchedError = static_cast<std::int32_t*>(watchedPage);
         auto checkWatched = [&](auto call, const char* message) {
@@ -457,11 +408,9 @@ void GuestPointers() {
         Require(RejectsKeepingErrno([&] { ft_mem_alloc_nid_postfix(&recorder.memory, 8, watchedError); }), "alloc refuses a read-only arena error");
         Require(recorder.allocs == 0 && *watchedError == 0x5A5A5A5A, "read-only arena error does not allocate or mutate");
         GuestArena::GuestArenaSetProtection_nid_postfix(reinterpret_cast<std::uintptr_t>(watchedPage), kArenaBytes, 0x04);
-#ifndef _WIN32
         if (watchedWrites) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(watchedPage, kArenaBytes);
         }
-#endif
         GuestArena::GuestArenaReset_nid_postfix(watchedPage, kArenaBytes);
         GuestArena::GuestArenaRelease_nid_postfix(watchedPage, kArenaBytes);
     }

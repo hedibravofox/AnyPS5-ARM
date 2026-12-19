@@ -16,12 +16,8 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -83,31 +79,16 @@ struct ReadOnlyPage {
     std::size_t size = 0;
 
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        address = VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(address != nullptr);
-        std::memset(address, 0, size);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(address, size, PAGE_READONLY, &oldProtect) != 0);
-#else
         size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         address = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(address != MAP_FAILED);
         Require(mprotect(address, size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!address)
             return;
-#ifdef _WIN32
-        VirtualFree(address, 0, MEM_RELEASE);
-#else
         munmap(address, size);
-#endif
     }
 };
 

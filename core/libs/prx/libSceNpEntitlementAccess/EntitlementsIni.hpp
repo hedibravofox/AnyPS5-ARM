@@ -12,19 +12,13 @@
 #include <system_error>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
 
 namespace AnyPS5::Entitlements {
 
-#ifdef _WIN32
-inline const wchar_t* ConfiguredEntitlements() { return _wgetenv(L"ANYPS5_ENTITLEMENTS"); }
-#else
 inline const char* ConfiguredEntitlements() { return std::getenv("ANYPS5_ENTITLEMENTS"); }
-#endif
 
 inline bool HasConfiguredEntitlements() {
     const auto* configured = ConfiguredEntitlements();
@@ -33,12 +27,7 @@ inline bool HasConfiguredEntitlements() {
 
 inline std::filesystem::path EntitlementsPath() {
     if (HasConfiguredEntitlements()) return ConfiguredEntitlements();
-#ifdef _WIN32
-    wchar_t module[MAX_PATH];
-    const auto length = GetModuleFileNameW(nullptr, module, MAX_PATH);
-    if (length == 0 || length == MAX_PATH) throw std::runtime_error("NpEntitlementAccess: cannot locate the executable");
-    return std::filesystem::path(module).parent_path() / "anyps5-entitlements.ini";
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);

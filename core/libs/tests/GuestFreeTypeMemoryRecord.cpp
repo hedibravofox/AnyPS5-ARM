@@ -4,11 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool condition, int line) {
     if (!condition) {
@@ -24,18 +20,11 @@ int main(int count, char** arguments) {
     Check(patched || std::strcmp(arguments[2], "unpatched") == 0);
     const char* const newSymbol = patched ? "tCMhTh7h8D4" : "FT_New_Memory_nid_postfix";
     const char* const doneSymbol = patched ? "UTumVjeIQtg" : "FT_Done_Memory_nid_postfix";
-#ifdef _WIN32
-    const auto module = LoadLibraryW(std::filesystem::path(arguments[1]).c_str());
-    Check(module != nullptr);
-    const auto newAddress = GetProcAddress(module, newSymbol);
-    const auto doneAddress = GetProcAddress(module, doneSymbol);
-#else
     const auto module = dlopen(arguments[1], RTLD_NOW | RTLD_LOCAL);
     if (module == nullptr) std::fprintf(stderr, "%s\n", dlerror());
     Check(module != nullptr);
     const auto newAddress = dlsym(module, newSymbol);
     const auto doneAddress = dlsym(module, doneSymbol);
-#endif
     if (newAddress == nullptr) std::fprintf(stderr, "Missing FreeType entry: %s\n", newSymbol);
     if (doneAddress == nullptr) std::fprintf(stderr, "Missing FreeType entry: %s\n", doneSymbol);
     Check(newAddress != nullptr);
@@ -82,9 +71,5 @@ int main(int count, char** arguments) {
         destroy(record);
     }
 
-#ifdef _WIN32
-    Check(FreeLibrary(module) != 0);
-#else
     Check(dlclose(module) == 0);
-#endif
 }

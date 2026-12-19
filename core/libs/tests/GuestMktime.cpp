@@ -84,10 +84,6 @@ static void CheckAvailableDaylightHints(const char* context = "host-state") {
             const auto actual = convert(&input);
             long standardBias = 0;
             long daylightBias = 0;
-#ifdef _WIN32
-            _get_timezone(&standardBias);
-            _get_dstbias(&daylightBias);
-#endif
             std::fprintf(stderr, "available-hint context=%s converter=%s month=%d hint=%d actual=%lld expected=%lld hour=%d expectedHour=%d isdst=%d expectedIsdst=%d standardBias=%ld daylightBias=%ld\n",
                          context, convert == libc_mktime_nid_postfix ? "libc_mktime" : "mktime", item.month, item.hint,
                          static_cast<long long>(actual), static_cast<long long>(item.expected), input.tm_hour, item.hour,
@@ -98,7 +94,6 @@ static void CheckAvailableDaylightHints(const char* context = "host-state") {
     Require(mismatches == 0, "available daylight hint cases differ; see named records");
 }
 
-#ifndef _WIN32
 static void CheckHistoricalDaylightAbsence(const char* zone, int year) {
     Require(setenv_nid_postfix("TZ", zone, 1) == 0, "Could not set the time zone");
     tzset_nid_postfix();
@@ -106,7 +101,6 @@ static void CheckHistoricalDaylightAbsence(const char* zone, int year) {
     CheckUnavailableDaylightHint(mktime_nid_postfix, year);
 }
 
-#endif
 
 static void CheckRepresentableYearEdges(Converter convert) {
     const struct { int year; int month; } cases[]{
@@ -254,9 +248,7 @@ static void CheckTimelocalDst() {
 
     Require(mktimeResult != -1 && timelocalResult != -1, "Conversion failed");
     Require(timelocalResult == summerTimer, "timelocal did not determine DST with tm_isdst=-1");
-#ifndef _WIN32
     Require(mktimeResult == summerTimer + 3600, "mktime did not respect forced standard time tm_isdst=0");
-#endif
     Require(forTimelocal.tm_isdst == 1, "timelocal normalized tm_isdst was not 1 in summer DST");
 
     GuestTm universal{};
@@ -317,28 +309,15 @@ static void CheckTimegm() {
 int main() {
     CheckZone("IST-5:30");
     CheckAvailableDaylightHints();
-#ifdef _WIN32
-    Require(setenv_nid_postfix("TZ", "UTC0", 1) == 0, "Could not select the UTC zone");
-    tzset_nid_postfix();
-    long savedBias = 0;
-    _get_dstbias(&savedBias);
-    _dstbias = 0;
-    CheckAvailableDaylightHints("zero-host-daylight-bias");
-    _dstbias = savedBias;
-#endif
-#ifndef _WIN32
     CheckHistoricalDaylightAbsence("Australia/Lord_Howe", 40);
     CheckHistoricalDaylightAbsence("Europe/Moscow", 124);
-#endif
     CheckZone("UTC0");
     CheckZone("UTC-2");
     CheckZone("UTC5");
     CheckUnmappedTime();
     CheckEquivalentFutureCalendars("EST5EDT");
-#ifndef _WIN32
     CheckEquivalentFutureCalendars("America/New_York");
     CheckEquivalentFutureCalendars("Pacific/Kiritimati");
-#endif
     CheckTimelocalDst();
     CheckTimegm();
 }

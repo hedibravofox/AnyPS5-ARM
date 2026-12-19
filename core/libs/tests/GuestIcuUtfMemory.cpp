@@ -241,43 +241,6 @@ void NoWritePaths(Mapping& mapping) {
     }
 }
 
-#ifdef _WIN32
-void RejectedWrites(Mapping& mapping) {
-    for (int operation = 0; operation < 5; ++operation) {
-        for (const std::size_t page : {std::size_t{0}, std::size_t{2}, std::size_t{3}, std::size_t{4}}) {
-            if (page == 3 && !WithSub(operation)) continue;
-            mapping.Reset();
-            const std::vector<char> before(mapping.Data(), mapping.Data() + Bytes);
-            mapping.Protect(page, 1);
-            {
-                const GuestArena::HostWrite access(mapping.Data() + page * Page, sizeof(std::int32_t));
-                Require(!access.Open(), "read-only tracked view rejects HostWrite");
-            }
-            bool rejected = false;
-            try {
-                Convert(operation, mapping.Destination(), 8, mapping.Length(), mapping.Substitutions(), mapping.Error());
-            } catch (const std::exception&) {
-                rejected = true;
-            }
-            Require(rejected, "conversion rejects an unopened output guard");
-            Require(std::memcmp(before.data(), mapping.view, Bytes) == 0, "rejected write preserves every output");
-            mapping.Protect(page, 3);
-        }
-        mapping.Reset();
-        const std::vector<char> before(mapping.Data(), mapping.Data() + Bytes);
-        mapping.Protect(4, 1);
-        bool rejected = false;
-        try {
-            Convert(operation, mapping.Destination(), -1, mapping.Length(), mapping.Substitutions(), mapping.Error(), true);
-        } catch (const std::exception&) {
-            rejected = true;
-        }
-        Require(rejected && std::memcmp(before.data(), mapping.view, Bytes) == 0,
-                "invalid-argument status write checks a rejected guard");
-        mapping.Protect(4, 3);
-    }
-}
-#endif
 
 } // namespace
 
@@ -286,8 +249,5 @@ int main() {
     Writable(mapping);
     ScalarAliases(mapping);
     NoWritePaths(mapping);
-#ifdef _WIN32
-    RejectedWrites(mapping);
-#endif
     std::puts("ICU UTF guest mappings passed");
 }

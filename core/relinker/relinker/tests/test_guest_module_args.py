@@ -9,7 +9,7 @@ import tempfile
 
 from test_guest_symbol_names import dynamic_tags, imported_symbols, module_symbols
 from test_macos_output import MachO
-from test_windows_import_modules import executable
+from guest_import_fixtures import executable
 from test_guest_intel_trampolines import main_fixture
 from test_guest_module_directories import needed_libraries
 from test_guest_needed_modules import module_with_needed

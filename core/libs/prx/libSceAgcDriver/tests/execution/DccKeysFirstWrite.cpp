@@ -17,14 +17,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -96,23 +89,6 @@ std::uint64_t AddressOf(const void* data) {
 class GuestBlock {
 public:
     explicit GuestBlock(bool watch, bool shared = false, std::size_t bytes = BlockBytes) : watched(watch), bytes(bytes) {
-#ifdef _WIN32
-        if (watched) {
-            block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-            if (shared) {
-                Require(block != nullptr, "cannot reserve shared test memory");
-                const auto section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, bytes, nullptr);
-                Require(section != nullptr, "cannot create shared test memory");
-                GuestArena::GuestArenaMap_nid_postfix(block, bytes, section, 0, PAGE_READWRITE);
-                twin = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
-                Require(twin != nullptr, "cannot reserve the second mapping of shared test memory");
-                GuestArena::GuestArenaMap_nid_postfix(twin, bytes, section, 0, PAGE_READWRITE);
-                CloseHandle(section);
-            } else if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-        } else {
-            block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         Require(!shared, "shared test memory requires Windows");
         if (watched) {
             constexpr std::uintptr_t alignment = 65536;
@@ -128,7 +104,6 @@ public:
         } else {
             block = static_cast<std::uint8_t*>(std::aligned_alloc(65536, bytes));
         }
-#endif
         Require(block != nullptr, "DCC keys first write: cannot allocate the guest block");
         Require(!watched || AgcDriver::GuestMemory::Watched(AddressOf(block), bytes), "DCC keys first write: the watched guest block is not write-watched");
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);
@@ -136,25 +111,12 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        if (twin != nullptr) {
-            GuestArena::GuestArenaReset_nid_postfix(twin, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(twin, bytes);
-        }
-        if (watched) {
-            GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-        } else {
-            VirtualFree(block, 0, MEM_RELEASE);
-        }
-#else
         if (watched) {
             munmap(block, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, bytes);
         } else {
             std::free(block);
         }
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;
@@ -611,7 +573,6 @@ void RunSingleKeysSampled(AgcDriver::VulkanDevice& device, std::uint8_t* block, 
 }
 
 void RunSingleKeysOverPendingImage(AgcDriver::VulkanDevice& device, std::uint8_t* block, std::uint8_t* outputBlock) {
-#ifndef _WIN32
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
     const auto decided = AgcDriver::Graphics::PrepareImportWatch(context);
     AgcDriver::Graphics::SetImportWatch(context, AgcDriver::Graphics::ImportWatch::Watch);
@@ -620,7 +581,6 @@ void RunSingleKeysOverPendingImage(AgcDriver::VulkanDevice& device, std::uint8_t
         AgcDriver::Graphics::ImportWatch decided;
         ~Restore() { AgcDriver::Graphics::SetImportWatch(context, decided); }
     } restore{context, decided};
-#endif
     auto* texels = block;
     auto* keys = block + KeysOffset;
     auto* output = reinterpret_cast<std::uint32_t*>(outputBlock);
@@ -826,7 +786,6 @@ void RunClearKeepsSnapshot(AgcDriver::VulkanDevice& device, std::uint8_t* block)
     device.WaitIdle();
 }
 
-#ifndef _WIN32
 // An import window stamps the pages whose write protection it saw resolved as a possible CPU
 // store. A driver that pins imported pages for writing (NVIDIA on Linux) resolves it without
 // storing anything, which a store of the byte already there reproduces on any device.
@@ -866,113 +825,7 @@ void RunImportWindow(AgcDriver::VulkanDevice& device, std::uint8_t* block) {
     StorageTexture::FlushPending(surface, SurfaceBytes, nullptr, "test");
     device.WaitIdle();
 }
-#endif
 
-#ifdef _WIN32
-void RunHintedImport(AgcDriver::VulkanDevice& device, std::uint8_t* block) {
-    using namespace AgcDriver::GuestMemory;
-    AgcDriver::Graphics::SetHostImportDeferredSettles(false);
-    struct Restore {
-        ~Restore() { AgcDriver::Graphics::SetHostImportDeferredSettles(true); }
-    } restore;
-    const auto address = AddressOf(block);
-    std::memset(block, 0x55, BlockBytes);
-    auto descriptor = TextureDescriptor(block, nullptr);
-    descriptor[2] = ((Side - 1u) >> 2u) | ((2 * Side - 1u) << 14u);
-    descriptor[6] = 0;
-    descriptor[7] = 0;
-    std::vector<std::uint32_t> userData(16, 0u);
-    std::copy(descriptor.begin(), descriptor.end(), userData.begin() + 4);
-    std::lock_guard gpu(GpuMutex());
-    BumpCollectEpoch();
-    Dispatch(device, WriteCode, userData);
-    const auto image = StorageTexture::FindPending(address, BlockBytes);
-    Require(image != nullptr && image->GuestBytes() == BlockBytes, "hinted import: the two-block image has no pending results");
-    if (Watched(address, BlockBytes)) {
-        std::puts("the write-watched image stayed watched: its untracked hint is not tested");
-        StorageTexture::FlushPending(address, BlockBytes, nullptr, "test hinted import");
-        device.WaitIdle();
-        return;
-    }
-    StorageTexture::FlushPending(address, BlockBytes, nullptr, "test hinted import");
-    device.WaitIdle();
-    for (int settle = 0; settle < 2; ++settle) {
-        BumpCollectEpoch();
-        image->Refresh();
-    }
-    const auto version = image->Version();
-    const auto compares = StorageTexture::UntrackedCompares();
-    for (int epoch = 0; epoch < 50; ++epoch) {
-        BumpCollectEpoch();
-        Require(image->Refresh() && image->Version() == version, "hinted import: an unchanged image was uploaded again");
-    }
-    char message[192];
-    std::snprintf(message, sizeof(message), "hinted import: 50 collect epochs without a store compared the image %llu times", static_cast<unsigned long long>(StorageTexture::UntrackedCompares() - compares));
-    Require(StorageTexture::UntrackedCompares() == compares, message);
-    block[SurfaceBytes + 0x100] = 0x33;
-    BumpCollectEpoch();
-    Require(!image->Refresh() && image->Version() != version, "hinted import: a CPU store into the imported image was missed");
-    const auto stored = StorageTexture::UntrackedCompares();
-    Require(stored > compares, "hinted import: the CPU store was found without a compare");
-    BumpCollectEpoch();
-    Require(image->Refresh() && StorageTexture::UntrackedCompares() - stored <= 1, "hinted import: the stored image did not settle");
-    const auto settled = image->Version();
-    block[SurfaceBytes + 0x200] = 0x44;
-    std::array<void*, 1> marked{};
-    std::size_t count = marked.size();
-    Require(GuestArena::GuestArenaCollectWrites_nid_postfix(static_cast<std::uintptr_t>(address + SurfaceBytes), 4096, marked.data(), &count, true) && count == 1, "hinted import: the store to hide was not marked");
-    MarkWritten(address + SurfaceBytes + 0x200, 1);
-    BumpCollectEpoch();
-    Require(!image->Refresh() && image->Version() != settled, "hinted import: a recorded store without a write-watch mark was missed");
-    Dispatch(device, WriteCode, userData);
-    Require(StorageTexture::FindPending(address, BlockBytes) == image, "hinted import: the second write left no pending results");
-    BumpCollectEpoch();
-    image->Refresh();
-    const auto pendingVersion = image->Version();
-    const auto beforeRewrite = StorageTexture::UntrackedCompares();
-    auto* rewritten = reinterpret_cast<volatile std::uint8_t*>(block + SurfaceBytes + 0x2000);
-    *rewritten = *rewritten;
-    BumpCollectEpoch();
-    Require(image->Refresh() && image->Version() == pendingVersion, "hinted import: a store of the bytes already there uploaded the image");
-    Require(StorageTexture::UntrackedCompares() - beforeRewrite == 1, "hinted import: a store of the bytes already there did not cost exactly one compare");
-    Require(StorageTexture::FindPending(address, BlockBytes) == image, "hinted import: a store of the bytes already there dropped the pending results");
-    BumpCollectEpoch();
-    Require(image->Refresh() && StorageTexture::UntrackedCompares() - beforeRewrite == 1, "hinted import: the image was compared again without a store");
-    StorageTexture::FlushPending(address, BlockBytes, nullptr, "test hinted import");
-    device.WaitIdle();
-    Require(Count(block, SurfaceBytes, 0xff) == Threads * 4u, "hinted import: the pending results were lost");
-    Require(block[SurfaceBytes + 0x100] == 0x33 && block[SurfaceBytes + 0x200] == 0x44, "hinted import: the write-back lost the CPU store");
-}
-
-void RunSharedImport(AgcDriver::VulkanDevice& device, std::uint8_t* block) {
-    using namespace AgcDriver::GuestMemory;
-    const auto address = AddressOf(block);
-    std::lock_guard gpu(GpuMutex());
-    std::memset(block, 0x11, BlockBytes);
-    const std::array<std::uint32_t, 4> pattern{0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u};
-    Require(device.FillBuffer(address, SurfaceBytes, pattern), "shared memory was not imported");
-    device.WaitIdle();
-    Require(Watched(address, BlockBytes), "importing a separate alias disabled guest write tracking");
-    auto* alias = static_cast<std::uint8_t*>(GuestArena::GuestArenaMapAlias_nid_postfix(address, BlockBytes));
-    const auto beforeAliasWrite = CollectWritesUncached(address, BlockBytes);
-    alias[SurfaceBytes] = 0x11;
-    CollectWritesUncached(address, BlockBytes);
-    Require(UnchangedSince(address + SurfaceBytes, SurfaceBytes, beforeAliasWrite), "a driver alias write dirtied the protected guest view");
-    GuestArena::GuestArenaUnmapAlias_nid_postfix(alias);
-    for (int repeat = 0; repeat < 8; ++repeat) {
-        const auto before = CollectWritesUncached(address, BlockBytes);
-        Require(device.FillBuffer(address, SurfaceBytes, pattern), "shared memory import was lost");
-        device.WaitIdle();
-        CollectWritesUncached(address, BlockBytes);
-        Require(UnchangedSince(address + SurfaceBytes, SurfaceBytes, before), "GPU access dirtied untouched guest pages");
-        const auto current = CollectWritesUncached(address, BlockBytes);
-        block[SurfaceBytes] = static_cast<std::uint8_t>(repeat);
-        CollectWritesUncached(address, BlockBytes);
-        Require(!UnchangedSince(address + SurfaceBytes, SurfaceBytes, current), "CPU write after GPU completion was missed");
-        block[SurfaceBytes] = 0x11;
-    }
-}
-#endif
 
 }
 
@@ -1311,11 +1164,7 @@ void RunMipKeyOffsets() {
 int main(int argc, char** argv) {
     RunMipKeyOffsets();
     try {
-#ifdef _WIN32
-        _putenv_s("APS5_PROFILE_DRAW", "1");
-#else
         setenv("APS5_PROFILE_DRAW", "1", 1);
-#endif
 #ifdef __APPLE__
         setenv("APS5_DEFER_UNWATCHED_WRITEBACK", "1", 1);
 #endif
@@ -1384,11 +1233,6 @@ int main(int argc, char** argv) {
         std::optional<GuestBlock> pendingPartial;
         pendingPartial.emplace(false, false, MipDrawBlockBytes);
         RunMipmappedClearPendingPartialFill(*device, pendingPartial->Data());
-#ifdef _WIN32
-        shared.emplace(true, true);
-        RunSharedImport(*device, shared->Data());
-        Run(*device, shared->Data());
-#endif
         if (AgcDriver::GuestMemory::WriteWatched()) {
             watched.emplace(true);
             Run(*device, watched->Data());
@@ -1398,19 +1242,10 @@ int main(int argc, char** argv) {
             std::optional<GuestBlock> uniformClearWatched;
             uniformClearWatched.emplace(true);
             RunUniformSingleClear(*device, uniformClearWatched->Data());
-#ifdef _WIN32
-            pendingSingle.emplace(true, true);
-#else
             pendingSingle.emplace(true);
-#endif
             RunSingleKeysOverPendingImage(*device, pendingSingle->Data(), sampledOutput->Data());
-#ifndef _WIN32
             window.emplace(true);
             RunImportWindow(*device, window->Data());
-#else
-            hinted.emplace(true);
-            RunHintedImport(*device, hinted->Data());
-#endif
         } else {
             std::puts("guest memory has no write watch: a write-watched surface is not tested");
         }

@@ -1,13 +1,8 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/Api.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#else
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
 #include <algorithm>
@@ -28,17 +23,10 @@
 #include <fcntl.h>
 #endif
 
-#ifdef _WIN32
-using NativeSocket = SOCKET;
-constexpr NativeSocket NativeInvalid = INVALID_SOCKET;
-static void CloseNative(NativeSocket socket) { closesocket(socket); }
-#else
 using NativeSocket = int;
 constexpr NativeSocket NativeInvalid = -1;
 static void CloseNative(NativeSocket socket) { close(socket); }
-#endif
 static void Require(bool value) { if (!value) std::abort(); }
-#ifndef _WIN32
 static std::atomic<std::size_t> failAllocationOfSize{0};
 void* operator new(std::size_t bytes) {
     if (bytes != 0 && failAllocationOfSize.load() == bytes) {
@@ -50,7 +38,6 @@ void* operator new(std::size_t bytes) {
 }
 void operator delete(void* pointer) noexcept { std::free(pointer); }
 void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
-#endif
 #ifdef __linux__
 static std::atomic<int> closeBeforeStatusQuery{-1};
 extern "C" int fcntl(int descriptor, int command, ...) {
@@ -330,7 +317,7 @@ static void PollsUrgentData() {
     Require(poll_nid_postfix(&waiting, 1, 1000) == 1 && waiting.revents == Priority);
     GuestPollDescriptor bands{urgent, In | Priority | Out, -1};
     Require(poll_nid_postfix(&bands, 1, 0) == 1 && bands.revents == (Priority | Out));
-#if defined(_WIN32) || defined(__linux__)
+#if defined(__linux__)
     GuestPollDescriptor band{urgent, ReadBand, -1};
     Require(poll_nid_postfix(&band, 1, 0) == 1 && band.revents == ReadBand);
     band.events = Priority | ReadBand;
@@ -363,10 +350,8 @@ static void PollsAStreamWhosePeerClosed() {
     Require(poll_nid_postfix(&wait, 1, 1000) == 1 && wait.revents == (In | Out));
     wait = {server, ReadNormal, 0};
     Require(poll_nid_postfix(&wait, 1, 1000) == 1 && wait.revents == ReadNormal);
-#ifndef _WIN32
     wait = {server, static_cast<short>(In | Priority | ReadBand), 0};
     Require(poll_nid_postfix(&wait, 1, 1000) == 1 && wait.revents == In);
-#endif
     wait = {server, Out, 0};
     Require(poll_nid_postfix(&wait, 1, 1000) == 1 && wait.revents == Out);
     char byte;
@@ -765,9 +750,7 @@ static void PollsIgnoringEofByWhatIsQueued() {
     Require(poll_nid_postfix(&failed, 1, 0) == 0 && failed.revents == 0);
     const std::int32_t abortive[2] = {1, 0};
     Require(setsockopt_nid_postfix(client, SocketLevel, 0x80, abortive, sizeof(abortive)) == 0 && close_nid_postfix(client) == 0);
-#ifndef _WIN32
     Require(poll_nid_postfix(&failed, 1, 1000) == 1 && failed.revents == In);
-#endif
     for (const int descriptor : {server, listener}) Require(close_nid_postfix(descriptor) == 0);
 }
 
@@ -842,7 +825,6 @@ int main() {
         *__error_nid_postfix() = 0;
         Require(poll_nid_postfix(reinterpret_cast<GuestPollDescriptor*>(std::uintptr_t{0x10}), atLimit + 1, 0) == -1 && *__error_nid_postfix() == 22);
     }
-#ifndef _WIN32
     GuestPollDescriptor allocated[3]{{-1, In, 5}, {-1, In, 6}, {-1, In, 7}};
     failAllocationOfSize = sizeof(allocated);
     *__error_nid_postfix() = 0;
@@ -850,7 +832,6 @@ int main() {
     Require(failAllocationOfSize == 0);
     Require(allocated[0].revents == 5 && allocated[1].revents == 6 && allocated[2].revents == 7);
     Require(poll_nid_postfix(allocated, 3, 0) == 0 && allocated[0].revents == 0);
-#endif
     void* page = nullptr;
     Require(sceKernelMapFlexibleMemory(&page, 0x4000, 3, 0) == 0 && page != nullptr);
     auto* readOnly = static_cast<GuestPollDescriptor*>(page);

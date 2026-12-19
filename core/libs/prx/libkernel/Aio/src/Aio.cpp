@@ -23,10 +23,8 @@
 #include "tests/AioTest.hpp"
 #endif
 
-#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -170,17 +168,9 @@ std::int64_t NativePread(std::int32_t fd, void* buf, std::size_t nbyte, std::int
         errno = static_cast<int>(-*archived);
         return -1;
     }
-#ifdef _WIN32
-    if (offset < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    return NativePositioned_nid_no_patch(fd, buf, nbyte, offset, false);
-#else
     const iovec whole{buf, nbyte};
     const auto parts = File::TransferInParts(fd, &whole, 1, &offset, false);
     return parts == -2 ? static_cast<std::int64_t>(::pread(fd, buf, nbyte, static_cast<off_t>(offset))) : parts;
-#endif
 }
 
 std::int64_t NativePwrite(std::int32_t fd, const void* buf, std::size_t nbyte, std::int64_t offset) {
@@ -190,9 +180,6 @@ std::int64_t NativePwrite(std::int32_t fd, const void* buf, std::size_t nbyte, s
         return -1;
     }
     GuestArena::GuestArenaPrepareHostRead_nid_no_patch(buf, nbyte);
-#ifdef _WIN32
-    return NativePositioned_nid_no_patch(fd, const_cast<void*>(buf), nbyte, offset, true);
-#else
     const auto result = File::PwriteSharedMemory_nid_no_patch(fd, buf, nbyte, offset);
     if (result != -2) return result;
     const iovec whole{const_cast<void*>(buf), nbyte};
@@ -201,7 +188,6 @@ std::int64_t NativePwrite(std::int32_t fd, const void* buf, std::size_t nbyte, s
 #endif
     const auto parts = File::TransferInParts(fd, &whole, 1, &offset, true);
     return parts == -2 ? static_cast<std::int64_t>(::pwrite(fd, buf, nbyte, static_cast<off_t>(offset))) : parts;
-#endif
 }
 
 bool RunRequest(KernelAioRwRequest& req, bool write) {

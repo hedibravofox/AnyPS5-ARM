@@ -16,15 +16,8 @@
 #include <string_view>
 #include <type_traits>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -52,29 +45,16 @@ void APS5_VABI Free(void* pointer) { std::free(pointer); }
 void* APS5_VABI Calloc(std::size_t count, std::size_t size) { return std::calloc(count, size); }
 void* APS5_VABI Reallocate(void* pointer, std::size_t size) { return std::realloc(pointer, size); }
 void* APS5_VABI Align(std::size_t alignment, std::size_t size) {
-#ifdef _WIN32
-    return _aligned_malloc(size, alignment);
-#else
     void* result = nullptr;
     return posix_memalign(&result, alignment, size) == 0 ? result : nullptr;
-#endif
 }
 void* APS5_VABI Realign(void* pointer, std::size_t size, std::size_t alignment) {
-#ifdef _WIN32
-    return _aligned_realloc(pointer, size, alignment);
-#else
     void* result = Align(alignment, size);
     std::free(pointer);
     return result;
-#endif
 }
 int APS5_VABI PosixAlign(void** pointer, std::size_t alignment, std::size_t size) {
-#ifdef _WIN32
-    *pointer = _aligned_malloc(size, alignment);
-    return *pointer ? 0 : 12;
-#else
     return posix_memalign(pointer, alignment, size);
-#endif
 }
 
 std::vector<std::string> Drain(UEnumeration* enumeration, std::int32_t& status) {
@@ -144,19 +124,11 @@ void CheckStatus() {
 }
 
 void CheckUnreadableList() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(pages != nullptr, "allocate list pages");
-    DWORD oldProtection = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &oldProtection) != 0, "protect unreadable page");
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
     void* mapping = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate list pages");
     auto* pages = static_cast<char*>(mapping);
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0, "protect unreadable page");
-#endif
     std::memcpy(pages + pageSize - 2, "a", 2);
     std::int32_t status = 0;
     UEnumeration* keywords = uloc_openKeywordList_nid_postfix(pages + pageSize - 2, 2, &status);
@@ -165,11 +137,7 @@ void CheckUnreadableList() {
     errno = 71;
     RejectsInvalid([&] { uloc_openKeywordList_nid_postfix(pages + pageSize - 2, 4, &status); }, "unreadable list is rejected");
     Require(errno == 71 && status == 0, "unreadable list keeps errno and status");
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, pageSize * 2);
-#endif
 }
 
 void CheckLocaleKeywords() {

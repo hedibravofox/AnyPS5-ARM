@@ -8,12 +8,8 @@
 #include <source_location>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace QueryOutputFixture {
 
@@ -26,27 +22,15 @@ inline void Check(bool condition, std::source_location location = std::source_lo
 class Pages {
 public:
     Pages() {
-#ifdef _WIN32
-        SYSTEM_INFO information;
-        GetSystemInfo(&information);
-        page = information.dwPageSize;
-        memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Check(memory != nullptr);
-#else
         const long nativePage = sysconf(_SC_PAGESIZE);
         Check(nativePage > 0);
         page = static_cast<std::size_t>(nativePage);
         memory = static_cast<unsigned char*>(mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Check(memory != MAP_FAILED);
-#endif
     }
 
     ~Pages() {
-#ifdef _WIN32
-        Check(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
         Check(munmap(memory, page * 2) == 0);
-#endif
     }
 
     Pages(const Pages&) = delete;
@@ -95,14 +79,8 @@ public:
 
 private:
     void Protect(std::size_t index, int protection) {
-#ifdef _WIN32
-        DWORD previous;
-        const DWORD native = protection == 3 ? PAGE_READWRITE : protection == 1 ? PAGE_READONLY : PAGE_NOACCESS;
-        Check(VirtualProtect(memory + page * index, page, native, &previous) != 0);
-#else
         const int native = protection == 3 ? PROT_READ | PROT_WRITE : protection == 1 ? PROT_READ : PROT_NONE;
         Check(mprotect(memory + page * index, page, native) == 0);
-#endif
     }
 
     std::size_t page = 0;

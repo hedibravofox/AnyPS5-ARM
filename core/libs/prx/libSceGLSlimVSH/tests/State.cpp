@@ -8,11 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -209,16 +205,10 @@ static void Pixels() {
 }
 
 static unsigned char* PageBeforeHole() {
-#ifdef _WIN32
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    DWORD old = 0;
-    Require(pages != nullptr && VirtualProtect(pages + 4096, 4096, PAGE_NOACCESS, &old));
-#else
     void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
     Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
-#endif
     return pages;
 }
 
@@ -282,11 +272,7 @@ static void PixelFaults() {
     glDeleteFramebuffers_nid_postfix(1, &framebuffer);
     glDeleteTextures_nid_postfix(1, &texture);
     Error(0);
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, 8192);
-#endif
 }
 
 static void Shaders() {
@@ -398,18 +384,8 @@ static EGLint SurfaceValue(EGLDisplay display, EGLSurface surface, EGLint attrib
 }
 
 static __eglMustCastToProperFunctionPointerType Expected(const char* name, __eglMustCastToProperFunctionPointerType linked) {
-#ifdef _WIN32
-    const std::string symbol = std::string(name) + "_nid_postfix";
-    const auto resolved = reinterpret_cast<__eglMustCastToProperFunctionPointerType>(GetProcAddress(GetModuleHandleA("libSceGLSlimVSH.prx"), symbol.c_str()));
-    if (!resolved) {
-        std::fprintf(stderr, "%s is not exported by libSceGLSlimVSH\n", symbol.c_str());
-        std::abort();
-    }
-    return resolved;
-#else
     (void)name;
     return linked;
-#endif
 }
 
 static void ProcAddress(const char* name, __eglMustCastToProperFunctionPointerType linked) {

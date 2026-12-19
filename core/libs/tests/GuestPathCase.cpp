@@ -57,7 +57,6 @@ int main() {
     CheckRead("/case-MOUNT/settings.INI", 'x');
     RemovePathAlias_nid_no_patch("CASE-mount");
     Require(access_nid_postfix("/case-mount/settings.ini", 0) == -1);
-#ifndef _WIN32
     std::filesystem::create_directory_symlink("Data", directory / "Linked");
     CheckRead("linked/SETTINGS.INI", 'x');
     if (!std::filesystem::exists(directory / "Data" / "SETTINGS.INI")) {
@@ -74,7 +73,6 @@ int main() {
     CheckRead("data/settings.ini", 'n');
     std::filesystem::create_symlink("absent", directory / "Dangling");
     Require(sceKernelOpen("dangling", SCE_KERNEL_O_RDONLY, 0) == static_cast<int>(0x80020002u));
-#endif
     Require(chdir_nid_postfix("/") == 0);
     Require(std::filesystem::current_path() == host);
     std::filesystem::remove_all(directory);

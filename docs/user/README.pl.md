@@ -2,7 +2,7 @@
 
 # O projekcie
 
-Narzędzie do automatycznego portowania plików wykonywalnych na systemy Linux i Windows.
+Narzędzie do automatycznego portowania plików wykonywalnych na system Linux.
 
 Wersja z samym relinkerem działa na macOS, także na procesorach Apple silicon.
 

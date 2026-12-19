@@ -6,15 +6,8 @@
 #include <cstring>
 #include <limits>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -30,49 +23,24 @@ struct Payload {
 };
 
 std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 void* MapPage(std::size_t bytes) {
-#ifdef _WIN32
-    return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* page = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return page == MAP_FAILED ? nullptr : page;
-#endif
 }
 
 bool MakeReadOnly(void* page, std::size_t bytes) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    return VirtualProtect(page, bytes, PAGE_READONLY, &previous) != 0;
-#else
     return mprotect(page, bytes, PROT_READ) == 0;
-#endif
 }
 
 bool MakeReadWrite(void* page, std::size_t bytes) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    return VirtualProtect(page, bytes, PAGE_READWRITE, &previous) != 0;
-#else
     return mprotect(page, bytes, PROT_READ | PROT_WRITE) == 0;
-#endif
 }
 
 void UnmapPage(void* page, std::size_t bytes) {
-#ifdef _WIN32
-    (void)bytes;
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, bytes);
-#endif
 }
 
 void CheckMapped() {

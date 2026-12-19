@@ -2,16 +2,10 @@
 #include "prx/libkernel_sys/include/Api.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libSceNet/include/Net.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
 #include <array>
@@ -21,15 +15,9 @@
 #include <cstring>
 #include <thread>
 
-#ifdef _WIN32
-using NativeSocket = SOCKET;
-constexpr NativeSocket NativeInvalid = INVALID_SOCKET;
-static void CloseNative(NativeSocket socket) { closesocket(socket); }
-#else
 using NativeSocket = int;
 constexpr NativeSocket NativeInvalid = -1;
 static void CloseNative(NativeSocket socket) { close(socket); }
-#endif
 
 static void Require(bool value) { if (!value) std::abort(); }
 
@@ -191,10 +179,6 @@ static void SelectsNetSocketUrgentData() {
 }
 
 int main() {
-#ifdef _WIN32
-    WSADATA data;
-    Require(WSAStartup(MAKEWORD(2, 2), &data) == 0);
-#endif
     Require(sceNetInit_nid_postfix() == 0);
     SelectsKernelSocketUrgentData();
     SelectsNetSocketUrgentData();

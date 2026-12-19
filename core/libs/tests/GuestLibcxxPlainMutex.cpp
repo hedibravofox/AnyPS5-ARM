@@ -1,8 +1,6 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "prx/libc/include/LibcxxPlainMutexForwards.hpp"
 #include "prx/libkernel/include/Api.hpp"
 
@@ -13,12 +11,8 @@
 #include <cstdint>
 #include <stdexcept>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -53,40 +47,23 @@ struct PlainMutexForwardsGuard {
 class ProtectedPages {
 public:
     explicit ProtectedPages(std::size_t count) : pageCount(count) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * pageCount, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr, "VirtualAlloc failed");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0, "sysconf(_SC_PAGESIZE) failed");
         pageSize = static_cast<std::size_t>(size);
         void* mapped = mmap(nullptr, pageSize * pageCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED, "mmap failed");
         base = static_cast<unsigned char*>(mapped);
-#endif
     }
 
     ~ProtectedPages() {
-#ifdef _WIN32
-        if (base) VirtualFree(base, 0, MEM_RELEASE);
-#else
         if (base) munmap(base, pageSize * pageCount);
-#endif
     }
 
     unsigned char* Page(std::size_t index) { return base + index * pageSize; }
     std::size_t PageSize() const { return pageSize; }
 
     void ProtectReadOnly(std::size_t index) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(Page(index), pageSize, PAGE_READONLY, &previous) != 0, "VirtualProtect failed");
-#else
         Require(mprotect(Page(index), pageSize, PROT_READ) == 0, "mprotect failed");
-#endif
     }
 
 private:
@@ -163,7 +140,6 @@ void TestHostWriteGuards() {
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
         Require(errno == EINVAL && g_hostWriteHits >= 1, "writable mutex destructor HostWrite/errno check failed");
 
-#ifndef _WIN32
         if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pages.Page(0), pages.PageSize());
             if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(pages.Page(0)), pages.PageSize())) {
@@ -181,7 +157,6 @@ void TestHostWriteGuards() {
             }
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pages.Page(0), pages.PageSize());
         }
-#endif
     }
 }
 

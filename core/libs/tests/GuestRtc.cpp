@@ -24,13 +24,8 @@
 static void Require(bool value) { if (!value) std::abort(); }
 
 static void SetTimeZone(const char* zone) {
-#ifdef _WIN32
-    Require(_putenv_s("TZ", zone) == 0);
-    _tzset();
-#else
     Require(setenv("TZ", zone, 1) == 0);
     tzset();
-#endif
 }
 
 static bool Equal(const RtcDateTime& left, const RtcDateTime& right) {
@@ -926,7 +921,6 @@ int main(int argc, char** argv) {
         Require(errno == 71);
     }
 
-#ifndef _WIN32
     SetTimeZone("STD0DST,J1/0,J2/0");
     const std::time_t beforeTransition = -1;
     const std::time_t atTransition = 0;
@@ -946,7 +940,6 @@ int main(int argc, char** argv) {
     Require(sceRtcFormatRFC3339LocalTime(text, &tick) == 0 && std::strcmp(text, "1969-12-31T23:59:59.50Z") == 0);
     Require(sceRtcFormatRFC2822LocalTime(rfc2822, &tick) == 0 && std::strcmp(rfc2822, "Wed, 31 Dec 1969 23:59:59 +0000") == 0);
     SetTimeZone("UTC0");
-#endif
 
     {
         char precise[40];

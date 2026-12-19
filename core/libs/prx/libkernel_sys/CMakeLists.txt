@@ -4,6 +4,5 @@ target_sources(${LIB_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/AdditionalExports
 target_sources(${LIB_NAME} PRIVATE CfiSlowPath.cpp)
 target_sources(${LIB_NAME} PRIVATE Mqueue.cpp)
 target_sources(${LIB_NAME} PRIVATE NamedObject.cpp)
-configure_windows_unwind(${LIB_NAME})
 
 target_sources(${LIB_NAME} PRIVATE Wait.cpp Uuid.cpp Lwfs.cpp NormalizePath.cpp)

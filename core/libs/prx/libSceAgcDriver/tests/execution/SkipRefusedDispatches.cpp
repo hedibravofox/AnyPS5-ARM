@@ -45,13 +45,8 @@ void Dispatch(const std::array<std::uint32_t, 7>& code, std::array<std::uint32_t
 int main(int argc, char** argv) {
     try {
         const bool maxWords = argc == 2 && std::string(argv[1]) == "max-words";
-#ifdef _WIN32
-        Require(_putenv_s("APS5_SKIP_REFUSED_DISPATCHES", "1") == 0, "cannot set APS5_SKIP_REFUSED_DISPATCHES");
-        if (maxWords) Require(_putenv_s("APS5_MAX_COMPUTE_SPIRV_WORDS", "1") == 0, "cannot set APS5_MAX_COMPUTE_SPIRV_WORDS");
-#else
         Require(setenv("APS5_SKIP_REFUSED_DISPATCHES", "1", 1) == 0, "cannot set APS5_SKIP_REFUSED_DISPATCHES");
         if (maxWords) Require(setenv("APS5_MAX_COMPUTE_SPIRV_WORDS", "1", 1) == 0, "cannot set APS5_MAX_COMPUTE_SPIRV_WORDS");
-#endif
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;

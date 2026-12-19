@@ -9,12 +9,6 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <spirv/unified1/spirv.hpp>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -31,11 +25,9 @@
 #include <utility>
 #include <vector>
 
-#ifndef _WIN32
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 namespace {
 
 using namespace AgcDriver::Graphics;
@@ -304,14 +296,9 @@ constexpr auto FixedImageConstants = [] {
 std::array<std::uint8_t, 64> WritableImageBytes = FixedImageConstants;
 
 const void* testImageBase(const void* inside) {
-#ifdef _WIN32
-    static_cast<void>(inside);
-    return GetModuleHandleW(nullptr);
-#else
     Dl_info info{};
     Require(dladdr(inside, &info) != 0 && info.dli_fbase != nullptr, "cannot locate the test image");
     return info.dli_fbase;
-#endif
 }
 
 void fixedReadOnlyRangeMirrorTests(const Context& context, const BdaTestAccess& access) {
@@ -340,15 +327,8 @@ void fixedReadOnlyRangeMirrorTests(const Context& context, const BdaTestAccess& 
     const auto constants = reinterpret_cast<std::uintptr_t>(FixedImageConstants.data());
     upload(copying, constants, 64, true, 1, "a guest buffer inside the main image's read-only pages is copied instead of mirrored");
     {
-#ifdef _WIN32
-        const auto* inOther = reinterpret_cast<const void*>(&GetTickCount);
-        HMODULE module = nullptr;
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(inOther), &module);
-        const void* other = module;
-#else
         const auto* inOther = reinterpret_cast<const void*>(&std::malloc);
         const void* other = testImageBase(inOther);
-#endif
         Require(other != nullptr && other != image, "cannot locate a second image");
         const auto registerImage = [](const void* module, bool add) {
             auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
@@ -3349,9 +3329,6 @@ void partialHeapImportBudgetCase(const Context& context, const BdaTestAccess& ac
     constexpr std::size_t window = 2 * 65536;
     const auto allocated = bytes + 65536;
     void* block = GuestArena::GuestArenaAllocate_nid_postfix(allocated, 65536);
-#ifdef _WIN32
-    GuestArena::GuestArenaCommit_nid_postfix(block, allocated, PAGE_READWRITE, allocated);
-#endif
     auto* guest = static_cast<std::uint8_t*>(block);
     std::memset(block, 0x39, bytes);
     std::memset(guest + bytes, 0xa7, allocated - bytes);
@@ -3464,9 +3441,6 @@ void importedHeapMirrorTests(const Context& context, const BdaTestAccess& access
     }
     constexpr std::size_t bytes = 1u << 20u;
     void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, bytes);
-#ifdef _WIN32
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#endif
     std::memset(block, 0x11, bytes);
     const auto address = reinterpret_cast<std::uintptr_t>(block);
     auto importing = context;
@@ -3506,14 +3480,10 @@ void importedHeapMirrorTests(const Context& context, const BdaTestAccess& access
     Require(HostImportFor(importing, address, bytes) == nullptr && !HostImportCovers(importing, address, bytes), "the import outlived its range");
     Require(build(context) == 0, "the unregistered heap range is still in the BDA table");
     Require(MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "the heap mirror outlived its range");
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-#endif
     GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
 }
 
 void importRetireCreditTests(const Context& context) {
-#ifndef _WIN32
     constexpr std::size_t bytes = 1u << 20u;
     constexpr std::size_t idle = 4;
     auto importing = context;
@@ -3564,13 +3534,9 @@ void importRetireCreditTests(const Context& context) {
     for (std::size_t index = 0; index < idle + 2; ++index) registry(first + 2 * index * bytes, false);
     ClearHostImports(context.device);
     munmap(area, 2 * (idle + 3) * bytes);
-#else
-    static_cast<void>(context);
-#endif
 }
 
 void heapMirrorRetryTests(const Context& context) {
-#ifndef _WIN32
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix() || !AddressSpaceCounters().enabled) {
         std::cout << "write watch unavailable or the address space cache is off: heap mirror retries not tested\n";
         return;
@@ -3688,78 +3654,13 @@ void heapMirrorRetryTests(const Context& context) {
     fixture(false, false);
     fixture(true, false);
     fixture(false, true);
-#else
-    static_cast<void>(context);
-#endif
 }
 
 void retiredImportWatchTests(const Context& context) {
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: the write watch of retired imports not tested\n";
-        return;
-    }
-    constexpr std::size_t piece = 65536;
-    constexpr std::size_t bytes = 2 * piece;
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, bytes);
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-    std::memset(block, 0x5a, bytes);
-    auto* guest = static_cast<std::uint8_t*>(block);
-    const auto address = reinterpret_cast<std::uintptr_t>(block);
-    auto importing = context;
-    importing.hostImportAlignment = piece;
-    SetHostImportWindow(bytes);
-    SetHostImportDeferredSettles(false);
-    ClearHostImports(importing.device);
-    const auto decided = PrepareImportWatch(importing);
-    SetImportWatch(importing, ImportWatch::Unwatch);
-    const auto registry = [&](std::size_t offset, bool add) {
-        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-        if (add) GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, guest + offset, piece, true, true, true);
-        else GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, guest + offset);
-        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
-    };
-    const auto build = [&] {
-        GuestBufferMemory leased(importing);
-        leased.AcquireRegistered();
-        leased.Upload(true);
-        leased.WriteBack();
-    };
-    registry(0, true);
-    build();
-    Require(HostImportCovers(importing, address, piece), "the first 64 KiB piece was not imported on its own");
-    Require(!AgcDriver::GuestMemory::Watched(address, piece), "an unwatched 64 KiB import kept its piece in the write watch");
-    registry(piece, true);
-    SetHostImportBudget(4096);
-    const auto before = MirrorCounters();
-    build();
-    Require(HostImportCovers(importing, address, piece) && !AgcDriver::GuestMemory::Watched(address, piece), "the piece's import was retired though its run could not grow into a 128 KiB block under a 4 KiB budget");
-    Require(!HostImportCovers(importing, address + piece, piece) && AgcDriver::GuestMemory::Watched(address + piece, piece), "a neighbour no import fit left the write watch");
-    Require(MirrorCounters().heapMirrors == before.heapMirrors + 1, "a neighbour no import fit was copied, not heap mirrored");
-    SetHostImportBudget(0);
-    SetImportWatch(importing, ImportWatch::Watch);
-    registry(piece, false);
-    registry(piece, true);
-    build();
-    Require(HostImportCovers(importing, address, bytes), "the piece's run did not grow into its 128 KiB block once the budget allowed it");
-    Require(AgcDriver::GuestMemory::Watched(address, piece), "a 64 KiB piece whose unwatched import a watched block replaced stayed outside the write watch");
-    registry(piece, false);
-    registry(0, false);
-    build();
-    SetImportWatch(importing, decided);
-    ClearHostImports(importing.device);
-    SetHostImportBudget(0);
-    SetHostImportWindow(0);
-    SetHostImportDeferredSettles(true);
-    GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-    GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-#else
     static_cast<void>(context);
-#endif
 }
 
 void importedFreshTests(const Context& context) {
-#ifndef _WIN32
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: imported never-collected pages not tested\n";
         return;
@@ -3792,13 +3693,9 @@ void importedFreshTests(const Context& context) {
     Require(HostImportFor(importing, base, blockBytes) == nullptr, "the import outlived its range");
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<void*>(base), blockBytes);
     munmap(area, 2 * blockBytes);
-#else
-    static_cast<void>(context);
-#endif
 }
 
 void importWatchTests() {
-#ifndef _WIN32
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: import watch not tested\n";
         return;
@@ -3872,11 +3769,9 @@ void importWatchTests() {
     munmap(awaitedArea, 2 * blockBytes);
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<void*>(label), blockBytes);
     munmap(labels, 2 * blockBytes);
-#endif
 }
 
 void sparseImportedHeapTests(const Context& context, const BdaTestAccess& access, bool allowWritableImports) {
-#ifndef _WIN32
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: sparse imported heaps not tested\n";
         return;
@@ -3971,11 +3866,6 @@ void sparseImportedHeapTests(const Context& context, const BdaTestAccess& access
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(guest, bytes);
     munmap(raw, 4 * bytes);
     std::cout << "Sparse imported heap tests passed\n";
-#else
-    static_cast<void>(context);
-    static_cast<void>(access);
-    static_cast<void>(allowWritableImports);
-#endif
 }
 
 void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
@@ -3985,9 +3875,6 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
     }
     constexpr std::size_t bytes = 2 * 65536;
     void* block = GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536);
-#ifdef _WIN32
-    GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#endif
     auto* guest = static_cast<std::uint8_t*>(block);
     std::memset(block, 0x11, bytes);
     const auto address = reinterpret_cast<std::uintptr_t>(block);
@@ -4182,123 +4069,11 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
     }
     writableMirror(false);
 
-#ifdef _WIN32
-    {
-        constexpr std::size_t half = 2 * 65536;
-        void* pair = GuestArena::GuestArenaAllocate_nid_postfix(2 * half, 65536);
-        GuestArena::GuestArenaCommit_nid_postfix(pair, 2 * half, PAGE_READWRITE, 2 * half);
-        std::memset(pair, 0x11, 2 * half);
-        auto* first = static_cast<std::uint8_t*>(pair);
-        auto* second = first + half;
-        const auto registerPair = [&](bool add) {
-            auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-            for (auto* range : {first, second}) {
-                if (add) GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, range, half, true, false, true);
-                else GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, range);
-            }
-            GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
-        };
-        const auto firstDevice = [&] {
-            GuestBufferMemory leased(context);
-            leased.AcquireRegistered();
-            leased.Upload(true);
-            const auto ranges = leased.AddressRanges();
-            const auto found = std::find_if(ranges.begin(), ranges.end(), [&](const auto& range) { return range.begin == reinterpret_cast<std::uintptr_t>(first); });
-            Require(found != ranges.end(), "the first heap range is missing from the BDA table");
-            const auto device = found->deviceAddress;
-            leased.WriteBack();
-            return device;
-        };
-        registerPair(true);
-        const auto device = firstDevice();
-        first[5] = 0x66;
-        DWORD previous = 0;
-        Require(VirtualProtect(second, 65536, PAGE_NOACCESS, &previous) != 0, "cannot protect the second heap range");
-        GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(second), 65536);
-        bool threw = false;
-        try {
-            GuestBufferMemory leased(context);
-            leased.AcquireRegistered();
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-        Require(VirtualProtect(second, 65536, PAGE_READWRITE, &previous) != 0, "cannot unprotect the second heap range");
-        GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(second), 65536);
-        Require(threw, "a build over an inaccessible heap mirror range did not fail");
-        Require(firstDevice() == device && access.addressBytes(device)[5] == std::byte{0x66}, "an interrupted build left a changed heap block marked current");
-        registerPair(false);
-        sweep();
-        GuestArena::GuestArenaReset_nid_postfix(pair, 2 * half);
-        GuestArena::GuestArenaRelease_nid_postfix(pair, 2 * half);
-    }
-#endif
-#ifdef _WIN32
-    {
-        constexpr std::size_t size = 2 * 65536;
-        void* raw = GuestArena::GuestArenaAllocate_nid_postfix(size, 65536);
-        GuestArena::GuestArenaCommit_nid_postfix(raw, size, PAGE_READWRITE, size);
-        auto* bytes8 = static_cast<std::uint8_t*>(raw);
-        std::memset(raw, 0x11, size);
-        const auto base = reinterpret_cast<std::uintptr_t>(raw);
-        const auto page = base + 65536;
-        DWORD previous = 0;
-        Require(VirtualProtect(reinterpret_cast<void*>(page), 4096, PAGE_READONLY, &previous) != 0, "cannot make the aliased page read-only");
-        GuestAllocations::GuestAllocationsInvalidate_nid_postfix(page, 4096);
-        const auto registerRange = [&](bool add) {
-            auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-            if (add) GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, raw, size, true, true, true);
-            else GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, raw);
-            GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
-        };
-        registerRange(true);
-        const auto storeAt = [&](std::uint64_t at) {
-            GuestBufferMemory leased(context);
-            leased.AcquireRegistered();
-            leased.AddWritable(page - 16, 32);
-            leased.Upload(true);
-            const auto ranges = leased.AddressRanges();
-            const auto found = std::find_if(ranges.begin(), ranges.end(), [&](const auto& range) { return range.begin == base; });
-            Require(found != ranges.end() && access.addressBytes(found->deviceAddress)[65536 + 8] == std::byte{0x11}, "a writable range with a read-only page was not mirrored with its bytes");
-            std::uint32_t adjustment = 0;
-            const auto view = leased.Descriptor(page - 16, 32, adjustment);
-            access.bytes(view.buffer)[view.offset + adjustment + static_cast<std::size_t>(at - (page - 16))] = std::byte{0x77};
-            leased.WriteBack();
-        };
-        const auto made = MirrorCounters().heapMirrors;
-        storeAt(page - 8);
-        Require(MirrorCounters().heapMirrors == made + 1 && bytes8[65536 - 8] == 0x77, "a store next to a read-only page was not written back");
-        bool refused = false;
-        try {
-            storeAt(page + 4);
-        } catch (const std::runtime_error& error) {
-            refused = std::string(error.what()).find("aliased writes are not implemented") != std::string::npos;
-        }
-        Require(refused && bytes8[65536 + 4] == 0x11, "a GPU change of a read-only page was not refused");
-        {
-            GuestBufferMemory plain(context);
-            plain.AddReadable(page, 16);
-            plain.Upload(false);
-            std::uint32_t adjustment = 0;
-            const auto view = plain.Descriptor(page, 16, adjustment);
-            Require(access.bytes(view.buffer)[view.offset + adjustment] == std::byte{0x11}, "a descriptor over a read-only page of a writable range read zeros");
-            plain.WriteBack();
-        }
-        registerRange(false);
-        sweep();
-        Require(VirtualProtect(reinterpret_cast<void*>(page), 4096, PAGE_READWRITE, &previous) != 0, "cannot restore the aliased page");
-        GuestAllocations::GuestAllocationsInvalidate_nid_postfix(page, 4096);
-        GuestArena::GuestArenaReset_nid_postfix(raw, size);
-        GuestArena::GuestArenaRelease_nid_postfix(raw, size);
-    }
-#endif
     {
         constexpr std::size_t large = 36 * 65536;
         constexpr std::size_t small = 17 * 65536;
         constexpr std::size_t total = 2 * large + small;
         void* raw = GuestArena::GuestArenaAllocate_nid_postfix(total, 65536);
-#ifdef _WIN32
-        GuestArena::GuestArenaCommit_nid_postfix(raw, total, PAGE_READWRITE, total);
-#endif
         auto* const heap = static_cast<std::uint8_t*>(raw);
         const std::array<std::uint8_t*, 3> heaps{heap, heap + large, heap + 2 * large};
         const std::array<std::size_t, 3> sizes{large, large, small};
@@ -4351,14 +4126,8 @@ void heapMirrorTests(const Context& context, const BdaTestAccess& access) {
         change({}, {1, 2});
         sweep();
         Require(MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "the heap mirrors outlived their ranges");
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(raw, total);
-#endif
         GuestArena::GuestArenaRelease_nid_postfix(raw, total);
     }
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-#endif
     GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
 }
 
@@ -4475,32 +4244,18 @@ void stridedOverhangTests(const Context& context, const BdaTestAccess& access) {
 }
 
 std::byte* reserveSparse(std::size_t reserved, std::size_t committed) {
-#ifdef _WIN32
-    auto* block = static_cast<std::byte*>(VirtualAlloc(nullptr, reserved, MEM_RESERVE, PAGE_NOACCESS));
-    Require(block != nullptr && VirtualAlloc(block, committed, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot reserve the sparse heap");
-#else
     void* mapped = mmap(nullptr, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED && mprotect(mapped, committed, PROT_READ | PROT_WRITE) == 0, "cannot reserve the sparse heap");
     auto* block = static_cast<std::byte*>(mapped);
-#endif
     return block;
 }
 
 void releaseSparse(std::byte* block, std::size_t reserved) {
-#ifdef _WIN32
-    static_cast<void>(reserved);
-    VirtualFree(block, 0, MEM_RELEASE);
-#else
     munmap(block, reserved);
-#endif
 }
 
 void importPartlyCommittedWindowTests(const Context& context) {
-#ifdef _WIN32
-    constexpr std::size_t piece = 65536;
-#else
     constexpr std::size_t piece = 4096;
-#endif
     constexpr std::size_t reserved = 8 * piece;
     auto importing = context;
     importing.hostImportAlignment = piece;
@@ -4532,19 +4287,11 @@ void importPartlyCommittedWindowTests(const Context& context) {
     Require(HostImportFor(importing, base + piece - 16, 32) == nullptr, "an import crossed from committed bytes into an uncommitted page");
     const auto* repeated = HostImportFor(importing, base + 32, 32);
     Require(repeated != nullptr && repeated->buffer == buffer, "a repeated committed access did not retain its narrowed import");
-#ifdef _WIN32
-    Require(VirtualAlloc(block + 4 * piece, piece, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot commit the separate import island");
-#else
     Require(mprotect(block + 4 * piece, piece, PROT_READ | PROT_WRITE) == 0, "cannot commit the separate import island");
-#endif
     const auto* island = HostImportFor(importing, base + 4 * piece + 16, 32);
     Require(island != nullptr && island->base == base + 4 * piece && island->bytes == piece && island->buffer != buffer, "a separate committed island did not get its own import");
     Require(HostImportFor(importing, base + piece - 16, 3 * piece + 32) == nullptr, "an import joined committed islands across uncommitted pages");
-#ifdef _WIN32
-    Require(VirtualAlloc(block + piece, piece, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot grow the committed import prefix");
-#else
     Require(mprotect(block + piece, piece, PROT_READ | PROT_WRITE) == 0, "cannot grow the committed import prefix");
-#endif
     Require(HostImportFor(importing, base + piece - 16, 32) == nullptr, "growing a window replaced a held import without a recorder");
     {
         GuestBufferMemory nextBuild(importing);
@@ -4634,11 +4381,7 @@ void spaceCommittedPagesTests(const Context& context, const BdaTestAccess& acces
     build(std::byte{}, true, "hit before the commit");
     {
         GuestAllocations::Mutation mutation;
-#ifdef _WIN32
-        Require(VirtualAlloc(block + 2 * unit, unit, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot commit the sparse range tail");
-#else
         Require(mprotect(block + 2 * unit, unit, PROT_READ | PROT_WRITE) == 0, "cannot commit the sparse range tail");
-#endif
         std::memset(block + 2 * unit, 0x72, unit);
     }
     build(std::byte{0x72}, false, "first build after the commit");
@@ -4666,11 +4409,7 @@ bool RunSparseBufferHoleTests(const Context& context, const BdaTestAccess& acces
                     ~Reservation() { releaseSparse(data, bytes); }
                 } reservation{reserved, reserveSparse(reserved, whole ? reserved : unit)};
                 if (!whole) {
-#ifdef _WIN32
-                    Require(VirtualAlloc(reservation.data + 2 * unit, unit, MEM_COMMIT, PAGE_READWRITE) != nullptr, "cannot commit the sparse heap tail");
-#else
                     Require(mprotect(reservation.data + 2 * unit, unit, PROT_READ | PROT_WRITE) == 0, "cannot commit the sparse heap tail");
-#endif
                 }
                 std::memset(reservation.data, 0x31, unit);
                 if (whole) std::memset(reservation.data + unit, 0x3c, unit);
@@ -4718,17 +4457,10 @@ void RunHeapMirrorUnwatchTests(const Context& context, const BdaTestAccess& acce
     constexpr std::size_t heapBytes = 32 * block;
     constexpr std::size_t idleBytes = 16 * block;
     constexpr std::size_t busyBytes = block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: heap mirrors leaving the write watch not tested\n";
-        return;
-    }
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: heap mirrors leaving the write watch not tested\n";
         return;
     }
-#endif
     struct Piece {
         void* pointer = nullptr;
         void* mapping = nullptr;
@@ -4741,16 +4473,9 @@ void RunHeapMirrorUnwatchTests(const Context& context, const BdaTestAccess& acce
         auto& piece = pieces[index];
         piece.allocated = sizes[index].first;
         piece.bytes = sizes[index].second;
-#ifdef _WIN32
-        piece.pointer = GuestArena::GuestArenaAllocate_nid_postfix(piece.allocated, block);
-        Require(piece.pointer != nullptr, "cannot allocate the heap mirror ranges in the guest arena");
-        GuestArena::GuestArenaCommit_nid_postfix(piece.pointer, piece.allocated, PAGE_READWRITE, piece.allocated);
-        piece.mapping = piece.pointer;
-#else
         piece.mapping = mmap(nullptr, piece.allocated + block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(piece.mapping != MAP_FAILED, "cannot map the heap mirror ranges");
         piece.pointer = reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(piece.mapping) + block - 1) & ~std::uintptr_t{block - 1});
-#endif
         std::memset(piece.pointer, 0x5a, piece.allocated);
     }
     if (pieces[1].pointer < pieces[0].pointer) {
@@ -4760,9 +4485,7 @@ void RunHeapMirrorUnwatchTests(const Context& context, const BdaTestAccess& acce
     const auto heap = reinterpret_cast<std::uintptr_t>(pieces[0].pointer);
     const auto idle = reinterpret_cast<std::uintptr_t>(pieces[1].pointer);
     const auto busy = reinterpret_cast<std::uintptr_t>(pieces[2].pointer);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pieces[0].pointer, heapBytes);
-#endif
     const auto registry = [&](bool add) {
         auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
         for (const auto& piece : pieces) {
@@ -4772,10 +4495,6 @@ void RunHeapMirrorUnwatchTests(const Context& context, const BdaTestAccess& acce
         GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
     };
     registry(true);
-#ifdef _WIN32
-    AgcDriver::GuestMemory::Unwatch(idle, idleBytes);
-    AgcDriver::GuestMemory::Unwatch(busy, busyBytes);
-#endif
     auto importing = context;
     importing.hostImportAlignment = block;
     SetHostImportBudget(heapBytes + idleBytes + busyBytes - block);
@@ -4833,16 +4552,9 @@ void RunHeapMirrorUnwatchTests(const Context& context, const BdaTestAccess& acce
     ClearHostImports(importing.device);
     ClearSnapshotCopies(importing.device);
     ClearUploadCopies(importing.device);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pieces[0].pointer, heapBytes);
-#endif
     for (const auto& piece : pieces) {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(piece.pointer, piece.allocated);
-        GuestArena::GuestArenaRelease_nid_postfix(piece.pointer, piece.allocated);
-#else
         munmap(piece.mapping, piece.allocated + block);
-#endif
     }
     std::cout << (throughImport ? "an address-based build plans a heap again once a host import took its mirror's range off the write watch\n" : "an address-based build keeps and refreshes a refused heap's mirror once its range has left the write watch, and imports the heap once the budget holds it\n");
 }
@@ -4851,22 +4563,12 @@ void RunSparseHeapMirrorUnwatchTests(const Context& context, const BdaTestAccess
     constexpr std::size_t block = 65536;
     constexpr std::size_t reserved = 64 * block;
     constexpr std::size_t committed = 32 * block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: sparse heap mirrors leaving the write watch not tested\n";
-        return;
-    }
-    auto* guest = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(reserved, block));
-    Require(guest != nullptr, "cannot allocate the sparse heap in the guest arena");
-    GuestArena::GuestArenaCommit_nid_postfix(guest, committed, PAGE_READWRITE, block);
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: sparse heap mirrors leaving the write watch not tested\n";
         return;
     }
     auto* guest = reserveSparse(reserved, committed);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(guest, reserved);
-#endif
     std::memset(guest, 0x5a, committed);
     const auto base = reinterpret_cast<std::uintptr_t>(guest);
     const auto registry = [&](bool add) {
@@ -4908,13 +4610,8 @@ void RunSparseHeapMirrorUnwatchTests(const Context& context, const BdaTestAccess
     ClearImageMirrors(context.device);
     ClearSnapshotCopies(context.device);
     ClearUploadCopies(context.device);
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(guest, reserved);
-    GuestArena::GuestArenaRelease_nid_postfix(guest, reserved);
-#else
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(guest, reserved);
     releaseSparse(guest, reserved);
-#endif
     std::cout << "an address-based build keeps and refreshes a sparse heap's mirror once its range has left the write watch\n";
 }
 
@@ -4922,22 +4619,12 @@ void RunSparseHeapMirrorBudgetTests(const Context& context, const BdaTestAccess&
     constexpr std::size_t block = 65536;
     constexpr std::size_t reserved = 128 * block;
     constexpr std::size_t committed = 80 * block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: sparse heaps past the heap mirror budget not tested\n";
-        return;
-    }
-    auto* guest = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(reserved, block));
-    Require(guest != nullptr, "cannot allocate the sparse heap in the guest arena");
-    GuestArena::GuestArenaCommit_nid_postfix(guest, committed, PAGE_READWRITE, block);
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: sparse heaps past the heap mirror budget not tested\n";
         return;
     }
     auto* guest = reserveSparse(reserved, committed);
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(guest, reserved);
-#endif
     std::memset(guest, 0x5a, committed);
     const auto base = reinterpret_cast<std::uintptr_t>(guest);
     const auto registry = [&](bool add) {
@@ -4966,28 +4653,14 @@ void RunSparseHeapMirrorBudgetTests(const Context& context, const BdaTestAccess&
     ClearImageMirrors(context.device);
     ClearSnapshotCopies(context.device);
     ClearUploadCopies(context.device);
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(guest, reserved);
-    GuestArena::GuestArenaRelease_nid_postfix(guest, reserved);
-#else
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(guest, reserved);
     releaseSparse(guest, reserved);
-#endif
     std::cout << "a sparse heap whose mirror would pass the heap mirror budget is copied\n";
 }
 
 void RunHeapMirrorReferenceSizeTests(const Context& context, const BdaTestAccess& access) {
     constexpr std::size_t block = 65536;
     constexpr std::size_t heapBytes = 4 * block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: heap mirror reference sizes not tested\n";
-        return;
-    }
-    auto* guest = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(heapBytes, block));
-    Require(guest != nullptr, "cannot allocate the heap in the guest arena");
-    GuestArena::GuestArenaCommit_nid_postfix(guest, heapBytes, PAGE_READWRITE, heapBytes);
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: heap mirror reference sizes not tested\n";
         return;
@@ -4996,7 +4669,6 @@ void RunHeapMirrorReferenceSizeTests(const Context& context, const BdaTestAccess
     Require(mapping != MAP_FAILED, "cannot map the heap");
     auto* guest = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(mapping) + block - 1) & ~std::uintptr_t{block - 1});
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(guest, heapBytes);
-#endif
     std::memset(guest, 0x11, heapBytes);
     const auto address = reinterpret_cast<std::uintptr_t>(guest);
     const auto registry = [&](bool add) {
@@ -5028,13 +4700,8 @@ void RunHeapMirrorReferenceSizeTests(const Context& context, const BdaTestAccess
     ClearImageMirrors(context.device);
     ClearSnapshotCopies(context.device);
     ClearUploadCopies(context.device);
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(guest, heapBytes);
-    GuestArena::GuestArenaRelease_nid_postfix(guest, heapBytes);
-#else
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(guest, heapBytes);
     munmap(mapping, heapBytes + block);
-#endif
     std::cout << "a writable heap mirror writes back a smaller range after a larger one\n";
 }
 
@@ -5042,15 +4709,6 @@ void RunHeapMirrorRunUnwatchTests(const Context& context, const BdaTestAccess& a
     constexpr std::size_t block = 65536;
     constexpr std::size_t heapBytes = 32 * block;
     constexpr std::size_t allocated = 2 * heapBytes + block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: a heap run leaving the write watch not tested\n";
-        return;
-    }
-    auto* guest = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(allocated, block));
-    Require(guest != nullptr, "cannot allocate the heap run in the guest arena");
-    GuestArena::GuestArenaCommit_nid_postfix(guest, allocated, PAGE_READWRITE, allocated);
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: a heap run leaving the write watch not tested\n";
         return;
@@ -5059,7 +4717,6 @@ void RunHeapMirrorRunUnwatchTests(const Context& context, const BdaTestAccess& a
     Require(mapping != MAP_FAILED, "cannot map the heap run");
     auto* guest = reinterpret_cast<std::byte*>((reinterpret_cast<std::uintptr_t>(mapping) + block - 1) & ~std::uintptr_t{block - 1});
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(guest, 2 * heapBytes);
-#endif
     std::memset(guest, 0x5a, allocated);
     const auto first = reinterpret_cast<std::uintptr_t>(guest);
     const auto second = first + heapBytes;
@@ -5104,13 +4761,8 @@ void RunHeapMirrorRunUnwatchTests(const Context& context, const BdaTestAccess& a
     ClearImageMirrors(context.device);
     ClearSnapshotCopies(context.device);
     ClearUploadCopies(context.device);
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(guest, allocated);
-    GuestArena::GuestArenaRelease_nid_postfix(guest, allocated);
-#else
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(guest, 2 * heapBytes);
     munmap(mapping, allocated + block);
-#endif
     std::cout << "an address-based build refreshes the unwatched heap of a run in full and its watched neighbour by its writes\n";
 }
 
@@ -5119,17 +4771,10 @@ void RunAddressCopyCapTests(const Context& context, const BdaTestAccess& access,
     constexpr std::size_t heapBytes = 32 * block;
     constexpr std::size_t idleBytes = 16 * block;
     constexpr std::size_t busyBytes = block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: the address copy cap not tested\n";
-        return;
-    }
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: the address copy cap not tested\n";
         return;
     }
-#endif
     struct Piece {
         void* pointer = nullptr;
         void* mapping = nullptr;
@@ -5142,16 +4787,9 @@ void RunAddressCopyCapTests(const Context& context, const BdaTestAccess& access,
         auto& piece = pieces[index];
         piece.allocated = sizes[index].first;
         piece.bytes = sizes[index].second;
-#ifdef _WIN32
-        piece.pointer = GuestArena::GuestArenaAllocate_nid_postfix(piece.allocated, block);
-        Require(piece.pointer != nullptr, "cannot allocate the address copy cap ranges in the guest arena");
-        GuestArena::GuestArenaCommit_nid_postfix(piece.pointer, piece.allocated, PAGE_READWRITE, piece.allocated);
-        piece.mapping = piece.pointer;
-#else
         piece.mapping = mmap(nullptr, piece.allocated + block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(piece.mapping != MAP_FAILED, "cannot map the address copy cap ranges");
         piece.pointer = reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(piece.mapping) + block - 1) & ~std::uintptr_t{block - 1});
-#endif
         std::memset(piece.pointer, 0x5a, piece.allocated);
     }
     if (pieces[1].pointer < pieces[0].pointer) {
@@ -5162,9 +4800,7 @@ void RunAddressCopyCapTests(const Context& context, const BdaTestAccess& access,
     const auto idle = reinterpret_cast<std::uintptr_t>(pieces[1].pointer);
     const auto busy = reinterpret_cast<std::uintptr_t>(pieces[2].pointer);
     Require(heap < idle, "the idle range does not follow the heap in the registry");
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pieces[0].pointer, heapBytes);
-#endif
     const auto registry = [&](bool add) {
         auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
         for (std::size_t index = 0; index < 3; ++index) {
@@ -5180,10 +4816,6 @@ void RunAddressCopyCapTests(const Context& context, const BdaTestAccess& access,
         GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
     };
     registry(true);
-#ifdef _WIN32
-    AgcDriver::GuestMemory::Unwatch(idle, idleBytes);
-    AgcDriver::GuestMemory::Unwatch(busy, busyBytes);
-#endif
     auto importing = context;
     importing.hostImportAlignment = block;
     SetHostImportBudget(heapBytes + idleBytes + busyBytes - block);
@@ -5233,16 +4865,9 @@ void RunAddressCopyCapTests(const Context& context, const BdaTestAccess& access,
     ClearHostImports(importing.device);
     ClearSnapshotCopies(importing.device);
     ClearUploadCopies(importing.device);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pieces[0].pointer, heapBytes);
-#endif
     for (const auto& piece : pieces) {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(piece.pointer, piece.allocated);
-        GuestArena::GuestArenaRelease_nid_postfix(piece.pointer, piece.allocated);
-#else
         munmap(piece.mapping, piece.allocated + block);
-#endif
     }
     std::cout << (remembered ? "an address-based build answered from a remembered budget refusal evicts instead of copying a partly unwatched heap past the cap\n" : "an address-based build serves a partly unwatched heap whose import is over the budget\n");
 }
@@ -5251,17 +4876,10 @@ void RunAddressCopyCapMirrorTests(const Context& context, const BdaTestAccess& a
     constexpr std::size_t block = 65536;
     constexpr std::size_t unwatchedBytes = 32 * block;
     constexpr std::size_t mirroredBytes = 16 * block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: imports yielding to the address copy cap not tested\n";
-        return;
-    }
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: imports yielding to the address copy cap not tested\n";
         return;
     }
-#endif
     struct Piece {
         void* pointer = nullptr;
         void* mapping = nullptr;
@@ -5271,16 +4889,9 @@ void RunAddressCopyCapMirrorTests(const Context& context, const BdaTestAccess& a
     std::array<Piece, 2> pieces{};
     for (auto& piece : pieces) {
         piece.allocated = unwatchedBytes + block;
-#ifdef _WIN32
-        piece.pointer = GuestArena::GuestArenaAllocate_nid_postfix(piece.allocated, block);
-        Require(piece.pointer != nullptr, "cannot allocate the yielding import ranges in the guest arena");
-        GuestArena::GuestArenaCommit_nid_postfix(piece.pointer, piece.allocated, PAGE_READWRITE, piece.allocated);
-        piece.mapping = piece.pointer;
-#else
         piece.mapping = mmap(nullptr, piece.allocated + block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(piece.mapping != MAP_FAILED, "cannot map the yielding import ranges");
         piece.pointer = reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(piece.mapping) + block - 1) & ~std::uintptr_t{block - 1});
-#endif
         std::memset(piece.pointer, 0x5a, piece.allocated);
     }
     if (pieces[1].pointer < pieces[0].pointer) {
@@ -5292,17 +4903,12 @@ void RunAddressCopyCapMirrorTests(const Context& context, const BdaTestAccess& a
     pieces[1].bytes = mirroredBytes;
     const auto unwatched = reinterpret_cast<std::uintptr_t>(pieces[0].pointer);
     const auto mirrored = reinterpret_cast<std::uintptr_t>(pieces[1].pointer);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(pieces[1].pointer, mirroredBytes);
-#endif
     {
         auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
         for (const auto& piece : pieces) GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, piece.pointer, piece.bytes, true, false, true);
         GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
     }
-#ifdef _WIN32
-    AgcDriver::GuestMemory::Unwatch(unwatched, unwatchedBytes);
-#endif
     Require(!AgcDriver::GuestMemory::Watched(unwatched, unwatchedBytes) && AgcDriver::GuestMemory::Watched(mirrored, mirroredBytes), "the first range is not outside the write watch or the second is not inside it");
     auto importing = context;
     importing.hostImportAlignment = block;
@@ -5333,16 +4939,9 @@ void RunAddressCopyCapMirrorTests(const Context& context, const BdaTestAccess& a
     ClearHostImports(importing.device);
     ClearSnapshotCopies(importing.device);
     ClearUploadCopies(importing.device);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pieces[1].pointer, mirroredBytes);
-#endif
     for (const auto& piece : pieces) {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(piece.pointer, piece.allocated);
-        GuestArena::GuestArenaRelease_nid_postfix(piece.pointer, piece.allocated);
-#else
         munmap(piece.mapping, piece.allocated + block);
-#endif
     }
     std::cout << "an address-based build past the copy cap takes a range only an import serves from a recently used import a mirror stands in for\n";
 }
@@ -5350,17 +4949,10 @@ void RunAddressCopyCapMirrorTests(const Context& context, const BdaTestAccess& a
 void RunUnwatchedMirrorImportTests(const Context& context, const BdaTestAccess& access, int frames) {
     constexpr std::size_t block = 65536;
     constexpr std::size_t rangeBytes = 16 * block;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: imports of heaps whose mirror left the write watch not tested\n";
-        return;
-    }
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: imports of heaps whose mirror left the write watch not tested\n";
         return;
     }
-#endif
     struct Piece {
         void* pointer = nullptr;
         void* mapping = nullptr;
@@ -5368,20 +4960,11 @@ void RunUnwatchedMirrorImportTests(const Context& context, const BdaTestAccess& 
     };
     std::array<Piece, 2> pieces{};
     for (auto& piece : pieces) {
-#ifdef _WIN32
-        piece.pointer = GuestArena::GuestArenaAllocate_nid_postfix(piece.allocated, block);
-        Require(piece.pointer != nullptr, "cannot allocate the mirrored heap ranges in the guest arena");
-        GuestArena::GuestArenaCommit_nid_postfix(piece.pointer, piece.allocated, PAGE_READWRITE, piece.allocated);
-        piece.mapping = piece.pointer;
-#else
         piece.mapping = mmap(nullptr, piece.allocated + block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(piece.mapping != MAP_FAILED, "cannot map the mirrored heap ranges");
         piece.pointer = reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(piece.mapping) + block - 1) & ~std::uintptr_t{block - 1});
-#endif
         std::memset(piece.pointer, 0x5a, piece.allocated);
-#ifndef _WIN32
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(piece.pointer, rangeBytes);
-#endif
     }
     const auto leaving = reinterpret_cast<std::uintptr_t>(pieces[0].pointer);
     const auto staying = reinterpret_cast<std::uintptr_t>(pieces[1].pointer);
@@ -5425,47 +5008,20 @@ void RunUnwatchedMirrorImportTests(const Context& context, const BdaTestAccess& 
     ClearHostImports(importing.device);
     ClearSnapshotCopies(importing.device);
     ClearUploadCopies(importing.device);
-#ifndef _WIN32
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(pieces[1].pointer, rangeBytes);
-#endif
     for (const auto& piece : pieces) {
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(piece.pointer, piece.allocated);
-        GuestArena::GuestArenaRelease_nid_postfix(piece.pointer, piece.allocated);
-#else
         munmap(piece.mapping, piece.allocated + block);
-#endif
     }
     std::cout << "a heap whose mirror left the write watch is imported in place of an import a mirror can replace\n";
 }
 
 void hostWriteWatchExclusionTests() {
-#ifdef _WIN32
-    std::vector<std::uint8_t> host(64, 0x31);
-    const auto address = reinterpret_cast<std::uintptr_t>(host.data());
-    Require(!AgcDriver::GuestMemory::Watched(address, host.size()), "ordinary host heap memory was reported as write-watched");
-    Require(AgcDriver::GuestMemory::CollectWritesUncached(address, host.size()) == 0, "ordinary host heap memory returned a guest write generation");
-    Require(!AgcDriver::GuestMemory::UnchangedSince(address, host.size(), 1), "ordinary host heap memory was proven unchanged");
-    const std::array queries{AgcDriver::GuestMemory::UnchangedQuery{address, host.size(), 1}};
-    Require(!AgcDriver::GuestMemory::UnchangedSinceAll(queries), "a host heap range passed a bulk unchanged proof");
-    Require(std::all_of(host.begin(), host.end(), [](std::uint8_t value) { return value == 0x31; }), "write-watch eligibility changed host bytes");
-#endif
 }
 
 void sparseJoinedHeapMirrorTests(const Context& context, const BdaTestAccess& access) {
     constexpr std::size_t half = 1u << 20u;
     constexpr std::size_t reserved = 2 * half;
     constexpr std::size_t page = 65536;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: sparse heap mirrors over adjacent ranges not tested\n";
-        return;
-    }
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(reserved, page);
-    auto* guest = static_cast<std::uint8_t*>(block);
-    GuestArena::GuestArenaCommit_nid_postfix(guest, page, PAGE_READWRITE, page);
-    GuestArena::GuestArenaCommit_nid_postfix(guest + half, page, PAGE_READWRITE, page);
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: sparse heap mirrors over adjacent ranges not tested\n";
         return;
@@ -5476,7 +5032,6 @@ void sparseJoinedHeapMirrorTests(const Context& context, const BdaTestAccess& ac
     Require(mprotect(guest, page, PROT_READ | PROT_WRITE) == 0 && mprotect(guest + half, page, PROT_READ | PROT_WRITE) == 0, "cannot commit the sparse heap pages");
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(guest, reserved);
     void* block = guest;
-#endif
     auto* second = guest + half;
     std::memset(guest, 0x5a, page);
     std::memset(second, 0x6b, page);
@@ -5524,13 +5079,8 @@ void sparseJoinedHeapMirrorTests(const Context& context, const BdaTestAccess& ac
     registry(false);
     sweep();
     Require(MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "the sparse heap mirror over adjacent ranges outlived its ranges");
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(block, reserved);
-    GuestArena::GuestArenaRelease_nid_postfix(block, reserved);
-#else
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(guest, reserved);
     munmap(mapping, reserved + page);
-#endif
 }
 
 void joinedHeapMirrorPartialImportTests(const Context& context, const BdaTestAccess& access) {
@@ -5538,15 +5088,6 @@ void joinedHeapMirrorPartialImportTests(const Context& context, const BdaTestAcc
     constexpr std::size_t committed = 2 * half;
     constexpr std::size_t reserved = 4 * half;
     constexpr std::size_t page = 65536;
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: joined heap mirrors under a partial import not tested\n";
-        return;
-    }
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(reserved, half);
-    auto* guest = static_cast<std::uint8_t*>(block);
-    GuestArena::GuestArenaCommit_nid_postfix(guest, committed, PAGE_READWRITE, page);
-#else
     if (!GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         std::cout << "write watch unavailable: joined heap mirrors under a partial import not tested\n";
         return;
@@ -5557,7 +5098,6 @@ void joinedHeapMirrorPartialImportTests(const Context& context, const BdaTestAcc
     Require(mprotect(guest, committed, PROT_READ | PROT_WRITE) == 0, "cannot commit the joined heap ranges");
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(guest, reserved);
     void* block = guest;
-#endif
     std::memset(guest, 0x3c, committed);
     const auto base = reinterpret_cast<std::uintptr_t>(block);
     const auto registry = [&](bool add) {
@@ -5637,135 +5177,13 @@ void joinedHeapMirrorPartialImportTests(const Context& context, const BdaTestAcc
     ClearHostImports(context.device);
     registry(false);
     sweep(context);
-#ifdef _WIN32
-    GuestArena::GuestArenaReset_nid_postfix(block, reserved);
-    GuestArena::GuestArenaRelease_nid_postfix(block, reserved);
-#else
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(guest, reserved);
     munmap(mapping, reserved + half);
-#endif
 }
 
 void sparseHeapMirrorTests(const Context& context, const BdaTestAccess& access) {
-#ifdef _WIN32
-    if (!GuestArena::GuestArenaAvailable_nid_postfix() || !GuestArena::GuestArenaWriteWatched_nid_postfix()) {
-        std::cout << "guest arena unavailable or not write-watched: sparse heap mirrors not tested\n";
-        return;
-    }
-    constexpr std::size_t reserved = 64u << 20u;
-    constexpr std::size_t committed = 2 * 65536;
-    constexpr std::size_t extent = 1u << 20u;
-    constexpr std::size_t late = 512u << 10u;
-    constexpr std::size_t grown = 2u << 20u;
-    constexpr std::size_t past = 3584u << 10u;
-    void* block = GuestArena::GuestArenaAllocate_nid_postfix(reserved, 65536);
-    auto* guest = static_cast<std::uint8_t*>(block);
-    GuestArena::GuestArenaCommit_nid_postfix(block, committed, PAGE_READWRITE, 65536);
-    std::memset(block, 0x5a, committed);
-    const auto base = reinterpret_cast<std::uintptr_t>(block);
-    const auto registry = [&](bool add) {
-        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-        if (add) GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, block, reserved, true, true, true);
-        else GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, block);
-        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
-    };
-    const auto bind = [&](bool written, const std::function<void(std::span<std::byte>, const VkDescriptorBufferInfo&)>& gpu) {
-        GuestBufferMemory memory(context);
-        if (written) memory.AddWritable(base, reserved);
-        else memory.AddReadable(base, reserved);
-        memory.Upload(false);
-        std::uint32_t adjustment = 0;
-        const auto view = memory.Descriptor(base, reserved, adjustment);
-        Require(adjustment == 0, "a sparse heap view at its base is adjusted");
-        gpu(access.bytes(view.buffer), view);
-        memory.WriteBack();
-        return view;
-    };
-    const auto address = [&] {
-        GuestBufferMemory memory(context);
-        memory.AcquireRegistered();
-        memory.Upload(true);
-        const auto ranges = memory.AddressRanges();
-        const auto found = std::find_if(ranges.begin(), ranges.end(), [&](const auto& range) { return range.begin == base; });
-        const auto result = found != ranges.end() ? std::pair{found->end, found->deviceAddress} : std::pair<std::uint64_t, std::uint64_t>{0, 0};
-        memory.WriteBack();
-        return result;
-    };
-    const auto sweep = [&] {
-        GuestBufferMemory memory(context);
-        memory.AcquireRegistered();
-        memory.Upload(true);
-        memory.WriteBack();
-    };
-    sweep();
-    registry(true);
-    const auto before = MirrorCounters();
-    const auto first = bind(true, [&](std::span<std::byte> bytes, const VkDescriptorBufferInfo& view) {
-        Require(view.range == extent && bytes[view.offset + committed - 1] == std::byte{0x5a} && bytes[view.offset + committed] == std::byte{}, "a sparse heap is not bound to a mirror of its committed extent");
-        bytes[view.offset + 8] = std::byte{0x77};
-        guest[24] = 0x55;
-    });
-    const auto made = MirrorCounters();
-    Require(made.heapMirrors == before.heapMirrors + 1 && made.heapBytes == before.heapBytes + extent && made.rebuilds == before.rebuilds + 1 && made.sparseBinds == before.sparseBinds + 1, "a sparse heap was not mirrored once");
-    Require(guest[8] == 0x77 && guest[24] == 0x55, "a sparse heap mirror's write-back lost the GPU's store or rolled back the CPU's");
-    const auto second = bind(false, [&](std::span<std::byte> bytes, const VkDescriptorBufferInfo& view) {
-        Require(bytes[view.offset + 8] == std::byte{0x77} && bytes[view.offset + 24] == std::byte{0x55}, "the sparse heap mirror missed the stores");
-    });
-    const auto again = MirrorCounters();
-    Require(second.buffer == first.buffer && again.rebuilds == made.rebuilds && again.blocksCopied == made.blocksCopied + 1, "a sparse heap bound again was read again beyond its written block");
-    bind(false, [](std::span<std::byte>, const VkDescriptorBufferInfo&) {});
-    Require(MirrorCounters().blocksCopied == again.blocksCopied && MirrorCounters().rebuilds == again.rebuilds, "an unchanged sparse heap was read again");
-    GuestArena::GuestArenaCommit_nid_postfix(guest + late, 65536, PAGE_READWRITE, 65536);
-    guest[late + 4] = 0x66;
-    bind(false, [&](std::span<std::byte> bytes, const VkDescriptorBufferInfo& view) {
-        Require(view.buffer == first.buffer && bytes[view.offset + late + 4] == std::byte{0x66} && bytes[view.offset + late + 65536] == std::byte{}, "a page committed after the mirror was made was not read into it");
-    });
-    const auto [end, device] = address();
-    Require(end == base + extent && device != 0 && access.addressBytes(device)[late + 4] == std::byte{0x66} && MirrorCounters().rebuilds == again.rebuilds, "an address-based build does not map the sparse heap mirror up to its extent");
-    GuestArena::GuestArenaCommit_nid_postfix(guest + grown, 65536, PAGE_READWRITE, 65536);
-    guest[grown + 2] = 0x44;
-    const auto [grownEnd, grownDevice] = address();
-    Require(grownEnd == base + 3 * extent && grownDevice != device && access.addressBytes(grownDevice)[grown + 2] == std::byte{0x44} && access.addressBytes(grownDevice)[8] == std::byte{0x77}, "a sparse heap committed past its mirror was not mirrored again");
-    {
-        GuestBufferMemory memory(context);
-        memory.AddReadable(base, reserved);
-        memory.AddReadable(base + past, 16);
-        memory.Upload(false);
-        std::uint32_t adjustment = 0;
-        const auto view = memory.Descriptor(base + past, 16, adjustment);
-        const auto whole = memory.Descriptor(base, reserved, adjustment);
-        Require(view.buffer == whole.buffer && access.bytes(whole.buffer)[whole.offset + grown + 2] == std::byte{0x44}, "a view past the sparse heap mirror is not copied with the heap");
-        memory.WriteBack();
-    }
-    registry(false);
-    sweep();
-    Require(MirrorCounters().heapMirrors == before.heapMirrors && MirrorCounters().heapBytes == before.heapBytes, "the sparse heap mirror outlived its range");
-    {
-        constexpr std::size_t whole = 1u << 20u;
-        GuestArena::GuestArenaReset_nid_postfix(block, reserved);
-        GuestArena::GuestArenaCommit_nid_postfix(guest, whole, PAGE_READWRITE, 65536);
-        std::memset(guest, 0x31, whole);
-        auto* mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-        GuestAllocations::GuestAllocationsAdd_nid_postfix(mutation, block, whole, true, true, true);
-        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
-        const auto start = MirrorCounters();
-        const auto view = bind(true, [&](std::span<std::byte> bytes, const VkDescriptorBufferInfo& info) {
-            Require(info.range == whole, "a heap bound whole over a smaller registered range is not clamped to that range");
-            Require(bytes[info.offset + whole - 1] == std::byte{0x31}, "a heap bound whole over a smaller registered range misses its last committed byte");
-            bytes[info.offset + 16] = std::byte{0x12};
-        });
-        Require(view.range == whole && MirrorCounters().sparseBinds == start.sparseBinds + 1 && guest[16] == 0x12, "a heap bound whole over a smaller registered range was copied");
-        mutation = GuestAllocations::GuestAllocationsBegin_nid_postfix();
-        GuestAllocations::GuestAllocationsRemove_nid_postfix(mutation, block);
-        GuestAllocations::GuestAllocationsEnd_nid_postfix(mutation);
-        sweep();
-    }
-    GuestArena::GuestArenaReset_nid_postfix(block, reserved);
-    GuestArena::GuestArenaRelease_nid_postfix(block, reserved);
-#else
     static_cast<void>(context);
     static_cast<void>(access);
-#endif
 }
 
 void RunHostImportValidityTests(const Context& context, const BdaTestAccess& access) {

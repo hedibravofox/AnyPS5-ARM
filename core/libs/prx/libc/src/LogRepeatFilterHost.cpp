@@ -3,7 +3,6 @@
 // write() to descriptors 1 and 2; both paths share one filter per stream.
 #include "prx/libc/include/LogRepeatFilter.hpp"
 
-#ifndef _WIN32
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -150,4 +149,3 @@ const bool g_logRepeatFilterInstalled = [] {
     return true;
 }();
 }
-#endif

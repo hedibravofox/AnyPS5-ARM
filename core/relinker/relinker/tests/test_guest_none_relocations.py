@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_guest_intel_trampolines import main_fixture, pe_sections
+from test_guest_intel_trampolines import main_fixture
 from test_guest_module_directories import module_with_symbol
 from test_guest_symbol_names import dynamic_tags, file_offset
 from test_macos_output import MachO
@@ -194,28 +194,6 @@ def invalid_tls_segment_large_memsz(image):
     struct.pack_into("<H", image, 56, phnum + 1)
     return image
 
-def invalid_tls_outside_load(image):
-    image = bytearray(image)
-    phnum, = struct.unpack_from("<H", image, 56)
-    insert_at = 64 + phnum * 56
-    if insert_at + 56 > len(image):
-        image.extend(bytes(insert_at + 56 - len(image)))
-    struct.pack_into("<IIQQQQQQ", image, insert_at, 7, 4, 0x1200, 0x1500, 0x1500, 8, 8, 8)
-    struct.pack_into("<H", image, 56, phnum + 1)
-    return image
-
-
-def invalid_tls_outside_file(image):
-    image = bytearray(image)
-    phnum, = struct.unpack_from("<H", image, 56)
-    insert_at = 64 + phnum * 56
-    if insert_at + 56 > len(image):
-        image.extend(bytes(insert_at + 56 - len(image)))
-    struct.pack_into("<IIQQQQQQ", image, insert_at, 7, 4, 0x27f9, 0x1100, 0, 8, 8, 8)
-    struct.pack_into("<H", image, 56, phnum + 1)
-    return image
-
-
 def unsized_lifecycle(rela, sce, initial):
     image = module(rela, sce=sce, lifecycle=True, initial=initial)
     return change_tag(change_tag(image, 27, replacement=0x61000001), 28, replacement=0x61000001)
@@ -250,15 +228,6 @@ def check_output(data, system, rela, plt, initial, addend=FUNCTION):
                           for position in range(start, start + tags[size], 24)]
             assert actual == expected, (actual, expected)
         assert struct.unpack_from("<Q", data, file_offset(data, TARGET))[0] == initial
-    elif system == "windows":
-        assert data.startswith(b"MZ")
-        sections = pe_sections(data)
-        code = next(section for section in sections if section[0] == b".elf0")
-        writable = next(section for section in sections if section[0] == b".elf1")
-        pe_header, = struct.unpack_from("<I", data, 0x3C)
-        base, = struct.unpack_from("<Q", data, pe_header + 24 + 24)
-        value, = struct.unpack_from("<Q", data, writable[3] + TARGET - 0x2000)
-        assert value == (base + code[1] + addend - FUNCTION if relocated else initial), hex(value)
     else:
         assert data.startswith(b"\xcf\xfa\xed\xfe")
         macho = MachO(data)
@@ -369,12 +338,6 @@ def invalid_cases_macos(sce):
     yield "invalid-tls-segment-large-align", invalid_tls_segment_large_align(module([NOOP], sce=sce)), "Invalid or unsupported ELF TLS layout"
     yield "invalid-tls-segment-large-memsz", invalid_tls_segment_large_memsz(module([NOOP], sce=sce)), "Invalid or unsupported ELF TLS layout"
 
-def invalid_cases_windows(sce):
-    yield "invalid-tls-segment-large-memsz", invalid_tls_segment_large_memsz(module([NOOP], sce=sce)), "Invalid or unsupported ELF TLS layout"
-    yield "invalid-tls-segment-large-align", invalid_tls_segment_large_align(module([NOOP], sce=sce)), "Invalid or unsupported ELF TLS layout"
-    yield "invalid-tls-segment-outside-load", invalid_tls_outside_load(module([NOOP], sce=sce)), "PT_TLS initialization image is outside PT_LOAD memory"
-    yield "invalid-tls-segment-outside-file", invalid_tls_outside_file(module([NOOP], sce=sce)), "PT_TLS initialization image is outside the file"
-
 def main():
     if sys.argv[1] == "--load":
         import ctypes
@@ -390,9 +353,9 @@ def main():
     relinker = Path(sys.argv[1]).resolve()
     modes = {"plain": (False,), "sce": (True,), "all": (False, True)}[sys.argv[2] if len(sys.argv) > 2 else "all"]
     group = sys.argv[3] if len(sys.argv) > 3 else "all"
-    if group not in ("all", "linux", "windows", "macos", "rejected"):
+    if group not in ("all", "linux", "macos", "rejected"):
         raise ValueError(group)
-    systems = ("linux", "windows", "macos") if group == "all" else () if group == "rejected" else (group,)
+    systems = ("linux", "macos") if group == "all" else () if group == "rejected" else (group,)
     with tempfile.TemporaryDirectory(prefix="anyps5-guest-none-") as directory:
         work = Path(directory)
 
@@ -404,8 +367,8 @@ def main():
                 (modules / f"{stem}.prx").write_bytes(image)
             source = case / "input.elf"
             source.write_bytes(main_fixture())
-            output = case / ("output.exe" if system == "windows" else "output.elf")
-            flags = {"linux": [], "windows": ["--windows"], "macos": ["--macos"]}[system]
+            output = case / "output.elf"
+            flags = {"linux": [], "macos": ["--macos"]}[system]
             result = subprocess.run([str(relinker), *flags, str(source), str(output)],
                                     capture_output=True, text=True, timeout=10)
             for stem, image in images.items():
@@ -446,10 +409,6 @@ def main():
                     result, artifact, output = convert(f"{sce}-{name}", "macos", image)
                     assert result.returncode == 2 and error in result.stderr, ("macos", sce, name, result.stderr)
                     assert not artifact.exists() and not output.exists(), ("macos", sce, name)
-                for name, image, error in invalid_cases_windows(sce):
-                    result, artifact, output = convert(f"{sce}-{name}", "windows", image)
-                    assert result.returncode == 2 and error in result.stderr, (sce, name, result.stderr)
-                    assert not artifact.exists() and not output.exists(), name
             if "linux" in systems:
                 strtab, value = (0x61000035, 0) if sce else (5, 0x2200)
                 image = insert_dynamic_tag(module([RELATIVE], sce=sce), strtab, value)

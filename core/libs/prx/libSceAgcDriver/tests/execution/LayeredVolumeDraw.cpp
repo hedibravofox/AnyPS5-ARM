@@ -9,12 +9,6 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -133,11 +127,7 @@ AgcDriver::Graphics::ColorTarget VolumeTarget(std::byte* volume, ColorTileMode t
 class GuestVolume {
 public:
     explicit GuestVolume(std::size_t bytes) {
-#ifdef _WIN32
-        block = static_cast<std::byte*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         block = static_cast<std::byte*>(std::aligned_alloc(65536, bytes));
-#endif
         Require(block != nullptr, "cannot allocate the volume");
         GuestAllocations::Mutation().Add(block, bytes, true, true, true);
         std::memset(block, Kept, bytes);
@@ -145,11 +135,7 @@ public:
 
     ~GuestVolume() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         std::free(block);
-#endif
     }
 
     GuestVolume(const GuestVolume&) = delete;
@@ -414,11 +400,7 @@ int main(int argc, char** argv) {
             std::remove("private-readback.ready");
             char extent[64];
             std::snprintf(extent, sizeof(extent), "%ux%ux%u", Width, Height, Slices);
-#ifdef _WIN32
-            Require(_putenv_s("APS5_DUMP_STORAGE", extent) == 0 && _putenv_s("APS5_DUMP_STORAGE_GATE", "private-readback.ready") == 0, "cannot set private readback options");
-#else
             Require(setenv("APS5_DUMP_STORAGE", extent, 1) == 0 && setenv("APS5_DUMP_STORAGE_GATE", "private-readback.ready", 1) == 0, "cannot set private readback options");
-#endif
         }
         const bool vertexOnly = argc == 2 && std::strcmp(argv[1], "--vertex-only") == 0;
         const bool mips = argc == 2 && std::strcmp(argv[1], "--mips") == 0;

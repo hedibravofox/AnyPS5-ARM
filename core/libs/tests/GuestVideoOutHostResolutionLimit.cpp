@@ -26,19 +26,11 @@ static constexpr std::uint64_t PIXEL_FORMAT = 0x8000000022000000ull;
 static void Require(bool value) { if (!value) std::abort(); }
 
 static void SetEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value) == 0);
-#else
     Require(setenv(name, value, 1) == 0);
-#endif
 }
 
 static void UnsetEnvironment(const char* name) {
-#ifdef _WIN32
-    Require(_putenv_s(name, "") == 0);
-#else
     Require(unsetenv(name) == 0);
-#endif
 }
 
 int main(int argc, char** argv) {

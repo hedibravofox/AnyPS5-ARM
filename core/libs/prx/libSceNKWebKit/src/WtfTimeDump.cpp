@@ -89,17 +89,10 @@ TFunction Slot(PrintStream& out, std::size_t slot) {
 }
 
 void APS5_VABI Printf_nid_no_patch(PrintStream& out, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, format);
-    Slot<VprintfFunction>(out, NKWebKit::WtfDumpAbi::PrintStreamVprintf)(&out, format, reinterpret_cast<VaList*>(arguments));
-    __builtin_sysv_va_end(arguments);
-#else
     std::va_list arguments;
     va_start(arguments, format);
     Slot<VprintfFunction>(out, NKWebKit::WtfDumpAbi::PrintStreamVprintf)(&out, format, reinterpret_cast<VaList*>(arguments));
     va_end(arguments);
-#endif
 }
 
 void PrintInternal(PrintStream& out, const char* string) {

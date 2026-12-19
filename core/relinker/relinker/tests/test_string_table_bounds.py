@@ -69,7 +69,7 @@ def run(relinker, work, name, image, expected_error=None):
     source = work / (name + ".elf")
     output = work / (name + ".out")
     source.write_bytes(image)
-    result = subprocess.run([str(relinker), "--skip-sce-module", "--windows", str(source), str(output)],
+    result = subprocess.run([str(relinker), "--skip-sce-module", str(source), str(output)],
                             capture_output=True, text=True, timeout=20)
     if expected_error is None:
         assert result.returncode == 0 and output.exists(), (name, result.stdout, result.stderr)

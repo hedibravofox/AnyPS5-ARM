@@ -30,7 +30,7 @@ class IntentionalSkipTests(unittest.TestCase):
             xml = report.read_text(encoding="utf-8")
             self.assertIn('status="notrun"', xml)
             self.assertIn('<skipped message="' + ("SKIP_RETURN_CODE=77" if property_name == "SKIP_RETURN_CODE" else "SKIP_REGULAR_EXPRESSION_MATCHED") + '"', xml)
-            for job in ("windows", "linux"):
+            for job in ("linux",):
                 with self.subTest(job=job):
                     checked = subprocess.run([sys.executable, "-I", str(TOOL), str(report), "--job", job],
                                              capture_output=True, encoding="utf-8", timeout=10)

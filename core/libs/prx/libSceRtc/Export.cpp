@@ -158,11 +158,7 @@ int setCurrentTick(std::size_t clock, const RtcTick* tick) {
 
 bool hostLocalTime(std::time_t seconds, std::tm& local) {
     const int savedErrno = errno;
-#ifdef _WIN32
-    const bool converted = localtime_s(&local, &seconds) == 0;
-#else
     const bool converted = localtime_r(&seconds, &local) != nullptr;
-#endif
     errno = savedErrno;
     return converted;
 }

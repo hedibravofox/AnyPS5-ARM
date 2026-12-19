@@ -18,19 +18,9 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using SelectProtocol = int (APS5_VABI*)(unsigned char**, unsigned char*, const unsigned char*, std::uint32_t, const unsigned char*, std::uint32_t);
 using Protocol = std::vector<unsigned char>;
@@ -56,32 +46,17 @@ template<typename TAction> void RequireNotImplemented(TAction action, std::sourc
 class ReadOnlyPage {
 public:
     explicit ReadOnlyPage(const void* initial = nullptr, std::size_t size = 0) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _page = VirtualAlloc(nullptr, _size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(_page != nullptr);
-        if (initial && size > 0) std::memcpy(_page, initial, size);
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(_page, _size, PAGE_READONLY, &oldProtect) != 0);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         _page = mmap(nullptr, _size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(_page != MAP_FAILED);
         if (initial && size > 0) std::memcpy(_page, initial, size);
         Require(mprotect(_page, _size, PROT_READ) == 0);
-#endif
     }
 
     ~ReadOnlyPage() {
         if (!_page) return;
-#ifdef _WIN32
-        VirtualFree(_page, 0, MEM_RELEASE);
-#else
         munmap(_page, _size);
-#endif
     }
 
     ReadOnlyPage(const ReadOnlyPage&) = delete;
@@ -97,29 +72,15 @@ private:
 class GuardedPages {
 public:
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page_ = info.dwPageSize;
-        base_ = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page_, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base_ != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(base_ + page_, page_, PAGE_NOACCESS, &previous) != 0);
-#else
         page_ = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* const mapped = mmap(nullptr, 2 * page_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         base_ = static_cast<unsigned char*>(mapped);
         Require(mprotect(base_ + page_, page_, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(base_, 0, MEM_RELEASE);
-#else
         munmap(base_, 2 * page_);
-#endif
     }
 
     GuardedPages(const GuardedPages&) = delete;
@@ -299,17 +260,10 @@ void Run(SelectProtocol select) {
 
 int main(int argc, char** argv) {
     Require(argc == 3);
-#ifdef _WIN32
-    const auto library = LoadLibraryExW(std::filesystem::path(argv[1]).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!library) std::fprintf(stderr, "LoadLibraryExW failed: %lu\n", GetLastError());
-    Require(library != nullptr);
-    const auto select = std::bit_cast<SelectProtocol>(GetProcAddress(library, argv[2]));
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
     Require(library != nullptr);
     const auto select = reinterpret_cast<SelectProtocol>(dlsym(library, argv[2]));
-#endif
     Require(select != nullptr);
     Run(select);
 }

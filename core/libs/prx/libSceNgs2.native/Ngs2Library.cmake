@@ -26,7 +26,7 @@ function(add_sce_ngs2_library target)
             ${ngs2Dir}/src/Voice.cpp
     )
     set_property(SOURCE ${ngs2Dir}/src/Filter.cpp ${ngs2Dir}/src/PitchShift.cpp ${ngs2Dir}/src/Sampler.cpp PROPERTY COMPILE_OPTIONS
-        "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>;$<$<CXX_COMPILER_ID:MSVC>:/fp:strict>")
+        "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>")
     target_include_directories(${target} PRIVATE ${LIBS_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/3rdparty/LibAtrac9/C/src ${CMAKE_SOURCE_DIR}/3rdparty/vgmstream/src)
     target_link_libraries(${target} PRIVATE atrac9 vgmstream_hevag libc libkernel)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -37,17 +37,11 @@ function(add_sce_ngs2_library target)
             CXX_VISIBILITY_PRESET hidden
             VISIBILITY_INLINES_HIDDEN ON
     )
-    configure_windows_unwind(${target})
 endfunction()
 
 function(add_sce_ngs2_test library name source)
     add_test_executable(${name}_tests ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/${source})
     target_include_directories(${name}_tests PRIVATE ${LIBS_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/3rdparty/LibAtrac9/C/src)
     target_link_libraries(${name}_tests PRIVATE ${library} atrac9 libkernel libc)
-    configure_windows_unwind(${name}_tests)
     add_test(NAME ${name} COMMAND ${name}_tests)
-    if(WIN32)
-        set_tests_properties(${name} PROPERTIES ENVIRONMENT_MODIFICATION
-            "PATH=path_list_prepend:$<TARGET_FILE_DIR:${library}>")
-    endif()
 endfunction()

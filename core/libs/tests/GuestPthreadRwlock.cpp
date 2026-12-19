@@ -10,12 +10,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 using TimedLock = int (APS5_VABI *)(PthreadRwlock*, const KernelTimespec*);
 
@@ -456,30 +452,16 @@ static void CheckSceAttrLifecycle() {
 class GuardPage {
 public:
     GuardPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        page = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + page, page, PAGE_NOACCESS, &previous) != 0);
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Require(size > 0);
         page = static_cast<std::size_t>(size);
         memory = static_cast<char*>(mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + page, page, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 2 * page);
-#endif
     }
 
     GuardPage(const GuardPage&) = delete;
@@ -533,43 +515,22 @@ static void CheckDestroyGuestSlots() {
         errno = 71;
         Require(scePthreadRwlockDestroy(static_cast<PthreadRwlock*>(pointer)) == SCE_KERNEL_ERROR_EFAULT && errno == 71);
     }
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    auto* memory = static_cast<char*>(VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* memory = static_cast<char*>(mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED);
-#endif
     auto* slots = reinterpret_cast<PthreadRwlock*>(memory);
     Require(scePthreadRwlockInit(&slots[0], nullptr, "read-only") == SCE_OK && slots[0] != nullptr);
     const PthreadRwlock live = slots[0];
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(memory, page, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(memory, page, PROT_READ) == 0);
-#endif
     errno = 71;
     Require(scePthreadRwlockDestroy(&slots[0]) == SCE_KERNEL_ERROR_EFAULT && errno == 71);
     Require(slots[0] == live);
     Require(scePthreadRwlockDestroy(&slots[1]) == SCE_OK && errno == 71);
-#ifdef _WIN32
-    Require(VirtualProtect(memory, page, PAGE_READWRITE, &previous) != 0);
-#else
     Require(mprotect(memory, page, PROT_READ | PROT_WRITE) == 0);
-#endif
     Require(scePthreadRwlockTrywrlock(&slots[0]) == SCE_OK);
     Require(scePthreadRwlockUnlock(&slots[0]) == SCE_OK);
     Require(scePthreadRwlockDestroy(&slots[0]) == SCE_OK);
-#ifdef _WIN32
-    VirtualFree(memory, 0, MEM_RELEASE);
-#else
     munmap(memory, page);
-#endif
 }
 
 static void CheckSceTryLocks() {

@@ -15,13 +15,9 @@
 #include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 #ifdef __linux__
 #include <errno.h>
 #include <linux/filter.h>
@@ -65,16 +61,6 @@ static void RequireBadPointerAt(int descriptor, const char* path, void* address)
 }
 
 static void RequireUnwritablePage(int descriptor, const char* path) {
-#ifdef _WIN32
-    void* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY);
-    Require(page != nullptr);
-    void* none = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
-    Require(none != nullptr);
-    RequireBadPointerAt(descriptor, path, page);
-    RequireBadPointerAt(descriptor, path, none);
-    VirtualFree(page, 0, MEM_RELEASE);
-    VirtualFree(none, 0, MEM_RELEASE);
-#else
     void* page = mmap(nullptr, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
     void* none = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -83,7 +69,6 @@ static void RequireUnwritablePage(int descriptor, const char* path) {
     RequireBadPointerAt(descriptor, path, none);
     munmap(page, 4096);
     munmap(none, 4096);
-#endif
 }
 
 #ifdef __linux__

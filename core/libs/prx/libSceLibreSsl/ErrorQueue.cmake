@@ -19,15 +19,9 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_BINARY_DIR}/prx/libSceLibreSsl)
     target_sources(guest_libressl_error_string_tests PRIVATE ${libreSslStrings})
     target_link_libraries(guest_libressl_error_string_tests PRIVATE libSceLibreSsl libSceLibreSsl3)
-    configure_windows_unwind(guest_libressl_error_string_tests)
     add_test(NAME guest_libressl_errors COMMAND guest_libressl_error_string_tests)
     add_test(NAME guest_libressl_free_strings COMMAND guest_libressl_error_string_tests free)
     add_test(NAME guest_libressl_free_strings_first COMMAND guest_libressl_error_string_tests free-first)
     set_tests_properties(guest_libressl_errors guest_libressl_free_strings
         guest_libressl_free_strings_first PROPERTIES TIMEOUT 15)
-    if(WIN32)
-        set_tests_properties(guest_libressl_errors guest_libressl_free_strings
-            guest_libressl_free_strings_first PROPERTIES
-            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:libSceLibreSsl>")
-    endif()
 endif()

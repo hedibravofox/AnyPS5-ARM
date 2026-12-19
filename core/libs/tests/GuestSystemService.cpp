@@ -17,19 +17,12 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
-#ifndef _WIN32
 extern char** environ;
-#endif
 
 namespace {
 
@@ -53,15 +46,6 @@ bool Throws(TCall call) {
 class PageBeforeHole {
 public:
     PageBeforeHole() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         const long nativePageSize = sysconf(_SC_PAGESIZE);
         Require(nativePageSize > 0);
         pageSize = static_cast<std::size_t>(nativePageSize);
@@ -69,18 +53,13 @@ public:
         Require(allocation != MAP_FAILED);
         memory = static_cast<char*>(allocation);
         Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     PageBeforeHole(const PageBeforeHole&) = delete;
     PageBeforeHole& operator=(const PageBeforeHole&) = delete;
 
     ~PageBeforeHole() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, pageSize * 2);
-#endif
     }
 
     char* Tail(std::size_t length) const {
@@ -197,57 +176,17 @@ constexpr const char* titleContextMode = "--title-context";
 constexpr const char* titleContextTitleId = "PPSA97358";
 
 unsigned long CurrentProcessId() {
-#ifdef _WIN32
-    return GetCurrentProcessId();
-#else
     return static_cast<unsigned long>(getpid());
-#endif
 }
 
-#ifdef _WIN32
-std::wstring QuoteWindowsArgument(const std::wstring& argument) {
-    std::wstring quoted = L"\"";
-    std::size_t backslashes = 0;
-    for (const wchar_t character : argument) {
-        if (character == L'\\') {
-            ++backslashes;
-            continue;
-        }
-        if (character == L'"') quoted.append(backslashes * 2 + 1, L'\\');
-        else quoted.append(backslashes, L'\\');
-        backslashes = 0;
-        quoted += character;
-    }
-    quoted.append(backslashes * 2, L'\\');
-    quoted += L'"';
-    return quoted;
-}
-#endif
 
 int RunTitleContext(const char* program, const std::filesystem::path& directory) {
-#ifdef _WIN32
-    (void)program;
-    wchar_t executable[MAX_PATH] = {};
-    if (GetModuleFileNameW(nullptr, executable, MAX_PATH) == 0) return -1;
-    std::wstring command = QuoteWindowsArgument(executable) + L' ' + QuoteWindowsArgument(L"--title-context") + L' ' + QuoteWindowsArgument(directory.wstring());
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION child{};
-    if (CreateProcessW(executable, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &child) == 0) return -1;
-    DWORD code = static_cast<DWORD>(-1);
-    if (WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(child.hProcess, &code);
-    else TerminateProcess(child.hProcess, code);
-    CloseHandle(child.hThread);
-    CloseHandle(child.hProcess);
-    return static_cast<int>(code);
-#else
     char* arguments[] = {const_cast<char*>(program), const_cast<char*>(titleContextMode), const_cast<char*>(directory.c_str()), nullptr};
     pid_t child = 0;
     if (posix_spawnp(&child, program, nullptr, nullptr, arguments, environ) != 0) return -1;
     int status = 0;
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return -1;
     return WEXITSTATUS(status);
-#endif
 }
 
 int TitleContextChecks(const char* directory) {

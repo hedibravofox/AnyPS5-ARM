@@ -1,9 +1,7 @@
 #include "prx/libSceLibreSsl3/libSceLibreSsl3.hpp"
 #include "prx/libSceLibreSsl/include/Error.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 
 #include <array>
 #include <cerrno>
@@ -17,14 +15,8 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -49,25 +41,12 @@ void Check(std::span<const unsigned char> bytes, int result, std::size_t consume
 }
 
 void RejectsAnUnwritableOutputBeforeStoringAnything() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    void* base = VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(base != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* base = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(base != MAP_FAILED);
-#endif
     int* slot = static_cast<int*>(base);
     *slot = 7;
-#ifdef _WIN32
-    DWORD previous;
-    Require(VirtualProtect(base, page, PAGE_READONLY, &previous));
-#else
     Require(mprotect(base, page, PROT_READ) == 0);
-#endif
     const unsigned char bytes[]{4, 0};
     const unsigned char* input = bytes;
     std::int64_t length = 123;
@@ -79,34 +58,17 @@ void RejectsAnUnwritableOutputBeforeStoringAnything() {
         threw = true;
     }
     Require(threw && length == 123 && tag == 456 && input == bytes && *slot == 7);
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, page);
-#endif
 }
 
 void RejectsAnUnwritableCursorBeforeStoringAnything() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    void* base = VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(base != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* base = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(base != MAP_FAILED);
-#endif
     const unsigned char bytes[]{4, 0};
     auto** slot = static_cast<const unsigned char**>(base);
     *slot = bytes;
-#ifdef _WIN32
-    DWORD previous;
-    Require(VirtualProtect(base, page, PAGE_READONLY, &previous));
-#else
     Require(mprotect(base, page, PROT_READ) == 0);
-#endif
     std::int64_t length = 123;
     int tag = 456;
     int tagClass = 789;
@@ -117,11 +79,7 @@ void RejectsAnUnwritableCursorBeforeStoringAnything() {
         threw = true;
     }
     Require(threw && length == 123 && tag == 456 && tagClass == 789 && *slot == bytes);
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, page);
-#endif
 }
 
 std::uintptr_t g_hostWriteAddr = 0;
@@ -134,21 +92,11 @@ void HostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 void GuardsGuestWritesWithHostWrite() {
-#ifdef _WIN32
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    const std::size_t page = info.dwPageSize;
-    void* base = VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(base != nullptr);
-    void* roBase = VirtualAlloc(nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    Require(roBase != nullptr);
-#else
     const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* base = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(base != MAP_FAILED);
     void* roBase = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(roBase != MAP_FAILED);
-#endif
     struct Outputs {
         const unsigned char* input;
         std::int64_t length;
@@ -163,12 +111,7 @@ void GuardsGuestWritesWithHostWrite() {
     mapped->tagClass = 789;
     auto* roSlot = static_cast<int*>(roBase);
     *roSlot = 7;
-#ifdef _WIN32
-    DWORD previous;
-    Require(VirtualProtect(roBase, page, PAGE_READONLY, &previous));
-#else
     Require(mprotect(roBase, page, PROT_READ) == 0);
-#endif
 
     g_hostWriteAddr = reinterpret_cast<std::uintptr_t>(roSlot);
     g_hostWriteBytes = sizeof(*roSlot);
@@ -193,7 +136,6 @@ void GuardsGuestWritesWithHostWrite() {
     GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
     Require(errno == EINVAL && g_hostWriteHits == 2 && mapped->tag == 4 && mapped->tagClass == 0 && mapped->length == 0);
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(base, page);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(base), page)) {
@@ -206,15 +148,9 @@ void GuardsGuestWritesWithHostWrite() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, page);
     }
-#endif
 
-#ifdef _WIN32
-    VirtualFree(roBase, 0, MEM_RELEASE);
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(roBase, page);
     munmap(base, page);
-#endif
 }
 
 }

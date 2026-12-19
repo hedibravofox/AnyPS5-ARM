@@ -4,12 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include "prx/libc/include/specifics/linux/ElfTypes.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,37 +16,12 @@
 namespace ProcessParametersFixture {
 namespace {
 
-#ifdef _WIN32
-[[gnu::section(".proctst"), gnu::used]] alignas(4) std::uint32_t metadata[2]{};
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 [[gnu::section("__APS5DATA,__meta"), gnu::used]] alignas(8) std::array<std::byte, 0x60 + 2 * sizeof(Elf64_Phdr)> metadata{};
 #endif
 
 bool Install(std::byte* process, std::size_t size) {
-#ifdef _WIN32
-    auto* image = reinterpret_cast<std::byte*>(GetModuleHandleW(nullptr));
-    if (image == nullptr) return false;
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image);
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-    auto* sections = IMAGE_FIRST_SECTION(nt);
-    IMAGE_SECTION_HEADER* target = nullptr;
-    for (unsigned index = 0; index < nt->FileHeader.NumberOfSections; ++index) {
-        if (std::memcmp(sections[index].Name, ".proctst", 8) == 0) {
-            target = &sections[index];
-            break;
-        }
-    }
-    if (target == nullptr) return false;
-    metadata[0] = static_cast<std::uint32_t>(process - image);
-    metadata[1] = static_cast<std::uint32_t>(size);
-    DWORD oldProtect = 0;
-    if (VirtualProtect(target, sizeof(*target), PAGE_READWRITE, &oldProtect) == 0) return false;
-    std::memcpy(target->Name, ".procpar", 8);
-    target->Misc.VirtualSize = sizeof(metadata);
-    DWORD restored = 0;
-    VirtualProtect(target, sizeof(*target), oldProtect, &restored);
-    return true;
-#elif defined(__linux__)
+#if defined(__linux__)
     struct Request {
         std::byte* process;
         std::size_t size;

@@ -7,7 +7,6 @@ target_include_directories(agc_code_offset_tests PRIVATE
 )
 target_link_libraries(agc_code_offset_tests PRIVATE libSceAgcDriver libc)
 set_target_properties(agc_code_offset_tests PROPERTIES CXX_EXTENSIONS OFF)
-configure_windows_unwind(agc_code_offset_tests)
 
 if(BUILD_TESTING)
     agc_add_default_test(agc_code_offset_tests)

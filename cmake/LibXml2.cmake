@@ -51,17 +51,12 @@ function(add_bundled_libxml2)
             set_property(TARGET LibXml2 PROPERTY ${property} "${libraries}")
         endif()
     endforeach()
-    if(WIN32)
-        get_target_property(xmlSources LibXml2 SOURCES)
-        list(FILTER xmlSources EXCLUDE REGEX "\\.rc$")
-        set_target_properties(LibXml2 PROPERTIES SOURCES "${xmlSources}")
-    endif()
     set_target_properties(LibXml2 PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         C_VISIBILITY_PRESET hidden
     )
     target_compile_definitions(LibXml2 PUBLIC LIBXML_STATIC)
-    if(MINGW OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(LibXml2 INTERFACE LINKER:--exclude-libs,libxml2.a)
     endif()
 endfunction()

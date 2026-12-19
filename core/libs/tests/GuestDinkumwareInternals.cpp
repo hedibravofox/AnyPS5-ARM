@@ -14,15 +14,8 @@
 #include <string>
 #include <string_view>
 #include <xmmintrin.h>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -49,16 +42,6 @@ struct ReadOnlyScalar {
     std::size_t bytes = 0;
 
     explicit ReadOnlyScalar(TValue initial) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        page = VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        Require(page != nullptr, "VirtualAlloc failed");
-        std::memcpy(page, &initial, sizeof(initial));
-        DWORD previous = 0;
-        Require(VirtualProtect(page, bytes, PAGE_READONLY, &previous) != 0, "VirtualProtect failed");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "sysconf(_SC_PAGESIZE) failed");
         bytes = static_cast<std::size_t>(pageSize);
@@ -66,16 +49,11 @@ struct ReadOnlyScalar {
         Require(page != MAP_FAILED, "mmap failed");
         std::memcpy(page, &initial, sizeof(initial));
         Require(mprotect(page, bytes, PROT_READ) == 0, "mprotect failed");
-#endif
     }
 
     ~ReadOnlyScalar() {
         if (!page) return;
-#ifdef _WIN32
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         munmap(page, bytes);
-#endif
     }
 
     TValue* Data() const { return static_cast<TValue*>(page); }

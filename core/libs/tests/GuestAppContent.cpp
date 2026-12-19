@@ -12,9 +12,7 @@
 #include <array>
 #include <stdexcept>
 #include <string>
-#ifndef _WIN32
 #include <sys/mman.h>
-#endif
 #include "ProcessParametersFixture.hpp"
 
 static constexpr int ErrorParameter = static_cast<int>(0x80D90002);
@@ -119,7 +117,6 @@ int main() {
     std::memcpy(process.data() + 16, &sdkVersion, sizeof(sdkVersion));
     Require(sceAppContentInitialize(nullptr, &boot) == 0);
     Require(sceAppContentInitialize(reinterpret_cast<const AppContentInitParam*>(std::uintptr_t{0x10}), &boot) == 0);
-#ifndef _WIN32
     void* legacyWriteOnlyPage = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(legacyWriteOnlyPage != MAP_FAILED);
     Require(mprotect(legacyWriteOnlyPage, 4096, PROT_WRITE) == 0);
@@ -128,7 +125,6 @@ int main() {
     Require(mprotect(legacyWriteOnlyPage, 4096, PROT_READ | PROT_WRITE) == 0);
     Require(legacyWriteOnlyBoot->attr == 0);
     munmap(legacyWriteOnlyPage, 4096);
-#endif
     AppContentMountPoint download{};
     std::memcpy(download.data, "/download0", 11);
     const auto reachesService = [](auto call) {

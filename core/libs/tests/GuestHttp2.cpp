@@ -151,11 +151,7 @@ static int OfflineLookup(const char*) {
 }
 
 static int TestOfflineRequest(bool asynchronous, bool queued) {
-#ifdef _WIN32
-    _putenv("APS5_NET_DISCONNECTED=1");
-#else
     setenv("APS5_NET_DISCONNECTED", "1", 1);
-#endif
     Http2SetLookupHook_nid_no_patch(OfflineLookup);
     const int networkError = static_cast<int>(0x80431063);
     const int context = sceHttp2Init(1, 1, 0x10000, 4);
@@ -209,11 +205,7 @@ static int TestOfflineRequest(bool asynchronous, bool queued) {
     const int sibling = sceHttp2CreateTemplate(context, "offline-test", 3, 0);
     const int child = sceHttp2CreateRequestWithURL(sibling, "GET", "https://example.invalid/child", 0);
     Require(sibling > 0 && child > 0 && sceHttp2SendRequest(child, nullptr, 0) == networkError);
-#ifdef _WIN32
-    _putenv("APS5_NET_DISCONNECTED=");
-#else
     unsetenv("APS5_NET_DISCONNECTED");
-#endif
     Require(sceHttp2SendRequest(request, nullptr, 0) == networkError);
     Require(sceHttp2AbortRequest(request) == 0);
     Require(sceHttp2DeleteRequest(request) == 0);
@@ -239,11 +231,7 @@ static int TestOfflineDeclaredLength() {
     Require(context > 0 && tmpl > 0 && online > 0);
     Require(Throws([&] { sceHttp2SendRequest(online, body.data(), 0); }));
     Require(sceHttp2DeleteRequest(online) == 0);
-#ifdef _WIN32
-    _putenv("APS5_NET_DISCONNECTED=1");
-#else
     setenv("APS5_NET_DISCONNECTED", "1", 1);
-#endif
     Http2SetLookupHook_nid_no_patch(OfflineLookup);
     for (const bool asynchronous : {false, true}) {
         const int request = sceHttp2CreateRequestWithURL(tmpl, "POST", "https://example.invalid/declared", 64);
@@ -258,11 +246,7 @@ static int TestOfflineDeclaredLength() {
         }
         Require(sceHttp2DeleteRequest(request) == 0);
     }
-#ifdef _WIN32
-    _putenv("APS5_NET_DISCONNECTED=");
-#else
     unsetenv("APS5_NET_DISCONNECTED");
-#endif
     Require(sceHttp2DeleteTemplate(tmpl) == 0);
     Require(sceHttp2Term(context) == 0);
     Require(offlineLookups == 0);
@@ -403,11 +387,7 @@ int main(int argc, char** argv) {
     const KernelUseconds poll = 0;
     Require(sceKernelWaitEqueue(eq, &event, 1, &count, &poll) != 0);
     {
-#ifdef _WIN32
-        _putenv("APS5_NET_DISCONNECTED=1");
-#else
         setenv("APS5_NET_DISCONNECTED", "1", 1);
-#endif
         Http2AsyncOption bad_option = option;
         bad_option.equeue = -1;
         std::atomic<bool> thread_started{false};
@@ -437,11 +417,7 @@ int main(int argc, char** argv) {
         Require(sceKernelWaitEqueue(eq, &extra, 1, &extra_count, &poll) != 0);
         Require(sceHttp2SendRequest(request, nullptr, 0) == static_cast<int>(0x80431063));
         Require(sceHttp2SendRequest(request + 1000, nullptr, 0) == InvalidId);
-#ifdef _WIN32
-        _putenv("APS5_NET_DISCONNECTED=");
-#else
         unsetenv("APS5_NET_DISCONNECTED");
-#endif
     }
     Require(sceKernelDeleteEqueue(eq) == 0);
     const int sibling = sceHttp2CreateTemplate(context, "other", 2, 0);

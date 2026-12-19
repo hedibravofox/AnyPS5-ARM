@@ -10,12 +10,8 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -107,17 +103,9 @@ int main() {
     Require(longUtf8 != nullptr && std::strlen(longUtf8) == longCount && std::string(longUtf8) == std::string(longCount, 'x'), "chunked long StringToUtf8");
     ScePsmMonoFree(longUtf8);
 
-#ifdef _WIN32
-    SYSTEM_INFO sysInfo{};
-    GetSystemInfo(&sysInfo);
-    const std::size_t pageSize = sysInfo.dwPageSize;
-    auto* mapped = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(mapped != nullptr, "allocate mapped pages");
-#else
     const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* mapped = static_cast<unsigned char*>(mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(mapped != MAP_FAILED, "allocate mapped pages");
-#endif
     unsigned char* crossSurrogate = mapped + pageSize - (0x14 + sizeof(std::uint16_t));
     const std::int32_t pairLen = 2;
     const std::uint16_t pairUnits[2] = {0xD83D, 0xDE00};
@@ -135,22 +123,11 @@ int main() {
     char* oddUtf8 = ScePsmMonoStringToUtf8(oddCross);
     Require(oddUtf8 != nullptr && std::strcmp(oddUtf8, "abcd") == 0, "odd-address string crossing mapped page boundary");
     ScePsmMonoFree(oddUtf8);
-#ifdef _WIN32
-    VirtualFree(mapped, 0, MEM_RELEASE);
-#else
     munmap(mapped, pageSize * 2);
-#endif
 
-#ifdef _WIN32
-    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr, "allocate guarded pages");
-    DWORD prevProt = 0;
-    Require(VirtualProtect(pages + pageSize, pageSize, PAGE_NOACCESS, &prevProt) != 0, "protect trailing page");
-#else
     auto* pages = static_cast<unsigned char*>(mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(pages != MAP_FAILED, "allocate guarded pages");
     Require(mprotect(pages + pageSize, pageSize, PROT_NONE) == 0, "protect trailing page");
-#endif
     unsigned char* strTail = pages + pageSize - (0x14 + 4 * sizeof(std::uint16_t));
     const std::int32_t tailLen = 100;
     std::memcpy(strTail + 0x10, &tailLen, sizeof(tailLen));
@@ -178,11 +155,7 @@ int main() {
     std::memcpy(lonelyHigh + 0x14, &highUnit, sizeof(highUnit));
     errno = 71;
     Require(throwsInvalidArgument([&] { ScePsmMonoStringToUtf8(lonelyHigh); }) && errno == 71, "high surrogate at guarded page boundary throws");
-#ifdef _WIN32
-    VirtualFree(pages, 0, MEM_RELEASE);
-#else
     munmap(pages, pageSize * 2);
-#endif
 
     std::puts("Psm Mono object tests passed");
     return 0;

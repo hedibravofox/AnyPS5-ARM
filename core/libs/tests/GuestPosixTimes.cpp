@@ -1,6 +1,5 @@
 #include "prx/libScePosixForWebKit/include/Api.hpp"
 #include "prx/libScePosixForWebKit/GuestTimes.hpp"
-#include "prx/libc/include/ChildProcesses.hpp"
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -11,51 +10,22 @@
 #include <string>
 #include <thread>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 static void Require(bool condition) { if (!condition) std::abort(); }
 
 static std::int64_t CpuMicros() {
-#ifdef _WIN32
-    FILETIME created{};
-    FILETIME exited{};
-    FILETIME kernel{};
-    FILETIME user{};
-    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1;
-    const auto units = [](const FILETIME& value) { return (static_cast<std::int64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime; };
-    return (units(user) + units(kernel)) / 10;
-#else
     rusage usage{};
     if (getrusage(RUSAGE_SELF, &usage) != 0) return -1;
     return (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000 + usage.ru_utime.tv_usec + usage.ru_stime.tv_usec;
-#endif
 }
 
 static PosixForWebKitTms ChildTicks() {
-#ifdef _WIN32
-    const auto reaped = GetReapedChildProcessTimes_nid_no_patch();
-    const auto ticks = [](std::uint64_t units) {
-        const auto micros = static_cast<std::int64_t>(units / 10);
-        return PosixForWebKitClockTicks(micros / 1000000, micros % 1000000);
-    };
-    return {0, 0, ticks(reaped.user), ticks(reaped.kernel)};
-#else
     rusage usage{};
     Require(getrusage(RUSAGE_CHILDREN, &usage) == 0);
     return {0, 0, PosixForWebKitClockTicks(usage.ru_utime.tv_sec, usage.ru_utime.tv_usec), PosixForWebKitClockTicks(usage.ru_stime.tv_sec, usage.ru_stime.tv_usec)};
-#endif
 }
 
 static int Burn() {
@@ -71,30 +41,12 @@ static int Burn() {
 }
 
 static void ReapBurningChild() {
-#ifdef _WIN32
-    std::wstring executable(32768, L'\0');
-    const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    Require(length != 0 && length < executable.size());
-    executable.resize(length);
-    std::wstring command = L"\"" + executable + L"\" burn";
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION child{};
-    Require(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child) != FALSE);
-    Require(CloseHandle(child.hThread) != FALSE);
-    const auto processId = static_cast<std::int32_t>(child.dwProcessId);
-    RegisterChildProcess_nid_no_patch(processId, reinterpret_cast<std::int64_t>(child.hProcess));
-    int status = -1;
-    Require(WaitChildProcess_nid_no_patch(processId, 0, &status) == processId);
-    Require(status == 0);
-#else
     const pid_t child = ::fork();
     Require(child >= 0);
     if (child == 0) ::_exit(Burn());
     int status = -1;
     Require(::waitpid(child, &status, 0) == child);
     Require(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-#endif
 }
 
 int main(int argc, char** argv) {

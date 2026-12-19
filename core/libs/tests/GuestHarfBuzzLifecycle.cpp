@@ -19,11 +19,7 @@
 #include <source_location>
 #include <stdexcept>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -34,11 +30,7 @@ static void Require(bool condition, std::source_location location = std::source_
 
 template <typename TFunction, typename TModule>
 static TFunction Import(TModule module, const char* name) {
-#ifdef _WIN32
-    const auto address = GetProcAddress(module, name);
-#else
     const auto address = dlsym(module, name);
-#endif
     if (!address) std::fprintf(stderr, "Missing symbol: %s\n", name);
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
@@ -419,13 +411,8 @@ static void CheckCachedFace(const Api& api, const FreeTypeApi& ft) {
 }
 
 static auto OpenModule(const std::filesystem::path& path) {
-#ifdef _WIN32
-    auto module = LoadLibraryW(path.c_str());
-    if (!module) std::fprintf(stderr, "LoadLibraryW failed: %lu\n", GetLastError());
-#else
     auto module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(module != nullptr);
     return module;
 }
@@ -456,13 +443,8 @@ int main(int argc, char** argv) try {
     CheckFaceContextIsolation(api);
     CheckEmptyFaces(api);
     CheckCachedFace(api, ft);
-#ifdef _WIN32
-    Require(FreeLibrary(freeType) != 0);
-    Require(FreeLibrary(module) != 0);
-#else
     Require(dlclose(freeType) == 0);
     Require(dlclose(module) == 0);
-#endif
     std::puts("HarfBuzz lifecycle checks passed");
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

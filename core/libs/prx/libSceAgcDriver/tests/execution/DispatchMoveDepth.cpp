@@ -9,14 +9,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -31,7 +24,6 @@
 #include <vector>
 
 
-#ifndef _WIN32
 namespace AgcDriver {
 
 struct VulkanDeviceTestAccess {
@@ -39,7 +31,6 @@ struct VulkanDeviceTestAccess {
 };
 
 }
-#endif
 
 namespace {
 
@@ -84,10 +75,6 @@ class GuestBlock {
 public:
     GuestBlock(std::size_t pieces, bool inWatch) : bytes(pieces * Piece), watched(inWatch) {
         if (inWatch) {
-#ifdef _WIN32
-            block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, Piece));
-            if (block != nullptr) GuestArena::GuestArenaCommit_nid_postfix(block, bytes, PAGE_READWRITE, bytes);
-#else
             constexpr std::uintptr_t alignment = Piece;
             void* mapped = mmap(nullptr, bytes + alignment, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (mapped != MAP_FAILED) {
@@ -98,13 +85,8 @@ public:
                 block = reinterpret_cast<std::uint8_t*>(aligned);
                 GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
             }
-#endif
         } else {
-#ifdef _WIN32
-            block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
             block = static_cast<std::uint8_t*>(std::aligned_alloc(Piece, bytes));
-#endif
             if (block != nullptr) std::memset(block, 0, bytes);
         }
         Require(block != nullptr, "dispatch move depth: cannot allocate the guest block");
@@ -114,19 +96,10 @@ public:
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
         if (watched) {
-#ifdef _WIN32
-            GuestArena::GuestArenaReset_nid_postfix(block, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(block, bytes);
-#else
             munmap(block, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, bytes);
-#endif
         } else {
-#ifdef _WIN32
-            VirtualFree(block, 0, MEM_RELEASE);
-#else
             std::free(block);
-#endif
         }
     }
 
@@ -423,7 +396,6 @@ int main() {
         const Buffers buffers(watched);
         const Env env{*device, shaders, buffers};
         bool templates = true;
-#ifndef _WIN32
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
         const auto decided = AgcDriver::Graphics::PrepareImportWatch(context);
         struct Restore {
@@ -437,9 +409,6 @@ int main() {
             std::printf("dispatch move depth: pass %zu, imports %s\n", pass, mode == AgcDriver::Graphics::ImportWatch::Watch ? "under the write watch" : "left unwatched");
             templates = RunTests(env, watched, unwatched, pass++) && templates;
         }
-#else
-        templates = RunTests(env, watched, unwatched, 0);
-#endif
         if (!templates) return VulkanTestSkipped;
         std::puts("dispatch move depth tests passed");
         return 0;

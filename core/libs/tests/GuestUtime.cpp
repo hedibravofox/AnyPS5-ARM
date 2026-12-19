@@ -8,11 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/stat.h>
-#endif
 
 static_assert(sizeof(LibcUtimbuf) == 16);
 
@@ -25,20 +21,6 @@ static void Require(bool condition, int line) {
 #define Check(value) Require((value), __LINE__)
 
 static LibcUtimbuf ReadTimes(const std::filesystem::path& path, bool wholeSeconds = false) {
-#ifdef _WIN32
-    const HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    Check(file != INVALID_HANDLE_VALUE);
-    FILETIME access{}, modified{};
-    Check(GetFileTime(file, nullptr, &access, &modified));
-    Check(CloseHandle(file));
-    const auto decode = [wholeSeconds](FILETIME time) {
-        const auto ticks = (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
-        if (wholeSeconds) Check(ticks % 10000000 == 0);
-        return static_cast<std::int64_t>(ticks / 10000000) - 11644473600LL;
-    };
-    return {decode(access), decode(modified)};
-#else
     struct stat info{};
     Check(::stat(path.c_str(), &info) == 0);
     if (wholeSeconds) {
@@ -49,7 +31,6 @@ static LibcUtimbuf ReadTimes(const std::filesystem::path& path, bool wholeSecond
 #endif
     }
     return {info.st_atime, info.st_mtime};
-#endif
 }
 
 int main() {

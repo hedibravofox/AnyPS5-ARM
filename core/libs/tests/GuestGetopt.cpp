@@ -13,15 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" {
 
@@ -196,15 +189,6 @@ void FreeBsdGetoptLongCases() {
 class GuardedPages {
 public:
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        memory = static_cast<std::byte*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Expect(memory != nullptr, "guarded allocation succeeds");
-        DWORD previous = 0;
-        Expect(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "guard page protection succeeds");
-#else
         const long size = sysconf(_SC_PAGESIZE);
         Expect(size > 0, "host page size is available");
         pageSize = static_cast<std::size_t>(size);
@@ -212,15 +196,10 @@ public:
         Expect(allocation != MAP_FAILED, "guarded allocation succeeds");
         memory = static_cast<std::byte*>(allocation);
         Expect(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0, "guard page protection succeeds");
-#endif
     }
 
     ~GuardedPages() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, pageSize * 2);
-#endif
     }
 
     GuardedPages(const GuardedPages&) = delete;
@@ -230,12 +209,7 @@ public:
     TElement* Last(std::size_t count) { return reinterpret_cast<TElement*>(memory + pageSize) - count; }
 
     void Revoke() {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Expect(VirtualProtect(memory, pageSize, PAGE_NOACCESS, &previous) != 0, "page revocation succeeds");
-#else
         Expect(mprotect(memory, pageSize, PROT_NONE) == 0, "page revocation succeeds");
-#endif
     }
 
 private:

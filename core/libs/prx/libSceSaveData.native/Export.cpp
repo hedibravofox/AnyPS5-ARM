@@ -25,10 +25,8 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
-#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 #include "SceTypes.hpp"
 #include "prx/libc/include/AppArchive.hpp"
 #include "prx/libc/include/General.hpp"
@@ -39,15 +37,6 @@
 #include "SaveData.hpp"
 #include "prx/libSceSaveData.native/include/SaveDataHostSpace.hpp"
 #include "prx/libSceSaveData/SaveDataFile.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 static constexpr char SAVE_DIR[] = "_sd";
 
@@ -201,21 +190,6 @@ static bool dir_name_match(const char* str, const char* pattern) {
 }
 
 static void flush_path(const std::string& path, bool directory) {
-#ifdef _WIN32
-    if (directory) {
-        return;
-    }
-    const HANDLE handle = CreateFileW(std::filesystem::path(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        throw std::filesystem::filesystem_error("SaveData: cannot open to flush", path, std::error_code(static_cast<int>(GetLastError()), std::system_category()));
-    }
-    const bool flushed = FlushFileBuffers(handle) != 0;
-    const DWORD error = GetLastError();
-    CloseHandle(handle);
-    if (!flushed) {
-        throw std::filesystem::filesystem_error("SaveData: cannot flush", path, std::error_code(static_cast<int>(error), std::system_category()));
-    }
-#else
     const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | (directory ? O_DIRECTORY : 0));
     if (descriptor < 0) {
         throw std::filesystem::filesystem_error("SaveData: cannot open to flush", path, std::error_code(errno, std::generic_category()));
@@ -226,7 +200,6 @@ static void flush_path(const std::string& path, bool directory) {
     if (result != 0 && error != EINVAL) {
         throw std::filesystem::filesystem_error("SaveData: cannot flush", path, std::error_code(error, std::generic_category()));
     }
-#endif
 }
 
 static void require_no_error(const std::error_code& error, const char* what, const std::filesystem::path& path) {
@@ -494,20 +467,12 @@ SaveDataParam load_param(const std::string& real_path) {
     SaveDataParam param{};
     read_param_file(param_path(real_path), &param);
     if (param.mtime == 0) {
-#ifdef _WIN32
-        WIN32_FILE_ATTRIBUTE_DATA data{};
-        if (GetFileAttributesExW(std::filesystem::path(real_path).c_str(), GetFileExInfoStandard, &data)) {
-            const auto ticks = static_cast<std::int64_t>((static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime);
-            param.mtime = (ticks - 116444736000000000LL) / 10000000LL;
-        }
-#else
         std::error_code ec;
         const auto written = std::filesystem::last_write_time(real_path, ec);
         if (!ec) {
             const auto system = std::chrono::file_clock::to_sys(written);
             param.mtime = std::chrono::duration_cast<std::chrono::seconds>(system.time_since_epoch()).count();
         }
-#endif
     }
     return param;
 }
@@ -634,12 +599,6 @@ static void file_step(const char* step, const std::string& path) {
 }
 
 static bool is_link(const std::filesystem::path& path, const std::filesystem::file_status& status) {
-#ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        return true;
-    }
-#endif
     return std::filesystem::is_symlink(status);
 }
 

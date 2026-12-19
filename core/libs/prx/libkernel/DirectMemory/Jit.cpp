@@ -13,23 +13,11 @@
 #include <string>
 #include <system_error>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <fcntl.h>
-#include <io.h>
-#include <atomic>
-#include <filesystem>
-#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <filesystem>
-#endif
 #endif
 #ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
@@ -72,13 +60,7 @@ int HostFailure(const char* operation, int error) {
 
 class JitObject {
 public:
-#ifdef _WIN32
-    JitObject(std::size_t bytes, HANDLE section) : bytes(bytes), section(section) {}
-    ~JitObject() {
-        GuestArena::GuestArenaForgetSection_nid_postfix(section);
-        CloseHandle(section);
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     JitObject(std::size_t bytes, void* memory) : bytes(bytes), memory(memory) {}
     ~JitObject() { ::munmap(memory, bytes); }
 #else
@@ -93,20 +75,13 @@ public:
     void* Memory() const { return memory; }
 #else
     HostSharedMemory Host(int descriptor) const {
-#ifdef _WIN32
-        static_cast<void>(descriptor);
-        return section;
-#else
         return descriptor;
-#endif
     }
 #endif
 
 private:
     std::size_t bytes;
-#ifdef _WIN32
-    HANDLE section;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     void* memory;
 #endif
 };
@@ -119,47 +94,6 @@ struct JitDescriptor {
 std::mutex g_jitLock;
 std::map<int, JitDescriptor> g_jitDescriptors;
 
-#ifdef _WIN32
-int WindowsFailure(const char* operation, DWORD error) {
-    if (error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_COMMITMENT_LIMIT || error == ERROR_DISK_FULL) return SCE_KERNEL_ERROR_ENOMEM;
-    throw std::system_error(static_cast<int>(error), std::system_category(), operation);
-}
-
-std::filesystem::path BackingPath() {
-    static std::atomic<std::uint64_t> sequence{0};
-    LARGE_INTEGER counter{};
-    QueryPerformanceCounter(&counter);
-    const auto name = "anyps5-jit-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(sequence++) + "-" + std::to_string(counter.QuadPart);
-    return std::filesystem::temp_directory_path() / name;
-}
-
-int CreateBacking(std::size_t bytes, int* descriptor, std::shared_ptr<JitObject>* object) {
-    HANDLE file = CreateFileW(BackingPath().c_str(), GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
-                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (file == INVALID_HANDLE_VALUE) throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "create JIT shared memory file");
-    const auto size = static_cast<std::uint64_t>(bytes);
-    HANDLE section = CreateFileMappingW(file, nullptr, PAGE_EXECUTE_READWRITE, static_cast<DWORD>(size >> 32), static_cast<DWORD>(size), nullptr);
-    if (section == nullptr) {
-        const DWORD error = GetLastError();
-        CloseHandle(file);
-        return WindowsFailure("create JIT shared memory section", error);
-    }
-    auto created = std::make_shared<JitObject>(bytes, section);
-    const int opened = _open_osfhandle(reinterpret_cast<std::intptr_t>(file), _O_BINARY);
-    if (opened < 0) {
-        const int error = errno;
-        CloseHandle(file);
-        return HostFailure("open JIT shared memory descriptor", error);
-    }
-    *descriptor = opened;
-    *object = std::move(created);
-    return 0;
-}
-
-int DuplicateDescriptor(int descriptor) {
-    return _dup(descriptor);
-}
-#else
 #ifdef __APPLE__
 // Under Rosetta no descriptor maps runnable code: a PROT_EXEC mapping of a regular file is refused (EPERM) and
 // code in a POSIX shared memory mapping faults when run. The object's memory is anonymous shared memory that
@@ -248,7 +182,6 @@ int CreateBacking(std::size_t bytes, int* descriptor, std::shared_ptr<JitObject>
 int DuplicateDescriptor(int descriptor) {
     return fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
 }
-#endif
 
 }
 

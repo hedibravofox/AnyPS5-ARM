@@ -7,10 +7,9 @@ import sys
 import tempfile
 
 from guest_import_fixtures import executable
-from test_guest_intel_trampolines import main_fixture, pe_sections
+from test_guest_intel_trampolines import main_fixture
 from test_guest_module_args import ARGP, ARGS, GETTER, RETURNED, SETTER, load_and_record, macho_binds
 from test_guest_module_directories import needed_libraries
-from test_guest_module_dir import pe_export_names
 from test_guest_symbol_names import dynamic_tags, file_offset, imported_symbols, module_symbols
 
 PREINIT_SLOT = 0x2900
@@ -69,21 +68,6 @@ def expected_events(preinit):
     return callback + f'args={ARGS:016x} argp={ARGP:016x}\nresult={RETURNED}\n'
 
 
-def pe_word(data, rva):
-    for _, start, size, raw, _ in pe_sections(data):
-        if start <= rva < start + max(size, 0x1000):
-            return struct.unpack_from('<I', data, raw + rva - start)[0] if rva + 4 <= start + size else 0
-    raise AssertionError(f'Unmapped RVA: {rva:#x}')
-
-
-def deferred_entry(data):
-    header, = struct.unpack_from('<I', data, 0x3C)
-    directory, = struct.unpack_from('<I', data, header + 24 + 112)
-    index = pe_export_names(data).index('__aps5_guest_initialize')
-    ordinal = pe_word(data, pe_word(data, directory + 36) + index * 2) & 0xffff
-    return pe_word(data, pe_word(data, pe_word(data, directory + 28) + ordinal * 4))
-
-
 def convert(relinker, work, preinit, options, base=0, initializer=0):
     modules = work / 'sce_module'
     modules.mkdir(parents=True)
@@ -91,7 +75,7 @@ def convert(relinker, work, preinit, options, base=0, initializer=0):
     (modules / name).write_bytes(zero_init_module(preinit, base, initializer))
     source = work / 'input.elf'
     source.write_bytes(executable(name))
-    output = work / ('output.exe' if '--windows' in options else 'output.elf')
+    output = work / 'output.elf'
     result = subprocess.run([str(relinker), '--skip-syscall-check', *options, str(source), str(output)],
                             capture_output=True, text=True, timeout=30)
     if base != 0:
@@ -183,24 +167,10 @@ def main():
             assert ('_' + GETTER).encode() in binds, f'the macOS module does not bind {GETTER}'
             assert ('_' + SETTER).encode() in binds, f'the macOS module does not bind {SETTER}'
             assert THREAD_POINTER not in mach_converted.read_bytes(), 'the macOS module keeps the initializer thread pointer load'
-            windows, windows_converted = convert(relinker, work / f'windows-{preinit}-{initializer}', preinit, ['--windows'], initializer=initializer)
-            assert b'\xb9' + struct.pack('<I', 0x10000 + initializer) + STUB in windows.read_bytes(), 'the Windows startup does not call the module initializer'
-            assert THREAD_POINTER not in windows_converted.read_bytes(), 'the Windows module keeps the initializer thread pointer load'
-            deferred = work / f'deferred-{preinit}-{initializer}'
-            (deferred / 'sce_module').mkdir(parents=True)
-            (deferred / 'plugins').mkdir()
-            (deferred / 'plugins' / 'zero.prx').write_bytes(zero_init_module(preinit))
-            (deferred / 'input.elf').write_bytes(main_fixture())
-            result = subprocess.run([str(relinker), '--windows', '--skip-syscall-check', '--module-dir', 'plugins',
-                                     str(deferred / 'input.elf'), str(deferred / 'output.exe')],
-                                    capture_output=True, text=True, timeout=30)
-            assert result.returncode == 0, (preinit, result.stdout, result.stderr)
-            entry = deferred_entry((deferred / 'app0' / 'plugins' / 'zero.prx.guest.prx').read_bytes())
-            assert entry != 0, 'the deferred Windows module has no initializer'
         for preinit, has_init in ((False, True), (True, True), (False, False)):
             check_deferred_linux(relinker, work / f'linux-runtime-{preinit}-{has_init}',
                                  host, preinit, has_init, linux)
-        for index, options in enumerate(([], ['--macos'], ['--windows'])):
+        for index, options in enumerate(([], ['--macos'])):
             convert(relinker, work / f'outside-{index}', False, options, 0x1000)
     print('Guest zero initializer tests passed' if linux else 'Guest zero initializer tests passed: native execution skipped')
 

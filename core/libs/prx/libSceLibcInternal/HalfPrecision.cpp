@@ -47,7 +47,7 @@ std::uint16_t APS5_VABI TruncateDoubleToHalf_nid_no_patch(double value) {
 
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 #define APS5_HALF_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
 #else
 #define APS5_HALF_ASM_CALL(name) "    call " name "@PLT\n"

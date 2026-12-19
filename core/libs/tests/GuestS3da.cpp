@@ -8,12 +8,10 @@
 #include <string>
 #include <thread>
 
-#ifndef _WIN32
 extern "C" [[noreturn]] void NotImplemented_nid_no_patch(const char* name) {
     (void)name;
     std::abort();
 }
-#endif
 
 namespace {
 

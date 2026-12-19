@@ -10,11 +10,7 @@
 #include <limits>
 #include <string>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool value, const char* message) {
     if (value) return;
@@ -127,24 +123,10 @@ int main(int argc, char** argv) {
         ? (operation == "add" ? "_Fetch_add_8" : "_Fetch_" + operation + "_8")
         : "_Fetch_" + operation + "_seq_cst_" + std::to_string(width);
     const std::string symbol = std::string(argv[2]) == "patched" ? Nid::ComputeNid(name, "") : name + "_nid_postfix";
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    const auto startup = GetModuleHandleW(L"libc.prx");
-    const auto library = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    Require(library != nullptr, "load libc");
-    std::array<wchar_t, 32768> loaded{};
-    const auto length = GetModuleFileNameW(library, loaded.data(), static_cast<DWORD>(loaded.size()));
-    Require(length != 0 && length < loaded.size(), "loaded libc path");
-    Require(std::filesystem::equivalent(path, std::filesystem::path(loaded.data())), "wrong libc loaded");
-    if (startup) Require(startup == library, "startup libc differs from selected libc");
-    std::printf("Selected libc: %ls (startup module %s)\n", loaded.data(), startup ? "same" : "not imported");
-    const auto function = reinterpret_cast<void*>(GetProcAddress(library, symbol.c_str()));
-#else
     const auto library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
     Require(library != nullptr, "load libc");
     const auto function = dlsym(library, symbol.c_str());
-#endif
     if (!function) std::fprintf(stderr, "Missing %s (%s)\n", name.c_str(), symbol.c_str());
     Require(function != nullptr, "cannot exercise missing helper");
     if (width == 1) Check(reinterpret_cast<Fetch<std::uint8_t>>(function), operation);

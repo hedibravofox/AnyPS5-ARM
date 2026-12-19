@@ -13,14 +13,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -403,13 +396,8 @@ void GnmDrawupPattern() {
     {
         DrawupFixture f;
         auto* frame = reinterpret_cast<FontGraphicsFrame*>(&f.frame);
-#ifdef _WIN32
-        void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(page != nullptr);
-#else
         void* page = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(page != MAP_FAILED);
-#endif
         static void* targetPage = nullptr;
         static int writeCount = 0;
         targetPage = page;
@@ -418,12 +406,7 @@ void GnmDrawupPattern() {
             if (addr == reinterpret_cast<std::uintptr_t>(targetPage)) {
                 ++writeCount;
                 if (writeCount == 2) {
-#ifdef _WIN32
-                    DWORD oldProtect;
-                    VirtualProtect(targetPage, 4096, PAGE_READONLY, &oldProtect);
-#else
                     mprotect(targetPage, 4096, PROT_READ);
-#endif
                 }
             }
         });
@@ -433,14 +416,8 @@ void GnmDrawupPattern() {
         Require(errno == 71);
         Require(writeCount == 2);
         GuestArena::GuestArenaSetHostWriteHook_nid_no_patch(nullptr);
-#ifdef _WIN32
-        DWORD oldProtect;
-        VirtualProtect(page, 4096, PAGE_READWRITE, &oldProtect);
-        VirtualFree(page, 0, MEM_RELEASE);
-#else
         mprotect(page, 4096, PROT_READ | PROT_WRITE);
         munmap(page, 4096);
-#endif
     }
 }
 
@@ -710,11 +687,7 @@ void WriteParamSfo(const std::filesystem::path& directory, std::uint32_t attribu
 
 int RunSelf(const char* program, const char* mode, const std::filesystem::path& directory) {
     const std::string arguments = "\"" + std::string(program) + "\" " + mode + " \"" + directory.string() + "\"";
-#ifdef _WIN32
-    return std::system(("\"" + arguments + "\"").c_str());
-#else
     return std::system(arguments.c_str());
-#endif
 }
 
 void GnmSurfaceModes(const char* program) {

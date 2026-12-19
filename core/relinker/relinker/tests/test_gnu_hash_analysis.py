@@ -62,15 +62,15 @@ def image(names=("alpha", "bravo", "charlie"), bucket_count=3):
 
 def run(relinker, work, name, elf, error=None):
     source = work / (name + ".elf")
-    output = work / (name + ".exe")
+    output = work / name
     source.write_bytes(elf)
-    result = subprocess.run([str(relinker), "--windows", "--skip-sce-module",
+    result = subprocess.run([str(relinker), "--macos", "--skip-sce-module",
                              str(source), str(output)],
                             capture_output=True, text=True, timeout=20)
     if error is None:
         assert result.returncode == 0 and output.is_file(), (
             name, result.returncode, result.stdout, result.stderr)
-        assert output.read_bytes()[:2] == b"MZ", name
+        assert output.read_bytes()[:4] == b"\xcf\xfa\xed\xfe", name
     else:
         assert result.returncode == 2 and error in result.stderr and not output.exists(), (
             name, result.returncode, result.stdout, result.stderr)

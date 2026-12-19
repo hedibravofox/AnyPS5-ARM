@@ -5,13 +5,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -56,15 +51,6 @@ struct GuardedRegion {
     unsigned char* memory{nullptr};
 
     GuardedRegion() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = static_cast<std::size_t>(info.dwPageSize);
-        memory = static_cast<unsigned char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous;
-        Require(VirtualProtect(memory + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
         const long nativePageSize = sysconf(_SC_PAGESIZE);
         Require(nativePageSize > 0);
         pageSize = static_cast<std::size_t>(nativePageSize);
@@ -72,15 +58,10 @@ struct GuardedRegion {
         Require(allocation != MAP_FAILED);
         memory = static_cast<unsigned char*>(allocation);
         Require(mprotect(memory + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     }
 
     ~GuardedRegion() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, pageSize * 2);
-#endif
     }
 };
 

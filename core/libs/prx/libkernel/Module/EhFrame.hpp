@@ -6,12 +6,6 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 namespace EhFrame {
 
@@ -94,23 +88,6 @@ Tables ReadTables(const TContains& contains, std::uintptr_t header, const char* 
     return tables;
 }
 
-#ifdef _WIN32
-inline bool ReadEhmeta(std::uintptr_t base, const IMAGE_NT_HEADERS64& nt, const char* caller, Tables& tables) {
-    const std::uint64_t imageSize = nt.OptionalHeader.SizeOfImage;
-    const auto contains = [&](std::uintptr_t begin, std::uint64_t size) { return begin >= base && begin - base <= imageSize && size <= imageSize - (begin - base); };
-    const auto* sections = IMAGE_FIRST_SECTION(&nt);
-    for (unsigned i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
-        if (std::strncmp(reinterpret_cast<const char*>(sections[i].Name), ".ehmeta", IMAGE_SIZEOF_SHORT_NAME) != 0) continue;
-        const auto start = base + sections[i].VirtualAddress;
-        if (!contains(start, 4)) Fail(caller, ".ehmeta outside the image");
-        std::uint32_t headerRva;
-        std::memcpy(&headerRva, reinterpret_cast<const void*>(start), sizeof(headerRva));
-        tables = ReadTables(contains, base + headerRva, caller);
-        return true;
-    }
-    return false;
-}
-#endif
 
 }  // namespace EhFrame
 

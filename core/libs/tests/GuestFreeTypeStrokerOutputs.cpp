@@ -1,6 +1,5 @@
 #include "prx/libSceFreeType/include/Api.hpp"
 #include "prx/libSceFreeType/include/GuestObjects.hpp"
-#include "FreeTypeGuestOutputFixture.hpp"
 
 #include FT_STROKER_H
 
@@ -13,11 +12,7 @@
 #include <source_location>
 #include <string>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using namespace FreeType;
 
@@ -30,11 +25,7 @@ static void Require(bool condition, std::source_location location = std::source_
 template <typename TModule, typename TFunction>
 static TFunction Import(TModule module, const char* name, const char* nid, bool patched, bool kernel = false) {
     const std::string symbol = patched ? nid : std::string(name) + (kernel ? "" : "_nid_postfix");
-#ifdef _WIN32
-    auto address = GetProcAddress(module, symbol.c_str());
-#else
     auto address = dlsym(module, symbol.c_str());
-#endif
     Require(address != nullptr);
     return std::bit_cast<TFunction>(address);
 }
@@ -103,61 +94,12 @@ static void CheckWritable(const Pair& pair, int border, bool nullStroker) {
     Require(pair.Query(border, nullStroker, &alias, &alias) == expected && alias == nativeAlias);
 }
 
-#ifdef _WIN32
-static void CheckProtected(const Pair& pair, int border, bool nullStroker, const FreeTypeTest::KernelApi& kernel) {
-    FreeTypeTest::GuestOutput output(kernel);
-    for (const bool hostReadOnly : {false, true}) {
-        for (unsigned mask = 1; mask < 4; ++mask) {
-            for (unsigned protection = 1; protection < 4; ++protection) {
-                if (!(mask & protection)) continue;
-                output.Reset();
-                auto* points = mask & 1 ? output.Record<std::uint32_t>(16) : nullptr;
-                auto* contours = mask & 2 ? output.Record<std::uint32_t>(output.Page + 16) : nullptr;
-                FT_UInt nativePoints = 0, nativeContours = 0;
-                const int nativeError = pair.Reference(border, nullStroker, points ? &nativePoints : nullptr, contours ? &nativeContours : nullptr);
-                const auto before = output.Snapshot();
-                for (unsigned page = 0; page < 2; ++page) {
-                    if (!(protection & (1u << page))) continue;
-                    output.Protect(page, false);
-                    if (!hostReadOnly) output.PermitNativeWrite(page);
-                }
-                Require(pair.Query(border, nullStroker, points, contours) == (nativeError != 0 ? nativeError : FT_Err_Invalid_Argument));
-                output.Unchanged(before);
-                output.Protect(0, true);
-                output.Protect(1, true);
-                Require(pair.Query(border, nullStroker, points, contours) == nativeError);
-                auto expected = before;
-                if (points) std::memcpy(expected.data() + 16, &nativePoints, sizeof(nativePoints));
-                if (contours) std::memcpy(expected.data() + output.Page + 16, &nativeContours, sizeof(nativeContours));
-                output.Unchanged(expected);
-            }
-        }
-        output.Reset();
-        auto* alias = output.Record<std::uint32_t>(16);
-        FT_UInt nativeAlias = 0;
-        const int error = pair.Reference(border, nullStroker, &nativeAlias, &nativeAlias);
-        const auto before = output.Snapshot();
-        output.Protect(0, false);
-        if (!hostReadOnly) output.PermitNativeWrite(0);
-        Require(pair.Query(border, nullStroker, alias, alias) == (error != 0 ? error : FT_Err_Invalid_Argument));
-        output.Unchanged(before);
-        output.Protect(0, true);
-        Require(pair.Query(border, nullStroker, alias, alias) == error && *alias == nativeAlias);
-    }
-}
-#endif
 
 int main(int argc, char** argv) {
     Require(argc == 3);
     const bool patched = std::strcmp(argv[2], "patched") == 0;
     Require(patched || std::strcmp(argv[2], "unpatched") == 0);
-#ifdef _WIN32
-    auto module = LoadLibraryW(std::filesystem::path(argv[1]).c_str());
-    auto kernel = LoadLibraryW((std::filesystem::path(argv[1]).parent_path() / "libkernel.prx").c_str());
-    Require(kernel != nullptr);
-#else
     auto module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-#endif
     Require(module != nullptr);
     Api api{};
     api.initialize = Import<decltype(module), decltype(api.initialize)>(module, "FT_Init_FreeType", "GNsiLzm4SH8", patched);
@@ -170,15 +112,6 @@ int main(int argc, char** argv) {
     api.end = Import<decltype(module), decltype(api.end)>(module, "FT_Stroker_EndSubPath", "pBqh-Uh-gns", patched);
     api.counts = Import<decltype(module), decltype(api.counts)>(module, "FT_Stroker_GetCounts", "rzIWh7FJnmU", patched);
     api.borderCounts = Import<decltype(module), decltype(api.borderCounts)>(module, "FT_Stroker_GetBorderCounts", "LfyUi-LkdCk", patched);
-#ifdef _WIN32
-    FreeTypeTest::KernelApi kernelApi{
-        Import<decltype(kernel), decltype(FreeTypeTest::KernelApi::allocate)>(kernel, "sceKernelAllocateDirectMemory", "rTXw65xmLIA", patched, true),
-        Import<decltype(kernel), decltype(FreeTypeTest::KernelApi::map)>(kernel, "sceKernelMapDirectMemory", "L-Q3LEjIbgA", patched, true),
-        Import<decltype(kernel), decltype(FreeTypeTest::KernelApi::protect)>(kernel, "sceKernelMprotect", "vSMAm3cxYTY", patched, true),
-        Import<decltype(kernel), decltype(FreeTypeTest::KernelApi::unmap)>(kernel, "sceKernelMunmap", "cQke9UuBQOk", patched, true),
-        Import<decltype(kernel), decltype(FreeTypeTest::KernelApi::release)>(kernel, "sceKernelReleaseDirectMemory", "MBuItvba6z8", patched, true)
-    };
-#endif
     GuestLibrary* library = nullptr;
     FT_Library nativeLibrary = nullptr;
     Require(api.initialize(&library) == 0 && FT_Init_FreeType(&nativeLibrary) == 0);
@@ -187,16 +120,9 @@ int main(int argc, char** argv) {
         for (const int border : {-1, 0, 1, 2, -2}) {
             for (const bool nullStroker : {false, true}) {
                 CheckWritable(pair, border, nullStroker);
-#ifdef _WIN32
-                CheckProtected(pair, border, nullStroker, kernelApi);
-#endif
             }
         }
     }
     Require(api.doneLibrary(library) == 0 && FT_Done_FreeType(nativeLibrary) == 0);
-#ifdef _WIN32
-    Require(FreeLibrary(module) && FreeLibrary(kernel));
-#else
     Require(dlclose(module) == 0);
-#endif
 }

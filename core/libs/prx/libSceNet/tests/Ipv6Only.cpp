@@ -139,12 +139,6 @@ static void ExerciseGuestOutputs() {
                 Require(std::all_of(output, output + sizeof(int), [](unsigned char value) { return value == 0xa5; }));
                 continue;
             }
-#ifdef _WIN32
-            std::array<void*, 32> written{};
-            std::size_t count = written.size();
-            Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(view), bytes,
-                written.data(), &count, true));
-#endif
             *error = 1234;
             Require(get(output, length) == 0 && *error == 1234);
             const auto expected = std::min<std::uint32_t>(capacity, sizeof(int));
@@ -154,11 +148,6 @@ static void ExerciseGuestOutputs() {
             Require(std::all_of(output + expected, output + sizeof(int), [](unsigned char value) { return value == 0xa5; }));
             Require(output[-1] == 0xa5 && output[sizeof(int)] == 0xa5);
             Require(reinterpret_cast<unsigned char*>(length)[-1] == 0xa5 && reinterpret_cast<unsigned char*>(length)[sizeof(*length)] == 0xa5);
-#ifdef _WIN32
-            count = written.size();
-            Require(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(view), bytes,
-                written.data(), &count, true) && count != 0);
-#endif
         }
         reset(0);
         Require(get(data + page, length) == 0 && *length == 0 && data[page] == 0xa5);

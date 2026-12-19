@@ -1,11 +1,7 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 
-#if defined(_WIN32)
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <link.h>
-#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -98,26 +94,18 @@ void* OpenModule(const std::string& name) {
     static std::map<std::string, void*> modules;
     auto found = modules.find(name);
     if (found != modules.end()) return found->second;
-#if defined(_WIN32)
-    void* handle = reinterpret_cast<void*>(LoadLibraryA(name.c_str()));
-#else
     void* handle = dlopen(name.c_str(), RTLD_NOW | RTLD_GLOBAL);
-#endif
     modules[name] = handle;
     return handle;
 }
 
 void* Symbol(void* module, const std::string& name) {
-#if defined(_WIN32)
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module), name.c_str()));
-#else
     void* address = dlsym(module, name.c_str());
     link_map* map = nullptr;
     Dl_info info{};
     if (!address || dlinfo(module, RTLD_DI_LINKMAP, &map) != 0 || !map || !dladdr(address, &info)) return address;
     const bool own = info.dli_fbase == reinterpret_cast<void*>(map->l_addr) || (info.dli_fname && map->l_name && std::strcmp(info.dli_fname, map->l_name) == 0);
     return own ? address : nullptr;
-#endif
 }
 
 const std::vector<std::string>& Fallbacks() {
@@ -245,9 +233,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s MODULE_DIRECTORY [--skip ID,...] GOLDEN.tsv...\n", argv[0]);
         return 2;
     }
-#if defined(_WIN32)
-    SetDllDirectoryA(argv[1]);
-#endif
     std::set<std::string> skip;
     int first = 2;
     if (argc > 3 && std::string(argv[2]) == "--skip") {
@@ -338,8 +323,5 @@ int main(int argc, char** argv) {
     }
     std::printf("SUMMARY\tcompared %d\tmismatched %d\tskipped %d\n", compared, mismatched, skipped);
     std::fflush(stdout);
-#if defined(_WIN32)
-    TerminateProcess(GetCurrentProcess(), 0);
-#endif
     std::_Exit(0);
 }

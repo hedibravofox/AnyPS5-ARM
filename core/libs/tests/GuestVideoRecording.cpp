@@ -208,11 +208,7 @@ void WriteTitle(const std::filesystem::path& directory, std::int32_t attribute) 
 
 int RunSelf(const char* program, std::string_view mode, const std::filesystem::path& directory) {
     const std::string arguments = "\"" + std::string(program) + "\" " + std::string(mode) + " \"" + directory.string() + "\"";
-#ifdef _WIN32
-    const std::string command = "\"" + arguments + "\"";
-#else
     const std::string command = arguments;
-#endif
     return std::system(command.c_str());
 }
 

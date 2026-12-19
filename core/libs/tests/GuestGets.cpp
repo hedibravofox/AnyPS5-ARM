@@ -12,11 +12,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 extern "C" {
 extern FileStream* __stdinp_nid_postfix;
@@ -139,15 +135,9 @@ void CheckThreads() {
 
 int main(int argc, char** argv) {
     Require(argc == 3, "expected libc path and scratch file");
-#ifdef _WIN32
-    const auto library = LoadLibraryW(ArgumentPath(argv, 1).c_str());
-    Require(library != nullptr, "load libc");
-    readLine = reinterpret_cast<Gets>(GetProcAddress(library, "gets_nid_postfix"));
-#else
     const auto library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     Require(library != nullptr, "load libc");
     readLine = reinterpret_cast<Gets>(dlsym(library, "gets_nid_postfix"));
-#endif
     Require(readLine != nullptr, "missing gets export");
     CheckBytes();
     CheckLines();

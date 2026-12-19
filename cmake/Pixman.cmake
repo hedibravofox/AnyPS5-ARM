@@ -12,11 +12,7 @@ function(add_bundled_pixman)
     set(PIXMAN_VERSION_MICRO 2)
     configure_file(${pixmanSourceDir}/pixman-version.h.in ${pixmanBinaryDir}/pixman-version.h @ONLY)
 
-    if(WIN32)
-        set(pixmanLongSize 4)
-    else()
-        set(pixmanLongSize 8)
-    endif()
+    set(pixmanLongSize 8)
     file(CONFIGURE OUTPUT ${pixmanBinaryDir}/config.h CONTENT
         "#define PACKAGE \"pixman\"\n#define USE_SSE2 1\n#define USE_SSSE3 1\n#define TLS __thread\n#define TOOLCHAIN_SUPPORTS_ATTRIBUTE_CONSTRUCTOR 1\n#define HAVE_BUILTIN_CLZ 1\n#define SIZEOF_LONG ${pixmanLongSize}\n")
 

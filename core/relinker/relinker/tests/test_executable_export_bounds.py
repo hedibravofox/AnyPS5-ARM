@@ -20,7 +20,7 @@ NOTYPE, OBJECT, FUNC, TLS = 0, 1, 2, 6
 LOCAL, GLOBAL, WEAK = 0, 1, 2
 SHN_ABS = 0xfff1
 SHN_SPECIAL = 0xff01
-TARGETS = {(): "linux", ("--lazy-binding",): "lazy", ("--windows",): "windows", ("--macos",): "macos"}
+TARGETS = {(): "linux", ("--lazy-binding",): "lazy", ("--macos",): "macos"}
 SYMBOL_OFFSET = 0x4900 + 24
 TLS_MEMSZ, TLS_ALIGN = 0x24, 16
 
@@ -124,7 +124,7 @@ def main():
                 expected = [f"FAIL: {message.format(name)} (offset {SYMBOL_OFFSET:#x})"]
                 assert reported == {target: expected for target in TARGETS.values()}, (name, reported)
         absolute_func = image("absolute_func", FUNC, 0x123456789, 8, GLOBAL, SHN_ABS, 0, False)
-        for flags, target in (((), "linux"), (("--windows",), "windows"), (("--macos",), "macos")):
+        for flags, target in (((), "linux"), (("--macos",), "macos")):
             for level in (0, 1, 2):
                 run = f"absolute_func-{target}-filter-{level}"
                 result, output = relink(relinker, directory, run, absolute_func, (*flags, f"unused-filter={level}"))

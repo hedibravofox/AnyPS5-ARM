@@ -1,10 +1,5 @@
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#else
 #include <arpa/inet.h>
 #include <netdb.h>
-#endif
 #include "prx/libScePosixForWebKit/libScePosixForWebKit.hpp"
 #include <array>
 #include <cstdint>
@@ -232,17 +227,10 @@ void Named() {
 
 int main(int argc, char** argv) {
     Require(argc == 2);
-#ifdef _WIN32
-    WSADATA data{};
-    Require(WSAStartup(MAKEWORD(2, 2), &data) == 0);
-#endif
     const std::string mode = argv[1];
     if (mode == "numeric") Numeric();
     else if (mode == "errors") Errors();
     else if (mode == "named") Named();
     else Require(false);
-#ifdef _WIN32
-    WSACleanup();
-#endif
     std::puts("FreeBSD resolver service checks passed");
 }

@@ -86,17 +86,10 @@ inline bool HasData(const std::filesystem::path& folder) {
 
 inline std::vector<std::filesystem::path> ConfiguredFolders() {
     std::vector<std::filesystem::path> folders;
-#ifdef _WIN32
-    const wchar_t* value = _wgetenv(L"ANYPS5_ADDCONT_DIRS");
-    if (value == nullptr) return folders;
-    const std::wstring text(value);
-    constexpr wchar_t separator = L';';
-#else
     const char* value = std::getenv("ANYPS5_ADDCONT_DIRS");
     if (value == nullptr) return folders;
     const std::string text(value);
     constexpr char separator = ':';
-#endif
     std::size_t start = 0;
     while (start <= text.size()) {
         const auto end = std::min(text.find(separator, start), text.size());

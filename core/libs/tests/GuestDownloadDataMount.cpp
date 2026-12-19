@@ -46,11 +46,7 @@ int main(int argc, char** argv) {
     if (mode == "sfo") {
         std::filesystem::create_directories("app0/sce_sys");
         WriteParamSfo("app0/sce_sys/param.sfo");
-#ifdef _WIN32
-        const std::string command = "\"\"" + std::string(argv[0]) + "\" sfo-child\"";
-#else
         const std::string command = "\"" + std::string(argv[0]) + "\" sfo-child";
-#endif
         const int status = std::system(command.c_str());
         std::filesystem::remove_all("app0");
         Require(status == 0);

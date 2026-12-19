@@ -8,11 +8,7 @@
 #include <cstdlib>
 #include <source_location>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <time.h>
-#endif
 
 namespace {
 
@@ -31,18 +27,9 @@ void APS5_VABI Release(void*, void* pointer) {
 }
 
 std::uint64_t ThreadCpuNanos() {
-#ifdef _WIN32
-    FILETIME creation{}, exit{}, kernel{}, user{};
-    Require(GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user) != 0);
-    const auto ticks = [](FILETIME value) {
-        return (static_cast<std::uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
-    };
-    return (ticks(kernel) + ticks(user)) * 100ULL;
-#else
     timespec value{};
     Require(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value) == 0);
     return static_cast<std::uint64_t>(value.tv_sec) * 1000000000ULL + static_cast<std::uint64_t>(value.tv_nsec);
-#endif
 }
 
 void RequireCpuBudget(std::uint64_t cpuNanos, std::uint64_t wallNanos) {

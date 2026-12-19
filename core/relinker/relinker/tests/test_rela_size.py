@@ -37,19 +37,17 @@ def main():
                 struct.pack_into("<QQq", image, 0x718, 0x308, 8, 0x210)
                 source = work / f"{tag:x}-{size}.elf"
                 source.write_bytes(image)
-                for mode in ([], ["--windows"]):
-                    output = source.with_suffix(".exe" if mode else ".out")
-                    result = subprocess.run([str(relinker), "--skip-sce-module", *mode, str(source), str(output)],
-                                            capture_output=True, text=True, timeout=20)
-                    if size % 24 != 0:
-                        valid = result.returncode == 2 and "Invalid DT_RELASZ value" in result.stderr and not output.exists()
-                    else:
-                        magic = b"MZ" if mode else b"\x7fELF"
-                        valid = result.returncode == 0 and output.exists() and output.read_bytes().startswith(magic)
-                        if valid and not mode:
-                            valid = output_tags(output).get(8, 0) == size
-                    if not valid:
-                        failures.append((tag, size, mode, result.returncode, result.stdout, result.stderr))
+                output = source.with_suffix(".out")
+                result = subprocess.run([str(relinker), "--skip-sce-module", str(source), str(output)],
+                                        capture_output=True, text=True, timeout=20)
+                if size % 24 != 0:
+                    valid = result.returncode == 2 and "Invalid DT_RELASZ value" in result.stderr and not output.exists()
+                else:
+                    valid = result.returncode == 0 and output.exists() and output.read_bytes().startswith(b"\x7fELF")
+                    if valid:
+                        valid = output_tags(output).get(8, 0) == size
+                if not valid:
+                    failures.append((tag, size, result.returncode, result.stdout, result.stderr))
 
         def verify_failure(name, image, expected_error, options=("unused-filter=1",)):
             source = work / f"{name}.elf"
@@ -91,7 +89,7 @@ def main():
                                     capture_output=True, text=True, timeout=20)
             return result, output
 
-        targets = ([], ["--lazy-binding"], ["--windows"], ["--macos"])
+        targets = ([], ["--lazy-binding"], ["--macos"])
         for name, tag, slot, first, second in (("DT_RELASZ", 8, 0x450, 0, 24), ("DT_RELASZ", 8, 0x450, 24, 0),
                                                ("DT_OS_RELASZ", 0x61000031, 0x450, 0, 24),
                                                ("DT_STRTAB", 5, 0x400, 0x600, 0x700)):
@@ -105,7 +103,7 @@ def main():
                 if result.returncode != 2 or lines != [f"FAIL: Conflicting duplicate {name} tags"] or output.exists():
                     failures.append((case, result.returncode, result.stdout, result.stderr))
 
-        magics = (b"\x7fELF", b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe")
+        magics = (b"\x7fELF", b"\x7fELF", b"\xcf\xfa\xed\xfe")
         for name, entries in (("same-relasz", ((8, 24),)), ("same-flags", ((30, 8), (30, 8))),
                               ("same-debug", ((21, 0), (21, 0)))):
             same = with_entries(fixture(), *entries)
@@ -118,7 +116,7 @@ def main():
                     failures.append((name, options, result.returncode, result.stdout, result.stderr))
 
         init = with_entries(fixture(), (12, 0x200), (12, 0x210))
-        for index, options in enumerate((["--windows"], ["--macos"])):
+        for index, options in enumerate((["--macos"],)):
             result, output = relink(f"conflicting-init-{index}", init, options)
             lines = [line for line in result.stderr.splitlines() if line.startswith("FAIL: ")]
             if (result.returncode != 2 or output.exists()

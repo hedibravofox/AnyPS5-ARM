@@ -26,15 +26,9 @@
 #include <unordered_map>
 #include <vector>
 
-#ifdef _WIN32
-#include "prx/libc/include/WindowsDescriptor.hpp"
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -102,19 +96,11 @@ KernelEqueueRef FindKqueue(int descriptor) {
 }
 
 int ReserveDescriptor() {
-#ifdef _WIN32
-    return ::_open("NUL", _O_RDONLY | _O_BINARY);
-#else
     return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-#endif
 }
 
 void ReleaseDescriptor(int descriptor) {
-#ifdef _WIN32
-    ::_close(descriptor);
-#else
     ::close(descriptor);
-#endif
 }
 
 std::optional<std::uint64_t> TimerPeriodNanos(std::int64_t data, std::uint32_t fflags) {
@@ -169,13 +155,8 @@ bool MeasuredProcdescDescriptor(int descriptor) {
     if (File::IsArchivedFile(descriptor) || File::DirectoryDescriptorPath(descriptor)) {
         return true;
     }
-#ifdef _WIN32
-    const DWORD type = ::GetFileType(WindowsDescriptorHandle_nid_no_patch(descriptor));
-    return type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE;
-#else
     struct stat status{};
     return ::fstat(descriptor, &status) == 0 && (S_ISREG(status.st_mode) || S_ISDIR(status.st_mode) || S_ISFIFO(status.st_mode) || S_ISSOCK(status.st_mode));
-#endif
 }
 
 std::int64_t DescriptorLowWater(const KernelEvent& change) {

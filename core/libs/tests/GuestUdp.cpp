@@ -13,13 +13,8 @@
 #include <thread>
 #include <chrono>
 #include <source_location>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 // The failing line goes to stderr: on macOS a check can fail where Linux and Windows pass.
 static void Require(bool value, std::source_location location = std::source_location::current()) {
@@ -572,39 +567,22 @@ static void CheckTcpStreamNoTimestamps() {
 class GuardedPage {
 public:
     GuardedPage() {
-#ifdef _WIN32
-        memory = static_cast<char*>(VirtualAlloc(nullptr, 3 * Size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(memory != nullptr);
-        DWORD previous = 0;
-        Require(VirtualProtect(memory + Size, Size, PAGE_NOACCESS, &previous) != 0);
-        Require(VirtualProtect(memory + 2 * Size, Size, PAGE_READONLY, &previous) != 0);
-#else
         memory = static_cast<char*>(mmap(nullptr, 4 * Size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED);
         Require(mprotect(memory + Size, Size, PROT_NONE) == 0);
         Require(mprotect(memory + 2 * Size, Size, PROT_READ) == 0);
         Require(mprotect(memory + 3 * Size, Size, PROT_WRITE) == 0);
-#endif
     }
     ~GuardedPage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, 4 * Size);
-#endif
     }
     char* Readable() const { return memory; }
     char* Unreadable() const { return memory + Size; }
     char* Crossing() const { return memory + Size - 4; }
     char* ReadOnly() const { return memory + 2 * Size; }
     char* LastWritable() const { return memory + Size - 1; }
-#ifdef _WIN32
-    char* WriteOnly() const { return nullptr; }
-    void Reveal() const {}
-#else
     char* WriteOnly() const { return memory + 3 * Size; }
     void Reveal() const { Require(mprotect(memory + 3 * Size, Size, PROT_READ | PROT_WRITE) == 0); }
-#endif
 
 private:
     static constexpr std::size_t Size = 0x10000;

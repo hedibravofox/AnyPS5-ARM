@@ -1,9 +1,4 @@
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#else
 #include <sys/socket.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -39,11 +34,7 @@ static void CheckKeepalive() {
                     std::uintptr_t native = 0;
                     Require(KernelFindSocketNative_nid_no_patch(socket, &owner, &native));
                     int enabled = 0;
-#ifdef _WIN32
-                    int length = sizeof(enabled);
-#else
                     socklen_t length = sizeof(enabled);
-#endif
                     Require(::getsockopt(native, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<char*>(&enabled), &length) == 0);
                     Require((enabled != 0) == (setting != 0));
                 }

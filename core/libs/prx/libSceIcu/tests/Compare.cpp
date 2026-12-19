@@ -8,18 +8,8 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -131,31 +121,17 @@ void RequireThrows(TCall call, std::source_location location = std::source_locat
 }
 
 char16_t* GuardedPage(std::size_t& pageSize) {
-#ifdef _WIN32
-    SYSTEM_INFO info {};
-    GetSystemInfo(&info);
-    pageSize = info.dwPageSize;
-    auto* base = static_cast<char*>(VirtualAlloc(nullptr, pageSize * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(base != nullptr);
-    DWORD previous {};
-    Require(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0);
-#else
     pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mapped = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* base = static_cast<char*>(mapped);
     Require(mprotect(base + pageSize, pageSize, PROT_NONE) == 0);
-#endif
     return reinterpret_cast<char16_t*>(base + pageSize);
 }
 
 void ReleasePage(char16_t* end, std::size_t pageSize) {
     auto* base = reinterpret_cast<char*>(end) - pageSize;
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, pageSize * 2);
-#endif
 }
 
 void GuestStrings() {

@@ -82,24 +82,14 @@ class LibraryPublicationTests(unittest.TestCase):
             for name in ("copyright", "SOURCE.txt"):
                 (ffmpeg_notices / name).write_bytes(name.encode())
             (build / "release-ffmpeg-notices.txt").write_text(ffmpeg_notices.as_posix() + "\n", encoding="utf-8")
-            runtime = root / "compiler"
-            runtime.mkdir()
-            for name in ("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"):
-                (runtime / name).write_bytes(b"compiler runtime")
-            for name in ("mimalloc.dll", "mimalloc-redirect.dll", "libmimalloc.so"):
+            for name in ("libmimalloc.so",):
                 (libraries / name).write_bytes(b"allocator runtime")
-            (build / "CMakeCache.txt").write_text("CMAKE_CXX_COMPILER:FILEPATH=" + (runtime / "g++.exe").as_posix() + "\n", encoding="utf-8")
-            (build / "core/libs/release-implibs.txt").write_text(
-                "".join(name + "=" + (libraries / "implib" / (name + ".dll.a")).as_posix() + "\n" for name in modules),
-                encoding="utf-8",
-            )
-            for name in ("relinker", "relinker.exe"):
-                path = build / "core/relinker" / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b"relinker")
+            path = build / "core/relinker" / "relinker"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"relinker")
             archives = {}
             with patch.object(package_release, "ROOT", source):
-                for platform in ("windows", "linux"):
+                for platform in ("linux",):
                     package_release.package(platform, build, output, "v1")
                     archive = output / f"prx-{platform}-v1.zip"
                     archives[platform] = archive.read_bytes()
@@ -116,8 +106,7 @@ class LibraryPublicationTests(unittest.TestCase):
                         self.assertEqual(packaged.read("libs/licenses/mimalloc.txt"), b"allocator license")
                         for name in ("copyright", "SOURCE.txt"):
                             self.assertEqual(packaged.read("libs/licenses/ffmpeg/" + name), name.encode())
-                        if platform == "windows":
-                            self.assertEqual(packaged.read("libs/libstdc++-6.dll"), b"compiler runtime")
+            archives["windows"] = archives["linux"]
             self.publish(archives["windows"], archives["linux"])
             manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
             self.assertEqual(manifest["tag"], "v1")

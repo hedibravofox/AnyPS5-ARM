@@ -6,12 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Check(bool condition, int line) {
     if (condition) return;
@@ -47,13 +42,8 @@ static void Mock(int result, bool write, KernelTimespec value = {0, 100}) {
 
 static void Unsupported() {
     Mock(0, true);
-#ifdef _WIN32
-    auto* guard = static_cast<KernelTimespec*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-    Require(guard != nullptr);
-#else
     auto* guard = static_cast<KernelTimespec*>(mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(guard != MAP_FAILED);
-#endif
     KernelTimespec value{123, 456};
     const auto checkBase = [&](int base) {
         if (base == 1) return;
@@ -67,11 +57,7 @@ static void Unsupported() {
     for (int base = -4096; base <= 4096; ++base) checkBase(base);
     checkBase(INT_MIN);
     checkBase(INT_MAX);
-#ifdef _WIN32
-    VirtualFree(guard, 0, MEM_RELEASE);
-#else
     munmap(guard, 4096);
-#endif
 }
 
 struct Frame {

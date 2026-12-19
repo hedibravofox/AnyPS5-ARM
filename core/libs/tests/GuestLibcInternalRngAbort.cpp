@@ -4,10 +4,8 @@
 #include <cstring>
 #include <csignal>
 #include <exception>
-#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -17,7 +15,6 @@ void Require(bool condition, const char* message) {
     std::abort();
 }
 
-#ifndef _WIN32
 void RequireAbort(const char* message, const char* expected) {
     int pipeEnds[2];
     Require(pipe(pipeEnds) == 0, "pipe");
@@ -38,7 +35,6 @@ void RequireAbort(const char* message, const char* expected) {
     Require(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "aborts");
     Require(std::strncmp(output, expected, std::strlen(expected)) == 0, "writes the message and a newline to stderr");
 }
-#endif
 
 }
 
@@ -50,10 +46,8 @@ int main() {
         threw = true;
     }
     Require(threw, "a null message throws");
-#ifndef _WIN32
     RequireAbort("invalid random engine argument", "invalid random engine argument\n");
     RequireAbort("", "\n");
-#endif
     std::puts("_Rng_abort tests passed");
     return 0;
 }

@@ -8,11 +8,7 @@
 #include <cstring>
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    if (_putenv_s("ANYPS5_LANGUAGE", "") != 0) return 2;
-#else
     if (::unsetenv("ANYPS5_LANGUAGE") != 0) return 2;
-#endif
     static std::array<std::byte, 64> process{};
     constexpr std::uint32_t sdkVersion = 0x09000000u;
     std::memcpy(process.data() + 16, &sdkVersion, sizeof(sdkVersion));

@@ -8,11 +8,7 @@
 #include <string>
 #include <cerrno>
 #include <cstdint>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 using NKWebKit::WebCoreAbi::ResourceError;
 using NKWebKit::WebCoreAbi::ResourceErrorType;
@@ -114,23 +110,10 @@ void TestInternalError() {
 
     unsigned char implBefore[sizeof(StringImpl)];
     std::memcpy(implBefore, &urlImpl, sizeof(StringImpl));
-#ifdef _WIN32
-    void* readOnlyPage = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* readOnlyPage = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-#endif
-#ifdef _WIN32
-    Require(readOnlyPage != nullptr);
-#else
     Require(readOnlyPage != MAP_FAILED);
-#endif
     std::memcpy(readOnlyPage, &urlImpl, sizeof(StringImpl));
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(readOnlyPage, 4096, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(readOnlyPage, 4096, PROT_READ) == 0);
-#endif
     URL readOnlyImplGuest{};
     readOnlyImplGuest.impl = static_cast<StringImpl*>(readOnlyPage);
     threw = false;
@@ -144,11 +127,7 @@ void TestInternalError() {
     std::memcpy(implAfter, readOnlyPage, sizeof(StringImpl));
     Require(std::memcmp(implBefore, implAfter, sizeof(StringImpl)) == 0);
     Require(urlImpl.refCount == 0x40000006);
-#ifdef _WIN32
-    Require(VirtualFree(readOnlyPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(readOnlyPage, 4096) == 0);
-#endif
 
     for (ResourceError* error : {&first, &second, &withoutURL}) {
         NKWebKit::WtfAbi::Release(error->domain);

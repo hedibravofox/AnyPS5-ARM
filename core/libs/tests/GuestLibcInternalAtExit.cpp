@@ -11,13 +11,9 @@
 #include <filesystem>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -98,11 +94,7 @@ void APS5_VABI QuickFirst() {
 }
 
 std::filesystem::path OwnExecutable() {
-#ifdef _WIN32
-    std::wstring executable(32768, L'\0');
-    executable.resize(GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size())));
-    return executable;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
@@ -114,19 +106,6 @@ std::filesystem::path OwnExecutable() {
 }
 
 int RunChild(const std::filesystem::path& self, const char* mode) {
-#ifdef _WIN32
-    std::wstring commandLine = L"\"" + self.wstring() + L"\" " + std::wstring(mode, mode + std::strlen(mode));
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    Require(CreateProcessW(self.c_str(), commandLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process) != 0);
-    WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD code = 1;
-    GetExitCodeProcess(process.hProcess, &code);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    return static_cast<int>(code);
-#else
     const pid_t child = fork();
     Require(child >= 0);
     if (child == 0) {
@@ -136,7 +115,6 @@ int RunChild(const std::filesystem::path& self, const char* mode) {
     int status = 0;
     Require(waitpid(child, &status, 0) == child);
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-#endif
 }
 
 } // namespace
@@ -188,11 +166,7 @@ int main(int argc, char** argv) {
     _sceLibcInternalThreadDtors_nid_postfix();
     Require(isolationCalls == std::vector<int>{200, 100});
 
-#ifdef _WIN32
-    testModule = reinterpret_cast<void*>(GetModuleHandleW(nullptr));
-#else
     testModule = dlopen(nullptr, RTLD_NOW);
-#endif
     Require(testModule != nullptr);
 
     int firstObject = 1;

@@ -15,12 +15,8 @@
 #include <fstream>
 #include <functional>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -46,12 +42,7 @@ static void ObserveRead(std::uintptr_t address, std::size_t bytes) {
 }
 
 static void Protect(void* address, std::size_t size, bool readable) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(address, size, readable ? PAGE_READONLY : PAGE_NOACCESS, &previous) != 0);
-#else
     Require(::mprotect(address, size, readable ? PROT_READ : PROT_NONE) == 0);
-#endif
 }
 
 int main(int argc, char** argv) {
@@ -67,17 +58,9 @@ int main(int argc, char** argv) {
         {"sceKernelPreadv", false, true, false, [](int fd, const KernelIovec* iov, int count) { return sceKernelPreadv(fd, iov, count, 1); }},
         {"sceKernelPwritev", false, true, true, [](int fd, const KernelIovec* iov, int count) { return sceKernelPwritev(fd, iov, count, 1); }},
     }};
-#ifdef _WIN32
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const std::size_t page = system.dwPageSize;
-    auto* memory = static_cast<char*>(VirtualAlloc(nullptr, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(memory != nullptr);
-#else
     const auto page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
     auto* memory = static_cast<char*>(::mmap(nullptr, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(memory != MAP_FAILED);
-#endif
     std::array<char, 2> bytes{'A', 'B'};
     const std::array<KernelIovec, 2> vectors{{{bytes.data(), 1}, {bytes.data() + 1, 1}}};
     std::memcpy(memory, vectors.data(), sizeof(vectors));
@@ -148,9 +131,5 @@ int main(int argc, char** argv) {
         bytes = {'A', 'B'};
     }
     Require(std::filesystem::remove(path));
-#ifdef _WIN32
-    Require(VirtualFree(memory, 0, MEM_RELEASE) != 0);
-#else
     Require(::munmap(memory, page * 2) == 0);
-#endif
 }

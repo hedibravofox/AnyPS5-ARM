@@ -8,11 +8,7 @@
 #include <cstdlib>
 #include <source_location>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -46,19 +42,10 @@ int main() {
     const auto blockEnd = freeBlock + static_cast<int64_t>(block);
     Require(sceKernelReleaseDirectMemory(phys, block) == 0);
     Require(sceKernelMemoryPoolExpand(freeBlock, blockEnd, block, block, badOutput) == SCE_KERNEL_ERROR_EFAULT);
-#ifdef _WIN32
-    void* const readOnlyPage = VirtualAlloc(nullptr, page, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY);
-    Require(readOnlyPage != nullptr);
-#else
     void* const readOnlyPage = mmap(nullptr, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(readOnlyPage != MAP_FAILED);
-#endif
     Require(sceKernelMemoryPoolExpand(freeBlock, blockEnd, block, block, static_cast<int64_t*>(readOnlyPage)) == SCE_KERNEL_ERROR_EFAULT);
-#ifdef _WIN32
-    Require(VirtualFree(readOnlyPage, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(readOnlyPage, page) == 0);
-#endif
     KernelMemoryPoolBlockStats stats{};
     Require(sceKernelMemoryPoolGetBlockStats(&stats, sizeof(stats)) == 0);
     Require(stats.available_flushed_blocks == 0 && stats.allocated_flushed_blocks == 0);

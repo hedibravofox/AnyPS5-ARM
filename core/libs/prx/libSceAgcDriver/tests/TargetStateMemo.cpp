@@ -16,14 +16,7 @@
 #include "Recompiler.hpp"
 #include "Cover_vert_spv.h"
 #include "Cover_frag_spv.h"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -728,15 +721,10 @@ void cmaskClear(AgcDriver::VulkanDevice& device) {
 
 std::byte* allocateWatched(std::size_t bytes) {
     constexpr std::size_t block = 65536;
-#ifdef _WIN32
-    void* memory = GuestArena::GuestArenaAllocate_nid_postfix(bytes, block);
-    GuestArena::GuestArenaCommit_nid_postfix(memory, bytes, PAGE_READWRITE, bytes);
-#else
     void* raw = mmap(nullptr, bytes + block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(raw != MAP_FAILED, "cannot map a watched block");
     void* memory = reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(raw) + block - 1) & ~static_cast<std::uintptr_t>(block - 1));
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory, bytes);
-#endif
     GuestAllocations::Mutation().Add(memory, bytes, true, true, true);
     return static_cast<std::byte*>(memory);
 }
@@ -1169,59 +1157,6 @@ void colorMemoResidentEviction(AgcDriver::VulkanDevice& device) {
 }
 
 void depthFallbackInvalidatesColor(AgcDriver::VulkanDevice& device) {
-#ifdef _WIN32
-    std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
-    auto* block = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(PlaneBytes, PlaneBytes));
-    const auto section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE | SEC_RESERVE, 0, PlaneBytes, nullptr);
-    Require(section != nullptr, "cannot allocate shared color backing");
-    GuestArena::GuestArenaMap_nid_postfix(block, PlaneBytes, section, 0, PAGE_READWRITE);
-    GuestAllocations::Mutation().Add(block, PlaneBytes, true, true, true);
-    auto* alias = GuestArena::GuestArenaMapAlias_nid_postfix(address(block), PlaneBytes);
-    Require(alias != nullptr, "cannot alias color memory for the depth fallback");
-    GuestAllocations::Mutation().Add(alias, PlaneBytes, true, true, true);
-    auto color = colorTarget();
-    color.address = color.surfaceAddress = address(block);
-    auto depth = depthTarget(false);
-    depth.htileAddress = address(alias);
-    const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
-    AgcDriver::GuestMemory::Write(address(alias), std::vector<std::byte>(PlaneBytes, std::byte{0xff}));
-    static_cast<void>(DepthSurfaceView(context, depth, false));
-    AgcDriver::GuestMemory::Write(address(alias), std::vector<std::byte>(PlaneBytes, std::byte{0}));
-    AgcDriver::GuestMemory::BumpCollectEpoch();
-    arm(device, color, {.prepareOnly = true});
-    Require(!DepthTargetOverlaps(depth, color.address, color.bytes), "the alias negative control overlaps virtually");
-    const auto resident = StorageTexture::FindLive(color.address, color.bytes);
-    Require(resident != nullptr, "no color resident before depth fallback");
-    const auto proof = AgcDriver::GuestMemory::ProofSerial();
-    mustLookUp(device, color, {.depth = depth, .compare = VK_COMPARE_OP_ALWAYS, .prepareOnly = true}, "a depth-path write through an alias retained stale color candidates");
-    Require(AgcDriver::GuestMemory::ProofSerial() != proof, "the depth fallback did not store through its HTILE alias");
-    std::uint32_t expanded = 0;
-    std::memcpy(&expanded, block, sizeof(expanded));
-    Require(expanded == 0xfffc000fu, "the depth fallback did not expand its aliased HTILE");
-    const auto current = StorageTexture::FindLive(color.address, color.bytes);
-    Require(current != nullptr && current->RefreshObligation() == nullptr, "the color lookup did not reconcile the depth-path write");
-    current->MarkDirty();
-    StorageTexture::FlushPending(color.address, color.bytes, nullptr, "test depth fallback alias");
-    device.WaitIdle();
-    const ColorTargetLayout layout(Width, Height, color.tileMode, color.elementBytes);
-    for (std::uint32_t y = 0; y < Height; ++y) {
-        for (std::uint32_t x = 0; x < Width; ++x) {
-            const auto offset = layout.Offset(x, y);
-            std::uint32_t stored = 0;
-            std::memcpy(&stored, block + offset, sizeof(stored));
-            Require(stored == (offset < HtileBytes ? 0xfffc000fu : 0u), "the reconciled color image lost the aliased depth write on readback");
-        }
-    }
-    ClearDepthSurfaces(context.device);
-    ClearCachedTextures(context.device);
-    GuestAllocations::Mutation().Remove(alias);
-    GuestArena::GuestArenaUnmapAlias_nid_postfix(alias);
-    GuestAllocations::Mutation().Remove(block);
-    GuestArena::GuestArenaReset_nid_postfix(block, PlaneBytes);
-    GuestArena::GuestArenaRelease_nid_postfix(block, PlaneBytes);
-    GuestArena::GuestArenaForgetSection_nid_postfix(section);
-    CloseHandle(section);
-#else
     const auto color = colorTarget();
     reset(device, color);
     arm(device, color, {.prepareOnly = true});
@@ -1229,7 +1164,6 @@ void depthFallbackInvalidatesColor(AgcDriver::VulkanDevice& device) {
     ClearDepthSurfaces(device.Device());
     arm(device, color, {.prepareOnly = true});
     mustLookUp(device, color, {.depth = depth, .prepareOnly = true}, "depth surface creation did not invalidate color candidates");
-#endif
 }
 
 struct HeldOutsideTheWatch {
@@ -1257,12 +1191,7 @@ void validRefreshBaselines(AgcDriver::VulkanDevice& device) {
     AgcDriver::GuestMemory::BumpCollectEpoch();
     Require(resident->RefreshObligation() != nullptr, "a valid saved baseline missed changed guest bytes");
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(device);
-#ifdef _WIN32
-    const std::pair<std::uint64_t, std::uint64_t> range{color.address, color.address + color.bytes};
-    AgcDriver::GuestMemory::Rewatch(std::span(&range, 1));
-#else
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory, color.bytes);
-#endif
     Require(AgcDriver::GuestMemory::Watched(color.address, color.bytes) && HostImportFor(context, color.address, color.bytes) != nullptr, "the baseline fixture cannot directly upload watched bytes");
     resident->Refresh();
     Require(resident->GuestCopyCapacity() == 0, "a direct upload of watched bytes kept a guest-byte copy no unit vouches for");
@@ -1285,12 +1214,7 @@ void heldBaselineUnits(AgcDriver::VulkanDevice& device) {
     device.WaitIdle();
     const auto resident = StorageTexture::FindLive(color.address, 2 * PlaneBytes);
     Require(resident != nullptr && resident->GuestCopyCapacity() != 0, "the two-layer baseline fixture has no saved bytes");
-#ifdef _WIN32
-    const std::pair<std::uint64_t, std::uint64_t> range{color.address, color.address + 2 * PlaneBytes};
-    AgcDriver::GuestMemory::Rewatch(std::span(&range, 1));
-#else
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory, 2 * PlaneBytes);
-#endif
     resident->MarkUnitsWritten({true, false});
     StorageTexture::FlushPending(color.address, PlaneBytes, nullptr, "test");
     device.WaitIdle();
@@ -1844,12 +1768,7 @@ const std::array<std::pair<const char*, void (*)(AgcDriver::VulkanDevice&)>, 34>
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        Require(_putenv_s("APS5_TEXTURE_CACHE_MIB", "16") == 0, "cannot set the test cache budget");
-        Require(_putenv_s("APS5_NO_REWATCH_UNDER_IMAGES", "1") == 0, "cannot keep settled imports under live images outside the write watch");
-#else
         Require(setenv("APS5_TEXTURE_CACHE_MIB", "16", 1) == 0, "cannot set the test cache budget");
-#endif
         std::unique_ptr<AgcDriver::VulkanDevice> device;
         try {
             device = std::make_unique<AgcDriver::VulkanDevice>();

@@ -8,12 +8,8 @@
 #include <memory>
 #include <new>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -110,18 +106,6 @@ void Check(const Method& method, void* first, void* capacity, void* last) {
 class ProtectedElements {
 public:
     ProtectedElements() {
-#ifdef _WIN32
-        size = 4096;
-        memory = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(memory != nullptr, "cannot allocate element page");
-        std::memset(memory, 0, size);
-        DWORD previous = 0;
-        if (!VirtualProtect(memory, size, PAGE_NOACCESS, &previous)) {
-            VirtualFree(memory, 0, MEM_RELEASE);
-            memory = nullptr;
-            throw std::runtime_error("cannot protect element page");
-        }
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "cannot get page size");
         size = static_cast<std::size_t>(pageSize);
@@ -133,15 +117,10 @@ public:
             memory = nullptr;
             throw std::runtime_error("cannot protect element page");
         }
-#endif
     }
 
     ~ProtectedElements() {
-#ifdef _WIN32
-        if (memory != nullptr) VirtualFree(memory, 0, MEM_RELEASE);
-#else
         if (memory != nullptr) munmap(memory, size);
-#endif
     }
 
     void* Data() const { return memory; }
@@ -230,9 +209,7 @@ void CheckHandleIdentity() {
     std::memcpy(bytes + 0x38, &data, sizeof(data));
     std::memcpy(bytes + 0x40, &count, sizeof(count));
     auto callback = donor.deleter;
-#ifndef _WIN32
     callback = &std::free;
-#endif
     IntrusivePtr borrowed{body.get(), callback, bytes + 72}, copied{};
     Require(reinterpret_cast<std::uintptr_t>(borrowed.object) <= reinterpret_cast<std::uintptr_t>(borrowed.libContext) &&
             reinterpret_cast<std::uintptr_t>(borrowed.libContext) <= reinterpret_cast<std::uintptr_t>(borrowed.deleter), "borrowed fixture lacks ambiguous pointer order");

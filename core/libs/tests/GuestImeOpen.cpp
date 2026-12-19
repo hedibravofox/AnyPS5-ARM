@@ -12,15 +12,8 @@
 #include <exception>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -300,15 +293,6 @@ struct GuardedTextPages {
     std::size_t pageSize = 0;
 
     GuardedTextPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        Require(base != nullptr, "guarded VirtualAlloc failed");
-        DWORD previous = 0;
-        Require(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &previous) != 0, "guarded VirtualProtect failed");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Require(page > 0, "sysconf page size failed");
         pageSize = static_cast<std::size_t>(page);
@@ -316,16 +300,11 @@ struct GuardedTextPages {
         Require(mapping != MAP_FAILED, "guarded mmap failed");
         base = static_cast<std::uint8_t*>(mapping);
         Require(mprotect(base + pageSize, pageSize, PROT_NONE) == 0, "guarded mprotect failed");
-#endif
     }
 
     ~GuardedTextPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 2);
-#endif
     }
 
     char16_t* AtEnd(std::size_t unitsBeforeBoundary) const {

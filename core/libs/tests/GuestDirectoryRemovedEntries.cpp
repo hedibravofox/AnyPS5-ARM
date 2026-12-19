@@ -15,9 +15,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -64,22 +61,6 @@ int main() {
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     Require(std::filesystem::create_directory(root));
     std::vector<char> buffer(1 << 16);
-#ifdef _WIN32
-    const auto pending = root / "pending.txt";
-    std::ofstream(pending) << "pending";
-    const auto handle = CreateFileW(pending.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, 0, nullptr);
-    Require(handle != INVALID_HANDLE_VALUE);
-    FILE_DISPOSITION_INFO disposition{TRUE};
-    Require(SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition)) != 0);
-    FileStat status{};
-    Require(sceKernelStat(pending.string().c_str(), &status) == static_cast<int>(0x80020002u));
-    Require(lstat_nid_postfix(pending.string().c_str(), &status) == -1 && *__error_nid_postfix() == 2);
-    const int pendingDirectory = OpenDirectory(root);
-    Require(ReadAll(pendingDirectory, buffer) == std::set<std::string>({".", ".."}));
-    Require(sceKernelClose(pendingDirectory) == 0);
-    Require(CloseHandle(handle) != 0 && !std::filesystem::exists(pending));
-#endif
     unsigned partialListings = 0;
     for (unsigned round = 0; round < Rounds; ++round) {
         for (unsigned index = 0; index < Kept; ++index) std::ofstream(root / Name("kept-", round, index)) << "kept";

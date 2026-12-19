@@ -4,9 +4,7 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -23,18 +21,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -385,34 +373,17 @@ void HostWriteHook(std::uintptr_t address, std::size_t bytes) {
 class MappedPage {
 public:
     MappedPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Require(data != nullptr);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0);
         bytes = static_cast<std::size_t>(pageSize);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(data != MAP_FAILED);
-#endif
     }
     ~MappedPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Require(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0);
-#else
         Require(mprotect(data, bytes, PROT_READ) == 0);
-#endif
     }
     void* Data() const { return data; }
     std::size_t Size() const { return bytes; }
@@ -484,7 +455,6 @@ void HostWriteGuards() {
         Release(replaced);
     }
 
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         MappedPage watchedObjPage;
         auto* watchedObj = static_cast<String*>(watchedObjPage.Data());
@@ -513,7 +483,6 @@ void HostWriteGuards() {
         }
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(watchedObjPage.Data(), watchedObjPage.Size());
     }
-#endif
     Require(allocations.empty());
 }
 

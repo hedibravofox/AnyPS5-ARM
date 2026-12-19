@@ -11,11 +11,7 @@
 #include <cstring>
 #include <source_location>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static void Require(bool condition, std::source_location location = std::source_location::current()) {
     if (!condition) {
@@ -29,13 +25,7 @@ using MapSystemFlexible = int32_t (APS5_VABI*)(void**, std::size_t, int, int, co
 static MapSystemFlexible mapSystemFlexible = nullptr;
 
 static MapSystemFlexible Resolve() {
-#ifdef _WIN32
-    const HMODULE module = GetModuleHandleA("libkernel.prx");
-    Require(module != nullptr);
-    auto* symbol = reinterpret_cast<void*>(GetProcAddress(module, "sceKernelMapNamedSystemFlexibleMemory"));
-#else
     auto* symbol = dlsym(RTLD_DEFAULT, "sceKernelMapNamedSystemFlexibleMemory");
-#endif
     if (!symbol) {
         std::fprintf(stderr, "sceKernelMapNamedSystemFlexibleMemory is not exported by libkernel\n");
         std::abort();

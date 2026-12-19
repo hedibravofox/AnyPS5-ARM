@@ -10,9 +10,7 @@
 #include <string>
 #include <type_traits>
 
-#ifdef _WIN32
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
@@ -71,7 +69,7 @@ void Raise(const char* role) {
     LogOnce(role, "user-interactive QoS");
 }
 
-#elif !defined(_WIN32)
+#else
 
 struct DBusConnection;
 struct DBusMessage;
@@ -295,16 +293,6 @@ void Raise(const char* role) {
         throw std::runtime_error(std::string("APS5_THREAD_PRIORITY=high: ") + role + " nice " + std::to_string(nice) + " refused: " + failure);
     }
     LogOnce(role, "nice " + std::to_string(nice) + " via rtkit");
-}
-
-#else
-
-void Raise(const char* role) {
-    const int priority = RequestedMode() == ThreadPriorityMode::Realtime ? THREAD_PRIORITY_TIME_CRITICAL : THREAD_PRIORITY_HIGHEST;
-    if (!SetThreadPriority(GetCurrentThread(), priority)) {
-        throw std::runtime_error(std::string("APS5_THREAD_PRIORITY: ") + role + " SetThreadPriority failed (error " + std::to_string(GetLastError()) + ")");
-    }
-    LogOnce(role, priority == THREAD_PRIORITY_TIME_CRITICAL ? "time-critical" : "highest");
 }
 
 #endif

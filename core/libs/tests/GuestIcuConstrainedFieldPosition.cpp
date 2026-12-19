@@ -7,12 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -132,30 +128,16 @@ void GuestPointers() {
         Require(false, "faulted guest pointer did not throw runtime_error");
     };
     const std::size_t pageSize =
-#ifdef _WIN32
-        4096;
-#else
         static_cast<std::size_t>(sysconf(_SC_PAGESIZE) > 0 ? sysconf(_SC_PAGESIZE) : 4096);
-#endif
     void* roPage = nullptr;
-#ifdef _WIN32
-    roPage = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(roPage != nullptr, "VirtualAlloc failed");
-#else
     roPage = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(roPage != MAP_FAILED, "mmap failed");
-#endif
     const std::int32_t zero = 0;
     const std::int32_t existingErr = BufferOverflow;
     std::memcpy(roPage, &zero, sizeof(zero));
     std::memcpy(static_cast<char*>(roPage) + 16, &existingErr, sizeof(existingErr));
     std::memset(static_cast<char*>(roPage) + 64, 0, 64);
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, pageSize, PAGE_READONLY, &oldProtect) != 0, "VirtualProtect failed");
-#else
     Require(mprotect(roPage, pageSize, PROT_READ) == 0, "mprotect failed");
-#endif
     auto* roErrorZero = static_cast<std::int32_t*>(roPage);
     auto* roErrorFailing = reinterpret_cast<std::int32_t*>(static_cast<char*>(roPage) + 16);
     auto* roForeign = reinterpret_cast<UConstrainedFieldPosition*>(static_cast<char*>(roPage) + 64);
@@ -221,11 +203,7 @@ void GuestPointers() {
     ucfpos_close_nid_postfix(opened);
 
     ucfpos_close_nid_postfix(position);
-#ifdef _WIN32
-    VirtualFree(roPage, 0, MEM_RELEASE);
-#else
     munmap(roPage, pageSize);
-#endif
 }
 
 }

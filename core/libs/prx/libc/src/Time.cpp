@@ -20,17 +20,12 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <langinfo.h>
 #include <locale.h>
-#endif
 
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestTime.hpp"
-#include "prx/libc/include/GuestTimeZoneName.hpp"
 #include "prx/libc/include/SonyCrt.hpp"
 
 extern "C" char* tzname_nid_postfix[2];
@@ -41,16 +36,9 @@ namespace {
 std::atomic<ClockGetresFn_nid_no_patch> registeredClockGetres{nullptr};
 
 bool ReadRealtimeMicroseconds(std::int64_t& micros) {
-#ifdef _WIN32
-    FILETIME ft{};
-    GetSystemTimePreciseAsFileTime(&ft);
-    const std::uint64_t ticks = (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-    micros = static_cast<std::int64_t>(ticks / 10) - 11644473600000000LL;
-#else
     timespec now{};
     if (::clock_gettime(CLOCK_REALTIME, &now) != 0) return false;
     micros = static_cast<std::int64_t>(now.tv_sec) * 1000000 + now.tv_nsec / 1000;
-#endif
     return true;
 }
 
@@ -77,19 +65,12 @@ std::int64_t utcSeconds(const std::tm& time) {
     return days * SECONDS_PER_DAY + std::int64_t{time.tm_hour} * 3600 + std::int64_t{time.tm_min} * 60 + time.tm_sec;
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 constexpr std::int64_t CALENDAR_CYCLE_SECONDS = 146097 * SECONDS_PER_DAY;
-#ifdef _WIN32
-constexpr int HOST_ORDINARY_FIRST_YEAR = 70;
-constexpr int HOST_ORDINARY_LAST_YEAR = 1100;
-constexpr std::int64_t HOST_FIRST_SECOND = 0;
-constexpr std::int64_t HOST_LAST_SECOND = 32535215999;
-#else
 constexpr int HOST_ORDINARY_FIRST_YEAR = 0;
 constexpr int HOST_ORDINARY_LAST_YEAR = std::numeric_limits<int>::max();
 constexpr std::int64_t HOST_FIRST_SECOND = -2208988800;
 constexpr std::int64_t HOST_LAST_SECOND = std::numeric_limits<std::int64_t>::max();
-#endif
 
 #ifdef __APPLE__
 bool timeOfLocalSeconds(std::int64_t local, std::int64_t& time) {
@@ -132,13 +113,11 @@ std::tm toHostTm(const GuestTm& guest) {
     host.tm_wday = guest.tm_wday;
     host.tm_yday = guest.tm_yday;
     host.tm_isdst = guest.tm_isdst;
-#ifndef _WIN32
     host.tm_gmtoff = static_cast<long>(guest.tm_gmtoff);
 #ifdef __APPLE__
     host.tm_zone = const_cast<char*>(guest.tm_zone);
 #else
     host.tm_zone = guest.tm_zone;
-#endif
 #endif
     return host;
 }
@@ -199,19 +178,11 @@ const bool timeZoneFixed = [] {
 namespace {
 
 bool setHostZone(const char* zone) {
-#ifdef _WIN32
-    return _putenv_s("TZ", zone == nullptr ? "" : zone) == 0;
-#else
     return zone == nullptr ? ::unsetenv("TZ") == 0 : ::setenv("TZ", zone, 1) == 0;
-#endif
 }
 
 const char* hostZoneFor(const char* guest) {
-#ifdef _WIN32
-    return guest != nullptr && guest[0] == 0 ? "UTC0" : guest;
-#else
     return guest == nullptr ? ":/etc/localtime" : guest;
-#endif
 }
 
 std::recursive_mutex& zoneMutex() {
@@ -221,9 +192,6 @@ std::recursive_mutex& zoneMutex() {
 
 char** HostZoneNames();
 char* GuestZoneName(int index);
-#ifdef _WIN32
-void refreshGuestZoneNames();
-#endif
 
 void applyGuestZone() {
     static bool initialized = false;
@@ -241,12 +209,7 @@ void applyGuestZone() {
     if (!setHostZone(hostZoneFor(guestPresent ? guest.c_str() : nullptr))) throw std::runtime_error("tzset: the host rejected the guest TZ");
     present = guestPresent;
     current = guest;
-#ifdef _WIN32
-    _tzset();
-    refreshGuestZoneNames();
-#else
     ::tzset();
-#endif
     tzname_nid_postfix[0] = GuestZoneName(0);
     tzname_nid_postfix[1] = GuestZoneName(1);
 }
@@ -261,9 +224,6 @@ public:
     ZoneScope() : lock(zoneMutex()) {
         if (zoneDepth() == 0) {
             applyGuestZone();
-#ifdef _WIN32
-            SonyRefreshHostZone_nid_no_patch();
-#endif
         }
         ++zoneDepth();
     }
@@ -424,7 +384,6 @@ const ConversionFormats& cConversionFormats() {
 const ConversionFormats& hostConversionFormats() {
     static const ConversionFormats formats = [] {
         ConversionFormats result = cConversionFormats();
-#ifndef _WIN32
         locale_t host = newlocale(LC_TIME_MASK, "", static_cast<locale_t>(0));
         if (host != static_cast<locale_t>(0)) {
             result.dateTime = nl_langinfo_l(D_T_FMT, host);
@@ -432,7 +391,6 @@ const ConversionFormats& hostConversionFormats() {
             result.clock = nl_langinfo_l(T_FMT, host);
             freelocale(host);
         }
-#endif
         return result;
     }();
     return formats;
@@ -563,53 +521,17 @@ std::size_t formatGuestTime(char* destination, std::size_t size, const char* for
 }
 
 char** HostZoneNames() {
-#ifdef _WIN32
-    _tzset();
-    return _tzname;
-#else
     const int savedErrno = errno;
     ::tzset();
     errno = savedErrno;
     return ::tzname;
-#endif
 }
 
-#ifdef _WIN32
-std::array<std::string, 2>& guestZoneNamesUtf8() {
-    static std::array<std::string, 2> names;
-    return names;
-}
-
-bool& guestZoneNamesInitialized() {
-    static bool initialized = false;
-    return initialized;
-}
-
-void refreshGuestZoneNames() {
-    char** names = HostZoneNames();
-    auto& utf8Names = guestZoneNamesUtf8();
-    for (std::size_t index = 0; index < utf8Names.size(); ++index) {
-        const auto converted = GuestTimeZoneNameToUtf8(names[index], CP_ACP);
-        if (utf8Names[index] != converted) utf8Names[index] = converted;
-    }
-    guestZoneNamesInitialized() = true;
-}
-#endif
 
 char* GuestZoneName(int index) {
     static char unnamed[] = "   ";
     char** names = HostZoneNames();
-#ifdef _WIN32
-    if (!guestZoneNamesInitialized()) refreshGuestZoneNames();
-    auto& utf8Names = guestZoneNamesUtf8();
-    const bool daylightSaving = _daylight != 0;
-    if (index >= 0 && index < 2) {
-        if (index == 1 && !daylightSaving) return unnamed;
-        return utf8Names[static_cast<std::size_t>(index)].data();
-    }
-#else
     const bool daylightSaving = ::daylight != 0;
-#endif
     return index == 1 && !daylightSaving ? unnamed : names[index];
 }
 }
@@ -622,9 +544,6 @@ int daylight_nid_postfix = 0;
 
 void APS5_VABI tzset_nid_postfix(void) {
     const ZoneScope zone;
-#ifdef _WIN32
-    refreshGuestZoneNames();
-#endif
     tzname_nid_postfix[0] = GuestZoneName(0);
     tzname_nid_postfix[1] = GuestZoneName(1);
     const int64_t now = libc_time_nid_postfix(nullptr);
@@ -682,20 +601,11 @@ std::int64_t APS5_VABI _ZNSt3__16chrono12system_clock9to_time_tERKNS0_10time_poi
 
 int APS5_VABI timespec_get_nid_postfix(KernelTimespec* ts, int base) {
     if (ts == nullptr || base != TIME_UTC) return 0;
-#ifdef _WIN32
-    FILETIME ft{};
-    GetSystemTimePreciseAsFileTime(&ft);
-    const uint64_t hundredNs = ((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) - 116444736000000000ULL;
-    KernelTimespec now{};
-    now.tv_sec = static_cast<std::int64_t>(hundredNs / 10000000ULL);
-    now.tv_nsec = static_cast<std::int64_t>((hundredNs % 10000000ULL) * 100ULL);
-#else
     timespec host{};
     if (clock_gettime(CLOCK_REALTIME, &host) != 0) return 0;
     KernelTimespec now{};
     now.tv_sec = host.tv_sec;
     now.tv_nsec = host.tv_nsec;
-#endif
     const int savedErrno = errno;
     const bool copied = GuestCopyOut_nid_no_patch(ts, &now, sizeof(now));
     errno = savedErrno;
@@ -736,29 +646,6 @@ GuestTm* APS5_VABI localtime_s_nid_postfix(const int64_t* timer, GuestTm* result
     const ZoneScope zone;
     std::tm host{};
     const int callerError = errno;
-#ifdef _WIN32
-    const std::int64_t cycles = *timer >= 0 && *timer <= HOST_LAST_SECOND ? 0 : calendarCycles(*timer, CALENDAR_CYCLE_SECONDS);
-    const std::int64_t offset = *timer % CALENDAR_CYCLE_SECONDS;
-    const std::time_t t = static_cast<std::time_t>(cycles == 0 ? *timer : offset < 0 ? offset + CALENDAR_CYCLE_SECONDS : offset);
-    if (localtime_s(&host, &t) != 0) {
-        errno = callerError;
-        return nullptr;
-    }
-    const std::int64_t year = host.tm_year + cycles * CALENDAR_CYCLE_YEARS;
-    if (year < std::numeric_limits<int>::min() || year > std::numeric_limits<int>::max()) {
-        errno = callerError;
-        return nullptr;
-    }
-    host.tm_year = static_cast<int>(year);
-    copyCalendarFields(host, *result);
-    long standardBias = 0;
-    long daylightBias = 0;
-    _get_timezone(&standardBias);
-    _get_dstbias(&daylightBias);
-    const bool daylight = host.tm_isdst > 0;
-    result->tm_gmtoff = -static_cast<std::int64_t>(standardBias + (daylight ? daylightBias : 0));
-    result->tm_zone = GuestZoneName(daylight ? 1 : 0);
-#else
     const std::time_t t = static_cast<std::time_t>(*timer);
     if (localtime_r(&t, &host) == nullptr) {
         errno = callerError;
@@ -767,7 +654,6 @@ GuestTm* APS5_VABI localtime_s_nid_postfix(const int64_t* timer, GuestTm* result
     copyCalendarFields(host, *result);
     result->tm_gmtoff = host.tm_gmtoff;
     result->tm_zone = host.tm_zone;
-#endif
     return result;
 }
 
@@ -816,7 +702,7 @@ int64_t APS5_VABI libc_mktime_nid_postfix(GuestTm* timeptr) {
     }
     host.tm_wday = -1;
     int64_t moved = 0;
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
     const bool ordinary = host.tm_year > HOST_ORDINARY_FIRST_YEAR && host.tm_year < HOST_ORDINARY_LAST_YEAR && host.tm_mon >= 0 && host.tm_mon < 12
         && host.tm_mday >= 1 && host.tm_mday <= 31 && host.tm_hour >= 0 && host.tm_hour < 24 && host.tm_min >= 0 && host.tm_min < 60
         && host.tm_sec >= 0 && host.tm_sec <= 60;
@@ -953,14 +839,9 @@ std::int64_t APS5_VABI _ZNSt3__16chrono12steady_clock3nowEv_nid_postfix() noexce
     if (const auto source = g_monotonicTimeSource.load(std::memory_order_acquire)) {
         return static_cast<std::int64_t>(source());
     }
-#ifdef _WIN32
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-#else
     timespec now{};
     if (::clock_gettime(CLOCK_MONOTONIC, &now) != 0) std::terminate();
     return static_cast<std::int64_t>(static_cast<std::uint64_t>(now.tv_sec) * 1000000000ULL + now.tv_nsec);
-#endif
 }
 
 static std::atomic<std::uint64_t (APS5_VABI*)()> g_processTimeSource{nullptr};

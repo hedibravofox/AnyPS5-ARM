@@ -124,11 +124,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -145,14 +141,8 @@ struct ErrnoGuard {
 
 std::size_t HostPageSize() {
     static const std::size_t size = [] {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        const std::size_t page = info.dwPageSize;
-#else
         const long raw = sysconf(_SC_PAGESIZE);
         const std::size_t page = raw > 0 ? static_cast<std::size_t>(raw) : 4096u;
-#endif
         return page != 0 && (page & (page - 1)) == 0 ? page : 4096u;
     }();
     return size;

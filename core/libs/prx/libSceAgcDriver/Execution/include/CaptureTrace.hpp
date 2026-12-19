@@ -18,11 +18,7 @@
 namespace AgcDriver {
 
 inline std::filesystem::path CaptureTracePath() {
-#ifdef _WIN32
-    const wchar_t* configuredPath = _wgetenv(L"APS5_CAPTURE_TRACE_PATH");
-#else
     const char* configuredPath = std::getenv("APS5_CAPTURE_TRACE_PATH");
-#endif
     if (configuredPath != nullptr && configuredPath[0] != 0) return configuredPath;
     return "capture-trace.log";
 }

@@ -17,13 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 
 namespace {
 
@@ -412,35 +406,19 @@ void CheckRepeatable() {
 }
 
 char* MapPageBeforeGuard() {
-#ifdef _WIN32
-    auto* pages = static_cast<char*>(VirtualAlloc(nullptr, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(pages != nullptr);
-    DWORD previous = 0;
-    Require(VirtualProtect(pages + 4096, 4096, PAGE_NOACCESS, &previous) != 0);
-#else
     void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<char*>(mapped);
     Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
-#endif
     return pages;
 }
 
 void ProtectPageReadOnly(void* page) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(page, 4096, PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(page, 4096, PROT_READ) == 0);
-#endif
 }
 
 void UnmapPages(char* pages) {
-#ifdef _WIN32
-    Require(VirtualFree(pages, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(pages, 8192) == 0);
-#endif
 }
 
 template <typename ExceptionType, typename Callable>

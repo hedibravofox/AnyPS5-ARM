@@ -5,12 +5,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
-#ifdef HOST_THREAD_SLOT_TEB
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -67,81 +61,6 @@ static void CheckHostThreadSlot() {
     Require(PrimarySlot::Get() == mainValue);
     Require(ByteSlot::Get() == 0x5au);
 
-#ifdef HOST_THREAD_SLOT_TEB
-    class TlsIndexReserve {
-    public:
-        TlsIndexReserve() {
-            indices.fill(TLS_OUT_OF_INDEXES);
-            for (auto& index : indices) {
-                index = TlsAlloc();
-                Require(index != TLS_OUT_OF_INDEXES);
-            }
-        }
-
-        ~TlsIndexReserve() {
-            for (const DWORD index : indices) {
-                if (index != TLS_OUT_OF_INDEXES) TlsFree(index);
-            }
-        }
-
-        TlsIndexReserve(const TlsIndexReserve&) = delete;
-        TlsIndexReserve& operator=(const TlsIndexReserve&) = delete;
-
-    private:
-        std::array<DWORD, 64> indices{};
-    };
-
-    struct ExpansionTag {};
-    using ExpansionSlot = HostThreadSlot<std::uintptr_t, ExpansionTag>;
-    TlsIndexReserve reserved;
-
-    SetLastError(ERROR_INVALID_HANDLE);
-    const auto initialExpansionValue = ExpansionSlot::Get();
-    Require(GetLastError() == ERROR_INVALID_HANDLE);
-    Require(initialExpansionValue == 0);
-
-    SetLastError(ERROR_ACCESS_DENIED);
-    ExpansionSlot::Set(0x123456789abcdef0ULL);
-    Require(GetLastError() == ERROR_ACCESS_DENIED);
-    Require(ExpansionSlot::Get() == 0x123456789abcdef0ULL);
-
-    SetLastError(ERROR_INVALID_PARAMETER);
-    ExpansionSlot::Set(0x0fedcba987654321ULL);
-    Require(GetLastError() == ERROR_INVALID_PARAMETER);
-    Require(ExpansionSlot::Get() == 0x0fedcba987654321ULL);
-
-    DWORD threadErrorAfterGet = 0;
-    DWORD threadErrorAfterFirstSet = 0;
-    DWORD threadErrorAfterSecondSet = 0;
-    std::uintptr_t threadInitialValue = 1;
-    std::uintptr_t threadFirstValue = 0;
-    std::uintptr_t threadSecondValue = 0;
-
-    std::thread expansionThread([&] {
-        SetLastError(ERROR_INVALID_HANDLE);
-        threadInitialValue = ExpansionSlot::Get();
-        threadErrorAfterGet = GetLastError();
-
-        SetLastError(ERROR_ACCESS_DENIED);
-        ExpansionSlot::Set(0x2468ace013579bdfULL);
-        threadErrorAfterFirstSet = GetLastError();
-        threadFirstValue = ExpansionSlot::Get();
-
-        SetLastError(ERROR_INVALID_PARAMETER);
-        ExpansionSlot::Set(0xfdb975310eca8642ULL);
-        threadErrorAfterSecondSet = GetLastError();
-        threadSecondValue = ExpansionSlot::Get();
-    });
-    expansionThread.join();
-
-    Require(threadInitialValue == 0);
-    Require(threadErrorAfterGet == ERROR_INVALID_HANDLE);
-    Require(threadFirstValue == 0x2468ace013579bdfULL);
-    Require(threadErrorAfterFirstSet == ERROR_ACCESS_DENIED);
-    Require(threadSecondValue == 0xfdb975310eca8642ULL);
-    Require(threadErrorAfterSecondSet == ERROR_INVALID_PARAMETER);
-    Require(ExpansionSlot::Get() == 0x0fedcba987654321ULL);
-#endif
 }
 
 int main() {

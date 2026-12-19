@@ -287,13 +287,8 @@ int DrainAssociatedAudioOuts() {
 }
 
 void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t port_id, std::uint32_t object_id, int result, const char* function, const char* argument_types, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list arguments;
-    __builtin_sysv_va_start(arguments, argument_types);
-#else
     std::va_list arguments;
     va_start(arguments, argument_types);
-#endif
     static_assert(sizeof(arguments) == sizeof(Audio3dReportArguments));
     Audio3dReport report{sizeof(Audio3dReport), port_id, object_id, type, result, function, argument_types, {}};
     std::memcpy(&report.arguments, arguments, sizeof(report.arguments));
@@ -305,11 +300,7 @@ void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t por
     for (const Audio3dReportSlot& slot : slots) {
         if (slot.handler != nullptr) slot.handler(&report, slot.user_data);
     }
-#ifdef _WIN32
-    __builtin_sysv_va_end(arguments);
-#else
     va_end(arguments);
-#endif
 }
 
 template <typename T>

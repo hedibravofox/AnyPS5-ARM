@@ -1,8 +1,6 @@
 #include "prx/libSceIcu/libSceIcu.hpp"
 #include "prx/libc/include/GuestArena.hpp"
-#ifndef _WIN32
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 #include "unicode/ucnv.h"
 #include <array>
 #include <cerrno>
@@ -13,15 +11,8 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -93,27 +84,16 @@ void Parity() {
 }
 
 void GuestPointers() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    auto* page = static_cast<char*>(VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-    Require(page != nullptr, "allocate guest pointer page");
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate guest pointer page");
     auto* page = static_cast<char*>(mapping);
-#endif
     const std::int32_t zero = 0;
     const std::int32_t failing = 1;
     std::memcpy(page, &zero, sizeof(zero));
     std::memcpy(page + 16, &failing, sizeof(failing));
-#ifdef _WIN32
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(page, pageSize, PAGE_READONLY, &oldProtect) != 0, "protect status page");
-#else
     Require(mprotect(page, pageSize, PROT_READ) == 0, "protect status page");
-#endif
     auto* readOnlyZero = reinterpret_cast<std::int32_t*>(page);
     auto* readOnlyFailing = reinterpret_cast<std::int32_t*>(page + 16);
     auto* unreadable = reinterpret_cast<std::int32_t*>(std::uintptr_t{0x10});
@@ -123,11 +103,7 @@ void GuestPointers() {
                                      "unwritable active status throws and keeps errno");
     Require(!ucnv_getStandard_nid_postfix(0, readOnlyFailing), "read-only failing status returns immediately");
     Require(*readOnlyFailing == failing, "read-only failing status remains unchanged");
-#ifdef _WIN32
-    VirtualFree(page, 0, MEM_RELEASE);
-#else
     munmap(page, pageSize);
-#endif
 }
 
 std::uintptr_t g_expectedAddress = 0;
@@ -140,16 +116,10 @@ void HostWriteHook(std::uintptr_t address, std::size_t bytes) {
 }
 
 void HostWriteGuard() {
-#ifdef _WIN32
-    const std::size_t pageSize = 4096;
-    void* mapping = VirtualAlloc(nullptr, pageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    Require(mapping != nullptr, "allocate host write page");
-#else
     const long configuredPageSize = sysconf(_SC_PAGESIZE);
     const std::size_t pageSize = static_cast<std::size_t>(configuredPageSize > 0 ? configuredPageSize : 4096);
     void* mapping = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapping != MAP_FAILED, "allocate host write page");
-#endif
     auto* status = static_cast<std::int32_t*>(mapping);
     *status = 0;
     auto nativeStatus = static_cast<UErrorCode>(0);
@@ -166,7 +136,6 @@ void HostWriteGuard() {
     Require(savedErrno == 71, "host write guard preserves errno");
     const std::size_t expectedHits = static_cast<std::int32_t>(nativeStatus) != 0 ? 2 : 1;
     Require(g_hostWriteHits == expectedHits, "ucnv_getStandard enters HostWrite before GuestWritable");
-#ifndef _WIN32
     if (GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix()) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping, pageSize);
         if (GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), pageSize)) {
@@ -180,9 +149,6 @@ void HostWriteGuard() {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping, pageSize);
     }
     munmap(mapping, pageSize);
-#else
-    VirtualFree(mapping, 0, MEM_RELEASE);
-#endif
 }
 
 }

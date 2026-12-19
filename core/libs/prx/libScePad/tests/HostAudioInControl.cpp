@@ -11,12 +11,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 extern "C" int APS5_VABI libScePadUnknown_oARLr0ca9N8_nid_no_patch(int handle, std::uint8_t* out);
 
@@ -25,15 +21,11 @@ static void Require(bool value) {
 }
 
 static void SetEnvVar(const char* name, const char* value) {
-#ifdef _WIN32
-    Require(_putenv_s(name, value != nullptr ? value : "") == 0);
-#else
     if (value != nullptr) {
         Require(setenv(name, value, 1) == 0);
     } else {
         Require(unsetenv(name) == 0);
     }
-#endif
 }
 
 struct EnvVarGuard {
@@ -280,28 +272,16 @@ static void TestPadUnknownOarlr0ca9n8() {
     Require(libScePadUnknown_oARLr0ca9N8_nid_no_patch(standardHandle, reinterpret_cast<std::uint8_t*>(0x10)) == PAD_ERROR_INVALID_ARG);
     Require(errno == 71);
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    void* page = VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READONLY);
-    Require(page != nullptr);
-#else
     const long size = sysconf(_SC_PAGESIZE);
     Require(size > 0);
     const std::size_t pageSize = static_cast<std::size_t>(size);
     void* page = mmap(nullptr, pageSize, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(page != MAP_FAILED);
-#endif
 
     Require(libScePadUnknown_oARLr0ca9N8_nid_no_patch(standardHandle, static_cast<std::uint8_t*>(page)) == PAD_ERROR_INVALID_ARG);
     Require(errno == 71);
 
-#ifdef _WIN32
-    Require(VirtualFree(page, 0, MEM_RELEASE) != 0);
-#else
     Require(munmap(page, pageSize) == 0);
-#endif
 
     out = 0xAA;
     Require(libScePadUnknown_oARLr0ca9N8_nid_no_patch(standardHandle, &out) == PAD_OK && out == 0);

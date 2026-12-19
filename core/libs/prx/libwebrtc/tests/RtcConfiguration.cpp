@@ -17,18 +17,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -331,28 +321,16 @@ void TestDestroyLargeVectors() {
 class Pages {
 public:
     explicit Pages(std::size_t count) {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        _size = info.dwPageSize != 0 ? info.dwPageSize : 4096u;
-        _base = static_cast<unsigned char*>(VirtualAlloc(nullptr, _size * count, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        Require(_base != nullptr);
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         _size = pageSize > 0 ? static_cast<std::size_t>(pageSize) : 4096u;
         void* mapped = mmap(nullptr, _size * count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapped != MAP_FAILED);
         _base = static_cast<unsigned char*>(mapped);
-#endif
         _count = count;
     }
 
     ~Pages() {
-#ifdef _WIN32
-        VirtualFree(_base, 0, MEM_RELEASE);
-#else
         munmap(_base, _size * _count);
-#endif
     }
 
     Pages(const Pages&) = delete;
@@ -361,12 +339,7 @@ public:
     unsigned char* Page(std::size_t index) const { return _base + index * _size; }
 
     void Protect(std::size_t index, bool readable) {
-#ifdef _WIN32
-        DWORD oldProtect = 0;
-        Require(VirtualProtect(Page(index), _size, readable ? PAGE_READONLY : PAGE_NOACCESS, &oldProtect) != 0);
-#else
         Require(mprotect(Page(index), _size, readable ? PROT_READ : PROT_NONE) == 0);
-#endif
     }
 
 private:
@@ -511,71 +484,6 @@ void TestInvalid() {
     Require(live.empty());
 }
 
-#ifdef _WIN32
-int armProbes = 0;
-int armedProbes = 0;
-void* vpnStorage = nullptr;
-void* uriStorage = nullptr;
-
-unsigned char* Block(std::size_t index) {
-    return ownedBlocks + index * OwnedBlockBytes;
-}
-
-bool ArmBlock(std::size_t index) {
-    std::uint64_t word = 0;
-    return GuestArena::GuestArenaArmOwned_nid_no_patch(reinterpret_cast<std::uintptr_t>(Block(index)), OwnedBlockBytes, &word, 1, 1);
-}
-
-void Probe(std::size_t index) {
-    ++armProbes;
-    if (ArmBlock(index))
-        ++armedProbes;
-}
-
-void ProbeOnFree(void* pointer) {
-    if (pointer == vpnStorage) {
-        Probe(0);
-        Probe(1);
-    }
-    if (pointer == uriStorage)
-        Probe(1);
-}
-
-void TestHeldWrites() {
-    if (!GuestArena::GuestArenaWriteWatched_nid_postfix())
-        return;
-    ownedBlocks = static_cast<unsigned char*>(GuestArena::GuestArenaAllocate_nid_postfix(2 * OwnedBlockBytes, OwnedBlockBytes));
-    Require(ownedBlocks != nullptr);
-    GuestArena::GuestArenaCommit_nid_postfix(ownedBlocks, 2 * OwnedBlockBytes, PAGE_READWRITE, OwnedBlockBytes);
-    Storage storage;
-    Construct(storage);
-    WebRtcRtcConfiguration& configuration = *Configuration(storage);
-    auto* const certificate = reinterpret_cast<WebRtcRtcCertificate*>(Block(0) + 64);
-    certificate->refCount = 2;
-    certificate->identity = nullptr;
-    AllocateVector<WebRtcRtcCertificateVector, WebRtcRtcCertificate*>(configuration.certificates, 1, 1);
-    configuration.certificates.begin[0] = certificate;
-    auto* const server = reinterpret_cast<WebRtcIceServer*>(Block(1) + 64);
-    FillServer(*server, "turns:held.example.org:5349?transport=tcp");
-    configuration.servers.begin = server;
-    configuration.servers.end = server + 1;
-    configuration.servers.capacityEnd = server + 1;
-    AllocateVector<WebRtcNetworkMaskVector, WebRtcNetworkMask>(configuration.vpnList, 1, 1);
-    std::memset(configuration.vpnList.begin, 0, sizeof(WebRtcNetworkMask));
-    vpnStorage = configuration.vpnList.begin;
-    uriStorage = server->uri.pointer;
-    Require(ArmBlock(0) && ArmBlock(1));
-    onFree = ProbeOnFree;
-    Destroy(storage);
-    onFree = nullptr;
-    Require(armProbes == 3 && armedProbes == 0);
-    Require(certificate->refCount == 1);
-    Require(live.empty());
-    GuestArena::GuestArenaReset_nid_postfix(ownedBlocks, 2 * OwnedBlockBytes);
-    GuestArena::GuestArenaRelease_nid_postfix(ownedBlocks, 2 * OwnedBlockBytes);
-    ownedBlocks = nullptr;
-}
-#endif
 
 }
 
@@ -590,9 +498,6 @@ int main() {
     TestDestroyPopulated();
     TestDestroyLargeVectors();
     TestInvalid();
-#ifdef _WIN32
-    TestHeldWrites();
-#endif
     std::puts("webrtc::PeerConnectionInterface::RTCConfiguration tests passed");
     return 0;
 }

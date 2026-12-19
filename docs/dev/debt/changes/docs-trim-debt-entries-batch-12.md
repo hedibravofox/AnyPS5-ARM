@@ -1,8 +1,6 @@
 # libSceVideoOut
 
-## change [Windows game controllers]
-
-- [Windows game controllers](../../../core/libs/prx/libSceVideoOut/src/VideoOutDriver.cpp) (libSceVideoOut) - SDL's DirectInput backend is disabled at default hint priority before `SDL_InitSubSystem` because enumeration hangs on some vendor HID devices (#1042); XInput/HIDAPI work, while DirectInput-only devices need `SDL_DIRECTINPUT_ENABLED=1` (unsafe with those devices). SDL's Windows.Gaming.Input backend stays enabled by default; `APS5_NO_WGI` disables it at default priority for hosts crashing at `Windows.Gaming.Input.dll+0x10a84` (observed on Win10 22H2 19045 with Nefarius/Oculus virtual gamepad buses and no physical controller; the fault happens a few seconds into every run), dropping WGI-only wheels, arcade/flight sticks, non-HIDAPI HID pads, and Xbox One/Series trigger rumble.
+## remove [Windows game controllers]
 
 # libc
 
@@ -12,7 +10,7 @@
 
 ## change [getifaddrs]
 
-- [getifaddrs](../../../core/libs/prx/libc/src/Interfaces.cpp) (libc) lists host interfaces and IPv4/IPv6 addresses in FreeBSD layouts. On Windows, `ifi_collisions=0`, `ifi_baudrate` is transmit link speed, multicast counters include broadcasts, and flags are limited to `IFF_UP`/`RUNNING`/`LOOPBACK`/`BROADCAST`/`MULTICAST` (PPP/tunnel omit broadcast/point-to-point; unspecified prefix gets host mask). Across Linux/macOS/Windows, `AF_LINK` maps non-Ethernet/loopback/PPP to `IFT_OTHER` (1); Linux `if_data` zeroes `ifi_omcasts`, `ifi_noproto`, `ifi_hwassist`, `ifi_metric`, `ifi_epoch`, `ifi_lastchange`, and unknown baud, and only address entries have null `ifa_data`; macOS wraps 32-bit counters and zeroes `ifi_oqdrops`/`hwassist`/`epoch`/`lastchange`; peerless point-to-point drops `IFF_POINTOPOINT`; omitted IPv4 broadcast derives from netmask. Interface names are the host's (`if<index>` on Windows > 15B).
+- [getifaddrs](../../../core/libs/prx/libc/src/Interfaces.cpp) (libc) lists host interfaces and IPv4/IPv6 addresses in FreeBSD layouts. On Linux and macOS, `AF_LINK` maps non-Ethernet/loopback/PPP to `IFT_OTHER` (1); Linux `if_data` zeroes `ifi_omcasts`, `ifi_noproto`, `ifi_hwassist`, `ifi_metric`, `ifi_epoch`, `ifi_lastchange`, and unknown baud, and only address entries have null `ifa_data`; macOS wraps 32-bit counters and zeroes `ifi_oqdrops`/`hwassist`/`epoch`/`lastchange`; peerless point-to-point drops `IFF_POINTOPOINT`; omitted IPv4 broadcast derives from netmask. Interface names are the host's.
 
 # libkernel
 

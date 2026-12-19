@@ -15,14 +15,8 @@
 #include <unordered_map>
 #include <vector>
 
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -143,78 +137,41 @@ void RequireThrowsInvalid(TAction action, std::source_location location = std::s
 }
 
 std::size_t PageSize() {
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
-#else
     return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#endif
 }
 
 unsigned char* ReservePage() {
-#ifdef _WIN32
-    auto* base = static_cast<unsigned char*>(VirtualAlloc(nullptr, PageSize(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* base = static_cast<unsigned char*>(mmap(nullptr, PageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     if (base == MAP_FAILED) base = nullptr;
-#endif
     Require(base != nullptr);
     return base;
 }
 
 unsigned char* ReservePages(std::size_t pages) {
-#ifdef _WIN32
-    auto* base = static_cast<unsigned char*>(VirtualAlloc(nullptr, PageSize() * pages, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
     auto* base = static_cast<unsigned char*>(mmap(nullptr, PageSize() * pages, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     if (base == MAP_FAILED) base = nullptr;
-#endif
     Require(base != nullptr);
     return base;
 }
 
 void ProtectReadOnly(unsigned char* base) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(base, PageSize(), PAGE_READONLY, &previous) != 0);
-#else
     Require(mprotect(base, PageSize(), PROT_READ) == 0);
-#endif
 }
 
 void ProtectReadWrite(unsigned char* base) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(base, PageSize(), PAGE_READWRITE, &previous) != 0);
-#else
     Require(mprotect(base, PageSize(), PROT_READ | PROT_WRITE) == 0);
-#endif
 }
 
 void ProtectNone(unsigned char* base) {
-#ifdef _WIN32
-    DWORD previous = 0;
-    Require(VirtualProtect(base, PageSize(), PAGE_NOACCESS, &previous) != 0);
-#else
     Require(mprotect(base, PageSize(), PROT_NONE) == 0);
-#endif
 }
 
 void ReleasePage(unsigned char* base) {
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, PageSize());
-#endif
 }
 
 void ReleasePages(unsigned char* base, std::size_t pages) {
-#ifdef _WIN32
-    VirtualFree(base, 0, MEM_RELEASE);
-#else
     munmap(base, PageSize() * pages);
-#endif
 }
 
 template <typename T>

@@ -17,11 +17,7 @@
 #include <mbedtls/cmac.h>
 #include <mbedtls/aes.h>
 #include <mbedtls/des.h>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 #ifdef ANYPS5_CMAC_DYNAMIC
 namespace {
@@ -38,21 +34,13 @@ decltype(&ERR_get_error_nid_postfix) getError;
 decltype(&ApplicationHeapRegister_nid_no_patch) registerHeap;
 
 void* Load(const std::string& path) {
-#ifdef _WIN32
-    auto* library = LoadLibraryExA(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-#else
     auto* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-#endif
     if (library == nullptr) throw std::runtime_error("failed to load patched CMAC dependency: " + path);
     return library;
 }
 
 template<typename TFunction> void Resolve(TFunction& destination, void* library, const char* name) {
-#ifdef _WIN32
-    destination = reinterpret_cast<TFunction>(GetProcAddress(static_cast<HMODULE>(library), name));
-#else
     destination = reinterpret_cast<TFunction>(dlsym(library, name));
-#endif
     if (destination == nullptr) throw std::runtime_error(std::string("missing patched CMAC dependency: ") + name);
 }
 

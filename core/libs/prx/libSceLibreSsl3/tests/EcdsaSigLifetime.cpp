@@ -14,12 +14,8 @@
 #include <source_location>
 #include <stdexcept>
 #include <unordered_map>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -217,16 +213,6 @@ void SignatureSet() {
     }
     Require(threw);
 
-#ifdef _WIN32
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const std::size_t pageSize = info.dwPageSize;
-    auto* roPage = static_cast<LibreSsl3EcdsaSig*>(VirtualAlloc(nullptr, pageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(roPage != nullptr);
-    *roPage = {keepR, keepS};
-    DWORD oldProtect = 0;
-    Require(VirtualProtect(roPage, pageSize, PAGE_READONLY, &oldProtect) != 0);
-#else
     const long hostPage = sysconf(_SC_PAGESIZE);
     Require(hostPage > 0);
     const std::size_t pageSize = static_cast<std::size_t>(hostPage);
@@ -234,7 +220,6 @@ void SignatureSet() {
     Require(roPage != MAP_FAILED);
     *roPage = {keepR, keepS};
     Require(mprotect(roPage, pageSize, PROT_READ) == 0);
-#endif
     threw = false;
     errno = 71;
     try {
@@ -243,11 +228,7 @@ void SignatureSet() {
         threw = errno == 71;
     }
     Require(threw && roPage->r == keepR && roPage->s == keepS);
-#ifdef _WIN32
-    VirtualFree(roPage, 0, MEM_RELEASE);
-#else
     munmap(roPage, pageSize);
-#endif
     BN_free_nid_postfix(keepR);
     BN_free_nid_postfix(keepS);
     Require(allocations.empty());

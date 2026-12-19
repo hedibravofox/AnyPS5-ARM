@@ -13,12 +13,8 @@
 #include <stdexcept>
 #include <type_traits>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -118,27 +114,15 @@ void MasterKey() {
 class ReadOnlyPage {
 public:
     ReadOnlyPage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        bytes = info.dwPageSize;
-        data = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        Check(data != nullptr, "allocate test page");
-#else
         const long page = sysconf(_SC_PAGESIZE);
         Check(page > 0, "query page size");
         bytes = static_cast<std::size_t>(page);
         data = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Check(data != nullptr && data != MAP_FAILED, "map test page");
-#endif
     }
 
     ~ReadOnlyPage() {
-#ifdef _WIN32
-        VirtualFree(data, 0, MEM_RELEASE);
-#else
         munmap(data, bytes);
-#endif
     }
 
     unsigned char* Bytes() {
@@ -146,12 +130,7 @@ public:
     }
 
     void Protect() {
-#ifdef _WIN32
-        DWORD previous{};
-        Check(VirtualProtect(data, bytes, PAGE_READONLY, &previous) != 0, "protect read-only page");
-#else
         Check(mprotect(data, bytes, PROT_READ) == 0, "protect read-only page");
-#endif
     }
 
 private:

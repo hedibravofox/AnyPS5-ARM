@@ -12,11 +12,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 static_assert(offsetof(SaveDataMount2, dir_name) == 8 && offsetof(SaveDataMount2, blocks) == 16 && offsetof(SaveDataMount2, mount_mode) == 24 && sizeof(SaveDataMount2) == 64, "SaveDataMount2 has the PS4 layout");
 
@@ -195,11 +191,7 @@ void TestSaveDataMemoryV1() {
 
 void TestInitialize2() {
     using Initialize2 = int (APS5_VABI*)(const void*);
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libSceSaveData.native.prx"), "sceSaveDataInitialize2"));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, "sceSaveDataInitialize2");
-#endif
     if (!symbol) {
         std::fprintf(stderr, "sceSaveDataInitialize2 is not exported by libSceSaveData.native\n");
         std::abort();

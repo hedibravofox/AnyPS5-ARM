@@ -21,11 +21,7 @@ constexpr int UserId = 0x10000000;
 constexpr std::uint32_t HandleBase = 0x30000000;
 
 void SetEnvironment(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
     setenv(name, value, 1);
-#endif
 }
 
 void Require(bool value, const std::source_location location = std::source_location::current()) {

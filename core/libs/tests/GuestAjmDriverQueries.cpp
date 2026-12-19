@@ -5,11 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -28,12 +24,8 @@ void Require(bool condition, const char* message) {
 
 template <typename Function>
 Function Resolve(const char* library, const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA(library), name));
-#else
     void* module = library ? dlopen(library, RTLD_NOW) : dlopen(nullptr, RTLD_NOW);
     void* symbol = module ? dlsym(module, name) : nullptr;
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by %s\n", name, library ? library : "main");
         std::abort();
@@ -59,13 +51,8 @@ int main(int argc, char** argv) {
     std::uint32_t context = 0;
     Require(sceAjmInitialize(0, &context) == 0, "sceAjmInitialize failed");
 
-#ifdef _WIN32
-    const char* nativeLibrary = argc > 1 ? argv[1] : "libSceAjm.native.prx";
-    const char* ajmLibrary = argc > 2 ? argv[2] : "libSceAjm.prx";
-#else
     const char* nativeLibrary = argc > 1 ? argv[1] : nullptr;
     const char* ajmLibrary = argc > 2 ? argv[2] : nullptr;
-#endif
 
     const auto instanceGetSize = Resolve<InstanceGetSizeFn>(nativeLibrary, "sceAjmInstanceGetSize");
     const auto getFailedInstance = Resolve<GetFailedInstanceFn>(nativeLibrary, "sceAjmGetFailedInstance");

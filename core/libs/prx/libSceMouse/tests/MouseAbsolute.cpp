@@ -8,16 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -39,11 +32,7 @@ using ReadAbsoluteFn = int (APS5_VABI*)(std::int32_t, AbsoluteRecord*, std::int3
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libSceMouse.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceMouse\n", name);
         std::abort();
@@ -76,38 +65,20 @@ struct GuardedPages {
     std::size_t pageSize = 0;
 
     GuardedPages() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        pageSize = info.dwPageSize;
-        base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, pageSize * 2, MEM_RESERVE, PAGE_NOACCESS));
-        Require(base != nullptr, "guarded VirtualAlloc reserve failed");
-        Require(VirtualAlloc(base, pageSize, MEM_COMMIT, PAGE_READWRITE) == base, "guarded VirtualAlloc commit failed");
-#else
         pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         void* mapping = mmap(nullptr, pageSize * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         Require(mapping != MAP_FAILED, "guarded mmap failed");
         base = static_cast<std::uint8_t*>(mapping);
         Require(mprotect(base, pageSize, PROT_READ | PROT_WRITE) == 0, "guarded mprotect failed");
-#endif
     }
 
     ~GuardedPages() {
         if (!base) return;
-#ifdef _WIN32
-        VirtualFree(base, 0, MEM_RELEASE);
-#else
         munmap(base, pageSize * 2);
-#endif
     }
 
     void SetWritable(bool writable) {
-#ifdef _WIN32
-        DWORD previous = 0;
-        Require(VirtualProtect(base, pageSize, writable ? PAGE_READWRITE : PAGE_READONLY, &previous) != 0, "guarded VirtualProtect failed");
-#else
         Require(mprotect(base, pageSize, writable ? (PROT_READ | PROT_WRITE) : PROT_READ) == 0, "guarded mprotect failed");
-#endif
     }
 
     template <typename T>

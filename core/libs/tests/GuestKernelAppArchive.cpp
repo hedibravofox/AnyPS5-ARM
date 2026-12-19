@@ -36,10 +36,7 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <csignal>
 #include <fcntl.h>
 #include <sys/resource.h>
@@ -208,18 +205,6 @@ void Directories() {
 
     void* merged = opendir_nid_postfix("/app0");
     Check(merged != nullptr);
-#ifdef _WIN32
-    bool diskIdentityChecked = false;
-    while (auto* entry = readdir_nid_postfix(merged)) {
-        if (std::strcmp(entry->name, "README.txt") != 0) continue;
-        FileStat identity{};
-        Check(sceKernelStat("/app0/README.txt", &identity) == 0);
-        Check(entry->fileNumber != 0 && entry->fileNumber == static_cast<std::uint32_t>(identity.st_ino));
-        diskIdentityChecked = true;
-    }
-    Check(diskIdentityChecked);
-    rewinddir_nid_postfix(merged);
-#endif
     const auto mergedEntries = ReadDirectory(merged);
     Check(mergedEntries.at("eboot.bin") == 8 && mergedEntries.at("README.txt") == 8);
     Check(mergedEntries.at("EmptyArchive") == 4 && mergedEntries.at("Data") == 4);
@@ -512,17 +497,7 @@ void NativeDirectoryIdentity(const std::filesystem::path& root) {
     std::filesystem::rename(original, renamed);
     std::filesystem::create_directory(original);
     { std::ofstream file(original / "replacement-entry"); file << "new"; }
-#ifdef _WIN32
-    auto expectedPath = renamed;
-    auto expectedNative = expectedPath.native();
-    if (expectedNative.size() >= 2 && expectedNative[1] == L':') {
-        if (expectedNative[0] >= L'A' && expectedNative[0] <= L'Z') expectedNative[0] += L'a' - L'A';
-        else if (expectedNative[0] >= L'a' && expectedNative[0] <= L'z') expectedNative[0] -= L'a' - L'A';
-        expectedPath = expectedNative;
-    }
-#else
     const auto expectedPath = renamed;
-#endif
     FileStat after{};
     Check(sceKernelFstat(fd, &after) == 0 && after.st_ino == before.st_ino);
     const auto path = File::DirectoryDescriptorPath(fd);
@@ -587,21 +562,12 @@ void MappingBackingWindows() {
             int backing = -1;
             Check(AppArchiveMappingDescriptor_nid_no_patch(fd, offset, length, &backing) && backing >= 0);
             const auto available = offset < BigSize ? std::min(length, BigSize - offset) : 0;
-#ifdef _WIN32
-            LARGE_INTEGER size{};
-            Check(GetFileSizeEx(reinterpret_cast<HANDLE>(_get_osfhandle(backing)), &size) && size.QuadPart == static_cast<std::int64_t>(available));
-#else
             struct stat size{};
             Check(fstat(backing, &size) == 0 && size.st_size == static_cast<std::int64_t>(available));
-#endif
             std::vector<char> bytes(available);
             Check(sceKernelPread(backing, bytes.data(), bytes.size(), 0) == static_cast<std::int64_t>(available));
             if (available != 0) Check(std::memcmp(bytes.data(), expected.data() + offset, available) == 0);
-#ifdef _WIN32
-            Check(_close(backing) == 0);
-#else
             Check(close(backing) == 0);
-#endif
         }
     }
     Check(sceKernelLseek(fd, 0, 1) == 31 && sceKernelClose(fd) == 0);
@@ -695,17 +661,10 @@ int MappingLifecycle(const char* path) {
 }
 
 bool CollectMapping(void* mapping) {
-#ifdef _WIN32
-    std::array<void*, 16> pages{};
-    std::size_t count = pages.size();
-    Check(GuestArena::GuestArenaCollectWrites_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), MapPage, pages.data(), &count, true));
-    return count != 0;
-#else
     bool written = false;
     Check(GuestWriteWatch::GuestWriteWatchCollect_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping), MapPage,
         [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &written));
     return written;
-#endif
 }
 
 std::int64_t MappingAioRead(int fd, void* buffer, std::size_t length, std::int64_t offset) {
@@ -753,17 +712,10 @@ void MappingHostWrites(const char* path) {
     Check(fd >= 0);
     const auto mapping = TryMapping(fd, MapPage, 3, 2, 0);
     Check(mapping.address != MapFailed);
-#ifdef _WIN32
-    bool watch = GuestArena::GuestArenaWriteWatched_nid_postfix();
-    Check(watch);
-#else
     bool watch = GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
-#endif
     if (watch) {
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(mapping.address, MapPage);
-#ifndef _WIN32
         watch = GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(reinterpret_cast<std::uintptr_t>(mapping.address), MapPage);
-#endif
         if (watch) CollectMapping(mapping.address);
     }
     Check(sceKernelPread(fd, mapping.address, MapPage, MapPage) == static_cast<std::int64_t>(MapPage));
@@ -785,14 +737,12 @@ void MappingHostWrites(const char* path) {
     Check(std::memcmp(mapping.address, expected.data() + MapPage * 2, MapPage) == 0);
     if (watch) {
         Check(CollectMapping(mapping.address));
-#ifndef _WIN32
         Check(GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(mapping.address, MapPage));
-#endif
     }
     Check(munmap_nid_postfix(mapping.address, MapPage) == 0 && sceKernelClose(fd) == 0);
 }
 
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__)
 std::int64_t MappingPartialRead(const char* path) {
     const int fd = sceKernelOpen(path, SCE_KERNEL_O_RDONLY, 0);
     Check(fd >= 0);
@@ -805,11 +755,7 @@ std::int64_t MappingPartialRead(const char* path) {
         Check(read == 77 && std::memcmp(bytes + MapPage - 77, AppArchiveFixture::Pattern(77).data(), 77) == 0);
         Check(sceKernelLseek(fd, 0, 1) == read);
     } else {
-#ifdef _WIN32
-        Check(read == static_cast<std::int64_t>(SCE_KERNEL_ERROR_EINVAL));
-#else
         Check(read == static_cast<std::int64_t>(SCE_KERNEL_ERROR_EFAULT));
-#endif
         Check(sceKernelLseek(fd, 0, 1) == 0);
     }
     Check(sceKernelClose(fd) == 0 && munmap_nid_postfix(mapping.address, MapPage * 2) == 0);
@@ -834,21 +780,13 @@ public:
     }
 private:
     static void SetVariable(const char* name, const char* value) {
-#ifdef _WIN32
-        Check(_putenv_s(name, value == nullptr ? "" : value) == 0);
-#else
         Check(value == nullptr ? unsetenv(name) == 0 : setenv(name, value, 1) == 0);
-#endif
     }
     std::vector<std::pair<std::string, std::optional<std::string>>> saved;
 };
 
 std::size_t MappingHandleCount() {
-#ifdef _WIN32
-    DWORD count = 0;
-    Check(GetProcessHandleCount(GetCurrentProcess(), &count));
-    return count;
-#elif defined(__linux__)
+#if defined(__linux__)
     return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator("/proc/self/fd"), std::filesystem::directory_iterator{}));
 #else
     return 0;
@@ -1114,9 +1052,7 @@ void MappingEndOfFile(const char* directory) {
         Check(mapping.address != MapFailed);
         const auto* bytes = static_cast<const volatile char*>(mapping.address);
         for (std::size_t offset = 3; offset < 4096; ++offset) Check(bytes[offset] == 0);
-#ifdef _WIN32
-        for (std::size_t offset = 4096; offset < MapPage; ++offset) Check(bytes[offset] == 0);
-#elif defined(__linux__)
+#if defined(__linux__)
         const auto child = fork();
         Check(child >= 0);
         if (child == 0) {
@@ -1165,14 +1101,10 @@ void Mappings(const std::filesystem::path& root) {
     MappingConcurrent();
     MappingRanges();
     MappingProtections();
-#if defined(__linux__) || defined(_WIN32)
+#if defined(__linux__)
     const auto archivePartial = MappingPartialRead(("/app0/Mapped/" + std::to_string(BigSize) + ".bin").c_str());
     const auto plainPartial = MappingPartialRead(("/app0/Reference/" + std::to_string(BigSize) + ".bin").c_str());
-#ifdef _WIN32
-    Check(archivePartial == 77 && plainPartial == static_cast<std::int64_t>(SCE_KERNEL_ERROR_EINVAL));
-#else
     Check(archivePartial == plainPartial);
-#endif
 #endif
     constexpr std::array directories{"Mapped", "Reference"};
     std::array<int, directories.size()> lifecycleUpgradeErrors{};

@@ -114,11 +114,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <time.h>
-#endif
 
 namespace NKWebKit {
 double CurrentWallTime();

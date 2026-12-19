@@ -11,52 +11,6 @@ struct ErrorCase {
 
 #define HostError(prefix, name, guest) {#prefix #name, prefix##name, guest}
 
-#ifdef _WIN32
-static constexpr ErrorCase Cases[] = {
-    HostError(WSA, EINTR, 4),
-    HostError(WSA, EBADF, 9),
-    HostError(WSA_, INVALID_HANDLE, 9),
-    HostError(WSA_, NOT_ENOUGH_MEMORY, 12),
-    HostError(WSA, EACCES, 13),
-    HostError(WSA, EFAULT, 14),
-    HostError(WSA, EINVAL, 22),
-    HostError(WSA_, INVALID_PARAMETER, 22),
-    HostError(WSA, EMFILE, 24),
-    HostError(WSA, EWOULDBLOCK, 35),
-    HostError(WSA, EINPROGRESS, 36),
-    HostError(WSA, EALREADY, 37),
-    HostError(WSA, ENOTSOCK, 38),
-    HostError(WSA, EDESTADDRREQ, 39),
-    HostError(WSA, EMSGSIZE, 40),
-    HostError(WSA, EPROTOTYPE, 41),
-    HostError(WSA, ENOPROTOOPT, 42),
-    HostError(WSA, EPROTONOSUPPORT, 43),
-    HostError(WSA, ESOCKTNOSUPPORT, 44),
-    HostError(WSA, EOPNOTSUPP, 45),
-    HostError(WSA, EPFNOSUPPORT, 46),
-    HostError(WSA, EAFNOSUPPORT, 47),
-    HostError(WSA, EADDRINUSE, 48),
-    HostError(WSA, EADDRNOTAVAIL, 49),
-    HostError(WSA, ENETDOWN, 50),
-    HostError(WSA, ENETUNREACH, 51),
-    HostError(WSA, ENETRESET, 52),
-    HostError(WSA, ECONNABORTED, 53),
-    HostError(WSA, ECONNRESET, 54),
-    HostError(WSA, ENOBUFS, 55),
-    HostError(WSA, EISCONN, 56),
-    HostError(WSA, ENOTCONN, 57),
-    HostError(WSA, ETOOMANYREFS, 59),
-    HostError(WSA, ETIMEDOUT, 60),
-    HostError(WSA, ECONNREFUSED, 61),
-    HostError(WSA, ELOOP, 62),
-    HostError(WSA, ENAMETOOLONG, 63),
-    HostError(WSA, EHOSTDOWN, 64),
-    HostError(WSA, EHOSTUNREACH, 65),
-    HostError(WSA, ECANCELLED, 85),
-};
-static constexpr int UnmappedHost = WSAEDISCON;
-static constexpr int ShutdownHost = WSAESHUTDOWN;
-#else
 static constexpr ErrorCase Cases[] = {
     HostError(, EPERM, 1),
     HostError(, EINTR, 4),
@@ -106,7 +60,6 @@ static constexpr ErrorCase Cases[] = {
     HostError(, EPROTO, 92),
 };
 static constexpr int UnmappedHost = ENOENT;
-#endif
 
 int main() {
     int failures = 0;
@@ -127,11 +80,5 @@ int main() {
             ++failures;
         }
     }
-#ifdef _WIN32
-    if (GuestSockets::GuestErrorFromHost(ShutdownHost) != 32) {
-        std::fprintf(stderr, "WSAESHUTDOWN is not EPIPE\n");
-        ++failures;
-    }
-#endif
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

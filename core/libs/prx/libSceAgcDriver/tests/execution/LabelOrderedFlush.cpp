@@ -7,15 +7,8 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <cstdlib>
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -118,10 +111,6 @@ void Store(std::vector<std::uint32_t>& words, const std::uint32_t* texels) {
 class Surface {
 public:
     Surface() {
-#ifdef _WIN32
-        region = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(SurfaceBytes, Block));
-        if (region != nullptr) GuestArena::GuestArenaCommit_nid_postfix(region, SurfaceBytes, PAGE_READWRITE, SurfaceBytes);
-#else
         void* mapped = mmap(nullptr, SurfaceBytes + Block, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (mapped != MAP_FAILED) {
             const auto begin = reinterpret_cast<std::uintptr_t>(mapped);
@@ -131,7 +120,6 @@ public:
             region = reinterpret_cast<std::uint8_t*>(aligned);
             GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(region, SurfaceBytes);
         }
-#endif
         Require(region != nullptr, "label ordered flush: cannot allocate the guest surface");
         texels = reinterpret_cast<std::uint32_t*>(region);
         std::fill(texels, texels + SurfaceBytes / 4u, Untouched);
@@ -140,13 +128,8 @@ public:
 
     ~Surface() {
         GuestAllocations::Mutation().Remove(region);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(region, SurfaceBytes);
-        GuestArena::GuestArenaRelease_nid_postfix(region, SurfaceBytes);
-#else
         munmap(region, SurfaceBytes);
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(region, SurfaceBytes);
-#endif
     }
 
     Surface(const Surface&) = delete;
@@ -217,11 +200,7 @@ void RefreshAfterStore(const Surface& surface) {
 
 int main(int argc, char** argv) {
     try {
-#ifdef _WIN32
-        Require(_putenv_s("APS5_NO_LABEL_READ_TRAP", "1") == 0, "label ordered flush: the label read traps could not be switched off");
-#else
         Require(setenv("APS5_NO_LABEL_READ_TRAP", "1", 1) == 0, "label ordered flush: the label read traps could not be switched off");
-#endif
         {
             const auto device = OpenVulkanTestDevice();
             if (!device) return VulkanTestSkipped;

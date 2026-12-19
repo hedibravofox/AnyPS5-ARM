@@ -5,11 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using GuestDestructor = void(APS5_VABI *)(void*);
 
@@ -41,11 +37,7 @@ void Fail(const char* message) { std::fprintf(stderr, "%s\n", message); }
 
 int main() {
     void* module =
-#ifdef _WIN32
-        reinterpret_cast<void*>(GetModuleHandleW(nullptr));
-#else
         dlopen(nullptr, RTLD_NOW);
-#endif
     if (module == nullptr) {
         Fail("could not acquire the test module handle");
         return 1;
@@ -69,9 +61,7 @@ int main() {
     });
     worker.join();
 
-#ifndef _WIN32
     dlclose(module);
-#endif
 
     if (registrationFailed.load()) {
         Fail("thread destructor registration failed");

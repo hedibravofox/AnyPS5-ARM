@@ -15,11 +15,7 @@ namespace {
 using AgcDriver::Graphics::Require;
 
 void EnableTraceTimestamps() {
-#ifdef _WIN32
-    _putenv_s("APS5_TRACE_SECONDS", "100000:1");
-#else
     setenv("APS5_TRACE_SECONDS", "100000:1", 1);
-#endif
 }
 
 double Milliseconds(std::chrono::steady_clock::duration duration) {

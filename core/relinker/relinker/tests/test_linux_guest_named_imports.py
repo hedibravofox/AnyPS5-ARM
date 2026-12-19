@@ -17,7 +17,7 @@ from test_guest_module_directories import needed_libraries
 from test_guest_needed_modules import module_with_needed
 from test_guest_symbol_names import guest_module, imported_symbols, module_symbols, relink
 from test_linux_load_alignment import fixture
-from test_windows_import_modules import consumer
+from test_guest_module_directories import consumer
 
 PROVIDER = "int provided(void) __asm__(\"\\\"%s\\\"\");\nint provided(void) { return %d; }\n"
 

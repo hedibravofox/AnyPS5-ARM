@@ -167,9 +167,7 @@ std::vector<HostVolume> ScanDeviceVolumes() {
         roots = testRoots;
     }
     if (roots) return ScanSysfsVolumes(roots->first, roots->second);
-#ifdef _WIN32
-    return ScanWindowsVolumes();
-#elif defined(__linux__)
+#if defined(__linux__)
     return ScanSysfsVolumes("/proc/self/mountinfo", "/sys");
 #else
     return {};
@@ -201,11 +199,7 @@ std::optional<HostVolume> HostFolderVolume(std::string_view folder) {
 }
 
 std::vector<HostVolume> HostFolderVolumes() {
-#ifdef _WIN32
-    const wchar_t* configured = _wgetenv(L"ANYPS5_STORAGE_FOLDER");
-#else
     const char* configured = std::getenv("ANYPS5_STORAGE_FOLDER");
-#endif
     if (configured == nullptr || configured[0] == 0) return {};
     auto volume = MountFolder(std::filesystem::path(configured));
     if (!volume) {

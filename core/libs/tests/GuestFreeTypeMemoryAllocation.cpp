@@ -9,11 +9,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -99,16 +95,6 @@ int main(int count, char** arguments) {
     const char* const reallocSymbol = patched ? "HVSaZbxYi2s" : "FT_Realloc_nid_postfix";
     const char* const qReallocSymbol = patched ? "KVbmKCGGowg" : "FT_QRealloc_nid_postfix";
     const char* const freeSymbol = patched ? "fHMsRluEMfI" : "FT_Free_nid_postfix";
-#ifdef _WIN32
-    const auto module = LoadLibraryW(std::filesystem::path(arguments[1]).c_str());
-    Check(module != nullptr);
-    const auto allocAddress = GetProcAddress(module, allocSymbol);
-    const auto qAllocAddress = GetProcAddress(module, qAllocSymbol);
-    const auto reallocAddress = GetProcAddress(module, reallocSymbol);
-    const auto qReallocAddress = GetProcAddress(module, qReallocSymbol);
-    const auto freeAddress = GetProcAddress(module, freeSymbol);
-    g_setHostWriteHook = &GuestArena::GuestArenaSetHostWriteHook_nid_no_patch;
-#else
     const auto module = dlopen(arguments[1], RTLD_NOW | RTLD_LOCAL);
     if (module == nullptr) std::fprintf(stderr, "%s\n", dlerror());
     Check(module != nullptr);
@@ -119,7 +105,6 @@ int main(int count, char** arguments) {
     const auto freeAddress = dlsym(module, freeSymbol);
     g_setHostWriteHook = std::bit_cast<SetHostWriteHookFn>(dlsym(module, "GuestArenaSetHostWriteHook_nid_no_patch"));
     Check(g_setHostWriteHook != nullptr);
-#endif
     Check(allocAddress != nullptr);
     Check(qAllocAddress != nullptr);
     Check(reallocAddress != nullptr);
@@ -298,9 +283,5 @@ int main(int count, char** arguments) {
         Check(block == nullptr && g_frees == frees + 1);
     }
 
-#ifdef _WIN32
-    Check(FreeLibrary(module) != 0);
-#else
     Check(dlclose(module) == 0);
-#endif
 }

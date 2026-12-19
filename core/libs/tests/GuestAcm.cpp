@@ -7,12 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 #include "SceTypes.hpp"
 
 static void Require(bool value) {
@@ -787,19 +783,11 @@ int main() {
     AcmBatchInfo unreadableCommands{reinterpret_cast<void*>(0x1000), 0, sizeof(commands)};
     Require(sceAcm_Panner(&unreadableCommands, 1, sources, 0, 0, 1, sources, sources, nullptr, outputs) == BadPointer);
     Require(errno == 0 && unreadableCommands.offset == 0 && unreadableCommands.buffer_size == sizeof(commands));
-#ifdef _WIN32
-    SYSTEM_INFO acmSysInfo{};
-    GetSystemInfo(&acmSysInfo);
-    const std::size_t acmPageSize = acmSysInfo.dwPageSize;
-    auto* const acmReadOnlyMem = static_cast<std::byte*>(VirtualAlloc(nullptr, acmPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(acmReadOnlyMem != nullptr);
-#else
     const long acmNativePage = sysconf(_SC_PAGESIZE);
     Require(acmNativePage > 0);
     const std::size_t acmPageSize = static_cast<std::size_t>(acmNativePage);
     auto* const acmReadOnlyMem = static_cast<std::byte*>(mmap(nullptr, acmPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(acmReadOnlyMem != MAP_FAILED);
-#endif
     auto* const readOnlyBatch = reinterpret_cast<AcmBatchInfo*>(acmReadOnlyMem);
     readOnlyBatch->buffer = commands;
     readOnlyBatch->offset = 0;
@@ -825,12 +813,7 @@ int main() {
     readOnlyInput->history = roHistory;
     readOnlyInput->inputChannels = roInputChannels;
     readOnlyInput->pendingBlocks = 0;
-#ifdef _WIN32
-    DWORD acmOldProtect = 0;
-    Require(VirtualProtect(acmReadOnlyMem, acmPageSize, PAGE_READONLY, &acmOldProtect) != 0);
-#else
     Require(mprotect(acmReadOnlyMem, acmPageSize, PROT_READ) == 0);
-#endif
     errno = 71;
     Require(sceAcmBatchJobPriority(readOnlyBatch, 0) == BadPointer);
     Require(errno == 71);
@@ -870,11 +853,7 @@ int main() {
     Require(sceAcmChain_Audio3dPO1_RenderPassthroughObject(&roStateBatch, 0, 0, 0, memory, readOnlyState, 1.0f, 0, roChain) == BadPointer && errno == 71 && roStateBatch.offset == 0);
     Require(commands[0] == std::byte{0xCC});
     std::memset(commands, 0xCC, sizeof(commands));
-#ifdef _WIN32
-    VirtualFree(acmReadOnlyMem, 0, MEM_RELEASE);
-#else
     munmap(acmReadOnlyMem, acmPageSize);
-#endif
     commandBatch = {commands, 0, sizeof(commands)};
     Require(sceAcmBatchJobPriority(&commandBatch, 4) == BadPointer && commandBatch.offset == 0);
     Require(sceAcmBatchJobPriority(&commandBatch, 0xFFFFFFFFu) == BadPointer && commandBatch.offset == 0);
@@ -950,16 +929,9 @@ int main() {
     errno = 71;
     Require(sceAcm_FFT(&commandBatch, 512, 1, 0, sources, 0, reinterpret_cast<void* const*>(0x1000), 0) == BadPointer && commandBatch.offset == 0);
     Require(errno == 71);
-#ifdef _WIN32
-    auto* const entryArrayMem = static_cast<std::byte*>(VirtualAlloc(nullptr, 2 * acmPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(entryArrayMem != nullptr);
-    DWORD entryOldProtect = 0;
-    Require(VirtualProtect(entryArrayMem + acmPageSize, acmPageSize, PAGE_NOACCESS, &entryOldProtect) != 0);
-#else
     auto* const entryArrayMem = static_cast<std::byte*>(mmap(nullptr, 2 * acmPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(entryArrayMem != MAP_FAILED);
     Require(mprotect(entryArrayMem + acmPageSize, acmPageSize, PROT_NONE) == 0);
-#endif
     auto* const endOfReadablePage = entryArrayMem + acmPageSize;
     const AcmBatchInfo* const singleDescriptor = &commandBatch;
     auto* const splitDescriptors = endOfReadablePage - sizeof(singleDescriptor);
@@ -982,18 +954,10 @@ int main() {
     errno = 71;
     Require(sceAcm_FFT(&commandBatch, 512, 1, 0, sources, 0, splitOutputs, 4) == BadPointer && commandBatch.offset == 0);
     Require(errno == 71);
-#ifdef _WIN32
-    auto* const fftReadOnlyMem = static_cast<std::byte*>(VirtualAlloc(nullptr, acmPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(fftReadOnlyMem != nullptr);
-    std::memset(fftReadOnlyMem, 0xCC, acmPageSize);
-    DWORD fftOldProtect = 0;
-    Require(VirtualProtect(fftReadOnlyMem, acmPageSize, PAGE_READONLY, &fftOldProtect) != 0);
-#else
     auto* const fftReadOnlyMem = static_cast<std::byte*>(mmap(nullptr, acmPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(fftReadOnlyMem != MAP_FAILED);
     std::memset(fftReadOnlyMem, 0xCC, acmPageSize);
     Require(mprotect(fftReadOnlyMem, acmPageSize, PROT_READ) == 0);
-#endif
     commandBatch = {fftReadOnlyMem, 0, acmPageSize};
     errno = 71;
     Require(sceAcm_FFT(&commandBatch, 512, 1, 0, sources, 0, outputs, 0) == BadPointer && commandBatch.offset == 0);
@@ -1009,13 +973,8 @@ int main() {
     Require(sceAcm_ConvReverb_SharedInput(&fftFailBatch, 1, &probeReverbInput, 1, roFilters, nullptr, roOutputs) == BadPointer && fftFailBatch.offset == 0);
     Require(errno == 71 && probeReverbInput.currentBlock == 3 && probeReverbInput.availableBlocks == 1);
     for (std::size_t index = 0; index < 120; ++index) Require(fftReadOnlyMem[index] == std::byte{0xCC});
-#ifdef _WIN32
-    auto* const commitGuardMem = static_cast<std::byte*>(VirtualAlloc(nullptr, acmPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(commitGuardMem != nullptr);
-#else
     auto* const commitGuardMem = static_cast<std::byte*>(mmap(nullptr, acmPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(commitGuardMem != MAP_FAILED);
-#endif
     auto* const readOnlyFftBatch = reinterpret_cast<AcmBatchInfo*>(commitGuardMem);
     readOnlyFftBatch->buffer = commands;
     readOnlyFftBatch->offset = 0;
@@ -1025,12 +984,7 @@ int main() {
     readOnlyOffsetBatch->offset = 40;
     readOnlyOffsetBatch->buffer_size = sizeof(commands);
     std::memset(commands, 0xCC, sizeof(commands));
-#ifdef _WIN32
-    DWORD commitOldProtect = 0;
-    Require(VirtualProtect(commitGuardMem, acmPageSize, PAGE_READONLY, &commitOldProtect) != 0);
-#else
     Require(mprotect(commitGuardMem, acmPageSize, PROT_READ) == 0);
-#endif
     errno = 71;
     Require(sceAcm_FFT(readOnlyFftBatch, 512, 1, 0, sources, 0, outputs, 0) == BadPointer);
     Require(errno == 71 && readOnlyFftBatch->offset == 0 && readOnlyFftBatch->buffer_size == sizeof(commands));
@@ -1054,20 +1008,10 @@ int main() {
     Require(fftWords[2] == 0x800000006 && fftWords[3] == reinterpret_cast<std::uintptr_t>(sourceData));
     Require(fftWords[4] == 0x20A && fftWords[5] == 0xB0A && fftWords[6] == 0x80A);
     Require(fftWords[7] == 0x800000008 && fftWords[8] == reinterpret_cast<std::uintptr_t>(sourceData));
-#ifdef _WIN32
-    auto* const reverbHeaderGuardMem = static_cast<std::byte*>(VirtualAlloc(nullptr, 3 * acmPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(reverbHeaderGuardMem != nullptr);
-#else
     auto* const reverbHeaderGuardMem = static_cast<std::byte*>(mmap(nullptr, 3 * acmPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(reverbHeaderGuardMem != MAP_FAILED);
-#endif
     std::memset(reverbHeaderGuardMem, 0xCC, 3 * acmPageSize);
-#ifdef _WIN32
-    DWORD headerOldProtect = 0;
-    Require(VirtualProtect(reverbHeaderGuardMem + acmPageSize, acmPageSize, PAGE_READONLY, &headerOldProtect) != 0);
-#else
     Require(mprotect(reverbHeaderGuardMem + acmPageSize, acmPageSize, PROT_READ) == 0);
-#endif
     AcmBatchInfo reverbHeaderGuardBatch{reverbHeaderGuardMem + 2 * acmPageSize - 8, 0, acmPageSize + 8};
     AcmReverbInput headerGuardInput = probeReverbInput;
     headerGuardInput.currentBlock = 0;
@@ -1077,13 +1021,8 @@ int main() {
     Require(errno == 71 && reverbHeaderGuardBatch.offset == 0 && reverbHeaderGuardBatch.buffer_size == acmPageSize + 8);
     Require(headerGuardInput.currentBlock == 3 && headerGuardInput.availableBlocks == 1);
     for (std::size_t index = acmPageSize; index < 3 * acmPageSize; ++index) Require(reverbHeaderGuardMem[index] == std::byte{0xCC});
-#ifdef _WIN32
-    auto* const reverbGuardMem = static_cast<std::byte*>(VirtualAlloc(nullptr, 2 * acmPageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    Require(reverbGuardMem != nullptr);
-#else
     auto* const reverbGuardMem = static_cast<std::byte*>(mmap(nullptr, 2 * acmPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(reverbGuardMem != MAP_FAILED);
-#endif
     std::memset(reverbGuardMem, 0xCC, 2 * acmPageSize);
     const std::size_t reverbGuardCapacity = acmPageSize + 0x280;
     AcmBatchInfo reverbGuardBatch{reverbGuardMem, 0, reverbGuardCapacity};
@@ -1092,29 +1031,16 @@ int main() {
     probeReverbInput.availableBlocks = 0;
     reverbGuardBatch = {reverbGuardMem, 0, reverbGuardCapacity};
     std::memset(reverbGuardMem + acmPageSize, 0xCC, acmPageSize);
-#ifdef _WIN32
-    DWORD reverbOldProtect = 0;
-    Require(VirtualProtect(reverbGuardMem + acmPageSize, acmPageSize, PAGE_READONLY, &reverbOldProtect) != 0);
-#else
     Require(mprotect(reverbGuardMem + acmPageSize, acmPageSize, PROT_READ) == 0);
-#endif
     errno = 71;
     Require(sceAcm_ConvReverb_SharedInput(&reverbGuardBatch, 1, &probeReverbInput, 1, roFilters, nullptr, roOutputs) == BadPointer && reverbGuardBatch.offset == 0);
     Require(errno == 71 && probeReverbInput.currentBlock == 3 && probeReverbInput.availableBlocks == 1);
     for (std::size_t index = acmPageSize; index < reverbGuardCapacity; ++index) Require(reverbGuardMem[index] == std::byte{0xCC});
-#ifdef _WIN32
-    VirtualFree(fftReadOnlyMem, 0, MEM_RELEASE);
-    VirtualFree(reverbGuardMem, 0, MEM_RELEASE);
-    VirtualFree(entryArrayMem, 0, MEM_RELEASE);
-    VirtualFree(commitGuardMem, 0, MEM_RELEASE);
-    VirtualFree(reverbHeaderGuardMem, 0, MEM_RELEASE);
-#else
     munmap(fftReadOnlyMem, acmPageSize);
     munmap(reverbGuardMem, 2 * acmPageSize);
     munmap(entryArrayMem, 2 * acmPageSize);
     munmap(commitGuardMem, acmPageSize);
     munmap(reverbHeaderGuardMem, 3 * acmPageSize);
-#endif
 
     Require(sceAcmContextDestroy(context1) == 0);
     Require(sceAcmContextDestroy(context1) == BadContext);

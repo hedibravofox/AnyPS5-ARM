@@ -4,11 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string_view>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 void Require(bool condition, const char* message) {
@@ -17,62 +13,37 @@ void Require(bool condition, const char* message) {
     std::abort();
 }
 
-#ifdef _WIN32
-using Module = HMODULE;
-#else
 using Module = void*;
-#endif
 
 bool Loaded(const std::filesystem::path& path) {
-#ifdef _WIN32
-    return GetModuleHandleW(path.c_str()) != nullptr;
-#else
     const auto module = ::dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
     if (module == nullptr) return false;
     Require(::dlclose(module) == 0, "cannot release module residency query");
     return true;
-#endif
 }
 
 Module Open(const std::filesystem::path& path) {
-#ifdef _WIN32
-    const auto module = LoadLibraryW(path.c_str());
-    if (module == nullptr) std::fprintf(stderr, "LoadLibraryW error: %lu\n", GetLastError());
-#else
     const auto module = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (module == nullptr) std::fprintf(stderr, "dlopen error: %s\n", ::dlerror());
-#endif
     Require(module != nullptr, "cannot load libkernel");
     return module;
 }
 
 char*** Storage(Module module) {
-#ifdef _WIN32
-    auto* const storage = reinterpret_cast<char***>(GetProcAddress(module, "environ_nid_postfix"));
-#else
     auto* const storage = reinterpret_cast<char***>(::dlsym(module, "environ_nid_postfix"));
-#endif
     Require(storage != nullptr, "cannot resolve the environ data object");
     return storage;
 }
 
 void Close(Module module) {
-#ifdef _WIN32
-    Require(FreeLibrary(module) != 0, "cannot unload libkernel");
-#else
     Require(::dlclose(module) == 0, "cannot unload libkernel");
-#endif
 }
 
 bool Close(Module module, const std::filesystem::path& path) {
     Close(module);
     const bool unloaded = !Loaded(path);
-#ifdef _WIN32
-    Require(unloaded, "libkernel remains resident after its last handle closes");
-#else
     if (!unloaded)
         std::fprintf(stderr, "environment binding: skipped unload checks because the platform loader retained libkernel; fallback detachment was not verified\n");
-#endif
     return unloaded;
 }
 

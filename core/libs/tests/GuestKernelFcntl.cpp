@@ -13,14 +13,9 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 #ifdef __linux__
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -505,32 +500,6 @@ static void RecordLocksBelongToTheProcess() {
     GuestLock currentUnlock{-3, 2, 0, Unlock, FromCurrent, 0};
     Require(fcntl_nid_postfix(file, GetLock, &currentUnlock) == 0);
     Require(currentUnlock.type == Unlock && currentUnlock.start == 4 && currentUnlock.length == 2 && currentUnlock.whence == FromCurrent);
-#ifdef _WIN32
-    GuestLock tooLong{std::numeric_limits<std::int64_t>::max(), 2, 0, WriteLock, FromStart, 0};
-    RequireFailure(fcntl_nid_postfix(file, SetLock, &tooLong), GuestEoverflow);
-    RequireFailure(fcntl_nid_postfix(file, GetLock, &tooLong), GuestEoverflow);
-    GuestLock pastEnd{std::numeric_limits<std::int64_t>::max(), 0, 0, WriteLock, FromEnd, 0};
-    RequireFailure(fcntl_nid_postfix(file, SetLock, &pastEnd), GuestEoverflow);
-    GuestLock pastCurrent{std::numeric_limits<std::int64_t>::max(), 0, 0, ReadLock, FromCurrent, 0};
-    Require(fcntl_nid_postfix(reader, SetLock, &pastCurrent) == 0);
-    pastCurrent.type = WriteLock;
-    Require(sceKernelLseek(reader, 1, 0) == 1);
-    RequireFailure(fcntl_nid_postfix(reader, SetLock, &pastCurrent), GuestEoverflow);
-    GuestLock writeBeforeWhence{0, 0, 0, WriteLock, 3, 0};
-    RequireFailure(fcntl_nid_postfix(reader, SetLock, &writeBeforeWhence), GuestEbadf);
-    RequireFailure(fcntl_nid_postfix(reader, GetLock, &writeBeforeWhence), GuestEinval);
-
-    std::filesystem::create_directory("kernel_fcntl_locks_dir");
-    const int directory = sceKernelOpen("kernel_fcntl_locks_dir", OpenDirectory, 0);
-    Require(directory >= 0);
-    Require(fcntl_nid_postfix(directory, SetLock, &read) == 0);
-    RequireFailure(fcntl_nid_postfix(directory, SetLock, &write), GuestEbadf);
-    Require(NoConflict(directory, {0, 0, 0, WriteLock, FromCurrent, 0}));
-    GuestLock directoryEnd{0, 0, 0, ReadLock, FromEnd, 0};
-    Require(ThrowsWith([directory, &directoryEnd] { fcntl_nid_postfix(directory, SetLock, &directoryEnd); }, "fcntl: a record lock from the end on a directory is not implemented"));
-    Require(close_nid_postfix(directory) == 0);
-    std::filesystem::remove("kernel_fcntl_locks_dir");
-#endif
 
     for (const int descriptor : {writer, reader, other}) Require(close_nid_postfix(descriptor) == 0);
     Require(fcntl_nid_postfix(file, SetLock, &whole) == 0);
@@ -628,7 +597,6 @@ static void AsyncRequestSetsTheStatusFlag() {
     std::filesystem::remove("kernel_fcntl_async_dir");
 }
 
-#ifndef _WIN32
 static void HostSocketFlags() {
     int sockets[2] = {-1, -1};
     Require(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
@@ -647,7 +615,6 @@ static void HostSocketFlags() {
     Require(ThrowsWith([&sockets] { fcntl_nid_postfix(sockets[0], SetFlags, NonBlocking | 0x40); }, "fcntl: O_ASYNC on a socket is not implemented"));
     for (const int socket : sockets) Require(close_nid_postfix(socket) == 0);
 }
-#endif
 
 #ifdef __linux__
 static void HostOnlyDescriptorsAreNotOpenAndSharedMemoryIs() {
@@ -730,20 +697,14 @@ static void RequireNoDeviceType(int device) {
 }
 
 static void CharacterDevicesHaveNoDeviceType() {
-#ifdef _WIN32
-    const int device = ::_open("NUL", _O_RDONLY | _O_BINARY);
-#else
     const int device = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-#endif
     Require(device >= 0);
     RequireNoDeviceType(device);
     Require(close_nid_postfix(device) == 0);
-#ifndef _WIN32
     const int terminal = ::posix_openpt(O_RDWR | O_NOCTTY);
     Require(terminal >= 0 && ::isatty(terminal) == 1);
     RequireNoDeviceType(terminal);
     Require(close_nid_postfix(terminal) == 0);
-#endif
 }
 
 int main() {
@@ -755,9 +716,7 @@ int main() {
     PipeOwnerRoundTrips();
     PipeOwnerIsSharedByDuplicatesMadeBeforeTheFirstCall();
     AsyncRequestSetsTheStatusFlag();
-#ifndef _WIN32
     HostSocketFlags();
-#endif
 #ifdef __linux__
     HostOnlyDescriptorsAreNotOpenAndSharedMemoryIs();
 #endif

@@ -32,11 +32,7 @@
 #include <random>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 using FreeType::GuestOutline;
 using FreeType::GuestOutlineFuncs;
@@ -785,11 +781,7 @@ void Strokers() {
 template<class Function>
 void Resolve(Function& function, void* library, bool patched, const char* nid, const char* name) {
     const char* symbol = patched ? nid : name;
-#ifdef _WIN32
-    function = reinterpret_cast<Function>(GetProcAddress(static_cast<HMODULE>(library), symbol));
-#else
     function = reinterpret_cast<Function>(dlsym(library, symbol));
-#endif
     if (!function) std::fprintf(stderr, "libSceFreeTypeOt: missing %s\n", symbol);
     Require(function != nullptr, "missing export");
 }
@@ -829,11 +821,7 @@ void ValidatorInitialization(decltype(&ft_validator_init_nid_postfix) initialize
 
 static void SfntTables(void* library, void* dependency, bool patched) {
     decltype(&FT_Get_Sfnt_Table_nid_postfix) query = nullptr;
-#ifdef _WIN32
-    Resolve(query, library, patched, "omDz0x8lyHk", "FT_Get_Sfnt_TableForward_nid_no_patch");
-#else
     Resolve(query, library, patched, "omDz0x8lyHk", "FT_Get_Sfnt_Table_nid_postfix");
-#endif
     Require(query(nullptr, FT_SFNT_HEAD) == nullptr, "SFNT query without a face");
     decltype(&FT_Init_FreeType_nid_postfix) initialize = nullptr;
     decltype(&FT_Done_FreeType_nid_postfix) finish = nullptr;
@@ -882,13 +870,8 @@ static void SfntTables(void* library, void* dependency, bool patched) {
 int main(int argc, char** argv) {
     Require(argc == 3, "expected library and export mode");
     const bool patched = std::strcmp(argv[2], "patched") == 0;
-#ifdef _WIN32
-    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    void* library = LoadLibraryA(argv[1]);
-#else
     void* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) std::fprintf(stderr, "%s\n", dlerror());
-#endif
     Require(library != nullptr, "load requested library");
     decltype(&ft_validator_init_nid_postfix) initializeValidator = nullptr;
     Resolve(initializeValidator, library, patched, "2WLueaP8Qyc", "ft_validator_init_nid_postfix");
@@ -896,13 +879,8 @@ int main(int argc, char** argv) {
     Resolve(ot.outlineBitmap, library, patched, "4RRjK-Wd1lU", "sceFreeTypeOtOutlineGetBitmap_nid_no_patch");
     Require(ot.outlineBitmap(nullptr, nullptr, nullptr) == FT_Outline_Get_Bitmap(nullptr, nullptr, nullptr),
             "outline bitmap without library");
-#ifdef _WIN32
-    const bool forwards = patched;
-    void* dependency = GetModuleHandleA("libSceFreeType.prx");
-#else
     const bool forwards = true;
     void* dependency = library;
-#endif
     Require(dependency != nullptr, "locate libSceFreeType");
     void* faceProvider = forwards ? library : dependency;
     Resolve(forwarded.init, faceProvider, patched, "GNsiLzm4SH8", "FT_Init_FreeType_nid_postfix");
@@ -912,11 +890,7 @@ int main(int argc, char** argv) {
     Resolve(ot.setRenderer, library, patched, "Yu9oXRVmTTo", "sceFreeTypeOtSetRenderer_nid_no_patch");
     Require(ot.setRenderer(nullptr, nullptr, 0, nullptr) == FT_Set_Renderer(nullptr, nullptr, 0, nullptr),
             "reject a missing library");
-#ifdef _WIN32
-    void* guestLibc = GetModuleHandleA("libc.prx");
-#else
     void* guestLibc = library;
-#endif
     Require(guestLibc != nullptr, "locate the guest libc");
     Resolve(FreeTypeOtValidatorSetjmpTarget, guestLibc, patched, "gNQ1V2vfXDE", "setjmp_nid_postfix");
     decltype(&ft_validator_error_nid_postfix) validatorError = nullptr;
@@ -957,11 +931,7 @@ int main(int argc, char** argv) {
         Require(setter(nullptr, 0, nullptr) == FT_Err_Invalid_Face_Handle, "reject missing variation face");
     if (forwards) Variations();
     TrackKerningExports track{};
-#ifdef _WIN32
-    constexpr const char* trackSymbol = "FT_Get_Track_KerningForward_nid_no_patch";
-#else
     constexpr const char* trackSymbol = "FT_Get_Track_Kerning_nid_postfix";
-#endif
     Require(dependency != nullptr, "locate the guest FreeType dependency for track kerning");
     Resolve(track.query, library, patched, "e2KoMPOAdZg", trackSymbol);
     Resolve(track.init, dependency, patched, "GNsiLzm4SH8", "FT_Init_FreeType_nid_postfix");
@@ -973,48 +943,26 @@ int main(int argc, char** argv) {
     Resolve(ot.tan, library, patched, "dojyaLKzKN0", "FT_Tan_nid_postfix");
     Resolve(ot.vectorUnit, library, patched, "3WpTQrvGUcU", "FT_Vector_Unit_nid_postfix");
     decltype(&FT_Face_GetCharVariantIndex_nid_postfix) charVariantIndex = nullptr;
-#ifdef _WIN32
-    Resolve(charVariantIndex, library, patched, "dPcZ76eZb64", "FT_Face_GetCharVariantIndexForward_nid_no_patch");
-#else
     Resolve(charVariantIndex, library, patched, "dPcZ76eZb64", "FT_Face_GetCharVariantIndex_nid_postfix");
-#endif
     CharVariantIndex(charVariantIndex);
     Resolve(ot.orientation, library, patched, "weVsBCT+TTQ", "FT_Outline_Get_Orientation_nid_postfix");
     Resolve(ot.copy, library, patched, "Bhm8Injl0KA", "FT_Outline_Copy_nid_postfix");
     decltype(&FT_Get_Multi_Master_nid_postfix) multiMaster = nullptr;
-#ifdef _WIN32
-    Resolve(multiMaster, library, patched, "pORpGtdlfqQ", "FT_Get_Multi_MasterForward_nid_no_patch");
-#else
     Resolve(multiMaster, library, patched, "pORpGtdlfqQ", "FT_Get_Multi_Master_nid_postfix");
-#endif
     MultiMaster(multiMaster);
     decltype(&FT_Face_GetCharsOfVariant_nid_postfix) getCharsOfVariant = nullptr;
     decltype(&FT_Face_GetVariantSelectors_nid_postfix) getVariantSelectors = nullptr;
     decltype(&FT_Face_GetVariantsOfChar_nid_postfix) getVariantsOfChar = nullptr;
-#ifdef _WIN32
-    Resolve(getCharsOfVariant, library, patched, "tl72PmqhXww", "FT_Face_GetCharsOfVariantForward_nid_no_patch");
-    Resolve(getVariantSelectors, library, patched, "9Lm2mfsSmws", "FT_Face_GetVariantSelectorsForward_nid_no_patch");
-    Resolve(getVariantsOfChar, library, patched, "mGMeRKWGTL4", "FT_Face_GetVariantsOfCharForward_nid_no_patch");
-#else
     Resolve(getCharsOfVariant, library, patched, "tl72PmqhXww", "FT_Face_GetCharsOfVariant_nid_postfix");
     Resolve(getVariantSelectors, library, patched, "9Lm2mfsSmws", "FT_Face_GetVariantSelectors_nid_postfix");
     Resolve(getVariantsOfChar, library, patched, "mGMeRKWGTL4", "FT_Face_GetVariantsOfChar_nid_postfix");
-#endif
     VariantSelectors(getCharsOfVariant, getVariantSelectors, getVariantsOfChar);
     decltype(&FT_Get_Font_Format_nid_postfix) fontFormat = nullptr;
-#ifdef _WIN32
-    Resolve(fontFormat, library, patched, "N1S26TrBLLk", "FT_Get_Font_FormatForward_nid_no_patch");
-#else
     Resolve(fontFormat, library, patched, "N1S26TrBLLk", "FT_Get_Font_Format_nid_postfix");
-#endif
     FontFormat(fontFormat);
     Resolve(ot.decompose, library, patched, "++lgV9pRsO4", "FT_Outline_Decompose_nid_postfix");
     decltype(&FT_Face_GetCharVariantIsDefault_nid_postfix) charVariantIsDefault = nullptr;
-#ifdef _WIN32
-    Resolve(charVariantIsDefault, library, patched, "Vrab2WK1mgk", "FT_Face_GetCharVariantIsDefaultForward_nid_no_patch");
-#else
     Resolve(charVariantIsDefault, library, patched, "Vrab2WK1mgk", "FT_Face_GetCharVariantIsDefault_nid_postfix");
-#endif
     CharVariantIsDefault(charVariantIsDefault);
     if (forwards) {
         Resolve(strokers.init, library, patched, "GNsiLzm4SH8", "FT_Init_FreeType_nid_postfix");
@@ -1038,11 +986,7 @@ namespace {
 
 void AttachMetrics(void* library, void* dependency, bool patched) {
     decltype(&FT_Attach_File_nid_postfix) attach = nullptr;
-#ifdef _WIN32
-    Resolve(attach, library, patched, "21vkVuOP2lk", "FT_Attach_FileForward_nid_no_patch");
-#else
     Resolve(attach, library, patched, "21vkVuOP2lk", "FT_Attach_File_nid_postfix");
-#endif
     decltype(&FT_Init_FreeType_nid_postfix) initialize = nullptr;
     decltype(&FT_Done_FreeType_nid_postfix) finish = nullptr;
     decltype(&FT_New_Memory_Face_nid_postfix) open = nullptr;

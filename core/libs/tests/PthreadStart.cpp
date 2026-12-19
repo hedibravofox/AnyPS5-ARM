@@ -5,9 +5,6 @@
 #include <future>
 #include <iostream>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 static std::atomic<std::uint32_t> workerMxcsrInDtor{0};
 static std::atomic<std::uint32_t> workerMxcsrAfterReturn{0};
@@ -53,33 +50,10 @@ static void* APS5_VABI CheckThread(void* arg) {
     if ((threadMxcsr & 0x9fc0) != 0x9fc0) throw std::runtime_error("Guest thread MXCSR does not have FTZ and DAZ bits set");
     workerTlsHook().active = true;
     context.incomingHostMxcsr = context.thread->hostMxcsr;
-#ifdef _WIN32
-    if (scePthreadSelf() != context.thread)
-        throw std::runtime_error("Current guest thread handle is incorrect");
-    if (context.thread->threadId != std::this_thread::get_id() || !context.thread->nativeHandle)
-        throw std::runtime_error("Native thread was not initialized");
-#else
     if (!pthread_equal(context.thread->hostThread, pthread_self())) throw std::runtime_error("Thread object was not initialized");
-#endif
     PthreadAttr attr = nullptr;
     if (scePthreadAttrInit(&attr) != 0) throw std::runtime_error("Attribute initialization failed");
     if (scePthreadAttrGet(context.thread, &attr) != 0) throw std::runtime_error("Attribute query failed");
-#ifdef _WIN32
-    void* address = nullptr;
-    std::size_t size = 0;
-    if (scePthreadAttrGetstack(&attr, &address, &size) != 0 || !address || size != context.stackSize)
-        throw std::runtime_error("Guest stack attributes do not match the request");
-    const auto begin = reinterpret_cast<std::uintptr_t>(address);
-    const auto local = reinterpret_cast<std::uintptr_t>(&size);
-    if (local < begin || local >= begin + size)
-        throw std::runtime_error("Callback is outside the reported stack");
-    for (auto cursor = begin; cursor < begin + size;) {
-        MEMORY_BASIC_INFORMATION memory{};
-        if (VirtualQuery(reinterpret_cast<void*>(cursor), &memory, sizeof(memory)) != sizeof(memory) || memory.State != MEM_COMMIT || memory.Protect != PAGE_READWRITE)
-            throw std::runtime_error("Guest stack contains an inaccessible page");
-        cursor = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-    }
-#endif
     CheckLargeFrame();
     if (scePthreadAttrDestroy(&attr) != 0) throw std::runtime_error("Attribute destruction failed");
     context.checked.set_value();
@@ -115,20 +89,6 @@ int main() {
         if (workerMxcsrAfterReturn.load() != context.incomingHostMxcsr)
             throw std::runtime_error("Worker thread host MXCSR was not restored upon guest return");
     }
-#ifdef _WIN32
-    for (int iteration = 0; iteration < 100; ++iteration) {
-        ThreadContext context;
-        context.stackSize = 1u << 20;
-        if (scePthreadCreate(&context.thread, nullptr, CheckThread, &context, nullptr) != 0)
-            throw std::runtime_error("Detach test creation failed");
-        HANDLE handle = nullptr;
-        if (!DuplicateHandle(GetCurrentProcess(), context.thread->nativeHandle, GetCurrentProcess(), &handle, SYNCHRONIZE, FALSE, 0))
-            throw std::runtime_error("Detach test handle duplication failed");
-        if (scePthreadDetach(context.thread) != 0 || WaitForSingleObject(handle, 30000) != WAIT_OBJECT_0 || !CloseHandle(handle))
-            throw std::runtime_error("Detached thread did not finish correctly");
-        context.checked.get_future().get();
-    }
-#endif
     {
         const std::uint32_t guestMxcsr = 0x9fc0;
         asm volatile("ldmxcsr %0" : : "m"(guestMxcsr));
@@ -140,7 +100,7 @@ int main() {
         void* result = nullptr;
         if (scePthreadJoin(context.thread, &result) != 0) throw std::runtime_error("Thread join failed");
         asm volatile("ldmxcsr %0" : : "m"(hostMxcsrBefore));
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
         if (context.incomingHostMxcsr != guestMxcsr)
             throw std::runtime_error("Worker incoming MXCSR did not match creator MXCSR on POSIX");
 #endif
@@ -159,7 +119,7 @@ int main() {
         void* result = nullptr;
         if (scePthreadJoin(context.thread, &result) != 0) throw std::runtime_error("Thread join failed");
         asm volatile("ldmxcsr %0" : : "m"(hostMxcsrBefore));
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
         if (context.incomingHostMxcsr != guestMxcsr)
             throw std::runtime_error("Worker incoming MXCSR did not match creator MXCSR on POSIX");
 #endif

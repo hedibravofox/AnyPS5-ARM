@@ -57,9 +57,7 @@ int main(int argc, char** argv) {
             executable = (segment.prot & 5) == 5;
     }
     Require(executable);
-#if defined(_WIN32) && defined(__SEH__)
-    Require(info.eh_frame_addr == 0 && info.eh_frame_size == 0);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     unsigned long frameSize = 0;
     const auto* frames = getsectiondata(reinterpret_cast<const mach_header_64*>(info.segments[0].address), SEG_TEXT, "__eh_frame", &frameSize);
     Require(info.eh_frame_addr == reinterpret_cast<std::uintptr_t>(frames) && info.eh_frame_size == frameSize);
@@ -67,7 +65,7 @@ int main(int argc, char** argv) {
 #else
     Require(info.eh_frame_addr != 0 && info.eh_frame_size != 0);
 #endif
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(__APPLE__)
     Require(info.eh_frame_hdr_addr != 0 && info.eh_frame_hdr_size != 0);
 #endif
     Require(info.init_proc_addr == 0 || info.init_proc_addr >= info.segments[0].address);

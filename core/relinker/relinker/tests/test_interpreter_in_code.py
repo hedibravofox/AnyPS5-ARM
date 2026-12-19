@@ -43,15 +43,14 @@ def main():
     relinker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="anyps5-interpreter-") as directory:
         work = Path(directory)
-        for target, suffix in (("--windows", ".exe"), ("--macos", ".macho")):
-            for name, interpreter, trailing in (("interpreter", True, False), ("plain", False, False), ("trailing", False, True)):
-                source = work / (name + target + ".elf")
-                output = work / (name + target + suffix)
-                source.write_bytes(fixture(interpreter, trailing, 6 if target == "--macos" else 4))
-                result = subprocess.run([str(relinker), "--skip-sce-module", target, str(source), str(output)],
-                                        capture_output=True, text=True, timeout=20)
-                if result.returncode != 0 or not output.exists():
-                    raise AssertionError((name, target, result.returncode, result.stdout, result.stderr))
+        for name, interpreter, trailing in (("interpreter", True, False), ("plain", False, False), ("trailing", False, True)):
+            source = work / (name + ".elf")
+            output = work / (name + ".macho")
+            source.write_bytes(fixture(interpreter, trailing, 6))
+            result = subprocess.run([str(relinker), "--skip-sce-module", "--macos", str(source), str(output)],
+                                    capture_output=True, text=True, timeout=20)
+            if result.returncode != 0 or not output.exists():
+                raise AssertionError((name, result.returncode, result.stdout, result.stderr))
     print("Interpreter path tests passed")
 
 

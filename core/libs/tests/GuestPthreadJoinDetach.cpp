@@ -8,12 +8,8 @@
 #include <cstdlib>
 #include <mutex>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 static constexpr int SCE_OK = 0;
 static constexpr int GuestEfault = 14;
@@ -56,27 +52,15 @@ static bool Joining(Pthread thread) {
 class UnreadablePage {
 public:
     UnreadablePage() {
-#ifdef _WIN32
-        SYSTEM_INFO info{};
-        GetSystemInfo(&info);
-        size = info.dwPageSize;
-        memory = static_cast<char*>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-        Require(memory != nullptr, "map an unreadable page");
-#else
         const long pageSize = sysconf(_SC_PAGESIZE);
         Require(pageSize > 0, "read the page size");
         size = static_cast<std::size_t>(pageSize);
         memory = static_cast<char*>(mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
         Require(memory != MAP_FAILED, "map an unreadable page");
-#endif
     }
 
     ~UnreadablePage() {
-#ifdef _WIN32
-        VirtualFree(memory, 0, MEM_RELEASE);
-#else
         munmap(memory, size);
-#endif
     }
 
     UnreadablePage(const UnreadablePage&) = delete;

@@ -277,7 +277,7 @@ class TestGraphCacheTests(unittest.TestCase):
     def test_both_selectors_diff_from_the_matched_cache_key(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         sections = workflow.split("      - name: Select the tests the change reaches\n")
-        self.assertEqual(len(sections), 3)
+        self.assertEqual(len(sections), 2)
         for preceding, following in zip(sections, sections[1:]):
             restore = preceding.rsplit("      - if: ${{ inputs.select }}\n", 1)[1]
             select = following.split("\n      - ", 1)[0]

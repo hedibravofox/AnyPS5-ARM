@@ -6,14 +6,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -56,10 +49,6 @@ alignas(256) constexpr std::array<std::uint32_t, 45> FlatStoreCode{
 class GuestBlock {
 public:
     explicit GuestBlock(bool writable, bool watched = false, std::uintptr_t at = 0) : bytes(watched ? 2 * BlockBytes : BlockBytes), watched(watched) {
-#ifdef _WIN32
-        Require(!watched, "flat store: watched guest blocks are mapped only on Linux");
-        block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         if (watched) {
 #ifdef __linux__
             void* raw = mmap(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
@@ -72,7 +61,6 @@ public:
         } else {
             block = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
         }
-#endif
         Require(block != nullptr, "flat store: cannot allocate the guest block");
         Require(!watched || AgcDriver::GuestMemory::Watched(Address(), bytes), "flat store: the guest block is not write-watched");
         Clear();
@@ -81,16 +69,12 @@ public:
 
     ~GuestBlock() {
         GuestAllocations::Mutation().Remove(block);
-#ifdef _WIN32
-        VirtualFree(block, 0, MEM_RELEASE);
-#else
         if (watched) {
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block, bytes);
             munmap(block, bytes);
         } else {
             std::free(block);
         }
-#endif
     }
 
     GuestBlock(const GuestBlock&) = delete;

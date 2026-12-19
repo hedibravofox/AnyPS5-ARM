@@ -11,14 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <pthread.h>
-#endif
 
 namespace {
 
@@ -38,19 +31,7 @@ struct StackUse {
 StackUse MeasureCurrentStack() {
     StackUse use;
     use.thread = std::this_thread::get_id();
-#ifdef _WIN32
-    MEMORY_BASIC_INFORMATION here{};
-    const int local = 0;
-    Require(VirtualQuery(&local, &here, sizeof(here)) != 0, "VirtualQuery of the stack failed");
-    auto cursor = reinterpret_cast<std::uintptr_t>(here.AllocationBase);
-    for (;;) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &info, sizeof(info)) == 0 || info.AllocationBase != here.AllocationBase) break;
-        use.reserved += info.RegionSize;
-        if (info.State == MEM_COMMIT) use.committed += info.RegionSize;
-        cursor = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
-    }
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
     use.reserved = pthread_get_stacksize_np(pthread_self());
 #else
     pthread_attr_t attributes;
@@ -85,9 +66,6 @@ void CheckPool(const char* name, const std::function<void(std::function<void()>)
     const auto use = MeasureOn(submit);
     Require(use.thread != std::this_thread::get_id(), std::string(name) + " ran the task on the caller's thread");
     Require(use.reserved >= PoolStackBytes, std::string(name) + " thread reserves " + std::to_string(use.reserved >> 20u) + " MiB of stack, less than 64 MiB");
-#ifdef _WIN32
-    Require(use.committed <= MostCommittedBytes, std::string(name) + " thread commits " + std::to_string(use.committed >> 20u) + " MiB of its " + std::to_string(use.reserved >> 20u) + " MiB stack up front");
-#endif
 }
 
 }

@@ -28,9 +28,6 @@
 #include "prx/libc/include/ScanQuadLength.hpp"
 #include "prx/libc/include/ScanDanglingExponent.hpp"
 
-#ifdef _WIN32
-#include "prx/libc/include/WindowsScanning.hpp"
-#endif
 
 #if defined(__GLIBC__)
 extern "C" {
@@ -50,7 +47,6 @@ void ReportConstraint(const char* message) {
 
 
 
-#ifndef _WIN32
 bool RequiresGuestFormatting(const char* format) {
     if (format == nullptr) return false;
     bool numbered = false;
@@ -102,7 +98,6 @@ int FormatBounded(char* buffer, std::size_t size, const char* format, std::va_li
         return -1;
     }
 }
-#endif
 
 bool IsWideScan(const std::string& length, char conversion) {
     return conversion == 'S' || conversion == 'C' || (length == "l" && (conversion == 's' || conversion == 'c' || conversion == '['));
@@ -155,15 +150,9 @@ bool HasNarrowScan(const char* format, const char* conversions) {
     return false;
 }
 
-#ifndef _WIN32
 bool HasNarrowCharacterScan(const char* format) {
     return HasNarrowScan(format, "c");
 }
-#else
-bool ScansInProcess(const char* format) {
-    return HasGuestWideScan(format) || HasNarrowScan(format, "cxXipaAeEfFgG");
-}
-#endif
 
 const char* CutAtQuadScanDirective(const char* format, std::string& head) {
     const char* const quad = LibcDetail::FindQuadScanDirective(format);
@@ -174,12 +163,7 @@ const char* CutAtQuadScanDirective(const char* format, std::string& head) {
 
 std::string HostLength(const std::string& length, char conversion) {
     if (std::strchr("sc[", conversion) && length != "l") return {};
-#ifdef _WIN32
-    if (length == "l" && std::strchr("diouxXn", conversion) != nullptr) return "ll";
-    if (length != "l" && std::strchr("sc[", conversion) != nullptr) return std::string();
-#else
     (void)conversion;
-#endif
     return length;
 }
 
@@ -241,7 +225,6 @@ int HostSscanf(const char* input, const char* format, ...) {
     return result;
 }
 
-#ifndef _WIN32
 int HostVfscanf(std::FILE* stream, const char* format, std::va_list args) {
     std::string normalized;
     format = HostScanFormat(format, normalized);
@@ -254,16 +237,11 @@ int HostVfscanf(std::FILE* stream, const char* format, std::va_list args) {
     return std::vfscanf(stream, format, args);
 #endif
 }
-#endif
 
 int HostFscanf(std::FILE* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-#ifdef _WIN32
-    const int result = std::vfscanf(stream, format, args);
-#else
     const int result = HostVfscanf(stream, format, args);
-#endif
     va_end(args);
     return result;
 }
@@ -531,11 +509,7 @@ int ScanSource(TSource source, const char* format, bool secure, NextPointer next
             if (*cursor == ']') ++cursor;
             while (*cursor != '\0' && *cursor != ']') ++cursor;
             if (*cursor != ']') return finish(assigned);
-#ifdef _WIN32
-            constexpr bool titleRules = true;
-#else
             constexpr bool titleRules = TSource::Contiguous;
-#endif
             if constexpr (titleRules) {
                 const bool negated = setStart[1] == '^';
                 specifier = LibcDetail::TitleScanset(setStart + 1 + negated, cursor, negated);
@@ -803,11 +777,6 @@ int APS5_VABI vasprintf_nid_postfix(char** destination, const char* format, VaLi
     if (!probed) { errno = 22; return -1; }
     if (!format || !args) { errno = 22; return -1; }
     try {
-#ifdef _WIN32
-        std::string text;
-        const int count = LibcDetail::FormatWindows(nullptr, 0, format, args, &text);
-        const char* source = text.c_str();
-#else
         std::string guestText;
         const bool guestFormatting = RequiresGuestFormatting(format);
         char* text = nullptr;
@@ -818,7 +787,6 @@ int APS5_VABI vasprintf_nid_postfix(char** destination, const char* format, VaLi
         std::unique_ptr<char, decltype(&std::free)> owner(text, std::free);
         if (count < 0) return -1;
         const char* source = guestFormatting ? guestText.c_str() : text;
-#endif
         auto* output = static_cast<char*>(ApplicationHeapAllocate_nid_no_patch(static_cast<size_t>(count) + 1));
         if (!output) {
             errno = 12;
@@ -852,11 +820,6 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
     auto* native = GetNativeStream(stream);
     stream->Orientation(-1);
     if (!stream->SwitchToWriting()) return -1;
-#ifdef _WIN32
-    std::string buffer;
-    const int count = LibcDetail::FormatWindows(nullptr, 0, format, args, &buffer);
-    const int result = WriteFormatted(buffer, count, native);
-#else
     if (RequiresGuestFormatting(format)) {
         std::string buffer;
         const int count = LibcDetail::FormatWindows(nullptr, 0, format, args, &buffer);
@@ -880,7 +843,6 @@ int APS5_VABI vfprintf_nid_postfix(FileStream* stream, const char* format, VaLis
 #endif
     errno = errno != 0 ? GuestErrnoFromHost_nid_no_patch(errno) : previousError;
     va_end(copy);
-#endif
     stream->SyncStatus();
     return result;
 }
@@ -891,26 +853,16 @@ int APS5_VABI fprintf_nid_postfix(FileStream* stream, const char* format, ...) {
         errno = 22;
         return -1;
     }
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfprintf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
 int APS5_VABI fscanf_nid_postfix(FileStream* stream, const char* format, ...) {
     std::string quadHead;
     format = CutAtQuadScanDirective(format, quadHead);
-#ifndef _WIN32
     if (HasNarrowCharacterScan(format)) {
         std::va_list args;
         va_start(args, format);
@@ -918,71 +870,21 @@ int APS5_VABI fscanf_nid_postfix(FileStream* stream, const char* format, ...) {
         va_end(args);
         return result;
     }
-#endif
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
     auto* native = GetNativeStream(stream);
     stream->Orientation(-1);
     if (!stream->SwitchToReading()) return EOF;
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = HasGuestWideScan(format) ? ScanSource(StreamSource(native), format, false, [&] { return __builtin_va_arg(args, void*); }, [] { return 0u; })
-                                                : ReadHost([&] { return LibcDetail::ScanFileWindows_nid_no_patch(native, format, args); });
-    __builtin_sysv_va_end(args);
-#else
     std::va_list args;
     va_start(args, format);
     const int result = HasGuestWideScan(format) ? ScanSource(StreamSource(native), format, false, [&] { return va_arg(args, void*); }, [] { return 0u; })
                                                 : ReadHost([&] { return HostVfscanf(native, format, args); });
     va_end(args);
-#endif
     stream->SyncStatus();
     stream->KeepDirectoryReadError(result == -1);
     return result;
 }
 
-#ifdef _WIN32
-
-int APS5_VABI printf_nid_postfix(const char* format, ...) {
-    const FileStreamOperation_nid_no_patch operation(&_Stdout_nid_postfix);
-    if (!operation.Open()) { errno = 9; return -1; }
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    _Stdout_nid_postfix.Orientation(-1);
-    const int result = LibcDetail::PrintWindows(format, args);
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-int APS5_VABI libc_printf_nid_postfix(const char* format, ...) {
-    const FileStreamOperation_nid_no_patch operation(&_Stdout_nid_postfix);
-    if (!operation.Open()) { errno = 9; return -1; }
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    _Stdout_nid_postfix.Orientation(-1);
-    const int result = LibcDetail::PrintWindows(format, args);
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-int APS5_VABI snprintf_nid_postfix(char* buffer, size_t size, const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = LibcDetail::FormatWindows(buffer, size, format, args);
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-int APS5_VABI sprintf_nid_postfix(char* buffer, const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = LibcDetail::FormatWindows(buffer, SIZE_MAX, format, args);
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-#else
 
 int APS5_VABI printf_nid_postfix(const char* format, ...) {
     const FileStreamOperation_nid_no_patch operation(&_Stdout_nid_postfix);
@@ -1022,27 +924,14 @@ int APS5_VABI sprintf_nid_postfix(char* buffer, const char* format, ...) {
     return result;
 }
 
-#endif
 
 int APS5_VABI vsscanf_nid_postfix(const char* input, const char* format, VaList* args) {
     std::string head;
     format = CutAtQuadScanDirective(format, head);
-#ifdef _WIN32
-    if (!ScansInProcess(format)) return LibcDetail::ScanWindows(input, format, args);
-#endif
     LibcDetail::FormatArguments arguments(args);
     return ScanGuest(input, format, false, [&] { return arguments.Next<void*>(); }, [] { return 0u; });
 }
 
-#ifdef _WIN32
-int APS5_VABI sscanf_nid_postfix(const char* input, const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = vsscanf_nid_postfix(input, format, reinterpret_cast<VaList*>(args));
-    __builtin_sysv_va_end(args);
-    return result;
-}
-#else
 int APS5_VABI sscanf_nid_postfix(const char* input, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
@@ -1052,19 +941,7 @@ int APS5_VABI sscanf_nid_postfix(const char* input, const char* format, ...) {
     va_end(args);
     return result;
 }
-#endif
 
-#ifdef _WIN32
-
-int APS5_VABI sscanf_s_nid_postfix(const char* buffer, const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = ScanGuest(buffer, format, true, [&] { return __builtin_va_arg(args, void*); }, [&] { return __builtin_va_arg(args, unsigned int); });
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-#else
 
 int APS5_VABI sscanf_s_nid_postfix(const char* buffer, const char* format, ...) {
     std::va_list args;
@@ -1074,15 +951,10 @@ int APS5_VABI sscanf_s_nid_postfix(const char* buffer, const char* format, ...) 
     return result;
 }
 
-#endif
 
 int APS5_VABI vprintf_nid_postfix(const char* str, VaList* c) {
     const FileStreamOperation_nid_no_patch operation(&_Stdout_nid_postfix);
     if (!operation.Open()) { errno = 9; return -1; }
-#ifdef _WIN32
-    _Stdout_nid_postfix.Orientation(-1);
-    return LibcDetail::PrintWindows(str, c);
-#else
     _Stdout_nid_postfix.Orientation(-1);
     if (RequiresGuestFormatting(str)) return LibcDetail::PrintWindows(str, c);
     std::va_list copy;
@@ -1090,28 +962,19 @@ int APS5_VABI vprintf_nid_postfix(const char* str, VaList* c) {
     const int result = std::vfprintf(GuestStandardOutputFile_nid_no_patch(), str, copy);
     va_end(copy);
     return result;
-#endif
 }
 
 int APS5_VABI vsprintf_nid_postfix(char* str, const char* format, VaList* args) {
-#ifdef _WIN32
-    return LibcDetail::FormatWindows(str, SIZE_MAX, format, args);
-#else
     if (RequiresGuestFormatting(format)) return LibcDetail::FormatWindows(str, SIZE_MAX, format, args);
     std::va_list copy;
     va_copy(copy, *reinterpret_cast<std::va_list*>(args));
     const int result = std::vsprintf(str, format, copy);
     va_end(copy);
     return result;
-#endif
 }
 
 int APS5_VABI vsnprintf_nid_postfix(char* str, size_t size, const char* format, VaList* c) {
-#ifdef _WIN32
-    return LibcDetail::FormatWindows(str, size, format, c);
-#else
     return FormatBounded(str, size, format, *reinterpret_cast<std::va_list*>(c));
-#endif
 }
 
 static int FormatTerminated(const char* badArgument, const char* badFormat, const char* overflow, char* buffer, size_t size, const char* format, const void* args) {
@@ -1191,58 +1054,13 @@ int APS5_VABI vprintf_s_nid_postfix(const char* format, VaList* args) {
 }
 
 int APS5_VABI fprintf_s_nid_postfix(FileStream* stream, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfprintf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
-#ifdef _WIN32
-
-int APS5_VABI vsscanf_s_nid_postfix(const char* buffer, const char* format, VaList* args) {
-    LibcDetail::FormatArguments arguments(args);
-    return ScanGuest(buffer, format, true, [&] { return arguments.Next<void*>(); }, [&] { return arguments.Next<unsigned long long>(); }, true);
-}
-
-int APS5_VABI vsprintf_s_nid_postfix(char* buffer, size_t size, const char* format, VaList* args) {
-    return FormatTerminated("vsprintf_s: bad argument", "vsprintf_s: bad format argument", "vsprintf_s: buffer overflow", buffer, size, format, args);
-}
-
-int APS5_VABI sprintf_s_nid_postfix(char* buffer, size_t size, const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = FormatTerminated("sprintf_s: bad argument", "sprintf_s: bad format argument", "sprintf_s: buffer overflow", buffer, size, format, args);
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-int APS5_VABI snprintf_s_nid_postfix(char* buffer, size_t size, const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = FormatSecure(buffer, size, format, args);
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-int APS5_VABI printf_s_nid_postfix(const char* format, ...) {
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-    const int result = WriteSecure(&_Stdout_nid_postfix, format, reinterpret_cast<VaList*>(args));
-    __builtin_sysv_va_end(args);
-    return result;
-}
-
-#else
 
 int APS5_VABI vsscanf_s_nid_postfix(const char* buffer, const char* format, VaList* args) {
     LibcDetail::FormatArguments arguments(args);
@@ -1277,7 +1095,6 @@ int APS5_VABI printf_s_nid_postfix(const char* format, ...) {
     return result;
 }
 
-#endif
 
 int APS5_VABI puts_nid_postfix(const char* s) {
     const FileStreamOperation_nid_no_patch operation(&_Stdout_nid_postfix);
@@ -1294,12 +1111,10 @@ extern FileStream* __stdinp_nid_postfix;
 int APS5_VABI vfscanf_nid_postfix(FileStream* stream, const char* format, VaList* args) {
     std::string quadHead;
     format = CutAtQuadScanDirective(format, quadHead);
-#ifndef _WIN32
     if (HasNarrowCharacterScan(format)) {
         LibcDetail::FormatArguments arguments(args);
         return ScanGuestStream(stream, format, [&] { return arguments.Next<void*>(); }, [] { return 0u; }, false);
     }
-#endif
     const FileStreamOperation_nid_no_patch operation(stream);
     if (stream && !operation.Open()) { errno = 9; return -1; }
     auto* native = GetNativeStream(stream);
@@ -1310,14 +1125,10 @@ int APS5_VABI vfscanf_nid_postfix(FileStream* stream, const char* format, VaList
         LibcDetail::FormatArguments arguments(args);
         result = ScanSource(StreamSource(native), format, false, [&] { return arguments.Next<void*>(); }, [] { return 0u; });
     } else {
-#ifdef _WIN32
-        result = ReadHost([&] { return LibcDetail::ScanFileWindows_nid_no_patch(native, format, args); });
-#else
         std::va_list copy;
         va_copy(copy, *reinterpret_cast<std::va_list*>(args));
         result = ReadHost([&] { return HostVfscanf(native, format, copy); });
         va_end(copy);
-#endif
     }
     stream->SyncStatus();
     stream->KeepDirectoryReadError(result == -1);
@@ -1329,19 +1140,10 @@ int APS5_VABI vscanf_nid_postfix(const char* format, VaList* args) {
 }
 
 int APS5_VABI scanf_nid_postfix(const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfscanf_nid_postfix(__stdinp_nid_postfix, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
@@ -1355,36 +1157,18 @@ int APS5_VABI vscanf_s_nid_postfix(const char* format, VaList* args) {
 }
 
 int APS5_VABI fscanf_s_nid_postfix(FileStream* stream, const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 
 int APS5_VABI scanf_s_nid_postfix(const char* format, ...) {
-#ifdef _WIN32
-    __builtin_sysv_va_list args;
-    __builtin_sysv_va_start(args, format);
-#else
     std::va_list args;
     va_start(args, format);
-#endif
     const int result = vfscanf_s_nid_postfix(__stdinp_nid_postfix, format, reinterpret_cast<VaList*>(args));
-#ifdef _WIN32
-    __builtin_sysv_va_end(args);
-#else
     va_end(args);
-#endif
     return result;
 }
 

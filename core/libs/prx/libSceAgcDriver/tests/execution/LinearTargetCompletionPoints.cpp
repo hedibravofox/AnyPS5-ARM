@@ -11,14 +11,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libkernel/Equeue/Equeue.hpp"
 #include "VulkanTestDevice.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <sys/mman.h>
-#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -152,14 +145,6 @@ void Submit(std::vector<std::uint32_t>& commands) {
 class Region {
 public:
     Region(std::size_t bytes, bool watched) : bytes(bytes), arena(AgcDriver::GuestMemory::WriteWatched()) {
-#ifdef _WIN32
-        if (arena) {
-            data = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, BlockBytes));
-            if (data != nullptr) GuestArena::GuestArenaCommit_nid_postfix(data, bytes, PAGE_READWRITE, bytes);
-        } else {
-            data = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        }
-#else
         if (arena) {
             void* raw = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(raw != MAP_FAILED, "linear target completion points: cannot map the guest region");
@@ -172,7 +157,6 @@ public:
         } else {
             data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
         }
-#endif
         Require(data != nullptr, "linear target completion points: cannot allocate the guest region");
         auto* words = reinterpret_cast<std::uint32_t*>(data);
         std::fill(words, words + bytes / 4u, Untouched);
@@ -184,21 +168,12 @@ public:
     }
     ~Region() {
         GuestAllocations::Mutation().Remove(data);
-#ifdef _WIN32
-        if (arena) {
-            GuestArena::GuestArenaReset_nid_postfix(data, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(data, bytes);
-        } else {
-            VirtualFree(data, 0, MEM_RELEASE);
-        }
-#else
         if (arena) {
             munmap(data, bytes);
             GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
         } else {
             std::free(data);
         }
-#endif
     }
     Region(const Region&) = delete;
     Region& operator=(const Region&) = delete;

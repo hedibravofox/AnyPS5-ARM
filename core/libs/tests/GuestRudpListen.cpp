@@ -9,11 +9,7 @@
 #include <initializer_list>
 #include <vector>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#else
 #include <dlfcn.h>
-#endif
 
 namespace {
 
@@ -37,11 +33,7 @@ using AcceptFn = int (APS5_VABI*)(int, GuestRudpEventHandler, void*, int*, void*
 
 template <typename Function>
 Function Resolve(const char* name) {
-#ifdef _WIN32
-    void* symbol = reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("libSceRudp.prx"), name));
-#else
     void* symbol = dlsym(RTLD_DEFAULT, name);
-#endif
     if (!symbol) {
         std::fprintf(stderr, "%s is not exported by libSceRudp\n", name);
         std::abort();

@@ -5,12 +5,6 @@
 #include <SDL_loadso.h>
 #include "prx/libSceAgcDriver/Submit/include/Acb.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -220,11 +214,7 @@ int main() {
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         device.reset();
-#ifdef _WIN32
-        auto* block = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, GuestBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-#else
         auto* block = static_cast<std::uint8_t*>(std::aligned_alloc(GuestBytes, GuestBytes));
-#endif
         Require(block != nullptr, "cannot allocate guest memory");
         GuestAllocations::Mutation().Add(block, GuestBytes, true, true, true);
         auto* slot = new (block) Slot{};

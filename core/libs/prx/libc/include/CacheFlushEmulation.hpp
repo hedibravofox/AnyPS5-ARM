@@ -20,9 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <emmintrin.h>
-#ifdef _WIN32
-#include <windows.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <csignal>
 #include <ucontext.h>
 #endif
@@ -139,24 +137,7 @@ inline std::size_t Emulate(const std::uint8_t* bytes, std::size_t available, con
     return instruction.size;
 }
 
-#ifdef _WIN32
-inline Registers FromContext(const CONTEXT& context) {
-    Registers registers;
-    const DWORD64 values[16] = {context.Rax, context.Rcx, context.Rdx, context.Rbx, context.Rsp, context.Rbp, context.Rsi, context.Rdi, context.R8, context.R9, context.R10, context.R11, context.R12, context.R13, context.R14, context.R15};
-    for (unsigned i = 0; i < 16; ++i) registers.gpr[i] = values[i];
-    registers.rip = context.Rip;
-    return registers;
-}
-
-// Emulates the instruction at `bytes` (a copy of the code at context.Rip) and advances Rip past it.
-// Returns false, leaving the context untouched, when the bytes are not CLFLUSHOPT or CLWB.
-inline bool EmulateContext(const std::uint8_t* bytes, std::size_t available, CONTEXT& context, Instruction* decoded = nullptr, std::uint64_t* flushed = nullptr) {
-    const std::size_t size = Emulate(bytes, available, FromContext(context), decoded, flushed);
-    if (size == 0) return false;
-    context.Rip += size;
-    return true;
-}
-#elif defined(__linux__)
+#if defined(__linux__)
 inline Registers FromContext(const mcontext_t& context) {
     Registers registers;
     const int order[16] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI, REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};

@@ -685,6 +685,37 @@ target_link_libraries(libSceAgcDriver PRIVATE
         libzstd_static
         ${CMAKE_DL_LIBS}
 )
+if(APPLE)
+    if(NOT TARGET spirv-cross-msl)
+        set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_FORCE_PIC ON CACHE BOOL "" FORCE)
+        set(SPIRV_CROSS_NAMESPACE_OVERRIDE anyps5_spirv_cross CACHE STRING "" FORCE)
+        set(SPIRV_CROSS_SPV_HEADER_NAMESPACE_OVERRIDE anyps5_spirv_cross_spv CACHE STRING "" FORCE)
+        add_subdirectory(${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross ${CMAKE_BINARY_DIR}/3rdparty/SPIRV-Cross EXCLUDE_FROM_ALL)
+    endif()
+    set(agcMetalSources
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalDevice.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPipelines.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanCommands.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${agcMetalSources})
+    set_source_files_properties(${agcMetalSources} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc;-Wno-unguarded-availability-new")
+    set_property(SOURCE ${agcMetalSources} APPEND PROPERTY COMPILE_DEFINITIONS "VK_ENABLE_BETA_EXTENSIONS;VK_USE_PLATFORM_METAL_EXT")
+    target_link_libraries(libSceAgcDriver PRIVATE spirv-cross-msl spirv-cross-glsl spirv-cross-core "-framework Metal" "-framework Foundation" "-framework QuartzCore")
+endif()
 set(APS5_AGC_PROFILE "" CACHE STRING "Profile-guided build of the AGC driver: generate or use")
 if(APS5_AGC_PROFILE STREQUAL "generate")
     foreach(agcProfileTarget libSceAgcDriver shader_recompiler_agc_driver)

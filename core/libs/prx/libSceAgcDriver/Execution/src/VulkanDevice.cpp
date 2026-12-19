@@ -17,6 +17,9 @@
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#endif
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16NanProbe.hpp"
@@ -1615,15 +1618,24 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     const bool hostReport = !compileOnly && ParseHostReportSetting(std::getenv("ANYPS5_HOST_REPORT"));
     APS5_LOG_OUT("VulkanDevice constructor window=%p", static_cast<const void*>(window));
 #if defined(__APPLE__)
-    state->library = SDL_LoadObject("libvulkan.1.dylib");
+    if (!Metal::VulkanOnMetalSelected()) state->library = SDL_LoadObject("libvulkan.1.dylib");
 #else
     state->library = SDL_LoadObject("libvulkan.so.1");
+#endif
+#ifdef __APPLE__
+    if (Metal::VulkanOnMetalSelected()) {
+        state->instanceProc = Metal::VulkanOnMetalInstanceProcAddr();
+        APS5_LOG_OUT("Vulkan on Metal selected backend=%s", "metal");
+    } else {
 #endif
     if (state->library == nullptr) {
         throw VulkanUnavailable(std::string("Vulkan loader: ") + SDL_GetError());
     }
     APS5_LOG_OUT("Vulkan loader loaded library=%p", state->library);
     state->instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(state->library, "vkGetInstanceProcAddr"));
+#ifdef __APPLE__
+    }
+#endif
     if (state->instanceProc == nullptr) {
         throw std::runtime_error("Vulkan loader: vkGetInstanceProcAddr missing");
     }
@@ -1683,7 +1695,15 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     check(instanceResult, "vkCreateInstance");
     APS5_LOG_OUT("Vulkan instance created instance=%p", reinterpret_cast<void*>(state->instance));
     if (window != nullptr) {
+#ifdef __APPLE__
+        if (Metal::VulkanOnMetalSelected()) {
+            state->surface = Metal::VulkanOnMetalSurface(state->instance, window->metalLayer != nullptr ? window->metalLayer(window->context) : nullptr);
+        } else {
+            state->surface = window->createSurface(window->context, state->instance);
+        }
+#else
         state->surface = window->createSurface(window->context, state->instance);
+#endif
         require(state->surface != VK_NULL_HANDLE, "window returned a null surface");
         state->window = window->context;
         APS5_LOG_OUT("Vulkan surface created surface=%p window=%p", reinterpret_cast<void*>(state->surface), state->window);

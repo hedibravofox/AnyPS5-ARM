@@ -20,6 +20,10 @@
 #include "SDL.h"
 #include "SDL_vulkan.h"
 #ifdef __APPLE__
+#include "SDL_metal.h"
+#include <unordered_map>
+#endif
+#ifdef __APPLE__
 #include "SDL_syswm.h"
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -192,6 +196,23 @@ VkSurfaceKHR createWindowSurface(void* context, VkInstance instance) {
         return surface;
     });
 }
+
+#ifdef __APPLE__
+void* windowMetalLayer(void* context) {
+    return OnMainThread([&] {
+        static std::unordered_map<SDL_Window*, SDL_MetalView> views;
+        auto* window = static_cast<SDL_Window*>(context);
+        auto& view = views[window];
+        if (view == nullptr) view = SDL_Metal_CreateView(window);
+        if (view == nullptr) throw std::runtime_error(std::string("SDL_Metal_CreateView failed: ") + SDL_GetError());
+        return SDL_Metal_GetLayer(view);
+    });
+}
+
+constexpr auto WindowMetalLayer = &windowMetalLayer;
+#else
+constexpr void* (*WindowMetalLayer)(void*) = nullptr;
+#endif
 
 #ifdef __APPLE__
 // macOS hands a fully covered window's layer a drawable only about once a second, which would hold every flip.
@@ -807,7 +828,7 @@ void VideoOutDriver::processFlip(FlipRequest& req) {
         const auto extensions = HeadlessMode() ? headlessExtensions() : windowExtensions(window.Handle());
         const AgcDriver::PresentationWindow target = HeadlessMode()
             ? AgcDriver::PresentationWindow{&headlessContext, extensions, &createHeadlessSurface, &headlessDrawableSize, req.width, req.height, req.timing}
-            : AgcDriver::PresentationWindow{window.Handle(), extensions, &createWindowSurface, &windowDrawableSize, req.width, req.height, req.timing};
+            : AgcDriver::PresentationWindow{window.Handle(), extensions, &createWindowSurface, &windowDrawableSize, req.width, req.height, req.timing, WindowMetalLayer};
         timing.Mark("window_prepare");
         const auto gpuReady = [](void* context) {
             auto& request = *static_cast<FlipRequest*>(context);
@@ -906,7 +927,7 @@ void VideoOutDriver::presentLoop(std::stop_token token, std::promise<void>& star
         });
         const auto extensions = HeadlessMode() ? headlessExtensions() : windowExtensions(window.Handle());
         if (HeadlessMode()) AgcDriverAttachWindow_nid_postfix({&headlessContext, extensions, &createHeadlessSurface, &headlessDrawableSize, VIDEO_OUT_DEFAULT_WIDTH, VIDEO_OUT_DEFAULT_HEIGHT, nullptr});
-        else AgcDriverAttachWindow_nid_postfix({window.Handle(), extensions, &createWindowSurface, &windowDrawableSize, VIDEO_OUT_DEFAULT_WIDTH, VIDEO_OUT_DEFAULT_HEIGHT, nullptr});
+        else AgcDriverAttachWindow_nid_postfix({window.Handle(), extensions, &createWindowSurface, &windowDrawableSize, VIDEO_OUT_DEFAULT_WIDTH, VIDEO_OUT_DEFAULT_HEIGHT, nullptr, WindowMetalLayer});
         hdrGeneration = AgcDriver::CurrentHostHdr().generation;
     } catch (...) {
         OnMainThread([&] {

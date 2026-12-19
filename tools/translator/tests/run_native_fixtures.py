@@ -57,6 +57,22 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
     return None
 
 
+PROVEN_SWITCHES = {
+    "jump-table-proven": 1, "jump-table-tail-call": 1, "jump-table-copied-base": 1, "jump-table-late-lea": 1, "jump-table-overread": 1,
+    "jump-table-adjacent": 2, "jump-table-masked": 2, "jump-table-distant": 2, "jump-table-shared-base": 2, "jump-table-writable": 0, "jump-table-wide-index": 0, "jump-table-unbounded": 0, "jump-table-merged": 0}
+PROVEN_TARGETS = {"jump-table-adjacent": 4, "jump-table-overread": 2}
+
+
+def switch_error(build, directory, name):
+    census = subprocess.run([str(build / "aps5-translator"), str(directory / "eboot.elf"), str(directory / "census.o"), "--census"], capture_output=True, text=True, check=True).stdout
+    found = {key: int(value) for key, value in (line.split() for line in census.splitlines() if line.startswith("proven_"))}
+    if found["proven_switches"] != PROVEN_SWITCHES[name]:
+        return f"{found['proven_switches']} proven switches, expected {PROVEN_SWITCHES[name]}"
+    if found["proven_targets"] != PROVEN_TARGETS.get(name, found["proven_targets"]):
+        return f"{found['proven_targets']} proven targets, expected {PROVEN_TARGETS[name]}"
+    return None
+
+
 def main():
     build, libraries = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     temporary = len(sys.argv) <= 3
@@ -74,6 +90,11 @@ def main():
         cases.append(("jump-table-merged", compiled("jump_table_merged_smoke.c"), 15, ""))
         cases.append(("jump-table-unbounded", compiled("jump_table_unbounded_smoke.c"), 7, ""))
         cases.append(("jump-table-copied-base", compiled("jump_table_copied_base_smoke.c"), 31, ""))
+        cases.append(("jump-table-proven", compiled("jump_table_proven_smoke.c"), 47, ""))
+        cases.append(("jump-table-adjacent", compiled("jump_table_adjacent_smoke.c"), 31, ""))
+        cases.append(("jump-table-tail-call", compiled("jump_table_tail_call_smoke.c"), 15, ""))
+        cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
+        cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))
@@ -87,6 +108,8 @@ def main():
         directory.mkdir(parents=True)
         build_fixture(directory)
         error = translate_and_run(build, libraries, directory, expected_exit, expected_output)
+        if error is None and name in PROVEN_SWITCHES:
+            error = switch_error(build, directory, name)
         print(f"{'PASS' if error is None else 'FAIL'} {name}" + ("" if error is None else f": {error}"))
         failures += error is not None
     if failures:

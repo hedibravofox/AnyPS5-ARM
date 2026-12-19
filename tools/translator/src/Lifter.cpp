@@ -40,6 +40,9 @@ const Instruction& Lifter::Impl::Decode(std::uint64_t address) const {
             instruction.id = insn->id;
             instruction.mnemonic = insn->mnemonic;
             instruction.x86 = insn->detail->x86;
+            for (unsigned i = 0; i < insn->detail->regs_write_count; ++i) {
+                if (const auto reg = RegisterOf(insn->detail->regs_write[i]); reg.kind == Register::Gpr) instruction.implicitWrites |= static_cast<std::uint16_t>(1u << reg.index);
+            }
             std::uint8_t repeat = 0;
             unsigned index = 0;
             for (; index < instruction.size; ++index) {
@@ -591,6 +594,16 @@ void Lifter::Impl::JumpIndirect(llvm::Value* target) {
     }
     dispatchTarget->addIncoming(target, builder.GetInsertBlock());
     builder.CreateBr(dispatchBlock);
+}
+
+void Lifter::Impl::JumpSwitch(llvm::Value* target, const std::vector<std::uint64_t>& destinations) {
+    auto* outside = NewBlock("switch.outside");
+    auto* offset = builder.CreateSub(target, builder.CreatePtrToInt(image, builder.getInt64Ty()));
+    auto* dispatch = builder.CreateSwitch(offset, outside, static_cast<unsigned>(destinations.size()));
+    for (const auto address : destinations) dispatch->addCase(builder.getInt64(address - imageBegin), blocks.at(address));
+    builder.SetInsertPoint(outside);
+    builder.CreateCall(callRuntime, {state, target})->setTailCall();
+    builder.CreateRetVoid();
 }
 
 void Lifter::Impl::Trap(llvm::FunctionCallee callee, std::uint64_t address) {
@@ -1177,6 +1190,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         return;
     case X86_INS_JMP:
         if (const auto target = instruction.DirectTarget()) Jump(*target);
+        else if (const auto proven = provenSwitches.find(instruction.address); proven != provenSwitches.end()) JumpSwitch(Read(instruction, 0, 64), proven->second);
         else JumpIndirect(Read(instruction, 0, 64));
         return;
     case X86_INS_RET: {
@@ -1322,6 +1336,9 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         const auto target = instruction.DirectTarget();
         if (target && (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) && blocks.count(*target) != 0) branchTargets.insert(*target);
     }
+    provenSwitches = ProvenSwitches(entry, addresses);
+    stats.provenSwitches += provenSwitches.size();
+    for (const auto& [jump, targets] : provenSwitches) stats.provenTargets += targets.size();
     branchTargets.insert(entry);
     if (const auto found = tableTargets.find(entry); found != tableTargets.end()) {
         for (const auto target : found->second) {

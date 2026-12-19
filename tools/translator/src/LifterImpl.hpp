@@ -48,6 +48,7 @@ struct Unsupported {
 struct Instruction {
     std::uint64_t address = 0;
     std::uint16_t size = 0; // 0: the bytes do not decode
+    std::uint16_t implicitWrites = 0;
     unsigned id = X86_INS_INVALID;
     std::string mnemonic;
     cs_x86 x86{};
@@ -427,6 +428,8 @@ struct Lifter::Impl {
     void EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter);
     void Jump(std::uint64_t target);
     void JumpIndirect(llvm::Value* target);
+    void JumpSwitch(llvm::Value* target, const std::vector<std::uint64_t>& destinations);
+    std::map<std::uint64_t, std::vector<std::uint64_t>> ProvenSwitches(std::uint64_t entry, const std::set<std::uint64_t>& addresses) const;
     void TailCall(std::uint64_t target);
     void Trap(llvm::FunctionCallee callee, std::uint64_t address);
     llvm::BasicBlock* NewBlock(const char* name) { return llvm::BasicBlock::Create(context, name, current); }
@@ -513,6 +516,7 @@ struct Lifter::Impl {
     void TagAccesses();
     std::map<std::uint64_t, llvm::BasicBlock*> blocks;
     std::set<std::uint64_t> branchTargets;
+    std::map<std::uint64_t, std::vector<std::uint64_t>> provenSwitches;
 };
 
 }

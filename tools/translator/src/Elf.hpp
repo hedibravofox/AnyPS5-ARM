@@ -17,6 +17,7 @@ struct Segment {
     std::uint32_t flags;
 
     bool Executable() const { return (flags & 1u) != 0; }
+    bool Writable() const { return (flags & 2u) != 0; }
 };
 
 struct Relocation {
@@ -60,6 +61,7 @@ public:
     // The bytes of the loaded image at a virtual address, or null outside the file-backed part.
     const std::uint8_t* At(std::uint64_t vaddr, std::uint64_t size) const;
     bool InExecutable(std::uint64_t vaddr) const;
+    bool InReadOnly(std::uint64_t vaddr, std::uint64_t size) const;
 
 private:
     std::uint64_t Translate(std::uint64_t vaddr) const;

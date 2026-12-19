@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
-      CCACHE_MAXSIZE: 2G
+      CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v7
@@ -92,8 +92,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: engine-build-linux
-          max-size: 2G
-          evict-old-files: job
+          max-size: 1G
+          save: ${{ github.ref == 'refs/heads/main' }}
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      CCACHE_MAXSIZE: 3G
+      CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
     steps:
       - name: Free disk space
@@ -145,8 +145,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: engine-linux-tests
-          max-size: 3G
-          evict-old-files: job
+          max-size: 1G
+          save: ${{ github.ref == 'refs/heads/main' }}
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
@@ -200,7 +200,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 150
     env:
-      CCACHE_MAXSIZE: 3G
+      CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v7
@@ -215,8 +215,8 @@ jobs:
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: engine-macos
-          max-size: 3G
-          evict-old-files: job
+          max-size: 1G
+          save: ${{ github.ref == 'refs/heads/main' }}
       - id: ffmpeg
         run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6

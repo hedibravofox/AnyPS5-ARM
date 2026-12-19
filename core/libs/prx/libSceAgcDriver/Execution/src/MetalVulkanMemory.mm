@@ -152,8 +152,9 @@ VkResult VKAPI_CALL CreateFence(VkDevice, const VkFenceCreateInfo* info, const V
 }
 
 void VKAPI_CALL DestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks*) {
-    if (fence != VK_NULL_HANDLE) As<Device>(device)->queue->Drain();
-    delete As<Fence>(fence);
+    if (fence == VK_NULL_HANDLE) return;
+    auto* owned = As<Fence>(fence);
+    As<Device>(device)->queue->Enqueue({[owned] { delete owned; }, nullptr});
 }
 
 VkResult VKAPI_CALL ResetFences(VkDevice, std::uint32_t count, const VkFence* fences) {
@@ -215,8 +216,9 @@ VkResult VKAPI_CALL CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo
 }
 
 void VKAPI_CALL DestroySemaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks*) {
-    if (semaphore != VK_NULL_HANDLE) As<Device>(device)->queue->Drain();
-    delete As<Semaphore>(semaphore);
+    if (semaphore == VK_NULL_HANDLE) return;
+    auto* owned = As<Semaphore>(semaphore);
+    As<Device>(device)->queue->Enqueue({[owned] { delete owned; }, nullptr});
 }
 
 VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, std::uint64_t* value) {

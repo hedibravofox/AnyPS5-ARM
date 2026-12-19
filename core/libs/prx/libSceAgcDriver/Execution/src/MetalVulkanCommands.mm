@@ -736,6 +736,7 @@ struct CommandBuffer {
     Device* device = nullptr;
     CommandPool* pool = nullptr;
     std::shared_ptr<std::vector<Command>> commands = std::make_shared<std::vector<Command>>();
+    std::vector<QueryPool*> pools;
     std::vector<id<MTLBuffer>> uploads;
     std::vector<id<MTLBuffer>> chunks;
     std::size_t chunk = 0;
@@ -765,6 +766,7 @@ std::pair<id<MTLBuffer>, NSUInteger> Located(VkBuffer buffer, VkDeviceSize offse
 
 void ResetBuffer(CommandBuffer& buffer) {
     buffer.commands = std::make_shared<std::vector<Command>>();
+    buffer.pools.clear();
     buffer.uploads.clear();
     buffer.chunk = 0;
     buffer.chunkUsed = 0;
@@ -1427,15 +1429,18 @@ VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo
 }
 
 void VKAPI_CALL DestroyQueryPool(VkDevice device, VkQueryPool pool, const VkAllocationCallbacks*) {
-    if (pool != VK_NULL_HANDLE) As<Device>(device)->queue->Drain();
     if (pool == VK_NULL_HANDLE) return;
     auto* owned = As<QueryPool>(pool);
-    As<Device>(device)->Evict(owned->results);
-    delete owned;
+    auto* owner = As<Device>(device);
+    owner->queue->Enqueue({[owner, owned] {
+        owner->Evict(owned->results);
+        delete owned;
+    }, nullptr});
 }
 
 void VKAPI_CALL CmdResetQueryPool(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t first, std::uint32_t count) {
     auto* owned = As<QueryPool>(pool);
+    As<CommandBuffer>(buffer)->pools.push_back(owned);
     if (first + count > owned->count) throw std::runtime_error("Metal backend: a query reset is out of range");
     if (count == 0) return;
     Record(buffer, [owned, first, count](Encoding& encoding) {
@@ -1447,6 +1452,7 @@ void VKAPI_CALL CmdResetQueryPool(VkCommandBuffer buffer, VkQueryPool pool, std:
 
 void VKAPI_CALL CmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t query, VkQueryControlFlags flags) {
     auto* owned = As<QueryPool>(pool);
+    As<CommandBuffer>(buffer)->pools.push_back(owned);
     auto& recording = *As<CommandBuffer>(buffer);
     if (recording.activeQuery != nullptr) throw MetalUnsupported("Metal backend: two active occlusion queries are not implemented");
     if (query >= owned->count) throw std::runtime_error("Metal backend: a query index is out of range");
@@ -1462,6 +1468,7 @@ void VKAPI_CALL CmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uin
 
 void VKAPI_CALL CmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t query) {
     auto* owned = As<QueryPool>(pool);
+    As<CommandBuffer>(buffer)->pools.push_back(owned);
     As<CommandBuffer>(buffer)->activeQuery = nullptr;
     Record(buffer, [owned, query](Encoding& encoding) {
         if (encoding.render != nil) [encoding.render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
@@ -1473,6 +1480,7 @@ void VKAPI_CALL CmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint3
 
 void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer buffer, VkPipelineStageFlagBits, VkQueryPool pool, std::uint32_t query) {
     auto* owned = As<QueryPool>(pool);
+    As<CommandBuffer>(buffer)->pools.push_back(owned);
     auto& recording = *As<CommandBuffer>(buffer);
     if (owned->samples == nil) throw std::runtime_error("Metal backend: a timestamp written to a query pool of another type");
     if (query >= owned->count) throw std::runtime_error("Metal backend: a query index is out of range");
@@ -1496,6 +1504,7 @@ void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer buffer, VkPipelineStageFlagBit
 
 void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags) {
     auto* owned = As<QueryPool>(pool);
+    As<CommandBuffer>(buffer)->pools.push_back(owned);
     if ((flags & (VK_QUERY_RESULT_WITH_AVAILABILITY_BIT | VK_QUERY_RESULT_PARTIAL_BIT)) != 0) throw MetalUnsupported("Metal backend: copying query availability or partial results is not implemented");
     if (first + count > owned->count) throw std::runtime_error("Metal backend: a query copy is out of range");
     const auto located = Located(destination, offset);
@@ -1511,8 +1520,8 @@ void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer buffer, VkQueryPool pool
 }
 
 VkResult VKAPI_CALL GetQueryPoolResults(VkDevice device, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::size_t, void* data, VkDeviceSize stride, VkQueryResultFlags flags) {
-    As<Device>(device)->queue->Drain();
     auto* owned = As<QueryPool>(pool);
+    As<Device>(device)->queue->WaitEncoded(owned->queued.load(std::memory_order_acquire));
     if ((flags & VK_QUERY_RESULT_PARTIAL_BIT) != 0) throw MetalUnsupported("Metal backend: partial query results are not implemented");
     if (first + count > owned->count) throw std::runtime_error("Metal backend: a query read is out of range");
     const bool wide = (flags & VK_QUERY_RESULT_64_BIT) != 0;
@@ -2077,8 +2086,9 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
     owner.RethrowFailure();
     if (owner.flight->lost.load()) return VK_ERROR_DEVICE_LOST;
     auto parts = std::make_shared<std::vector<SubmitPart>>(count);
+    std::vector<QueryPool*> pools;
     {
-        std::lock_guard lock(owner.mutex);
+        std::lock_guard lock(owner.resolveMutex);
         for (std::uint32_t i = 0; i < count; ++i) {
             const auto& submit = submits[i];
             auto& part = (*parts)[i];
@@ -2090,6 +2100,7 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             for (std::uint32_t b = 0; b < submit.commandBufferCount; ++b) {
                 const auto& buffer = *As<CommandBuffer>(submit.pCommandBuffers[b]);
                 part.lists.push_back(buffer.commands);
+                pools.insert(pools.end(), buffer.pools.begin(), buffer.pools.end());
                 part.uploads.insert(part.uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
             }
             for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) {
@@ -2104,7 +2115,8 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
         signaled->signaled = false;
         ++signaled->pending;
     }
-    owner.Enqueue({[&owner, parts, signaled] { EncodeSubmission(owner, *parts, signaled); }, signaled});
+    const auto order = owner.Enqueue({[&owner, parts, signaled] { EncodeSubmission(owner, *parts, signaled); }, signaled});
+    for (auto* pool : pools) pool->queued.store(order, std::memory_order_release);
     return VK_SUCCESS;
 }
 
@@ -2130,8 +2142,13 @@ void Queue::RunEncoder() {
             jobRunning = true;
         }
         jobsSpace.notify_one();
-        if (failed.load()) {
-            if (job.fence != nullptr) SignalFence(job.fence);
+        if (failed.load() && job.fence == nullptr) {
+            try {
+                job.run();
+            } catch (const std::exception&) {
+            }
+        } else if (failed.load()) {
+            SignalFence(job.fence);
         } else {
             try {
                 job.run();
@@ -2150,24 +2167,34 @@ void Queue::RunEncoder() {
         {
             std::lock_guard lock(jobsMutex);
             jobRunning = false;
+            ++encoded;
         }
         jobsIdle.notify_all();
         jobsSpace.notify_all();
     }
 }
 
-void Queue::Enqueue(Job job) {
+std::uint64_t Queue::Enqueue(Job job) {
     if (EncodesInline()) {
         job.run();
-        return;
+        return 0;
     }
+    std::uint64_t order = 0;
     {
         std::unique_lock lock(jobsMutex);
         if (!encoder.joinable()) encoder = std::thread([this] { RunEncoder(); });
         jobsSpace.wait(lock, [&] { return jobs.size() < QueuedSubmissions || failed.load(); });
         jobs.push_back(std::move(job));
+        order = ++enqueued;
     }
     jobsWake.notify_one();
+    return order;
+}
+
+void Queue::WaitEncoded(std::uint64_t through) {
+    if (EncodesInline() || through == 0) return;
+    std::unique_lock lock(jobsMutex);
+    jobsIdle.wait(lock, [&] { return encoded >= through || failed.load(); });
 }
 
 void Queue::Drain() {

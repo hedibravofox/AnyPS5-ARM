@@ -130,7 +130,10 @@ struct Queue {
         std::function<void()> run;
         Fence* fence = nullptr;
     };
+    std::mutex resolveMutex;
     std::mutex jobsMutex;
+    std::uint64_t enqueued = 0;
+    std::uint64_t encoded = 0;
     std::condition_variable jobsWake;
     std::condition_variable jobsSpace;
     std::condition_variable jobsIdle;
@@ -142,8 +145,9 @@ struct Queue {
     std::thread encoder;
     void Submit(Submission submission);
     void CommitReady();
-    void Enqueue(Job job);
+    std::uint64_t Enqueue(Job job);
     void Drain();
+    void WaitEncoded(std::uint64_t through);
     void RethrowFailure();
     void StopEncoder();
     void RunEncoder();
@@ -199,6 +203,7 @@ struct QueryPool {
     id<MTLCounterSampleBuffer> samples = nil;
     std::mutex mutex;
     std::vector<id<MTLCommandBuffer>> writers;
+    std::atomic<std::uint64_t> queued{0};
 };
 
 struct Fence {

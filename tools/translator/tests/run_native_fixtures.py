@@ -59,17 +59,20 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
 
 PROVEN_SWITCHES = {
     "jump-table-proven": 1, "jump-table-tail-call": 1, "jump-table-copied-base": 1, "jump-table-late-lea": 1, "jump-table-overread": 1,
-    "jump-table-adjacent": 2, "jump-table-masked": 2, "jump-table-distant": 2, "jump-table-shared-base": 2, "jump-table-writable": 0, "jump-table-wide-index": 0, "jump-table-unbounded": 0, "jump-table-merged": 0}
-PROVEN_TARGETS = {"jump-table-adjacent": 4, "jump-table-overread": 2}
+    "jump-table-adjacent": 2, "jump-table-interior": 2, "jump-table-masked": 2, "jump-table-distant": 2, "jump-table-shared-base": 2, "jump-table-writable": 0, "jump-table-wide-index": 0, "jump-table-unbounded": 0, "jump-table-merged": 0}
+PROVEN_TARGETS = {"jump-table-adjacent": 4, "jump-table-interior": 4, "jump-table-overread": 2}
+NO_UNSUPPORTED = {"jump-table-interior"}
 
 
 def switch_error(build, directory, name):
     census = subprocess.run([str(build / "aps5-translator"), str(directory / "eboot.elf"), str(directory / "census.o"), "--census"], capture_output=True, text=True, check=True).stdout
-    found = {key: int(value) for key, value in (line.split() for line in census.splitlines() if line.startswith("proven_"))}
+    found = {key: int(value) for key, value in (line.split() for line in census.splitlines() if line.startswith(("proven_", "unsupported_total ")))}
     if found["proven_switches"] != PROVEN_SWITCHES[name]:
         return f"{found['proven_switches']} proven switches, expected {PROVEN_SWITCHES[name]}"
     if found["proven_targets"] != PROVEN_TARGETS.get(name, found["proven_targets"]):
         return f"{found['proven_targets']} proven targets, expected {PROVEN_TARGETS[name]}"
+    if name in NO_UNSUPPORTED and found["unsupported_total"] != 0:
+        return f"{found['unsupported_total']} unsupported instructions, expected none"
     return None
 
 
@@ -92,6 +95,7 @@ def main():
         cases.append(("jump-table-copied-base", compiled("jump_table_copied_base_smoke.c"), 31, ""))
         cases.append(("jump-table-proven", compiled("jump_table_proven_smoke.c"), 47, ""))
         cases.append(("jump-table-adjacent", compiled("jump_table_adjacent_smoke.c"), 31, ""))
+        cases.append(("jump-table-interior", compiled("jump_table_interior_smoke.c"), 31, ""))
         cases.append(("jump-table-tail-call", compiled("jump_table_tail_call_smoke.c"), 15, ""))
         cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))

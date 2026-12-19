@@ -155,26 +155,50 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
         }
     };
     constexpr unsigned MaxRestarts = 8;
-    for (unsigned round = 0;; ++round) {
-        if (round <= MaxRestarts) {
-            addresses.clear();
-            tableTargets.erase(entry);
-            found.clear();
-            work = {entry};
-            if (const auto interior = interiorTargets.find(entry); interior != interiorTargets.end()) follow(interior->second);
+    std::map<std::uint64_t, std::vector<std::uint64_t>> narrowed;
+    std::set<std::uint64_t> rejected;
+    for (bool settled = false; !settled;) {
+        for (unsigned round = 0;; ++round) {
+            if (round <= MaxRestarts) {
+                addresses.clear();
+                tableTargets.erase(entry);
+                found.clear();
+                work = {entry};
+                if (const auto interior = interiorTargets.find(entry); interior != interiorTargets.end()) follow(interior->second);
+            }
+            walk();
+            bool changed = false;
+            for (const auto address : std::vector<std::uint64_t>(addresses.begin(), addresses.end())) {
+                if (!isTableJump(Decode(address)) || narrowed.count(address) != 0) continue;
+                auto targets = JumpTable(lookbackOf(address), addresses);
+                auto& known = resolved[address];
+                if (targets == known) continue;
+                changed = true;
+                known = std::move(targets);
+                if (round >= MaxRestarts) follow(known);
+            }
+            if (round < MaxRestarts ? !changed : work.empty()) break;
         }
-        walk();
-        bool changed = false;
-        for (const auto address : std::vector<std::uint64_t>(addresses.begin(), addresses.end())) {
-            if (!isTableJump(Decode(address))) continue;
-            auto targets = JumpTable(lookbackOf(address), addresses);
-            auto& known = resolved[address];
-            if (targets == known) continue;
-            changed = true;
-            known = std::move(targets);
-            if (round >= MaxRestarts) follow(known);
+        settled = true;
+        if (std::all_of(resolved.begin(), resolved.end(), [](const auto& table) { return table.second.empty(); })) break;
+        const auto proven = ProvenSwitches(entry, addresses);
+        for (auto table = narrowed.begin(); table != narrowed.end();) {
+            if (const auto now = proven.find(table->first); now != proven.end() && now->second == table->second) {
+                ++table;
+                continue;
+            }
+            rejected.insert(table->first);
+            resolved.erase(table->first);
+            table = narrowed.erase(table);
+            settled = false;
         }
-        if (round < MaxRestarts ? !changed : work.empty()) break;
+        for (const auto& [jump, targets] : proven) {
+            auto& known = resolved[jump];
+            if (rejected.count(jump) != 0 || known.size() <= targets.size() || !std::includes(known.begin(), known.end(), targets.begin(), targets.end())) continue;
+            known = targets;
+            narrowed[jump] = targets;
+            settled = false;
+        }
     }
     pending.insert(pending.end(), found.begin(), found.end());
 }

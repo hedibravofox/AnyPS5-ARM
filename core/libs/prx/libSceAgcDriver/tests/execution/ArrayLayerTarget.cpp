@@ -606,6 +606,9 @@ void LayerBorrowFallback(AgcDriver::VulkanDevice& device, std::uint8_t* texels, 
 
 int main(int argc, char** argv) {
     try {
+#ifdef __APPLE__
+        setenv("APS5_DEFER_UNWATCHED_WRITEBACK", "1", 1);
+#endif
         GuestBlock block;
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;

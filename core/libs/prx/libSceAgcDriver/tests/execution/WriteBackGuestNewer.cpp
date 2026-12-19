@@ -11,6 +11,7 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "Recompiler.hpp"
 #include "VulkanTestDevice.hpp"
+#include "../WatchedBlock.hpp"
 #include <sys/mman.h>
 #include <algorithm>
 #include <array>
@@ -57,7 +58,7 @@ struct Surface {
 
 constexpr Surface Tall{0, 64, 256};
 constexpr Surface Large{0, 512, 600};
-constexpr std::size_t PageBytes = 4096;
+const std::size_t PageBytes = HostPageBytes();
 
 alignas(256) constexpr std::array<std::uint32_t, 6> VertexCode{
     0xe0382000, 0x80000005, 0xbf8c3f70, 0xf80008cf, 0x03020100, 0xbf810000,

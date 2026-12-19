@@ -11229,7 +11229,8 @@ bool storageImportTouchTests(const Device& device, Recorder& recorder) {
         std::cout << "storage import touch skipped, watched host imports are unavailable\n";
         return false;
     }
-    constexpr std::uint64_t offset = 0x2000;
+    const auto page = static_cast<std::uint64_t>(HostPageBytes());
+    const std::uint64_t offset = 2 * page;
     constexpr std::size_t atlasBytes = 1024 * 1024;
     constexpr std::size_t allocationBytes = atlasBytes + 2 * 65536;
     PrepareImportWatch(base);
@@ -11304,7 +11305,7 @@ bool storageImportTouchTests(const Device& device, Recorder& recorder) {
             static_cast<volatile std::uint8_t*>(allocation)[offset + 0x100] = 64;
             return true;
         }, true, false), "the stored image's unchanged import failed");
-        memory[offset - 4096] = 0x44;
+        memory[offset - page] = 0x44;
         if (cpuChanged) memory[offset + 0x100] = 0x44;
         AgcDriver::GuestMemory::CollectWritesUncached(allocationAddress, allocationBytes);
         image->WriteBack();
@@ -11320,7 +11321,7 @@ bool storageImportTouchTests(const Device& device, Recorder& recorder) {
             if (!stored) ++dropped;
         }
         if (dropped != 0) throw std::runtime_error("an import-window touch beside a store dropped " + std::to_string(dropped) + " new GPU texels after an earlier write-back");
-        Require(read[offset - 4096] == std::byte{0x44}, "the image write-back overwrote a neighbouring CPU store");
+        Require(read[offset - page] == std::byte{0x44}, "the image write-back overwrote a neighbouring CPU store");
         if (cpuChanged) Require(read[offset + 0x100] == std::byte{0x44}, "the image write-back overwrote a real CPU store after an import touch");
         std::cout << "stored image beside an import touch, CPU changed=" << cpuChanged << ": ok\n";
     }

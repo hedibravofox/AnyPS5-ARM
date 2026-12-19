@@ -1,0 +1,5 @@
+# libSceAgcDriver
+
+## add Functional
+
+- [Metal compiler memory](../../../core/libs/prx/libSceAgcDriver/Execution/src/MetalVulkanPipelines.mm) (libSceAgcDriver, macOS) - Apple's shader compiler service runs out of memory on several very large shaders at once and reports an ordinary compile failure. The Metal backend lets at most 10,000,000 bytes of MSL compile at a time (`CompileBytesAtOnce`), in arrival order; a larger shader compiles alone, and sources under 250,000 bytes (`UncountedCompileBytes`) are not counted. A failure whose text names no source line is logged and tried once more alone. The limit rests on one measurement per size (Apple M5 Pro, macOS 27.3): two 9.9 MB shaders at once crashed the service, sets of 8.7, 9.7, 12.9 and 16.2 MB did not. A single shader the service cannot build alone still stops the program, naming its size. Tessellation kernels and render pipeline creation are not counted. Closes when: the limit is derived from the machine's memory, or shaders are compiled outside the service.

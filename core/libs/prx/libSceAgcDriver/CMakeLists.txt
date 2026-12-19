@@ -1166,6 +1166,34 @@ endif()
 
 if(BUILD_TESTING AND APPLE)
     set_property(TEST agc_driver_snapshot_page_digest APPEND PROPERTY ENVIRONMENT "APS5_NO_REGION_CACHE=1")
+    set_property(TEST
+            agc_driver_alias_copy_label
+            agc_driver_array_layer_target_cpu
+            agc_driver_depth_storage_dispatch
+            agc_driver_idle_store_over_unmap
+            agc_driver_idle_store_over_unmap_pipelined_dispatch
+            agc_driver_idle_store_resumes
+            agc_driver_idle_store_yields
+            agc_driver_linear_target_draw_bindings
+            agc_driver_linear_target_draw_bindings_counted
+            agc_driver_memo_pending_collect_compared
+            agc_driver_queue_zero_quiet_interrupt
+            agc_driver_store_idle_results_disabled
+            agc_driver_store_idle_results_wake
+            agc_driver_target_memo
+            agc_driver_target_memo_disabled
+            agc_driver_target_memo_plan_verify
+            agc_map_gate_pending
+            agc_storage_clear_hand_over
+            agc_storage_dcc_mip_writeback
+            agc_storage_discard_covered
+            agc_storage_flush_wait_mip_chain
+            agc_storage_pending_unit_part_unmapped
+            agc_storage_pending_unmapped
+            agc_storage_write_back
+            agc_storage_write_back_host_retile
+            agc_storage_write_back_scratch
+            APPEND PROPERTY ENVIRONMENT "APS5_DEFER_UNWATCHED_WRITEBACK=1")
 endif()
 
 add_test_executable(agc_run_report_shader_failure_tests EXCLUDE_FROM_ALL tests/RunReportShaderFailure.cpp)

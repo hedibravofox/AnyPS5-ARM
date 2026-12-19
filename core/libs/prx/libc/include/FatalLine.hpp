@@ -83,7 +83,7 @@ inline void Write(int signal, const siginfo_t* info, void* context) {
     char* const end = line + sizeof(line) - 1;
     char* out = Append(line, end, "[fatal] host signal ");
     out = AppendDecimal(out, end, static_cast<unsigned>(signal));
-    out = Append(out, end, signal == SIGSEGV ? " (SIGSEGV)" : signal == SIGBUS ? " (SIGBUS)" : signal == SIGILL ? " (SIGILL)" : signal == SIGABRT ? " (SIGABRT)" : "");
+    out = Append(out, end, signal == SIGSEGV ? " (SIGSEGV)" : signal == SIGBUS ? " (SIGBUS)" : signal == SIGILL ? " (SIGILL)" : signal == SIGABRT ? " (SIGABRT)" : signal == SIGTRAP ? " (SIGTRAP)" : "");
     out = Append(out, end, " that no handler takes ends the game: address ");
     out = AppendHex(out, end, info != nullptr ? reinterpret_cast<std::uint64_t>(info->si_addr) : 0);
     const std::uint64_t instruction = InstructionPointer(context);

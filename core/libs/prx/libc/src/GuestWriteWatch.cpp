@@ -1776,6 +1776,15 @@ private:
         _lock.profiled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
         if (const char* ahead = std::getenv("APS5_WRITE_WATCH_FAULT_AHEAD")) _faultAhead = static_cast<std::size_t>(std::strtoul(ahead, nullptr, 0));
         _hotPages = std::getenv("APS5_WRITE_WATCH_NO_HOT") == nullptr;
+        for (const int signal : {SIGTRAP, SIGILL}) {
+            struct sigaction current {};
+            if (sigaction(signal, nullptr, &current) != 0 || (current.sa_flags & SA_SIGINFO) != 0 || current.sa_handler != SIG_DFL) continue;
+            struct sigaction last {};
+            last.sa_sigaction = &Watch::lastLine;
+            last.sa_flags = SA_SIGINFO;
+            sigemptyset(&last.sa_mask);
+            sigaction(signal, &last, nullptr);
+        }
         if (std::getenv("APS5_NO_WRITE_WATCH") != nullptr) return;
         struct sigaction action {};
         action.sa_sigaction = &Watch::fault;
@@ -1831,6 +1840,12 @@ public:
     }
 
 private:
+    static void lastLine(int signal, siginfo_t* info, void* context) {
+        FatalLine::Write(signal, info, context);
+        ::signal(signal, SIG_DFL);
+        ::raise(signal);
+    }
+
     static void fault(int signal, siginfo_t* info, void* context) {
         if (claim(info, context)) return;
         auto& watch = Get();

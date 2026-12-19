@@ -138,7 +138,7 @@ VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, 
         std::lock_guard lock(owner.queue->mutex);
         id<MTLCommandBuffer> commands = [owner.commands commandBuffer];
         [commands encodeSignalEvent:signaled.event value:++signaled.binaryValue];
-        [commands commit];
+        owner.queue->Submit({commands, {}, {{&signaled, signaled.binaryValue}}});
     }
     if (fence != VK_NULL_HANDLE) {
         auto* signaled = As<Fence>(fence);
@@ -159,10 +159,13 @@ VkResult VKAPI_CALL QueuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
     for (std::uint32_t i = 0; i < info->swapchainCount; ++i) {
         auto& swapchain = *As<Swapchain>(info->pSwapchains[i]);
         id<MTLCommandBuffer> commands = [device.commands commandBuffer];
+        Submission submission;
+        submission.commands = commands;
         if (i == 0) {
             for (std::uint32_t w = 0; w < info->waitSemaphoreCount; ++w) {
-                const auto& semaphore = *As<Semaphore>(info->pWaitSemaphores[w]);
+                auto& semaphore = *As<Semaphore>(info->pWaitSemaphores[w]);
                 [commands encodeWaitForEvent:semaphore.event value:semaphore.binaryValue];
+                submission.waits.push_back({&semaphore, semaphore.binaryValue});
             }
         }
         VkResult result = VK_SUCCESS;
@@ -184,8 +187,7 @@ VkResult VKAPI_CALL QueuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
                 if (source.width != drawable.texture.width || source.height != drawable.texture.height) result = VK_SUBOPTIMAL_KHR;
             }
         }
-        [commands commit];
-        owner.last = commands;
+        owner.Submit(std::move(submission));
         if (info->pResults != nullptr) info->pResults[i] = result;
         if (result != VK_SUCCESS && overall == VK_SUCCESS) overall = result;
     }

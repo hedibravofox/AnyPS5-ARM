@@ -219,10 +219,11 @@ VkResult VKAPI_CALL GetSemaphoreCounterValue(VkDevice, VkSemaphore semaphore, st
     return VK_SUCCESS;
 }
 
-VkResult VKAPI_CALL SignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info) {
+VkResult VKAPI_CALL SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* info) {
     auto* semaphore = As<Semaphore>(info->semaphore);
     if (!semaphore->timeline) throw std::runtime_error("Metal backend: vkSignalSemaphore on a binary semaphore");
     semaphore->event.signaledValue = info->value;
+    As<Device>(device)->queue->CommitReady();
     return VK_SUCCESS;
 }
 

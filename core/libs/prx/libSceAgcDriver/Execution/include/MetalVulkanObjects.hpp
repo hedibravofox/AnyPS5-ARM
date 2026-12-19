@@ -9,6 +9,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <map>
@@ -57,17 +58,34 @@ struct Device {
     void CommitResidency();
 };
 
+struct Semaphore;
+
+struct SemaphorePoint {
+    Semaphore* semaphore = nullptr;
+    std::uint64_t value = 0;
+};
+
+struct Submission {
+    id<MTLCommandBuffer> commands = nil;
+    std::vector<SemaphorePoint> waits;
+    std::vector<SemaphorePoint> signals;
+};
+
 struct Queue {
     Device* device = nullptr;
     std::mutex mutex;
-    id<MTLCommandBuffer> last = nil;
+    std::mutex heldMutex;
+    std::deque<Submission> held;
     struct Flight {
         std::mutex mutex;
         std::condition_variable landed;
         std::uint64_t count = 0;
+        std::uint64_t held = 0;
         std::atomic<bool> lost{false};
     };
     std::shared_ptr<Flight> flight = std::make_shared<Flight>();
+    void Submit(Submission submission);
+    void CommitReady();
 };
 
 struct DeviceMemory {
@@ -131,6 +149,7 @@ struct Semaphore {
     id<MTLSharedEvent> event = nil;
     bool timeline = false;
     std::uint64_t binaryValue = 0;
+    std::uint64_t committedSignal = 0;
 };
 
 struct ShaderModule {

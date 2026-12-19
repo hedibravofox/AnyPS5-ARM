@@ -131,6 +131,7 @@ struct Encoding {
 
     void OpenRender() {
         render = [commands renderCommandEncoderWithDescriptor:passDescriptor];
+        render.label = @"render pass";
         [render waitForFence:device->order beforeStages:MTLRenderStageVertex];
         if (queryMode != MTLVisibilityResultModeDisabled) [render setVisibilityResultMode:queryMode offset:queryOffset];
         targetWidth = pass.width;
@@ -316,6 +317,7 @@ struct Encoding {
         if (render != nil) throw std::runtime_error("Metal backend: a dispatch inside a render pass");
         End();
         compute = [commands computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+        compute.label = @"compute";
         [compute waitForFence:device->order];
         computeBindings.dirty = true;
         computePushDirty = true;
@@ -328,6 +330,7 @@ struct Encoding {
         if (render != nil) throw std::runtime_error("Metal backend: a transfer inside a render pass");
         End();
         blit = [commands blitCommandEncoder];
+        blit.label = @"transfer";
         [blit waitForFence:device->order];
         return blit;
     }
@@ -1717,13 +1720,42 @@ void WaitFor(id<MTLCommandBuffer> commands, const Semaphore& semaphore, std::uin
     [commands encodeWaitForEvent:semaphore.event value:value];
 }
 
+const char* EncoderStateName(MTLCommandEncoderErrorState state) {
+    switch (state) {
+    case MTLCommandEncoderErrorStateCompleted: return "completed";
+    case MTLCommandEncoderErrorStateAffected: return "affected";
+    case MTLCommandEncoderErrorStatePending: return "pending";
+    case MTLCommandEncoderErrorStateFaulted: return "faulted";
+    default: return "unknown";
+    }
+}
+
+void ReportFailure(id<MTLCommandBuffer> commands, std::uint32_t waits) {
+    const char* description = commands.error.localizedDescription.UTF8String;
+    std::string report = std::string("[metal] a command buffer failed and the device is lost: ") + (description != nullptr ? description : "no description");
+    report += "; semaphore waits " + std::to_string(waits) + ", " + (commands.GPUStartTime > 0.0 ? "started on the GPU" : "no GPU start time") + "; encoders";
+    NSArray<id<MTLCommandBufferEncoderInfo>>* encoders = commands.error.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+    if (encoders.count == 0) report += " not reported";
+    std::size_t completed = 0;
+    for (id<MTLCommandBufferEncoderInfo> encoder in encoders) {
+        if (encoder.errorState == MTLCommandEncoderErrorStateCompleted) {
+            ++completed;
+            continue;
+        }
+        const char* label = encoder.label.UTF8String;
+        report += std::string(" ") + (label != nullptr && *label != 0 ? label : "unnamed") + "=" + EncoderStateName(encoder.errorState);
+    }
+    if (completed != 0) report += " completed=" + std::to_string(completed);
+    std::fprintf(stderr, "%s\n", report.c_str());
+}
+
 VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     auto& owner = *As<Queue>(queue);
     auto& device = *owner.device;
     device.CommitResidency();
     std::lock_guard lock(owner.mutex);
     id<MTLCommandBuffer> last = nil;
-    std::vector<id<MTLCommandBuffer>> pending;
+    std::vector<Submission> pending;
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto& submit = submits[i];
         const auto* timeline = FindIn<VkTimelineSemaphoreSubmitInfo>(submit.pNext, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
@@ -1731,10 +1763,13 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
         descriptor.retainedReferences = NO;
         descriptor.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
         id<MTLCommandBuffer> commands = [device.commands commandBufferWithDescriptor:descriptor];
+        Submission submission;
+        submission.commands = commands;
         for (std::uint32_t w = 0; w < submit.waitSemaphoreCount; ++w) {
-            const auto& semaphore = *As<Semaphore>(submit.pWaitSemaphores[w]);
+            auto& semaphore = *As<Semaphore>(submit.pWaitSemaphores[w]);
             const auto value = semaphore.timeline ? timeline->pWaitSemaphoreValues[w] : semaphore.binaryValue;
             WaitFor(commands, semaphore, value);
+            submission.waits.push_back({&semaphore, value});
         }
         Encoding encoding;
         encoding.device = &device;
@@ -1751,13 +1786,14 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             auto& semaphore = *As<Semaphore>(submit.pSignalSemaphores[s]);
             const auto value = semaphore.timeline ? timeline->pSignalSemaphoreValues[s] : ++semaphore.binaryValue;
             [commands encodeSignalEvent:semaphore.event value:value];
+            submission.signals.push_back({&semaphore, value});
         }
         if (!uploads.empty()) {
             [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
                 (void)uploads;
             }];
         }
-        pending.push_back(commands);
+        pending.push_back(std::move(submission));
         last = commands;
     }
     if (fence != VK_NULL_HANDLE) {
@@ -1772,47 +1808,20 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             descriptor.retainedReferences = NO;
             last = [device.commands commandBufferWithDescriptor:descriptor];
             [last addCompletedHandler:^(id<MTLCommandBuffer>) { SignalFence(signaled); }];
-            pending.push_back(last);
+            pending.push_back({last, {}, {}});
         } else {
             [last addCompletedHandler:^(id<MTLCommandBuffer>) { SignalFence(signaled); }];
         }
     }
-    for (id<MTLCommandBuffer> commands : pending) {
-        std::shared_ptr<Queue::Flight> flight = owner.flight;
-        {
-            std::lock_guard lock(flight->mutex);
-            ++flight->count;
-        }
-        [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
-            if (done.status == MTLCommandBufferStatusError && !flight->lost.exchange(true)) {
-                std::fprintf(stderr, "[metal] a command buffer failed and the device is lost: %s\n", done.error.localizedDescription.UTF8String ? done.error.localizedDescription.UTF8String : "no description");
-            }
-            {
-                std::lock_guard lock(flight->mutex);
-                --flight->count;
-            }
-            flight->landed.notify_all();
-        }];
-        [commands commit];
-    }
-    if (last != nil) owner.last = last;
+    for (auto& submission : pending) owner.Submit(std::move(submission));
     return VK_SUCCESS;
 }
 
 VkResult WaitIdle(Queue& queue) {
-    id<MTLCommandBuffer> last = nil;
-    {
-        std::lock_guard lock(queue.mutex);
-        last = queue.last;
-    }
-    if (last == nil) return VK_SUCCESS;
-    [last waitUntilCompleted];
-    {
-        auto& flight = *queue.flight;
-        std::unique_lock lock(flight.mutex);
-        flight.landed.wait(lock, [&] { return flight.count == 0; });
-    }
-    return last.status == MTLCommandBufferStatusError || queue.flight->lost.load() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+    auto& flight = *queue.flight;
+    std::unique_lock lock(flight.mutex);
+    flight.landed.wait(lock, [&] { return flight.count == 0 || (flight.lost.load() && flight.count == flight.held); });
+    return flight.lost.load() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
 }
 
 VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue) {
@@ -1879,6 +1888,57 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(&QueueSubmit));
     use("vkQueueWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&QueueWaitIdle));
     use("vkDeviceWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&DeviceWaitIdle));
+}
+
+void Queue::Submit(Submission submission) {
+    {
+        std::lock_guard lock(heldMutex);
+        for (const auto& earlier : held) {
+            for (const auto& wait : earlier.waits) {
+                if (wait.semaphore->committedSignal >= wait.value || wait.semaphore->event.signaledValue >= wait.value) continue;
+                const bool signaledHere = std::ranges::any_of(submission.signals, [&](const SemaphorePoint& signal) { return signal.semaphore == wait.semaphore && signal.value >= wait.value; });
+                if (signaledHere) throw MetalUnsupported("Metal backend: a submission that waits for a semaphore value a later submission signals is not implemented");
+            }
+        }
+    }
+    {
+        std::lock_guard lock(flight->mutex);
+        ++flight->count;
+        ++flight->held;
+    }
+    const auto tracked = flight;
+    const auto waits = static_cast<std::uint32_t>(submission.waits.size());
+    [submission.commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status == MTLCommandBufferStatusError && !tracked->lost.exchange(true)) ReportFailure(done, waits);
+        {
+            std::lock_guard lock(tracked->mutex);
+            --tracked->count;
+        }
+        tracked->landed.notify_all();
+    }];
+    {
+        std::lock_guard lock(heldMutex);
+        held.push_back(std::move(submission));
+    }
+    CommitReady();
+}
+
+void Queue::CommitReady() {
+    std::lock_guard lock(heldMutex);
+    while (!held.empty()) {
+        const bool ready = std::ranges::all_of(held.front().waits, [](const SemaphorePoint& wait) {
+            return wait.semaphore->committedSignal >= wait.value || wait.semaphore->event.signaledValue >= wait.value;
+        });
+        if (!ready) return;
+        const auto submission = std::move(held.front());
+        held.pop_front();
+        for (const auto& signal : submission.signals) signal.semaphore->committedSignal = std::max(signal.semaphore->committedSignal, signal.value);
+        {
+            std::lock_guard flightLock(flight->mutex);
+            --flight->held;
+        }
+        [submission.commands commit];
+    }
 }
 
 VkResult WaitQueueIdle(Queue& queue) {

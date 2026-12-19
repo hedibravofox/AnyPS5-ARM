@@ -843,6 +843,71 @@ void CheckImportWindowTouchIsNotAStore() {
     Require(StoreUnchangedSinceLastCollect(base + 4096, 4096, synced) && StoreUnchangedSinceLastCollect(base + 0x3000, Block - 0x3000, synced), "a store after the import window marked other pages as stored");
 }
 
+void CheckImportUnderUntrappedAccess() {
+    void* memory = AllocateWatched(2 * Block);
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    auto* bytes = static_cast<volatile std::uint8_t*>(memory);
+    Require(CollectWritesUncached(base, 2 * Block) != 0, "the untrapped import range is not collected");
+    std::memset(memory, 0x11, 2 * Block);
+    Require(GuestWriteWatch::GuestWriteWatchBeginUntrappedAccess_nid_postfix(memory, 2 * Block), "the untrapped access was refused");
+    const bool imported = ImportWatched(base, 2 * Block, [] { return true; });
+    GuestWriteWatch::GuestWriteWatchEndUntrappedAccess_nid_postfix(memory, 2 * Block);
+    Require(imported && Watched(base, 2 * Block), "the import under an untrapped access left the watch");
+    const auto stored = WriteGeneration();
+    static_cast<void>(CollectWritesUncached(base, 2 * Block));
+    Require(!CpuWroteSince(base, 2 * Block, stored) && !StoredOver(base, 2 * Block, stored), "CPU stores made before an import read as newer than the GPU result that follows it");
+    bytes[0x100] = 0x11;
+    bytes[Block + 0x100] = 0x22;
+    static_cast<void>(CollectWritesUncached(base, 2 * Block));
+    Require(CpuWroteSince(base, Block, stored) && StoredOver(base, 4096, stored), "a same-value CPU store after an import was missed");
+    Require(CpuWroteSince(base + Block, Block, stored) && StoredOver(base + Block, 4096, stored), "a CPU store after an import was missed");
+}
+
+void CheckCpuStoresAcrossUntrappedImports() {
+    constexpr std::size_t Pages = 8;
+    constexpr std::size_t Stride = Block / 4;
+    void* memory = AllocateWatched(2 * Block);
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    auto* bytes = static_cast<volatile std::uint8_t*>(memory);
+    const auto import = [&](const std::function<bool()>& inside) {
+        while (!GuestWriteWatch::GuestWriteWatchBeginUntrappedAccess_nid_postfix(memory, 2 * Block)) std::this_thread::yield();
+        const bool imported = ImportWatched(base, 2 * Block, inside);
+        GuestWriteWatch::GuestWriteWatchEndUntrappedAccess_nid_postfix(memory, 2 * Block);
+        Require(imported && Watched(base, 2 * Block), "an import under an untrapped access left the watch");
+    };
+    auto seen = CollectWritesUncached(base, 2 * Block);
+    Require(seen != 0, "the untrapped import range is not collected");
+    import([&] {
+        std::thread([&] { bytes[Block + 0x100] = 0x22; }).join();
+        return true;
+    });
+    static_cast<void>(CollectWritesUncached(base, 2 * Block));
+    Require(!StoredOver(base, Block, seen), "a block no store touched reads as stored after an import");
+    Require(CpuWroteSince(base + Block, Block, seen) && StoredOver(base + Block, 4096, seen), "a CPU store during an import was missed");
+    const auto slot = [&](std::size_t page) { return std::atomic_ref<std::uint32_t>(*reinterpret_cast<std::uint32_t*>(base + page * Stride)); };
+    std::array<std::uint32_t, Pages> mirror{};
+    const auto follow = [&] {
+        const auto collected = CollectWritesUncached(base, 2 * Block);
+        for (std::size_t page = 0; page < Pages; ++page)
+            if (StoredOver(base + page * Stride, 4096, seen)) mirror[page] = slot(page).load();
+        seen = collected;
+    };
+    follow();
+    for (std::size_t page = 0; page < Pages; ++page) mirror[page] = slot(page).load();
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        for (std::uint32_t value = 1; !stop.load(); ++value) slot(value % Pages).store(value);
+    });
+    for (int round = 0; round < 400; ++round) {
+        import([] { return true; });
+        if (round % 3 != 0) follow();
+    }
+    stop.store(true);
+    writer.join();
+    follow();
+    for (std::size_t page = 0; page < Pages; ++page) Require(mirror[page] == slot(page).load(), "a CPU store made while imports ran was never reported");
+}
+
 #if defined(__APPLE__) || defined(__linux__)
 void ResolveUnderGpuMutex(std::uintptr_t begin, std::uintptr_t end) {
     const std::lock_guard held(GpuMutex());
@@ -1627,6 +1692,12 @@ int main(int argc, char** argv) {
         }
 #endif
 #endif
+        if (argc == 2 && std::string_view(argv[1]) == "--untrapped-imports") {
+            CheckImportUnderUntrappedAccess();
+            CheckCpuStoresAcrossUntrappedImports();
+            std::cout << "untrapped imports test passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--mark-order") {
             CheckMarkPossiblyWrittenOrder();
             std::cout << "mark order test passed\n";

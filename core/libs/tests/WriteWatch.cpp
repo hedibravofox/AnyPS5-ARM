@@ -757,6 +757,10 @@ void CheckReadTrapUntrapped() {
     GuestWriteWatchBeginHostWrite_nid_postfix(region.base + 2 * region.page, 2 * region.page);
     region.base[3 * region.page] = 0x11;
     GuestWriteWatchEndHostWrite_nid_postfix(region.base + 2 * region.page, 2 * region.page);
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2, 2) == std::set<std::size_t>({2, 3}), "a host write under an untrapped access is not reported");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2, 2).empty(), "a collection under an untrapped access reports collected writes again");
+    region.base[2 * region.page] = 0x12;
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 2, 2) == std::set<std::size_t>({2}), "a write under an untrapped access is not reported after a collection");
     GuestWriteWatchEndUntrappedAccess_nid_postfix(region.base + 2 * region.page, 2 * region.page);
     Require(TakeTrapCalls().empty(), "a host write under an untrapped access ran the resolver");
     Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(3), region.page), "a page was not trapped after its untrapped access ended");

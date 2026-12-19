@@ -38,6 +38,7 @@ constexpr std::size_t Block = 0x10000;
 constexpr std::size_t SurfaceBytes = Block;
 constexpr std::uint32_t Untouched = 0xdeadbeefu;
 constexpr std::uint32_t Stored = 0x12345678u;
+constexpr std::uint32_t CpuStored = 0x0badcafeu;
 
 alignas(256) constexpr std::array<std::uint32_t, 7> StoreCode{
     0x7e040300, 0x7e060280, 0x7e0202ff, Stored, 0xf0200108, 0x00020102, 0xbf810000,
@@ -167,6 +168,21 @@ void SubmitWords(std::vector<std::uint32_t>& words) {
     AgcDriverWaitIdle_nid_postfix();
 }
 
+void CpuStoreAfterStore(const Surface& surface, std::uint32_t* label) {
+    auto* const begin = surface.Texels();
+    auto* const end = begin + SurfaceBytes / sizeof(std::uint32_t);
+    auto* const result = std::find(begin, end, Stored);
+    auto* const beside = std::find(begin, end, Untouched);
+    Require(result != end && beside != end, "label ordered flush: the surface has no GPU result to store over");
+    *result = CpuStored;
+    *beside = CpuStored;
+    AgcDriverWaitIdle_nid_postfix();
+    Require(*result == CpuStored && *beside == CpuStored, "label ordered flush: an older GPU result replaced a later CPU store");
+    *label = 0;
+    LabelAfterStore(surface, label);
+    Require(*beside == CpuStored, "label ordered flush: a GPU store replaced a CPU store beside it");
+}
+
 void LoadRow(const Surface& surface) {
     Output.fill(0xdeadbeefu);
     std::array<std::uint32_t, 16> userData{};
@@ -227,6 +243,7 @@ int main(int argc, char** argv) {
             auto* label = &words[0];
             *label = 0;
             LabelAfterStore(surface, label);
+            CpuStoreAfterStore(surface, label);
         }
         const auto labelCounts = StorageTexture::TakeOrderedSkipCounts();
         if (mode == Mode::Enabled) Require(labelCounts.flushes != 0, "label ordered flush: no label store took the GPU-ordered flush over the host import");

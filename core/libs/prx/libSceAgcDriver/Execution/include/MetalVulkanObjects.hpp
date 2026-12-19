@@ -1,6 +1,7 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 
+#include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 
@@ -48,6 +49,7 @@ struct Device {
     std::mutex residencyMutex;
     std::mutex libraryMutex;
     std::unordered_map<std::string, id<MTLLibrary>> libraries;
+    CompileBudget compileBudget;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
     id<MTLComputePipelineState> tessellationSetup = nil;
     id<MTLFence> order = nil;
@@ -330,7 +332,7 @@ bool DepthOrStencil(MTLPixelFormat format);
 bool IntegerFormat(VkFormat format);
 VkDeviceSize HostPageSize();
 ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout);
-id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup);
+id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes = nullptr);
 std::uint64_t TextureDescriptor(VkImageView view);
 std::uint64_t SamplerDescriptor(VkSampler sampler);
 void SignalFence(Fence* fence);

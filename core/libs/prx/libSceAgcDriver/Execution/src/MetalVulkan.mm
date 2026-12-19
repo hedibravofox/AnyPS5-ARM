@@ -56,10 +56,11 @@ constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 24> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 25> DeviceExtensions{{
     {VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_SPEC_VERSION},
     {VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, VK_EXT_FRAGMENT_SHADER_INTERLOCK_SPEC_VERSION},
     {VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_SPEC_VERSION},
+    {VK_KHR_MAINTENANCE_8_EXTENSION_NAME, VK_KHR_MAINTENANCE_8_SPEC_VERSION},
     {VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, VK_KHR_CALIBRATED_TIMESTAMPS_SPEC_VERSION},
     {VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_SPEC_VERSION},
     {VK_KHR_SHADER_FMA_EXTENSION_NAME, VK_KHR_SHADER_FMA_SPEC_VERSION},
@@ -163,7 +164,7 @@ void Describe(PhysicalDevice& physical) {
     limits.maxFragmentOutputAttachments = 8;
     limits.maxFragmentCombinedOutputResources = 1u << 20u;
     limits.maxComputeSharedMemorySize = static_cast<std::uint32_t>(physical.device.maxThreadgroupMemoryLength);
-    limits.maxComputeWorkGroupCount[0] = limits.maxComputeWorkGroupCount[1] = limits.maxComputeWorkGroupCount[2] = 0xffffffffu;
+    limits.maxComputeWorkGroupCount[0] = limits.maxComputeWorkGroupCount[1] = limits.maxComputeWorkGroupCount[2] = 1u << 30u;
     const auto threads = physical.device.maxThreadsPerThreadgroup;
     limits.maxComputeWorkGroupInvocations = 1024;
     limits.maxComputeWorkGroupSize[0] = static_cast<std::uint32_t>(threads.width);
@@ -464,6 +465,9 @@ void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysical
         interlock->fragmentShaderPixelInterlock = VK_TRUE;
         interlock->fragmentShaderSampleInterlock = VK_TRUE;
         interlock->fragmentShaderShadingRateInterlock = VK_FALSE;
+    }
+    if (auto* maintenance = Find<VkPhysicalDeviceMaintenance8FeaturesKHR>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR)) {
+        maintenance->maintenance8 = VK_TRUE;
     }
     if (auto* clip = Find<VkPhysicalDeviceDepthClipControlFeaturesEXT>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT)) {
         clip->depthClipControl = VK_TRUE;

@@ -787,15 +787,18 @@ struct Block {
 
 Block BlockOf(VkFormat format, VkImageAspectFlags aspect) {
     switch (format) {
-    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_S8_UINT:
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8_SRGB: case VK_FORMAT_S8_UINT:
         return {1};
-    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8_SRGB:
     case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT: case VK_FORMAT_R16_SFLOAT:
-    case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_D16_UNORM:
+    case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_A1R5G5B5_UNORM_PACK16: case VK_FORMAT_R5G5B5A1_UNORM_PACK16: case VK_FORMAT_R4G4B4A4_UNORM_PACK16: case VK_FORMAT_B4G4R4A4_UNORM_PACK16: case VK_FORMAT_D16_UNORM:
         return {2};
     case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM: case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R16G16B16A16_USCALED: case VK_FORMAT_R16G16B16A16_SSCALED:
     case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32_SFLOAT:
         return {8};
+    case VK_FORMAT_R32G32B32_UINT: case VK_FORMAT_R32G32B32_SINT: case VK_FORMAT_R32G32B32_SFLOAT:
+        return {12};
     case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT: case VK_FORMAT_R32G32B32A32_SFLOAT:
         return {16};
     case VK_FORMAT_D32_SFLOAT_S8_UINT:
@@ -806,9 +809,17 @@ Block BlockOf(VkFormat format, VkImageAspectFlags aspect) {
     case VK_FORMAT_BC5_UNORM_BLOCK: case VK_FORMAT_BC5_SNORM_BLOCK: case VK_FORMAT_BC6H_UFLOAT_BLOCK: case VK_FORMAT_BC6H_SFLOAT_BLOCK:
     case VK_FORMAT_BC7_UNORM_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK:
         return {16, 4, 4};
-    default:
-        if (PixelFormatOf(format) == MTLPixelFormatInvalid) throw MetalUnsupported("Metal backend: copies of format " + std::to_string(static_cast<int>(format)) + " are not implemented");
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_R8G8B8A8_USCALED: case VK_FORMAT_R8G8B8A8_SSCALED:
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A8B8G8R8_SNORM_PACK32: case VK_FORMAT_A8B8G8R8_UINT_PACK32: case VK_FORMAT_A8B8G8R8_SINT_PACK32: case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A2R10G10B10_UNORM_PACK32: case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_A2B10G10R10_UINT_PACK32:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:
+    case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: case VK_FORMAT_R32_SFLOAT: case VK_FORMAT_D32_SFLOAT:
         return {4};
+    default:
+        throw MetalUnsupported("Metal backend: copies of format " + std::to_string(static_cast<int>(format)) + " are not implemented");
     }
 }
 
@@ -885,6 +896,51 @@ void VKAPI_CALL CmdCopyImage(VkCommandBuffer buffer, VkImage source, VkImageLayo
     const auto* to = As<Image>(destination);
     if (from->texture == nil || to->texture == nil) throw std::runtime_error("Metal backend: a copy uses an image without memory");
     id<MTLTexture> sourceTexture = from->texture;
+    if (from->descriptor.pixelFormat != to->descriptor.pixelFormat && (DepthOrStencil(from->descriptor.pixelFormat) || DepthOrStencil(to->descriptor.pixelFormat))) {
+        auto& recording = *As<CommandBuffer>(buffer);
+        std::vector<std::pair<TextureCopy, TextureCopy>> bounces;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto& region = regions[i];
+            const auto readBlock = BlockOf(from->format, region.srcSubresource.aspectMask);
+            const auto writeBlock = BlockOf(to->format, region.dstSubresource.aspectMask);
+            if (readBlock.bytes != writeBlock.bytes || readBlock.width != 1 || writeBlock.width != 1) throw MetalUnsupported("Metal backend: copies between depth or stencil and color images of different texel sizes are not implemented");
+            const auto layers = from->type == VK_IMAGE_TYPE_3D ? 1u : region.srcSubresource.layerCount;
+            const NSUInteger rowBytes = NSUInteger{region.extent.width} * readBlock.bytes;
+            const NSUInteger imageBytes = rowBytes * region.extent.height;
+            for (std::uint32_t layer = 0; layer < layers; ++layer) {
+                id<MTLBuffer> staging = [recording.device->metal newBufferWithLength:std::max<NSUInteger>(imageBytes * region.extent.depth, 16) options:MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked];
+                if (staging == nil) throw std::runtime_error("Metal backend: cannot allocate image copy staging memory");
+                recording.uploads.push_back(staging);
+                TextureCopy read;
+                read.buffer = staging;
+                read.rowBytes = rowBytes;
+                read.imageBytes = imageBytes;
+                read.size = MTLSizeMake(region.extent.width, region.extent.height, region.extent.depth);
+                read.texture = from->texture;
+                read.slice = from->type == VK_IMAGE_TYPE_3D ? 0 : region.srcSubresource.baseArrayLayer + layer;
+                read.level = region.srcSubresource.mipLevel;
+                read.origin = MTLOriginMake(region.srcOffset.x, region.srcOffset.y, region.srcOffset.z);
+                read.options = BlitOptionOf(from->format, region.srcSubresource.aspectMask);
+                TextureCopy write = read;
+                write.texture = to->texture;
+                write.slice = to->type == VK_IMAGE_TYPE_3D ? 0 : region.dstSubresource.baseArrayLayer + layer;
+                write.level = region.dstSubresource.mipLevel;
+                write.origin = MTLOriginMake(region.dstOffset.x, region.dstOffset.y, region.dstOffset.z);
+                write.options = BlitOptionOf(to->format, region.dstSubresource.aspectMask);
+                bounces.emplace_back(read, write);
+            }
+        }
+        Record(buffer, [bounces = std::move(bounces)](Encoding& encoding) {
+            for (const auto& [read, write] : bounces) {
+                auto blit = encoding.Blit();
+                [blit copyFromTexture:read.texture sourceSlice:read.slice sourceLevel:read.level sourceOrigin:read.origin sourceSize:read.size toBuffer:read.buffer destinationOffset:0 destinationBytesPerRow:read.rowBytes destinationBytesPerImage:read.imageBytes options:read.options];
+                encoding.End();
+                blit = encoding.Blit();
+                [blit copyFromBuffer:write.buffer sourceOffset:0 sourceBytesPerRow:write.rowBytes sourceBytesPerImage:write.imageBytes sourceSize:write.size toTexture:write.texture destinationSlice:write.slice destinationLevel:write.level destinationOrigin:write.origin options:write.options];
+            }
+        });
+        return;
+    }
     if (from->descriptor.pixelFormat != to->descriptor.pixelFormat) {
         if (BlockOf(from->format, VK_IMAGE_ASPECT_COLOR_BIT).bytes != BlockOf(to->format, VK_IMAGE_ASPECT_COLOR_BIT).bytes) throw MetalUnsupported("Metal backend: copies between images of different texel sizes are not implemented");
         sourceTexture = [from->texture newTextureViewWithPixelFormat:to->descriptor.pixelFormat];
@@ -1033,7 +1089,6 @@ void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeg
         target.level = 0;
         target.slice = 0;
         if (view->image->type == VK_IMAGE_TYPE_3D) {
-            if (framebuffer.layers > 1 && view->range.baseArrayLayer != 0) throw MetalUnsupported("Metal backend: layered rendering into a 3D image from a plane other than 0 is not implemented");
             target.depthPlane = view->range.baseArrayLayer;
         }
         target.loadAction = LoadOf(load);

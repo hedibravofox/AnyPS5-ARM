@@ -458,6 +458,41 @@ void CheckFatal() {
     std::printf("%s", output.c_str());
 }
 
+void CheckLastLine(int signal) {
+    int pipe[2];
+    Require(::pipe(pipe) == 0, "cannot make a pipe");
+    const pid_t child = ::fork();
+    Require(child >= 0, "cannot fork");
+    if (child == 0) {
+        ::alarm(10);
+        ::dup2(pipe[1], STDERR_FILENO);
+        Region region(1);
+        GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+#if defined(__aarch64__)
+        if (signal == SIGTRAP) __asm__ volatile("brk #1");
+        else __asm__ volatile(".inst 0x00000000");
+#else
+        if (signal == SIGTRAP) __asm__ volatile("int3");
+        else __asm__ volatile("ud2");
+#endif
+        ::_exit(0);
+    }
+    ::close(pipe[1]);
+    std::string output;
+    char buffer[512];
+    for (ssize_t count; output.size() < 65536 && (count = ::read(pipe[0], buffer, sizeof(buffer))) > 0;) output.append(buffer, static_cast<std::size_t>(count));
+    ::close(pipe[0]);
+    if (output.size() >= 65536) ::kill(child, SIGKILL);
+    int status = 0;
+    Require(::waitpid(child, &status, 0) == child, "cannot wait for the child");
+    Require(output.size() < 65536, "the trap repeated instead of ending the child");
+    Require(WIFSIGNALED(status) && WTERMSIG(status) == signal, "the trap did not end the child with its own signal");
+    const std::string_view start = "[fatal] host signal ";
+    Require(output.find(start) == 0 && output.find(start, 1) == std::string::npos && output.find(signal == SIGTRAP ? " (SIGTRAP)" : " (SIGILL)") != std::string::npos &&
+        output.find("write_watch_tests+0x") != std::string::npos && output.back() == '\n', "the fatal line of a trap is missing, incomplete or repeated");
+    std::printf("%s", output.c_str());
+}
+
 int PageProtection(const void* page) {
     mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(page);
     mach_vm_size_t size = 0;
@@ -1205,7 +1240,7 @@ void CheckChunksRandom() {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-fault-bound, chunks or chunks-random");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-fault-bound, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1226,6 +1261,8 @@ int main(int argc, char** argv) {
         else if (mode == "host-partial-hot") CheckHostPartialHot();
         else if (mode == "chain") CheckChain();
         else if (mode == "fatal") CheckFatal();
+        else if (mode == "fatal-trap") CheckLastLine(SIGTRAP);
+        else if (mode == "fatal-illegal") CheckLastLine(SIGILL);
         else if (mode == "raised") CheckRaisedSignals();
         else if (mode == "fault-ahead") CheckFaultAhead(true);
         else if (mode == "fault-ahead-off") CheckFaultAhead(false);

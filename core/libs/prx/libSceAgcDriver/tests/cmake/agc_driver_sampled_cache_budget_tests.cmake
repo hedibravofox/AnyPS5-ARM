@@ -20,6 +20,7 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "active storage image cache budget 4096 MiB.*storage_limit_age_ms=[1-9][0-9]*"
         FAIL_REGULAR_EXPRESSION "FAIL:|VUID-")
     set_property(TEST agc_driver_recover_srgb_allocation APPEND PROPERTY ENVIRONMENT_MODIFICATION "APS5_SRGB_SHADER_DECODE=set:copy")
+    set_property(TEST agc_driver_recover_storage_allocation agc_driver_recover_srgb_allocation agc_driver_recover_repack_allocation APPEND PROPERTY ENVIRONMENT "APS5_DEFER_UNWATCHED_WRITEBACK=1")
     add_test(NAME agc_driver_sampled_surface_import COMMAND agc_driver_sampled_cache_budget_tests surface-import)
     set_tests_properties(agc_driver_sampled_surface_import PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME agc_driver_sampled_surface_import_off COMMAND agc_driver_sampled_cache_budget_tests surface-import)

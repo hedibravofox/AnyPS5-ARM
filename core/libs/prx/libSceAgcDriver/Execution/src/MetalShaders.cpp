@@ -15,6 +15,32 @@ constexpr std::uint64_t ConstantArgumentBufferBytes = 65536;
 namespace SpirvCross = SPIRV_CROSS_NAMESPACE;
 namespace SpvHeaders = SPIRV_CROSS_SPV_HEADER_NAMESPACE;
 
+class ShaderCompiler final : public SpirvCross::CompilerMSL {
+public:
+    using SpirvCross::CompilerMSL::CompilerMSL;
+
+protected:
+    void emit_instruction(const SpirvCross::Instruction& instruction) override {
+        const auto model = get_execution_model();
+        const bool renderStage = model == SpvHeaders::ExecutionModelVertex || model == SpvHeaders::ExecutionModelTessellationEvaluation || model == SpvHeaders::ExecutionModelFragment;
+        if (static_cast<SpvHeaders::Op>(instruction.op) != SpvHeaders::OpMemoryBarrier || !renderStage || !get_msl_options().supports_msl_version(3, 2)) {
+            SpirvCross::CompilerMSL::emit_instruction(instruction);
+            return;
+        }
+        const auto* operands = stream(instruction);
+        const auto scope = evaluate_constant_u32(operands[0]);
+        const auto semantics = evaluate_constant_u32(operands[1]);
+        std::string flags;
+        if ((semantics & (SpvHeaders::MemorySemanticsUniformMemoryMask | SpvHeaders::MemorySemanticsCrossWorkgroupMemoryMask)) != 0) flags = "mem_flags::mem_device";
+        if ((semantics & SpvHeaders::MemorySemanticsImageMemoryMask) != 0) flags += flags.empty() ? "mem_flags::mem_texture" : " | mem_flags::mem_texture";
+        if (flags.empty()) return;
+        const char* threads = scope == SpvHeaders::ScopeSubgroup ? "thread_scope_simdgroup" : scope == SpvHeaders::ScopeInvocation ? "thread_scope_thread" : "thread_scope_device";
+        statement("atomic_thread_fence(", flags, ", memory_order_seq_cst, ", threads, ");");
+        flush_control_dependent_expressions(current_emitting_block->self);
+        flush_all_active_variables();
+    }
+};
+
 SpvHeaders::ExecutionModel ExecutionModelOf(ShaderRecompiler::ShaderStage stage) {
     switch (stage) {
     case ShaderRecompiler::ShaderStage::Vertex:
@@ -157,7 +183,7 @@ std::uint32_t DescriptorSlots(VkDescriptorType type, std::uint32_t count) {
 ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
     const auto model = ExecutionModelOf(request.stage);
     try {
-        SpirvCross::CompilerMSL compiler(request.spirv.data(), request.spirv.size());
+        ShaderCompiler compiler(request.spirv.data(), request.spirv.size());
         compiler.set_entry_point(request.entryPoint, model);
         auto options = compiler.get_msl_options();
         options.platform = SpirvCross::CompilerMSL::Options::macOS;

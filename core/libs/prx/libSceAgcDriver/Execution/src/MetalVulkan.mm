@@ -255,6 +255,7 @@ void Describe(PhysicalDevice& physical) {
     features.robustBufferAccess = VK_FALSE;
     features.shaderStorageImageExtendedFormats = VK_TRUE;
     features.depthBiasClamp = VK_TRUE;
+    if (@available(macOS 26.0, *)) features.depthBounds = VK_TRUE;
     features.dualSrcBlend = VK_TRUE;
     features.multiDrawIndirect = VK_TRUE;
     features.occlusionQueryPrecise = VK_TRUE;

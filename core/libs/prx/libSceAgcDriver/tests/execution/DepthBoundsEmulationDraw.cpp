@@ -35,11 +35,13 @@ struct Case {
     const char* what;
 };
 
-alignas(4096) std::array<std::array<float, Harness::Width * Harness::Height>, 16> Depths{};
-alignas(256) std::array<std::array<std::array<float, 4>, 3>, 64> VertexSets{};
+alignas(4096) std::array<std::array<float, Harness::Width * Harness::Height>, 32> Depths{};
+alignas(4096) std::array<std::array<std::uint8_t, Harness::Width * Harness::Height>, 16> Stencils{};
+alignas(256) std::array<std::array<std::array<float, 4>, 3>, 128> VertexSets{};
+constexpr std::uint8_t StencilMark = 0x5a;
 std::size_t vertexSets = 0;
 
-std::uint32_t Draw(AgcDriver::VulkanDevice& device, std::uint64_t depth, float z, std::optional<Bounds> bounds, bool emulate) {
+std::uint32_t Draw(AgcDriver::VulkanDevice& device, std::uint64_t depth, float z, std::optional<Bounds> bounds, bool emulate, bool tested = false, std::uint64_t stencil = 0, int stencilEqual = -1) {
     Require(vertexSets < VertexSets.size(), "the test ran out of vertex sets");
     auto& vertices = VertexSets[vertexSets++];
     vertices = {{{-1.0f, -1.0f, z, 1.0f}, {3.0f, -1.0f, z, 1.0f}, {-1.0f, 3.0f, z, 1.0f}}};
@@ -50,9 +52,20 @@ std::uint32_t Draw(AgcDriver::VulkanDevice& device, std::uint64_t depth, float z
     state.color = {reinterpret_cast<std::uintptr_t>(Harness::Pixels.data()), {Harness::Width, Harness::Height}, VK_FORMAT_R8G8B8A8_UNORM, Harness::Pixels.size(), 0xe4u};
     state.colors = {state.color};
     state.hasColorTarget = true;
-    state.depth = AgcDriver::Graphics::DepthTarget{depth, 0, {Harness::Width, Harness::Height}, VK_FORMAT_D32_SFLOAT, 1.0f, 0};
-    state.depthTest = !bounds.has_value();
-    state.depthWrite = !bounds.has_value();
+    state.depth = AgcDriver::Graphics::DepthTarget{depth, stencil, {Harness::Width, Harness::Height}, stencil != 0 ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D32_SFLOAT, 1.0f, 0};
+    if (stencilEqual >= 0) {
+        state.depthTest = false;
+        state.depthWrite = false;
+        state.stencilTest = true;
+        state.stencilFront = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_EQUAL, 0xffu, 0u, static_cast<std::uint32_t>(stencilEqual)};
+        state.stencilBack = state.stencilFront;
+    } else if (stencil != 0 && bounds) {
+        state.stencilTest = true;
+        state.stencilFront = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_REPLACE, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0xffu, 0xffu, StencilMark};
+        state.stencilBack = state.stencilFront;
+    }
+    state.depthTest = !bounds.has_value() || tested;
+    state.depthWrite = !bounds.has_value() || tested;
     state.depthCompare = VK_COMPARE_OP_ALWAYS;
     if (bounds) {
         state.depthBoundsTest = true;
@@ -148,6 +161,8 @@ int main() {
             {0.75f, {0.5f, 1.0f}, true, "stored 0.75 inside [0.5, 1]"},
         }};
         std::size_t compared = 0;
+        std::size_t written = 0;
+        std::size_t stencilled = 0;
         for (std::size_t index = 0; index < cases.size(); ++index) {
             const auto& test = cases[index];
             const auto depth = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Depths[index].data()));
@@ -163,8 +178,36 @@ int main() {
                 }
                 if (!emulate) ++compared;
             }
+            if (context.depthBounds) {
+                const auto passed = Draw(*device, depth, 0.5f, test.bounds, false, true);
+                if (passed != expected) {
+                    char detail[256];
+                    std::snprintf(detail, sizeof(detail), "%s (native, with depth testing and writes): %u of %u pixels passed, expected %s", test.what, passed, Harness::Covered, test.covered ? "all" : "none");
+                    throw std::runtime_error(detail);
+                }
+                const float kept = test.covered ? 0.5f : test.stored;
+                const auto holds = Draw(*device, depth, 0.75f, Bounds{kept, kept}, false);
+                if (holds != Harness::Covered) {
+                    char detail[256];
+                    std::snprintf(detail, sizeof(detail), "%s (native, with depth testing and writes): the depth target does not hold %g afterwards", test.what, static_cast<double>(kept));
+                    throw std::runtime_error(detail);
+                }
+                ++written;
+                const auto stencilDepth = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Depths[cases.size() + index].data()));
+                const auto stencil = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Stencils[index].data()));
+                Require(Draw(*device, stencilDepth, test.stored, std::nullopt, false, false, stencil) == Harness::Covered, "the draw that stores the depth beside a stencil plane did not cover the target");
+                const auto marked = Draw(*device, stencilDepth, 0.5f, test.bounds, false, true, stencil);
+                const std::uint8_t mark = test.covered ? StencilMark : std::uint8_t{0};
+                const auto matching = Draw(*device, stencilDepth, 0.5f, std::nullopt, false, false, stencil, mark);
+                if (marked != expected || matching != Harness::Covered) {
+                    char detail[256];
+                    std::snprintf(detail, sizeof(detail), "%s (native, with a stencil write): %u of %u pixels passed, and %u hold stencil 0x%02x afterwards", test.what, marked, Harness::Covered, matching, mark);
+                    throw std::runtime_error(detail);
+                }
+                ++stencilled;
+            }
         }
-        std::printf("depth bounds emulation draw tests passed (%zu cases, %zu compared with the native test)\n", cases.size(), compared);
+        std::printf("depth bounds emulation draw tests passed (%zu cases, %zu compared with the native test, %zu with depth testing and writes, %zu with a stencil write)\n", cases.size(), compared, written, stencilled);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

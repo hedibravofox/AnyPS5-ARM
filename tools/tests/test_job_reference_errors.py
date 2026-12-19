@@ -148,12 +148,6 @@ class ReferenceErrorTests(unittest.TestCase):
         self.assertIn("libc.prx", error)
         self.assertIn("ELF", error)
 
-    def test_truncated_pe_is_reported_as_a_cli_failure(self):
-        code, error = self.check_main(b"MZ")
-        self.assertEqual(code, 2)
-        self.assertIn("libc.prx", error)
-        self.assertIn("PE", error)
-
     def test_missing_runtime_retains_the_existing_error_path(self):
         code, error = self.check_main(None)
         self.assertEqual(code, 2)

@@ -107,7 +107,7 @@ void Describe(PhysicalDevice& physical) {
     limits.maxDescriptorSetSampledImages = 1u << 20u;
     limits.maxDescriptorSetStorageImages = 1u << 20u;
     limits.maxVertexInputAttributes = 31;
-    limits.maxVertexInputBindings = 31;
+    limits.maxVertexInputBindings = 14;
     limits.maxVertexInputAttributeOffset = 2047;
     limits.maxVertexInputBindingStride = 2048;
     limits.maxVertexOutputComponents = 124;
@@ -523,6 +523,7 @@ struct Table {
         RegisterPipelineFunctions(add);
         RegisterCommandFunctions(add);
         RegisterImageFunctions(add);
+        RegisterGraphicsFunctions(add);
     }
 };
 

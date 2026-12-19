@@ -1,0 +1,329 @@
+#include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
+
+#include <algorithm>
+
+namespace AgcDriver::Metal {
+
+namespace {
+
+VkResult VKAPI_CALL CreateRenderPass(VkDevice, const VkRenderPassCreateInfo* info, const VkAllocationCallbacks*, VkRenderPass* result) {
+    if (info->subpassCount != 1) throw MetalUnsupported("Metal backend: render passes with several subpasses are not implemented");
+    const auto& subpass = info->pSubpasses[0];
+    if (subpass.inputAttachmentCount != 0) throw MetalUnsupported("Metal backend: input attachments are not implemented");
+    if (subpass.pResolveAttachments != nullptr) {
+        for (std::uint32_t i = 0; i < subpass.colorAttachmentCount; ++i) {
+            if (subpass.pResolveAttachments[i].attachment != VK_ATTACHMENT_UNUSED) throw MetalUnsupported("Metal backend: resolve attachments are not implemented");
+        }
+    }
+    auto pass = std::make_unique<RenderPass>();
+    pass->attachments.assign(info->pAttachments, info->pAttachments + info->attachmentCount);
+    for (std::uint32_t i = 0; i < subpass.colorAttachmentCount; ++i) pass->colors.push_back(subpass.pColorAttachments[i].attachment);
+    if (subpass.pDepthStencilAttachment != nullptr) pass->depth = subpass.pDepthStencilAttachment->attachment;
+    *result = To<VkRenderPass>(pass.release());
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyRenderPass(VkDevice, VkRenderPass pass, const VkAllocationCallbacks*) {
+    delete As<RenderPass>(pass);
+}
+
+VkResult VKAPI_CALL CreateFramebuffer(VkDevice, const VkFramebufferCreateInfo* info, const VkAllocationCallbacks*, VkFramebuffer* result) {
+    if ((info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT) != 0) throw MetalUnsupported("Metal backend: imageless framebuffers are not implemented");
+    auto framebuffer = std::make_unique<Framebuffer>();
+    framebuffer->views.assign(info->pAttachments, info->pAttachments + info->attachmentCount);
+    framebuffer->width = info->width;
+    framebuffer->height = info->height;
+    framebuffer->layers = info->layers;
+    *result = To<VkFramebuffer>(framebuffer.release());
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyFramebuffer(VkDevice, VkFramebuffer framebuffer, const VkAllocationCallbacks*) {
+    delete As<Framebuffer>(framebuffer);
+}
+
+MTLVertexFormat VertexFormatOf(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_R8_UNORM: return MTLVertexFormatUCharNormalized;
+    case VK_FORMAT_R8_SNORM: return MTLVertexFormatCharNormalized;
+    case VK_FORMAT_R8_UINT: return MTLVertexFormatUChar;
+    case VK_FORMAT_R8_SINT: return MTLVertexFormatChar;
+    case VK_FORMAT_R8G8_UNORM: return MTLVertexFormatUChar2Normalized;
+    case VK_FORMAT_R8G8_SNORM: return MTLVertexFormatChar2Normalized;
+    case VK_FORMAT_R8G8_UINT: return MTLVertexFormatUChar2;
+    case VK_FORMAT_R8G8_SINT: return MTLVertexFormatChar2;
+    case VK_FORMAT_R8G8B8A8_UNORM: return MTLVertexFormatUChar4Normalized;
+    case VK_FORMAT_R8G8B8A8_SNORM: return MTLVertexFormatChar4Normalized;
+    case VK_FORMAT_R8G8B8A8_UINT: return MTLVertexFormatUChar4;
+    case VK_FORMAT_R8G8B8A8_SINT: return MTLVertexFormatChar4;
+    case VK_FORMAT_B8G8R8A8_UNORM: return MTLVertexFormatUChar4Normalized_BGRA;
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return MTLVertexFormatUInt1010102Normalized;
+    case VK_FORMAT_A2B10G10R10_SNORM_PACK32: return MTLVertexFormatInt1010102Normalized;
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return MTLVertexFormatFloatRG11B10;
+    case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32: return MTLVertexFormatFloatRGB9E5;
+    case VK_FORMAT_R16_UNORM: return MTLVertexFormatUShortNormalized;
+    case VK_FORMAT_R16_SNORM: return MTLVertexFormatShortNormalized;
+    case VK_FORMAT_R16_UINT: return MTLVertexFormatUShort;
+    case VK_FORMAT_R16_SINT: return MTLVertexFormatShort;
+    case VK_FORMAT_R16_SFLOAT: return MTLVertexFormatHalf;
+    case VK_FORMAT_R16G16_UNORM: return MTLVertexFormatUShort2Normalized;
+    case VK_FORMAT_R16G16_SNORM: return MTLVertexFormatShort2Normalized;
+    case VK_FORMAT_R16G16_UINT: return MTLVertexFormatUShort2;
+    case VK_FORMAT_R16G16_SINT: return MTLVertexFormatShort2;
+    case VK_FORMAT_R16G16_SFLOAT: return MTLVertexFormatHalf2;
+    case VK_FORMAT_R16G16B16A16_UNORM: return MTLVertexFormatUShort4Normalized;
+    case VK_FORMAT_R16G16B16A16_SNORM: return MTLVertexFormatShort4Normalized;
+    case VK_FORMAT_R16G16B16A16_UINT: return MTLVertexFormatUShort4;
+    case VK_FORMAT_R16G16B16A16_SINT: return MTLVertexFormatShort4;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return MTLVertexFormatHalf4;
+    case VK_FORMAT_R32_UINT: return MTLVertexFormatUInt;
+    case VK_FORMAT_R32_SINT: return MTLVertexFormatInt;
+    case VK_FORMAT_R32_SFLOAT: return MTLVertexFormatFloat;
+    case VK_FORMAT_R32G32_UINT: return MTLVertexFormatUInt2;
+    case VK_FORMAT_R32G32_SINT: return MTLVertexFormatInt2;
+    case VK_FORMAT_R32G32_SFLOAT: return MTLVertexFormatFloat2;
+    case VK_FORMAT_R32G32B32_UINT: return MTLVertexFormatUInt3;
+    case VK_FORMAT_R32G32B32_SINT: return MTLVertexFormatInt3;
+    case VK_FORMAT_R32G32B32_SFLOAT: return MTLVertexFormatFloat3;
+    case VK_FORMAT_R32G32B32A32_UINT: return MTLVertexFormatUInt4;
+    case VK_FORMAT_R32G32B32A32_SINT: return MTLVertexFormatInt4;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return MTLVertexFormatFloat4;
+    default:
+        throw MetalUnsupported("Metal backend: vertex format " + std::to_string(static_cast<int>(format)) + " is not implemented");
+    }
+}
+
+MTLBlendFactor FactorOf(VkBlendFactor factor) {
+    switch (factor) {
+    case VK_BLEND_FACTOR_ZERO: return MTLBlendFactorZero;
+    case VK_BLEND_FACTOR_ONE: return MTLBlendFactorOne;
+    case VK_BLEND_FACTOR_SRC_COLOR: return MTLBlendFactorSourceColor;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return MTLBlendFactorOneMinusSourceColor;
+    case VK_BLEND_FACTOR_DST_COLOR: return MTLBlendFactorDestinationColor;
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return MTLBlendFactorOneMinusDestinationColor;
+    case VK_BLEND_FACTOR_SRC_ALPHA: return MTLBlendFactorSourceAlpha;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return MTLBlendFactorOneMinusSourceAlpha;
+    case VK_BLEND_FACTOR_DST_ALPHA: return MTLBlendFactorDestinationAlpha;
+    case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return MTLBlendFactorOneMinusDestinationAlpha;
+    case VK_BLEND_FACTOR_CONSTANT_COLOR: return MTLBlendFactorBlendColor;
+    case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR: return MTLBlendFactorOneMinusBlendColor;
+    case VK_BLEND_FACTOR_CONSTANT_ALPHA: return MTLBlendFactorBlendAlpha;
+    case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return MTLBlendFactorOneMinusBlendAlpha;
+    case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE: return MTLBlendFactorSourceAlphaSaturated;
+    case VK_BLEND_FACTOR_SRC1_COLOR: return MTLBlendFactorSource1Color;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR: return MTLBlendFactorOneMinusSource1Color;
+    case VK_BLEND_FACTOR_SRC1_ALPHA: return MTLBlendFactorSource1Alpha;
+    case VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA: return MTLBlendFactorOneMinusSource1Alpha;
+    default:
+        throw MetalUnsupported("Metal backend: blend factor " + std::to_string(static_cast<int>(factor)) + " is not implemented");
+    }
+}
+
+MTLBlendOperation OperationOf(VkBlendOp op) {
+    switch (op) {
+    case VK_BLEND_OP_ADD: return MTLBlendOperationAdd;
+    case VK_BLEND_OP_SUBTRACT: return MTLBlendOperationSubtract;
+    case VK_BLEND_OP_REVERSE_SUBTRACT: return MTLBlendOperationReverseSubtract;
+    case VK_BLEND_OP_MIN: return MTLBlendOperationMin;
+    case VK_BLEND_OP_MAX: return MTLBlendOperationMax;
+    default:
+        throw MetalUnsupported("Metal backend: blend operation " + std::to_string(static_cast<int>(op)) + " is not implemented");
+    }
+}
+
+MTLColorWriteMask WriteMaskOf(VkColorComponentFlags mask) {
+    MTLColorWriteMask result = MTLColorWriteMaskNone;
+    if ((mask & VK_COLOR_COMPONENT_R_BIT) != 0) result |= MTLColorWriteMaskRed;
+    if ((mask & VK_COLOR_COMPONENT_G_BIT) != 0) result |= MTLColorWriteMaskGreen;
+    if ((mask & VK_COLOR_COMPONENT_B_BIT) != 0) result |= MTLColorWriteMaskBlue;
+    if ((mask & VK_COLOR_COMPONENT_A_BIT) != 0) result |= MTLColorWriteMaskAlpha;
+    return result;
+}
+
+MTLPrimitiveType PrimitiveOf(VkPrimitiveTopology topology) {
+    switch (topology) {
+    case VK_PRIMITIVE_TOPOLOGY_POINT_LIST: return MTLPrimitiveTypePoint;
+    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST: return MTLPrimitiveTypeLine;
+    case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP: return MTLPrimitiveTypeLineStrip;
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST: return MTLPrimitiveTypeTriangle;
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP: return MTLPrimitiveTypeTriangleStrip;
+    default:
+        throw MetalUnsupported("Metal backend: primitive topology " + std::to_string(static_cast<int>(topology)) + " is not implemented");
+    }
+}
+
+MTLPrimitiveTopologyClass TopologyClassOf(MTLPrimitiveType primitive) {
+    switch (primitive) {
+    case MTLPrimitiveTypePoint: return MTLPrimitiveTopologyClassPoint;
+    case MTLPrimitiveTypeLine:
+    case MTLPrimitiveTypeLineStrip: return MTLPrimitiveTopologyClassLine;
+    default: return MTLPrimitiveTopologyClassTriangle;
+    }
+}
+
+bool HasStencilFormat(MTLPixelFormat format) {
+    return format == MTLPixelFormatStencil8 || format == MTLPixelFormatDepth32Float_Stencil8;
+}
+
+bool HasDepthFormat(MTLPixelFormat format) {
+    return format == MTLPixelFormatDepth16Unorm || format == MTLPixelFormatDepth32Float || format == MTLPixelFormatDepth32Float_Stencil8;
+}
+
+std::uint32_t DynamicBitOf(VkDynamicState state) {
+    switch (state) {
+    case VK_DYNAMIC_STATE_VIEWPORT: return DynamicViewport;
+    case VK_DYNAMIC_STATE_SCISSOR: return DynamicScissor;
+    case VK_DYNAMIC_STATE_STENCIL_REFERENCE: return DynamicStencilReference;
+    case VK_DYNAMIC_STATE_DEPTH_BIAS: return DynamicDepthBias;
+    case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK: return DynamicStencilCompareMask;
+    case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK: return DynamicStencilWriteMask;
+    case VK_DYNAMIC_STATE_DEPTH_BOUNDS: return DynamicDepthBounds;
+    case VK_DYNAMIC_STATE_BLEND_CONSTANTS: return DynamicBlendConstants;
+    default:
+        throw MetalUnsupported("Metal backend: dynamic state " + std::to_string(static_cast<int>(state)) + " is not implemented");
+    }
+}
+
+std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipelineCreateInfo& info) {
+    if (info.renderPass == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: graphics pipelines for dynamic rendering are not implemented");
+    if (info.pTessellationState != nullptr) throw MetalUnsupported("Metal backend: tessellation is not implemented");
+    const auto& pass = *As<RenderPass>(info.renderPass);
+    const auto& layout = *As<PipelineLayout>(info.layout);
+    auto pipeline = std::make_unique<Pipeline>();
+    pipeline->bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
+    for (std::uint32_t i = 0; i < info.stageCount; ++i) {
+        const auto& stage = info.pStages[i];
+        id<MTLFunction> function = TranslatedFunction(device, RequestFor(stage, layout), nullptr);
+        if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
+            descriptor.vertexFunction = function;
+            pipeline->stagesVertex = true;
+        } else if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+            descriptor.fragmentFunction = function;
+            pipeline->stagesFragment = true;
+        } else {
+            throw MetalUnsupported("Metal backend: graphics stage " + std::to_string(static_cast<unsigned>(stage.stage)) + " is not implemented");
+        }
+    }
+    if (info.pVertexInputState != nullptr && info.pVertexInputState->vertexAttributeDescriptionCount != 0) {
+        const auto& input = *info.pVertexInputState;
+        if (FindIn<VkPipelineVertexInputDivisorStateCreateInfoKHR>(input.pNext, VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_KHR) != nullptr) throw MetalUnsupported("Metal backend: vertex attribute divisors are not implemented");
+        MTLVertexDescriptor* vertex = [MTLVertexDescriptor vertexDescriptor];
+        for (std::uint32_t i = 0; i < input.vertexBindingDescriptionCount; ++i) {
+            const auto& binding = input.pVertexBindingDescriptions[i];
+            if (binding.binding >= MaxVertexBindings) throw MetalUnsupported("Metal backend: vertex binding " + std::to_string(binding.binding) + " is out of range");
+            auto* layoutDescriptor = vertex.layouts[VertexBufferBase + binding.binding];
+            if (binding.stride == 0) {
+                layoutDescriptor.stepFunction = MTLVertexStepFunctionConstant;
+                layoutDescriptor.stepRate = 0;
+                layoutDescriptor.stride = 4;
+            } else {
+                layoutDescriptor.stride = binding.stride;
+                layoutDescriptor.stepFunction = binding.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
+                layoutDescriptor.stepRate = 1;
+            }
+        }
+        for (std::uint32_t i = 0; i < input.vertexAttributeDescriptionCount; ++i) {
+            const auto& attribute = input.pVertexAttributeDescriptions[i];
+            auto* attributeDescriptor = vertex.attributes[attribute.location];
+            attributeDescriptor.format = VertexFormatOf(attribute.format);
+            attributeDescriptor.offset = attribute.offset;
+            attributeDescriptor.bufferIndex = VertexBufferBase + attribute.binding;
+        }
+        descriptor.vertexDescriptor = vertex;
+    }
+    pipeline->primitive = info.pInputAssemblyState != nullptr ? PrimitiveOf(info.pInputAssemblyState->topology) : MTLPrimitiveTypeTriangle;
+    descriptor.inputPrimitiveTopology = TopologyClassOf(pipeline->primitive);
+    for (std::size_t i = 0; i < pass.colors.size(); ++i) {
+        if (pass.colors[i] == VK_ATTACHMENT_UNUSED) continue;
+        const auto& attachment = pass.attachments[pass.colors[i]];
+        auto* color = descriptor.colorAttachments[i];
+        color.pixelFormat = PixelFormatOf(attachment.format);
+        if (info.pColorBlendState != nullptr && i < info.pColorBlendState->attachmentCount) {
+            const auto& blend = info.pColorBlendState->pAttachments[i];
+            color.writeMask = WriteMaskOf(blend.colorWriteMask);
+            color.blendingEnabled = blend.blendEnable ? YES : NO;
+            if (blend.blendEnable) {
+                color.sourceRGBBlendFactor = FactorOf(blend.srcColorBlendFactor);
+                color.destinationRGBBlendFactor = FactorOf(blend.dstColorBlendFactor);
+                color.rgbBlendOperation = OperationOf(blend.colorBlendOp);
+                color.sourceAlphaBlendFactor = FactorOf(blend.srcAlphaBlendFactor);
+                color.destinationAlphaBlendFactor = FactorOf(blend.dstAlphaBlendFactor);
+                color.alphaBlendOperation = OperationOf(blend.alphaBlendOp);
+            }
+        }
+    }
+    if (info.pColorBlendState != nullptr) {
+        if (info.pColorBlendState->logicOpEnable) throw MetalUnsupported("Metal backend: color logic operations are not implemented");
+        std::copy(info.pColorBlendState->blendConstants, info.pColorBlendState->blendConstants + 4, pipeline->blendConstants.begin());
+    }
+    if (pass.depth != VK_ATTACHMENT_UNUSED) {
+        const auto format = PixelFormatOf(pass.attachments[pass.depth].format);
+        if (HasDepthFormat(format)) descriptor.depthAttachmentPixelFormat = format;
+        if (HasStencilFormat(format)) descriptor.stencilAttachmentPixelFormat = format;
+    }
+    std::uint32_t samples = 1;
+    if (info.pMultisampleState != nullptr) {
+        const auto& multisample = *info.pMultisampleState;
+        samples = multisample.rasterizationSamples;
+        if (multisample.sampleShadingEnable) throw MetalUnsupported("Metal backend: per-sample shading is not implemented");
+        if (multisample.pSampleMask != nullptr && (*multisample.pSampleMask & ((1u << samples) - 1u)) != ((1u << samples) - 1u)) throw MetalUnsupported("Metal backend: static sample masks are not implemented");
+        if (multisample.pNext != nullptr) throw MetalUnsupported("Metal backend: sample locations and coverage reduction are not implemented");
+        descriptor.alphaToCoverageEnabled = multisample.alphaToCoverageEnable ? YES : NO;
+        descriptor.alphaToOneEnabled = multisample.alphaToOneEnable ? YES : NO;
+    }
+    descriptor.rasterSampleCount = samples;
+    if (info.pRasterizationState != nullptr) {
+        const auto& raster = *info.pRasterizationState;
+        if (raster.pNext != nullptr) throw MetalUnsupported("Metal backend: conservative rasterization and provoking vertex modes are not implemented");
+        descriptor.rasterizationEnabled = raster.rasterizerDiscardEnable ? NO : YES;
+        pipeline->cull = raster.cullMode == VK_CULL_MODE_FRONT_BIT ? MTLCullModeFront : raster.cullMode == VK_CULL_MODE_BACK_BIT ? MTLCullModeBack : MTLCullModeNone;
+        if (raster.cullMode == VK_CULL_MODE_FRONT_AND_BACK) throw MetalUnsupported("Metal backend: culling both faces is not implemented");
+        pipeline->winding = raster.frontFace == VK_FRONT_FACE_CLOCKWISE ? MTLWindingClockwise : MTLWindingCounterClockwise;
+        pipeline->fill = raster.polygonMode == VK_POLYGON_MODE_LINE ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
+        if (raster.polygonMode == VK_POLYGON_MODE_POINT) throw MetalUnsupported("Metal backend: point polygon mode is not implemented");
+        pipeline->clip = raster.depthClampEnable ? MTLDepthClipModeClamp : MTLDepthClipModeClip;
+        pipeline->depthBias = raster.depthBiasEnable == VK_TRUE;
+        pipeline->biasConstant = raster.depthBiasConstantFactor;
+        pipeline->biasSlope = raster.depthBiasSlopeFactor;
+        pipeline->biasClamp = raster.depthBiasClamp;
+    }
+    if (info.pViewportState != nullptr) {
+        const auto& viewports = *info.pViewportState;
+        if (viewports.pNext != nullptr) throw MetalUnsupported("Metal backend: depth clip control is not implemented");
+        if (viewports.pViewports != nullptr) pipeline->viewports.assign(viewports.pViewports, viewports.pViewports + viewports.viewportCount);
+        if (viewports.pScissors != nullptr) pipeline->scissors.assign(viewports.pScissors, viewports.pScissors + viewports.scissorCount);
+        if (viewports.viewportCount > 1) throw MetalUnsupported("Metal backend: several viewports are not implemented");
+    }
+    if (info.pDynamicState != nullptr) {
+        for (std::uint32_t i = 0; i < info.pDynamicState->dynamicStateCount; ++i) pipeline->dynamic |= DynamicBitOf(info.pDynamicState->pDynamicStates[i]);
+    }
+    if (info.pDepthStencilState != nullptr && pass.depth != VK_ATTACHMENT_UNUSED) {
+        pipeline->hasDepthStencil = true;
+        pipeline->depthStencil = *info.pDepthStencilState;
+        pipeline->depthStencil.pNext = nullptr;
+    }
+    NSError* error = nil;
+    pipeline->render = [device.metal newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (pipeline->render == nil) throw std::runtime_error(std::string("Metal backend: render pipeline creation failed: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    return pipeline;
+}
+
+VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice device, VkPipelineCache, std::uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
+    std::fill_n(pipelines, count, VK_NULL_HANDLE);
+    for (std::uint32_t i = 0; i < count; ++i) pipelines[i] = To<VkPipeline>(GraphicsPipeline(*As<Device>(device), infos[i]).release());
+    return VK_SUCCESS;
+}
+
+}
+
+void RegisterGraphicsFunctions(const Register& use) {
+    use("vkCreateRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&CreateRenderPass));
+    use("vkDestroyRenderPass", reinterpret_cast<PFN_vkVoidFunction>(&DestroyRenderPass));
+    use("vkCreateFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(&CreateFramebuffer));
+    use("vkDestroyFramebuffer", reinterpret_cast<PFN_vkVoidFunction>(&DestroyFramebuffer));
+    use("vkCreateGraphicsPipelines", reinterpret_cast<PFN_vkVoidFunction>(&CreateGraphicsPipelines));
+}
+
+}

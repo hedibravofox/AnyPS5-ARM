@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 
 #import <Metal/Metal.h>
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -42,7 +43,10 @@ struct Device {
     std::mutex residencyMutex;
     std::mutex libraryMutex;
     std::unordered_map<std::string, id<MTLLibrary>> libraries;
+    std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
     id<MTLFence> order = nil;
+    std::mutex depthStencilMutex;
+    std::unordered_map<std::string, id<MTLDepthStencilState>> depthStencilStates;
     bool residencyDirty = false;
     void MakeResident(id<MTLAllocation> allocation);
     void Evict(id<MTLAllocation> allocation);
@@ -129,10 +133,55 @@ struct PipelineLayout {
     std::uint32_t pushBytes = 0;
 };
 
+constexpr std::uint32_t VertexBufferBase = 9;
+constexpr std::uint32_t MaxVertexBindings = 14;
+
+struct RenderPass {
+    std::vector<VkAttachmentDescription> attachments;
+    std::vector<std::uint32_t> colors;
+    std::uint32_t depth = VK_ATTACHMENT_UNUSED;
+};
+
+struct Framebuffer {
+    std::vector<VkImageView> views;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t layers = 1;
+};
+
 struct Pipeline {
     VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
     id<MTLComputePipelineState> compute = nil;
     MTLSize workgroup{1, 1, 1};
+    id<MTLRenderPipelineState> render = nil;
+    MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
+    MTLCullMode cull = MTLCullModeNone;
+    MTLWinding winding = MTLWindingCounterClockwise;
+    MTLTriangleFillMode fill = MTLTriangleFillModeFill;
+    MTLDepthClipMode clip = MTLDepthClipModeClip;
+    bool depthBias = false;
+    float biasConstant = 0.0f;
+    float biasSlope = 0.0f;
+    float biasClamp = 0.0f;
+    bool hasDepthStencil = false;
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    std::array<float, 4> blendConstants{};
+    std::vector<VkViewport> viewports;
+    std::vector<VkRect2D> scissors;
+    std::uint32_t dynamic = 0;
+    bool stagesVertex = false;
+    bool stagesFragment = false;
+};
+
+enum DynamicBit : std::uint32_t {
+    DynamicViewport = 1u << 0u,
+    DynamicScissor = 1u << 1u,
+    DynamicStencilReference = 1u << 2u,
+    DynamicDepthBias = 1u << 3u,
+    DynamicStencilCompareMask = 1u << 4u,
+    DynamicStencilWriteMask = 1u << 5u,
+    DynamicDepthBounds = 1u << 6u,
+    DynamicBlendConstants = 1u << 7u,
 };
 
 struct DescriptorSet;
@@ -189,6 +238,9 @@ Struct* FindOut(void* chain, VkStructureType type) {
 
 MTLPixelFormat PixelFormatOf(VkFormat format);
 void RegisterImageFunctions(const Register& use);
+void RegisterGraphicsFunctions(const Register& use);
+ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout);
+id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup);
 std::uint64_t TextureDescriptor(VkImageView view);
 std::uint64_t SamplerDescriptor(VkSampler sampler);
 void SignalFence(Fence* fence);

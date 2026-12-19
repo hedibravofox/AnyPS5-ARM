@@ -115,6 +115,8 @@ VkResult VKAPI_CALL MergePipelineCaches(VkDevice, VkPipelineCache, std::uint32_t
     return VK_SUCCESS;
 }
 
+}
+
 ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout) {
     if (stage.module == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: shader stages without a module are not implemented");
     ShaderRequest request;
@@ -127,25 +129,34 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
     return request;
 }
 
+id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup) {
+    const auto translation = TranslateVulkanShader(request);
+    id<MTLLibrary> library = CompileLibrary(device, translation.source);
+    NSError* error = nil;
+    id<MTLFunction> function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&error];
+    if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    if (workgroup != nullptr) *workgroup = MTLSizeMake(translation.workgroup[0], translation.workgroup[1], translation.workgroup[2]);
+    return function;
+}
+
+namespace {
+
 VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std::uint32_t count, const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
     auto& owner = *As<Device>(device);
     std::fill_n(pipelines, count, VK_NULL_HANDLE);
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto& info = infos[i];
-        const auto translation = TranslateVulkanShader(RequestFor(info.stage, *As<PipelineLayout>(info.layout)));
-        id<MTLLibrary> library = CompileLibrary(owner, translation.source);
-        NSError* functionError = nil;
-        id<MTLFunction> function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&functionError];
-        if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated compute entry point is missing: ") + (functionError != nil ? functionError.localizedDescription.UTF8String : "unknown error"));
+        MTLSize workgroup{1, 1, 1};
+        id<MTLFunction> function = TranslatedFunction(owner, RequestFor(info.stage, *As<PipelineLayout>(info.layout)), &workgroup);
         MTLComputePipelineDescriptor* descriptor = [MTLComputePipelineDescriptor new];
         descriptor.computeFunction = function;
-        descriptor.maxTotalThreadsPerThreadgroup = translation.workgroup[0] * translation.workgroup[1] * translation.workgroup[2];
+        descriptor.maxTotalThreadsPerThreadgroup = workgroup.width * workgroup.height * workgroup.depth;
         NSError* error = nil;
         auto pipeline = std::make_unique<Pipeline>();
         pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
         pipeline->compute = [owner.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error];
         if (pipeline->compute == nil) throw std::runtime_error(std::string("Metal backend: compute pipeline creation failed: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
-        pipeline->workgroup = MTLSizeMake(translation.workgroup[0], translation.workgroup[1], translation.workgroup[2]);
+        pipeline->workgroup = workgroup;
         pipelines[i] = To<VkPipeline>(pipeline.release());
     }
     return VK_SUCCESS;

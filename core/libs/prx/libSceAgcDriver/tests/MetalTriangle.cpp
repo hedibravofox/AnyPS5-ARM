@@ -1,0 +1,215 @@
+#include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "Triangle_frag_spv.h"
+#include "Triangle_vert_spv.h"
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int Skipped = 77;
+constexpr std::uint32_t Width = 128;
+constexpr std::uint32_t Height = 96;
+constexpr std::array<std::uint8_t, 4> Background{16, 24, 40, 255};
+alignas(256) std::array<std::byte, Width * Height * 4> Pixels{};
+
+void Expect(bool condition, const std::string& what) {
+    if (!condition) throw std::runtime_error("metal triangle: " + what);
+}
+
+ShaderRecompiler::RecompileResult Program(const std::uint32_t* words, std::size_t count) {
+    ShaderRecompiler::RecompileResult result;
+    result.spirv = std::vector<std::uint32_t>(words, words + count);
+    return result;
+}
+
+struct Programs {
+    ShaderRecompiler::RecompileResult vertex = Program(TRIANGLE_vert_SPV, std::size(TRIANGLE_vert_SPV));
+    ShaderRecompiler::RecompileResult fragment = Program(TRIANGLE_frag_SPV, std::size(TRIANGLE_frag_SPV));
+    std::array<AgcDriver::Graphics::CompiledShader, 2> Shaders() const {
+        return {{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, 0}}};
+    }
+};
+
+void Clear() {
+    for (std::size_t i = 0; i < Pixels.size(); i += 4) {
+        for (std::size_t c = 0; c < 4; ++c) Pixels[i + c] = std::byte{Background[c]};
+    }
+}
+
+AgcDriver::Graphics::State TriangleState() {
+    AgcDriver::Graphics::State state{};
+    state.stages.path = AgcDriver::Graphics::ShaderPath::Vertex;
+    state.color = {reinterpret_cast<std::uintptr_t>(Pixels.data()), {Width, Height}, VK_FORMAT_R8G8B8A8_UNORM, Pixels.size(), 0xe4u};
+    state.colors = {state.color};
+    state.hasColorTarget = true;
+    state.renderExtent = {Width, Height};
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    state.viewport = {0, static_cast<float>(Height), static_cast<float>(Width), -static_cast<float>(Height), 0, 1};
+    state.negativeOneToOne = false;
+    state.scissor = {{0, 0}, {Width, Height}};
+    state.cullMode = VK_CULL_MODE_NONE;
+    state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    state.blend.colorWriteMask = 15;
+    state.blends = {state.blend};
+    state.blendConstants = {};
+    return state;
+}
+
+const std::array<std::uint16_t, 3> Indices{0, 1, 2};
+
+AgcDriver::Pm4::DrawParameters IndexedDraw() {
+    return {reinterpret_cast<std::uintptr_t>(Indices.data()), 3, 2, 1, 0};
+}
+
+AgcDriver::Pm4::DrawParameters AutoDraw() {
+    return {0, 3, 0, 1, 0, false};
+}
+
+std::size_t Offset(std::uint32_t x, std::uint32_t y) {
+    return (static_cast<std::size_t>(y) * Width + x) * 4u;
+}
+
+bool IsBackground(std::size_t offset) {
+    for (std::size_t c = 0; c < 4; ++c) {
+        if (std::to_integer<std::uint8_t>(Pixels[offset + c]) != Background[c]) return false;
+    }
+    return true;
+}
+
+std::vector<std::byte> DrawOnMetal(AgcDriver::Metal::MetalDevice& device, const Programs& programs, const AgcDriver::Pm4::DrawParameters& draw) {
+    Clear();
+    const auto shaders = programs.Shaders();
+    device.Draw(TriangleState(), draw, shaders);
+    device.WaitIdle();
+    return {Pixels.begin(), Pixels.end()};
+}
+
+void CheckTranslation(const Programs& programs) {
+    const auto vertex = AgcDriver::Metal::TranslateShader(programs.vertex.spirv.Words(), ShaderRecompiler::ShaderStage::Vertex);
+    const auto fragment = AgcDriver::Metal::TranslateShader(programs.fragment.spirv.Words(), ShaderRecompiler::ShaderStage::Fragment);
+    Expect(!vertex.entryPoint.empty() && vertex.source.find(vertex.entryPoint) != std::string::npos, "the vertex MSL lacks its entry point");
+    Expect(!fragment.entryPoint.empty() && fragment.source.find(fragment.entryPoint) != std::string::npos, "the fragment MSL lacks its entry point");
+    Expect(vertex.source.find("[[vertex_id]]") != std::string::npos, "the vertex MSL does not read the vertex index");
+    Expect(!vertex.bindsResources && !fragment.bindsResources, "the triangle shaders were reported as binding resources");
+    bool refused = false;
+    try {
+        AgcDriver::Metal::TranslateShader(programs.vertex.spirv.Words(), ShaderRecompiler::ShaderStage::Geometry);
+    } catch (const AgcDriver::Metal::MetalUnsupported&) {
+        refused = true;
+    }
+    Expect(refused, "a geometry stage was not refused");
+    refused = false;
+    try {
+        AgcDriver::Metal::TranslateShader(programs.vertex.spirv.Words(), ShaderRecompiler::ShaderStage::Fragment);
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    Expect(refused, "a vertex module was translated as a pixel shader");
+}
+
+void CheckRendering(AgcDriver::Metal::MetalDevice& device, const Programs& programs, std::vector<std::byte>& indexed) {
+    indexed = DrawOnMetal(device, programs, IndexedDraw());
+    const auto center = Offset(Width / 2, Height / 2);
+    Expect(std::to_integer<unsigned>(Pixels[center]) > 30 && std::to_integer<unsigned>(Pixels[center + 1]) > 30 && std::to_integer<unsigned>(Pixels[center + 2]) > 30 && std::to_integer<unsigned>(Pixels[center + 3]) == 255, "the triangle center was not rendered");
+    Expect(IsBackground(Offset(0, 0)) && IsBackground(Offset(Width - 1, 0)) && IsBackground(Offset(0, Height - 1)) && IsBackground(Offset(Width - 1, Height - 1)), "a corner outside the triangle changed");
+    const auto apex = Offset(Width / 2, Height * 3 / 20);
+    const auto baseLeft = Offset(Width * 3 / 20, Height * 17 / 20);
+    Expect(IsBackground(Offset(Width / 2, Height * 17 / 20 + 4)) && !IsBackground(Offset(Width / 2, Height * 17 / 20 - 2)), "the triangle base is not where the Vulkan viewport puts it");
+    Expect(!IsBackground(apex) || !IsBackground(Offset(Width / 2, Height * 3 / 20 + 2)), "the triangle apex is not near the top");
+    Expect(std::to_integer<unsigned>(Pixels[baseLeft]) > std::to_integer<unsigned>(Pixels[baseLeft + 2]) || IsBackground(baseLeft), "the red vertex is not at the bottom left");
+    const auto libraries = device.LibrariesBuilt();
+    const auto pipelines = device.PipelinesBuilt();
+    Expect(libraries == 2 && pipelines == 1, "the first draw built " + std::to_string(libraries) + " libraries and " + std::to_string(pipelines) + " pipelines");
+    const auto automatic = DrawOnMetal(device, programs, AutoDraw());
+    Expect(automatic == indexed, "the auto-index draw differs from the indexed draw");
+    Expect(device.LibrariesBuilt() == libraries && device.PipelinesBuilt() == pipelines, "a repeated draw rebuilt its shaders or pipeline");
+}
+
+void CheckBatchedDraws(AgcDriver::Metal::MetalDevice& device, const Programs& programs, const std::vector<std::byte>& indexed) {
+    Clear();
+    const auto shaders = programs.Shaders();
+    auto state = TriangleState();
+    state.blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+    state.blends = {state.blend};
+    device.Draw(state, IndexedDraw(), shaders);
+    state.blend.colorWriteMask = VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    state.blends = {state.blend};
+    device.Draw(state, AutoDraw(), shaders);
+    device.WaitIdle();
+    Expect(std::equal(Pixels.begin(), Pixels.end(), indexed.begin()), "two draws into one target before a wait differ from one full draw");
+}
+
+void CheckRefusal(AgcDriver::Metal::MetalDevice& device, const Programs& programs) {
+    Clear();
+    const auto shaders = programs.Shaders();
+    auto state = TriangleState();
+    state.blend.blendEnable = VK_TRUE;
+    state.blends = {state.blend};
+    bool refused = false;
+    try {
+        device.Draw(state, IndexedDraw(), shaders);
+    } catch (const AgcDriver::Metal::MetalUnsupported&) {
+        refused = true;
+    }
+    device.WaitIdle();
+    Expect(refused, "a blended draw was not refused");
+    Expect(std::all_of(Pixels.begin(), Pixels.end(), [index = std::size_t{0}](std::byte value) mutable { return std::to_integer<std::uint8_t>(value) == Background[index++ % 4]; }), "a refused draw changed the target");
+}
+
+bool CompareWithVulkan(const Programs& programs, const std::vector<std::byte>& metal) {
+    std::unique_ptr<AgcDriver::VulkanDevice> device;
+    try {
+        device = std::make_unique<AgcDriver::VulkanDevice>();
+    } catch (const AgcDriver::VulkanUnavailable& error) {
+        if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+        std::printf("Vulkan comparison skipped, no usable Vulkan device: %s\n", error.what());
+        return false;
+    }
+    Clear();
+    const auto shaders = programs.Shaders();
+    device->Draw(TriangleState(), IndexedDraw(), shaders);
+    device->WaitIdle();
+    std::size_t different = 0;
+    for (std::size_t i = 0; i < Pixels.size(); ++i) {
+        if (Pixels[i] != metal[i]) ++different;
+    }
+    Expect(different == 0, std::to_string(different) + " bytes differ from the same draw on Vulkan (" + device->DeviceName() + ")");
+    return true;
+}
+
+}
+
+int main() {
+    try {
+        std::unique_ptr<AgcDriver::Metal::MetalDevice> device;
+        try {
+            device = std::make_unique<AgcDriver::Metal::MetalDevice>();
+        } catch (const AgcDriver::Metal::MetalUnavailable& error) {
+            std::printf("skipped, %s\n", error.what());
+            return Skipped;
+        }
+        const Programs programs;
+        CheckTranslation(programs);
+        std::vector<std::byte> indexed;
+        CheckRendering(*device, programs, indexed);
+        CheckBatchedDraws(*device, programs, indexed);
+        CheckRefusal(*device, programs);
+        const bool compared = CompareWithVulkan(programs, indexed);
+        std::printf("metal triangle tests passed on %s%s\n", device->DeviceName().c_str(), compared ? ", identical to Vulkan" : "");
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

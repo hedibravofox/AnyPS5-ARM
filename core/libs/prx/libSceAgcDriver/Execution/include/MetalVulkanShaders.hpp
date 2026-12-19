@@ -20,6 +20,7 @@ constexpr std::uint32_t TessellationFactorBufferIndex = 26;
 constexpr std::uint32_t TessellationPatchOutputBufferIndex = 27;
 constexpr std::uint32_t TessellationOutputBufferIndex = 28;
 constexpr std::uint32_t TessellationParamsBufferIndex = 29;
+constexpr std::uint32_t BufferSizesBufferIndex = 30;
 
 enum class TessellationRole : std::uint8_t {
     None,

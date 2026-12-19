@@ -80,14 +80,20 @@ void UnlockShared(const Stripes& stripes) {
 }
 
 void Backoff(std::uint32_t round) {
-    if (round < 16) {
+    const auto step = BackoffStep(round);
+    if (step.count() == 0) {
         std::this_thread::yield();
         return;
     }
-    const auto shift = std::min<std::uint32_t>(round - 16, 6);
-    std::this_thread::sleep_for(std::chrono::microseconds(16u << shift));
+    std::this_thread::sleep_for(step);
 }
 
+}
+
+std::chrono::microseconds BackoffStep(std::uint32_t round) {
+    if (round < 16) return std::chrono::microseconds(0);
+    const auto shift = std::min<std::uint32_t>(round - 16, 6);
+    return std::chrono::microseconds(16u << shift);
 }
 
 Stripes StripesOf(std::uint64_t begin, std::uint64_t end) {

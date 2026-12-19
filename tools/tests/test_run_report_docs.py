@@ -11,7 +11,7 @@ def rows(text):
     table = {}
     for line in text.splitlines():
         cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
-        if len(cells) == 4 and cells[0] in ("Linux", "Windows", "macOS"):
+        if len(cells) == 4 and cells[0] in ("Linux", "macOS"):
             table[cells[0]] = cells[1:]
     return table
 
@@ -19,13 +19,12 @@ def rows(text):
 class DocsTests(unittest.TestCase):
     def test_every_system_has_a_row_in_both_docs(self):
         for path in (RUN_REPORT, USAGE):
-            self.assertEqual(sorted(rows(path.read_text(encoding="utf-8"))), ["Linux", "Windows", "macOS"], path.name)
+            self.assertEqual(sorted(rows(path.read_text(encoding="utf-8"))), ["Linux", "macOS"], path.name)
 
     def test_loaded_and_started_depend_on_startup_bridge(self):
         for path in (RUN_REPORT, USAGE):
             table = rows(path.read_text(encoding="utf-8"))
             self.assertTrue(table["Linux"][0].startswith(("not", "never")), path.name)
-            self.assertEqual(table["Windows"][0], "recorded with a recent relinker and a runtime that supports the report hook", path.name)
             self.assertEqual(table["macOS"][0], "recorded", path.name)
             for system in table:
                 self.assertEqual(table[system][1], "recorded", f"{path.name}: {system} firstDraw/firstPresent")
@@ -35,7 +34,7 @@ class DocsTests(unittest.TestCase):
         for path in (RUN_REPORT, USAGE):
             text = path.read_text(encoding="utf-8")
             self.assertIn("the run ended earlier or that the system or conversion lacks support for it", text, path.name)
-            self.assertIn("Linux and older Windows conversions", text, path.name)
+            self.assertIn("Linux conversions", text, path.name)
         self.assertIn("coverage.milestones", RUN_REPORT.read_text(encoding="utf-8"))
 
     def test_the_switch_is_documented_in_both_docs(self):

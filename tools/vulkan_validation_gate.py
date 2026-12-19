@@ -211,8 +211,6 @@ def main(argv=None):
     parser.add_argument("--runtime", action="append", default=[], help="build-relative runtime file/directory to hash before and after tests")
     parser.add_argument("--cmake", default="cmake")
     parser.add_argument("--ctest", default="ctest")
-    if os.name != "posix" or sys.platform in ("cygwin", "msys"):
-        parser.error("use a POSIX host; Cygwin and MSYS Python cannot contain native Windows processes")
     args = parser.parse_args(argv)
     if args.repeat <= 0:
         parser.error("--repeat must be positive")

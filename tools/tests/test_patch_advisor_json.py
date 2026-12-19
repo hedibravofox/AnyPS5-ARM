@@ -15,11 +15,9 @@ from test_suggest_patches import suggest_patches, VERIFIED
 class PatchAdvisorJsonTests(unittest.TestCase):
     def test_json_directory_resolution_errors_are_controlled(self):
         original = suggest_patches.Path.resolve
-        windows_loop = OSError(22, "The name of the file cannot be resolved by the system", "loop")
-        windows_loop.winerror = 1921
         for option in ("--catalog", "--sce-module-path"):
             target = self.root / "directory-loop"
-            for failure in (RuntimeError("Symlink loop from fixture directory"), windows_loop):
+            for failure in (RuntimeError("Symlink loop from fixture directory"),):
                 with self.subTest(option=option, failure=type(failure).__name__):
                     def resolve(path, *args, **kwargs):
                         if path == target:

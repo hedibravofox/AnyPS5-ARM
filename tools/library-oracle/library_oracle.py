@@ -148,10 +148,9 @@ def case_ids(golden):
 
 
 def default_replay(build):
-    for name in ("library_oracle_replay.exe", "library_oracle_replay"):
-        found = sorted(build.rglob(name))
-        if found:
-            return found[0]
+    found = sorted(build.rglob("library_oracle_replay"))
+    if found:
+        return found[0]
     raise SystemExit(f"no library_oracle_replay under {build}; build it with: cmake --build {build} --target library_oracle_replay")
 
 

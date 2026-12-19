@@ -32,10 +32,9 @@ class ReplayLifecycleTests(unittest.TestCase):
             code = command_lifecycle.run([sys.executable, str(runner), str(root)], log, os.environ.copy(), 12)
             self.assertEqual(code, 0, log.read_text(encoding="utf-8", errors="replace"))
         finally:
-            if os.name == "posix":
-                for path in root.glob("*.pid"):
-                    with contextlib.suppress(ProcessLookupError):
-                        os.kill(int(path.read_text(encoding="ascii")), signal.SIGKILL)
+            for path in root.glob("*.pid"):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(path.read_text(encoding="ascii")), signal.SIGKILL)
 
     def descendant_source(self, timeout):
         child = ("import os, sys, time; from pathlib import Path; "
@@ -212,14 +211,6 @@ with (root / 'out').open('wb') as stdout, (root / 'err').open('wb') as stderr:
                 self.assertEqual(result, 2)
                 self.assertIn("finite", stderr.getvalue())
                 self.assertFalse(output.exists())
-
-    def test_unsupported_python_host_does_not_start_replay(self):
-        for platform in ("cygwin", "msys"):
-            with self.subTest(platform=platform), patch.object(frame_capture_minimize.sys, "platform", platform):
-                with patch.object(frame_capture_minimize.subprocess, "Popen") as popen:
-                    with self.assertRaisesRegex(RuntimeError, "use a POSIX host"):
-                        frame_capture_minimize.run_replay(["replay"], io.BytesIO(), io.BytesIO(), 1)
-                    popen.assert_not_called()
 
     def test_process_group_permission_failure_reaps_root_and_fails_closed(self):
         process = Mock(pid=123)

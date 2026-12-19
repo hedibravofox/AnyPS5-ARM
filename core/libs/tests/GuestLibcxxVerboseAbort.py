@@ -1,4 +1,3 @@
-import os
 import signal
 import subprocess
 import sys
@@ -10,9 +9,9 @@ def disable_core():
 
 
 for mode in ("plain", "buffered"):
-    kwargs = {"preexec_fn": disable_core} if os.name == "posix" else {}
+    kwargs = {"preexec_fn": disable_core}
     result = subprocess.run([sys.argv[1], mode], capture_output=True, text=True, timeout=10, **kwargs)
-    expected_exit = -signal.SIGABRT if os.name == "posix" else 3
+    expected_exit = -signal.SIGABRT
     if result.returncode != expected_exit:
         raise AssertionError(f"{mode}: verbose abort did not terminate: {result.returncode}\n{result.stderr}")
     if "libc++ diagnostic: 37 sentinel\n" not in result.stderr:

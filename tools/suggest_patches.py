@@ -234,7 +234,7 @@ def resolve_path(path):
 
 
 def path_error(path, error):
-    if error.errno == getattr(errno, "ELOOP", None) or getattr(error, "winerror", None) == 1921:
+    if error.errno == errno.ELOOP:
         return ValueError(f"Symlink loop from {path!r}: {error}")
     return ValueError(str(error))
 

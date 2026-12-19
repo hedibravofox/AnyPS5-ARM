@@ -18,17 +18,10 @@ IPV4 = re.compile(rf"\b(?:{IPV4_OCTET}\.){{3}}{IPV4_OCTET}\b")
 
 
 def redact(text, *, home, user, host):
-    windows_home = re.match(r"^(?:[a-zA-Z]:[\\/]|\\\\)", home or "") is not None
-    if home and len(home) >= 3:
-        if windows_home:
-            parts = re.split(r"[\\/]", home.rstrip("\\/"))
-            pattern = r"[\\/]".join(re.escape(part) for part in parts)
-            text = re.sub(pattern + r"(?![\w-]|\.+[\w-])", "~", text, flags=re.IGNORECASE)
-        elif home.rstrip("/"):
-            text = re.sub(re.escape(home.rstrip("/")) + r"(?![\w-]|\.+[\w-])", "~", text)
+    if home and len(home) >= 3 and home.rstrip("/"):
+        text = re.sub(re.escape(home.rstrip("/")) + r"(?![\w-]|\.+[\w-])", "~", text)
     if user and len(user) >= 2:
-        text = re.sub(r"(?<![\w-])" + re.escape(user) + r"(?![\w-])", "<user>", text,
-                      flags=re.IGNORECASE if windows_home else 0)
+        text = re.sub(r"(?<![\w-])" + re.escape(user) + r"(?![\w-])", "<user>", text)
     host = (host or "").rstrip(".")
     for name in dict.fromkeys((host, host.split(".")[0])):
         if len(name) >= 2:

@@ -52,7 +52,7 @@ body:
     id: stacks
     attributes:
       label: Worker stacks
-      description: Optional. The collapsed-stack file of APS5_SAMPLE_WORKER (<file stem>.collapsed.txt), attached. It opens in speedscope.app.
+      description: Optional. The file that APS5_SAMPLE_WORKER names (macOS only), attached.
   - type: checkboxes
     id: protocol
     attributes:

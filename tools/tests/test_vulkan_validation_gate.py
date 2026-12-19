@@ -249,21 +249,6 @@ class ReportTests(unittest.TestCase):
                     script.write_text("changed", encoding="utf-8")
                     self.assertNotEqual(before, gate.artifact_hashes(build, tests, []))
 
-    def test_unsupported_platforms_are_refused_before_output_creation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "evidence"
-            arguments = ["--baseline", directory, "0" * 40, "--candidate", directory, "0" * 40,
-                         "--output", str(output), "--target", "fixture", "--tests", ".*", "--gpu", "fixture"]
-            for module, attribute, value in ((sys, "platform", "cygwin"), (sys, "platform", "msys"), (os, "name", "java")):
-                with self.subTest(attribute=attribute, value=value):
-                    stderr = io.StringIO()
-                    with unittest.mock.patch.object(module, attribute, value), contextlib.redirect_stderr(stderr), \
-                            self.assertRaises(SystemExit) as raised:
-                        gate.main(arguments)
-                    self.assertEqual(raised.exception.code, 2)
-                    self.assertIn("Cygwin and MSYS", stderr.getvalue())
-                    self.assertFalse(output.exists())
-
 
 @unittest.skipUnless(shutil.which("git"), "requires Git")
 class EncodingTests(unittest.TestCase):

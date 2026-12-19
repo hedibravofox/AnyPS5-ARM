@@ -1,6 +1,13 @@
 #include "Elf.hpp"
 #include "Lifter.hpp"
 
+#include <llvm/CodeGen/LiveIntervals.h>
+#include <llvm/CodeGen/MachineFunctionPass.h>
+#include <llvm/CodeGen/MachineRegisterInfo.h>
+#include <llvm/CodeGen/SlotIndexes.h>
+#include <llvm/CodeGen/Passes.h>
+#include <llvm/CodeGen/TargetPassConfig.h>
+#include <llvm/Target/RegisterTargetPassConfigCallback.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
@@ -24,6 +31,7 @@
 #include <vector>
 #include <exception>
 #include <sstream>
+#include <stdexcept>
 #include <memory>
 #include <optional>
 #include <string>
@@ -67,6 +75,50 @@ struct PassTimer {
         for (const auto& [seconds, name] : sorted) sum += seconds;
         std::fprintf(stderr, "timing %s: %.1f s over %zu\n", title, sum, sorted.size());
         for (std::size_t i = 0; i < std::min(limit, sorted.size()); ++i) std::fprintf(stderr, "  %9.1f s %s\n", sorted[i].first, sorted[i].second.c_str());
+    }
+};
+
+struct RegionSplitLimit : llvm::MachineFunctionPass {
+    static inline char ID = 0;
+    static constexpr const char* Option = "grow-region-complexity-budget";
+    static constexpr const char* Budget = "1000";
+    static constexpr std::size_t MaxLiveIns = 3000000;
+    bool limited = false;
+
+    RegionSplitLimit() : llvm::MachineFunctionPass(ID) {}
+
+    void getAnalysisUsage(llvm::AnalysisUsage& usage) const override {
+        usage.addRequired<llvm::LiveIntervalsWrapperPass>();
+        usage.addRequired<llvm::SlotIndexesWrapperPass>();
+        usage.setPreservesAll();
+        llvm::MachineFunctionPass::getAnalysisUsage(usage);
+    }
+
+    bool runOnMachineFunction(llvm::MachineFunction& function) override {
+        const auto liveIns = LiveIns(function);
+        const bool limit = liveIns >= MaxLiveIns;
+        if (limit) std::fprintf(stderr, "register allocation limited in %s: %zu live-in values over %u blocks\n", function.getName().str().c_str(), liveIns, static_cast<unsigned>(function.size()));
+        if (limit == limited) return false;
+        auto& options = llvm::cl::getRegisteredOptions();
+        const auto option = options.find(Option);
+        if (option == options.end()) throw std::runtime_error(std::string("LLVM has no option ") + Option);
+        option->second->reset();
+        if (limit && option->second->addOccurrence(0, Option, Budget)) throw std::runtime_error(std::string("LLVM rejects a value for ") + Option);
+        limited = limit;
+        return false;
+    }
+
+    std::size_t LiveIns(const llvm::MachineFunction& function) {
+        const auto& intervals = getAnalysis<llvm::LiveIntervalsWrapperPass>().getLIS();
+        const auto& indexes = getAnalysis<llvm::SlotIndexesWrapperPass>().getSI();
+        const auto& registers = function.getRegInfo();
+        std::size_t total = 0;
+        for (unsigned index = 0; index < registers.getNumVirtRegs(); ++index) {
+            const auto reg = llvm::Register::index2VirtReg(index);
+            if (registers.reg_nodbg_empty(reg) || !intervals.hasInterval(reg)) continue;
+            for (const auto& segment : intervals.getInterval(reg)) total += indexes.getMBBLowerBound(segment.end) - indexes.getMBBLowerBound(segment.start);
+        }
+        return total;
     }
 };
 
@@ -196,6 +248,7 @@ int Translate(int argc, char** argv) {
         if (emitLlvm) {
             module->print(output, nullptr);
         } else {
+            const llvm::RegisterTargetPassConfigCallback limitRegionSplits([](auto&, auto&, llvm::TargetPassConfig* config) { config->insertPass(&llvm::MachineSchedulerID, new RegionSplitLimit()); });
             llvm::legacy::PassManager passes;
             if (machine->addPassesToEmitFile(passes, output, nullptr, llvm::CodeGenFileType::ObjectFile)) {
                 std::fprintf(stderr, "the target cannot emit an object file\n");

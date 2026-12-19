@@ -9,6 +9,8 @@ namespace AgcDriver::Metal {
 
 namespace {
 
+constexpr std::uint64_t ConstantArgumentBufferBytes = 65536;
+
 namespace SpirvCross = SPIRV_CROSS_NAMESPACE;
 namespace SpvHeaders = SPIRV_CROSS_SPV_HEADER_NAMESPACE;
 
@@ -141,6 +143,7 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         options.pad_argument_buffer_resources = true;
         options.force_active_argument_buffer_resources = true;
         options.texture_buffer_native = true;
+        options.dispatch_base = model == SpvHeaders::ExecutionModelGLCompute;
         options.enable_decoration_binding = false;
         compiler.set_msl_options(options);
         auto common = compiler.get_common_options();
@@ -157,6 +160,13 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
             resource.msl_texture = binding.slot;
             resource.msl_sampler = binding.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? binding.slot + binding.count : binding.slot;
             compiler.add_msl_resource_binding(resource);
+        }
+        std::array<std::uint32_t, MaxDescriptorSets> setSlots{};
+        for (const auto& binding : request.bindings) {
+            if (binding.set < MaxDescriptorSets) setSlots[binding.set] = std::max(setSlots[binding.set], binding.slot + DescriptorSlots(binding.type, binding.count));
+        }
+        for (std::uint32_t set = 0; set < MaxDescriptorSets; ++set) {
+            if (static_cast<std::uint64_t>(setSlots[set]) * sizeof(std::uint64_t) > ConstantArgumentBufferBytes) compiler.set_argument_buffer_device_address_space(set, true);
         }
         SpirvCross::MSLResourceBinding push;
         push.stage = model;

@@ -5,11 +5,11 @@
 
 namespace AgcDriver::Metal {
 
-namespace {
-
 bool DepthOrStencil(MTLPixelFormat format) {
     return format == MTLPixelFormatDepth16Unorm || format == MTLPixelFormatDepth32Float || format == MTLPixelFormatStencil8 || format == MTLPixelFormatDepth32Float_Stencil8;
 }
+
+namespace {
 
 MTLTextureType TextureTypeOf(VkImageType type, std::uint32_t layers, VkSampleCountFlagBits samples, bool cube, bool depth) {
     switch (type) {

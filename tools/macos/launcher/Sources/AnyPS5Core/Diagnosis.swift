@@ -41,11 +41,17 @@ public enum Diagnosis: Equatable, Sendable {
             return classify(message)
         }
         if session.contains("VK_ERROR_DEVICE_LOST") { return .gpuLost }
-        if session.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY") || session.contains("std::bad_alloc") { return .outOfMemory }
+        if !endedNormally(session, crashReport: crashReport), session.contains("VK_ERROR_OUT_OF_DEVICE_MEMORY") || session.contains("std::bad_alloc") { return .outOfMemory }
         if session.contains("[libc] abort() called") { return .aborted }
         if let crashReport, let exception = crashException(crashReport) { return .crashed(exception) }
         if let code = lastMatch(#"^\[libc\] (?:exit|_Exit)\((-?\d+)\) called"#, in: session).flatMap(Int.init), code != 0 { return .exited(code) }
         return nil
+    }
+
+    static func endedNormally(_ session: String, crashReport: String?) -> Bool {
+        lastMatch(#"\[exit\] [^\n]*\(code (-?\d+)\)"#, in: session) == "0"
+            && !session.contains("[libc] abort() called")
+            && crashReport.flatMap(crashException) == nil
     }
 
     /// What happened, in English for a bug report (the launcher shows its own translation).

@@ -7,6 +7,7 @@
 #import <Metal/Metal.h>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -65,15 +66,40 @@ struct SemaphorePoint {
     std::uint64_t value = 0;
 };
 
+struct HostPoint {
+    id<MTLSharedEvent> event = nil;
+    std::uint64_t value = 0;
+    bool Signaled() const { return event.signaledValue >= value; }
+};
+
 struct Submission {
     id<MTLCommandBuffer> commands = nil;
     std::vector<SemaphorePoint> waits;
     std::vector<SemaphorePoint> signals;
+    HostPoint written;
+};
+
+struct HostOrder {
+    id<MTLSharedEvent> event = nil;
+    std::uint64_t value = 0;
+    std::vector<HostPoint> ends;
+    std::vector<HostPoint> submitted;
+    std::uint64_t labels = 0;
+    std::uint64_t ordered = 0;
+    std::uint64_t orderedAfterLabel = 0;
+    std::uint64_t awaited = 0;
+    std::uint64_t submissions = 0;
+    std::chrono::steady_clock::time_point reported = std::chrono::steady_clock::now();
+    static bool Counted();
+    HostPoint NextEnd(id<MTLDevice> metal);
+    void Report();
+    ~HostOrder();
 };
 
 struct Queue {
     Device* device = nullptr;
     std::mutex mutex;
+    HostOrder host;
     std::mutex heldMutex;
     std::deque<Submission> held;
     struct Flight {
@@ -95,6 +121,7 @@ struct DeviceMemory {
     std::uint32_t type = 0;
     std::uint64_t address = 0;
     std::byte* contents = nullptr;
+    bool imported = false;
 };
 
 struct Buffer {

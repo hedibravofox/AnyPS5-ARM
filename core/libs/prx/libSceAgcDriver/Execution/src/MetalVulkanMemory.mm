@@ -54,6 +54,7 @@ VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAllocateInfo* 
         if (import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT || info->memoryTypeIndex != 1 || pointer % page != 0 || info->allocationSize % page != 0) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         memory->buffer = [owner->metal newBufferWithBytesNoCopy:import->pHostPointer length:info->allocationSize options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked deallocator:nil];
         if (memory->buffer == nil) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        memory->imported = true;
     } else if (info->memoryTypeIndex == 0) {
         MTLHeapDescriptor* heap = [MTLHeapDescriptor new];
         heap.type = MTLHeapTypePlacement;

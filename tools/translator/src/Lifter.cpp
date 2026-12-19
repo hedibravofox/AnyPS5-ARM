@@ -67,15 +67,7 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
     auto inside = [&](std::uint64_t address) { return limit == ~0ull || (address >= entry && address < limit); };
     exploreStart = entry;
     exploreEnd = limit;
-    std::vector<std::uint64_t> work{entry};
-    if (const auto found = interiorTargets.find(entry); found != interiorTargets.end()) {
-        for (const auto target : found->second) {
-            if (!inside(target)) continue;
-            tableTargets[entry].insert(target);
-            work.push_back(target);
-        }
-    }
-    auto tableJump = [&](std::uint64_t jumpAddress) {
+    auto lookbackOf = [&](std::uint64_t jumpAddress) {
         std::vector<std::uint64_t> lookback{jumpAddress};
         while (lookback.size() < 80) {
             auto before = addresses.lower_bound(lookback.back());
@@ -86,57 +78,80 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
             lookback.push_back(*before);
         }
         std::reverse(lookback.begin(), lookback.end());
-        for (const auto target : JumpTable(lookback, addresses)) {
+        return lookback;
+    };
+    auto isTableJump = [](const Instruction& instruction) {
+        return instruction.id == X86_INS_JMP && instruction.x86.op_count == 1 && instruction.Op(0).type == X86_OP_REG;
+    };
+    std::map<std::uint64_t, std::vector<std::uint64_t>> resolved;
+    std::vector<std::uint64_t> work;
+    std::vector<std::uint64_t> found;
+    auto follow = [&](const auto& targets) {
+        for (const auto target : targets) {
             if (!inside(target)) continue;
             tableTargets[entry].insert(target);
             if (addresses.count(target) == 0) work.push_back(target);
         }
     };
-    auto isTableJump = [](const Instruction& instruction) {
-        return instruction.id == X86_INS_JMP && instruction.x86.op_count == 1 && instruction.Op(0).type == X86_OP_REG;
-    };
-    for (;;) {
-    while (!work.empty()) {
-        auto address = work.back();
-        work.pop_back();
-        while (inside(address) && addresses.insert(address).second) {
-            const auto& instruction = Decode(address);
-            if (instruction.size == 0) break;
-            if (isTableJump(instruction)) tableJump(address);
-            const auto target = instruction.DirectTarget();
-            const bool internal = target && elf.InExecutable(*target) && functions.count(*target) == 0;
-            if (instruction.id == X86_INS_CALL) {
-                if (target && elf.InExecutable(*target)) pending.push_back(*target);
-            } else if (instruction.id == X86_INS_LEA && instruction.Op(1).mem.base == X86_REG_RIP) {
-                // A code address taken rip-relative (a thread entry, a callback) needs no relocation in
-                // position-independent code, so this is the only place it shows.
-                const auto taken = instruction.Next() + static_cast<std::uint64_t>(instruction.Op(1).mem.disp);
-                if (elf.InExecutable(taken) && PlausibleStart(taken)) pending.push_back(taken);
-                else if (elf.InExecutable(taken) && inside(taken) && limit != ~0ull) {
-                    tableTargets[entry].insert(taken);
-                    work.push_back(taken);
+    auto walk = [&] {
+        while (!work.empty()) {
+            auto address = work.back();
+            work.pop_back();
+            while (inside(address) && addresses.insert(address).second) {
+                const auto& instruction = Decode(address);
+                if (instruction.size == 0) break;
+                if (isTableJump(instruction)) {
+                    if (resolved.count(address) == 0) resolved[address] = JumpTable(lookbackOf(address), addresses);
+                    follow(resolved[address]);
                 }
-            } else if (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) {
-                if (internal && inside(*target)) work.push_back(*target);
-                else if (internal) pending.push_back(*target);
+                const auto target = instruction.DirectTarget();
+                const bool internal = target && elf.InExecutable(*target) && functions.count(*target) == 0;
+                if (instruction.id == X86_INS_CALL) {
+                    if (target && elf.InExecutable(*target)) found.push_back(*target);
+                } else if (instruction.id == X86_INS_LEA && instruction.Op(1).mem.base == X86_REG_RIP) {
+                    const auto taken = instruction.Next() + static_cast<std::uint64_t>(instruction.Op(1).mem.disp);
+                    if (elf.InExecutable(taken) && PlausibleStart(taken)) found.push_back(taken);
+                    else if (elf.InExecutable(taken) && inside(taken) && limit != ~0ull) {
+                        tableTargets[entry].insert(taken);
+                        work.push_back(taken);
+                    }
+                } else if (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) {
+                    if (internal && inside(*target)) work.push_back(*target);
+                    else if (internal) found.push_back(*target);
+                }
+                if (EndsPath(instruction.id)) break;
+                address = instruction.Next();
             }
-            if (EndsPath(instruction.id)) break;
-            address = instruction.Next();
         }
+    };
+    constexpr unsigned MaxRestarts = 8;
+    for (unsigned round = 0;; ++round) {
+        if (round <= MaxRestarts) {
+            addresses.clear();
+            tableTargets.erase(entry);
+            found.clear();
+            work = {entry};
+            if (const auto interior = interiorTargets.find(entry); interior != interiorTargets.end()) follow(interior->second);
+        }
+        walk();
+        bool changed = false;
+        for (const auto address : std::vector<std::uint64_t>(addresses.begin(), addresses.end())) {
+            if (!isTableJump(Decode(address))) continue;
+            auto targets = JumpTable(lookbackOf(address), addresses);
+            auto& known = resolved[address];
+            if (targets == known) continue;
+            changed = true;
+            known = std::move(targets);
+            if (round >= MaxRestarts) follow(known);
+        }
+        if (round < MaxRestarts ? !changed : work.empty()) break;
     }
-    for (const auto address : std::vector<std::uint64_t>(addresses.begin(), addresses.end())) {
-        if (isTableJump(Decode(address))) tableJump(address);
-    }
-    if (work.empty()) break;
-    }
+    pending.insert(pending.end(), found.begin(), found.end());
 }
 
 // The targets of a switch jump table, from the instructions leading to "jmp reg". Clang emits
 // position-independent tables as 32-bit offsets from the table:
 //     cmp idx, N-1; ja default; lea base, [rip+T]; movsxd t, [base + 4*idx]; add t, base; jmp t
-// The lea may be hoisted out of a loop, so it is also looked up in the rest of the function. Without
-// the bounds check, entries are taken while they land in executable code near the jump; an extra
-// target only costs translated code, it is never jumped to.
 std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function) {
     const auto& jump = Decode(path.back());
     const auto jumpReg = RegisterOf(jump.Op(0).reg).index;
@@ -209,8 +224,32 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         }
     }
     if (baseReg == ~0u) return {};
-    if (!table) {
-        // Tables are 4-byte aligned; of several candidates, the closest one before the jump.
+    auto entryAt = [&](std::uint64_t base, std::uint64_t index) -> std::optional<std::uint64_t> {
+        const auto* slot = elf.At(base + index * 4, 4);
+        if (slot == nullptr) return std::nullopt;
+        std::int32_t offset;
+        std::memcpy(&offset, slot, 4);
+        const auto target = base + static_cast<std::uint64_t>(static_cast<std::int64_t>(offset));
+        return elf.InExecutable(target) ? std::optional(target) : std::nullopt;
+    };
+    auto nearJump = [&](std::uint64_t target) {
+        if (exploreEnd != ~0ull) return target >= exploreStart && target < exploreEnd;
+        return target + 0x10000 >= jump.address && target <= jump.address + 0x10000;
+    };
+    const bool onPath = table.has_value();
+    auto entriesOf = [&](std::uint64_t base) {
+        std::uint64_t entries = std::min<std::uint64_t>(count.value_or(256), 4096);
+        if (count && onPath) return entries;
+        for (const auto address : function) {
+            const auto& instruction = Decode(address);
+            if (instruction.id != X86_INS_LEA || instruction.x86.operands[1].mem.base != X86_REG_RIP) continue;
+            const auto other = instruction.Next() + static_cast<std::uint64_t>(instruction.x86.operands[1].mem.disp);
+            if (other > base && (other & 3) == 0 && !elf.InExecutable(other)) entries = std::min(entries, (other - base) / 4);
+        }
+        return entries;
+    };
+    std::set<std::uint64_t> tables;
+    if (!onPath) {
         std::uint64_t from = 0;
         for (const auto address : function) {
             const auto found = tableLea(Decode(address));
@@ -221,26 +260,29 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
                 table = found;
                 from = address;
             }
+            bool plausible = true;
+            const auto entries = count ? entriesOf(*found) : 1;
+            for (std::uint64_t i = 0; i < entries && plausible; ++i) {
+                const auto target = entryAt(*found, i);
+                plausible = target && nearJump(*target);
+            }
+            if (plausible) tables.insert(*found);
         }
     }
-    std::vector<std::uint64_t> targets;
+    if (tables.empty() && table) tables.insert(*table);
     if (std::getenv("APS5_TRANSLATOR_TRACE_TABLES"))
-        std::fprintf(stderr, "jump table at %llx: base reg %u index %u table %llx count %lld\n", (unsigned long long)jump.address, baseReg, indexReg,
-                     (unsigned long long)table.value_or(0), count ? (long long)*count : -1ll);
-    if (!table) return targets;
-    const std::uint64_t limit = count.value_or(256);
-    for (std::uint64_t i = 0; i < limit && i < 4096; ++i) {
-        const auto* slot = elf.At(*table + i * 4, 4);
-        if (slot == nullptr) break;
-        std::int32_t offset;
-        std::memcpy(&offset, slot, 4);
-        const auto target = *table + static_cast<std::uint64_t>(static_cast<std::int64_t>(offset));
-        if (!elf.InExecutable(target)) break;
-        if (!count && exploreEnd != ~0ull && (target < exploreStart || target >= exploreEnd)) break;
-        if (!count && exploreEnd == ~0ull && (target + 0x10000 < jump.address || target > jump.address + 0x10000)) break;
-        targets.push_back(target);
+        std::fprintf(stderr, "jump table at %llx: base reg %u index %u tables %zu first %llx count %lld\n", (unsigned long long)jump.address, baseReg, indexReg,
+                     tables.size(), (unsigned long long)(tables.empty() ? 0 : *tables.begin()), count ? (long long)*count : -1ll);
+    std::set<std::uint64_t> targets;
+    for (const auto base : tables) {
+        const auto entries = entriesOf(base);
+        for (std::uint64_t i = 0; i < entries; ++i) {
+            const auto target = entryAt(base, i);
+            if (!target || (!count && !nearJump(*target))) break;
+            targets.insert(*target);
+        }
     }
-    return targets;
+    return {targets.begin(), targets.end()};
 }
 
 llvm::ConstantInt* Lifter::Impl::Const(unsigned bits, std::uint64_t value) {

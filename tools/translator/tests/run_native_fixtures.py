@@ -66,6 +66,9 @@ def main():
         # The expected values come from the same source compiled for the host.
         cases.append(("lifter-smoke", compiled("lifter_smoke.c"), 28, "3b0c6e4bf8726a1c"))
         cases.append(("unaligned-pointer", compiled("unaligned_pointer_smoke.c"), 15, ""))
+        cases.append(("jump-table-overread", compiled("jump_table_overread_smoke.c"), 40, ""))
+        cases.append(("jump-table-late-lea", compiled("jump_table_late_lea_smoke.c"), 40, ""))
+        cases.append(("jump-table-shared-base", compiled("jump_table_shared_base_smoke.c"), 40, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))

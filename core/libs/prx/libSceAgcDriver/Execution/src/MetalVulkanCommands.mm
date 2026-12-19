@@ -440,6 +440,7 @@ void VKAPI_CALL CmdPushDescriptorSet(VkCommandBuffer buffer, VkPipelineBindPoint
     CheckBindPoint(point);
     const auto& setLayout = As<PipelineLayout>(layout)->sets.at(set);
     std::vector<std::uint64_t> slots(std::max<std::uint32_t>(setLayout.slots, 1u));
+    setLayout.WriteImmutable(slots.data());
     for (std::uint32_t i = 0; i < count; ++i) WriteDescriptors(setLayout, slots.data(), writes[i]);
     Record(buffer, [point, set, slots = std::move(slots)](Encoding& encoding) {
         auto& bindings = BindingsOf(encoding, point);

@@ -187,7 +187,11 @@ std::uint32_t DynamicBitOf(VkDynamicState state) {
 
 std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipelineCreateInfo& info) {
     if (info.renderPass == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: graphics pipelines for dynamic rendering are not implemented");
-    if (info.pTessellationState != nullptr) throw MetalUnsupported("Metal backend: tessellation is not implemented");
+    for (std::uint32_t i = 0; i < info.stageCount; ++i) {
+        if ((info.pStages[i].stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)) != 0) throw MetalUnsupported("Metal backend: tessellation is not implemented");
+    }
+    const auto* clipControl = info.pViewportState == nullptr ? nullptr : FindIn<VkPipelineViewportDepthClipControlCreateInfoEXT>(info.pViewportState->pNext, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT);
+    const bool negativeOneToOne = clipControl != nullptr && clipControl->negativeOneToOne == VK_TRUE;
     const auto& pass = *As<RenderPass>(info.renderPass);
     const auto& layout = *As<PipelineLayout>(info.layout);
     auto pipeline = std::make_unique<Pipeline>();
@@ -195,7 +199,9 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
     for (std::uint32_t i = 0; i < info.stageCount; ++i) {
         const auto& stage = info.pStages[i];
-        id<MTLFunction> function = TranslatedFunction(device, RequestFor(stage, layout), nullptr);
+        auto request = RequestFor(stage, layout);
+        request.clipNegativeOneToOne = negativeOneToOne;
+        id<MTLFunction> function = TranslatedFunction(device, request, nullptr);
         if (stage.stage == VK_SHADER_STAGE_VERTEX_BIT) {
             descriptor.vertexFunction = function;
             pipeline->stagesVertex = true;

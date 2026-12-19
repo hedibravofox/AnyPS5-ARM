@@ -44,13 +44,19 @@ VkResult VKAPI_CALL CreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLay
     auto layout = std::make_shared<SetLayout>();
     layout->push = (info->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) != 0;
     const auto* flags = FindIn<VkDescriptorSetLayoutBindingFlagsCreateInfo>(info->pNext, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint64_t>>> immutable;
     for (std::uint32_t i = 0; i < info->bindingCount; ++i) {
         const auto& binding = info->pBindings[i];
-        if (binding.pImmutableSamplers != nullptr) throw MetalUnsupported("Metal backend: immutable samplers are not implemented");
         ShaderBinding added;
         added.binding = binding.binding;
         added.count = binding.descriptorCount;
         added.type = binding.descriptorType;
+        if (binding.pImmutableSamplers != nullptr && (binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER || binding.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)) {
+            added.immutable = true;
+            std::vector<std::uint64_t> samplers;
+            for (std::uint32_t j = 0; j < binding.descriptorCount; ++j) samplers.push_back(SamplerDescriptor(binding.pImmutableSamplers[j]));
+            immutable.emplace_back(binding.binding, std::move(samplers));
+        }
         layout->bindings.push_back(added);
         if (flags != nullptr && i < flags->bindingCount && (flags->pBindingFlags[i] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) != 0) layout->variable = true;
     }
@@ -58,6 +64,11 @@ VkResult VKAPI_CALL CreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLay
     for (auto& binding : layout->bindings) {
         binding.slot = layout->slots;
         layout->slots += DescriptorSlots(binding.type, binding.count);
+    }
+    for (const auto& [number, samplers] : immutable) {
+        const auto* binding = layout->Find(number);
+        const auto first = binding->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? binding->slot + binding->count : binding->slot;
+        for (std::uint32_t j = 0; j < samplers.size(); ++j) layout->immutable.emplace_back(first + j, samplers[j]);
     }
     auto handle = std::make_unique<SetLayoutHandle>();
     handle->layout = std::move(layout);
@@ -211,7 +222,7 @@ VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice, const VkDescriptorSetAlloca
         set->pool = &pool;
         set->layout = layout;
         NSUInteger slots = layout->slots;
-        if (layout->variable && variable != nullptr && i < variable->descriptorSetCount && !layout->bindings.empty()) {
+        if (layout->variable && variable != nullptr && i < variable->descriptorSetCount && !layout->bindings.empty() && layout->bindings.back().type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
             const auto& last = layout->bindings.back();
             slots = last.slot + DescriptorSlots(last.type, variable->pDescriptorCounts[i]);
         }
@@ -237,6 +248,7 @@ VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice, const VkDescriptorSetAlloca
         }
         set->slots = reinterpret_cast<std::uint64_t*>(pool.contents + set->offset);
         std::memset(set->slots, 0, set->bytes);
+        layout->WriteImmutable(set->slots);
         pool.sets.insert(set.get());
         sets[i] = To<VkDescriptorSet>(set.release());
     }
@@ -283,11 +295,11 @@ void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, const VkWri
             slots[target->slot + element] = TextureDescriptor(write.pImageInfo[i].imageView);
             break;
         case VK_DESCRIPTOR_TYPE_SAMPLER:
-            slots[target->slot + element] = SamplerDescriptor(write.pImageInfo[i].sampler);
+            if (!target->immutable) slots[target->slot + element] = SamplerDescriptor(write.pImageInfo[i].sampler);
             break;
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
             slots[target->slot + element] = TextureDescriptor(write.pImageInfo[i].imageView);
-            slots[target->slot + target->count + element] = SamplerDescriptor(write.pImageInfo[i].sampler);
+            if (!target->immutable) slots[target->slot + target->count + element] = SamplerDescriptor(write.pImageInfo[i].sampler);
             break;
         default:
             throw MetalUnsupported("Metal backend: descriptor type " + std::to_string(static_cast<unsigned>(write.descriptorType)) + " writes are not implemented");

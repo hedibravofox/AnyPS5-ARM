@@ -129,7 +129,11 @@ struct SetLayout {
     std::uint32_t slots = 0;
     bool push = false;
     bool variable = false;
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> immutable;
     const ShaderBinding* Find(std::uint32_t binding) const;
+    void WriteImmutable(std::uint64_t* slots) const {
+        for (const auto& [slot, sampler] : immutable) slots[slot] = sampler;
+    }
 };
 
 struct SetLayoutHandle {

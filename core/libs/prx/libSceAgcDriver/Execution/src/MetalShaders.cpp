@@ -147,6 +147,7 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         options.enable_decoration_binding = false;
         compiler.set_msl_options(options);
         auto common = compiler.get_common_options();
+        common.vertex.fixup_clipspace = request.clipNegativeOneToOne && model == SpvHeaders::ExecutionModelVertex;
         common.vertex.flip_vert_y = model == SpvHeaders::ExecutionModelVertex;
         compiler.set_common_options(common);
         for (const auto& binding : request.bindings) {

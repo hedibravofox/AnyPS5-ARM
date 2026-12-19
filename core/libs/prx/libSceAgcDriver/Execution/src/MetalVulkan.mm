@@ -5,6 +5,7 @@
 
 #import <Metal/Metal.h>
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -51,7 +52,20 @@ constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 8> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 21> DeviceExtensions{{
+    {VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_SPEC_VERSION},
+    {VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_SPEC_VERSION},
+    {VK_KHR_SHADER_FMA_EXTENSION_NAME, VK_KHR_SHADER_FMA_SPEC_VERSION},
+    {VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, VK_EXT_DESCRIPTOR_INDEXING_SPEC_VERSION},
+    {VK_KHR_MAINTENANCE_3_EXTENSION_NAME, VK_KHR_MAINTENANCE_3_SPEC_VERSION},
+    {VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, VK_KHR_SHADER_FLOAT16_INT8_SPEC_VERSION},
+    {VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_SPEC_VERSION},
+    {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_SPEC_VERSION},
+    {VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME, VK_KHR_IMAGE_FORMAT_LIST_SPEC_VERSION},
+    {VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME, VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_SPEC_VERSION},
+    {VK_KHR_SHADER_TERMINATE_INVOCATION_EXTENSION_NAME, VK_KHR_SHADER_TERMINATE_INVOCATION_SPEC_VERSION},
+    {VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME, VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_SPEC_VERSION},
+    {VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME, VK_EXT_SHADER_STENCIL_EXPORT_SPEC_VERSION},
     {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
     {VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_SPEC_VERSION},
     {VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_SPEC_VERSION},
@@ -131,7 +145,8 @@ void Describe(PhysicalDevice& physical) {
     limits.subTexelPrecisionBits = 4;
     limits.mipmapPrecisionBits = 4;
     limits.maxDrawIndexedIndexValue = 0xffffffffu;
-    limits.maxDrawIndirectCount = 1;
+    limits.maxDrawIndirectCount = 1u << 30u;
+    limits.maxFragmentDualSrcAttachments = 1;
     limits.maxSamplerLodBias = 16.0f;
     limits.maxSamplerAnisotropy = 16.0f;
     limits.maxViewports = 1;
@@ -184,6 +199,20 @@ void Describe(PhysicalDevice& physical) {
     features.drawIndirectFirstInstance = VK_TRUE;
     features.robustBufferAccess = VK_FALSE;
     features.shaderStorageImageExtendedFormats = VK_TRUE;
+    features.depthBiasClamp = VK_TRUE;
+    features.dualSrcBlend = VK_TRUE;
+    features.multiDrawIndirect = VK_TRUE;
+    features.occlusionQueryPrecise = VK_TRUE;
+    features.shaderClipDistance = VK_TRUE;
+    features.shaderImageGatherExtended = VK_TRUE;
+    features.shaderResourceMinLod = VK_TRUE;
+    features.shaderUniformBufferArrayDynamicIndexing = VK_TRUE;
+    features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    features.shaderStorageBufferArrayDynamicIndexing = VK_TRUE;
+    features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
+    features.shaderStorageImageReadWithoutFormat = VK_TRUE;
+    features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+    features.largePoints = VK_TRUE;
     auto& memory = physical.memory;
     memory.memoryHeapCount = 1;
     memory.memoryHeaps[0] = {physical.device.recommendedMaxWorkingSetSize, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
@@ -263,6 +292,48 @@ void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysic
     if (auto* host = Find<VkPhysicalDeviceExternalMemoryHostPropertiesEXT>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT)) {
         host->minImportedHostPointerAlignment = HostPageSize();
     }
+    if (auto* indexing = Find<VkPhysicalDeviceDescriptorIndexingProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES)) {
+        const auto& limits = AsPhysical(physical)->properties.limits;
+        indexing->maxUpdateAfterBindDescriptorsInAllPools = limits.maxPerStageResources;
+        indexing->shaderUniformBufferArrayNonUniformIndexingNative = VK_TRUE;
+        indexing->shaderSampledImageArrayNonUniformIndexingNative = VK_TRUE;
+        indexing->shaderStorageBufferArrayNonUniformIndexingNative = VK_TRUE;
+        indexing->shaderStorageImageArrayNonUniformIndexingNative = VK_TRUE;
+        indexing->shaderInputAttachmentArrayNonUniformIndexingNative = VK_FALSE;
+        indexing->robustBufferAccessUpdateAfterBind = VK_FALSE;
+        indexing->quadDivergentImplicitLod = VK_FALSE;
+        indexing->maxPerStageDescriptorUpdateAfterBindSamplers = limits.maxPerStageDescriptorSamplers;
+        indexing->maxPerStageDescriptorUpdateAfterBindUniformBuffers = limits.maxPerStageDescriptorUniformBuffers;
+        indexing->maxPerStageDescriptorUpdateAfterBindStorageBuffers = limits.maxPerStageDescriptorStorageBuffers;
+        indexing->maxPerStageDescriptorUpdateAfterBindSampledImages = limits.maxPerStageDescriptorSampledImages;
+        indexing->maxPerStageDescriptorUpdateAfterBindStorageImages = limits.maxPerStageDescriptorStorageImages;
+        indexing->maxPerStageDescriptorUpdateAfterBindInputAttachments = 0;
+        indexing->maxPerStageUpdateAfterBindResources = limits.maxPerStageResources;
+        indexing->maxDescriptorSetUpdateAfterBindSamplers = limits.maxDescriptorSetSamplers;
+        indexing->maxDescriptorSetUpdateAfterBindUniformBuffers = limits.maxDescriptorSetUniformBuffers;
+        indexing->maxDescriptorSetUpdateAfterBindUniformBuffersDynamic = limits.maxDescriptorSetUniformBuffersDynamic;
+        indexing->maxDescriptorSetUpdateAfterBindStorageBuffers = limits.maxDescriptorSetStorageBuffers;
+        indexing->maxDescriptorSetUpdateAfterBindStorageBuffersDynamic = limits.maxDescriptorSetStorageBuffersDynamic;
+        indexing->maxDescriptorSetUpdateAfterBindSampledImages = limits.maxDescriptorSetSampledImages;
+        indexing->maxDescriptorSetUpdateAfterBindStorageImages = limits.maxDescriptorSetStorageImages;
+        indexing->maxDescriptorSetUpdateAfterBindInputAttachments = 0;
+    }
+    if (auto* maintenance = Find<VkPhysicalDeviceMaintenance3Properties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)) {
+        maintenance->maxPerSetDescriptors = AsPhysical(physical)->properties.limits.maxPerStageResources;
+        maintenance->maxMemoryAllocationSize = AsPhysical(physical)->device.maxBufferLength;
+    }
+    if (auto* size = Find<VkPhysicalDeviceSubgroupSizeControlProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES)) {
+        size->minSubgroupSize = 32;
+        size->maxSubgroupSize = 32;
+        size->maxComputeWorkgroupSubgroups = AsPhysical(physical)->properties.limits.maxComputeWorkGroupInvocations / 32;
+        size->requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    if (auto* push = Find<VkPhysicalDevicePushDescriptorPropertiesKHR>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR)) {
+        push->maxPushDescriptors = 32;
+    }
+    if (auto* timeline = Find<VkPhysicalDeviceTimelineSemaphoreProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES)) {
+        timeline->maxTimelineSemaphoreValueDifference = std::numeric_limits<std::uint64_t>::max();
+    }
     if (auto* subgroup = Find<VkPhysicalDeviceSubgroupProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)) {
         subgroup->subgroupSize = 32;
         subgroup->supportedStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -275,6 +346,7 @@ void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysic
         floats->shaderSignedZeroInfNanPreserveFloat16 = VK_TRUE;
         floats->shaderSignedZeroInfNanPreserveFloat32 = VK_TRUE;
         floats->shaderRoundingModeRTEFloat32 = VK_TRUE;
+        floats->shaderRoundingModeRTEFloat16 = VK_TRUE;
         floats->shaderDenormFlushToZeroFloat32 = VK_TRUE;
     }
 }
@@ -294,6 +366,53 @@ void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysical
         address->bufferDeviceAddress = VK_TRUE;
         address->bufferDeviceAddressCaptureReplay = VK_FALSE;
         address->bufferDeviceAddressMultiDevice = VK_FALSE;
+    }
+    if (auto* float16 = Find<VkPhysicalDeviceShaderFloat16Int8Features>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES)) {
+        float16->shaderFloat16 = VK_TRUE;
+        float16->shaderInt8 = VK_TRUE;
+    }
+    if (auto* indexing = Find<VkPhysicalDeviceDescriptorIndexingFeatures>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES)) {
+        indexing->shaderInputAttachmentArrayDynamicIndexing = VK_FALSE;
+        indexing->shaderUniformTexelBufferArrayDynamicIndexing = VK_TRUE;
+        indexing->shaderStorageTexelBufferArrayDynamicIndexing = VK_TRUE;
+        indexing->shaderUniformBufferArrayNonUniformIndexing = VK_TRUE;
+        indexing->shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+        indexing->shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+        indexing->shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+        indexing->shaderInputAttachmentArrayNonUniformIndexing = VK_FALSE;
+        indexing->shaderUniformTexelBufferArrayNonUniformIndexing = VK_TRUE;
+        indexing->shaderStorageTexelBufferArrayNonUniformIndexing = VK_TRUE;
+        indexing->descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
+        indexing->descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        indexing->descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+        indexing->descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+        indexing->descriptorBindingUniformTexelBufferUpdateAfterBind = VK_TRUE;
+        indexing->descriptorBindingStorageTexelBufferUpdateAfterBind = VK_TRUE;
+        indexing->descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+        indexing->descriptorBindingPartiallyBound = VK_TRUE;
+        indexing->descriptorBindingVariableDescriptorCount = VK_TRUE;
+        indexing->runtimeDescriptorArray = VK_TRUE;
+    }
+    if (auto* size = Find<VkPhysicalDeviceSubgroupSizeControlFeatures>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES)) {
+        size->subgroupSizeControl = VK_TRUE;
+        size->computeFullSubgroups = VK_TRUE;
+    }
+    if (auto* fma = Find<VkPhysicalDeviceShaderFmaFeaturesKHR>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR)) {
+        fma->shaderFmaFloat16 = VK_TRUE;
+        fma->shaderFmaFloat32 = VK_TRUE;
+        fma->shaderFmaFloat64 = VK_FALSE;
+    }
+    if (auto* clip = Find<VkPhysicalDeviceDepthClipControlFeaturesEXT>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT)) {
+        clip->depthClipControl = VK_TRUE;
+    }
+    if (auto* timeline = Find<VkPhysicalDeviceTimelineSemaphoreFeatures>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES)) {
+        timeline->timelineSemaphore = VK_TRUE;
+    }
+    if (auto* demote = Find<VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES)) {
+        demote->shaderDemoteToHelperInvocation = VK_TRUE;
+    }
+    if (auto* terminate = Find<VkPhysicalDeviceShaderTerminateInvocationFeatures>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES)) {
+        terminate->shaderTerminateInvocation = VK_TRUE;
     }
     if (auto* draw = Find<VkPhysicalDeviceShaderDrawParametersFeatures>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES)) {
         draw->shaderDrawParameters = VK_TRUE;

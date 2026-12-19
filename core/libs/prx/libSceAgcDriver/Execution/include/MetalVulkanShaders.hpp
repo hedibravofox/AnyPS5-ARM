@@ -20,6 +20,7 @@ struct ShaderBinding {
     std::uint32_t count = 0;
     VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
     std::uint32_t slot = 0;
+    bool immutable = false;
 };
 
 struct ShaderRequest {
@@ -29,6 +30,7 @@ struct ShaderRequest {
     std::vector<ShaderBinding> bindings;
     std::uint32_t setCount = 0;
     const VkSpecializationInfo* specialization = nullptr;
+    bool clipNegativeOneToOne = false;
 };
 
 struct ShaderTranslation {

@@ -908,6 +908,30 @@ void CheckCpuStoresAcrossUntrappedImports() {
     for (std::size_t page = 0; page < Pages; ++page) Require(mirror[page] == slot(page).load(), "a CPU store made while imports ran was never reported");
 }
 
+void CheckImportTouchesAreNotStores() {
+    for (const bool stays : {false, true}) for (const bool stored : {false, true}) {
+        void* memory = AllocateWatched(4 * Block);
+        const auto base = reinterpret_cast<std::uint64_t>(memory);
+        auto* bytes = static_cast<volatile std::uint8_t*>(memory);
+        std::memset(memory, 0x11, 4 * Block);
+        const auto since = CollectWritesUncached(base, 4 * Block);
+        Require(since != 0, "the imported range is not collected");
+        if (stored) bytes[0x100] = 0x22;
+        const auto import = [&] {
+            if (stored) std::thread([&] { bytes[2 * Block + 0x100] = 0x33; }).join();
+            return true;
+        };
+        Require(ImportWatched(base, 4 * Block, import, stays), "the import failed");
+        Require(Watched(base, 4 * Block) == stays, stays ? "the import left the watch" : "the import stayed in the watch");
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> written;
+        static_cast<void>(CollectWrittenBlocks(base, 4 * Block, since, written, false, true));
+        const auto holds = [&](std::uint64_t address) { return std::any_of(written.begin(), written.end(), [&](const auto& range) { return range.first <= address && address < range.second; }); };
+        Require(holds(base + 0x100) == stored, stored ? "a CPU store before an import was missed" : "an import reads as a CPU store");
+        Require(holds(base + 2 * Block + 0x100) == stored, stored ? "a CPU store during an import was missed" : "an import reads as a CPU store");
+        Require(!holds(base + Block + 0x100) && !holds(base + 3 * Block + 0x100), "an import marked a block no CPU store touched");
+    }
+}
+
 #if defined(__APPLE__) || defined(__linux__)
 void ResolveUnderGpuMutex(std::uintptr_t begin, std::uintptr_t end) {
     const std::lock_guard held(GpuMutex());
@@ -1696,6 +1720,11 @@ int main(int argc, char** argv) {
             CheckImportUnderUntrappedAccess();
             CheckCpuStoresAcrossUntrappedImports();
             std::cout << "untrapped imports test passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--import-touches") {
+            CheckImportTouchesAreNotStores();
+            std::cout << "import touches test passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--mark-order") {

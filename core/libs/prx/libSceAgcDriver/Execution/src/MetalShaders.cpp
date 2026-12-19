@@ -205,6 +205,7 @@ ShaderTranslation TranslateVulkanShader(const ShaderRequest& request) {
         options.default_point_size = 1.0f;
         options.dispatch_base = model == SpvHeaders::ExecutionModelGLCompute;
         options.enable_decoration_binding = false;
+        options.buffer_size_buffer_index = BufferSizesBufferIndex;
         options.disable_rasterization = request.rasterizationDisabled && (model == SpvHeaders::ExecutionModelVertex || model == SpvHeaders::ExecutionModelTessellationEvaluation);
         switch (request.tessellation) {
         case TessellationRole::Vertex:

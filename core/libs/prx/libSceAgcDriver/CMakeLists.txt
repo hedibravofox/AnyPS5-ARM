@@ -836,6 +836,23 @@ foreach(agcVertexRangeShader IN ITEMS VertexRange.vert VertexRangeProducer.frag)
     list(APPEND agcVertexRangeHeaders ${agcVertexRangeHeader})
 endforeach()
 
+foreach(agcBufferSizesStage IN ITEMS tesc tese)
+    string(TOUPPER "BUFFER_SIZES_${agcBufferSizesStage}_SPV" agcBufferSizesSymbol)
+    set(agcBufferSizesSource ${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/BufferSizes.${agcBufferSizesStage})
+    set(agcBufferSizesSpv ${agcTestShaderGeneratedRoot}/BufferSizes_${agcBufferSizesStage}.spv)
+    set(agcBufferSizesHeader ${agcTestShaderGeneratedRoot}/BufferSizes_${agcBufferSizesStage}_spv.h)
+    add_custom_command(
+            OUTPUT "${agcBufferSizesHeader}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTestShaderGeneratedRoot}"
+            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcBufferSizesSpv}" "${agcBufferSizesSource}"
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcBufferSizesSpv} -DOUTPUT=${agcBufferSizesHeader}
+            -DSYMBOL=${agcBufferSizesSymbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
+            DEPENDS "${agcBufferSizesSource}" glslang-standalone
+            VERBATIM
+    )
+    list(APPEND agcBufferSizesHeaders "${agcBufferSizesHeader}")
+endforeach()
+
 set(ANYPS5_AGC_EXECUTION_TESTS "" CACHE STRING "tests/execution sources to build, by file name without extension; the others build a stub that reports a skip. Empty builds all")
 
 if(ANYPS5_AGC_EXECUTION_TESTS)

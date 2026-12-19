@@ -355,6 +355,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         }
         if (group > pipeline->controlKernel.maxTotalThreadsPerThreadgroup) throw MetalUnsupported("Metal backend: a tessellation control threadgroup cannot hold whole patches of " + std::to_string(pipeline->outputControlPoints) + " control points");
         pipeline->controlGroup = group;
+        pipeline->factorBytes = modes.domain == spv::ExecutionModeTriangles ? sizeof(MTLTriangleTessellationFactorsHalf) : sizeof(MTLQuadTessellationFactorsHalf);
         auto evaluationRequest = prepare(*evaluationStage);
         evaluationRequest.tessellation = TessellationRole::Evaluation;
         evaluationRequest.inputs = controlInterface;

@@ -44,6 +44,7 @@ alignas(256) std::array<std::uint32_t, Threads * Words> Buffer{};
 alignas(4096) std::array<std::uint8_t, 32768> UnormTexels{};
 alignas(4096) std::array<std::uint8_t, 32768> FloatTexels{};
 alignas(4096) std::array<std::uint8_t, 32768> SharedTexels{};
+alignas(4096) std::array<std::uint8_t, 32768> ExactTexels{};
 constexpr std::uint16_t SharedCode = 9000;
 
 alignas(256) constexpr std::array<std::uint32_t, 17> Code2D_Lz{
@@ -241,22 +242,25 @@ int main() {
         }
 
         for (std::size_t offset = 0; offset < SharedTexels.size(); offset += sizeof(SharedCode)) std::memcpy(&SharedTexels[offset], &SharedCode, sizeof(SharedCode));
-        const std::array<std::array<std::uint32_t, 8>, 2> shared{PlaneDescriptor(SharedTexels.data(), Format16UNorm), PlaneDescriptor(SharedTexels.data(), Format32Float)};
+        const float exactValue = static_cast<float>(SharedCode) / 65535.0f;
+        for (std::size_t offset = 0; offset < ExactTexels.size(); offset += sizeof(exactValue)) std::memcpy(&ExactTexels[offset], &exactValue, sizeof(exactValue));
+        const std::array<std::array<std::uint32_t, 8>, 3> shared{PlaneDescriptor(SharedTexels.data(), Format16UNorm), PlaneDescriptor(SharedTexels.data(), Format32Float), PlaneDescriptor(ExactTexels.data(), Format32Float)};
         for (const auto pushBytes : {PushBytesForPushData, PushBytesForStorageData, PushBytesForConstants}) {
             for (const auto mode : {Mode::Uncached, Mode::Direct, Mode::Captured, Mode::Prepared}) {
-                for (std::uint32_t pass = 0; pass < 6u; ++pass) {
-                    const bool unormPass = (pass % 2u) == 0u;
+                for (std::uint32_t pass = 0; pass < 9u; ++pass) {
+                    const auto source = (pass + (pushBytes == PushBytesForStorageData ? 1u : 0u)) % 3u;
+                    const bool unormPass = source == 0u;
                     Buffer.fill(0xdeadbeefu);
                     for (std::uint32_t tid = 0; tid < Threads; ++tid) {
                         Buffer[tid * Words] = Bits((static_cast<float>(TexelOf(tid)) + 0.5f) / static_cast<float>(Size));
                         Buffer[tid * Words + 1u] = Bits(0.5f / static_cast<float>(Size));
                         Buffer[tid * Words + ReferenceWord] = Bits(static_cast<float>((static_cast<double>(SharedCode) + 0.4) / 65535.0));
                     }
-                    static_cast<void>(Run(*device, Code2D_Lz, shared[unormPass ? 0u : 1u], CompareEqual, mode, pushBytes));
+                    static_cast<void>(Run(*device, Code2D_Lz, shared[source], CompareEqual, mode, pushBytes));
                     for (std::uint32_t tid = 0; tid < Threads; ++tid) {
                         const float value = std::bit_cast<float>(Buffer[tid * Words + Result]);
                         const float want = unormPass ? 1.0f : 0.0f;
-                        Require(value == want, std::string("one texel memory read as ") + (unormPass ? "16_UNORM" : "32_FLOAT") + " with " + std::to_string(pushBytes) + " push bytes, pass " + std::to_string(pass) + ": thread " + std::to_string(tid) + " is " + std::to_string(value) + ", expected " + std::to_string(want));
+                        Require(value == want, std::string(source == 2u ? "an exact 32_FLOAT texel" : unormPass ? "one texel memory read as 16_UNORM" : "one texel memory read as 32_FLOAT") + " with " + std::to_string(pushBytes) + " push bytes, pass " + std::to_string(pass) + ": thread " + std::to_string(tid) + " is " + std::to_string(value) + ", expected " + std::to_string(want));
                     }
                 }
             }

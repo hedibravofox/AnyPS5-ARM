@@ -64,6 +64,7 @@ constexpr std::uint32_t ArraySlice = 8;
 constexpr std::size_t BlockBytes = 65536;
 alignas(8192) std::array<std::byte, Size * Size * 4 * Slices> Texels{};
 alignas(8192) std::array<std::byte, Size * Size * 4 * Slices> CodeTexels{};
+alignas(8192) std::array<std::byte, Size * Size * 4 * Slices> ExactTexels{};
 alignas(256) std::array<std::byte, 1024> ColorMemory{};
 
 struct Header {
@@ -219,8 +220,8 @@ void KindChangesInTheUserData() {
     }
 }
 
-std::array<std::uint32_t, 12> CompareImageAndSampler(std::uint32_t format) {
-    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(CodeTexels.data()));
+std::array<std::uint32_t, 12> CompareImageAndSampler(std::uint32_t format, bool exact = false) {
+    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(exact ? ExactTexels.data() : CodeTexels.data()));
     return {
         static_cast<std::uint32_t>(address >> 8u),
         static_cast<std::uint32_t>((address >> 40u) & 0xffu) | (format << 20u) | (((Size - 1u) & 3u) << 30u),
@@ -241,6 +242,8 @@ void FillCodeTexture() {
     }
     const std::uint16_t code = 9000;
     for (std::size_t offset = 0; offset < CodeTexels.size(); offset += sizeof(code)) std::memcpy(&CodeTexels[offset], &code, sizeof(code));
+    const float exact = 9000.0f / 65535.0f;
+    for (std::size_t offset = 0; offset < ExactTexels.size(); offset += sizeof(exact)) std::memcpy(&ExactTexels[offset], &exact, sizeof(exact));
 }
 
 void RoundingChangesInTheUserData() {
@@ -248,16 +251,19 @@ void RoundingChangesInTheUserData() {
     Require(reference > 9000.3f && reference < 9000.5f, "image kind between draws: the compare shader does not hold a reference 0.4 codes above the texel");
     Registered(ComparePixelHeader, ComparePixelCode.data(), sizeof(ComparePixelCode), 1);
     FillCodeTexture();
-    constexpr std::array<std::uint32_t, 11> formats{Format32Float, Format32Float, Format32Float, Format16UNorm, Format16UNorm, Format16UNorm, Format32Float, Format16UNorm, Format32Float, Format16UNorm, Format32Float};
-    for (std::uint32_t draw = 0; draw < formats.size(); ++draw) {
+    enum Source : std::uint32_t { SharedFloat, SharedUnorm, ExactFloat };
+    constexpr std::array<Source, 13> sources{ExactFloat, ExactFloat, SharedUnorm, SharedUnorm, SharedFloat, SharedUnorm, ExactFloat, SharedUnorm, SharedFloat, ExactFloat, SharedUnorm, ExactFloat, SharedFloat};
+    for (std::uint32_t draw = 0; draw < sources.size(); ++draw) {
         auto commands = draw == 0 ? Setup(ComparePixelCode.data(), 12) : std::vector<std::uint32_t>{};
-        const auto words = CompareImageAndSampler(formats[draw]);
+        const bool unorm = sources[draw] == SharedUnorm;
+        const auto words = CompareImageAndSampler(unorm ? Format16UNorm : Format32Float, sources[draw] == ExactFloat);
         for (std::uint32_t word = 0; word < words.size(); ++word) Append(commands, 0x76, {0x00c + word, words[word]});
         Append(commands, 0x2d, {3, 2});
         Submit(std::move(commands));
         const auto actual = BrightestColorByte();
-        const unsigned expected = formats[draw] == Format16UNorm ? 255u : 0u;
-        Require(actual + 2 >= expected && actual <= expected + 2, "a compare against a reference 0.4 codes above the texel: draw " + std::to_string(draw) + " of a " + (formats[draw] == Format16UNorm ? "16_UNORM" : "32_FLOAT") + " image wrote " + std::to_string(actual) + ", expected " + std::to_string(expected));
+        const unsigned expected = unorm ? 255u : 0u;
+        const char* what = unorm ? "16_UNORM image holding the code" : sources[draw] == ExactFloat ? "32_FLOAT image holding the exact value" : "32_FLOAT view of the 16-bit codes";
+        Require(actual + 2 >= expected && actual <= expected + 2, "a compare against a reference 0.4 codes above the texel: draw " + std::to_string(draw) + " of a " + what + " wrote " + std::to_string(actual) + ", expected " + std::to_string(expected));
     }
 }
 

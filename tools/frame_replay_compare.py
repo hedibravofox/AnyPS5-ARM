@@ -150,11 +150,7 @@ def _trial_environment(recipe, arm, runtime, cache):
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(("APS5_", "ANYPS5_", "VK_", "LD_", "DYLD_"))}
     libraries = [str(runtime / relative) for relative in arm["library_dirs"]]
-    if os.name == "nt":
-        system = Path(os.environ.get("SystemRoot", "C:/Windows"))
-        environment["PATH"] = os.pathsep.join([*libraries, str(system / "System32"), str(system)])
-    else:
-        environment["LD_LIBRARY_PATH"] = os.pathsep.join(libraries)
+    environment["LD_LIBRARY_PATH"] = os.pathsep.join(libraries)
     environment.update(recipe["environment"])
     environment.update(arm["environment"])
     environment.update(FORCED)
@@ -189,21 +185,14 @@ def execute_replay_trial(command, directory, environment, timeout, log_bytes):
             stream.close()
 
     process = None
-    job = None
     threads = []
     timed_out = False
     cleanup_failed = False
     interrupted = False
     started = time.monotonic()
     try:
-        if os.name == "nt":
-            processes.guard()
         process = subprocess.Popen(command, cwd=directory, env=environment, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   **({"creationflags": processes.CREATE_SUSPENDED} if os.name == "nt"
-                                      else {"start_new_session": True}))
-        if os.name == "nt":
-            job = processes.contain(process.pid)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         for stream, name in ((process.stdout, "stdout.txt"), (process.stderr, "stderr.txt")):
             thread = threading.Thread(target=pump, args=(stream, directory / name), daemon=True)
             thread.start()
@@ -213,7 +202,7 @@ def execute_replay_trial(command, directory, environment, timeout, log_bytes):
                 timed_out = True
                 break
             time.sleep(0.025)
-    except (OSError, processes.GateError) as error:
+    except OSError as error:
         errors.append(str(error))
     except KeyboardInterrupt:
         interrupted = True
@@ -221,17 +210,10 @@ def execute_replay_trial(command, directory, environment, timeout, log_bytes):
     finally:
         if process is not None:
             try:
-                if job is not None:
-                    processes.drain(job, process, strict=True)
-                else:
-                    if os.name == "nt":
-                        with contextlib.suppress(OSError):
-                            process.kill()
-                    else:
-                        with contextlib.suppress(ProcessLookupError):
-                            os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=10)
-            except (OSError, subprocess.SubprocessError, processes.GateError) as error:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=10)
+            except (OSError, subprocess.SubprocessError) as error:
                 errors.append(f"process cleanup failed: {error}")
                 cleanup_failed = True
             if not threads:

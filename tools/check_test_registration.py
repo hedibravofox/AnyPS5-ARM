@@ -173,15 +173,7 @@ def ninja(build):
         raise ValueError(f"test registration audit requires a Ninja generator, got {generator!r}")
     if not program or program.endswith("-NOTFOUND"):
         raise FileNotFoundError(f"CMAKE_MAKE_PROGRAM is not set in {Path(build) / 'CMakeCache.txt'}")
-    encoding = "utf-8"
-    if sys.platform == "win32":
-        codepage = subprocess.run([program, "-t", "wincodepage"], capture_output=True, text=True,
-                                  encoding="ascii", check=True).stdout.strip()
-        encodings = {"Build file encoding: UTF-8": "utf-8", "Build file encoding: ANSI": "mbcs"}
-        if codepage not in encodings:
-            raise ValueError(f"unsupported Ninja build-file encoding: {codepage!r}")
-        encoding = encodings[codepage]
-    return program, encoding, configurations if generator == "Ninja Multi-Config" else []
+    return program, "utf-8", configurations if generator == "Ninja Multi-Config" else []
 
 
 def ninja_outputs(build, *arguments):

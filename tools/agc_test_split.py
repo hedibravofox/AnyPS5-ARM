@@ -1,5 +1,4 @@
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -921,8 +920,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").removesuffix("\n"))
-        if os.name == "nt" and not root.is_dir():
-            root = (Path.cwd() / git(Path.cwd(), "rev-parse", "--show-cdup").strip()).resolve()
     except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"not a git repository: {error}")
     try:

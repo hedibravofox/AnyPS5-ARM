@@ -271,15 +271,6 @@ class PreflightTests(ReplayFixture):
             with self.assertRaises(ValueError):
                 runner._read_json(self.recipe_path, strip_bom=True)
 
-    @unittest.skipUnless(os.name == "nt", "Windows case-insensitive path matching")
-    def test_accepts_recipe_tool_paths_with_different_file_case(self):
-        if not (self.root / "candidate" / "REPLAY.EXE").is_file():
-            self.skipTest("temporary runtime directory is case-sensitive")
-        self.recipe["arms"]["candidate"]["replay"] = "REPLAY.EXE"
-        self.recipe_path.write_text(json.dumps(self.recipe), encoding="utf-8")
-        result = self.preflight()
-        self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_rejects_a_hardlinked_runtime_entry(self):
         runtime = self.root / "candidate"
         os.link(runtime / "library.prx", runtime / "copied-library.prx")
@@ -606,24 +597,6 @@ class ProcessTests(unittest.TestCase):
         self.assertIn("spawned", (self.root / "descendants" / "stdout.txt").read_text())
         time.sleep(0.9)
         self.assertFalse(marker.exists())
-
-    @unittest.skipUnless(os.name == "nt", "Windows process containment")
-    def test_containment_failure_retains_process_receipt(self):
-        with mock.patch.object(runner.processes, "contain", side_effect=runner.processes.GateError("synthetic containment failure")):
-            result = runner.execute_replay_trial([sys.executable, "-c", "import time;time.sleep(10)"],
-                                                self.root / "containment", dict(os.environ), 1, 1024)
-        self.assertTrue(any("synthetic containment failure" in error for error in result["io_errors"]))
-        self.assertTrue((self.root / "containment" / "process.json").is_file())
-
-    @unittest.skipUnless(os.name == "nt", "Windows process containment")
-    def test_guard_failure_stops_before_launch_and_retains_process_receipt(self):
-        with mock.patch.object(runner.processes, "guard", side_effect=runner.processes.GateError("synthetic guard failure")):
-            with mock.patch.object(runner.subprocess, "Popen", side_effect=AssertionError("replay started before guard")) as launch:
-                result = runner.execute_replay_trial(["replay"], self.root / "guard-failure", dict(os.environ), 1, 1024)
-        launch.assert_not_called()
-        self.assertIsNone(result["returncode"])
-        self.assertIn("synthetic guard failure", result["io_errors"])
-        self.assertTrue((self.root / "guard-failure" / "process.json").is_file())
 
     def test_wait_interrupt_cleans_owned_child_and_retains_receipt(self):
         sleep = time.sleep

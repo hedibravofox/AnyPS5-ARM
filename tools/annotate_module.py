@@ -547,21 +547,11 @@ def export_lines(exports, thread_local, namer):
     return lines
 
 
-def link_target(text):
-    if os.name != "nt":
-        return text
-    if text.startswith("\\\\?\\UNC\\"):
-        return "\\\\" + text[8:]
-    if text.startswith("\\\\?\\"):
-        return text[4:]
-    return text
-
-
 def resolved_path(path):
     for _ in range(40):
         if not path.is_symlink():
             break
-        target = Path(link_target(os.readlink(path)))
+        target = Path(os.readlink(path))
         path = target if target.is_absolute() else path.parent / target
     try:
         return path.resolve(strict=True)

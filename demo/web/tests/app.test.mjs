@@ -46,10 +46,6 @@ async function setup(t, name, overrides = {}) {
       getElementById: get,
       createElement: () => new Element(),
       createTextNode: text => ({ textContent: text }),
-      querySelector: selector => {
-        assert.equal(selector, 'input[name="target"]:checked');
-        return { value: "linux" };
-      },
       querySelectorAll: () => []
     },
     window: { isSecureContext: true, Worker, WebAssembly, ReadableStream, WritableStream, crypto: { subtle: {} },
@@ -57,7 +53,7 @@ async function setup(t, name, overrides = {}) {
     Worker,
     fetch: overrides.fetch ?? (async () => ({
       ok: true,
-      json: async () => ({ tag: "v1-test", platforms: { linux: { expandedBytes: 1024 }, windows: { expandedBytes: 1024 } } })
+      json: async () => ({ tag: "v1-test", platforms: { linux: { expandedBytes: 1024 } } })
     }))
   };
   for (const [key, value] of Object.entries(globals)) {
@@ -77,7 +73,7 @@ async function inspect(worker, count) {
   for (let index = 0; index < count; index++) {
     await worker.onmessage({ data: {
       type: "inspected", index,
-      summary: { files: 1, totalBytes: 1024, modules: 0, selectedBytes: 1024, windowsSelectedBytes: 1024, warnings: ["Test warning"] }
+      summary: { files: 1, totalBytes: 1024, modules: 0, selectedBytes: 1024, warnings: ["Test warning"] }
     } });
   }
   await worker.onmessage({ data: { type: "inspection-complete" } });
@@ -192,7 +188,7 @@ for (const stage of ["constructor", "postMessage"]) {
     assert.equal(get("status").hidden, true);
     assert.equal(get("cancel").hidden, true);
     assert.equal(get("drop").hidden, false);
-    for (const id of ["choose", "choose-folder", "change", "target", "save", "intel"]) {
+    for (const id of ["choose", "choose-folder", "change", "save", "intel"]) {
       assert.equal(get(id).disabled, false, id);
     }
     assert.equal(get("convert").disabled, true);
@@ -297,17 +293,16 @@ async function selected(get, workers, name) {
   return current;
 }
 
-const validReleaseResponse = () => ({ ok: true, json: async () => ({ tag: "v1-test", platforms: { linux: { expandedBytes: 1024 }, windows: { expandedBytes: 1024 } } }) });
+const validReleaseResponse = () => ({ ok: true, json: async () => ({ tag: "v1-test", platforms: { linux: { expandedBytes: 1024 } } }) });
 
-test("Memory downloads reflect the target budget before inspection", async t => {
+test("Memory downloads reflect the library budget before inspection", async t => {
   const { get, workers } = await setup(t, "memory-budget-before-inspection", {
     fetch: async () => ({
       ok: true,
       json: async () => ({
         tag: "v1-test",
         platforms: {
-          linux: { expandedBytes: 248 * 1024 * 1024 + 1 },
-          windows: { expandedBytes: 248 * 1024 * 1024 }
+          linux: { expandedBytes: 248 * 1024 * 1024 + 1 }
         }
       })
     })
@@ -317,10 +312,6 @@ test("Memory downloads reflect the target budget before inspection", async t => 
   assert.equal(memory.disabled, true);
   assert.equal(get("browser-note").hidden, false);
   assert.match(get("browser-note").textContent, /exceeds the memory-download limit/);
-
-  globalThis.document.querySelector = () => ({ value: "windows" });
-  get("target").listeners.get("change")();
-  assert.equal(memory.disabled, false);
 
   get("file").files = [{ name: "first.zip" }];
   get("file").onchange();
@@ -334,7 +325,7 @@ test("selecting an input refreshes a previously loaded release and its memory bu
   const { get, workers } = await setup(t, "refresh-loaded-release", { fetch: () => {
     calls++;
     return calls === 1 ? Promise.resolve({ ok: true, json: async () => ({ tag: "v1-previous", platforms: {
-      linux: { expandedBytes: 250 * 1024 * 1024 }, windows: { expandedBytes: 1024 }
+      linux: { expandedBytes: 250 * 1024 * 1024 }
     } }) }) : pending.promise;
   } });
   const memory = get("save").querySelector('[value="memory"]');
@@ -505,10 +496,10 @@ for (const [name, bad] of [
   ["HTTP error", { ok: false, status: 503 }],
   ["invalid manifest", { ok: true, json: async () => ({ tag: "bad" }) }],
   ["negative Linux library size", { ok: true, json: async () => ({
-    tag: "v1-test", platforms: { linux: { expandedBytes: -1 }, windows: { expandedBytes: 1024 } }
+    tag: "v1-test", platforms: { linux: { expandedBytes: -1 } }
   }) }],
-  ["oversized Windows library size", { ok: true, json: async () => ({
-    tag: "v1-test", platforms: { linux: { expandedBytes: 1024 }, windows: { expandedBytes: 512 * 1024 * 1024 + 1 } }
+  ["oversized Linux library size", { ok: true, json: async () => ({
+    tag: "v1-test", platforms: { linux: { expandedBytes: 512 * 1024 * 1024 + 1 } }
   }) }]
 ]) {
   test(`selecting an input retries release information after ${name}`, async t => {
@@ -814,7 +805,6 @@ for (const kind of ["batch", "single", "folder"]) {
     }
     if (kind === "folder") {
       assert.equal(folderName, "first-linux");
-      document.querySelector = () => ({ value: "windows" });
     }
     get("locale").onclick();
     assert.equal(document.documentElement.lang, "de");

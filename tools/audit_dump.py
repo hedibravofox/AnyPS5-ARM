@@ -159,10 +159,8 @@ def remaining(module_directories, extra, source):
 RELINKER_FLAGS = ("--trap-sdk-syscall-stubs", "--function-symbol-roots", "--to-intel")
 
 
-def convert(relinker, source, output, extra, windows, flags=()):
+def convert(relinker, source, output, extra, flags=()):
     command = [str(relinker), "--registry"]
-    if windows:
-        command.append("--windows")
     command += [flag for flag in RELINKER_FLAGS if flag in flags]
     for relative in extra:
         command += ["--module-dir", relative]
@@ -210,7 +208,6 @@ def main(argv=None):
     parser.add_argument("--relinker", required=True, help="the relinker executable")
     parser.add_argument("--libs", action="append", required=True, help="built .prx directory, as for import_audit.py (repeatable)")
     parser.add_argument("--work", help="directory for the unwrapped files and registries (default: a temporary one, removed afterwards)")
-    parser.add_argument("--windows", action="store_true", help="convert for Windows, as the title would be run there")
     parser.add_argument("--trap-sdk-syscall-stubs", action="store_true", help="pass relinker --trap-sdk-syscall-stubs, as a ps5-payload-dev SDK title is converted")
     parser.add_argument("--function-symbol-roots", action="store_true", help="pass relinker --function-symbol-roots, for modules whose function symbol sizes overrun their code")
     parser.add_argument("--to-intel", action="store_true", help="convert AMD-only instructions for an Intel host, as relinker --to-intel does")
@@ -299,7 +296,7 @@ def main(argv=None):
         while True:
             try:
                 flags = [flag for flag in RELINKER_FLAGS if getattr(args, flag[2:].replace("-", "_"))]
-                result = convert(relinker, source, output / ("app.exe" if args.windows else "app.elf"), extra, args.windows, flags)
+                result = convert(relinker, source, output / "app.elf", extra, flags)
             except OSError as error:
                 print(f"FAIL: cannot run relinker {relinker}: {error}", file=sys.stderr)
                 return 2

@@ -112,8 +112,6 @@ class DatabaseCacheTests(unittest.TestCase):
 
     def long_cache_path(self, directory):
         root = Path(directory)
-        if os.name == "nt":
-            root = Path("\\\\?\\" + str(root.resolve()))
         limit = os.pathconf(root, "PC_NAME_MAX") if os.name == "posix" else 255
         cache = root / ("n" * (limit - len(".csv")) + ".csv")
         cache.touch()

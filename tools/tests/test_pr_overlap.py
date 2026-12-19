@@ -358,7 +358,6 @@ class ConflictTests(unittest.TestCase):
 
 
 class UnicodePathTests(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "POSIX filenames containing control characters")
     def test_control_characters_keep_exact_paths_in_scans_and_conflicts(self):
         previous = os.getcwd()
         with tempfile.TemporaryDirectory() as directory:
@@ -443,7 +442,6 @@ class UnicodePathTests(unittest.TestCase):
 
 
 class SubdirectoryTests(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "fake gh is a shell script")
     def test_branch_report_from_a_subdirectory_matches_the_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve() / "repo"
@@ -619,7 +617,7 @@ class ReportSizeCapTests(unittest.TestCase):
 
 class CommentStateTests(unittest.TestCase):
     def setUp(self):
-        if os.name == "nt" or not all(shutil.which(tool) for tool in ("bash", "jq", "sed", "sha256sum")):
+        if not all(shutil.which(tool) for tool in ("bash", "jq", "sed", "sha256sum")):
             self.skipTest("the workflow step runs in bash with jq, sed and sha256sum on Linux")
         lines = (Path(__file__).resolve().parents[2] / ".github/workflows/pr-overlap.yml").read_text(encoding="utf-8").splitlines()
         start = next(index for index, line in enumerate(lines) if "tools/pr_overlap.py" in line)

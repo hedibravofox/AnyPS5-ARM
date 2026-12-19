@@ -569,33 +569,6 @@ add_test(NAME unrelated COMMAND "${wrapper_python}" -c "raise SystemExit(1)" $<T
         self.assertEqual(len(run_cmd), 1)
         self.assertEqual(run_cmd[0][run_cmd[0].index("--output-log") + 1], "ctest.log")
 
-    def test_large_selection_fits_windows_commands_and_preserves_every_test(self):
-        selected = ["guest_" + "long_name_" * 8 + str(index) for index in range(600)]
-        tests = [{"name": "unrelated", "command": ["other.exe"]}]
-        tests += [{"name": f"case [{index}].+ \U0001f600", "command": [f"C:/b/{name}.exe"]}
-                  for index, name in enumerate(selected)]
-        listing = json.dumps({"tests": tests})
-        calls = []
-        seen_indices = []
-        def execute(cmd, **_):
-            length = len(subprocess.list2cmdline(cmd).encode("utf-16-le")) // 2
-            if length >= 32767:
-                raise OSError(206, "Windows command line is too long")
-            calls.append(cmd)
-            if runs_selected_tests(cmd):
-                content = Path(cmd[cmd.index("-I") + 1]).read_text()
-                seen_indices.extend(map(int, content.split(",")[3:]))
-            return run_result(listing if "--show-only=json-v1" in cmd else "")
-        with mock.patch.object(build_changed_guest_tests.subprocess, "run", side_effect=execute), \
-                mock.patch("select_tests.sys.platform", "win32"):
-            build_changed_guest_tests.run(Path(self.temporary.name), selected, {name: name for name in selected})
-        builds = [cmd[cmd.index("--target") + 1:] for cmd in calls if cmd[0] == "cmake"]
-        self.assertEqual(builds[0], ["libs"])
-        self.assertGreater(len(builds), 2)
-        self.assertEqual([name for batch in builds[1:] for name in batch], selected)
-        self.assertEqual(seen_indices, list(range(2, len(tests) + 1)))
-        self.assertEqual(len([cmd for cmd in calls if runs_selected_tests(cmd)]), 1)
-
     @unittest.skipUnless(shutil.which("ctest"), "CTest is required to run the selected tests")
     def test_ctest_index_file_runs_every_resolved_test(self):
         build = Path(self.temporary.name) / "ctest-build"

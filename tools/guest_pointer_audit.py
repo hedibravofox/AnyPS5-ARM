@@ -1,5 +1,4 @@
 import argparse
-import errno
 import functools
 import json
 import os
@@ -603,7 +602,7 @@ def main(argv=None):
             print(f"  {count:5} {library}")
         sys.stdout.flush()
     except OSError as exc:
-        if not (isinstance(exc, BrokenPipeError) or (sys.platform == "win32" and exc.errno == errno.EINVAL)):
+        if not isinstance(exc, BrokenPipeError):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         try:

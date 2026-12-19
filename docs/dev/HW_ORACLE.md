@@ -11,8 +11,6 @@ also run the tool, but differ from gfx1013 in more places ([RDNA3 differences](#
 
 ## Requirements
 
-### Linux
-
 - Linux with the `amdgpu` driver and read/write access to `/dev/kfd` (usually the `render` group). Root is not needed.
 - The ROCm HSA runtime with its headers: `libhsa-runtime-dev` (Debian, Ubuntu), `rocm-runtime-devel` (Fedora),
   `hsa-rocr` (Arch), or AMD's ROCm packages. A runtime under `ROCM_PATH` or `/opt/rocm` is used first. The rest of ROCm
@@ -24,16 +22,8 @@ The first run builds `oracle.c` into `$XDG_CACHE_HOME/anyps5-hw-oracle/`, or `~/
 `XDG_CACHE_HOME` is unset, empty or relative (`HW_ORACLE_CACHE` overrides both). The target is read from the GPU (`HW_ORACLE_TARGET`
 overrides it).
 
-### Windows
-
-- AMD's Windows driver, which installs the HIP runtime (`amdhip64_7.dll`, `amdhip64_6.dll` or `amdhip64.dll`) and the code object manager (`amd_comgr_3.dll`, `amd_comgr_2.dll` or `amd_comgr.dll`)
-  in `System32`. ROCm, a C compiler, `clang` and `ld.lld` are not needed.
-- Python 3 from python.org or the Microsoft Store.
-
-On Windows `oracle_hip.py` replaces `oracle.c`: comgr assembles and links the kernel, and HIP runs it. The CLI, the Python
-interface and the results are the same as on Linux. `HW_ORACLE_RUNTIME` picks the runtime (`hip` on Windows, `hsa`
-elsewhere; `vulkan` is never the default, see [Recompiler comparison](#recompiler-comparison)). `HW_ORACLE_HIP` and `HW_ORACLE_COMGR` name other DLLs. `ROCR_VISIBLE_DEVICES` selects the GPU, through
-`HIP_VISIBLE_DEVICES`, unless that variable is already set.
+`HW_ORACLE_RUNTIME` picks the runtime (`hsa` by default; `vulkan` is never the default, see
+[Recompiler comparison](#recompiler-comparison)).
 
 ## Kernel
 
@@ -186,8 +176,8 @@ and 2 means the reports were invalid or incompatible.
 - Whole waves: Python pads the rows with zeros to the wave size, so cross-lane instructions see the padded lanes.
 - At most 1024 lanes per dispatch (512 with `--wave64`).
 - No `coarse`.
-- The assembly target comes from the AMD driver on Windows or from `HW_ORACLE_TARGET`; the recompiler has no target of its
-  own, and the encoding assembled is the RDNA2 one.
+- The assembly target comes from `HW_ORACLE_TARGET`; the recompiler has no target of its own, and the encoding assembled
+  is the RDNA2 one.
 
 ## RDNA3 (gfx11) differences
 

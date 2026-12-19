@@ -105,7 +105,7 @@ def asset_metadata(asset, maximum):
 
 def library_assets(release):
     assets = {}
-    for platform in ("windows", "linux"):
+    for platform in ("linux",):
         name = f"prx-{platform}-{release['tag_name']}.zip"
         matches = [asset for asset in release["assets"] if asset["name"] == name]
         if len(matches) != 1:
@@ -142,7 +142,7 @@ def publish_libraries(output, release=None):
     assets = library_assets(release)
     destination = output / "libraries"
     destination.mkdir(exist_ok=True)
-    for platform in ("windows", "linux"):
+    for platform in ("linux",):
         asset = assets[platform]
         temporary = destination / f"{platform}.download"
         try:

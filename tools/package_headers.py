@@ -268,10 +268,6 @@ def package(root, output, version):
         path = output / name
         if path.exists() and not path.is_file():
             raise RuntimeError(f"Release destination is not a file: {path}")
-        if os.name == "nt" and os.path.lexists(path):
-            attributes = path.lstat().st_file_attributes
-            if attributes & (stat.FILE_ATTRIBUTE_DIRECTORY | stat.FILE_ATTRIBUTE_READONLY):
-                raise RuntimeError(f"Release destination is a directory or read-only: {path}")
     output.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".headers-", dir=output))
     preserve_staging = False

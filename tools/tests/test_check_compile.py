@@ -3,7 +3,6 @@ import json
 import os
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -17,14 +16,9 @@ import check_compile
 TOOL = Path(__file__).resolve().parents[1] / "check_compile.py"
 
 
-def is_app_execution_alias(program):
-    return getattr(os.lstat(program), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_APPEXECLINK", None)
-
-
 def spawnable_python():
-    for program, options in ((sys.executable, ()), (shutil.which("py"), ("-3",))):
-        if program and Path(program).is_file() and not is_app_execution_alias(program):
-            return [program, *options]
+    if sys.executable and Path(sys.executable).is_file():
+        return [sys.executable]
     return None
 
 
@@ -244,22 +238,6 @@ class CheckCompileRecordedCommandTests(CheckCompileFixture):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("second target must fail", result.stderr)
         self.assertIn("1 of 1 translation units did not compile", result.stderr)
-
-    @unittest.skipUnless(os.name == "nt", "Windows command-line quoting")
-    def test_windows_paths_and_quoted_defines_survive_the_syntax_check(self):
-        source = self.source("unit.cpp")
-        script = self.compiler(
-            "import json\nimport sys\nfrom pathlib import Path\n"
-            "Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]))\n")
-        seen = self.root / "arguments.json"
-        flags = ['-DNAME=quoted "value"', '-IC:\\sdk files\\include\\']
-        arguments = [sys.executable, str(script), str(seen), *flags,
-                     "-c", "-o", "unit.o", "-MD", "-MF", "unit.o.d", str(source)]
-        self.manifest([self.entry("unit.cpp", subprocess.list2cmdline(arguments))])
-        result = self.tool("unit.cpp")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(seen.read_text(encoding="utf-8")),
-                         ["-fsyntax-only", *flags, str(source)])
 
     def test_nothing_checked_is_a_failure(self):
         self.manifest([])
@@ -580,14 +558,10 @@ class CheckCompilePathSelectionTests(CheckCompileFixture):
         bin.mkdir()
         stub = bin / "ninja_stub.py"
         stub.write_text("import json\nimport sys\n"
-                        "if sys.argv[1:] == ['-t', 'wincodepage']:\n    print('Build file encoding: UTF-8')\n"
-                        "else:\n    print(json.dumps(%r))\n" % [entry], encoding="utf-8")
-        if os.name == "nt":
-            (bin / "ninja.cmd").write_text('@"%NINJA_STUB_PYTHON%" "%~dp0ninja_stub.py" %*\n', encoding="ascii")
-        else:
-            ninja = bin / "ninja"
-            ninja.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stub}"\n', encoding="utf-8")
-            ninja.chmod(0o755)
+                        "print(json.dumps(%r))\n" % [entry], encoding="utf-8")
+        ninja = bin / "ninja"
+        ninja.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stub}"\n', encoding="utf-8")
+        ninja.chmod(0o755)
         for program in (None, "CMAKE_MAKE_PROGRAM-NOTFOUND", self.root / "missing-ninja"):
             with self.subTest(program=program):
                 if program is not None:
@@ -791,7 +765,6 @@ class CheckCompileDatabaseTests(CheckCompileFixture):
         for database, message in cases:
             with self.subTest(database=database), \
                     patch.object(check_compile.shutil, "which", return_value="ninja"), \
-                    patch.object(check_compile, "ninja_encoding", return_value="utf-8"), \
                     patch.object(check_compile, "capture", return_value=subprocess.CompletedProcess(
                         [], 0, json.dumps(database), "")), \
                     patch.object(check_compile.subprocess, "run") as compiler:
@@ -857,7 +830,7 @@ class CheckCompileOutputTests(CheckCompileFixture):
         if compiler is None or shutil.which("ninja") is None:
             self.skipTest("needs Ninja and a C compiler")
         source = self.source("unit.c", "#ifndef REQUIRED\n#error missing definition\n#endif\nint x;\n")
-        command = subprocess.list2cmdline([compiler]) if os.name == "nt" else '"' + compiler + '"'
+        command = '"' + compiler + '"'
         (self.build / "build.ninja").write_text(
             "rule cc\n  command = " + command + " @$out.rsp\n"
             "  rspfile = $out.rsp\n  rspfile_content = -DREQUIRED -c $in -o $out -MD -MF $out.d\n"
@@ -876,36 +849,14 @@ class CheckCompileOutputTests(CheckCompileFixture):
             self.skipTest("needs Ninja and a C compiler")
         name = "ação"
         build = self.root / name
-        if os.name == "nt":
-            try:
-                str(build).encode("mbcs", "strict")
-            except UnicodeEncodeError:
-                self.skipTest("the ANSI code page cannot represent the build directory")
         build.mkdir()
         self.source("unit.c")
-        command = subprocess.list2cmdline([compiler]) if os.name == "nt" else '"' + compiler + '"'
+        command = '"' + compiler + '"'
         (build / "build.ninja").write_text(
             "rule cc\n  command = " + command + " -c $in -o $out\nbuild unit.o: cc ../unit.c\n", encoding="utf-8")
         result = self.tool("--build", name, "unit.c")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 translation units compile", result.stdout)
-
-    def test_windows_ninja_output_is_decoded_in_its_declared_build_file_encoding(self):
-        cases = (("Build file encoding: UTF-8\n", 0, "utf-8"), ("Build file encoding: ANSI\n", 0, "mbcs"),
-                 ("Build file encoding: OEM\n", 0, None), ("", 1, None))
-        for declared, status, expected in cases:
-            with self.subTest(declared=declared, status=status):
-                result = subprocess.CompletedProcess([], status, declared, "ninja: error: unknown tool" if status else "")
-                with patch.object(check_compile.sys, "platform", "win32"), \
-                        patch.object(check_compile, "capture", return_value=result):
-                    if expected is None:
-                        with self.assertRaises(ValueError):
-                            check_compile.ninja_encoding("ninja")
-                    else:
-                        self.assertEqual(check_compile.ninja_encoding("ninja"), expected)
-        with patch.object(check_compile.sys, "platform", "linux"), \
-                patch.object(check_compile, "capture", side_effect=AssertionError("queried Ninja")):
-            self.assertEqual(check_compile.ninja_encoding("ninja"), "utf-8")
 
     def test_syntax_check_preserves_existing_clang_compilation_fragment(self):
         compiler = shutil.which("clang")
@@ -936,8 +887,7 @@ class CheckCompileOutputTests(CheckCompileFixture):
                 self.assertEqual(original.returncode, 0, original.stderr)
                 for name in ("a-unit", "a-unit.i", "unit.i"):
                     (self.build / name).write_bytes(b"previous build output")
-                command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                           " ".join(shlex.quote(argument) for argument in arguments))
+                command = " ".join(shlex.quote(argument) for argument in arguments)
                 self.manifest([{"directory": str(self.build), "file": str(source),
                                 field: arguments if field == "arguments" else command}])
                 preserved = {path: path.read_bytes() for path in self.build.iterdir()}
@@ -998,53 +948,13 @@ class CheckCompileResponseTests(CheckCompileFixture):
             for field in ("arguments", "command"):
                 for jobs in ("1", "2"):
                     with self.subTest(compiler=compiler, field=field, jobs=jobs):
-                        command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                                   " ".join(shlex.quote(argument) for argument in arguments))
+                        command = " ".join(shlex.quote(argument) for argument in arguments)
                         self.manifest([{"directory": str(self.build), "file": str(source),
                                         field: arguments if field == "arguments" else command}])
                         result = self.tool("--jobs", jobs, "unit.c")
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         for path, data in preserved.items():
                             self.assertEqual(path.read_bytes(), data, path.name)
-
-    @unittest.skipUnless(os.name == "nt", "Windows GCC response-file text mode")
-    def test_windows_gcc_response_text_mode_is_not_reinterpreted(self):
-        compiler = shutil.which("gcc")
-        if compiler is None:
-            self.skipTest("needs GCC's driver wrapper")
-        source = self.source("unit.c")
-        response = self.build / "flags.rsp"
-        recorder = self.compiler("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
-        interpreter = spawnable_python()
-        if interpreter is None:
-            self.skipTest("needs a Python interpreter that is not an App Execution Alias")
-        wrapper = ",".join([*interpreter, str(recorder)])
-        arguments = [compiler, "-wrapper", wrapper,
-                     "-c", str(source), "-o", str(self.build / "unit.o"), "@flags.rsp"]
-        cases = (
-            ('"-DVALUE=A\nB"', ["VALUE=A\nB"], False),
-            ('"-DVALUE=A\rB"', ["VALUE=A\rB"], False),
-            ('"-DVALUE=A\r\nB"', ["VALUE=A\nB"], True),
-            ("'-DVALUE=A\r\nB'", ["VALUE=A\nB"], True),
-            ("-DVALUE=first\x1a -DAFTER=second", ["VALUE=first"], True),
-            ("-DVALUE=first\\\x1a -DAFTER=second", ["VALUE=first"], True),
-        )
-        for content, expected, rejected in cases:
-            with self.subTest(content=content):
-                response.write_bytes(content.encode("utf-8"))
-                original = subprocess.run(arguments, cwd=self.build, capture_output=True,
-                                          text=True, encoding="utf-8", check=False)
-                self.assertEqual(original.returncode, 0, original.stderr)
-                commands = [json.loads(line) for line in original.stdout.splitlines() if line.startswith("[")]
-                definitions = [command[index + 1] for command in commands
-                               for index, argument in enumerate(command[:-1]) if argument == "-D"]
-                self.assertEqual(definitions, expected)
-                if rejected:
-                    with self.assertRaisesRegex(ValueError, "response-file"):
-                        check_compile.expand_response_files(["@flags.rsp"], self.build)
-                else:
-                    self.assertEqual(check_compile.expand_response_files(["@flags.rsp"], self.build),
-                                     ["-D" + value for value in expected])
 
     def test_response_files_contain_options_without_an_executable_name(self):
         response = self.build / "flags.rsp"
@@ -1101,8 +1011,7 @@ class CheckCompileResponseTests(CheckCompileFixture):
             for field in ("arguments", "command"):
                 for jobs in ("1", "2"):
                     with self.subTest(content=content, field=field, jobs=jobs):
-                        command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                                   " ".join(shlex.quote(argument) for argument in arguments))
+                        command = " ".join(shlex.quote(argument) for argument in arguments)
                         self.manifest([{"directory": str(self.build), "file": str(source),
                                         field: arguments if field == "arguments" else command}])
                         result = self.tool("--jobs", jobs, "unit.c")
@@ -1289,8 +1198,7 @@ class CheckCompileResponseTests(CheckCompileFixture):
         for field in ("arguments", "command"):
             for jobs in ("1", "2"):
                 with self.subTest(field=field, jobs=jobs):
-                    command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                               " ".join(shlex.quote(argument) for argument in arguments))
+                    command = " ".join(shlex.quote(argument) for argument in arguments)
                     self.manifest([{"directory": str(self.build), "file": str(source),
                                     field: arguments if field == "arguments" else command}])
                     result = self.tool("--jobs", jobs, "unit.c")
@@ -1379,8 +1287,7 @@ class CheckCompileResponseTests(CheckCompileFixture):
             for field in ("arguments", "command"):
                 for jobs in ("1", "2"):
                     with self.subTest(content=content, field=field, jobs=jobs):
-                        command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                                   " ".join(shlex.quote(argument) for argument in arguments))
+                        command = " ".join(shlex.quote(argument) for argument in arguments)
                         self.manifest([{"directory": str(self.build), "file": str(source),
                                         field: arguments if field == "arguments" else command}])
                         result = self.tool("--jobs", jobs, "unit.c")
@@ -1413,8 +1320,7 @@ class CheckCompileResponseTests(CheckCompileFixture):
         for field in ("arguments", "command"):
             for jobs in ("1", "2"):
                 with self.subTest(field=field, jobs=jobs):
-                    command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                               " ".join(shlex.quote(argument) for argument in arguments))
+                    command = " ".join(shlex.quote(argument) for argument in arguments)
                     self.manifest([{"directory": str(self.build), "file": str(source),
                                     field: arguments if field == "arguments" else command}])
                     result = self.tool("--jobs", jobs, "unit.c")
@@ -1613,7 +1519,6 @@ class CheckCompileResolveSourceTests(unittest.TestCase):
 
 
 class CheckCompileCommandArgumentsTests(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "the POSIX command splitter is used off Windows")
     def test_command_arguments_splits_quoted_words(self):
         self.assertEqual(check_compile.command_arguments("cc -c 'a b.cpp' -o x.o"), ["cc", "-c", "a b.cpp", "-o", "x.o"])
 

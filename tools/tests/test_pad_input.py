@@ -63,12 +63,7 @@ class PadInputTests(unittest.TestCase):
         self.assertEqual(self.queue(1001, "cross"), [command[0] + 1, 16384, 300])
 
     def symlink_command(self, target):
-        try:
-            self.path.symlink_to(target)
-        except OSError as error:
-            if getattr(error, "winerror", None) == 1314:
-                self.skipTest("Windows symlink creation requires privileges")
-            raise
+        self.path.symlink_to(target)
 
     def test_queue_updates_symlink_target_without_replacing_link(self):
         target_dir = self.root / "target"
@@ -175,13 +170,11 @@ class PadInputTests(unittest.TestCase):
         for body in [b"0 100 16384\n\x1aignored", b"0 100 16384\x1aignored"]:
             with self.subTest(body=body):
                 self.path.write_bytes(b"APS5_PAD_TIMELINE 1 2000 1\n" + body)
-                expected = 2001 if os.name == "nt" else 1000
-                self.assertEqual(self.queue(1000, "down"), [expected, 64, 300])
+                self.assertEqual(self.queue(1000, "down"), [1000, 64, 300])
 
     def test_timeline_header_text_end_marker_prevents_event_reads_on_windows(self):
         self.path.write_bytes(b"APS5_PAD_TIMELINE 1 2000 1\0\x1a\n0 100 16384\n")
-        expected = 1000 if os.name == "nt" else 2001
-        self.assertEqual(self.queue(1000, "down"), [expected, 64, 300])
+        self.assertEqual(self.queue(1000, "down"), [2001, 64, 300])
 
     def test_timeline_event_crlf_at_runtime_line_capacity_matches_runtime(self):
         for spaces, ending, expected in (
@@ -191,7 +184,7 @@ class PadInputTests(unittest.TestCase):
             (116, b"\r\n", 0),
         ):
             payload = b"APS5_PAD_TIMELINE 1 2000 1\r\n" + b" " * spaces + b"0 100 16384" + ending
-            for host in ("nt", "posix"):
+            for host in ("posix",):
                 with self.subTest(host=host, spaces=spaces, ending=ending):
                     self.path.write_bytes(payload)
                     with mock.patch.object(pad_input.os, "name", host):
@@ -299,7 +292,7 @@ class PadInputTests(unittest.TestCase):
             (113, b"\r\n", 0),
         ):
             payload = b" " * spaces + b"2000 16384 300" + ending
-            for host in ("nt", "posix"):
+            for host in ("posix",):
                 with self.subTest(host=host, spaces=spaces, ending=ending):
                     self.path.write_bytes(payload)
                     with mock.patch.object(pad_input.os, "name", host):
@@ -329,13 +322,13 @@ class PadInputTests(unittest.TestCase):
             b"2000 16384 300\x1aignored\n",
             b" " * 112 + b"2000 16384 300\r\x1a" + b"x" * 200,
         ):
-            for host, expected in (("nt", 2000), ("posix", 0)):
+            for host, expected in (("posix", 0),):
                 with self.subTest(data=data, host=host):
                     self.path.write_bytes(data)
                     with mock.patch.object(pad_input.os, "name", host):
                         self.assertEqual(pad_input.previous_sequence(self.path), expected)
             self.path.write_bytes(data)
-            self.assertEqual(self.queue(1000, "down"), [2001 if os.name == "nt" else 1000, 64, 300])
+            self.assertEqual(self.queue(1000, "down"), [1000, 64, 300])
 
     def test_nul_terminated_exhausted_pulse_preserves_command(self):
         original = f"{2**64 - 1} 16384 300".encode() + b"\0ignored\n"

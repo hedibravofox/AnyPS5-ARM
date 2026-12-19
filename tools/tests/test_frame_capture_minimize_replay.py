@@ -80,109 +80,6 @@ with (root / 'out').open('wb') as stdout, (root / 'err').open('wb') as stderr:
     assert target.run_replay([sys.executable, '-c', parent], stdout, stderr, 5) == 7
 """)
 
-    @unittest.skipUnless(os.name == "nt", "Windows suspended process containment")
-    def test_containment_failure_reaps_the_suspended_replay(self):
-        with tempfile.TemporaryDirectory() as directory:
-            self.probe(Path(directory), """marker = root / 'uncontained.marker'
-spawned = []
-real_popen = subprocess.Popen
-def popen(*args, **kwargs):
-    process = real_popen(*args, **kwargs)
-    spawned.append(process)
-    return process
-with (root / 'out').open('wb') as stdout, (root / 'err').open('wb') as stderr:
-    with patch.object(target.subprocess, 'Popen', popen), patch.object(lifecycle, 'contain', side_effect=RuntimeError('assignment failed')):
-        try:
-            target.run_replay([sys.executable, '-c', f'from pathlib import Path; Path({str(marker)!r}).touch()'], stdout, stderr, 3)
-        except target.ReplayCleanupError as error:
-            assert 'assignment failed' in str(error), error
-        else:
-            raise AssertionError('containment failure was accepted')
-assert len(spawned) == 1 and spawned[0].poll() is not None
-assert not marker.exists(), 'suspended replay ran before containment'
-""")
-
-    @unittest.skipUnless(os.name == "nt", "Windows completion port association")
-    def test_notification_association_failure_prevents_assignment_and_execution(self):
-        with tempfile.TemporaryDirectory() as directory:
-            self.probe(Path(directory), """lifecycle.guard()
-marker = root / 'unassociated.marker'
-spawned, assigned = [], []
-real_popen, real_win32 = subprocess.Popen, lifecycle.win32
-def popen(*args, **kwargs):
-    process = real_popen(*args, **kwargs)
-    spawned.append(process)
-    return process
-def win32(name, *args, **kwargs):
-    if name == 'SetInformationJobObject' and args[1] == 7:
-        raise OSError('association failed')
-    if name == 'AssignProcessToJobObject':
-        assigned.append(args)
-    return real_win32(name, *args, **kwargs)
-with (root / 'out').open('wb') as stdout, (root / 'err').open('wb') as stderr:
-    with patch.object(target.subprocess, 'Popen', popen), patch.object(lifecycle, 'win32', win32):
-        try:
-            target.run_replay([sys.executable, '-c', f'from pathlib import Path; Path({str(marker)!r}).touch()'], stdout, stderr, 3)
-        except target.ReplayCleanupError as error:
-            assert 'association failed' in str(error), error
-        else:
-            raise AssertionError('unassociated replay was accepted')
-assert not assigned, 'replay was assigned before notification association succeeded'
-assert len(spawned) == 1 and spawned[0].poll() is not None
-assert not marker.exists(), 'replay executed before notification association'
-""")
-
-    @unittest.skipUnless(os.name == "nt", "Windows job notification accounting")
-    def test_missing_descendant_notification_aborts_and_retains_work(self):
-        with tempfile.TemporaryDirectory() as directory:
-            self.probe(Path(directory), """from types import SimpleNamespace
-from unittest.mock import Mock
-replay = root / 'replay.py'
-replay.write_text("import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True); print('failure'); raise SystemExit(7)\\n", encoding='utf-8')
-workdir = root / 'work'
-workdir.mkdir()
-args = SimpleNamespace(filter='filter', replay=replay, capture=root / 'capture', output=root / 'output', replay_arg=[], replay_timeout=5, expect_exit_code=7)
-pattern = Mock()
-minimizer = target.Minimizer(args, pattern)
-with patch.object(target.ReplayJob, 'collect', lambda self: None), patch.object(target, 'REPLAY_DRAIN_SECONDS', .2):
-    try:
-        minimizer.replay_once(root / 'capture', workdir)
-    except target.ReplayCleanupError as error:
-        assert 'membership or termination is unconfirmed' in str(error), error
-    else:
-        raise AssertionError('missing descendant notification was accepted')
-assert minimizer.cleanup_failed
-pattern.search.assert_not_called()
-minimizer.cleanup(workdir)
-assert workdir.is_dir(), 'unconfirmed cleanup deleted trial files'
-""")
-
-    @unittest.skipUnless(os.name == "nt", "Windows job cleanup")
-    def test_interrupted_replay_drains_its_owned_descendant(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = self.descendant_source(True)
-            before = source.split("with (root / 'replay.stdout')", 1)[0]
-            source = before + """def interrupted(process, tracker, timeout):
-    deadline = time.monotonic() + 3
-    while not ready.exists():
-        if time.monotonic() >= deadline: raise RuntimeError('descendant did not start')
-        time.sleep(.01)
-    raise KeyboardInterrupt
-with (root / 'replay.stdout').open('wb') as stdout, (root / 'replay.stderr').open('wb') as stderr:
-    with patch.object(target, 'wait_replay_job', interrupted):
-        try:
-            target.run_replay(command, stdout, stderr, 5)
-        except KeyboardInterrupt:
-            pass
-        else:
-            raise AssertionError('interrupt was swallowed')
-assert ready.exists()
-held.unlink()
-time.sleep(1.1)
-assert not marker.exists(), 'descendant survived interruption'
-"""
-            self.probe(Path(directory), source)
-
     def test_replay_predicate_keeps_stdout_before_stderr(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -206,38 +103,6 @@ assert not marker.exists(), 'descendant survived interruption'
                     minimizer.replay_once(root / "capture", root)
             self.assertTrue(minimizer.cleanup_failed)
             pattern.search.assert_not_called()
-
-    @unittest.skipUnless(os.name == "nt", "Windows job cleanup")
-    def test_strict_cleanup_failure_overrides_exit_timeout_and_interrupt(self):
-        with tempfile.TemporaryDirectory() as directory:
-            self.probe(Path(directory), """real_drain = target.drain_replay_job
-for outcome in ('exit', 'timeout', 'interrupt'):
-    def waited(process, tracker, timeout):
-        if outcome == 'timeout': raise subprocess.TimeoutExpired(process.args, timeout)
-        if outcome == 'interrupt': raise KeyboardInterrupt
-        return 7
-    def failed_drain(job, process, tracker):
-        real_drain(job, process, tracker)
-        raise target.ReplayCleanupError('tree still active')
-    with (root / f'{outcome}.stdout').open('wb') as stdout, (root / f'{outcome}.stderr').open('wb') as stderr:
-        with patch.object(target, 'wait_replay_job', waited), patch.object(target, 'drain_replay_job', failed_drain):
-            try:
-                target.run_replay([sys.executable, '-c', 'import time; time.sleep(10)'], stdout, stderr, 1)
-            except target.ReplayCleanupError as error:
-                assert 'tree still active' in str(error), error
-            else:
-                raise AssertionError(f'{outcome} survived failed strict cleanup')
-""")
-
-    @unittest.skipUnless(os.name == "nt", "Windows suspended process containment")
-    def test_interruption_during_containment_marks_cleanup_unconfirmed(self):
-        process = Mock(pid=123)
-        with patch.object(command_lifecycle, "guard"), patch.object(command_lifecycle, "contain", side_effect=KeyboardInterrupt):
-            with patch.object(frame_capture_minimize.subprocess, "Popen", return_value=process):
-                with self.assertRaises(frame_capture_minimize.ReplayCleanupError):
-                    frame_capture_minimize.run_replay(["replay"], io.BytesIO(), io.BytesIO(), 1)
-        process.kill.assert_called_once()
-        process.wait.assert_called_once_with(timeout=frame_capture_minimize.REPLAY_DRAIN_SECONDS)
 
     def test_file_close_failure_cannot_clear_unconfirmed_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -352,7 +217,7 @@ for outcome in ('exit', 'timeout', 'interrupt'):
         for platform in ("cygwin", "msys"):
             with self.subTest(platform=platform), patch.object(frame_capture_minimize.sys, "platform", platform):
                 with patch.object(frame_capture_minimize.subprocess, "Popen") as popen:
-                    with self.assertRaisesRegex(RuntimeError, "native Windows Python or a POSIX host"):
+                    with self.assertRaisesRegex(RuntimeError, "use a POSIX host"):
                         frame_capture_minimize.run_replay(["replay"], io.BytesIO(), io.BytesIO(), 1)
                     popen.assert_not_called()
 

@@ -159,7 +159,6 @@ class PrepareWriteTests(ReleaseNotesCase):
         prepare_release_notes.prepare_notes(self.source, body, full)
         self.assertEqual(sorted(path.name for path in out.iterdir()), ["body.md", "full.md"])
 
-    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
     def test_replacing_an_existing_output_keeps_its_permission_bits(self):
         self.write_source(json.dumps({"body": "## New Contributors\n* a\n"}))
         self.body.write_bytes(b"previous body")

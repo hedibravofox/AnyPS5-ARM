@@ -941,7 +941,7 @@ class RepositoryChecksTests(unittest.TestCase):
         self.git("commit", "-qm", "build: add submodule")
 
     def test_quoted_utf8_paths_are_checked(self):
-        name = "docs/dev/測試guide.md" if os.name == "nt" else "docs/dev/測試\tguide.md"
+        name = "docs/dev/測試\tguide.md"
         path = self.root / name
         path.parent.mkdir(parents=True)
         path.write_text("[missing](absent.md)\n", encoding="utf-8")
@@ -952,7 +952,7 @@ class RepositoryChecksTests(unittest.TestCase):
         self.assertEqual(check.findings, [("doc-link", name, 1, "absent.md")])
 
     def test_mixed_patch_types_preserve_file_order(self):
-        name = "a b.cpp" if os.name == "nt" else "a\nb.cpp"
+        name = "a\nb.cpp"
         (self.root / "README.md").unlink()
         (self.root / "a.bin").write_bytes(b"binary\x00data")
         (self.root / name).write_text("// debt\n", encoding="utf-8")

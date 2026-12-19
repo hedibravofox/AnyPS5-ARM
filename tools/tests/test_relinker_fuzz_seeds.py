@@ -45,7 +45,7 @@ class RelinkerFuzzSeedsTests(unittest.TestCase):
                 code, stdout, stderr = self.run_main(output)
             self.assertEqual(code, 0)
             self.assertEqual(stderr, "")
-            self.assertIn("4 seeds written to", stdout)
+            self.assertIn("3 seeds written to", stdout)
             self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, {
                 f"test_keyword_builders-image-{selector}": bytes([selector]) + bytes(64)
                 for selector in relinker_fuzz_seeds.SELECTORS

@@ -382,22 +382,14 @@ class FrameReplayReportTests(unittest.TestCase):
                     alias.unlink()
             with self.subTest("directory aliases are rejected"):
                 alias = root / "alias"
-                if os.name == "nt":
-                    command = ["cmd", "/c", "mklink", "/J", str(alias), str(root / "sub")]
-                    completed = subprocess.run(command, capture_output=True, text=True)
-                    self.assertEqual(completed.returncode, 0, completed.stderr)
-                else:
-                    alias.symlink_to(root / "sub", target_is_directory=True)
+                alias.symlink_to(root / "sub", target_is_directory=True)
                 try:
                     with self.assertRaises(ValueError):
                         report.replay_tree_manifest(root)
                     with self.assertRaises(ValueError):
                         report.replay_tree_manifest(alias)
                 finally:
-                    if os.name == "nt":
-                        alias.rmdir()
-                    else:
-                        alias.unlink()
+                    alias.unlink()
 
         with self.subTest("descriptive report retains failures and self-baseline"):
             assessment = report.parse_replay_result(json.dumps(NATIVE), HOST)

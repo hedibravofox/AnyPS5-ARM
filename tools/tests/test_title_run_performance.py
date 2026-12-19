@@ -108,24 +108,19 @@ class PerformancePhaseTests(PerformanceFixture, unittest.TestCase):
             self.assertEqual(inspect.call_args_list[1].kwargs, {})
 
     def test_early_crash_retains_exit_without_completion(self):
-        for state, native_exit, process, images in (("pending", 17, 1, {}), ("complete", 17, 1, {}),
-                ("complete", 0, 2, {2: str(self.work / "owned-descendant.exe")})):
+        for state, native_exit, process in (("pending", 17, 1), ("complete", 17, 1)):
             session = mock.Mock()
-            session.images = images
-            session.owned = str(self.work)
             session.process.pid = 1
             session.alive.return_value = False
             session.exit_code.return_value = native_exit
             evidence = {"state": state, "process_id": process, "warnings": [], "marker": "retained native artifact"}
-            with self.subTest(state=state, native_exit=native_exit), mock.patch.object(self.runner.os, "name", "nt"), \
+            with self.subTest(state=state, native_exit=native_exit), \
                     mock.patch.object(self.runner, "Session", return_value=session), \
                     mock.patch.object(performance_capture, "inspect_capture", return_value=evidence):
                 result = self.runner.performance_phase(self.executable, self.work, {}, self.console, 5, capture=self.capture)
             self.assertEqual(result["state"], "complete" if native_exit == 0 else "incomplete")
             self.assertEqual(result["exit_code"], native_exit)
             self.assertEqual(result["marker"], "retained native artifact")
-            if native_exit == 0:
-                self.assertEqual(result["process_ownership"], "verified")
             session.close.assert_not_called()
             session.kill.assert_called_once()
 

@@ -1,5 +1,4 @@
 import argparse
-import ctypes
 import io
 import os
 from pathlib import Path
@@ -33,8 +32,6 @@ def trim_command_line(line):
 
 
 def timeline_sequence(command, header):
-    if os.name == "nt" and b"\x1a" in header:
-        return 0
     header = trim_command_line(header)
     if header is None:
         return 0
@@ -47,9 +44,6 @@ def timeline_sequence(command, header):
     previous_end = 0
     for _ in range(count):
         line = command.readline(129)
-        if os.name == "nt" and b"\x1a" in line:
-            line = line.split(b"\x1a", 1)[0]
-            command.seek(0, os.SEEK_END)
         if not line:
             return 0
         line = trim_command_line(line)
@@ -65,8 +59,6 @@ def timeline_sequence(command, header):
             return 0
         previous_end = start + duration
     while tail := command.read(4096):
-        if os.name == "nt" and b"\x1a" in tail:
-            return sequence if not tail.split(b"\x1a", 1)[0].strip() else 0
         if tail.strip():
             return 0
     return sequence
@@ -80,8 +72,6 @@ def previous_sequence(path):
         return 0
     if len(contents) > COMMAND_FILE_BYTES:
         return 0
-    if os.name == "nt":
-        contents = contents.split(b"\x1a", 1)[0]
     if not contents:
         return 0
     command = io.BytesIO(contents)
@@ -118,17 +108,7 @@ def next_sequence(path):
 
 
 def replace_command(temporary, path):
-    try:
-        os.replace(temporary, path)
-    except PermissionError as error:
-        if os.name != "nt" or error.winerror not in (5, 32):
-            raise
-        replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
-        replace.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
-                            ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
-        replace.restype = ctypes.c_int
-        if not replace(str(path), str(temporary), None, 0, None, None):
-            raise
+    os.replace(temporary, path)
 
 
 def button_mask(value):

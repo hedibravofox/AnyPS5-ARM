@@ -610,25 +610,12 @@ class BuildPathSafetyTests(unittest.TestCase):
             tracked.write_text("tracked source", encoding="utf-8")
             subprocess.run(["git", "-C", str(repo), "add", "project/build/source.cpp"], check=True)
             alias = repo / "alias"
-            if os.name == "nt":
-                result = subprocess.run(
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                     "New-Item -ItemType Junction -Path $env:ANYPS5_TEST_LINK -Value $env:ANYPS5_TEST_TARGET"],
-                    env={**os.environ, "ANYPS5_TEST_LINK": str(alias), "ANYPS5_TEST_TARGET": str(real_parent)},
-                    capture_output=True, timeout=10)
-                if result.returncode:
-                    self.skipTest("junction creation is unavailable")
-            else:
-                alias.symlink_to(real_parent, target_is_directory=True)
-            try:
-                with patch.object(performance_bisect.shutil, "rmtree") as remove, \
-                        self.assertRaisesRegex(ValueError, "contains tracked source"):
-                    performance_bisect.reset_build_dir(repo, alias / "build")
-                remove.assert_not_called()
-                self.assertEqual(tracked.read_text(encoding="utf-8"), "tracked source")
-            finally:
-                if os.name == "nt":
-                    alias.rmdir()
+            alias.symlink_to(real_parent, target_is_directory=True)
+            with patch.object(performance_bisect.shutil, "rmtree") as remove, \
+                    self.assertRaisesRegex(ValueError, "contains tracked source"):
+                performance_bisect.reset_build_dir(repo, alias / "build")
+            remove.assert_not_called()
+            self.assertEqual(tracked.read_text(encoding="utf-8"), "tracked source")
 
 
 class BuildSymlinkSafetyTests(unittest.TestCase):
@@ -701,24 +688,6 @@ class BisectCleanupTests(GitHistoryCase):
 
 
 class AtomicReportRaceTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == "nt", "rename refuses an existing destination on Windows")
-    def test_windows_fallback_preserves_report_created_before_rename(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "report.json"
-            rename, replace = os.rename, os.replace
-
-            def create_racing_report(publish, source, destination):
-                Path(destination).write_text('{"result": "other run"}', encoding="utf-8")
-                return publish(source, destination)
-
-            with patch.object(os, "link", side_effect=OSError(errno.ENOTSUP, "unsupported")), \
-                    patch.object(os, "rename", side_effect=lambda *args: create_racing_report(rename, *args)), \
-                    patch.object(os, "replace", side_effect=lambda *args: create_racing_report(replace, *args)), \
-                    self.assertRaises(FileExistsError):
-                performance_bisect.write_report(path, {"result": "bisect report"})
-            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"result": "other run"})
-            self.assertEqual(list(Path(directory).iterdir()), [path])
-
     def test_does_not_overwrite_a_report_created_during_write(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "report.json"
@@ -802,13 +771,6 @@ class FocusedInputEdgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "relative path"):
                 performance_bisect.load_recipe(path)
 
-
-    @unittest.skipUnless(sys.platform == "win32", "drive-relative paths exist only on Windows")
-    def test_recipe_rejects_drive_relative_build_directories(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = self.recipe_path(Path(directory), build_dir="D:unsafe-build")
-            with self.assertRaisesRegex(ValueError, "relative path"):
-                performance_bisect.load_recipe(path)
 
 
     def test_recipe_rejects_worktree_root_build_directory(self):

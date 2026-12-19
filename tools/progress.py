@@ -1,6 +1,5 @@
 import argparse
 import contextlib
-import errno
 import importlib.util
 import hashlib
 import json
@@ -1809,7 +1808,7 @@ def closed_stdout_ignored():
         yield
         sys.stdout.flush()
     except OSError as error:
-        if not (isinstance(error, BrokenPipeError) or (sys.platform == "win32" and error.errno == errno.EINVAL)):
+        if not isinstance(error, BrokenPipeError):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         try:

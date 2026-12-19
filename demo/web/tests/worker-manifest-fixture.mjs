@@ -6,7 +6,7 @@ import { translate } from "../i18n.mjs";
 
 const bytes = new Uint8Array([1, 2, 3]);
 const digest = Buffer.from(await webcrypto.subtle.digest("SHA-256", bytes)).toString("hex");
-const valid = target => ({ tag: "v1.2.3", platforms: { [target]: { size: 3, expandedBytes: 100, sha256: digest, path: `libraries/${target}-${digest}.zip` } } });
+const valid = () => ({ tag: "v1.2.3", platforms: { linux: { size: 3, expandedBytes: 100, sha256: digest, path: `libraries/linux-${digest}.zip` } } });
 
 async function load(release, options = {}) {
   const requests = [];
@@ -43,21 +43,18 @@ async function load(release, options = {}) {
   return { api: module.namespace, self: context.self, requests, progress, cancelled: () => cancelled };
 }
 
-const invalid = [null, [], {}, { tag: "v1", platforms: null }, { ...valid("linux"), tag: "" }, { ...valid("linux"), tag: "v1." }];
+const invalid = [null, [], {}, { tag: "v1", platforms: null }, { ...valid(), tag: "" }, { ...valid(), tag: "v1." }];
 for (const [key, value] of [["path", `libraries/windows-${digest}.zip`], ["path", "libraries/linux-a.zip"], ["sha256", null], ["sha256", "a".repeat(63)], ["sha256", 123], ["size", 0], ["size", -1], ["size", 1.5], ["size", "3"], ["size", 512 * 1024 * 1024 + 1], ["expandedBytes", -1], ["expandedBytes", 1.5], ["expandedBytes", null], ["expandedBytes", 512 * 1024 * 1024 + 1]]) {
-  const release = valid("linux");
+  const release = valid();
   release.platforms.linux[key] = value;
   invalid.push(release);
 }
 for (const release of invalid) {
   const { api, requests } = await load(release);
-  await assert.rejects(api.downloadLibraries("linux"), /Invalid release manifest/);
+  await assert.rejects(api.downloadLibraries(), /Invalid release manifest/);
   assert.deepEqual(requests, ["./release.json"]);
 }
-const unsupported = await load(valid("linux"));
-await assert.rejects(unsupported.api.downloadLibraries("macos"), /Invalid library target/);
-assert.deepEqual(unsupported.requests, []);
-const workerProgress = await load(valid("linux"), { Archive: class {
+const workerProgress = await load(valid(), { Archive: class {
   async inspect(report) {
     report({ phase: translate("en", "inspectingFiles"), phaseKey: "inspectingFiles", input: "main.elf", completed: 1, total: 2 });
     return {};
@@ -70,17 +67,17 @@ assert.equal(event.phaseKey, "inspectingFiles");
 assert.equal(event.phase, translate("en", "inspectingFiles"));
 assert.equal(event.appName, "game.zip");
 assert.equal(event.completed, 1);
-await workerProgress.self.onmessage({ data: { type: "convert", locale: "en", target: "linux", mode: "memory" } });
+await workerProgress.self.onmessage({ data: { type: "convert", locale: "en", mode: "memory" } });
 assert(workerProgress.progress.some(item => item.type === "progress" && item.phaseKey === "phaseLoadingConverter"));
 const revisionSha = "0123456789abcdef0123456789abcdef01234567";
-for (const [revision, expectedRevision, target, toIntel] of [
-  [revisionSha, revisionSha, "linux", true],
-  [revisionSha, revisionSha, "windows", false],
-  [undefined, null, "linux", false],
-  [revisionSha + "\n", null, "linux", false],
-  ["wrong", null, "linux", false]
+for (const [revision, expectedRevision, toIntel] of [
+  [revisionSha, revisionSha, true],
+  [revisionSha, revisionSha, false],
+  [undefined, null, false],
+  [revisionSha + "\n", null, false],
+  ["wrong", null, false]
 ]) {
-  const release = { ...valid(target), revision };
+  const release = { ...valid(), revision };
   const archiveOptions = [];
   const conversion = await load(release, {
     Archive: class {
@@ -94,50 +91,48 @@ for (const [revision, expectedRevision, target, toIntel] of [
     }
   });
   await conversion.self.onmessage({ data: { type: "inspect", inputs: [{ name: "private source.zip" }] } });
-  await conversion.self.onmessage({ data: { type: "convert", target, toIntel, mode: "memory" } });
+  await conversion.self.onmessage({ data: { type: "convert", toIntel, mode: "memory" } });
   const complete = conversion.progress.find(item => item.type === "complete");
   assert.ok(complete, JSON.stringify(conversion.progress));
   assert.equal(complete.release, release.tag);
   assert.equal(archiveOptions.length, 1);
   assert.equal(complete.revision, expectedRevision);
   assert.deepEqual(JSON.parse(JSON.stringify(archiveOptions[0].receipt)), {
-    version: 1, release: { tag: release.tag, revision: expectedRevision }, target, toIntel
+    version: 1, release: { tag: release.tag, revision: expectedRevision }, target: "linux", toIntel
   });
 }
 let validCount = 0;
-for (const target of ["linux", "windows"]) {
-  for (const rateLimit of [false, true]) {
-    const release = valid(target);
-    const { api, requests, progress } = await load(release, { rateLimit });
-    const downloaded = await api.downloadLibraries(target);
-    assert.equal(downloaded.expandedBytes, 100);
-    assert.deepEqual(new Uint8Array(await downloaded.file.arrayBuffer()), bytes);
-    assert.equal(requests.at(-1), release.platforms[target].path);
-    assert(progress.some(event => event.phaseKey === "phaseDownloadingLibraries"));
-    validCount++;
-  }
+for (const rateLimit of [false, true]) {
+  const release = valid();
+  const { api, requests, progress } = await load(release, { rateLimit });
+  const downloaded = await api.downloadLibraries();
+  assert.equal(downloaded.expandedBytes, 100);
+  assert.deepEqual(new Uint8Array(await downloaded.file.arrayBuffer()), bytes);
+  assert.equal(requests.at(-1), release.platforms.linux.path);
+  assert(progress.some(event => event.phaseKey === "phaseDownloadingLibraries"));
+  validCount++;
 }
 const throttleResponse = new Response(null, {
   status: 403, headers: { "x-ratelimit-remaining": "57", "retry-after": "60" }
 });
-const secondary = await load(valid("linux"), { latestResponse: throttleResponse });
-const published = await secondary.api.downloadLibraries("linux");
+const secondary = await load(valid(), { latestResponse: throttleResponse });
+const published = await secondary.api.downloadLibraries();
 assert.deepEqual(new Uint8Array(await published.file.arrayBuffer()), bytes);
 assert.deepEqual(secondary.requests, [
-  "./release.json", "https://api.github.com/repos/boykopovar/AnyPS5/releases/latest", valid("linux").platforms.linux.path
+  "./release.json", "https://api.github.com/repos/boykopovar/AnyPS5/releases/latest", valid().platforms.linux.path
 ]);
-const corruptDuringThrottle = await load(valid("linux"), { latestResponse: throttleResponse, contents: new Uint8Array([3, 2, 1]) });
-await assert.rejects(corruptDuringThrottle.api.downloadLibraries("linux"), /checksum mismatch/);
-const denied = await load(valid("linux"), { latestResponse: new Response(null, {
+const corruptDuringThrottle = await load(valid(), { latestResponse: throttleResponse, contents: new Uint8Array([3, 2, 1]) });
+await assert.rejects(corruptDuringThrottle.api.downloadLibraries(), /checksum mismatch/);
+const denied = await load(valid(), { latestResponse: new Response(null, {
   status: 403, headers: { "x-ratelimit-remaining": "57" }
 }) });
-await assert.rejects(denied.api.downloadLibraries("linux"), /Cannot verify the latest release \(403\)/);
+await assert.rejects(denied.api.downloadLibraries(), /Cannot verify the latest release \(403\)/);
 assert.deepEqual(denied.requests, ["./release.json", "https://api.github.com/repos/boykopovar/AnyPS5/releases/latest"]);
-const corrupt = await load(valid("linux"), { contents: new Uint8Array([3, 2, 1]) });
-await assert.rejects(corrupt.api.downloadLibraries("linux"), /checksum mismatch/);
-const oversized = await load(valid("linux"), { contents: new Uint8Array([1, 2, 3, 4]), keepOpen: true });
-await assert.rejects(oversized.api.downloadLibraries("linux"), /download is incomplete/);
+const corrupt = await load(valid(), { contents: new Uint8Array([3, 2, 1]) });
+await assert.rejects(corrupt.api.downloadLibraries(), /checksum mismatch/);
+const oversized = await load(valid(), { contents: new Uint8Array([1, 2, 3, 4]), keepOpen: true });
+await assert.rejects(oversized.api.downloadLibraries(), /download is incomplete/);
 assert.equal(oversized.cancelled(), true);
-const noBody = await load(valid("linux"), { noBody: true });
-await assert.rejects(noBody.api.downloadLibraries("linux"), /download is incomplete/);
-console.log(JSON.stringify({ invalid: invalid.length + 1, valid: validCount }));
+const noBody = await load(valid(), { noBody: true });
+await assert.rejects(noBody.api.downloadLibraries(), /download is incomplete/);
+console.log(JSON.stringify({ invalid: invalid.length, valid: validCount }));

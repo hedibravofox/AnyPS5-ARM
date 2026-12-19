@@ -31,7 +31,7 @@ def fake_unwrap(source, destination, verbose=False):
 
 class AuditDumpTests(unittest.TestCase):
     def test_root_module_cannot_replace_the_staged_executable(self):
-        names = ("eboot.elf", "EBOOT.ELF") if os.name == "nt" else ("eboot.elf",)
+        names = ("eboot.elf",)
         for name in names:
             for contents in (ELF + b"different executable", SELF + b"different container"):
                 with self.subTest(name=name, contents=contents[:4]):
@@ -221,21 +221,21 @@ class AuditDumpTests(unittest.TestCase):
                     audit_dump.prepare(self.dump, self.root / "source", log=lambda text: None)
                 (self.dump / "sce_module" / name).unlink()
 
-    def test_the_relinker_gets_the_registry_windows_and_module_dir_options(self):
+    def test_the_relinker_gets_the_registry_and_module_dir_options(self):
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
-            audit_dump.convert(self.relinker, self.root / "source", self.root / "out" / "app.exe", ["Media/Modules", "."], True)
+            audit_dump.convert(self.relinker, self.root / "source", self.root / "out" / "app.elf", ["Media/Modules", "."])
         command = run.call_args.args[0]
-        self.assertEqual(command[:3], [str(self.relinker), "--registry", "--windows"])
-        self.assertEqual(command[3:7], ["--module-dir", "Media/Modules", "--module-dir", "."])
-        self.assertEqual(command[7:], [str(self.root / "source" / "eboot.elf"), str(self.root / "out" / "app.exe")])
+        self.assertEqual(command[:2], [str(self.relinker), "--registry"])
+        self.assertEqual(command[2:6], ["--module-dir", "Media/Modules", "--module-dir", "."])
+        self.assertEqual(command[6:], [str(self.root / "source" / "eboot.elf"), str(self.root / "out" / "app.elf")])
 
     def test_the_relinker_gets_the_requested_conversion_flags(self):
         flags = ["--function-symbol-roots", "--trap-sdk-syscall-stubs"]
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
-            audit_dump.convert(self.relinker, self.root / "source", self.root / "out" / "app.exe", ["."], True, flags)
+            audit_dump.convert(self.relinker, self.root / "source", self.root / "out" / "app.elf", ["."], flags)
         command = run.call_args.args[0]
-        self.assertEqual(command[:5], [str(self.relinker), "--registry", "--windows", "--trap-sdk-syscall-stubs", "--function-symbol-roots"])
-        self.assertEqual(command[5:7], ["--module-dir", "."])
+        self.assertEqual(command[:4], [str(self.relinker), "--registry", "--trap-sdk-syscall-stubs", "--function-symbol-roots"])
+        self.assertEqual(command[4:6], ["--module-dir", "."])
 
     def test_main_passes_only_the_conversion_flags_it_was_given(self):
         for arguments, expected in (([], []), (["--trap-sdk-syscall-stubs"], ["--trap-sdk-syscall-stubs"]),
@@ -245,19 +245,19 @@ class AuditDumpTests(unittest.TestCase):
                     mock.patch.object(audit_dump, "convert", return_value=subprocess.CompletedProcess([], 1, "", "FAIL: refused")) as convert:
                 code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", *arguments)
                 self.assertEqual(code, 2)
-                self.assertEqual(list(convert.call_args.args[5]), expected)
+                self.assertEqual(list(convert.call_args.args[4]), expected)
 
     def test_to_intel_reaches_the_relinker_only_when_given(self):
         for extra, expected in (((), []), (("--to-intel",), ["--to-intel"])):
             with self.subTest(extra=extra):
                 with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")) as run, \
                         mock.patch.object(audit_dump.import_audit, "main") as audit:
-                    code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", "--windows", *extra,
+                    code, _ = self.run_main(self.dump, "--relinker", self.relinker, "--libs", "libs", *extra,
                                             "--work", self.root / "work")
                 self.assertEqual(code, 2)
                 audit.assert_not_called()
                 command = run.call_args.args[0]
-                self.assertEqual(command[1:3 + len(expected)], ["--registry", "--windows", *expected])
+                self.assertEqual(command[1:2 + len(expected)], ["--registry", *expected])
                 self.assertEqual(command.count("--to-intel"), len(expected))
 
     def run_main(self, *arguments):
@@ -279,7 +279,7 @@ class AuditDumpTests(unittest.TestCase):
         with mock.patch.object(locale, "getpreferredencoding", return_value="cp1252"), \
                 mock.patch.object(locale, "getencoding", return_value="cp1252", create=True), \
                 mock.patch.object(subprocess, "run", side_effect=relink):
-            result = audit_dump.convert(self.relinker, self.root / "source", self.root / "app.elf", [], False)
+            result = audit_dump.convert(self.relinker, self.root / "source", self.root / "app.elf", [])
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, message)
         self.assertEqual(result.stderr, message)
@@ -516,7 +516,7 @@ class AuditDumpTests(unittest.TestCase):
         audit.assert_not_called()
         self.assertEqual((self.dump / "eboot.bin").read_bytes(), SELF)
 
-    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions and a non-root user")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "needs POSIX permissions and a non-root user")
     def test_a_non_writable_stale_directory_stops_before_conversion(self):
         work = self.root / "work"
         locked = work / "output" / "locked"
@@ -545,11 +545,7 @@ class AuditDumpTests(unittest.TestCase):
 
     def directory_link(self, target, link):
         link.parent.mkdir(parents=True, exist_ok=True)
-        if os.name == "nt":
-            result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        else:
-            link.symlink_to(target, target_is_directory=True)
+        link.symlink_to(target, target_is_directory=True)
 
     def test_work_cleanup_preserves_modules_in_outward_directory_links(self):
         for generated in ("source", "output"):
@@ -571,7 +567,7 @@ class AuditDumpTests(unittest.TestCase):
                         convert.assert_not_called()
                         audit.assert_not_called()
                     finally:
-                        link.rmdir() if os.name == "nt" else link.unlink()
+                        link.unlink()
 
     def test_work_cleanup_preserves_outward_module_file_links(self):
         for relative in ("eboot.bin", "original.prx", "sce_module/original.prx"):
@@ -610,7 +606,7 @@ class AuditDumpTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             self.assertEqual(marker.read_bytes(), b"original")
         finally:
-            link.rmdir() if os.name == "nt" else link.unlink()
+            link.unlink()
 
     def test_independent_outward_module_directory_links_are_staged(self):
         shared = self.root / "shared"
@@ -629,7 +625,7 @@ class AuditDumpTests(unittest.TestCase):
             self.assertEqual((work / "source" / "sce_module" / "libc.prx").read_bytes(), ELF + b"libc.prx")
             convert.assert_called_once()
         finally:
-            link.rmdir() if os.name == "nt" else link.unlink()
+            link.unlink()
 
     def test_work_cleanup_refuses_relinker_or_libraries_in_generated_directories(self):
         for generated in ("source", "output"):
@@ -886,77 +882,6 @@ class AuditDumpTests(unittest.TestCase):
                 self.assert_report_rejected(report)
                 self.assertEqual(module.read_bytes(), ELF)
         self.assertFalse((modules / "new-report.json").exists())
-
-    def test_json_output_cannot_replace_files_in_a_junction_dump_directory(self):
-        if os.name != "nt":
-            self.skipTest("junctions are Windows-only")
-        modules = self.root / "shared modules \u00e9\u754c"
-        modules.mkdir()
-        module = modules / "libc.prx"
-        module.write_bytes(ELF)
-        junction = self.dump / "sce_module"
-        env = dict(os.environ, TARGET=str(modules), LINK=str(junction))
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        command = [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            "New-Item -ItemType Junction -Path $env:LINK -Value $env:TARGET",
-        ]
-        try:
-            result = subprocess.run(
-                command,
-                env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                creationflags=flags,
-            )
-        except (OSError, subprocess.SubprocessError) as error:
-            self.skipTest(f"powershell unavailable: {error}")
-        if result.returncode != 0 or not junction.is_dir():
-            self.skipTest(f"junction creation unavailable: {result.stderr.strip()}")
-        def cleanup_junction():
-            if junction.is_dir():
-                junction.rmdir()
-        self.addCleanup(cleanup_junction)
-        try:
-            self.assertTrue(self.root.is_dir())
-            self.assertTrue(junction.is_relative_to(self.root))
-            self.assertTrue(modules.is_relative_to(self.root))
-            stat = os.lstat(junction)
-            self.assertEqual(getattr(stat, "st_reparse_tag", 0), 0xa0000003)
-            self.assertFalse(junction.is_symlink())
-            self.assertTrue(junction.is_dir())
-            self.assertEqual(audit_dump.comparison_path(junction), audit_dump.comparison_path(modules))
-            unrelated = self.root / "outside" / "allowed.json"
-            self.assertFalse(audit_dump.report_overlaps_dump(unrelated, self.dump))
-            self.assertFalse(unrelated.exists())
-            nested = modules / "nested" / "report.json"
-            future = modules / "new-report.json"
-            for report in (module, future, nested):
-                with self.subTest(report=report):
-                    errors = io.StringIO()
-                    with mock.patch.object(audit_dump, "prepare", return_value=([], [])) as prepare, mock.patch.object(audit_dump, "convert", return_value=subprocess.CompletedProcess([], 0)) as convert, mock.patch.object(audit_dump.import_audit, "main", return_value=0) as audit:
-                        with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as error:
-                            audit_dump.main([str(self.dump), "--relinker", str(self.relinker), "--libs", "libs", "--json", str(report)])
-                    self.assertEqual(error.exception.code, 2)
-                    self.assertIn("JSON output overlaps the input dump", errors.getvalue())
-                    prepare.assert_not_called()
-                    convert.assert_not_called()
-                    audit.assert_not_called()
-                    self.assert_report_rejected(report)
-                    self.assertEqual(module.read_bytes(), ELF)
-            self.assertFalse(future.exists())
-            self.assertFalse(nested.exists())
-            self.assertFalse(unrelated.exists())
-        finally:
-            cleanup_junction()
 
     def test_a_dump_alias_still_protects_an_outward_report_link(self):
         original = self.dump

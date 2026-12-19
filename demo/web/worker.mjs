@@ -31,16 +31,15 @@ function reportFor(item, index) {
   };
 }
 
-export async function downloadLibraries(target, locale = "en") {
-  if (target !== "linux" && target !== "windows") throw new Error(translate(locale, "invalidLibraryTarget"));
+export async function downloadLibraries(locale = "en") {
   report({ phase: translate(locale, "phaseDownloadingLibraries"), phaseKey: "phaseDownloadingLibraries" });
   const response = await fetch("./release.json", { cache: "no-cache" });
   if (!response.ok) throw new Error(translate(locale, "cannotLoadManifest", { status: response.status }));
   const release = await response.json();
-  const asset = release?.platforms?.[target];
+  const asset = release?.platforms?.linux;
   if (!release || typeof release.tag !== "string" || !/^v[0-9A-Za-z][0-9A-Za-z._-]*$/u.test(release.tag) || release.tag.endsWith(".")
       || !asset || typeof asset.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(asset.sha256)
-      || asset.path !== `libraries/${target}-${asset.sha256}.zip`
+      || asset.path !== `libraries/linux-${asset.sha256}.zip`
       || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > 512 * 1024 * 1024
       || !Number.isSafeInteger(asset.expandedBytes) || asset.expandedBytes < 0 || asset.expandedBytes > 512 * 1024 * 1024) throw new Error(translate(locale, "invalidReleaseManifest"));
   const latestResponse = await fetch("https://api.github.com/repos/boykopovar/AnyPS5/releases/latest", { headers: { Accept: "application/vnd.github+json" } });
@@ -91,12 +90,12 @@ async function convertInput(item, index, native, libraries, data, destination, d
   try {
     const itemReport = reportFor(item, index);
     if (inputs.length > 1) await current.inspect(itemReport);
-    const input = await current.conversionInput(data.target, data.toIntel, itemReport);
+    const input = await current.conversionInput(data.toIntel, itemReport);
     if (data.patch !== undefined) input.patch = data.patch;
     const converted = native.Convert(input, itemReport);
     if (!converted.ok) throw new Error(converted.error);
     const { revision, release: { tag } } = libraries;
-    const receipt = { version: 1, release: { tag, revision }, target: data.target, toIntel: Boolean(data.toIntel) };
+    const receipt = { version: 1, release: { tag, revision }, target: "linux", toIntel: Boolean(data.toIntel) };
     const options = inputs.length > 1 ? { prefix: `${batchOutputDirectory(item.name, index, locale)}/`, writer, receipt } : { receipt };
     await packageArchive(current, converted, input.outputName, libraries.file, destination, itemReport, directory, options, locale);
     return input.outputName;
@@ -145,9 +144,7 @@ self.onmessage = async ({ data }) => {
       }
       self.postMessage({ type: "inspection-complete", count: inputs.length });
     } else if (data.type === "convert") {
-      if (data.target !== "linux" && data.target !== "windows") throw new Error(translate(locale, "unsupportedTarget", { target: data.target }));
       if (!["memory", "zip", "disk"].includes(data.mode)) throw new Error(translate(locale, "unknownSaveMode"));
-      if (data.target === "windows" && data.mode === "disk") throw new Error(translate(locale, "windowsFolderUnavailable"));
       if (!inputs.length || summaries.length !== inputs.length) throw new Error(translate(locale, "inspectBeforeConvert"));
       if (inputs.length > 1 && data.mode === "disk") throw new Error(translate(locale, "batchRequiresZip"));
       if (data.patchFile !== undefined) {
@@ -160,12 +157,10 @@ self.onmessage = async ({ data }) => {
         }
       }
       for (const summary of summaries) {
-        const selectedBytes = data.target === "windows" ? summary.windowsSelectedBytes : summary.selectedBytes;
-        if (data.target === "windows" && summary.windowsIconTooLarge) throw new Error(translate(locale, "iconTooLargeHint"));
-        if (selectedBytes > CONVERSION_LIMIT) throw new Error(translate(locale, "selectedTooLarge", { target: data.target }));
+        if (summary.selectedBytes > CONVERSION_LIMIT) throw new Error(translate(locale, "selectedTooLarge", { target: "linux" }));
       }
-      const libraries = await downloadLibraries(data.target, locale);
-      if (data.mode === "memory" && batchMemoryEstimate(summaries, data.target, libraries.expandedBytes, locale) > MEMORY_LIMIT) throw new Error(translate(locale, "memoryBudgetExceeded"));
+      const libraries = await downloadLibraries(locale);
+      if (data.mode === "memory" && batchMemoryEstimate(summaries, libraries.expandedBytes, locale) > MEMORY_LIMIT) throw new Error(translate(locale, "memoryBudgetExceeded"));
       report({ phase: translate(locale, "phaseLoadingConverter"), phaseKey: "phaseLoadingConverter" });
       const { default: createRelinker } = await import("./native/relinker_wasm.mjs");
       const native = await createRelinker();

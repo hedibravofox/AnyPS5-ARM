@@ -8,10 +8,6 @@ import time
 from pathlib import Path
 
 
-def native(path):
-    return Path('\\\\?\\' + str(path)) if os.name == 'nt' else path
-
-
 def snapshot(directory):
     return {str(path.relative_to(directory)): None if path.is_dir() else path.read_bytes()
             for path in directory.rglob('*')}
@@ -20,8 +16,7 @@ def snapshot(directory):
 def main():
     executable = str(Path(sys.argv[1]).resolve())
     mode = sys.argv[2]
-    assert mode in ('plain', 'plain-long', 'plain-no-prune', 'extended', 'extended-long', 'device', 'device-long')
-    assert os.name == 'nt' or mode.startswith('plain')
+    assert mode in ('plain', 'plain-long', 'plain-no-prune')
     no_prune = mode == 'plain-no-prune'
     sandbox = Path(tempfile.mkdtemp(prefix='aps5-housekeeping-')).resolve()
     temporary = Path(tempfile.gettempdir()).resolve()
@@ -50,7 +45,6 @@ def main():
                 root /= 'd' * 40
             root /= 'd' * max(1, 269 - len(str(root)))
             assert len(str(root)) >= 270
-        root = native(root)
         current = root / version
         current.mkdir(parents=True)
         old = time.time() - 30 * 24 * 3600
@@ -65,23 +59,12 @@ def main():
                 os.utime(folder, (old, old))
         (outside / 'outside.tmp.1').write_bytes(b'not a cache temporary')
         os.utime(outside / 'outside.tmp.1', (old, old))
-        if os.name == 'nt':
-            import _winapi
-            try:
-                _winapi.CreateJunction(str(outside), str(root / siblings[0] / 'outside-link'))
-            except PermissionError:
-                print('junction creation unavailable in this environment')
         for name in ('shader.bin', 'old.tmp.1', 'fresh.tmp.1', 'last-used'):
             (current / name).write_bytes(b'cached bytes')
         for name in ('shader.bin', 'old.tmp.1', 'last-used'):
             os.utime(current / name, (old, old))
         before = snapshot(outside)
-        if mode.startswith('extended'):
-            environment['ANYPS5_SHADER_CACHE_DIR'] = str(root)
-        elif mode.startswith('device'):
-            environment['ANYPS5_SHADER_CACHE_DIR'] = '\\\\.\\' + str(root)[4:]
-        else:
-            environment['ANYPS5_SHADER_CACHE_DIR'] = str(root)[4:] if os.name == 'nt' else str(root)
+        environment['ANYPS5_SHADER_CACHE_DIR'] = str(root)
         if no_prune:
             environment['APS5_SHADER_CACHE_NO_PRUNE'] = 'yes'
         elif mode == 'plain-long':
@@ -116,7 +99,7 @@ def main():
             assert (root / siblings[2] / 'sentinel').read_bytes() == b'preserve outside the cache root'
     finally:
         assert sandbox.parent == temporary and sandbox.name.startswith('aps5-housekeeping-')
-        shutil.rmtree(native(sandbox))
+        shutil.rmtree(sandbox)
 
 
 if __name__ == '__main__':

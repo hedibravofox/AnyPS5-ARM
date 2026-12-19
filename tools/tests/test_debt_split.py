@@ -316,7 +316,6 @@ class DebtSplitTests(unittest.TestCase):
         self.assertEqual(self.read("docs/dev/debt/libSceA.md"), moved.replace(stub, stub + "\n" + extra.replace("../../", "../../../")))
         self.assertEqual(self.read(INDEX).count("[debt](debt/)"), 1)
 
-    @unittest.skipIf(os.name == "nt", "Windows paths cannot end in a space")
     def test_split_runs_in_a_checkout_whose_path_ends_in_a_space(self):
         self.root = Path(self.directory.name) / "checkout "
         self.root.mkdir()

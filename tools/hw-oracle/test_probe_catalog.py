@@ -314,44 +314,14 @@ class ProbeGenerationTests(unittest.TestCase):
 
         return replace, calls
 
-    def test_promotion_retries_a_directory_held_open_on_windows(self):
-        probe = self.catalog["probes"][0]
-        replace, calls = self.locked_replace(2)
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "generated"
-            with patch.object(probe_catalog, "RETRY_LOCKED_REPLACE", True), \
-                    patch.object(probe_catalog.os, "replace", replace), \
-                    patch.object(probe_catalog.time, "sleep") as sleep:
-                generated = probe_catalog.generate([probe], self.digest, output)
-            self.assertEqual(generated, [output / probe["id"]])
-            self.assertTrue((output / probe["id"] / "probe.json").is_file())
-            self.assertEqual(len(calls), 3)
-            self.assertEqual([call.args[0] for call in sleep.call_args_list], list(probe_catalog.LOCKED_REPLACE_DELAYS[:2]))
-
-    def test_promotion_gives_up_on_a_directory_that_stays_locked(self):
-        probe = self.catalog["probes"][0]
-        replace, calls = self.locked_replace(len(probe_catalog.LOCKED_REPLACE_DELAYS) + 1)
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "generated"
-            with patch.object(probe_catalog, "RETRY_LOCKED_REPLACE", True), \
-                    patch.object(probe_catalog.os, "replace", replace), \
-                    patch.object(probe_catalog.time, "sleep"), \
-                    self.assertRaises(PermissionError):
-                probe_catalog.generate([probe], self.digest, output)
-            self.assertEqual(len(calls), len(probe_catalog.LOCKED_REPLACE_DELAYS) + 1)
-            self.assertEqual(list(output.iterdir()), [])
-
     def test_locked_replace_is_not_retried_off_windows(self):
         replace, calls = self.locked_replace(1)
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "report.json"
-            with patch.object(probe_catalog, "RETRY_LOCKED_REPLACE", False), \
-                    patch.object(probe_catalog.os, "replace", replace), \
-                    patch.object(probe_catalog.time, "sleep") as sleep, \
+            with patch.object(probe_catalog.os, "replace", replace), \
                     self.assertRaises(PermissionError):
                 probe_catalog.write_atomic(path, "{}\n")
             self.assertEqual(len(calls), 1)
-            sleep.assert_not_called()
             self.assertEqual(list(Path(temporary).iterdir()), [])
 
 
@@ -385,7 +355,7 @@ class ProbeRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(probe_catalog.hw_oracle, "run", return_value=outputs) as run:
             path, = probe_catalog.run_probes([probe], self.digest, temporary, "gpu",
-                                            runtime_name="hip", assembly_target="gfx1010")
+                                            runtime_name="vulkan", assembly_target="gfx1010")
             self.assertEqual(run.call_args.kwargs["extra"], payload)
             report = probe_catalog.compare_results.read_report(path)
             self.assertEqual(report["extra_bytes"], len(payload))
@@ -461,7 +431,7 @@ class ProbeRunTests(unittest.TestCase):
         cases = (
             (identity, "gfx1013", "hsa", "Linux", "PCI device 0x13fc"),
             ({**identity, "chip_id": 0x13fc}, "gfx1030", "hsa", "Linux", "gfx1013 agent"),
-            ({**identity, "chip_id": 0x13fc}, "gfx1013", "hip", "Linux", "HSA runtime"),
+            ({**identity, "chip_id": 0x13fc}, "gfx1013", "vulkan", "Linux", "HSA runtime"),
             ({**identity, "chip_id": 0x13fc}, "gfx1013", "hsa", "Darwin", "Linux on the console"),
         )
         for observed, target, runtime, system, message in cases:

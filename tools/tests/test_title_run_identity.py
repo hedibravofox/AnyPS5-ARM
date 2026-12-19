@@ -18,30 +18,15 @@ SCRIPT = Path(os.environ.get("TITLE_RUN_SCRIPT", ROOT / "tools/title_run.py"))
 TITLE = "PPSA00001"
 
 
-def is_app_execution_alias(program):
-    return getattr(os.lstat(program), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_APPEXECLINK", None)
-
-
-def launcher_interpreter():
-    launcher = shutil.which("py")
-    if launcher is None:
-        return None
-    result = subprocess.run([launcher, "-X", "utf8", "-c", "import sys; print(sys.executable)"], capture_output=True, encoding="utf-8", timeout=30)
-    return result.stdout.strip() if result.returncode == 0 else None
-
-
 def copyable_executable():
-    for program in (getattr(sys, "_base_executable", sys.executable), launcher_interpreter()):
-        if program and Path(program).is_file() and not is_app_execution_alias(program):
-            return program
+    program = getattr(sys, "_base_executable", sys.executable)
+    if program and Path(program).is_file():
+        return program
     return None
 
 
 def copy_executable(program, target):
     shutil.copy2(program, target)
-    for pattern in ("python*.dll", "vcruntime*.dll"):
-        for library in Path(program).parent.glob(pattern):
-            shutil.copy2(library, target.parent / library.name)
 
 
 def snapshot(root):
@@ -189,7 +174,7 @@ class TitleRunIdentityTests(unittest.TestCase):
             with self.subTest(relative=relative):
                 args = self.runner.argparse.Namespace(titles=self.titles, build=self.build, out=self.out, compare=None, content=self.root)
                 titles = {TITLE: {"files": {"app0/asset.bin": {"content": relative}, "data/config.txt": {"text": str(work / "inline.txt")}}}}
-                self.runner.validate_layout(args, {TITLE: {"package": package}}, [TITLE], titles, self.root / "source", "windows" if os.name == "nt" else "linux")
+                self.runner.validate_layout(args, {TITLE: {"package": package}}, [TITLE], titles, self.root / "source", "linux")
         self.assertEqual(snapshot(self.root), before)
 
     @unittest.skipUnless(os.name == "posix", "POSIX spelling model requires POSIX paths")
@@ -479,8 +464,8 @@ class TitleRunIdentityTests(unittest.TestCase):
     def fake_relinker(self):
         program = copyable_executable()
         if program is None:
-            self.skipTest("no interpreter to copy as the relinker: sys.executable is an App Execution Alias and py is unavailable")
-        relinker = self.build / "core/relinker" / ("relinker.exe" if os.name == "nt" else "relinker")
+            self.skipTest("no interpreter to copy as the relinker")
+        relinker = self.build / "core/relinker" / "relinker"
         relinker.parent.mkdir(parents=True)
         copy_executable(program, relinker)
         return relinker

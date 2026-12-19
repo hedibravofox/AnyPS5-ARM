@@ -36,25 +36,22 @@ class LibraryPublicationTests(unittest.TestCase):
                 build_web.load_release(io.BytesIO(data))
 
     def test_browser_unsafe_paths_do_not_publish_library_archives(self):
-        valid = library_zip([("libs/libc.prx", b"valid")])
         for name in ("libs/NUL.prx", "libs/file:stream.prx", "libs/trailing./libc.prx",
                      "libs/COM\u00b9.prx", "libs/control\x1f.prx", "libs/question?.prx", "libs/double//"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "archive layout"):
-                self.publish(library_zip([("libs/libc.prx", b"valid"), (name, b"runtime")]), valid)
+                self.publish(library_zip([("libs/libc.prx", b"valid"), (name, b"runtime")]))
             self.assertEqual(self.manifest.read_bytes(), self.previous)
             self.assertEqual(list(self.libraries.iterdir()), [self.existing])
 
     def test_missing_or_empty_runtimes_preserve_the_release_manifest(self):
         valid = library_zip([("libs/", b""), ("libs/libc.prx", b"valid"), ("libs/licenses/note.txt", b"license")])
         for entries in ((('libs/', b''),), (('libs/licenses/note.txt', b'license'),), (('libs/libc.prx', b''),)):
-            invalid = library_zip(entries)
-            for platform in ("windows", "linux"):
-                with self.subTest(entries=entries, platform=platform), self.assertRaisesRegex(ValueError, "runtime"):
-                    self.publish(invalid if platform == "windows" else valid, invalid if platform == "linux" else valid)
-                self.assertEqual(self.manifest.read_bytes(), self.previous)
-                self.assertEqual(self.existing.read_bytes(), b"previous archive")
-                self.assertFalse(any(path.suffix == ".download" for path in self.libraries.iterdir()))
-        self.publish(valid, valid)
+            with self.subTest(entries=entries), self.assertRaisesRegex(ValueError, "runtime"):
+                self.publish(library_zip(entries))
+            self.assertEqual(self.manifest.read_bytes(), self.previous)
+            self.assertEqual(self.existing.read_bytes(), b"previous archive")
+            self.assertFalse(any(path.suffix == ".download" for path in self.libraries.iterdir()))
+        self.publish(valid)
         self.assertEqual(json.loads(self.manifest.read_text(encoding="utf-8"))["tag"], "v1")
 
     def test_release_packager_library_archives_can_be_published(self):
@@ -106,11 +103,10 @@ class LibraryPublicationTests(unittest.TestCase):
                         self.assertEqual(packaged.read("libs/licenses/mimalloc.txt"), b"allocator license")
                         for name in ("copyright", "SOURCE.txt"):
                             self.assertEqual(packaged.read("libs/licenses/ffmpeg/" + name), name.encode())
-            archives["windows"] = archives["linux"]
-            self.publish(archives["windows"], archives["linux"])
+            self.publish(archives["linux"])
             manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
             self.assertEqual(manifest["tag"], "v1")
-            self.assertEqual(set(manifest["platforms"]), {"windows", "linux"})
+            self.assertEqual(set(manifest["platforms"]), {"linux"})
             for platform, asset in manifest["platforms"].items():
                 self.assertEqual((self.output / asset["path"]).read_bytes(), archives[platform])
 
@@ -127,15 +123,13 @@ class LibraryPublicationTests(unittest.TestCase):
             if decoded.filename == original:
                 self.skipTest("zipfile does not interpret Unicode Path extra fields")
             self.assertEqual(decoded.filename, rewritten)
-        valid = library_zip([("libs/libc.prx", b"valid")])
         with patch.object(zipfile.ZipFile, "testzip", side_effect=AssertionError("archive decompressed")):
             with self.assertRaisesRegex(ValueError, "Invalid library archive layout"):
-                self.publish(invalid, valid)
+                self.publish(invalid)
         self.assertEqual(self.manifest.read_bytes(), self.previous)
         self.assertEqual(list(self.libraries.iterdir()), [self.existing])
 
     def test_original_archive_paths_are_rejected_before_decompression(self):
-        valid = library_zip([("libs/libc.prx", b"valid")])
         for name in ("libs/libc.prx\0ignored", "libs/sub\0dir/libc.prx",
                      "libs\\libc.prx", "libs/sub\\libc.prx"):
             with self.subTest(name=name):
@@ -146,24 +140,14 @@ class LibraryPublicationTests(unittest.TestCase):
                     self.assertEqual(archive.infolist()[0].orig_filename, name)
                 with patch.object(zipfile.ZipFile, "testzip", side_effect=AssertionError("archive decompressed")):
                     with self.assertRaisesRegex(ValueError, "Invalid library archive layout"):
-                        self.publish(invalid, valid)
+                        self.publish(invalid)
                 self.assertEqual(self.manifest.read_bytes(), self.previous)
                 self.assertEqual(list(self.libraries.iterdir()), [self.existing])
-
-    def test_rewritten_path_in_second_platform_preserves_previous_manifest(self):
-        valid = library_zip([("libs/libc.prx", b"valid")])
-        invalid = library_zip([("libs/libc.prx!ignored", b"content")])
-        invalid = invalid.replace(b"libs/libc.prx!ignored", b"libs/libc.prx\0ignored")
-        with self.assertRaisesRegex(ValueError, "Invalid library archive layout"):
-            self.publish(valid, invalid)
-        self.assertEqual(self.manifest.read_bytes(), self.previous)
-        self.assertEqual(self.existing.read_bytes(), b"previous archive")
-        self.assertFalse(any(file.suffix == ".download" for file in self.libraries.iterdir()))
 
     def test_unicode_archive_paths_are_published_unchanged(self):
         payload = library_zip([("libs/\u65e5\u672c\u8a9e/\u00e9.prx", b"content"),
                                ("libs/licenses/Third party.txt", b"license")])
-        self.publish(payload, payload)
+        self.publish(payload)
         manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
         for asset in manifest["platforms"].values():
             self.assertEqual((self.output / asset["path"]).read_bytes(), payload)
@@ -173,7 +157,7 @@ class LibraryPublicationTests(unittest.TestCase):
         with patch.object(build_web, "MAX_EXPANDED_BYTES", 4096, create=True), \
                 patch.object(zipfile.ZipFile, "testzip", side_effect=AssertionError("archive decompressed")):
             with self.assertRaisesRegex(ValueError, "expanded size"):
-                self.publish(payload, payload)
+                self.publish(payload)
         self.assertEqual(self.manifest.read_bytes(), self.previous)
         self.assertEqual(list(self.libraries.iterdir()), [self.existing])
 
@@ -181,21 +165,20 @@ class LibraryPublicationTests(unittest.TestCase):
     def test_expanded_limit_boundary_can_be_published(self):
         payload = library_zip([("libs/libc.prx", b"a" * 4096)])
         with patch.object(build_web, "MAX_EXPANDED_BYTES", 4096, create=True):
-            self.publish(payload, payload)
+            self.publish(payload)
         report = json.loads(self.manifest.read_text(encoding="utf-8"))
         self.assertEqual(
             {platform: asset["expandedBytes"] for platform, asset in report["platforms"].items()},
-            {"windows": 4096, "linux": 4096},
+            {"linux": 4096},
         )
 
     def test_file_ancestors_are_rejected_before_publication(self):
-        valid = library_zip([("libs/libc.prx", b"valid")])
         for entries in (("libs/nested", "libs/nested/libc.prx"),
                         ("libs/NESTED/libc.prx", "libs/nested")):
             with self.subTest(entries=entries):
                 invalid = library_zip([(name, b"content") for name in entries])
                 with self.assertRaisesRegex(ValueError, "file is also used as a directory"):
-                    self.publish(invalid, valid)
+                    self.publish(invalid)
                 self.assertEqual(self.manifest.read_bytes(), self.previous)
                 self.assertEqual(list(self.libraries.iterdir()), [self.existing])
 
@@ -205,7 +188,7 @@ class LibraryPublicationTests(unittest.TestCase):
                         [('libs/sub/', b''), ('libs/sub/libc.prx', b'content')]):
             with self.subTest(entries=entries):
                 payload = library_zip(entries)
-                self.publish(payload, payload)
+                self.publish(payload)
                 self.assertEqual(json.loads(self.manifest.read_text(encoding="utf-8"))["tag"], "v1")
 
 
@@ -221,14 +204,11 @@ class LibraryPublicationTests(unittest.TestCase):
         self.existing = self.libraries / "previous.zip"
         self.existing.write_bytes(b"previous archive")
 
-    def publish(self, windows, linux):
-        assets = []
-        responses = {}
-        for platform, data in (("windows", windows), ("linux", linux)):
-            url = f"https://example.invalid/{platform}.zip"
-            assets.append({"name": f"prx-{platform}-v1.zip", "size": len(data),
-                           "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "browser_download_url": url})
-            responses[url] = data
+    def publish(self, data):
+        url = "https://example.invalid/linux.zip"
+        assets = [{"name": "prx-linux-v1.zip", "size": len(data),
+                   "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "browser_download_url": url}]
+        responses = {url: data}
         release = {"tag_name": "v1", "html_url": "https://example.invalid/v1", "assets": assets}
         responses["https://api.github.com/repos/boykopovar/AnyPS5/releases/latest"] = json.dumps(release).encode()
         with patch.object(build_web, "request", side_effect=lambda url: io.BytesIO(responses[url])), \
@@ -236,33 +216,23 @@ class LibraryPublicationTests(unittest.TestCase):
             build_web.publish_libraries(self.output)
 
     def test_colliding_paths_do_not_publish_a_release(self):
-        valid = library_zip([("libs/libc.prx", b"valid archive")])
         for first, second in (("libs/libc.prx", "libs/libc.prx"),
                               ("libs/libc.prx", "libs/LIBC.prx"),
                               ("libs/extra/", "libs/EXTRA")):
             with self.subTest(first=first, second=second):
                 invalid = library_zip([(first, b"" if first.endswith("/") else b"first"), (second, b"second")])
                 with self.assertRaisesRegex(ValueError, "Duplicate library archive path"):
-                    self.publish(invalid, valid)
+                    self.publish(invalid)
                 self.assertEqual(self.manifest.read_bytes(), self.previous)
                 self.assertEqual(self.existing.read_bytes(), b"previous archive")
                 self.assertEqual(list(self.libraries.iterdir()), [self.existing])
 
-    def test_collision_in_second_platform_preserves_previous_manifest(self):
-        valid = library_zip([("libs/libc.prx", b"valid archive")])
-        invalid = library_zip([("libs/libc.prx", b"first"), ("libs/LIBC.prx", b"second")])
-        with self.assertRaisesRegex(ValueError, "Duplicate library archive path"):
-            self.publish(valid, invalid)
-        self.assertEqual(self.manifest.read_bytes(), self.previous)
-        self.assertEqual(self.existing.read_bytes(), b"previous archive")
-        self.assertFalse(any(file.suffix == ".download" for file in self.libraries.iterdir()))
-
-    def test_distinct_full_paths_publish_both_platforms(self):
+    def test_distinct_full_paths_publish(self):
         payload = library_zip([("libs/", b""), ("libs/libc.prx", b"first"), ("libs/extra/libc.prx", b"second")])
-        self.publish(payload, payload)
+        self.publish(payload)
         manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
         self.assertEqual(manifest["tag"], "v1")
-        self.assertEqual(set(manifest["platforms"]), {"windows", "linux"})
+        self.assertEqual(set(manifest["platforms"]), {"linux"})
         for platform, asset in manifest["platforms"].items():
             digest = hashlib.sha256(payload).hexdigest()
             self.assertEqual(asset, {"path": f"libraries/{platform}-{digest}.zip", "size": len(payload),
@@ -273,13 +243,12 @@ class LibraryPublicationTests(unittest.TestCase):
 
 
     def test_browser_incompatible_compression_and_special_files_preserve_old_release(self):
-        valid = library_zip([("libs/libc.prx", b"valid")])
         for compression in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
             data = io.BytesIO()
             with zipfile.ZipFile(data, "w", compression=compression) as archive:
                 archive.writestr("libs/libc.prx", b"content")
             with self.subTest(compression=compression), self.assertRaisesRegex(ValueError, "compression"):
-                self.publish(data.getvalue(), valid)
+                self.publish(data.getvalue())
             self.assertEqual(self.manifest.read_bytes(), self.previous)
             self.assertEqual(list(self.libraries.iterdir()), [self.existing])
         for mode in (0o010644, 0o020644, 0o060644, 0o120777, 0o140644):
@@ -287,13 +256,13 @@ class LibraryPublicationTests(unittest.TestCase):
             entry.create_system = 3
             entry.external_attr = mode << 16
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "special files"):
-                self.publish(library_zip([(entry, b"content")]), valid)
+                self.publish(library_zip([(entry, b"content")]))
             self.assertEqual(self.manifest.read_bytes(), self.previous)
         for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             data = io.BytesIO()
             with zipfile.ZipFile(data, "w", compression=compression) as archive:
                 archive.writestr("libs/libc.prx", b"valid")
-            self.publish(data.getvalue(), data.getvalue())
+            self.publish(data.getvalue())
             self.assertEqual(json.loads(self.manifest.read_text(encoding="utf-8"))["tag"], "v1")
 
 
@@ -388,8 +357,8 @@ class ReleaseMetadataTests(unittest.TestCase):
                     self.assertEqual(list(web.iterdir()), [preserved])
 
     def test_selected_asset_metadata_is_checked_before_any_download(self):
-        def asset(platform):
-            return {"name": f"prx-{platform}-v1.zip", "size": 10, "browser_download_url": "https://example.invalid/asset", "digest": "sha256:" + "0" * 64}
+        def asset():
+            return {"name": "prx-linux-v1.zip", "size": 10, "browser_download_url": "https://example.invalid/asset", "digest": "sha256:" + "0" * 64}
         changes = [("size", x) for x in (True, 0, -1, 1.5, "10", 512*1024*1024+1)]
         changes += [("browser_download_url", x) for x in (None, "", 1)]
         changes += [("digest", x) for x in (None, "", "sha256:" + "A" * 64, "md5:" + "0" * 32, False, 1, [])]
@@ -399,9 +368,9 @@ class ReleaseMetadataTests(unittest.TestCase):
             existing.write_bytes(b"previous manifest")
             for field, value in changes:
                 with self.subTest(field=field, value=value):
-                    windows, linux = asset("windows"), asset("linux")
+                    linux = asset()
                     linux[field] = value
-                    release = {"tag_name": "v1", "html_url": "https://example.invalid/v1", "assets": [windows, linux]}
+                    release = {"tag_name": "v1", "html_url": "https://example.invalid/v1", "assets": [linux]}
                     with patch.object(build_web, "request", side_effect=AssertionError("download occurred before preflight")):
                         with self.assertRaisesRegex(ValueError, "release asset"):
                             build_web.publish_libraries(root, release)
@@ -444,8 +413,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         release = {"tag_name": "v1", "html_url": "https://example.invalid/v1", "assets": [
             {"name": "web-v1.zip", "size": len(data), "browser_download_url": "https://example.invalid/web",
              "digest": "sha256:" + hashlib.sha256(data).hexdigest()},
-            *({"name": f"prx-{platform}-v1.zip", "size": 10, "browser_download_url": "https://example.invalid/prx", "digest": "sha256:" + "0" * 64}
-              for platform in ("windows", "linux"))]}
+            {"name": "prx-linux-v1.zip", "size": 10, "browser_download_url": "https://example.invalid/prx", "digest": "sha256:" + "0" * 64}]}
         responses = [io.BytesIO(json.dumps(release).encode()), io.BytesIO(data)]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -617,7 +585,6 @@ class WebReleaseValidationTests(unittest.TestCase):
     def publish(self, web_archive, tag="v0.1.3"):
         responses = {
             f"https://example.invalid/web-{tag}.zip": web_archive,
-            f"https://example.invalid/windows-{tag}.zip": self.prx,
             f"https://example.invalid/linux-{tag}.zip": self.prx,
         }
         release = {
@@ -627,9 +594,6 @@ class WebReleaseValidationTests(unittest.TestCase):
                 {"name": f"web-{tag}.zip", "size": len(web_archive),
                  "digest": "sha256:" + hashlib.sha256(web_archive).hexdigest(),
                  "browser_download_url": f"https://example.invalid/web-{tag}.zip"},
-                {"name": f"prx-windows-{tag}.zip", "size": len(self.prx),
-                 "digest": "sha256:" + hashlib.sha256(self.prx).hexdigest(),
-                 "browser_download_url": f"https://example.invalid/windows-{tag}.zip"},
                 {"name": f"prx-linux-{tag}.zip", "size": len(self.prx),
                  "digest": "sha256:" + hashlib.sha256(self.prx).hexdigest(),
                  "browser_download_url": f"https://example.invalid/linux-{tag}.zip"},
@@ -681,7 +645,6 @@ class WebReleaseValidationTests(unittest.TestCase):
         archive = library_zip(entries)
         responses = {
             "https://example.invalid/web-v0.1.3.zip": archive,
-            "https://example.invalid/windows-v0.1.3.zip": self.prx,
             "https://example.invalid/linux-v0.1.3.zip": self.prx,
         }
         release = {
@@ -691,9 +654,6 @@ class WebReleaseValidationTests(unittest.TestCase):
                 {"name": "web-v0.1.3.zip", "size": len(archive),
                  "digest": "sha256:" + hashlib.sha256(archive).hexdigest(),
                  "browser_download_url": "https://example.invalid/web-v0.1.3.zip"},
-                {"name": "prx-windows-v0.1.3.zip", "size": len(self.prx),
-                 "digest": "sha256:" + hashlib.sha256(self.prx).hexdigest(),
-                 "browser_download_url": "https://example.invalid/windows-v0.1.3.zip"},
                 {"name": "prx-linux-v0.1.3.zip", "size": len(self.prx),
                  "digest": "sha256:" + hashlib.sha256(self.prx).hexdigest(),
                  "browser_download_url": "https://example.invalid/linux-v0.1.3.zip"},
@@ -718,7 +678,6 @@ class WebReleaseValidationTests(unittest.TestCase):
         archive = library_zip(entries)
         responses = {
             "https://example.invalid/web-v0.1.3.zip": archive,
-            "https://example.invalid/windows-v0.1.3.zip": self.prx,
             "https://example.invalid/linux-v0.1.3.zip": self.prx,
         }
         release = {
@@ -728,9 +687,6 @@ class WebReleaseValidationTests(unittest.TestCase):
                 {"name": "web-v0.1.3.zip", "size": len(archive),
                  "digest": "sha256:" + hashlib.sha256(archive).hexdigest(),
                  "browser_download_url": "https://example.invalid/web-v0.1.3.zip"},
-                {"name": "prx-windows-v0.1.3.zip", "size": len(self.prx),
-                 "digest": "sha256:" + hashlib.sha256(self.prx).hexdigest(),
-                 "browser_download_url": "https://example.invalid/windows-v0.1.3.zip"},
                 {"name": "prx-linux-v0.1.3.zip", "size": len(self.prx),
                  "digest": "sha256:" + hashlib.sha256(self.prx).hexdigest(),
                  "browser_download_url": "https://example.invalid/linux-v0.1.3.zip"},

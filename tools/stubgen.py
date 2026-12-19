@@ -4,7 +4,6 @@ import errno
 import os
 import re
 import shutil
-import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -206,7 +205,7 @@ def resolved_path(path):
     for _ in range(40):
         if not path.is_symlink():
             break
-        target = Path(link_target(os.readlink(path)))
+        target = Path(os.readlink(path))
         path = target if target.is_absolute() else path.parent / target
     if path.is_symlink():
         raise OSError(errno.ELOOP, LOOP_MESSAGE, str(original))
@@ -214,16 +213,6 @@ def resolved_path(path):
         return path.resolve()
     except RuntimeError as error:
         raise OSError(errno.ELOOP, LOOP_MESSAGE, str(original)) from error
-
-
-def link_target(text):
-    if os.name != "nt":
-        return text
-    if text.startswith("\\\\?\\UNC\\"):
-        return "\\\\" + text[8:]
-    if text.startswith("\\\\?\\"):
-        return text[4:]
-    return text
 
 
 def same_file(left, right):
@@ -257,10 +246,6 @@ def write_outputs(outputs):
                 temporary.chmod(path.stat().st_mode & 0o7777)
             else:
                 temporary.chmod(0o666 & ~umask)
-        if os.name == "nt":
-            for _, path in staged:
-                if path.exists() and path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-                    raise PermissionError(f"Output is read-only: {path}")
         if len(staged) > 1:
             for _, path in staged:
                 backup = None

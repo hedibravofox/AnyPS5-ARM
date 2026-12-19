@@ -192,7 +192,7 @@ def save_cache(path, signature, commits):
             temporary = Path(output.name)
             json.dump({"schema_version": 2, "rules": signature, "commits": commits}, output, sort_keys=True)
             output.write("\n")
-        if os.name != "nt" and target.exists():
+        if target.exists():
             temporary.chmod(stat.S_IMODE(target.stat().st_mode))
         os.replace(temporary, target)
     finally:

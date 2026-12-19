@@ -12,11 +12,10 @@ export function memoryEstimate(archiveBytes, selectedBytes, libraryBytes, entrie
   return safeSize(Math.ceil(archiveBytes * 1.02) + selectedBytes * 4 + libraryBytes + entries * 1024 + 8 * 1024 * 1024, locale);
 }
 
-export function batchMemoryEstimate(summaries, target, libraryBytes, locale = "en") {
-  if (target !== "linux" && target !== "windows") throw new Error(translate(locale, "unsupportedTarget", { target }));
+export function batchMemoryEstimate(summaries, libraryBytes, locale = "en") {
   return summaries.reduce((total, summary) => safeSize(total + memoryEstimate(
     summary.totalBytes,
-    target === "windows" ? summary.windowsSelectedBytes : summary.selectedBytes,
+    summary.selectedBytes,
     libraryBytes,
     summary.files,
     locale

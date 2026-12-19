@@ -302,10 +302,6 @@ class RegistrationTests(unittest.TestCase):
                 os.symlink("first", build / "second", target_is_directory=True)
             except NotImplementedError as error:
                 self.skipTest(f"symbolic links are unavailable: {error}")
-            except OSError as error:
-                if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-                    self.skipTest(f"symbolic link privilege is unavailable: {error}")
-                raise
             (build / "CTestTestfile.cmake").write_text('subdirs("nested" "first")\n', encoding="utf-8")
             (build / "nested/CTestTestfile.cmake").write_text(
                 'add_test(bounds "/build/tests/buffer_bounds_tests")\n', encoding="utf-8")
@@ -543,7 +539,7 @@ class RegistrationTests(unittest.TestCase):
     def test_ninja_output_encoding_with_a_cp1252_default(self):
         program = shutil.which("ninja")
         actual_run = check_test_registration.subprocess.run
-        for encoding in (("utf-8", "mbcs") if sys.platform == "win32" else ("utf-8",)):
+        for encoding in ("utf-8",):
             with self.subTest(encoding=encoding), tempfile.TemporaryDirectory() as directory:
                 build = Path(directory)
                 name = "caf\u00e9_tests".encode(encoding, errors="ignore").decode(encoding)
@@ -554,24 +550,11 @@ class RegistrationTests(unittest.TestCase):
                     f"build tests/{name}: CXX_EXECUTABLE_LINKER\n", encoding=encoding)
 
                 def run(command, **kwargs):
-                    if command[-1] == "wincodepage":
-                        return SimpleNamespace(stdout="Build file encoding: " + ("ANSI" if encoding == "mbcs" else "UTF-8"))
                     kwargs.setdefault("encoding", "cp1252")
                     return actual_run(command, **kwargs)
 
                 with patch.object(check_test_registration.subprocess, "run", side_effect=run):
                     self.assertEqual(check_test_registration.built(build), {name})
-
-    def test_unknown_windows_ninja_encoding_is_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            build = Path(directory)
-            (build / "CMakeCache.txt").write_text(
-                "CMAKE_MAKE_PROGRAM:FILEPATH=/configured/ninja\nCMAKE_GENERATOR:INTERNAL=Ninja\n", encoding="utf-8")
-            with patch.object(check_test_registration.sys, "platform", "win32"), patch.object(
-                    check_test_registration.subprocess, "run", return_value=SimpleNamespace(stdout="unknown")) as run:
-                with self.assertRaisesRegex(ValueError, "unsupported Ninja build-file encoding"):
-                    check_test_registration.built(build)
-                run.assert_called_once()
 
     def run_tool(self, build):
         return subprocess.run([sys.executable, "-I", str(Path(check_test_registration.__file__)), str(build)],

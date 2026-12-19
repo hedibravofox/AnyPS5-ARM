@@ -70,10 +70,6 @@ def clean_environment(base_env, extra_env, trace_dir, window_kind, window):
             if instrumentation_name(name) or name.upper() == "APS5_PAD_RECORD":
                 removed.add(name)
                 continue
-            if os.name == "nt":
-                for previous in list(child):
-                    if previous.upper() == name.upper():
-                        del child[previous]
             child[name] = value
     child["APS5_TRACE_" + window_kind.upper()] = f"{start}:{length}"
     child["APS5_TRACE_DIR"] = str(Path(trace_dir).resolve())

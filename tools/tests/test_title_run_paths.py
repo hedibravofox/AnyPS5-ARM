@@ -37,30 +37,15 @@ def load_tool():
     return TOOL
 
 
-def is_app_execution_alias(program):
-    return getattr(os.lstat(program), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_APPEXECLINK", None)
-
-
-def launcher_interpreter():
-    launcher = shutil.which("py")
-    if launcher is None:
-        return None
-    result = subprocess.run([launcher, "-X", "utf8", "-c", "import sys; print(sys.executable)"], capture_output=True, encoding="utf-8", timeout=30)
-    return result.stdout.strip() if result.returncode == 0 else None
-
-
 def copyable_executable():
-    for program in (getattr(sys, "_base_executable", sys.executable), launcher_interpreter()):
-        if program and Path(program).is_file() and not is_app_execution_alias(program):
-            return program
+    program = getattr(sys, "_base_executable", sys.executable)
+    if program and Path(program).is_file():
+        return program
     return None
 
 
 def copy_executable(program, target):
     shutil.copy2(program, target)
-    for pattern in ("python*.dll", "vcruntime*.dll"):
-        for library in Path(program).parent.glob(pattern):
-            shutil.copy2(library, target.parent / library.name)
 
 
 def frozen_datetime(instant):
@@ -80,8 +65,7 @@ def snapshot(root):
         path, name = pending.pop()
         details = path.lstat()
         mode = stat.S_IMODE(details.st_mode)
-        reparse = os.name == "nt" and getattr(details, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        if path.is_symlink() or reparse:
+        if path.is_symlink():
             found[name] = ("link", mode, os.readlink(path))
         elif path.is_dir():
             found[name] = ("directory", mode)
@@ -190,8 +174,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     def fake_relinker(self):
         program = copyable_executable()
         if program is None:
-            self.skipTest("no interpreter to copy as the relinker: sys.executable is an App Execution Alias and py is unavailable")
-        target = self.build / "core/relinker" / ("relinker.exe" if os.name == "nt" else "relinker")
+            self.skipTest("no interpreter to copy as the relinker")
+        target = self.build / "core/relinker" / "relinker"
         target.parent.mkdir(parents=True)
         copy_executable(program, target)
         self.build_from_source()
@@ -325,33 +309,6 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         report = json.loads((reports[0] / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(report["titles"][TITLE]["runs"][0]["outcome"], "relink-failed")
 
-    @unittest.skipUnless(os.name == "nt", "junctions are Windows-only")
-    def test_asset_directory_junction_target_is_protected(self):
-        package = self.package(self.root / "games" / TITLE)
-        target = self.stale_work() / "original assets \u00e9\u754c"
-        target.mkdir()
-        (target / "asset.bin").write_bytes(b"original junction-backed title assets")
-        junction = package / "assets-junction"
-        environment = dict(os.environ, TARGET=str(target), LINK=str(junction))
-        try:
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-                                     "New-Item -ItemType Junction -Path $env:LINK -Value $env:TARGET"],
-                                    env=environment, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                    timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.SubprocessError) as error:
-            self.skipTest(f"powershell unavailable: {error}")
-        if result.returncode != 0 or not junction.is_dir():
-            self.skipTest(f"junction creation unavailable: {result.stderr.strip()}")
-
-        def remove_junction():
-            if junction.is_dir():
-                junction.rmdir()
-
-        self.addCleanup(remove_junction)
-        self.assertEqual(getattr(junction.lstat(), "st_reparse_tag", 0), 0xa0000003)
-        self.assertFalse(junction.is_symlink())
-        self.refuse()
-
     def test_titles_configuration_is_below_work_directory(self):
         self.package(self.root / "games" / TITLE)
         self.titles = self.stale_work() / "titles.json"
@@ -439,8 +396,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         self.package(self.root / "games" / TITLE)
         target = self.stale_work() / "original-relinker"
         target.write_bytes(b"original converter executable")
-        name = "relinker.exe" if os.name == "nt" else "relinker"
-        self.symlink(target, self.build / "core/relinker" / name)
+        self.symlink(target, self.build / "core/relinker" / "relinker")
         self.refuse()
 
     def test_build_library_alias_target_is_protected(self):

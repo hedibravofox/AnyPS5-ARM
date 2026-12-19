@@ -1,5 +1,4 @@
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -157,8 +156,7 @@ class CheckCompileModeTests(unittest.TestCase):
     def run_tool(self, root, build, source, arguments, field):
         if not (root / ".git").exists():
             subprocess.run(["git", "init", "-q", str(root)], capture_output=True, check=True)
-        command = (subprocess.list2cmdline(arguments) if os.name == "nt" else
-                   " ".join(shlex.quote(value) for value in arguments))
+        command = " ".join(shlex.quote(value) for value in arguments)
         entry = {"directory": str(build), "file": str(source),
                  field: arguments if field == "arguments" else command}
         (build / "compile_commands.json").write_text(json.dumps([entry]), encoding="utf-8")

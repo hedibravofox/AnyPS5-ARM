@@ -219,6 +219,85 @@ void CheckVulkanOnMetalInstance(const AgcDriver::Metal::MetalDevice& metal) {
     destroyInstance(instance, nullptr);
 }
 
+void CheckDestroyAfterFailedEncode() {
+    const auto getInstanceProc = AgcDriver::Metal::VulkanOnMetalInstanceProcAddr();
+    const auto function = [&](const char* name) { return getInstanceProc(VK_NULL_HANDLE, name); };
+    const auto createInstance = reinterpret_cast<PFN_vkCreateInstance>(function("vkCreateInstance"));
+    const auto destroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(function("vkDestroyInstance"));
+    const auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(function("vkEnumeratePhysicalDevices"));
+    const auto createDevice = reinterpret_cast<PFN_vkCreateDevice>(function("vkCreateDevice"));
+    const auto destroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(function("vkDestroyDevice"));
+    const auto getQueue = reinterpret_cast<PFN_vkGetDeviceQueue>(function("vkGetDeviceQueue"));
+    const auto createSemaphore = reinterpret_cast<PFN_vkCreateSemaphore>(function("vkCreateSemaphore"));
+    const auto destroySemaphore = reinterpret_cast<PFN_vkDestroySemaphore>(function("vkDestroySemaphore"));
+    const auto submit = reinterpret_cast<PFN_vkQueueSubmit>(function("vkQueueSubmit"));
+    const auto waitIdle = reinterpret_cast<PFN_vkDeviceWaitIdle>(function("vkDeviceWaitIdle"));
+    Expect(createInstance != nullptr && destroyInstance != nullptr && enumerate != nullptr && createDevice != nullptr && destroyDevice != nullptr && getQueue != nullptr && createSemaphore != nullptr && destroySemaphore != nullptr && submit != nullptr && waitIdle != nullptr, "a device entry point is missing");
+    VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    application.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    create.pApplicationInfo = &application;
+    VkInstance instance = VK_NULL_HANDLE;
+    Expect(createInstance(&create, nullptr, &instance) == VK_SUCCESS, "vkCreateInstance failed");
+    std::uint32_t count = 1;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    Expect(enumerate(instance, &count, &physical) >= VK_SUCCESS && count == 1, "no physical device");
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &priority;
+    VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    deviceInfo.queueCreateInfoCount = 1;
+    deviceInfo.pQueueCreateInfos = &queueInfo;
+    VkDevice device = VK_NULL_HANDLE;
+    Expect(createDevice(physical, &deviceInfo, nullptr, &device) == VK_SUCCESS, "vkCreateDevice failed");
+    VkQueue queue = VK_NULL_HANDLE;
+    getQueue(device, 0, 0, &queue);
+    Expect(queue != VK_NULL_HANDLE, "no queue");
+    VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    semaphoreInfo.pNext = &type;
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    Expect(createSemaphore(device, &semaphoreInfo, nullptr, &semaphore) == VK_SUCCESS, "vkCreateSemaphore failed");
+    const std::uint64_t value = 1;
+    const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkTimelineSemaphoreSubmitInfo waitValues{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    waitValues.waitSemaphoreValueCount = 1;
+    waitValues.pWaitSemaphoreValues = &value;
+    VkSubmitInfo waiting{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    waiting.pNext = &waitValues;
+    waiting.waitSemaphoreCount = 1;
+    waiting.pWaitSemaphores = &semaphore;
+    waiting.pWaitDstStageMask = &stage;
+    VkTimelineSemaphoreSubmitInfo signalValues{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    signalValues.signalSemaphoreValueCount = 1;
+    signalValues.pSignalSemaphoreValues = &value;
+    VkSubmitInfo signaling{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    signaling.pNext = &signalValues;
+    signaling.signalSemaphoreCount = 1;
+    signaling.pSignalSemaphores = &semaphore;
+    std::string thrown;
+    try {
+        Expect(submit(queue, 1, &waiting, VK_NULL_HANDLE) == VK_SUCCESS, "the waiting submission was not accepted");
+        static_cast<void>(submit(queue, 1, &signaling, VK_NULL_HANDLE));
+        static_cast<void>(waitIdle(device));
+        static_cast<void>(waitIdle(device));
+    } catch (const AgcDriver::Metal::MetalUnsupported& error) {
+        thrown = error.what();
+    }
+    Expect(thrown.find("a later submission signals") != std::string::npos, "a submission the backend cannot encode was not refused: " + thrown);
+    bool destroyed = false;
+    try {
+        destroySemaphore(device, semaphore, nullptr);
+        destroyDevice(device, nullptr);
+        destroyed = true;
+    } catch (const std::exception&) {
+    }
+    Expect(destroyed, "destroying a device after a failed submission threw the failure again");
+    destroyInstance(instance, nullptr);
+}
+
 bool CompareWithVulkan(const Programs& programs, const std::vector<std::byte>& metal) {
     std::unique_ptr<AgcDriver::VulkanDevice> device;
     try {
@@ -295,6 +374,7 @@ int main(int argc, char** argv) {
         CheckBatchedDraws(*device, programs, indexed);
         CheckRefusal(*device, programs);
         CheckVulkanOnMetalInstance(*device);
+        CheckDestroyAfterFailedEncode();
         const bool compared = CompareWithVulkan(programs, indexed);
         std::printf("metal triangle tests passed on %s%s\n", device->DeviceName().c_str(), compared ? ", identical to Vulkan" : "");
         return 0;

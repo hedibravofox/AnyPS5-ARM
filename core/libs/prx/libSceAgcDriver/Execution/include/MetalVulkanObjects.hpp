@@ -382,7 +382,7 @@ void RegisterSubmitFunctions(const Register& use);
 void RegisterPipelineFunctions(const Register& use);
 void RegisterCommandFunctions(const Register& use);
 id<MTLLibrary> CompileLibrary(Device& device, const std::string& source);
-VkResult WaitQueueIdle(Queue& queue);
+VkResult SettleQueue(Queue& queue);
 void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, std::uint32_t* sizes, const VkWriteDescriptorSet& write);
 
 }

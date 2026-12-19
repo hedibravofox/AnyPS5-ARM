@@ -1,3 +1,6 @@
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#endif
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ThreadPriority.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
@@ -125,6 +128,14 @@ extern "C" void AgcDriverLockVulkanLoader_nid_postfix() {
 
 extern "C" void AgcDriverUnlockVulkanLoader_nid_postfix() {
     VulkanLoaderMutex().unlock();
+}
+
+extern "C" bool AgcDriverMetalBackend_nid_postfix() {
+#ifdef __APPLE__
+    return AgcDriver::Metal::VulkanOnMetalSelected();
+#else
+    return false;
+#endif
 }
 
 extern "C" void AgcDriverShutdown_nid_postfix() {

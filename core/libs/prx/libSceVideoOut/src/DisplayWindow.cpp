@@ -10,7 +10,6 @@
 #include "SDL_vulkan.h"
 #ifdef __APPLE__
 #include "SDL_metal.h"
-#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #endif
 #include <chrono>
 #include <cstdio>
@@ -121,7 +120,7 @@ void DisplayWindow::create(std::uint32_t sourceWidth, std::uint32_t sourceHeight
     const auto fullscreenFlag = fullscreenMode == HostFullscreenMode::Borderless ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0u;
     auto vulkanFlag = static_cast<Uint32>(SDL_WINDOW_VULKAN);
 #ifdef __APPLE__
-    if (AgcDriver::Metal::VulkanOnMetalSelected()) vulkanFlag = static_cast<Uint32>(SDL_WINDOW_METAL);
+    if (AgcDriverMetalBackend_nid_postfix()) vulkanFlag = static_cast<Uint32>(SDL_WINDOW_METAL);
 #endif
 #ifdef __linux__
     if (std::getenv("ANYPS5_HEADLESS") != nullptr) vulkanFlag = 0;

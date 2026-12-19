@@ -21,7 +21,6 @@
 #include "SDL_vulkan.h"
 #ifdef __APPLE__
 #include "SDL_metal.h"
-#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include <unordered_map>
 #endif
 #ifdef __APPLE__
@@ -180,7 +179,7 @@ void headlessDrawableSize(void* context, std::uint32_t* width, std::uint32_t* he
 
 std::vector<const char*> windowExtensions(SDL_Window* window) {
 #ifdef __APPLE__
-    if (AgcDriver::Metal::VulkanOnMetalSelected()) return {"VK_KHR_surface", "VK_EXT_metal_surface"};
+    if (AgcDriverMetalBackend_nid_postfix()) return {"VK_KHR_surface", "VK_EXT_metal_surface"};
 #endif
     return OnMainThread([&] {
         unsigned extensionCount = 0;

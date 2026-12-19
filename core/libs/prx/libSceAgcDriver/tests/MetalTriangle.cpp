@@ -182,7 +182,7 @@ void CheckVulkanOnMetalInstance(const AgcDriver::Metal::MetalDevice& metal) {
     application.apiVersion = VK_API_VERSION_1_1;
     VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     create.pApplicationInfo = &application;
-    const char* unknown = "VK_KHR_surface";
+    const char* unknown = "VK_KHR_display";
     create.enabledExtensionCount = 1;
     create.ppEnabledExtensionNames = &unknown;
     VkInstance instance = VK_NULL_HANDLE;
@@ -207,13 +207,13 @@ void CheckVulkanOnMetalInstance(const AgcDriver::Metal::MetalDevice& metal) {
         found = found || metal.DeviceName() == described.deviceName;
     }
     Expect(found, "no physical device is the Metal device");
-    const auto draw = reinterpret_cast<PFN_vkCmdDraw>(function("vkCmdDraw"));
-    Expect(draw != nullptr, "vkCmdDraw does not resolve");
+    const auto beginQuery = reinterpret_cast<PFN_vkCmdBeginQuery>(function("vkCmdBeginQuery"));
+    Expect(beginQuery != nullptr, "vkCmdBeginQuery does not resolve");
     bool refused = false;
     try {
-        draw(VK_NULL_HANDLE, 3, 1, 0, 0);
+        beginQuery(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0);
     } catch (const AgcDriver::Metal::MetalUnsupported& error) {
-        refused = std::string(error.what()).find("vkCmdDraw") != std::string::npos;
+        refused = std::string(error.what()).find("vkCmdBeginQuery") != std::string::npos;
     }
     Expect(refused, "an unimplemented entry point did not throw naming itself");
     destroyInstance(instance, nullptr);
@@ -243,13 +243,28 @@ bool CompareWithVulkan(const Programs& programs, const std::vector<std::byte>& m
 }
 
 std::string DriverOnMetal() {
+    std::vector<std::byte> reference;
+    {
+        AgcDriver::Metal::MetalDevice metal;
+        reference = DrawOnMetal(metal, Programs{}, IndexedDraw());
+    }
     setenv("ANYPS5_GPU_BACKEND", "metal", 1);
     std::string reached;
     try {
         AgcDriver::VulkanDevice device;
         reached = "the driver's device constructor completed on Metal";
+        Clear();
+        const Programs programs;
+        const auto shaders = programs.Shaders();
+        device.Draw(TriangleState(), IndexedDraw(), shaders);
+        device.WaitIdle();
+        std::size_t different = 0;
+        for (std::size_t i = 0; i < Pixels.size(); ++i) {
+            if (Pixels[i] != reference[i]) ++different;
+        }
+        reached += different == 0 ? "; its triangle draw is identical to the direct Metal draw" : "; its triangle draw differs in " + std::to_string(different) + " bytes";
     } catch (const AgcDriver::Metal::MetalUnsupported& error) {
-        reached = std::string("the driver's device constructor stopped: ") + error.what();
+        reached += std::string(reached.empty() ? "the driver's device constructor stopped: " : "; then stopped: ") + error.what();
     }
     unsetenv("ANYPS5_GPU_BACKEND");
     return reached;

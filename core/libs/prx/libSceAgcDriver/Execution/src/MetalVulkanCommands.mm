@@ -1713,6 +1713,7 @@ void VKAPI_CALL CmdBlitImage(VkCommandBuffer buffer, VkImage source, VkImageLayo
             pass.colorAttachments[0].storeAction = MTLStoreActionStore;
             pass.renderTargetWidth = blit.width;
             pass.renderTargetHeight = blit.height;
+            encoding.NoteWrites();
             id<MTLRenderCommandEncoder> render = [encoding.commands renderCommandEncoderWithDescriptor:pass];
             [render waitForFence:encoding.device->order beforeStages:MTLRenderStageVertex];
             [render setRenderPipelineState:pipeline];
@@ -1833,18 +1834,18 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
         }
         encoding.End();
         uploads.insert(uploads.end(), encoding.transient.begin(), encoding.transient.end());
-        for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) {
-            auto& semaphore = *As<Semaphore>(submit.pSignalSemaphores[s]);
-            const auto value = semaphore.timeline ? timeline->pSignalSemaphoreValues[s] : ++semaphore.binaryValue;
-            [commands encodeSignalEvent:semaphore.event value:value];
-            submission.signals.push_back({&semaphore, value});
-        }
         if (encoding.wrote) {
             const auto end = host.NextEnd(device.metal);
             if (end.event == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
             [commands encodeSignalEvent:end.event value:end.value];
             written.push_back(end);
             submission.written = end;
+        }
+        for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) {
+            auto& semaphore = *As<Semaphore>(submit.pSignalSemaphores[s]);
+            const auto value = semaphore.timeline ? timeline->pSignalSemaphoreValues[s] : ++semaphore.binaryValue;
+            [commands encodeSignalEvent:semaphore.event value:value];
+            submission.signals.push_back({&semaphore, value});
         }
         if (!uploads.empty()) {
             [commands addCompletedHandler:^(id<MTLCommandBuffer>) {

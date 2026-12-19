@@ -337,6 +337,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         controlRequest.tessellation = TessellationRole::Control;
         controlRequest.inputs = vertexInterface;
         controlRequest.outputs = controlInterface;
+        std::erase_if(controlRequest.outputs, [](const InterfaceVariable& variable) { return variable.patch; });
         controlRequest.modes = modes;
         MTLComputePipelineDescriptor* control = [MTLComputePipelineDescriptor new];
         control.computeFunction = TranslatedFunction(device, controlRequest, nullptr);
@@ -474,8 +475,15 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         pipeline->depthStencil.pNext = nullptr;
     }
     NSError* error = nil;
-    pipeline->render = [device.metal newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    MTLRenderPipelineReflection* reflection = nil;
+    pipeline->render = tessellated ? [device.metal newRenderPipelineStateWithDescriptor:descriptor options:MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo reflection:&reflection error:&error] : [device.metal newRenderPipelineStateWithDescriptor:descriptor error:&error];
     if (pipeline->render == nil) throw std::runtime_error(std::string("Metal backend: render pipeline creation failed: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    if (tessellated) {
+        const auto pointBytes = BufferBytes(reflection.vertexBindings, TessellationInputBufferIndex);
+        const auto patchBytes = BufferBytes(reflection.vertexBindings, TessellationPatchInputBufferIndex);
+        if (pointBytes != 0 && pointBytes != pipeline->controlStride) throw MetalUnsupported("Metal backend: the tessellation control outputs and evaluation inputs have different layouts (" + std::to_string(pipeline->controlStride) + " and " + std::to_string(pointBytes) + " bytes per control point)");
+        if (patchBytes != 0 && patchBytes != pipeline->patchStride) throw MetalUnsupported("Metal backend: the tessellation patch outputs and evaluation patch inputs have different layouts (" + std::to_string(pipeline->patchStride) + " and " + std::to_string(patchBytes) + " bytes per patch)");
+    }
     return pipeline;
 }
 

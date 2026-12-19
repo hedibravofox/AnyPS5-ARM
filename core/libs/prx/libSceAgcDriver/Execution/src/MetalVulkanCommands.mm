@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 
 namespace AgcDriver::Metal {
@@ -1755,7 +1756,24 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             [last addCompletedHandler:^(id<MTLCommandBuffer>) { SignalFence(signaled); }];
         }
     }
-    for (id<MTLCommandBuffer> commands : pending) [commands commit];
+    for (id<MTLCommandBuffer> commands : pending) {
+        std::shared_ptr<Queue::Flight> flight = owner.flight;
+        {
+            std::lock_guard lock(flight->mutex);
+            ++flight->count;
+        }
+        [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            if (done.status == MTLCommandBufferStatusError && !flight->lost.exchange(true)) {
+                std::fprintf(stderr, "[metal] a command buffer failed and the device is lost: %s\n", done.error.localizedDescription.UTF8String ? done.error.localizedDescription.UTF8String : "no description");
+            }
+            {
+                std::lock_guard lock(flight->mutex);
+                --flight->count;
+            }
+            flight->landed.notify_all();
+        }];
+        [commands commit];
+    }
     if (last != nil) owner.last = last;
     return VK_SUCCESS;
 }
@@ -1768,7 +1786,12 @@ VkResult WaitIdle(Queue& queue) {
     }
     if (last == nil) return VK_SUCCESS;
     [last waitUntilCompleted];
-    return last.status == MTLCommandBufferStatusError ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+    {
+        auto& flight = *queue.flight;
+        std::unique_lock lock(flight.mutex);
+        flight.landed.wait(lock, [&] { return flight.count == 0; });
+    }
+    return last.status == MTLCommandBufferStatusError || queue.flight->lost.load() ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
 }
 
 VkResult VKAPI_CALL QueueWaitIdle(VkQueue queue) {
@@ -1835,6 +1858,10 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(&QueueSubmit));
     use("vkQueueWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&QueueWaitIdle));
     use("vkDeviceWaitIdle", reinterpret_cast<PFN_vkVoidFunction>(&DeviceWaitIdle));
+}
+
+VkResult WaitQueueIdle(Queue& queue) {
+    return WaitIdle(queue);
 }
 
 }

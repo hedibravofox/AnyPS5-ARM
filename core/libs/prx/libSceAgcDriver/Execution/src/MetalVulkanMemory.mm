@@ -226,7 +226,8 @@ VkResult VKAPI_CALL SignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info)
     return VK_SUCCESS;
 }
 
-VkResult VKAPI_CALL WaitSemaphores(VkDevice, const VkSemaphoreWaitInfo* info, std::uint64_t timeout) {
+VkResult VKAPI_CALL WaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo* info, std::uint64_t timeout) {
+    const auto& lost = As<Device>(device)->queue->flight->lost;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(std::min<std::uint64_t>(timeout, 1ull << 62u));
     const bool any = (info->flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
     for (;;) {
@@ -235,6 +236,7 @@ VkResult VKAPI_CALL WaitSemaphores(VkDevice, const VkSemaphoreWaitInfo* info, st
             reached += As<Semaphore>(info->pSemaphores[i])->event.signaledValue >= info->pValues[i] ? 1u : 0u;
         }
         if (reached == info->semaphoreCount || (any && reached != 0)) return VK_SUCCESS;
+        if (lost.load()) return VK_ERROR_DEVICE_LOST;
         if (timeout == 0 || std::chrono::steady_clock::now() >= deadline) return VK_TIMEOUT;
         for (std::uint32_t i = 0; i < info->semaphoreCount; ++i) {
             auto* semaphore = As<Semaphore>(info->pSemaphores[i]);

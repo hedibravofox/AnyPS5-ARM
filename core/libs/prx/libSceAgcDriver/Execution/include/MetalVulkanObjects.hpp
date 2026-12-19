@@ -6,6 +6,7 @@
 
 #import <Metal/Metal.h>
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -60,6 +61,13 @@ struct Queue {
     Device* device = nullptr;
     std::mutex mutex;
     id<MTLCommandBuffer> last = nil;
+    struct Flight {
+        std::mutex mutex;
+        std::condition_variable landed;
+        std::uint64_t count = 0;
+        std::atomic<bool> lost{false};
+    };
+    std::shared_ptr<Flight> flight = std::make_shared<Flight>();
 };
 
 struct DeviceMemory {
@@ -283,6 +291,7 @@ void RegisterSubmitFunctions(const Register& use);
 void RegisterPipelineFunctions(const Register& use);
 void RegisterCommandFunctions(const Register& use);
 id<MTLLibrary> CompileLibrary(Device& device, const std::string& source);
+VkResult WaitQueueIdle(Queue& queue);
 void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, std::uint32_t* sizes, const VkWriteDescriptorSet& write);
 
 }

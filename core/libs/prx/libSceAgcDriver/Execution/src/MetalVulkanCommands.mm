@@ -109,6 +109,16 @@ struct PassInfo {
     std::uint32_t height = 0;
 };
 
+id<MTLCommandBuffer> NewCommands(id<MTLCommandQueue> queue) {
+    static MTLCommandBufferDescriptor* const descriptor = [] {
+        MTLCommandBufferDescriptor* made = [MTLCommandBufferDescriptor new];
+        made.retainedReferences = NO;
+        if (std::getenv("APS5_METAL_ENCODER_ERRORS") != nullptr) made.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+        return made;
+    }();
+    return [queue commandBufferWithDescriptor:descriptor];
+}
+
 constexpr std::uint64_t ParkedCommandBuffers = 128;
 
 struct Encoding {
@@ -187,10 +197,7 @@ struct Encoding {
             const auto value = ++host->syncValue;
             [commands encodeSignalEvent:host->sync value:value];
             parts.push_back(commands);
-            MTLCommandBufferDescriptor* descriptor = [MTLCommandBufferDescriptor new];
-            descriptor.retainedReferences = NO;
-            descriptor.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
-            commands = [device->commands commandBufferWithDescriptor:descriptor];
+            commands = NewCommands(device->commands);
             [commands encodeWaitForEvent:host->sync value:value];
             ++host->splits;
             ++host->ordered;
@@ -1999,10 +2006,7 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto& submit = submits[i];
         const auto* timeline = FindIn<VkTimelineSemaphoreSubmitInfo>(submit.pNext, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
-        MTLCommandBufferDescriptor* descriptor = [MTLCommandBufferDescriptor new];
-        descriptor.retainedReferences = NO;
-        descriptor.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
-        id<MTLCommandBuffer> commands = [device.commands commandBufferWithDescriptor:descriptor];
+        id<MTLCommandBuffer> commands = NewCommands(device.commands);
         Submission submission;
         submission.commands = commands;
         for (std::uint32_t w = 0; w < submit.waitSemaphoreCount; ++w) {
@@ -2060,9 +2064,7 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             ++signaled->pending;
         }
         if (last == nil) {
-            MTLCommandBufferDescriptor* descriptor = [MTLCommandBufferDescriptor new];
-            descriptor.retainedReferences = NO;
-            last = [device.commands commandBufferWithDescriptor:descriptor];
+            last = NewCommands(device.commands);
             [last addCompletedHandler:^(id<MTLCommandBuffer>) { SignalFence(signaled); }];
             pending.push_back({last, {}, {}});
         } else {

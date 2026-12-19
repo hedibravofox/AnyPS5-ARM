@@ -31,7 +31,7 @@ void Require(bool condition, const char* message) {
 constexpr std::size_t Pages = 256;
 constexpr std::size_t DifferentPage = 37;
 
-constexpr int Attempts = 5;
+constexpr auto RetryFor = std::chrono::seconds(10);
 
 std::atomic<unsigned> resolves{0};
 std::atomic<unsigned> helperReads{0};
@@ -65,7 +65,8 @@ int HelpersReadTrappedPagesForTheGpuMutexHolder() {
     Require(GuestWriteWatch::GuestWriteWatchCovers_nid_postfix(begin, bytes), "the test range is not watched");
     std::vector<AgcDriver::Graphics::CompareSpan> spans;
     for (std::size_t index = 0; index < Pages; ++index) spans.push_back({base + index * page, copy.data() + index * page, page});
-    for (int attempt = 0; attempt < Attempts && helperReads.load(std::memory_order_acquire) == 0u; ++attempt) {
+    const auto retryUntil = std::chrono::steady_clock::now() + RetryFor;
+    while (helperReads.load(std::memory_order_acquire) == 0u && std::chrono::steady_clock::now() < retryUntil) {
         for (std::size_t index = 0; index < Pages; ++index) Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(begin + index * page, page), "a page of the test range was not trapped");
         std::vector<std::uint8_t> equal(Pages, 2u);
         std::atomic<bool> compared{false};
@@ -87,10 +88,7 @@ int HelpersReadTrappedPagesForTheGpuMutexHolder() {
     GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(base, bytes);
     ::munmap(base, bytes);
     Require(resolves.load(std::memory_order_acquire) == 0u, "a page the GPU mutex holder's compare read was resolved instead of read through the bypass");
-    if (helperReads.load(std::memory_order_acquire) == 0u) {
-        std::cout << "skipped, no compare helper read a trapped page in " << Attempts << " attempts\n";
-        return Skipped;
-    }
+    Require(helperReads.load(std::memory_order_acquire) != 0u, "no compare helper read a trapped page within 10 s");
     std::cout << "compare helpers read trap test passed (" << helperReads.load(std::memory_order_acquire) << " trapped pages read by helpers)\n";
     return 0;
 }

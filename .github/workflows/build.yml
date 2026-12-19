@@ -61,7 +61,7 @@ jobs:
       full: ${{ steps.gate.outputs.full }}
       relinker-hosts: ${{ steps.gate.outputs.relinker-hosts }}
     steps:
-      - uses: actions/github-script@v9
+      - uses: actions/github-script@v9.0.0
         id: gate
         env:
           PR_NUMBER: ${{ inputs.pr }}
@@ -294,7 +294,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
           persist-credentials: false
@@ -357,7 +357,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
           persist-credentials: false
@@ -412,7 +412,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.architectures == 'x86_64' && 15 || 5 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
           persist-credentials: false
@@ -462,7 +462,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.architectures == 'x86_64' && 15 || 5 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
           persist-credentials: false
@@ -514,7 +514,7 @@ jobs:
         shell: bash
         run: if [ -d .git ]; then find .git -name '*.lock' -type f -print -delete; fi
       - id: checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         continue-on-error: true
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
@@ -556,7 +556,7 @@ jobs:
         run: find "${GITHUB_WORKSPACE:?}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       - name: Check out again after a failed checkout
         if: ${{ steps.checkout.outcome == 'failure' }}
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
           persist-credentials: false
@@ -711,7 +711,7 @@ jobs:
         run: python3 tools/check_test_registration.py build
       - if: ${{ inputs.select }}
         id: test-graph-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v6.1.0
         with:
           path: test-graph.json
           key: test-graph-${{ runner.os }}-${{ needs.eligibility.outputs.sha }}
@@ -754,7 +754,7 @@ jobs:
         run: python3 tools/select_tests.py dump build test-graph.json
       - if: ${{ !cancelled() && github.event_name == 'push' && hashFiles('test-graph.json') != '' }}
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@v6.1.0
         with:
           path: test-graph.json
           key: test-graph-${{ runner.os }}-${{ github.sha }}
@@ -792,7 +792,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
           persist-credentials: false
@@ -836,7 +836,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.eligibility.outputs.sha }}
           persist-credentials: false

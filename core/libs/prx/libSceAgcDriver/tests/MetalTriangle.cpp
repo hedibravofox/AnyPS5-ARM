@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "Triangle_frag_spv.h"
 #include "Triangle_vert_spv.h"
@@ -167,6 +168,57 @@ void CheckRefusal(AgcDriver::Metal::MetalDevice& device, const Programs& program
     Expect(std::all_of(Pixels.begin(), Pixels.end(), [index = std::size_t{0}](std::byte value) mutable { return std::to_integer<std::uint8_t>(value) == Background[index++ % 4]; }), "a refused draw changed the target");
 }
 
+void CheckVulkanOnMetalInstance(const AgcDriver::Metal::MetalDevice& metal) {
+    const auto getInstanceProc = AgcDriver::Metal::VulkanOnMetalInstanceProcAddr();
+    const auto function = [&](const char* name) { return getInstanceProc(VK_NULL_HANDLE, name); };
+    Expect(function("vkNotAnEntryPoint") == nullptr, "an unknown entry point resolved");
+    const auto createInstance = reinterpret_cast<PFN_vkCreateInstance>(function("vkCreateInstance"));
+    const auto destroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(function("vkDestroyInstance"));
+    const auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(function("vkEnumeratePhysicalDevices"));
+    const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(function("vkGetPhysicalDeviceProperties"));
+    const auto families = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(function("vkGetPhysicalDeviceQueueFamilyProperties"));
+    Expect(createInstance != nullptr && destroyInstance != nullptr && enumerate != nullptr && properties != nullptr && families != nullptr, "an instance entry point is missing");
+    VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    application.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    create.pApplicationInfo = &application;
+    const char* unknown = "VK_KHR_surface";
+    create.enabledExtensionCount = 1;
+    create.ppEnabledExtensionNames = &unknown;
+    VkInstance instance = VK_NULL_HANDLE;
+    Expect(createInstance(&create, nullptr, &instance) == VK_ERROR_EXTENSION_NOT_PRESENT, "an instance with an unsupported extension was created");
+    create.enabledExtensionCount = 0;
+    create.ppEnabledExtensionNames = nullptr;
+    Expect(createInstance(&create, nullptr, &instance) == VK_SUCCESS && instance != VK_NULL_HANDLE, "vkCreateInstance failed");
+    std::uint32_t count = 0;
+    Expect(enumerate(instance, &count, nullptr) == VK_SUCCESS && count >= 1, "no physical device");
+    std::vector<VkPhysicalDevice> devices(count);
+    Expect(enumerate(instance, &count, devices.data()) == VK_SUCCESS, "vkEnumeratePhysicalDevices failed");
+    bool found = false;
+    for (const auto device : devices) {
+        VkPhysicalDeviceProperties described{};
+        properties(device, &described);
+        Expect(described.apiVersion >= VK_API_VERSION_1_1 && described.limits.maxImageDimension2D >= 16384, "a physical device reports less than Vulkan 1.1 limits");
+        std::uint32_t familyCount = 0;
+        families(device, &familyCount, nullptr);
+        std::vector<VkQueueFamilyProperties> queues(familyCount);
+        families(device, &familyCount, queues.data());
+        Expect(familyCount == 1 && (queues[0].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT), "no graphics and compute queue family");
+        found = found || metal.DeviceName() == described.deviceName;
+    }
+    Expect(found, "no physical device is the Metal device");
+    const auto draw = reinterpret_cast<PFN_vkCmdDraw>(function("vkCmdDraw"));
+    Expect(draw != nullptr, "vkCmdDraw does not resolve");
+    bool refused = false;
+    try {
+        draw(VK_NULL_HANDLE, 3, 1, 0, 0);
+    } catch (const AgcDriver::Metal::MetalUnsupported& error) {
+        refused = std::string(error.what()).find("vkCmdDraw") != std::string::npos;
+    }
+    Expect(refused, "an unimplemented entry point did not throw naming itself");
+    destroyInstance(instance, nullptr);
+}
+
 bool CompareWithVulkan(const Programs& programs, const std::vector<std::byte>& metal) {
     std::unique_ptr<AgcDriver::VulkanDevice> device;
     try {
@@ -205,6 +257,7 @@ int main() {
         CheckRendering(*device, programs, indexed);
         CheckBatchedDraws(*device, programs, indexed);
         CheckRefusal(*device, programs);
+        CheckVulkanOnMetalInstance(*device);
         const bool compared = CompareWithVulkan(programs, indexed);
         std::printf("metal triangle tests passed on %s%s\n", device->DeviceName().c_str(), compared ? ", identical to Vulkan" : "");
         return 0;

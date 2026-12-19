@@ -56,9 +56,10 @@ constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 25> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 26> DeviceExtensions{{
     {VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_SPEC_VERSION},
     {VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, VK_EXT_FRAGMENT_SHADER_INTERLOCK_SPEC_VERSION},
+    {VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_SPEC_VERSION},
     {VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_SPEC_VERSION},
     {VK_KHR_MAINTENANCE_8_EXTENSION_NAME, VK_KHR_MAINTENANCE_8_SPEC_VERSION},
     {VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, VK_KHR_CALIBRATED_TIMESTAMPS_SPEC_VERSION},
@@ -348,6 +349,9 @@ void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysic
         minmax->filterMinmaxSingleComponentFormats = SamplerReductionAvailable() ? VK_TRUE : VK_FALSE;
         minmax->filterMinmaxImageComponentMapping = SamplerReductionAvailable() ? VK_TRUE : VK_FALSE;
     }
+    if (auto* barycentric = Find<VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_PROPERTIES_KHR)) {
+        barycentric->triStripVertexOrderIndependentOfProvokingVertex = VK_FALSE;
+    }
     if (auto* host = Find<VkPhysicalDeviceExternalMemoryHostPropertiesEXT>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT)) {
         host->minImportedHostPointerAlignment = HostPageSize();
     }
@@ -465,6 +469,9 @@ void VKAPI_CALL GetPhysicalDeviceFeatures2(VkPhysicalDevice physical, VkPhysical
         interlock->fragmentShaderPixelInterlock = VK_TRUE;
         interlock->fragmentShaderSampleInterlock = VK_TRUE;
         interlock->fragmentShaderShadingRateInterlock = VK_FALSE;
+    }
+    if (auto* barycentric = Find<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR)) {
+        barycentric->fragmentShaderBarycentric = AsPhysical(physical)->device.supportsShaderBarycentricCoordinates ? VK_TRUE : VK_FALSE;
     }
     if (auto* maintenance = Find<VkPhysicalDeviceMaintenance8FeaturesKHR>(features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR)) {
         maintenance->maintenance8 = VK_TRUE;

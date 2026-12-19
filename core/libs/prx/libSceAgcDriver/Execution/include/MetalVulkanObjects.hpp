@@ -99,6 +99,14 @@ struct Sampler {
     id<MTLSamplerState> state = nil;
 };
 
+struct QueryPool {
+    VkQueryType type = VK_QUERY_TYPE_OCCLUSION;
+    std::uint32_t count = 0;
+    id<MTLBuffer> results = nil;
+    std::mutex mutex;
+    std::vector<id<MTLCommandBuffer>> writers;
+};
+
 struct Fence {
     std::mutex mutex;
     std::condition_variable changed;
@@ -241,6 +249,7 @@ void RegisterImageFunctions(const Register& use);
 void RegisterGraphicsFunctions(const Register& use);
 void RegisterPresentFunctions(const Register& use);
 bool DepthOrStencil(MTLPixelFormat format);
+VkDeviceSize HostPageSize();
 ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout);
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup);
 std::uint64_t TextureDescriptor(VkImageView view);

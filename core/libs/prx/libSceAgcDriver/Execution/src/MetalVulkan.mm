@@ -51,8 +51,10 @@ constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 6> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 8> DeviceExtensions{{
     {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_SWAPCHAIN_SPEC_VERSION},
+    {VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_SPEC_VERSION},
+    {VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_SPEC_VERSION},
     {VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME, VK_KHR_SHADER_FLOAT_CONTROLS_SPEC_VERSION},
     {VK_KHR_8BIT_STORAGE_EXTENSION_NAME, VK_KHR_8BIT_STORAGE_SPEC_VERSION},
     {VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, VK_KHR_BUFFER_DEVICE_ADDRESS_SPEC_VERSION},
@@ -257,6 +259,9 @@ void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysic
         CopyName(driver->driverName, sizeof(driver->driverName), "AnyPS5 Metal");
         CopyName(driver->driverInfo, sizeof(driver->driverInfo), "Vulkan subset on Metal");
         driver->conformanceVersion = {};
+    }
+    if (auto* host = Find<VkPhysicalDeviceExternalMemoryHostPropertiesEXT>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT)) {
+        host->minImportedHostPointerAlignment = HostPageSize();
     }
     if (auto* subgroup = Find<VkPhysicalDeviceSubgroupProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)) {
         subgroup->subgroupSize = 32;

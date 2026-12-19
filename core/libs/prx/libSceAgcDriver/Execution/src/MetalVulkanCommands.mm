@@ -46,6 +46,8 @@ struct Encoding {
     bool graphicsPushDirty = true;
     bool graphicsDirty = true;
     bool stateDirty = true;
+    MTLVisibilityResultMode queryMode = MTLVisibilityResultModeDisabled;
+    NSUInteger queryOffset = 0;
     std::array<std::pair<id<MTLBuffer>, NSUInteger>, MaxVertexBindings> vertexBuffers{};
     std::uint32_t vertexDirty = 0;
     id<MTLBuffer> indexBuffer = nil;
@@ -79,6 +81,7 @@ struct Encoding {
         End();
         render = [commands renderCommandEncoderWithDescriptor:descriptor];
         [render waitForFence:device->order beforeStages:MTLRenderStageVertex];
+        if (queryMode != MTLVisibilityResultModeDisabled) [render setVisibilityResultMode:queryMode offset:queryOffset];
         pass = info;
         targetWidth = info.width;
         targetHeight = info.height;
@@ -311,6 +314,8 @@ struct CommandBuffer {
     CommandPool* pool = nullptr;
     std::vector<Command> commands;
     std::vector<id<MTLBuffer>> uploads;
+    MTLRenderPassDescriptor* openPass = nil;
+    QueryPool* activeQuery = nullptr;
 };
 
 void EncodeCommands(Encoding& encoding, const CommandBuffer& buffer) {
@@ -332,6 +337,14 @@ std::pair<id<MTLBuffer>, NSUInteger> Located(VkBuffer buffer, VkDeviceSize offse
 void ResetBuffer(CommandBuffer& buffer) {
     buffer.commands.clear();
     buffer.uploads.clear();
+    buffer.openPass = nil;
+    buffer.activeQuery = nullptr;
+}
+
+void AttachVisibility(MTLRenderPassDescriptor* pass, const QueryPool& pool) {
+    if (pass.visibilityResultBuffer != nil && pass.visibilityResultBuffer != pool.results) throw MetalUnsupported("Metal backend: occlusion queries from two pools in one render pass are not implemented");
+    pass.visibilityResultBuffer = pool.results;
+    pass.visibilityResultType = MTLVisibilityResultTypeAccumulate;
 }
 
 void VKAPI_CALL DestroyCommandPool(VkDevice, VkCommandPool pool, const VkAllocationCallbacks*) {
@@ -476,6 +489,7 @@ void VKAPI_CALL CmdDispatchIndirect(VkCommandBuffer buffer, VkBuffer arguments, 
 void Barrier(VkCommandBuffer buffer) {
     Record(buffer, [](Encoding& encoding) {
         if (encoding.compute != nil) [encoding.compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+        if (encoding.render != nil) [encoding.render memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures | MTLBarrierScopeRenderTargets afterStages:MTLRenderStageVertex | MTLRenderStageFragment beforeStages:MTLRenderStageVertex | MTLRenderStageFragment];
     });
 }
 
@@ -822,11 +836,127 @@ void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeg
         info.depth = pass.attachments[pass.depth].format;
         info.samples = pass.attachments[pass.depth].samples;
     }
+    auto& recording = *As<CommandBuffer>(buffer);
+    if (recording.activeQuery != nullptr) AttachVisibility(descriptor, *recording.activeQuery);
+    recording.openPass = descriptor;
     Record(buffer, [descriptor, info](Encoding& encoding) { encoding.BeginRender(descriptor, info); });
 }
 
 void VKAPI_CALL CmdEndRenderPass(VkCommandBuffer buffer) {
+    As<CommandBuffer>(buffer)->openPass = nil;
     Record(buffer, [](Encoding& encoding) { encoding.End(); });
+}
+
+VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo* info, const VkAllocationCallbacks*, VkQueryPool* result) {
+    if (info->queryType != VK_QUERY_TYPE_OCCLUSION) throw MetalUnsupported("Metal backend: query type " + std::to_string(static_cast<int>(info->queryType)) + " is not implemented");
+    auto& owner = *As<Device>(device);
+    auto pool = std::make_unique<QueryPool>();
+    pool->type = info->queryType;
+    pool->count = info->queryCount;
+    pool->results = [owner.metal newBufferWithLength:std::max<NSUInteger>(8, info->queryCount * 8ull) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    if (pool->results == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    std::memset(pool->results.contents, 0, pool->results.length);
+    pool->writers.resize(info->queryCount);
+    owner.MakeResident(pool->results);
+    *result = To<VkQueryPool>(pool.release());
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyQueryPool(VkDevice device, VkQueryPool pool, const VkAllocationCallbacks*) {
+    if (pool == VK_NULL_HANDLE) return;
+    auto* owned = As<QueryPool>(pool);
+    As<Device>(device)->Evict(owned->results);
+    delete owned;
+}
+
+void VKAPI_CALL CmdResetQueryPool(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t first, std::uint32_t count) {
+    auto* owned = As<QueryPool>(pool);
+    if (first + count > owned->count) throw std::runtime_error("Metal backend: a query reset is out of range");
+    if (count == 0) return;
+    Record(buffer, [owned, first, count](Encoding& encoding) {
+        [encoding.Blit() fillBuffer:owned->results range:NSMakeRange(first * 8ull, count * 8ull) value:0];
+        std::lock_guard lock(owned->mutex);
+        for (std::uint32_t i = first; i < first + count; ++i) owned->writers[i] = nil;
+    });
+}
+
+void VKAPI_CALL CmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t query, VkQueryControlFlags flags) {
+    auto* owned = As<QueryPool>(pool);
+    auto& recording = *As<CommandBuffer>(buffer);
+    if (recording.activeQuery != nullptr) throw MetalUnsupported("Metal backend: two active occlusion queries are not implemented");
+    if (query >= owned->count) throw std::runtime_error("Metal backend: a query index is out of range");
+    recording.activeQuery = owned;
+    if (recording.openPass != nil) AttachVisibility(recording.openPass, *owned);
+    const auto mode = (flags & VK_QUERY_CONTROL_PRECISE_BIT) != 0 ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeBoolean;
+    Record(buffer, [query, mode](Encoding& encoding) {
+        encoding.queryMode = mode;
+        encoding.queryOffset = query * 8ull;
+        if (encoding.render != nil) [encoding.render setVisibilityResultMode:mode offset:encoding.queryOffset];
+    });
+}
+
+void VKAPI_CALL CmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t query) {
+    auto* owned = As<QueryPool>(pool);
+    As<CommandBuffer>(buffer)->activeQuery = nullptr;
+    Record(buffer, [owned, query](Encoding& encoding) {
+        if (encoding.render != nil) [encoding.render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+        encoding.queryMode = MTLVisibilityResultModeDisabled;
+        std::lock_guard lock(owned->mutex);
+        owned->writers[query] = encoding.commands;
+    });
+}
+
+void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags) {
+    auto* owned = As<QueryPool>(pool);
+    if ((flags & (VK_QUERY_RESULT_WITH_AVAILABILITY_BIT | VK_QUERY_RESULT_PARTIAL_BIT)) != 0) throw MetalUnsupported("Metal backend: copying query availability or partial results is not implemented");
+    if (first + count > owned->count) throw std::runtime_error("Metal backend: a query copy is out of range");
+    const auto located = Located(destination, offset);
+    const NSUInteger size = (flags & VK_QUERY_RESULT_64_BIT) != 0 ? 8 : 4;
+    Record(buffer, [owned, first, count, located, stride, size](Encoding& encoding) {
+        auto blit = encoding.Blit();
+        if (size == 8 && stride == 8) {
+            [blit copyFromBuffer:owned->results sourceOffset:first * 8ull toBuffer:located.first destinationOffset:located.second size:count * 8ull];
+            return;
+        }
+        for (std::uint32_t i = 0; i < count; ++i) [blit copyFromBuffer:owned->results sourceOffset:(first + i) * 8ull toBuffer:located.first destinationOffset:located.second + i * stride size:size];
+    });
+}
+
+VkResult VKAPI_CALL GetQueryPoolResults(VkDevice, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::size_t, void* data, VkDeviceSize stride, VkQueryResultFlags flags) {
+    auto* owned = As<QueryPool>(pool);
+    if ((flags & VK_QUERY_RESULT_PARTIAL_BIT) != 0) throw MetalUnsupported("Metal backend: partial query results are not implemented");
+    if (first + count > owned->count) throw std::runtime_error("Metal backend: a query read is out of range");
+    const bool wide = (flags & VK_QUERY_RESULT_64_BIT) != 0;
+    const bool availability = (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != 0;
+    VkResult result = VK_SUCCESS;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        id<MTLCommandBuffer> writer = nil;
+        {
+            std::lock_guard lock(owned->mutex);
+            writer = owned->writers[first + i];
+        }
+        if (writer != nil && (flags & VK_QUERY_RESULT_WAIT_BIT) != 0) [writer waitUntilCompleted];
+        const bool ready = writer != nil && writer.status >= MTLCommandBufferStatusCompleted;
+        if (!ready) result = VK_NOT_READY;
+        auto* target = static_cast<std::byte*>(data) + i * stride;
+        std::uint64_t value = 0;
+        std::memcpy(&value, static_cast<const std::byte*>(owned->results.contents) + (first + i) * 8ull, sizeof(value));
+        if (wide) {
+            if (ready) std::memcpy(target, &value, 8);
+            if (availability) {
+                const std::uint64_t flag = ready ? 1 : 0;
+                std::memcpy(target + 8, &flag, 8);
+            }
+        } else {
+            const auto narrow = static_cast<std::uint32_t>(value);
+            if (ready) std::memcpy(target, &narrow, 4);
+            if (availability) {
+                const std::uint32_t flag = ready ? 1 : 0;
+                std::memcpy(target + 4, &flag, 4);
+            }
+        }
+    }
+    return result;
 }
 
 void VKAPI_CALL CmdBindVertexBuffers(VkCommandBuffer buffer, std::uint32_t first, std::uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
@@ -1341,6 +1471,13 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkCmdSetBlendConstants", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetBlendConstants));
     use("vkCmdClearAttachments", reinterpret_cast<PFN_vkVoidFunction>(&CmdClearAttachments));
     use("vkCmdDispatchBase", reinterpret_cast<PFN_vkVoidFunction>(&CmdDispatchBase));
+    use("vkCreateQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&CreateQueryPool));
+    use("vkDestroyQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&DestroyQueryPool));
+    use("vkCmdResetQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&CmdResetQueryPool));
+    use("vkCmdBeginQuery", reinterpret_cast<PFN_vkVoidFunction>(&CmdBeginQuery));
+    use("vkCmdEndQuery", reinterpret_cast<PFN_vkVoidFunction>(&CmdEndQuery));
+    use("vkCmdCopyQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&CmdCopyQueryPoolResults));
+    use("vkGetQueryPoolResults", reinterpret_cast<PFN_vkVoidFunction>(&GetQueryPoolResults));
     use("vkCmdBlitImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdBlitImage));
     use("vkCmdResolveImage", reinterpret_cast<PFN_vkVoidFunction>(&CmdResolveImage));
     use("vkCmdExecuteCommands", reinterpret_cast<PFN_vkVoidFunction>(&CmdExecuteCommands));

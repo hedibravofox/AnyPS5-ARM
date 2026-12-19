@@ -207,13 +207,13 @@ void CheckVulkanOnMetalInstance(const AgcDriver::Metal::MetalDevice& metal) {
         found = found || metal.DeviceName() == described.deviceName;
     }
     Expect(found, "no physical device is the Metal device");
-    const auto beginQuery = reinterpret_cast<PFN_vkCmdBeginQuery>(function("vkCmdBeginQuery"));
-    Expect(beginQuery != nullptr, "vkCmdBeginQuery does not resolve");
+    const auto setEvent = reinterpret_cast<PFN_vkCmdSetEvent>(function("vkCmdSetEvent"));
+    Expect(setEvent != nullptr, "vkCmdSetEvent does not resolve");
     bool refused = false;
     try {
-        beginQuery(VK_NULL_HANDLE, VK_NULL_HANDLE, 0, 0);
+        setEvent(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     } catch (const AgcDriver::Metal::MetalUnsupported& error) {
-        refused = std::string(error.what()).find("vkCmdBeginQuery") != std::string::npos;
+        refused = std::string(error.what()).find("vkCmdSetEvent") != std::string::npos;
     }
     Expect(refused, "an unimplemented entry point did not throw naming itself");
     destroyInstance(instance, nullptr);

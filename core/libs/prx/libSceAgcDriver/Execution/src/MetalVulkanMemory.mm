@@ -1,9 +1,15 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 
 namespace AgcDriver::Metal {
+
+VkDeviceSize HostPageSize() {
+    return static_cast<VkDeviceSize>(getpagesize());
+}
 
 void Device::MakeResident(id<MTLAllocation> allocation) {
     std::lock_guard lock(residencyMutex);
@@ -38,12 +44,17 @@ namespace {
 VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks*, VkDeviceMemory* result) {
     auto* owner = As<Device>(device);
     if (info->memoryTypeIndex >= owner->physical->memory.memoryTypeCount) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    if (FindIn<VkImportMemoryHostPointerInfoEXT>(info->pNext, VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) != nullptr) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     if (info->allocationSize == 0 || info->allocationSize > owner->metal.maxBufferLength) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     auto memory = std::make_unique<DeviceMemory>();
     memory->size = info->allocationSize;
     memory->type = info->memoryTypeIndex;
-    if (info->memoryTypeIndex == 0) {
+    if (const auto* import = FindIn<VkImportMemoryHostPointerInfoEXT>(info->pNext, VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT)) {
+        const auto page = HostPageSize();
+        const auto pointer = reinterpret_cast<std::uintptr_t>(import->pHostPointer);
+        if (import->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT || info->memoryTypeIndex != 1 || pointer % page != 0 || info->allocationSize % page != 0) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        memory->buffer = [owner->metal newBufferWithBytesNoCopy:import->pHostPointer length:info->allocationSize options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked deallocator:nil];
+        if (memory->buffer == nil) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    } else if (info->memoryTypeIndex == 0) {
         MTLHeapDescriptor* heap = [MTLHeapDescriptor new];
         heap.type = MTLHeapTypePlacement;
         heap.storageMode = MTLStorageModePrivate;
@@ -64,6 +75,12 @@ VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAllocateInfo* 
         owner->MakeResident(memory->buffer);
     }
     *result = To<VkDeviceMemory>(memory.release());
+    return VK_SUCCESS;
+}
+
+VkResult VKAPI_CALL GetMemoryHostPointerProperties(VkDevice, VkExternalMemoryHandleTypeFlagBits type, const void* pointer, VkMemoryHostPointerPropertiesEXT* properties) {
+    if (type != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT || reinterpret_cast<std::uintptr_t>(pointer) % HostPageSize() != 0) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    properties->memoryTypeBits = 1u << 1u;
     return VK_SUCCESS;
 }
 
@@ -232,6 +249,7 @@ VkResult VKAPI_CALL CreateCommandPool(VkDevice, const VkCommandPoolCreateInfo* i
 
 void RegisterMemoryFunctions(const Register& use) {
     use("vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(&AllocateMemory));
+    use("vkGetMemoryHostPointerPropertiesEXT", reinterpret_cast<PFN_vkVoidFunction>(&GetMemoryHostPointerProperties));
     use("vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(&FreeMemory));
     use("vkMapMemory", reinterpret_cast<PFN_vkVoidFunction>(&MapMemory));
     use("vkUnmapMemory", reinterpret_cast<PFN_vkVoidFunction>(&UnmapMemory));

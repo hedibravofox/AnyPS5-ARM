@@ -73,6 +73,7 @@ def main():
         cases.append(("jump-table-masked", compiled("jump_table_masked_smoke.c"), 48, ""))
         cases.append(("jump-table-merged", compiled("jump_table_merged_smoke.c"), 15, ""))
         cases.append(("jump-table-unbounded", compiled("jump_table_unbounded_smoke.c"), 7, ""))
+        cases.append(("jump-table-copied-base", compiled("jump_table_copied_base_smoke.c"), 31, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))

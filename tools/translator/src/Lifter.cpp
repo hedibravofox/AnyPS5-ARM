@@ -186,9 +186,11 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
     std::optional<std::uint64_t> count;
     bool masked = false;
     unsigned baseReg = ~0u, indexReg = ~0u, offsetReg = jumpReg;
+    std::set<unsigned> baseCopies;
     auto tableLea = [&](const Instruction& instruction) -> std::optional<std::uint64_t> {
         const auto& x86 = instruction.x86;
-        if (instruction.id != X86_INS_LEA || x86.operands[1].mem.base != X86_REG_RIP || RegisterOf(x86.operands[0].reg).index != baseReg) return std::nullopt;
+        if (instruction.id != X86_INS_LEA || x86.operands[1].mem.base != X86_REG_RIP) return std::nullopt;
+        if (const auto loaded = RegisterOf(x86.operands[0].reg).index; loaded != baseReg && baseCopies.count(loaded) == 0) return std::nullopt;
         const auto address = instruction.Next() + static_cast<std::uint64_t>(x86.operands[1].mem.disp);
         if (elf.InExecutable(address) || elf.At(address, 4) == nullptr) return std::nullopt;
         return address;
@@ -282,8 +284,8 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         return entries;
     };
     std::set<std::uint64_t> tables;
-    if (!onPath) {
-        std::uint64_t from = 0;
+    std::uint64_t from = 0;
+    auto takeTables = [&] {
         for (const auto address : function) {
             const auto found = tableLea(Decode(address));
             if (!found || (*found & 3) != 0) continue;
@@ -301,6 +303,21 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
             }
             if (plausible) tables.insert(*found);
         }
+    };
+    if (!onPath) takeTables();
+    if (!onPath && tables.empty()) {
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const auto address : function) {
+                const auto& instruction = Decode(address);
+                const auto& x86 = instruction.x86;
+                if (instruction.id != X86_INS_MOV || x86.op_count != 2 || x86.operands[0].type != X86_OP_REG || x86.operands[1].type != X86_OP_REG) continue;
+                const auto to = RegisterOf(x86.operands[0].reg), source = RegisterOf(x86.operands[1].reg);
+                if (to.kind != Register::Gpr || source.kind != Register::Gpr || to.bits != 64 || source.bits != 64) continue;
+                if ((to.index == baseReg || baseCopies.count(to.index) != 0) && source.index != baseReg && baseCopies.insert(source.index).second) grew = true;
+            }
+        }
+        if (!baseCopies.empty()) takeTables();
     }
     if (tables.empty() && table) tables.insert(*table);
     if (std::getenv("APS5_TRANSLATOR_TRACE_TABLES"))

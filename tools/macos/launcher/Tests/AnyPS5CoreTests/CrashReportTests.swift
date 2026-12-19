@@ -80,6 +80,27 @@ final class CrashReportTests: XCTestCase {
                        "the engine's own line says more than the signal")
     }
 
+    func testAMemoryErrorBeforeANormalExitIsNoReason() {
+        let memory = "[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Could not allocate VkDeviceMemory\n"
+        let quit = "[exit] the game window was closed or the launcher asked the game to quit (code 0)\n[gpu] host imports at shutdown: 12 imports\n"
+        XCTAssertNil(Diagnosis.read(session: memory + quit))
+        XCTAssertNil(Diagnosis.read(session: "std::bad_alloc\n[exit] the title called exit (code 0) from eboot+0x12\n"))
+        XCTAssertEqual(Diagnosis.read(session: memory), .outOfMemory, "no exit line")
+        XCTAssertEqual(Diagnosis.read(session: memory + "[exit] the title called exit (code 1) from eboot+0x12\n"), .outOfMemory)
+        XCTAssertEqual(Diagnosis.read(session: memory + "[gpu] host imports at shutdown: 12 imports\n"), .outOfMemory, "the shutdown summary alone is no normal exit")
+    }
+
+    func testACrashOrALostGPUCountsEvenAfterANormalExit() {
+        let memory = "VK_ERROR_OUT_OF_DEVICE_MEMORY\n"
+        let quit = "[exit] the game window was closed or the launcher asked the game to quit (code 0)\n"
+        XCTAssertEqual(Diagnosis.read(session: "VK_ERROR_DEVICE_LOST\n" + quit), .gpuLost)
+        XCTAssertEqual(Diagnosis.read(session: memory + "VK_ERROR_DEVICE_LOST\n" + quit), .gpuLost)
+        XCTAssertEqual(Diagnosis.read(session: memory + quit, crashReport: ips(pid: 1)), .outOfMemory)
+        XCTAssertEqual(Diagnosis.read(session: quit, crashReport: ips(pid: 1)), .crashed("EXC_BAD_ACCESS (SIGSEGV)"))
+        XCTAssertEqual(Diagnosis.read(session: memory + quit + "[libc] abort() called from 0x1\n"), .outOfMemory)
+        XCTAssertEqual(Diagnosis.read(session: memory + quit + "libc++abi: terminating due to uncaught exception of type std::bad_alloc: std::bad_alloc\n"), .engineError("std::bad_alloc"))
+    }
+
     func testTheCrashReportIsTheOneOfThatProcess() throws {
         let reports = folder.appendingPathComponent("DiagnosticReports")
         try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)

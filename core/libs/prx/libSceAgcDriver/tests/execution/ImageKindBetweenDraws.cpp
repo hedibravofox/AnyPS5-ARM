@@ -42,6 +42,12 @@ alignas(256) constexpr std::array<std::uint32_t, 13> DirectPixelCode{
     0x7e0002ffu, 0x3fc00000u, 0x7e0202ffu, 0x3fc00000u, 0x7e0402ffu, 0x41000000u,
     0xf09c0118u, 0x00400300u, 0xbf8c3f70u, 0xf800180fu, 0x03030303u, 0xbf810000u, 0xbf810000u,
 };
+alignas(256) constexpr std::array<std::uint32_t, 10> ComputeCode{
+    0x34020085u, 0xe03c1000u, 0x80000201u, 0xbf8c3f70u, 0xf09c0118u, 0x00610602u, 0xbf8c3f70u, 0xe0701010u, 0x80000601u, 0xbf810000u,
+};
+constexpr std::uint32_t Threads = 32;
+constexpr std::uint32_t ThreadWords = 8;
+constexpr std::uint32_t ResultWord = 4;
 constexpr std::uint32_t Size = 64;
 constexpr std::uint32_t Slices = 12;
 constexpr std::uint32_t Format32Float = 22;
@@ -61,6 +67,7 @@ struct Header {
 alignas(8) Header VertexHeader{};
 alignas(8) Header TablePixelHeader{};
 alignas(8) Header DirectPixelHeader{};
+alignas(8) Header ComputeHeader{};
 
 void Registered(Header& header, const std::uint32_t* code, std::size_t bytes, std::uint8_t type) {
     header.shader.file_header = 0x34333231u;
@@ -204,6 +211,43 @@ void KindChangesInTheUserData() {
     }
 }
 
+void KindChangesInADispatch() {
+    Registered(ComputeHeader, ComputeCode.data(), sizeof(ComputeCode), 0);
+    auto* buffer = GuestBlock();
+    const auto address = reinterpret_cast<std::uintptr_t>(buffer);
+    const auto code = reinterpret_cast<std::uintptr_t>(ComputeCode.data());
+    const auto before = AgcDriver::DriverDetail::Driver::Get().DispatchCacheCounters();
+    for (std::uint32_t dispatch = 0; dispatch < Kinds.size(); ++dispatch) {
+        for (std::uint32_t thread = 0; thread < Threads; ++thread) {
+            auto* words = buffer + thread * ThreadWords;
+            std::fill_n(words, ThreadWords, 0xdeadbeefu);
+            words[0] = std::bit_cast<std::uint32_t>(1.5f);
+            words[1] = std::bit_cast<std::uint32_t>(1.5f);
+            words[2] = std::bit_cast<std::uint32_t>(static_cast<float>(thread % 16u));
+        }
+        const auto words = ImageAndSampler(Kinds[dispatch]);
+        std::vector<std::uint32_t> commands;
+        Append(commands, 0x76, {0x20c, static_cast<std::uint32_t>(code >> 8u), static_cast<std::uint32_t>(code >> 40u)});
+        Append(commands, 0x76, {0x207, Threads, 1u, 1u});
+        Append(commands, 0x76, {0x213, 16u << 1u});
+        Append(commands, 0x76, {0x240, static_cast<std::uint32_t>(address), static_cast<std::uint32_t>(address >> 32u) & 0xffffu, Threads * ThreadWords * 4u, 0x31016facu});
+        for (std::uint32_t word = 0; word < words.size(); ++word) Append(commands, 0x76, {0x244 + word, words[word]});
+        Append(commands, 0x15, {1u, 1u, 1u, 0x8041u});
+        Packet packet{commands.data(), static_cast<std::uint32_t>(commands.size()), 0, {}};
+        Require(sceAgcDriverSubmitDcb(&packet) == 0, "image kind between draws: the dispatch submission failed");
+        AgcDriverWaitIdle_nid_postfix();
+        AgcDriver::GuestMemory::FlushGpuWrites(address, Threads * ThreadWords * 4u);
+        for (std::uint32_t thread = 0; thread < Threads; ++thread) {
+            const auto guest = thread % 16u;
+            const auto slice = Kinds[dispatch] == TypeCube ? std::min(guest >> 3u, Slices / 6u - 1u) * 6u + std::min(guest & 7u, 5u) : std::min(guest, Slices - 1u);
+            const auto actual = std::bit_cast<float>(buffer[thread * ThreadWords + ResultWord]);
+            Require(actual == SliceValue(slice), "a descriptor in a dispatch's user data: dispatch " + std::to_string(dispatch) + " sampled as a " + (Kinds[dispatch] == TypeCube ? "cube" : "2D array") + " read " + std::to_string(actual) + " at layer coordinate " + std::to_string(guest) + ", expected " + std::to_string(SliceValue(slice)));
+        }
+    }
+    const auto after = AgcDriver::DriverDetail::Driver::Get().DispatchCacheCounters();
+    std::cout << "dispatch cache: " << after.lookups - before.lookups << " lookups, " << after.equal - before.equal << " equal\n";
+}
+
 }
 
 int main() {
@@ -216,6 +260,7 @@ int main() {
         Registered(VertexHeader, TriangleVertexCode.data(), sizeof(TriangleVertexCode), 2);
         KindChangesInTheTable();
         KindChangesInTheUserData();
+        KindChangesInADispatch();
         const auto counters = AgcDriver::DriverDetail::Driver::Get().DrawCacheCounters();
         AgcDriverShutdown_nid_postfix();
         std::cout << "every draw sampled its own image kind (" << counters.lookups << " draw cache lookups, " << counters.hits << " hits, " << counters.dataHits << " data-only hits)\n";

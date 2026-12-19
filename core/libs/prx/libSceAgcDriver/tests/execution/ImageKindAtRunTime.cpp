@@ -2,6 +2,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "Recompiler.hpp"
+#include "Optimization/RequestMemoryView.hpp"
+#include "Optimization/ResourceProgram.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -19,6 +21,8 @@ namespace {
 
 using AgcDriver::Graphics::Require;
 using ShaderRecompiler::ShaderStage;
+
+enum class Mode { Uncached, Direct, Captured, Prepared };
 
 constexpr std::uint32_t Threads = 32;
 constexpr std::uint32_t Words = 8;
@@ -103,7 +107,7 @@ std::uint32_t ExpectedSlice(std::uint32_t type, float face) {
     return std::min(guest, Slices - 1u);
 }
 
-ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, const std::array<std::uint32_t, 8>& texture, bool compare, bool useCache) {
+ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, const std::array<std::uint32_t, 8>& texture, bool compare, Mode mode) {
     std::vector<std::uint32_t> userData(16, 0u);
     const auto address = reinterpret_cast<std::uintptr_t>(Buffer.data());
     const std::array<std::uint32_t, 4> buffer{static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), static_cast<std::uint32_t>(Buffer.size() * 4u), 0x31016facu};
@@ -119,8 +123,17 @@ ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::spa
         device.Target(),
         {0, 0, 0, 128}
     };
-    request.useCache = useCache;
-    const auto result = ShaderRecompiler::Recompile(request);
+    request.useCache = mode != Mode::Uncached;
+    const auto result = [&] {
+        if (mode == Mode::Uncached || mode == Mode::Direct) return ShaderRecompiler::Recompile(request);
+        ShaderRecompiler::RequestMemoryView memoryView(request.context.memory);
+        const auto runtime = memoryView.MakeRuntime(request.context.userData, request.shader.codeAddress);
+        if (mode == Mode::Captured) return *ShaderRecompiler::Recompile(request, *ShaderRecompiler::CaptureResources(request, runtime));
+        const auto handle = ShaderRecompiler::PrepareShader(request);
+        const auto invocation = ShaderRecompiler::PreparedShaderInvocation::TryCreate(request, handle);
+        Require(invocation.has_value(), "image kind at run time: the prepared shader refused its own request");
+        return *invocation->Materialize(*invocation->Capture(runtime));
+    }();
     const auto hash = result.spirv.ContentHash();
     device.Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
@@ -148,13 +161,13 @@ void RequireShared(std::optional<ShaderRecompiler::SpirvContentHash>& shared, co
     Require(*shared == hash, what + " built another module");
 }
 
-void CheckSample(AgcDriver::VulkanDevice& device, bool useCache) {
+void CheckSample(AgcDriver::VulkanDevice& device, Mode mode) {
     std::optional<ShaderRecompiler::SpirvContentHash> shared;
     for (std::uint32_t pass = 0; pass < 2u; ++pass) {
         for (const auto& binding : Bindings) {
             if (binding.format != Format32Float) continue;
             FillInput(false, binding.type, 0.0f);
-            const auto hash = Run(device, SampleCode, TextureDescriptor(binding), false, useCache);
+            const auto hash = Run(device, SampleCode, TextureDescriptor(binding), false, mode);
             const auto what = std::string("image_sample_lz of a ") + binding.name;
             for (std::uint32_t tid = 0; tid < Threads; ++tid) {
                 const auto expected = static_cast<float>(SliceCode(ExpectedSlice(binding.type, FaceOf(tid)))) / CodeScale;
@@ -163,17 +176,17 @@ void CheckSample(AgcDriver::VulkanDevice& device, bool useCache) {
             RequireShared(shared, hash, device.Target().registrationModules, what);
         }
         FillInput(false, TypeCube, 0.0f);
-        static_cast<void>(Run(device, SampleCode, {}, false, useCache));
+        static_cast<void>(Run(device, SampleCode, {}, false, mode));
         for (std::uint32_t tid = 0; tid < Threads; ++tid) Require(ResultOf(tid) == 0.0f, "image_sample_lz of a null descriptor read " + std::to_string(ResultOf(tid)));
     }
 }
 
-void CheckCompare(AgcDriver::VulkanDevice& device, bool useCache) {
+void CheckCompare(AgcDriver::VulkanDevice& device, Mode mode) {
     std::optional<ShaderRecompiler::SpirvContentHash> shared;
     for (const float offset : {0.0f, 0.4f, -0.4f, 1000.0f}) {
         for (const auto& binding : Bindings) {
             FillInput(true, binding.type, offset);
-            const auto hash = Run(device, CompareCode, TextureDescriptor(binding), true, useCache);
+            const auto hash = Run(device, CompareCode, TextureDescriptor(binding), true, mode);
             const auto what = std::string("image_sample_c_lz of a ") + binding.name + " with the reference " + std::to_string(offset) + " codes off";
             const float expected = offset == 0.0f || (std::abs(offset) < 0.5f && binding.format == Format16UNorm) ? 1.0f : 0.0f;
             for (std::uint32_t tid = 0; tid < Threads; ++tid) {
@@ -192,9 +205,9 @@ int main() {
         if (!device) return VulkanTestSkipped;
         FillTexture(Format16UNorm);
         FillTexture(Format32Float);
-        for (const bool useCache : {false, true}) {
-            CheckSample(*device, useCache);
-            CheckCompare(*device, useCache);
+        for (const auto mode : {Mode::Uncached, Mode::Direct, Mode::Captured, Mode::Prepared}) {
+            CheckSample(*device, mode);
+            CheckCompare(*device, mode);
         }
         std::puts("image kind at run time tests passed");
         return 0;

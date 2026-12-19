@@ -269,8 +269,9 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         return target + 0x10000 >= jump.address && target <= jump.address + 0x10000;
     };
     const bool onPath = table.has_value();
+    constexpr std::uint64_t MaxEntries = 4096;
     auto entriesOf = [&](std::uint64_t base) {
-        std::uint64_t entries = std::min<std::uint64_t>(count.value_or(256), 4096);
+        std::uint64_t entries = std::min<std::uint64_t>(count.value_or(MaxEntries), MaxEntries);
         if (count && onPath && !masked) return entries;
         for (const auto address : function) {
             const auto& instruction = Decode(address);

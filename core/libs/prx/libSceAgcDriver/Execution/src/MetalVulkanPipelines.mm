@@ -196,7 +196,8 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
     return VK_SUCCESS;
 }
 
-void VKAPI_CALL DestroyPipeline(VkDevice, VkPipeline pipeline, const VkAllocationCallbacks*) {
+void VKAPI_CALL DestroyPipeline(VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks*) {
+    if (pipeline != VK_NULL_HANDLE) As<Device>(device)->queue->Drain();
     delete As<Pipeline>(pipeline);
 }
 

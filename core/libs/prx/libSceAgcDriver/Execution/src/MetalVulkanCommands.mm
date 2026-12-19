@@ -1,6 +1,8 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
+#include <pthread.h>
+#include <thread>
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -733,7 +735,7 @@ using Command = std::function<void(Encoding&)>;
 struct CommandBuffer {
     Device* device = nullptr;
     CommandPool* pool = nullptr;
-    std::vector<Command> commands;
+    std::shared_ptr<std::vector<Command>> commands = std::make_shared<std::vector<Command>>();
     std::vector<id<MTLBuffer>> uploads;
     std::vector<id<MTLBuffer>> chunks;
     std::size_t chunk = 0;
@@ -745,14 +747,14 @@ struct CommandBuffer {
     QueryPool* activeQuery = nullptr;
 };
 
-void EncodeCommands(Encoding& encoding, const CommandBuffer& buffer) {
-    for (const auto& command : buffer.commands) command(encoding);
+void EncodeCommands(Encoding& encoding, const std::vector<Command>& commands) {
+    for (const auto& command : commands) command(encoding);
 }
 
 namespace {
 
 void Record(VkCommandBuffer buffer, Command command) {
-    As<CommandBuffer>(buffer)->commands.push_back(std::move(command));
+    As<CommandBuffer>(buffer)->commands->push_back(std::move(command));
 }
 
 std::pair<id<MTLBuffer>, NSUInteger> Located(VkBuffer buffer, VkDeviceSize offset) {
@@ -762,7 +764,7 @@ std::pair<id<MTLBuffer>, NSUInteger> Located(VkBuffer buffer, VkDeviceSize offse
 }
 
 void ResetBuffer(CommandBuffer& buffer) {
-    buffer.commands.clear();
+    buffer.commands = std::make_shared<std::vector<Command>>();
     buffer.uploads.clear();
     buffer.chunk = 0;
     buffer.chunkUsed = 0;
@@ -1425,6 +1427,7 @@ VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo
 }
 
 void VKAPI_CALL DestroyQueryPool(VkDevice device, VkQueryPool pool, const VkAllocationCallbacks*) {
+    if (pool != VK_NULL_HANDLE) As<Device>(device)->queue->Drain();
     if (pool == VK_NULL_HANDLE) return;
     auto* owned = As<QueryPool>(pool);
     As<Device>(device)->Evict(owned->results);
@@ -1507,7 +1510,8 @@ void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer buffer, VkQueryPool pool
     });
 }
 
-VkResult VKAPI_CALL GetQueryPoolResults(VkDevice, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::size_t, void* data, VkDeviceSize stride, VkQueryResultFlags flags) {
+VkResult VKAPI_CALL GetQueryPoolResults(VkDevice device, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::size_t, void* data, VkDeviceSize stride, VkQueryResultFlags flags) {
+    As<Device>(device)->queue->Drain();
     auto* owned = As<QueryPool>(pool);
     if ((flags & VK_QUERY_RESULT_PARTIAL_BIT) != 0) throw MetalUnsupported("Metal backend: partial query results are not implemented");
     if (first + count > owned->count) throw std::runtime_error("Metal backend: a query read is out of range");
@@ -1950,7 +1954,7 @@ void VKAPI_CALL CmdResolveImage(VkCommandBuffer buffer, VkImage source, VkImageL
 
 void VKAPI_CALL CmdExecuteCommands(VkCommandBuffer buffer, std::uint32_t count, const VkCommandBuffer* secondaries) {
     for (std::uint32_t i = 0; i < count; ++i) {
-        const auto* secondary = As<CommandBuffer>(secondaries[i]);
+        const std::shared_ptr<const std::vector<Command>> secondary = As<CommandBuffer>(secondaries[i])->commands;
         Record(buffer, [secondary](Encoding& encoding) { EncodeCommands(encoding, *secondary); });
     }
 }
@@ -1988,44 +1992,41 @@ void ReportFailure(id<MTLCommandBuffer> commands, std::uint32_t waits) {
     std::fprintf(stderr, "%s\n", report.c_str());
 }
 
-VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
-    auto& owner = *As<Queue>(queue);
+struct SubmitPart {
+    std::vector<SemaphorePoint> waits;
+    std::vector<SemaphorePoint> signals;
+    std::vector<std::shared_ptr<const std::vector<Command>>> lists;
+    std::vector<id<MTLBuffer>> uploads;
+};
+
+void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence* signaled) {
     auto& device = *owner.device;
-    if (owner.flight->lost.load()) return VK_ERROR_DEVICE_LOST;
+    if (owner.flight->lost.load()) throw std::runtime_error("Metal backend: the device is lost");
     device.CommitResidency();
     std::lock_guard lock(owner.mutex);
     id<MTLCommandBuffer> last = nil;
     std::vector<Submission> pending;
     auto& host = owner.host;
     if (host.event == nil) host.event = [device.metal newSharedEvent];
-    if (host.event == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
     if (host.sync == nil) host.sync = [device.metal newEvent];
-    if (host.sync == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (host.sync == nil || host.event == nil) throw std::runtime_error("Metal backend: cannot create the events that order submissions");
     std::erase_if(host.submitted, [](const HostPoint& point) { return point.Signaled(); });
     auto written = host.submitted;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto& submit = submits[i];
-        const auto* timeline = FindIn<VkTimelineSemaphoreSubmitInfo>(submit.pNext, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
+    for (const auto& part : parts) {
         id<MTLCommandBuffer> commands = NewCommands(device.commands);
         Submission submission;
         submission.commands = commands;
-        for (std::uint32_t w = 0; w < submit.waitSemaphoreCount; ++w) {
-            auto& semaphore = *As<Semaphore>(submit.pWaitSemaphores[w]);
-            const auto value = semaphore.timeline ? timeline->pWaitSemaphoreValues[w] : semaphore.binaryValue;
-            WaitFor(commands, semaphore, value);
-            submission.waits.push_back({&semaphore, value});
+        for (const auto& wait : part.waits) {
+            WaitFor(commands, *wait.semaphore, wait.value);
+            submission.waits.push_back(wait);
         }
         Encoding encoding;
         encoding.device = &device;
         encoding.commands = commands;
         encoding.host = &host;
         encoding.earlier = written;
-        std::vector<id<MTLBuffer>> uploads;
-        for (std::uint32_t b = 0; b < submit.commandBufferCount; ++b) {
-            const auto& buffer = *As<CommandBuffer>(submit.pCommandBuffers[b]);
-            EncodeCommands(encoding, buffer);
-            uploads.insert(uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
-        }
+        std::vector<id<MTLBuffer>> uploads = part.uploads;
+        for (const auto& list : part.lists) EncodeCommands(encoding, *list);
         encoding.End();
         commands = encoding.commands;
         submission.commands = commands;
@@ -2033,7 +2034,7 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
         uploads.insert(uploads.end(), encoding.transient.begin(), encoding.transient.end());
         if (encoding.wrote) {
             const auto end = host.NextEnd(device.metal);
-            if (end.event == nil) return VK_ERROR_OUT_OF_HOST_MEMORY;
+            if (end.event == nil) throw std::runtime_error("Metal backend: cannot create a submission's end event");
             [commands encodeSignalEvent:end.event value:end.value];
             if (encoding.awaitedEarlier) {
                 host.covered += written.size();
@@ -2042,11 +2043,9 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
             written.push_back(end);
             submission.written = end;
         }
-        for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) {
-            auto& semaphore = *As<Semaphore>(submit.pSignalSemaphores[s]);
-            const auto value = semaphore.timeline ? timeline->pSignalSemaphoreValues[s] : ++semaphore.binaryValue;
-            [commands encodeSignalEvent:semaphore.event value:value];
-            submission.signals.push_back({&semaphore, value});
+        for (const auto& signal : part.signals) {
+            [commands encodeSignalEvent:signal.semaphore->event value:signal.value];
+            submission.signals.push_back(signal);
         }
         if (!uploads.empty()) {
             [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
@@ -2056,13 +2055,7 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
         pending.push_back(std::move(submission));
         last = commands;
     }
-    if (fence != VK_NULL_HANDLE) {
-        auto* signaled = As<Fence>(fence);
-        {
-            std::lock_guard fenceLock(signaled->mutex);
-            signaled->signaled = false;
-            ++signaled->pending;
-        }
+    if (signaled != nullptr) {
         if (last == nil) {
             last = NewCommands(device.commands);
             [last addCompletedHandler:^(id<MTLCommandBuffer>) { SignalFence(signaled); }];
@@ -2077,10 +2070,140 @@ VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubm
     }
     host.submitted = std::move(written);
     if (HostOrder::Counted() && std::chrono::steady_clock::now() - host.reported >= std::chrono::seconds(5)) host.Report();
+}
+
+VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    auto& owner = *As<Queue>(queue);
+    owner.RethrowFailure();
+    if (owner.flight->lost.load()) return VK_ERROR_DEVICE_LOST;
+    auto parts = std::make_shared<std::vector<SubmitPart>>(count);
+    {
+        std::lock_guard lock(owner.mutex);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto& submit = submits[i];
+            auto& part = (*parts)[i];
+            const auto* timeline = FindIn<VkTimelineSemaphoreSubmitInfo>(submit.pNext, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
+            for (std::uint32_t w = 0; w < submit.waitSemaphoreCount; ++w) {
+                auto& semaphore = *As<Semaphore>(submit.pWaitSemaphores[w]);
+                part.waits.push_back({&semaphore, semaphore.timeline ? timeline->pWaitSemaphoreValues[w] : semaphore.binaryValue});
+            }
+            for (std::uint32_t b = 0; b < submit.commandBufferCount; ++b) {
+                const auto& buffer = *As<CommandBuffer>(submit.pCommandBuffers[b]);
+                part.lists.push_back(buffer.commands);
+                part.uploads.insert(part.uploads.end(), buffer.uploads.begin(), buffer.uploads.end());
+            }
+            for (std::uint32_t s = 0; s < submit.signalSemaphoreCount; ++s) {
+                auto& semaphore = *As<Semaphore>(submit.pSignalSemaphores[s]);
+                part.signals.push_back({&semaphore, semaphore.timeline ? timeline->pSignalSemaphoreValues[s] : ++semaphore.binaryValue});
+            }
+        }
+    }
+    Fence* signaled = fence != VK_NULL_HANDLE ? As<Fence>(fence) : nullptr;
+    if (signaled != nullptr) {
+        std::lock_guard fenceLock(signaled->mutex);
+        signaled->signaled = false;
+        ++signaled->pending;
+    }
+    owner.Enqueue({[&owner, parts, signaled] { EncodeSubmission(owner, *parts, signaled); }, signaled});
     return VK_SUCCESS;
 }
 
+bool EncodesInline() {
+    static const bool inlined = std::getenv("APS5_METAL_ENCODE_INLINE") != nullptr;
+    return inlined;
+}
+
+constexpr std::size_t QueuedSubmissions = 256;
+
+}
+
+void Queue::RunEncoder() {
+    pthread_setname_np("metal encoder");
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock lock(jobsMutex);
+            jobsWake.wait(lock, [&] { return jobsStop || !jobs.empty(); });
+            if (jobs.empty()) return;
+            job = std::move(jobs.front());
+            jobs.pop_front();
+            jobRunning = true;
+        }
+        jobsSpace.notify_one();
+        if (failed.load()) {
+            if (job.fence != nullptr) SignalFence(job.fence);
+        } else {
+            try {
+                job.run();
+            } catch (const std::exception& error) {
+                std::fprintf(stderr, "[metal] encoding a submission failed and the device is lost: %s\n", error.what());
+                {
+                    std::lock_guard lock(jobsMutex);
+                    failure = std::current_exception();
+                }
+                failed.store(true);
+                flight->lost.store(true);
+                if (job.fence != nullptr) SignalFence(job.fence);
+                flight->landed.notify_all();
+            }
+        }
+        {
+            std::lock_guard lock(jobsMutex);
+            jobRunning = false;
+        }
+        jobsIdle.notify_all();
+        jobsSpace.notify_all();
+    }
+}
+
+void Queue::Enqueue(Job job) {
+    if (EncodesInline()) {
+        job.run();
+        return;
+    }
+    {
+        std::unique_lock lock(jobsMutex);
+        if (!encoder.joinable()) encoder = std::thread([this] { RunEncoder(); });
+        jobsSpace.wait(lock, [&] { return jobs.size() < QueuedSubmissions || failed.load(); });
+        jobs.push_back(std::move(job));
+    }
+    jobsWake.notify_one();
+}
+
+void Queue::Drain() {
+    if (EncodesInline()) return;
+    std::unique_lock lock(jobsMutex);
+    jobsIdle.wait(lock, [&] { return jobs.empty() && !jobRunning; });
+}
+
+void Queue::RethrowFailure() {
+    if (!failed.load()) return;
+    std::exception_ptr stored;
+    {
+        std::lock_guard lock(jobsMutex);
+        stored = failure;
+    }
+    if (stored) std::rethrow_exception(stored);
+}
+
+void Queue::StopEncoder() {
+    {
+        std::lock_guard lock(jobsMutex);
+        jobsStop = true;
+    }
+    jobsWake.notify_all();
+    if (encoder.joinable()) encoder.join();
+}
+
+Queue::~Queue() {
+    StopEncoder();
+}
+
+namespace {
+
 VkResult WaitIdle(Queue& queue) {
+    queue.RethrowFailure();
+    queue.Drain();
     auto& flight = *queue.flight;
     std::unique_lock lock(flight.mutex);
     flight.landed.wait(lock, [&] { return flight.count == 0 || (flight.lost.load() && flight.count == flight.held); });

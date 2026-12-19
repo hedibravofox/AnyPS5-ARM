@@ -672,6 +672,7 @@ void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
     if (device == VK_NULL_HANDLE) return;
     auto* owned = AsDevice(device);
     static_cast<void>(WaitQueueIdle(*owned->queue));
+    owned->queue->StopEncoder();
     [owned->commands removeResidencySet:owned->residency];
     delete owned;
 }

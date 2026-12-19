@@ -138,6 +138,7 @@ VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, 
     owned.next = (owned.next + 1) % static_cast<std::uint32_t>(owned.images.size());
     auto& owner = *As<Device>(device);
     if (semaphore != VK_NULL_HANDLE) {
+        owner.queue->Drain();
         auto& signaled = *As<Semaphore>(semaphore);
         std::lock_guard lock(owner.queue->mutex);
         id<MTLCommandBuffer> commands = [owner.commands commandBuffer];
@@ -157,6 +158,8 @@ VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, 
 
 VkResult VKAPI_CALL QueuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
     auto& owner = *As<Queue>(queue);
+    owner.RethrowFailure();
+    owner.Drain();
     auto& device = *owner.device;
     std::lock_guard lock(owner.mutex);
     VkResult overall = VK_SUCCESS;

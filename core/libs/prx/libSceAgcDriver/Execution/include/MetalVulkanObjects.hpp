@@ -209,7 +209,8 @@ struct PipelineLayout {
 };
 
 constexpr std::uint32_t VertexBufferBase = 9;
-constexpr std::uint32_t MaxVertexBindings = 14;
+constexpr std::uint32_t MaxVertexBindings = 21;
+constexpr std::uint32_t TessellatedVertexBindings = 14;
 
 struct RenderPass {
     std::vector<VkAttachmentDescription> attachments;

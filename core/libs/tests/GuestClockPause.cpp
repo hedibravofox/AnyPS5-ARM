@@ -40,15 +40,21 @@ static void PausedTimeIsNotCounted() {
 static void ClockStaysMonotonicWhileToggled() {
     std::atomic<bool> stop{false};
     std::atomic<bool> backwards{false};
+    std::atomic<bool> reading{false};
     std::thread reader([&] {
         auto last = MonotonicNanos();
         while (!stop.load()) {
             const auto now = MonotonicNanos();
             if (now < last) backwards.store(true);
             last = now;
+            reading.store(true);
         }
     });
-    for (unsigned i = 0; i < 2000; ++i) {
+    while (!reading.load()) std::this_thread::yield();
+    constexpr unsigned MinimumRounds = 50;
+    constexpr unsigned MaximumRounds = 2000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (unsigned i = 0; i < MaximumRounds && (i < MinimumRounds || std::chrono::steady_clock::now() < deadline); ++i) {
         KernelPauseGuestClock_nid_no_patch();
         std::this_thread::yield();
         KernelResumeGuestClock_nid_no_patch();

@@ -28,7 +28,7 @@ SPECIAL = re.compile(r'if\(agcTestName STREQUAL "([A-Za-z0-9_]+)"\)')
 DEFINERS = {"add_executable", "add_test_executable", "add_library", "add_custom_target"}
 SUBJECT_FIRST = {"target_link_libraries", "target_include_directories", "target_compile_definitions", "target_compile_options",
                  "target_sources", "target_link_options", "target_compile_features", "target_precompile_headers",
-                 "configure_windows_unwind", "add_dependencies"}
+                 "add_dependencies"}
 CONTROL = {"if", "elseif", "else", "endif", "foreach", "endforeach", "while", "endwhile", "function", "endfunction", "macro",
            "endmacro", "block", "endblock", "return", "break", "continue", "set", "unset", "list", "string", "file", "message",
            "math", "option", "include", "get_filename_component", "add_custom_command", "add_subdirectory", "cmake_path",

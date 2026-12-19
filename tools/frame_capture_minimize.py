@@ -54,8 +54,6 @@ def drain_replay_group(process):
 
 
 def run_replay(command, stdout, stderr, timeout):
-    if sys.platform in ("cygwin", "msys") or os.name != "posix":
-        raise RuntimeError("use a POSIX host to contain replay processes")
     try:
         command_lifecycle.positive(timeout)
     except argparse.ArgumentTypeError as error:

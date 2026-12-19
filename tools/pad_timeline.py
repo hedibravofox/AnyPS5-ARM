@@ -82,11 +82,10 @@ def compile_timeline(document, sequence, repeat=1, gap_ms=200):
 
 def queue_timeline(path, text):
     metadata = None
-    if os.name == "posix":
-        try:
-            metadata = path.stat()
-        except FileNotFoundError:
-            pass
+    try:
+        metadata = path.stat()
+    except FileNotFoundError:
+        pass
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False) as output:

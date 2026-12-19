@@ -579,23 +579,13 @@ def main(argv=None):
     compare.add_argument("series", type=Path)
     compare.add_argument("--json", action="store_true")
     compare.add_argument("--require-matching-context", action="store_true")
-    presentmon = commands.add_parser("compare-presentmon", help="compare a pinned aps5-presentmon-series/1 manifest")
-    presentmon.add_argument("series", type=Path)
-    presentmon.add_argument("--sha256", required=True, help="SHA-256 of the original series manifest")
-    presentmon.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    render = benchmark_report
     try:
         if args.command == "summarize":
             report = summarize_benchmark(load_benchmark(args.capture), args.intervals)
-        elif args.command == "compare":
-            report = compare_benchmark_runs(args.series, args.require_matching_context)
         else:
-            from presentmon_compare import compare_presentmon_series, render_presentmon_comparison
-
-            report = compare_presentmon_series(args.series, args.sha256)
-            render = render_presentmon_comparison
-        output = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if args.json else render(report)
+            report = compare_benchmark_runs(args.series, args.require_matching_context)
+        output = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if args.json else benchmark_report(report)
     except (ValueError, OSError, EOFError, RecursionError, OverflowError) as error:
         parser.exit(2, f"{parser.prog}: {error}\n")
     sys.stdout.write(output)

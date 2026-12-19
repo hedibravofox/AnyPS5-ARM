@@ -10,8 +10,7 @@ from package_headers import public_headers, resolved_path
 
 
 def input_stamp(info):
-    changed = info.st_ctime_ns if os.name == "posix" else None
-    return info.st_size, info.st_mtime_ns, changed
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def hash_input(path):

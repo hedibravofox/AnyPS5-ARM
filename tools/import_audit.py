@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 import nid_names
 import progress
@@ -32,7 +32,6 @@ _QUALIFIED_KEYWORDS = frozenset({
 })
 _WRAPPER_CANDIDATE = re.compile(r"\)\s*(?:const\s*)?(?:noexcept\s*)?(?:->\s*[\w:<>*&\s]+?)?\{")
 BRANCH_VARIANT_LIMIT = 256
-PE_DIRECTORY_OFFSET = {0x20b: 112, 0x10b: 96}
 MACHO_MAGIC = b"\xcf\xfa\xed\xfe"
 # Every Mach-O form goes to the Mach-O reader, which names the one it reads (little-endian 64-bit).
 MACHO_MAGICS = (MACHO_MAGIC, b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
@@ -364,113 +363,7 @@ def elf_imports(path, data):
     return symbols, needed
 
 
-def pe_headers(path, data):
-    header = unpack("<I", data, 0x3c, path, "PE header offset")[0]
-    if unpack("<I", data, header, path, "PE signature")[0] != 0x4550:
-        raise AuditError(f"{path}: invalid PE signature at 0x{header:x}")
-    section_count, optional_size = unpack("<H", data, header + 6, path, "section count")[0], unpack("<H", data, header + 20, path, "optional header size")[0]
-    optional = header + 24
-    magic = unpack("<H", data, optional, path, "optional header magic")[0]
-    if magic not in PE_DIRECTORY_OFFSET:
-        raise AuditError(f"{path}: unsupported PE optional header magic 0x{magic:x}")
-    directory = PE_DIRECTORY_OFFSET[magic]
-    if optional_size < directory:
-        raise AuditError(f"{path}: PE optional header of {optional_size} bytes is smaller than its fixed fields")
-    take(data, optional, optional_size, path, "PE optional header")
-    count = unpack("<I", data, optional + directory - 4, path, "data directory count")[0]
-    if count > (optional_size - directory) // 8:
-        raise AuditError(f"{path}: PE data directory count {count} exceeds optional header size {optional_size}")
-    headers_size = unpack("<I", data, optional + 60, path, "header size")[0]
-    sections = [unpack("<8sIIIIIIHHI", data, optional + optional_size + index * 40, path, f"PE section {index}") for index in range(section_count)]
 
-    mappings = [(section[2], max(section[1], section[3]), section[3], section[4]) for section in sections if max(section[1], section[3]) > 0]
-    if headers_size:
-        mappings.append((0, headers_size, headers_size, 0))
-
-    def to_offset(address, length):
-        matches = [mapping for mapping in mappings if mapping[0] <= address < mapping[0] + mapping[1]]
-        if len(matches) > 1:
-            raise AuditError(f"{path}: overlapping PE mappings at RVA 0x{address:x}")
-        if not matches:
-            raise AuditError(f"{path}: RVA 0x{address:x} is not inside any section")
-        virtual, _, raw_size, raw_offset = matches[0]
-        relative = address - virtual
-        if relative >= raw_size or length > raw_size - relative:
-            raise AuditError(f"{path}: RVA 0x{address:x} is not inside any section")
-        following = [mapping[0] for mapping in mappings if address < mapping[0] < virtual + raw_size]
-        boundary = min(following, default=virtual + raw_size)
-        if length > boundary - address:
-            raise AuditError(f"{path}: read at RVA 0x{address:x} crosses overlapping PE mappings")
-        offset = raw_offset + relative
-        take(data, offset, length, path, f"data at RVA 0x{address:x}")
-        return offset, min(raw_offset + boundary - virtual, len(data))
-
-    return to_offset, optional + directory, count
-
-
-def pe_exports(path, data):
-    to_offset, directory, count = pe_headers(path, data)
-    if count == 0:
-        return set()
-    rva, size = unpack("<II", data, directory, path, "export data directory")
-    if not rva and not size:
-        return set()
-    if not rva or size < 40:
-        raise AuditError(f"{path}: PE file has no export table")
-
-    table = unpack("<IIHHIIIIIII", data, to_offset(rva, 40)[0], path, "export directory")
-    function_count, name_count, functions_rva, names_rva, ordinals_rva = table[6:11]
-    names = set()
-    if not name_count:
-        return names
-    if not functions_rva or not names_rva or not ordinals_rva:
-        raise AuditError(f"{path}: named PE exports require address, name and ordinal tables")
-    functions_offset = to_offset(functions_rva, function_count * 4)[0]
-    names_offset = to_offset(names_rva, name_count * 4)[0]
-    ordinals_offset = to_offset(ordinals_rva, name_count * 2)[0]
-    previous_name = None
-    for index in range(name_count):
-        name_rva = unpack("<I", data, names_offset + index * 4, path, "export name RVA")[0]
-        offset, limit = to_offset(name_rva, 1)
-        name = cstring(data, offset, limit, path, "export name", "ASCII", "strict")
-        if previous_name is not None and name < previous_name:
-            raise AuditError(f"{path}: PE export name pointer table is not sorted")
-        previous_name = name
-        ordinal = unpack("<H", data, ordinals_offset + index * 2, path, "export ordinal")[0]
-        if ordinal >= function_count:
-            raise AuditError(f"{path}: export ordinal {ordinal} lies outside the address table ({function_count} entries)")
-        function_rva = unpack("<I", data, functions_offset + ordinal * 4, path, "export address")[0]
-        if not function_rva:
-            continue
-        if rva <= function_rva < rva + size:
-            offset, limit = to_offset(function_rva, 1)
-            forwarder = cstring(data, offset, min(limit, offset + rva + size - function_rva), path, "export forwarder", "ASCII", "strict")
-            module, separator, target = forwarder.partition(".")
-            if not module or not separator or not target or target.startswith("#") and re.fullmatch(r"#[0-9]+", target) is None:
-                raise AuditError(f"{path}: invalid export forwarder {forwarder!r}")
-        names.add(name)
-    return names
-
-
-def pe_imports(path, data):
-    to_offset, directory, count = pe_headers(path, data)
-    if count < 2:
-        return set()
-    rva, size = unpack("<II", data, directory + 8, path, "import data directory")
-    if not rva:
-        return set()
-    if size < 20:
-        raise AuditError(f"{path}: PE import table of {size} bytes holds no import entry")
-    names = set()
-    for index in range(size // 20):
-        entry = unpack("<IIIII", data, to_offset(rva + index * 20, 20)[0], path, "import directory entry")
-        if entry == (0, 0, 0, 0, 0):
-            return names
-        if not entry[3]:
-            raise AuditError(f"{path}: PE import entry {index} names no library")
-        offset, limit = to_offset(entry[3], 1)
-        names.add(cstring(data, offset, limit, path, "import library name", "ASCII", "strict"))
-    raise AuditError(f"{path}: PE import table is not NUL-terminated")
 
 
 MACHO_LOAD_DYLIB = (0xc, 0x20, 0x80000018, 0x8000001f, 0x80000023)
@@ -565,13 +458,11 @@ def macho_imports(path, data):
 def read_host_imports(path, data=None):
     if data is None:
         data = path.read_bytes()
-    if data[:2] == b"MZ":
-        return pe_imports(path, data)
     if data[:4] == b"\x7fELF":
         return elf_imports(path, data)[1]
     if data[:4] in MACHO_MAGICS:
         return macho_imports(path, data)
-    raise AuditError(f"{path}: neither ELF, PE nor Mach-O (first bytes {data[:4]!r})")
+    raise AuditError(f"{path}: neither ELF nor Mach-O (first bytes {data[:4]!r})")
 
 
 def read_exports(path, data=None):
@@ -579,11 +470,9 @@ def read_exports(path, data=None):
         data = path.read_bytes()
     if data[:4] == b"\x7fELF":
         return elf_exports(path, data)
-    if data[:2] == b"MZ":
-        return pe_exports(path, data)
     if data[:4] in MACHO_MAGICS:
         return macho_exports(path, data)
-    raise AuditError(f"{path}: neither ELF, PE nor Mach-O (first bytes {data[:4]!r})")
+    raise AuditError(f"{path}: neither ELF nor Mach-O (first bytes {data[:4]!r})")
 
 
 def directory_files(directory, pattern):
@@ -617,14 +506,12 @@ def built_libraries(directories):
 
 
 def built_host_dependencies(directories):
-    """Map each built .prx to its imported .prx names and identify PE importers.
+    """Map each built .prx to its imported .prx names.
 
-    The loader resolves these host-to-host dependencies with LoadLibrary, so a
-    name with no file in --libs or --modules fails even when every game import
-    is implemented. System DLLs resolve through the OS and are not reported.
+    A name with no file in --libs or --modules fails to load even when every
+    game import is implemented. System libraries are not reported.
     """
     direct = {}
-    windows = set()
     images = {}
     for directory in directories:
         for file in directory_files(directory, "*.prx"):
@@ -637,29 +524,18 @@ def built_host_dependencies(directories):
                 continue
             images[file.name] = (file, digest)
             direct[file.name] = sorted({name for name in read_host_imports(file, data) if name.lower().endswith(".prx")})
-            if data[:2] == b"MZ":
-                windows.add(file.name)
-    return direct, windows
+    return direct
 
 
-def audit_host_dependencies(direct, libraries, modules, windows=()):
+def audit_host_dependencies(direct, libraries, modules):
     """Walk host imports transitively; list each missing library with its chain."""
     available = set(libraries) | set(modules)
-    folded = defaultdict(set)
-    for name in available:
-        folded[name.lower()].add(name)
     missing = []
     for root in sorted(direct):
         expanded = set()
         stack = [(name, [root, name]) for name in reversed(direct[root])]
         while stack:
             name, chain = stack.pop()
-            if origin_name(chain[-2]) in windows:
-                matches = folded.get(origin_name(name).lower(), ())
-                if len(matches) > 1:
-                    raise AuditError(f"ambiguous Windows host library {name}: {', '.join(sorted(matches))}")
-                name = next(iter(matches), name)
-                chain[-1] = name
             if origin_name(name) not in available:
                 missing.append({"importer": root, "chain": chain})
             elif origin_name(name) in direct and origin_name(name) not in expanded and name not in chain[1:-1]:
@@ -675,7 +551,7 @@ def module_files(directory):
     for file in directory_files(directory, "*"):
         with file.open("rb") as handle:
             magic = handle.read(4)
-        if magic == b"\x7fELF" or (magic.startswith(b"MZ") and file.name.endswith(".guest.prx")):
+        if magic == b"\x7fELF":
             yield file
         elif (file.suffix.lower() in (".prx", ".sprx", ".suprx", ".debug_prx", ".elf")
               or magic.startswith(b"MZ")
@@ -697,14 +573,9 @@ def read_modules(directories):
                     raise AuditError(f"ambiguous guest module {file.name}: {previous} and {file} have different contents")
                 continue
             images[file.name] = (file, digest)
-            if data.startswith(b"MZ"):
-                imports[file.name] = ([], [])
-                names = pe_exports(file, data)
-            else:
-                symbols, needed = elf_imports(file, data)
-                imports[file.name] = (sorted(symbols.items()), sorted(needed))
-                names = elf_exports(file, data)
-            for name in names:
+            symbols, needed = elf_imports(file, data)
+            imports[file.name] = (sorted(symbols.items()), sorted(needed))
+            for name in elf_exports(file, data):
                 exports[name.split(MODULE_SUFFIX, 1)[0]].add(file.name)
     return imports, {name: sorted(files) for name, files in exports.items()}
 
@@ -1151,9 +1022,7 @@ def origin_name(name):
 MODULE_FILE_SUFFIXES = (".debug_prx", ".suprx", ".sprx", ".prx")
 
 
-def module_stem(name, fold):
-    if fold:
-        name = name.lower()
+def module_stem(name):
     for suffix in MODULE_FILE_SUFFIXES:
         if len(name) > len(suffix) and name.endswith(suffix):
             return name[:-len(suffix)]
@@ -1161,21 +1030,18 @@ def module_stem(name, fold):
 
 
 class ModuleNames(set):
-    """Title module names, matched like the relinker: by the name without its .prx, .sprx, .suprx or .debug_prx suffix, and
-    ignoring case for Windows output."""
+    """Title module names, matched like the relinker: by the name without its .prx, .sprx, .suprx or .debug_prx suffix."""
 
-    def __init__(self, names=(), fold=False):
+    def __init__(self, names=()):
         super().__init__(names)
-        self.fold = fold
-        self.files = {name.lower() if fold else name for name in self}
-        self.stems = {stem for name in self if (stem := module_stem(name, fold)) is not None}
+        self.files = set(self)
+        self.stems = {stem for name in self if (stem := module_stem(name)) is not None}
 
     def __contains__(self, library):
         if not isinstance(library, str):
             return False
         library = origin_name(library)
-        filename = library.lower() if self.fold else library
-        return filename in self.files or module_stem(library, self.fold) in self.stems
+        return library in self.files or module_stem(library) in self.stems
 
 
 def classify(nid, library, providers, stubs, guest_providers, partial=frozenset()):
@@ -1188,11 +1054,7 @@ def classify(nid, library, providers, stubs, guest_providers, partial=frozenset(
     return "implemented"
 
 
-def audit(imports, exports, stubs, libraries, modules, module_imports=None, module_exports=None, *, needed_libraries=(), windows_libraries=(), partial=frozenset()):
-    windows_names = {}
-    for library in windows_libraries:
-        windows_names.setdefault(library.casefold(), set()).add(library)
-
+def audit(imports, exports, stubs, libraries, modules, module_imports=None, module_exports=None, *, needed_libraries=(), partial=frozenset()):
     def system_library(name):
         if name:
             if name in tuple("libSceGnmDriver_padebug" + suffix for suffix in (".prx", ".sprx", ".suprx", ".debug_prx")):
@@ -1202,20 +1064,8 @@ def audit(imports, exports, stubs, libraries, modules, module_imports=None, modu
             for suffix in (".sprx", ".suprx", ".debug_prx"):
                 if name.endswith(suffix):
                     normalized = name[:-len(suffix)] + ".prx"
-                    candidates = windows_names.get(normalized.casefold(), ())
-                    if normalized in candidates:
-                        return normalized
-                    if len(candidates) == 1:
-                        return next(iter(candidates))
                     if normalized in libraries:
                         return normalized
-            if name.casefold().endswith(".prx"):
-                normalized = name[:-4] + ".prx"
-                candidates = windows_names.get(normalized.casefold(), ())
-                if normalized in candidates:
-                    return normalized
-                if len(candidates) == 1:
-                    return next(iter(candidates))
         return name
 
     def available(name):
@@ -1227,25 +1077,14 @@ def audit(imports, exports, stubs, libraries, modules, module_imports=None, modu
                 return name[:-len(suffix)] + ".prx"
         return name
 
-    searched = None
-    if windows_libraries and needed_libraries:
-        kernel_family = {"libkernel.prx", "libkernel_sys.prx", "libkernel_web.prx"}
-        listed = {needed_name(name) for name in needed_libraries}
-        if listed & kernel_family:
-            listed |= kernel_family
-        if listed & (kernel_family | {"libSceLibcInternal.prx"}):
-            listed.add("libc.prx")
-        searched = {system_library(name) for name in listed}
-
     guest_names = {}
     for provider in modules:
         names = {provider, provider.removesuffix(".guest.prx")}
-        guest_names[provider] = ModuleNames(names, fold=getattr(modules, "fold", False))
+        guest_names[provider] = ModuleNames(names)
 
     def guest_matches(name):
         name = origin_name(name)
-        filename = name.lower() if getattr(modules, "fold", False) else name
-        exact = {provider for provider, names in guest_names.items() if filename in names.files}
+        exact = {provider for provider, names in guest_names.items() if name in names.files}
         return exact or {provider for provider, names in guest_names.items() if name in names}
 
     host_libc_follows = "libSceLibcInternal.prx" in {needed_name(name) for name in needed_libraries} and "libSceLibcInternal.prx" not in modules
@@ -1262,14 +1101,9 @@ def audit(imports, exports, stubs, libraries, modules, module_imports=None, modu
                 hosts = [provider for provider in hosts if provider == "libc.prx"] if fallback else []
         elif hosts:
             module = record.get("module")
-            if searched is not None and not module:
-                unsearched = [provider for provider in hosts if provider in windows_libraries and provider not in searched]
-                record["unsearched_providers"] = sorted(set(record["unsearched_providers"]) | set(unsearched))
-                hosts = [provider for provider in hosts if provider not in unsearched]
-            else:
-                needed = (module_imports or {})[module][1] if module else needed_libraries
-                selected = {provider for name in needed for provider in guest_matches(name)}
-                guests = [provider for provider in guests if provider == module or provider in selected]
+            needed = (module_imports or {})[module][1] if module else needed_libraries
+            selected = {provider for name in needed for provider in guest_matches(name)}
+            guests = [provider for provider in guests if provider == module or provider in selected]
         return sorted(set(hosts) | set(guests)), guests
 
     records = {}
@@ -1284,7 +1118,6 @@ def audit(imports, exports, stubs, libraries, modules, module_imports=None, modu
             record["weak"] = record["weak"] and weak
     for record in records.values():
         nid, library = record["nid"], record["library"]
-        record["unsearched_providers"] = []
         providers, guest_providers = resolve(nid, record)
         resolved_nid = nid
         record["symbol_mismatch"] = False
@@ -1293,14 +1126,11 @@ def audit(imports, exports, stubs, libraries, modules, module_imports=None, modu
             providers, guest_providers = resolve(resolved_nid, record)
             record["symbol_mismatch"] = bool(library) and library not in modules and bool(providers) and resolved_nid != nid
         named_host = system_library(library)
-        selected = [named_host] if named_host in windows_libraries and named_host in providers else providers
-        kind = classify(resolved_nid, library, selected, stubs, guest_providers, partial)
+        kind = classify(resolved_nid, library, providers, stubs, guest_providers, partial)
         record["class"] = kind
         record["providers"] = providers
-        if kind != "absent":
-            record["unsearched_providers"] = []
         record["library_mismatch"] = kind in ("implemented", "partial", "stub") and bool(library) and named_host not in providers and "libc.prx" not in providers
-        record["name"] = next((stubs[(provider, resolved_nid)] for provider in selected if (provider, resolved_nid) in stubs), None) if kind in ("partial", "stub") else None
+        record["name"] = next((stubs[(provider, resolved_nid)] for provider in providers if (provider, resolved_nid) in stubs), None) if kind in ("partial", "stub") else None
     ordered = sorted(records.values(), key=lambda record: (record["class"], record["library"] or "", record.get("module") or "", record["nid"]))
     check_conservation(len(imports) + sum(len(symbols) for symbols, _ in (module_imports or {}).values()), ordered)
     missing = defaultdict(int)
@@ -1383,10 +1213,6 @@ def git_stamp(source=ROOT):
 def summarize(records, references, missing, missing_hosts=()):
     counts = {kind: sum(1 for record in records if record["class"] == kind) for kind in CLASSES}
     by_references = {kind: sum(record["references"] for record in records if record["class"] == kind) for kind in CLASSES}
-    unsearched = defaultdict(int)
-    for record in records:
-        for provider in record["unsearched_providers"]:
-            unsearched[provider] += 1
     return {
         "references": references,
         "unique_imports": len(records),
@@ -1396,7 +1222,6 @@ def summarize(records, references, missing, missing_hosts=()):
         "missing_host_dependencies": [{"importer": entry["importer"], "chain": list(entry["chain"])} for entry in missing_hosts],
         "library_mismatch": sum(1 for record in records if record["library_mismatch"]),
         "symbol_mismatch": sum(1 for record in records if record["symbol_mismatch"]),
-        "unsearched_providers": dict(sorted(unsearched.items())),
     }
 
 
@@ -1418,13 +1243,13 @@ def locate_search_root(path):
     return resolved.parent
 
 
-def locate_missing(names, roots, depth=4, *, fold=False):
+def locate_missing(names, roots, depth=4):
     wanted_files = defaultdict(list)
     wanted_stems = defaultdict(list)
     for name in names:
         filename = origin_name(name)
-        wanted_files[filename.lower() if fold else filename].append(name)
-        if (stem := module_stem(filename, fold)) is not None:
+        wanted_files[filename].append(name)
+        if (stem := module_stem(filename)) is not None:
             wanted_stems[stem].append(name)
     found = {}
     for root in roots:
@@ -1437,8 +1262,8 @@ def locate_missing(names, roots, depth=4, *, fold=False):
                 directories[:] = []
             for file in files:
                 for filename in {file, file.removesuffix(".guest.prx")}:
-                    exact = wanted_files.get(filename.lower() if fold else filename, ())
-                    by_stem = wanted_stems.get(module_stem(filename, fold), ())
+                    exact = wanted_files.get(filename, ())
+                    by_stem = wanted_stems.get(module_stem(filename), ())
                     for name in (*exact, *by_stem):
                         found.setdefault(name, Path(directory))
     return found
@@ -1464,12 +1289,6 @@ def render(summary, records, missing, stops, missing_hosts=(), located=None):
     if mismatched:
         lines.extend(["", f"Qualified import names exported only as their NID ({len(mismatched)}): the loader cannot resolve these names"])
         lines.extend(f"  {label(record)} -> {nid_names.compute_nid(record['nid'])}" for record in mismatched)
-    unsearched = sum(1 for record in records if record["unsearched_providers"])
-    if unsearched:
-        lines.extend(["", f"Absent imports that only libraries the loader does not search export ({unsearched}): Windows searches an import without a library "
-                      "only in the title's modules, its needed libraries, the kernel family when it needs a kernel library, and libc.prx when it needs "
-                      "a kernel library or libSceLibcInternal.prx"])
-        lines.extend(f"  {library}: {count} imports" for library, count in summary["unsearched_providers"].items())
     if stops:
         lines.append("")
         lines.append("Current stop (first unresolved import, in registry order)")
@@ -1481,7 +1300,7 @@ def render(summary, records, missing, stops, missing_hosts=(), located=None):
         lines.append(f"Needed libraries with no file in --libs or --modules ({len(missing)})")
         lines.extend(f"  {library}: {count} imports" for library, count in missing.items())
         if any(count == 0 for count in missing.values()):
-            lines.append("  Libraries with 0 imports are declared dependencies; Windows can skip them if no import needs them")
+            lines.append("  Libraries with 0 imports are declared dependencies")
         for library, directory in sorted((located or {}).items()):
             lines.append(f"  {library} is in {directory}: pass that directory with --modules")
     if missing_hosts:
@@ -1490,7 +1309,7 @@ def render(summary, records, missing, stops, missing_hosts=(), located=None):
         lines.extend(f"  Importer: {entry['importer']} Chain: {' -> '.join(entry['chain'])}" for entry in missing_hosts)
     if summary["library_mismatch"]:
         lines.append("")
-        lines.append(f"{summary['library_mismatch']} imports are exported only by a library other than the one they name: they resolve on Linux and can fail on Windows")
+        lines.append(f"{summary['library_mismatch']} imports are exported only by a library other than the one they name")
     return "\n".join(lines)
 
 
@@ -1527,16 +1346,16 @@ def main(argv=None):
         imports = [entry for _, entries in registries for entry in entries]
         needed = sorted({library for path in dependency_registries for library in read_needed_registry(path)})
         exports, libraries = built_libraries(args.libs)
-        host_dependencies, windows = built_host_dependencies(args.libs)
+        host_dependencies = built_host_dependencies(args.libs)
         module_imports, module_exports = read_modules(args.modules)
         for module in modules_with_registries(args.registries, module_imports):
             module_imports[module] = ([], module_imports[module][1])
         modules = set(module_imports)
         modules |= {name.removesuffix(".guest.prx") for name in modules if name.endswith(".guest.prx")}
-        modules = ModuleNames(modules, fold=bool(windows))
+        modules = ModuleNames(modules)
         stubs, partial = source_stub_classes(args.source)
-        records, missing = audit(imports, exports, stubs, libraries, modules, module_imports, module_exports, needed_libraries=needed, windows_libraries=windows, partial=partial)
-        missing_hosts = audit_host_dependencies(host_dependencies, libraries, modules, windows)
+        records, missing = audit(imports, exports, stubs, libraries, modules, module_imports, module_exports, needed_libraries=needed, partial=partial)
+        missing_hosts = audit_host_dependencies(host_dependencies, libraries, modules)
         if args.names:
             attach_names(records, load_names(args.names))
         summary = summarize(records, sum(record["references"] for record in records), missing, missing_hosts)
@@ -1549,7 +1368,7 @@ def main(argv=None):
                            "name": entry["stop"]["name"] if entry["stop"] else None} for entry in stops]
             result = {"source_commit": commit, "source_dirty": dirty, "registries": [str(path) for path in args.registries], "dependency_registries": [str(path) for path in dependency_registries], "needed_libraries": needed, **summary, "stops": json_stops, "imports": records}
             write_json(args.json, result)
-        located = locate_missing(missing, {locate_search_root(path) for path in args.registries}, fold=modules.fold) if missing else None
+        located = locate_missing(missing, {locate_search_root(path) for path in args.registries}) if missing else None
     except AuditError as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 2

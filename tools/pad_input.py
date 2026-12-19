@@ -169,11 +169,10 @@ def main(argv=None):
     except ValueError as error:
         parser.error(str(error))
     metadata = None
-    if os.name == "posix":
-        try:
-            metadata = args.path.stat()
-        except FileNotFoundError:
-            pass
+    try:
+        metadata = args.path.stat()
+    except FileNotFoundError:
+        pass
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=args.path.parent, delete=False) as output:

@@ -548,8 +548,6 @@ if(BUILD_TESTING)
         add_test(NAME pr_intake_reopen COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_pr_intake_workflow.py)
         set_tests_properties(pr_intake_reopen PROPERTIES TIMEOUT 60)
-        add_test(NAME tools_pe_inventory COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/tests/test_pe_symbol_inventory.py)
-        set_tests_properties(tools_pe_inventory PROPERTIES TIMEOUT 20)
         foreach(shard RANGE 0 2)
             if(shard EQUAL 0)
                 set(rebase_verify_test_name rebase_verify)
@@ -811,8 +809,6 @@ if(BUILD_TESTING)
         add_test(NAME memory_trace_address COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_memory_trace_address.py)
         set_tests_properties(memory_trace_address PROPERTIES TIMEOUT 20)
-        add_test(NAME symbolize_samples COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_symbolize_samples.py)
         add_test(NAME ab_split COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_ab_split.py)
         set_tests_properties(ab_split PROPERTIES TIMEOUT 20)
@@ -958,9 +954,6 @@ if(BUILD_TESTING)
         add_test(NAME performance_compare COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_performance_compare.py)
         set_tests_properties(performance_compare PROPERTIES TIMEOUT 20)
-        add_test(NAME presentmon_compare COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_presentmon_compare.py)
-        set_tests_properties(presentmon_compare PROPERTIES TIMEOUT 30)
         add_test(NAME benchmark_compare COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_benchmark_compare.py)
         set_tests_properties(benchmark_compare PROPERTIES TIMEOUT 30)

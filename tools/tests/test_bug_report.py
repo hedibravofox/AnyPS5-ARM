@@ -28,24 +28,6 @@ class RedactTests(unittest.TestCase):
         out = bug_report.redact("banana ana ana.txt ana-dir ANA", home="/home/ana", user="ana", host="")
         self.assertEqual(out, "banana <user> <user>.txt ana-dir ANA")
 
-    def test_windows_home_matches_mixed_case_and_separators(self):
-        out = bug_report.redact(
-            r"opened c:/PROFILES\Example/games/title.elf and C:\Profiles\Example-backup\title.elf",
-            home=r"C:\Profiles\Example", user="", host="")
-        self.assertEqual(out, r"opened ~/games/title.elf and C:\Profiles\Example-backup\title.elf")
-
-    def test_windows_home_before_a_period_is_redacted(self):
-        out = bug_report.redact(
-            r"Home is C:\Profiles\Example. Sibling is C:\Profiles\Example.old.",
-            home=r"C:\Profiles\Example", user="", host="")
-        self.assertEqual(out, r"Home is ~. Sibling is C:\Profiles\Example.old.")
-
-    def test_windows_unc_home_matches_with_a_trailing_separator(self):
-        out = bug_report.redact(
-            r"opened //FILEHOST/Share\Example/games/title.elf",
-            home="\\\\FileHost\\Share\\Example\\", user="", host="")
-        self.assertEqual(out, "opened ~/games/title.elf")
-
     def test_posix_home_is_not_replaced_inside_a_sibling_directory(self):
         out = bug_report.redact(
             "opened /home/anabel/title.elf, /home/ana-backup/title.elf, /home/ana.old/title.elf and /home/ana/title.elf",
@@ -157,7 +139,6 @@ class BundleTests(unittest.TestCase):
 
     def test_escaped_home_paths_are_redacted_in_nested_json(self):
         cases = (
-            ("windows", r"C:\Profiles\example", r"\games\title.elf"),
             ("unicode-linux", "/home/профиль", "/games/title.elf"),
         )
         for label, home, suffix in cases:
@@ -171,16 +152,6 @@ class BundleTests(unittest.TestCase):
                     archived = json.loads(bundle.read("anyps5-report.json"))
                 details["path"] = f"opened ~{suffix}"
                 self.assertEqual(archived, report)
-
-    def test_windows_username_case_is_redacted_in_report_and_log(self):
-        identity = {"home": r"C:\Profiles\Example", "user": "Example", "host": ""}
-        self.report.write_text(json.dumps({"run": {"note": "opened by EXAMPLE"}}), encoding="utf-8")
-        self.log.write_text("account eXaMpLe; sibling EXAMPLE-backup\n", encoding="utf-8")
-        out = self.root / "bundle.zip"
-        bug_report.make_bundle(self.report, out, log=self.log, **identity)
-        with zipfile.ZipFile(out) as bundle:
-            self.assertEqual(json.loads(bundle.read("anyps5-report.json")), {"run": {"note": "opened by <user>"}})
-            self.assertEqual(bundle.read("anyps5.log").decode("utf-8"), "account <user>; sibling EXAMPLE-backup\n")
 
     def test_json_object_keys_are_redacted(self):
         report = {

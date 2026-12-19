@@ -67,15 +67,42 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
     auto inside = [&](std::uint64_t address) { return limit == ~0ull || (address >= entry && address < limit); };
     exploreStart = entry;
     exploreEnd = limit;
+    auto branchesInto = [&] {
+        std::map<std::uint64_t, std::vector<std::uint64_t>> incoming;
+        for (const auto address : addresses) {
+            const auto& instruction = Decode(address);
+            if (instruction.id != X86_INS_JMP && !IsConditionalJump(instruction.id)) continue;
+            if (const auto target = instruction.DirectTarget()) incoming[*target].push_back(address);
+        }
+        if (const auto known = tableTargets.find(entry); known != tableTargets.end()) {
+            for (const auto target : known->second) incoming[target].insert(incoming[target].end(), 2, target);
+        }
+        incoming[entry].insert(incoming[entry].end(), 2, entry);
+        return incoming;
+    };
     auto lookbackOf = [&](std::uint64_t jumpAddress) {
+        constexpr std::size_t MaxLookback = 512;
+        constexpr std::size_t MaxThroughMerges = 80;
         std::vector<std::uint64_t> lookback{jumpAddress};
-        while (lookback.size() < 80) {
-            auto before = addresses.lower_bound(lookback.back());
-            if (before == addresses.begin()) break;
-            --before;
-            const auto& previous = Decode(*before);
-            if (previous.size == 0 || previous.Next() != lookback.back() || EndsPath(previous.id)) break;
-            lookback.push_back(*before);
+        std::set<std::uint64_t> visited{jumpAddress};
+        std::optional<std::map<std::uint64_t, std::vector<std::uint64_t>>> incoming;
+        while (lookback.size() < MaxLookback) {
+            const auto head = lookback.back();
+            std::optional<std::uint64_t> previous;
+            if (auto before = addresses.lower_bound(head); before != addresses.begin()) {
+                --before;
+                const auto& instruction = Decode(*before);
+                if (instruction.size != 0 && instruction.Next() == head && !EndsPath(instruction.id)) previous = *before;
+            }
+            if (!incoming && (!previous || lookback.size() >= MaxThroughMerges)) incoming = branchesInto();
+            if (incoming) {
+                const auto sources = incoming->find(head);
+                const std::size_t count = sources == incoming->end() ? 0 : sources->second.size();
+                if (count + (previous ? 1 : 0) != 1) break;
+                if (!previous) previous = sources->second.front();
+            }
+            if (!visited.insert(*previous).second) break;
+            lookback.push_back(*previous);
         }
         std::reverse(lookback.begin(), lookback.end());
         return lookback;
@@ -157,6 +184,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
     const auto jumpReg = RegisterOf(jump.Op(0).reg).index;
     std::optional<std::uint64_t> table;
     std::optional<std::uint64_t> count;
+    bool masked = false;
     unsigned baseReg = ~0u, indexReg = ~0u, offsetReg = jumpReg;
     auto tableLea = [&](const Instruction& instruction) -> std::optional<std::uint64_t> {
         const auto& x86 = instruction.x86;
@@ -165,7 +193,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
         if (elf.InExecutable(address) || elf.At(address, 4) == nullptr) return std::nullopt;
         return address;
     };
-    std::size_t first = path.size() > 64 ? path.size() - 64 : 0;
+    std::size_t first = 0;
     std::size_t loadAt = path.size() - 1;
     for (std::size_t i = path.size() - 1; i-- > first;) {
         const auto& instruction = Decode(path[i]);
@@ -203,16 +231,20 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
                 const auto immediate = static_cast<std::uint64_t>(x86.operands[1].imm);
                 if (id == X86_INS_AND && immediate < 4096 && ((immediate + 1) & immediate) == 0) {
                     count = immediate + 1;
+                    masked = true;
                     break;
                 }
                 if (id == X86_INS_CMP) {
-                    const auto& next = Decode(path[i + 1]);
-                    const auto branch = next.DirectTarget();
-                    const bool exits = branch && (*branch < instruction.address || *branch > jump.address);
-                    const bool exitsWhenAbove = next.id == X86_INS_JA || next.id == X86_INS_JAE;
-                    const bool boundCheck = exitsWhenAbove ? exits : (next.id == X86_INS_JB || next.id == X86_INS_JBE) && !exits;
-                    if (boundCheck && (next.id == X86_INS_JA || next.id == X86_INS_JBE)) count = immediate + 1;
-                    else if (boundCheck) count = immediate;
+                    for (std::size_t after = i + 1; after < loadAt && !count; ++after) {
+                        const auto& next = Decode(path[after]);
+                        if (!IsConditionalJump(next.id)) break;
+                        const auto branch = next.DirectTarget();
+                        const bool exits = branch && (*branch < instruction.address || *branch > jump.address);
+                        const bool exitsWhenAbove = next.id == X86_INS_JA || next.id == X86_INS_JAE;
+                        const bool boundCheck = exitsWhenAbove ? exits : (next.id == X86_INS_JB || next.id == X86_INS_JBE) && !exits;
+                        if (boundCheck && (next.id == X86_INS_JA || next.id == X86_INS_JBE)) count = immediate + 1;
+                        else if (boundCheck) count = immediate;
+                    }
                     continue;
                 }
             }
@@ -239,7 +271,7 @@ std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64
     const bool onPath = table.has_value();
     auto entriesOf = [&](std::uint64_t base) {
         std::uint64_t entries = std::min<std::uint64_t>(count.value_or(256), 4096);
-        if (count && onPath) return entries;
+        if (count && onPath && !masked) return entries;
         for (const auto address : function) {
             const auto& instruction = Decode(address);
             if (instruction.id != X86_INS_LEA || instruction.x86.operands[1].mem.base != X86_REG_RIP) continue;

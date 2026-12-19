@@ -69,6 +69,9 @@ def main():
         cases.append(("jump-table-overread", compiled("jump_table_overread_smoke.c"), 40, ""))
         cases.append(("jump-table-late-lea", compiled("jump_table_late_lea_smoke.c"), 40, ""))
         cases.append(("jump-table-shared-base", compiled("jump_table_shared_base_smoke.c"), 40, ""))
+        cases.append(("jump-table-distant", compiled("jump_table_distant_smoke.c"), 40, ""))
+        cases.append(("jump-table-masked", compiled("jump_table_masked_smoke.c"), 48, ""))
+        cases.append(("jump-table-merged", compiled("jump_table_merged_smoke.c"), 15, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))

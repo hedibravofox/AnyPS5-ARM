@@ -685,6 +685,7 @@ public:
     bool RenderPassOpen() const;
     std::uint64_t RenderPassGeneration() const { return passGeneration; }
     VkDevice Device() const { return context.device; }
+    PFN_vkGetDeviceProcAddr DeviceProc() const { return context.deviceProc; }
     std::uint64_t Id() const { return id; }
     static bool Alive(std::uint64_t id);
     // Whether the calling thread runs inside a batch's completion action (finish()): a store made

@@ -160,7 +160,7 @@ void Submit(std::vector<std::uint32_t>& commands, const std::string& what) {
 
 class SubmitHold {
 public:
-    SubmitHold() : recorder(ActiveRecorder()), hold(recorder->Device()) {}
+    SubmitHold() : recorder(ActiveRecorder()), hold(*recorder) {}
 
     SubmitHold(const SubmitHold&) = delete;
     SubmitHold& operator=(const SubmitHold&) = delete;

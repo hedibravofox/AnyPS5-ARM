@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
         Require(argc <= 2, "expected mappings, heap, locked, copy or direct test mode");
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!GuestMemoryLifetimeHasHostImports(device->Device())) return VulkanTestSkipped;
+        if (!GuestMemoryLifetimeHasHostImports(device->graphicsContext().deviceProc, device->Device())) return VulkanTestSkipped;
         const std::string_view mode = argc == 2 ? argv[1] : "mappings";
         if (mode == "mappings") CheckMappings(*device);
         else if (mode == "heap") CheckHeap(*device);

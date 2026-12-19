@@ -181,7 +181,7 @@ void ReusedRecordKeepsTheDraw() {
     {
         auto* recorder = AgcDriver::Graphics::Recorder::Active();
         Require(recorder != nullptr, "the driver has no active recorder");
-        BatchHold hold(recorder->Device());
+        BatchHold hold(*recorder);
         hold.Arm(*recorder);
         auto commands = Draw(Memory->target, Memory->reused);
         Submit(commands);

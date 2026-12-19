@@ -19,7 +19,7 @@ constexpr std::array<std::uint32_t, 4> Pattern{0x12345678u, 0x89abcdefu, 0x24681
 extern "C" int APS5_VABI Begin_nid_no_patch() {
     try {
         device = OpenVulkanTestDevice();
-        if (!device || !GuestMemoryLifetimeHasHostImports(device->Device())) {
+        if (!device || !GuestMemoryLifetimeHasHostImports(device->graphicsContext().deviceProc, device->Device())) {
             device.reset();
             std::fflush(stdout);
             std::exit(VulkanTestSkipped);

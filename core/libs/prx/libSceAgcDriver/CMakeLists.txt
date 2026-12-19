@@ -702,13 +702,16 @@ if(APPLE)
         set(SPIRV_CROSS_SPV_HEADER_NAMESPACE_OVERRIDE anyps5_spirv_cross_spv CACHE STRING "" FORCE)
         add_subdirectory(${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross ${CMAKE_BINARY_DIR}/3rdparty/SPIRV-Cross EXCLUDE_FROM_ALL)
     endif()
-    target_sources(libSceAgcDriver PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp
+    set(agcMetalSources
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalDevice.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm
-            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm)
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalDevice.mm ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc;-Wno-unguarded-availability-new")
-    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm APPEND PROPERTY COMPILE_DEFINITIONS VK_ENABLE_BETA_EXTENSIONS)
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPipelines.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanCommands.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm)
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${agcMetalSources})
+    set_source_files_properties(${agcMetalSources} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc;-Wno-unguarded-availability-new")
+    set_property(SOURCE ${agcMetalSources} APPEND PROPERTY COMPILE_DEFINITIONS VK_ENABLE_BETA_EXTENSIONS)
     target_link_libraries(libSceAgcDriver PRIVATE spirv-cross-msl spirv-cross-glsl spirv-cross-core "-framework Metal" "-framework Foundation")
 endif()
 set(APS5_AGC_PROFILE "" CACHE STRING "Profile-guided build of the AGC driver: generate or use")

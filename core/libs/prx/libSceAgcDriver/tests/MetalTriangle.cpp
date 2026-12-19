@@ -242,7 +242,29 @@ bool CompareWithVulkan(const Programs& programs, const std::vector<std::byte>& m
 
 }
 
-int main() {
+std::string DriverOnMetal() {
+    setenv("ANYPS5_GPU_BACKEND", "metal", 1);
+    std::string reached;
+    try {
+        AgcDriver::VulkanDevice device;
+        reached = "the driver's device constructor completed on Metal";
+    } catch (const AgcDriver::Metal::MetalUnsupported& error) {
+        reached = std::string("the driver's device constructor stopped: ") + error.what();
+    }
+    unsetenv("ANYPS5_GPU_BACKEND");
+    return reached;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--driver-on-metal") {
+        try {
+            std::printf("%s\n", DriverOnMetal().c_str());
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
     try {
         std::unique_ptr<AgcDriver::Metal::MetalDevice> device;
         try {

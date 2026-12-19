@@ -43,11 +43,26 @@ VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAllocateInfo* 
     auto memory = std::make_unique<DeviceMemory>();
     memory->size = info->allocationSize;
     memory->type = info->memoryTypeIndex;
-    memory->buffer = [owner->metal newBufferWithLength:info->allocationSize options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    if (info->memoryTypeIndex == 0) {
+        MTLHeapDescriptor* heap = [MTLHeapDescriptor new];
+        heap.type = MTLHeapTypePlacement;
+        heap.storageMode = MTLStorageModePrivate;
+        heap.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+        heap.size = (info->allocationSize + 16383u) & ~VkDeviceSize{16383u};
+        memory->heap = [owner->metal newHeapWithDescriptor:heap];
+        if (memory->heap == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        memory->buffer = [memory->heap newBufferWithLength:info->allocationSize options:MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked offset:0];
+    } else {
+        memory->buffer = [owner->metal newBufferWithLength:info->allocationSize options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    }
     if (memory->buffer == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     memory->address = memory->buffer.gpuAddress;
-    memory->contents = static_cast<std::byte*>(memory->buffer.contents);
-    owner->MakeResident(memory->buffer);
+    memory->contents = memory->heap != nil ? nullptr : static_cast<std::byte*>(memory->buffer.contents);
+    if (memory->heap != nil) {
+        owner->MakeResident(memory->heap);
+    } else {
+        owner->MakeResident(memory->buffer);
+    }
     *result = To<VkDeviceMemory>(memory.release());
     return VK_SUCCESS;
 }
@@ -55,7 +70,11 @@ VkResult VKAPI_CALL AllocateMemory(VkDevice device, const VkMemoryAllocateInfo* 
 void VKAPI_CALL FreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks*) {
     if (memory == VK_NULL_HANDLE) return;
     auto* owned = As<DeviceMemory>(memory);
-    As<Device>(device)->Evict(owned->buffer);
+    if (owned->heap != nil) {
+        As<Device>(device)->Evict(owned->heap);
+    } else {
+        As<Device>(device)->Evict(owned->buffer);
+    }
     delete owned;
 }
 

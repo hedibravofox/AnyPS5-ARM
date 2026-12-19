@@ -444,6 +444,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     device->residency = [device->metal newResidencySetWithDescriptor:residency error:&error];
     if (device->residency == nil) return VK_ERROR_INITIALIZATION_FAILED;
     [device->commands addResidencySet:device->residency];
+    device->order = [device->metal newFence];
     device->queue = std::make_unique<Queue>();
     device->queue->device = device.get();
     *result = reinterpret_cast<VkDevice>(device.release());
@@ -519,6 +520,9 @@ struct Table {
         use("vkGetDeviceQueue", &GetDeviceQueue);
         const Register add = [&](std::string_view name, PFN_vkVoidFunction function) { use(name, function); };
         RegisterMemoryFunctions(add);
+        RegisterPipelineFunctions(add);
+        RegisterCommandFunctions(add);
+        RegisterImageFunctions(add);
     }
 };
 
@@ -541,6 +545,11 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice, const char* name) {
     return Lookup(name);
 }
 
+}
+
+MTLPixelFormat PixelFormatOf(VkFormat format) {
+    const auto* found = FindFormat(format);
+    return found == nullptr ? MTLPixelFormatInvalid : found->pixel;
 }
 
 bool VulkanOnMetalSelected() {

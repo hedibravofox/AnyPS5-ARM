@@ -1,0 +1,329 @@
+#include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+namespace AgcDriver::Metal {
+
+const ShaderBinding* SetLayout::Find(std::uint32_t binding) const {
+    const auto found = std::lower_bound(bindings.begin(), bindings.end(), binding, [](const ShaderBinding& item, std::uint32_t wanted) { return item.binding < wanted; });
+    return found != bindings.end() && found->binding == binding ? &*found : nullptr;
+}
+
+id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
+    {
+        std::lock_guard lock(device.libraryMutex);
+        if (const auto found = device.libraries.find(source); found != device.libraries.end()) return found->second;
+    }
+    MTLCompileOptions* options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion3_1;
+    options.mathMode = MTLMathModeSafe;
+    options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    NSError* error = nil;
+    id<MTLLibrary> library = [device.metal newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()] options:options error:&error];
+    if (library == nil) throw std::runtime_error(std::string("Metal backend: MSL compilation failed: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    std::lock_guard lock(device.libraryMutex);
+    return device.libraries.emplace(source, library).first->second;
+}
+
+namespace {
+
+VkResult VKAPI_CALL CreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* result) {
+    auto module = std::make_unique<ShaderModule>();
+    module->words.assign(info->pCode, info->pCode + info->codeSize / sizeof(std::uint32_t));
+    *result = To<VkShaderModule>(module.release());
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyShaderModule(VkDevice, VkShaderModule module, const VkAllocationCallbacks*) {
+    delete As<ShaderModule>(module);
+}
+
+VkResult VKAPI_CALL CreateDescriptorSetLayout(VkDevice, const VkDescriptorSetLayoutCreateInfo* info, const VkAllocationCallbacks*, VkDescriptorSetLayout* result) {
+    auto layout = std::make_shared<SetLayout>();
+    layout->push = (info->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) != 0;
+    const auto* flags = FindIn<VkDescriptorSetLayoutBindingFlagsCreateInfo>(info->pNext, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
+    for (std::uint32_t i = 0; i < info->bindingCount; ++i) {
+        const auto& binding = info->pBindings[i];
+        if (binding.pImmutableSamplers != nullptr) throw MetalUnsupported("Metal backend: immutable samplers are not implemented");
+        ShaderBinding added;
+        added.binding = binding.binding;
+        added.count = binding.descriptorCount;
+        added.type = binding.descriptorType;
+        layout->bindings.push_back(added);
+        if (flags != nullptr && i < flags->bindingCount && (flags->pBindingFlags[i] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) != 0) layout->variable = true;
+    }
+    std::sort(layout->bindings.begin(), layout->bindings.end(), [](const ShaderBinding& left, const ShaderBinding& right) { return left.binding < right.binding; });
+    for (auto& binding : layout->bindings) {
+        binding.slot = layout->slots;
+        layout->slots += DescriptorSlots(binding.type, binding.count);
+    }
+    auto handle = std::make_unique<SetLayoutHandle>();
+    handle->layout = std::move(layout);
+    *result = To<VkDescriptorSetLayout>(handle.release());
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyDescriptorSetLayout(VkDevice, VkDescriptorSetLayout layout, const VkAllocationCallbacks*) {
+    delete As<SetLayoutHandle>(layout);
+}
+
+void VKAPI_CALL GetDescriptorSetLayoutSupport(VkDevice, const VkDescriptorSetLayoutCreateInfo* info, VkDescriptorSetLayoutSupport* support) {
+    support->supported = VK_TRUE;
+    for (std::uint32_t i = 0; i < info->bindingCount; ++i) {
+        if (info->pBindings[i].pImmutableSamplers != nullptr) support->supported = VK_FALSE;
+    }
+    if (auto* variable = FindOut<VkDescriptorSetVariableDescriptorCountLayoutSupport>(support->pNext, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT)) variable->maxVariableDescriptorCount = 1u << 20u;
+}
+
+VkResult VKAPI_CALL CreatePipelineLayout(VkDevice, const VkPipelineLayoutCreateInfo* info, const VkAllocationCallbacks*, VkPipelineLayout* result) {
+    if (info->setLayoutCount > MaxDescriptorSets) return VK_ERROR_INITIALIZATION_FAILED;
+    auto layout = std::make_unique<PipelineLayout>();
+    for (std::uint32_t i = 0; i < info->setLayoutCount; ++i) {
+        layout->sets.push_back(info->pSetLayouts[i] == VK_NULL_HANDLE ? SetLayout{} : *As<SetLayoutHandle>(info->pSetLayouts[i])->layout);
+        for (auto& binding : layout->sets.back().bindings) binding.set = i;
+    }
+    for (std::uint32_t i = 0; i < info->pushConstantRangeCount; ++i) {
+        layout->pushBytes = std::max(layout->pushBytes, info->pPushConstantRanges[i].offset + info->pPushConstantRanges[i].size);
+    }
+    *result = To<VkPipelineLayout>(layout.release());
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyPipelineLayout(VkDevice, VkPipelineLayout layout, const VkAllocationCallbacks*) {
+    delete As<PipelineLayout>(layout);
+}
+
+struct PipelineCache {};
+
+VkResult VKAPI_CALL CreatePipelineCache(VkDevice, const VkPipelineCacheCreateInfo*, const VkAllocationCallbacks*, VkPipelineCache* result) {
+    *result = To<VkPipelineCache>(new PipelineCache);
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyPipelineCache(VkDevice, VkPipelineCache cache, const VkAllocationCallbacks*) {
+    delete As<PipelineCache>(cache);
+}
+
+VkResult VKAPI_CALL GetPipelineCacheData(VkDevice, VkPipelineCache, std::size_t* size, void*) {
+    *size = 0;
+    return VK_SUCCESS;
+}
+
+VkResult VKAPI_CALL MergePipelineCaches(VkDevice, VkPipelineCache, std::uint32_t, const VkPipelineCache*) {
+    return VK_SUCCESS;
+}
+
+ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const PipelineLayout& layout) {
+    if (stage.module == VK_NULL_HANDLE) throw MetalUnsupported("Metal backend: shader stages without a module are not implemented");
+    ShaderRequest request;
+    request.spirv = As<ShaderModule>(stage.module)->words;
+    request.entryPoint = stage.pName;
+    request.stage = stage.stage;
+    request.setCount = static_cast<std::uint32_t>(layout.sets.size());
+    request.specialization = stage.pSpecializationInfo;
+    for (const auto& set : layout.sets) request.bindings.insert(request.bindings.end(), set.bindings.begin(), set.bindings.end());
+    return request;
+}
+
+VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std::uint32_t count, const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
+    auto& owner = *As<Device>(device);
+    std::fill_n(pipelines, count, VK_NULL_HANDLE);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& info = infos[i];
+        const auto translation = TranslateVulkanShader(RequestFor(info.stage, *As<PipelineLayout>(info.layout)));
+        id<MTLLibrary> library = CompileLibrary(owner, translation.source);
+        NSError* functionError = nil;
+        id<MTLFunction> function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&functionError];
+        if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated compute entry point is missing: ") + (functionError != nil ? functionError.localizedDescription.UTF8String : "unknown error"));
+        MTLComputePipelineDescriptor* descriptor = [MTLComputePipelineDescriptor new];
+        descriptor.computeFunction = function;
+        descriptor.maxTotalThreadsPerThreadgroup = translation.workgroup[0] * translation.workgroup[1] * translation.workgroup[2];
+        NSError* error = nil;
+        auto pipeline = std::make_unique<Pipeline>();
+        pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
+        pipeline->compute = [owner.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error];
+        if (pipeline->compute == nil) throw std::runtime_error(std::string("Metal backend: compute pipeline creation failed: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+        pipeline->workgroup = MTLSizeMake(translation.workgroup[0], translation.workgroup[1], translation.workgroup[2]);
+        pipelines[i] = To<VkPipeline>(pipeline.release());
+    }
+    return VK_SUCCESS;
+}
+
+void VKAPI_CALL DestroyPipeline(VkDevice, VkPipeline pipeline, const VkAllocationCallbacks*) {
+    delete As<Pipeline>(pipeline);
+}
+
+VkResult VKAPI_CALL CreateDescriptorPool(VkDevice device, const VkDescriptorPoolCreateInfo* info, const VkAllocationCallbacks*, VkDescriptorPool* result) {
+    NSUInteger slots = 0;
+    for (std::uint32_t i = 0; i < info->poolSizeCount; ++i) slots += DescriptorSlots(info->pPoolSizes[i].type, info->pPoolSizes[i].descriptorCount);
+    auto pool = std::make_unique<DescriptorPool>();
+    pool->capacity = std::max<NSUInteger>(slots * sizeof(std::uint64_t) + info->maxSets * ResourceAlignment, ResourceAlignment);
+    pool->freeable = (info->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) != 0;
+    auto& owner = *As<Device>(device);
+    pool->storage = [owner.metal newBufferWithLength:pool->capacity options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined | MTLResourceHazardTrackingModeUntracked];
+    if (pool->storage == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    pool->contents = static_cast<std::byte*>(pool->storage.contents);
+    owner.MakeResident(pool->storage);
+    *result = To<VkDescriptorPool>(pool.release());
+    return VK_SUCCESS;
+}
+
+void ReleaseSets(DescriptorPool& pool) {
+    for (auto* set : pool.sets) delete set;
+    pool.sets.clear();
+    pool.released.clear();
+    pool.used = 0;
+}
+
+void VKAPI_CALL DestroyDescriptorPool(VkDevice device, VkDescriptorPool pool, const VkAllocationCallbacks*) {
+    if (pool == VK_NULL_HANDLE) return;
+    auto* owned = As<DescriptorPool>(pool);
+    ReleaseSets(*owned);
+    As<Device>(device)->Evict(owned->storage);
+    delete owned;
+}
+
+VkResult VKAPI_CALL ResetDescriptorPool(VkDevice, VkDescriptorPool pool, VkDescriptorPoolResetFlags) {
+    ReleaseSets(*As<DescriptorPool>(pool));
+    return VK_SUCCESS;
+}
+
+VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice, const VkDescriptorSetAllocateInfo* info, VkDescriptorSet* sets) {
+    auto& pool = *As<DescriptorPool>(info->descriptorPool);
+    const auto* variable = FindIn<VkDescriptorSetVariableDescriptorCountAllocateInfo>(info->pNext, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO);
+    std::fill_n(sets, info->descriptorSetCount, VK_NULL_HANDLE);
+    for (std::uint32_t i = 0; i < info->descriptorSetCount; ++i) {
+        const auto& layout = As<SetLayoutHandle>(info->pSetLayouts[i])->layout;
+        auto set = std::make_unique<DescriptorSet>();
+        set->pool = &pool;
+        set->layout = layout;
+        NSUInteger slots = layout->slots;
+        if (layout->variable && variable != nullptr && i < variable->descriptorSetCount && !layout->bindings.empty()) {
+            const auto& last = layout->bindings.back();
+            slots = last.slot + DescriptorSlots(last.type, variable->pDescriptorCounts[i]);
+        }
+        set->bytes = std::max<NSUInteger>(slots * sizeof(std::uint64_t), sizeof(std::uint64_t));
+        const NSUInteger rounded = (set->bytes + ResourceAlignment - 1) / ResourceAlignment * ResourceAlignment;
+        const auto reuse = pool.released.lower_bound(rounded);
+        if (reuse != pool.released.end()) {
+            set->offset = reuse->second;
+            set->bytes = reuse->first;
+            pool.released.erase(reuse);
+        } else {
+            if (pool.used + rounded > pool.capacity) {
+                for (std::uint32_t j = 0; j < i; ++j) {
+                    pool.sets.erase(As<DescriptorSet>(sets[j]));
+                    delete As<DescriptorSet>(sets[j]);
+                    sets[j] = VK_NULL_HANDLE;
+                }
+                return VK_ERROR_OUT_OF_POOL_MEMORY;
+            }
+            set->offset = pool.used;
+            set->bytes = rounded;
+            pool.used += rounded;
+        }
+        set->slots = reinterpret_cast<std::uint64_t*>(pool.contents + set->offset);
+        std::memset(set->slots, 0, set->bytes);
+        pool.sets.insert(set.get());
+        sets[i] = To<VkDescriptorSet>(set.release());
+    }
+    return VK_SUCCESS;
+}
+
+VkResult VKAPI_CALL FreeDescriptorSets(VkDevice, VkDescriptorPool pool, std::uint32_t count, const VkDescriptorSet* sets) {
+    auto& owner = *As<DescriptorPool>(pool);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        auto* set = As<DescriptorSet>(sets[i]);
+        if (set == nullptr) continue;
+        owner.released.emplace(set->bytes, set->offset);
+        owner.sets.erase(set);
+        delete set;
+    }
+    return VK_SUCCESS;
+}
+
+}
+
+std::uint64_t BufferDescriptor(const VkDescriptorBufferInfo& info) {
+    if (info.buffer == VK_NULL_HANDLE) return 0;
+    const auto* buffer = As<Buffer>(info.buffer);
+    return buffer->memory == nullptr ? 0 : buffer->memory->address + buffer->offset + info.offset;
+}
+
+void WriteDescriptors(const SetLayout& layout, std::uint64_t* slots, const VkWriteDescriptorSet& write) {
+    std::uint32_t binding = write.dstBinding;
+    std::uint32_t element = write.dstArrayElement;
+    for (std::uint32_t i = 0; i < write.descriptorCount; ++i, ++element) {
+        const auto* target = layout.Find(binding);
+        while (target != nullptr && element >= target->count && target != &layout.bindings.back()) {
+            element -= target->count;
+            target = layout.Find(++binding);
+        }
+        if (target == nullptr) throw std::runtime_error("Metal backend: a descriptor write names a binding the layout lacks");
+        switch (write.descriptorType) {
+        case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+        case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+            slots[target->slot + element] = BufferDescriptor(write.pBufferInfo[i]);
+            break;
+        case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+        case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+            slots[target->slot + element] = TextureDescriptor(write.pImageInfo[i].imageView);
+            break;
+        case VK_DESCRIPTOR_TYPE_SAMPLER:
+            slots[target->slot + element] = SamplerDescriptor(write.pImageInfo[i].sampler);
+            break;
+        case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+            slots[target->slot + element] = TextureDescriptor(write.pImageInfo[i].imageView);
+            slots[target->slot + target->count + element] = SamplerDescriptor(write.pImageInfo[i].sampler);
+            break;
+        default:
+            throw MetalUnsupported("Metal backend: descriptor type " + std::to_string(static_cast<unsigned>(write.descriptorType)) + " writes are not implemented");
+        }
+    }
+}
+
+namespace {
+
+void VKAPI_CALL UpdateDescriptorSets(VkDevice, std::uint32_t writeCount, const VkWriteDescriptorSet* writes, std::uint32_t copyCount, const VkCopyDescriptorSet* copies) {
+    for (std::uint32_t i = 0; i < writeCount; ++i) {
+        auto* set = As<DescriptorSet>(writes[i].dstSet);
+        WriteDescriptors(*set->layout, set->slots, writes[i]);
+    }
+    for (std::uint32_t i = 0; i < copyCount; ++i) {
+        const auto& copy = copies[i];
+        const auto* source = As<DescriptorSet>(copy.srcSet);
+        auto* destination = As<DescriptorSet>(copy.dstSet);
+        const auto* from = source->layout->Find(copy.srcBinding);
+        const auto* to = destination->layout->Find(copy.dstBinding);
+        if (from == nullptr || to == nullptr || from->type != to->type || from->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) throw MetalUnsupported("Metal backend: this descriptor copy is not implemented");
+        std::memcpy(destination->slots + to->slot + copy.dstArrayElement, source->slots + from->slot + copy.srcArrayElement, copy.descriptorCount * sizeof(std::uint64_t));
+    }
+}
+
+}
+
+void RegisterPipelineFunctions(const Register& use) {
+    use("vkCreateShaderModule", reinterpret_cast<PFN_vkVoidFunction>(&CreateShaderModule));
+    use("vkDestroyShaderModule", reinterpret_cast<PFN_vkVoidFunction>(&DestroyShaderModule));
+    use("vkCreateDescriptorSetLayout", reinterpret_cast<PFN_vkVoidFunction>(&CreateDescriptorSetLayout));
+    use("vkDestroyDescriptorSetLayout", reinterpret_cast<PFN_vkVoidFunction>(&DestroyDescriptorSetLayout));
+    use("vkGetDescriptorSetLayoutSupport", reinterpret_cast<PFN_vkVoidFunction>(&GetDescriptorSetLayoutSupport));
+    use("vkCreatePipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(&CreatePipelineLayout));
+    use("vkDestroyPipelineLayout", reinterpret_cast<PFN_vkVoidFunction>(&DestroyPipelineLayout));
+    use("vkCreatePipelineCache", reinterpret_cast<PFN_vkVoidFunction>(&CreatePipelineCache));
+    use("vkDestroyPipelineCache", reinterpret_cast<PFN_vkVoidFunction>(&DestroyPipelineCache));
+    use("vkGetPipelineCacheData", reinterpret_cast<PFN_vkVoidFunction>(&GetPipelineCacheData));
+    use("vkMergePipelineCaches", reinterpret_cast<PFN_vkVoidFunction>(&MergePipelineCaches));
+    use("vkCreateComputePipelines", reinterpret_cast<PFN_vkVoidFunction>(&CreateComputePipelines));
+    use("vkDestroyPipeline", reinterpret_cast<PFN_vkVoidFunction>(&DestroyPipeline));
+    use("vkCreateDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&CreateDescriptorPool));
+    use("vkDestroyDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&DestroyDescriptorPool));
+    use("vkResetDescriptorPool", reinterpret_cast<PFN_vkVoidFunction>(&ResetDescriptorPool));
+    use("vkAllocateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(&AllocateDescriptorSets));
+    use("vkFreeDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(&FreeDescriptorSets));
+    use("vkUpdateDescriptorSets", reinterpret_cast<PFN_vkVoidFunction>(&UpdateDescriptorSets));
+}
+
+}

@@ -62,6 +62,12 @@ constexpr auto DefaultControllerButtons = [] {
     return buttons;
 }();
 
+#if defined(__APPLE__)
+constexpr bool kSharedHidHandles = false;
+#else
+constexpr bool kSharedHidHandles = true;
+#endif
+
 void stopRumble(SDL_GameController* controller) {
     SDL_GameControllerRumble(controller, 0, 0, 0);
     if (SDL_GameControllerHasRumbleTriggers(controller) == SDL_TRUE) SDL_GameControllerRumbleTriggers(controller, 0, 0, 0);
@@ -181,7 +187,7 @@ void PadInput::enableSensors(Controller& controller, bool wanted) {
 // Upstream's DualSense trigger state report, per controller: it goes to the port of the player the
 // controller is seated as (a helper's and an unseated controller's are read and dropped).
 void PadInput::openStatus(Controller& controller) {
-    if (controller.handle == nullptr || SDL_GameControllerGetType(controller.handle) != SDL_CONTROLLER_TYPE_PS5) return;
+    if (!kSharedHidHandles || controller.handle == nullptr || SDL_GameControllerGetType(controller.handle) != SDL_CONTROLLER_TYPE_PS5) return;
     const char* path = SDL_GameControllerPath(controller.handle);
     if (path == nullptr) return;
     controller.statusHid = SDL_hid_open_path(path, 0);
@@ -217,7 +223,7 @@ void PadInput::closeStatus(Controller& controller) {
 }
 
 void PadInput::openHaptics(SDL_GameController* controller) {
-    if (controller == nullptr || SDL_GameControllerGetType(controller) != SDL_CONTROLLER_TYPE_PS5) return;
+    if (!kSharedHidHandles || controller == nullptr || SDL_GameControllerGetType(controller) != SDL_CONTROLLER_TYPE_PS5) return;
     const char* path = SDL_GameControllerPath(controller);
     if (path == nullptr) return;
     bool bluetooth = false;

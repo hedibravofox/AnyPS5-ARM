@@ -132,6 +132,7 @@ VkResult VKAPI_CALL GetSwapchainImages(VkDevice, VkSwapchainKHR swapchain, std::
 }
 
 VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, std::uint64_t, VkSemaphore semaphore, VkFence fence, std::uint32_t* index) {
+    const AutoreleaseScope released;
     auto& owned = *As<Swapchain>(swapchain);
     if (owned.surface == nullptr) return VK_ERROR_OUT_OF_DATE_KHR;
     *index = owned.next;
@@ -158,6 +159,7 @@ VkResult VKAPI_CALL AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, 
 }
 
 VkResult VKAPI_CALL QueuePresent(VkQueue queue, const VkPresentInfoKHR* info) {
+    const AutoreleaseScope released;
     auto& owner = *As<Queue>(queue);
     owner.RethrowFailure();
     owner.Drain();

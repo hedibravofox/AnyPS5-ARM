@@ -127,6 +127,10 @@ const std::uint8_t* Elf::At(std::uint64_t vaddr, std::uint64_t size) const {
     return nullptr;
 }
 
+bool Elf::InReadOnly(std::uint64_t vaddr, std::uint64_t size) const {
+    return std::any_of(loads.begin(), loads.end(), [&](const Segment& load) { return !load.Writable() && vaddr >= load.vaddr && size <= load.fileSize && vaddr - load.vaddr <= load.fileSize - size; });
+}
+
 bool Elf::InExecutable(std::uint64_t vaddr) const {
     for (const auto& segment : loads) {
         if (segment.Executable() && vaddr >= segment.vaddr && vaddr < segment.vaddr + segment.fileSize) return true;

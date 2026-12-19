@@ -44,13 +44,6 @@ function(add_bundled_libxml2)
     set(LIBXML2_WITH_ZLIB OFF CACHE BOOL "" FORCE)
 
     add_subdirectory(${CMAKE_SOURCE_DIR}/3rdparty/libxml2 ${CMAKE_BINARY_DIR}/3rdparty/libxml2 EXCLUDE_FROM_ALL)
-    foreach(property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
-        get_target_property(libraries LibXml2 ${property})
-        if(libraries)
-            list(REMOVE_ITEM libraries windows_seh_personalities)
-            set_property(TARGET LibXml2 PROPERTY ${property} "${libraries}")
-        endif()
-    endforeach()
     set_target_properties(LibXml2 PROPERTIES
         POSITION_INDEPENDENT_CODE ON
         C_VISIBILITY_PRESET hidden

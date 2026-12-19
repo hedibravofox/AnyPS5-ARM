@@ -24,6 +24,10 @@ using ShaderRecompiler::ShaderStage;
 
 enum class Mode { Uncached, Direct, Captured, Prepared };
 
+constexpr std::uint32_t PushBytesForPushData = 128;
+constexpr std::uint32_t PushBytesForStorageData = 0;
+constexpr std::uint32_t PushBytesForConstants = 4;
+
 constexpr std::uint32_t Threads = 32;
 constexpr std::uint32_t Words = 8;
 constexpr std::uint32_t ResultWord = 4;
@@ -107,7 +111,7 @@ std::uint32_t ExpectedSlice(std::uint32_t type, float face) {
     return std::min(guest, Slices - 1u);
 }
 
-ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, const std::array<std::uint32_t, 8>& texture, bool compare, Mode mode) {
+ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, const std::array<std::uint32_t, 8>& texture, bool compare, Mode mode, std::uint32_t pushBytes) {
     std::vector<std::uint32_t> userData(16, 0u);
     const auto address = reinterpret_cast<std::uintptr_t>(Buffer.data());
     const std::array<std::uint32_t, 4> buffer{static_cast<std::uint32_t>(address), static_cast<std::uint32_t>((address >> 32u) & 0xffffu), static_cast<std::uint32_t>(Buffer.size() * 4u), 0x31016facu};
@@ -121,7 +125,7 @@ ShaderRecompiler::SpirvContentHash Run(AgcDriver::VulkanDevice& device, std::spa
         {ShaderStage::Compute, reinterpret_cast<std::uintptr_t>(code.data()), code, 0, {}},
         {32, 0, userData, compute, std::nullopt, std::nullopt, memory},
         device.Target(),
-        {0, 0, 0, 128}
+        {0, 0, 0, pushBytes}
     };
     request.useCache = mode != Mode::Uncached;
     const auto result = [&] {
@@ -161,38 +165,38 @@ void RequireShared(std::optional<ShaderRecompiler::SpirvContentHash>& shared, co
     Require(*shared == hash, what + " built another module");
 }
 
-void CheckSample(AgcDriver::VulkanDevice& device, Mode mode) {
+void CheckSample(AgcDriver::VulkanDevice& device, Mode mode, std::uint32_t pushBytes) {
     std::optional<ShaderRecompiler::SpirvContentHash> shared;
     for (std::uint32_t pass = 0; pass < 2u; ++pass) {
         for (const auto& binding : Bindings) {
             if (binding.format != Format32Float) continue;
             FillInput(false, binding.type, 0.0f);
-            const auto hash = Run(device, SampleCode, TextureDescriptor(binding), false, mode);
-            const auto what = std::string("image_sample_lz of a ") + binding.name;
+            const auto hash = Run(device, SampleCode, TextureDescriptor(binding), false, mode, pushBytes);
+            const auto what = std::string("image_sample_lz of a ") + binding.name + " with " + std::to_string(pushBytes) + " push bytes";
             for (std::uint32_t tid = 0; tid < Threads; ++tid) {
                 const auto expected = static_cast<float>(SliceCode(ExpectedSlice(binding.type, FaceOf(tid)))) / CodeScale;
                 Require(ResultOf(tid) == expected, what + ": layer coordinate " + std::to_string(FaceOf(tid)) + " read " + std::to_string(ResultOf(tid)) + ", expected " + std::to_string(expected));
             }
-            RequireShared(shared, hash, device.Target().registrationModules, what);
+            RequireShared(shared, hash, device.Target().registrationModules || pushBytes == PushBytesForConstants, what);
         }
         FillInput(false, TypeCube, 0.0f);
-        static_cast<void>(Run(device, SampleCode, {}, false, mode));
+        static_cast<void>(Run(device, SampleCode, {}, false, mode, pushBytes));
         for (std::uint32_t tid = 0; tid < Threads; ++tid) Require(ResultOf(tid) == 0.0f, "image_sample_lz of a null descriptor read " + std::to_string(ResultOf(tid)));
     }
 }
 
-void CheckCompare(AgcDriver::VulkanDevice& device, Mode mode) {
+void CheckCompare(AgcDriver::VulkanDevice& device, Mode mode, std::uint32_t pushBytes) {
     std::optional<ShaderRecompiler::SpirvContentHash> shared;
     for (const float offset : {0.0f, 0.4f, -0.4f, 1000.0f}) {
         for (const auto& binding : Bindings) {
             FillInput(true, binding.type, offset);
-            const auto hash = Run(device, CompareCode, TextureDescriptor(binding), true, mode);
-            const auto what = std::string("image_sample_c_lz of a ") + binding.name + " with the reference " + std::to_string(offset) + " codes off";
+            const auto hash = Run(device, CompareCode, TextureDescriptor(binding), true, mode, pushBytes);
+            const auto what = std::string("image_sample_c_lz of a ") + binding.name + " with the reference " + std::to_string(offset) + " codes off with " + std::to_string(pushBytes) + " push bytes";
             const float expected = offset == 0.0f || (std::abs(offset) < 0.5f && binding.format == Format16UNorm) ? 1.0f : 0.0f;
             for (std::uint32_t tid = 0; tid < Threads; ++tid) {
                 Require(ResultOf(tid) == expected, what + ": layer coordinate " + std::to_string(FaceOf(tid)) + " gave " + std::to_string(ResultOf(tid)) + ", expected " + std::to_string(expected));
             }
-            RequireShared(shared, hash, device.Target().registrationModules, what);
+            RequireShared(shared, hash, device.Target().registrationModules || pushBytes == PushBytesForConstants, what);
         }
     }
 }
@@ -205,9 +209,11 @@ int main() {
         if (!device) return VulkanTestSkipped;
         FillTexture(Format16UNorm);
         FillTexture(Format32Float);
-        for (const auto mode : {Mode::Uncached, Mode::Direct, Mode::Captured, Mode::Prepared}) {
-            CheckSample(*device, mode);
-            CheckCompare(*device, mode);
+        for (const auto pushBytes : {PushBytesForPushData, PushBytesForStorageData, PushBytesForConstants}) {
+            for (const auto mode : {Mode::Uncached, Mode::Direct, Mode::Captured, Mode::Prepared}) {
+                CheckSample(*device, mode, pushBytes);
+                CheckCompare(*device, mode, pushBytes);
+            }
         }
         std::puts("image kind at run time tests passed");
         return 0;

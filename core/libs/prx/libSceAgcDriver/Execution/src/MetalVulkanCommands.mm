@@ -145,6 +145,8 @@ struct Encoding {
     float biasConstant = 0.0f;
     float biasSlope = 0.0f;
     float biasClamp = 0.0f;
+    float boundsMin = 0.0f;
+    float boundsMax = 1.0f;
     std::array<float, 4> blendConstants{};
     std::uint32_t targetWidth = 0;
     std::uint32_t targetHeight = 0;
@@ -556,6 +558,10 @@ struct Encoding {
                 biasClamp = pipeline.biasClamp;
             }
             if ((pipeline.dynamic & DynamicBlendConstants) == 0) blendConstants = pipeline.blendConstants;
+            if ((pipeline.dynamic & DynamicDepthBounds) == 0 && pipeline.hasDepthStencil) {
+                boundsMin = pipeline.depthStencil.minDepthBounds;
+                boundsMax = pipeline.depthStencil.maxDepthBounds;
+            }
             if (pipeline.hasDepthStencil) {
                 if ((pipeline.dynamic & DynamicStencilReference) == 0) {
                     stencilFront = pipeline.depthStencil.front.reference;
@@ -591,6 +597,14 @@ struct Encoding {
                 [render setStencilFrontReferenceValue:stencilFront backReferenceValue:stencilBack];
             } else {
                 [render setDepthStencilState:nil];
+            }
+            if (@available(macOS 26.0, *)) {
+                const bool bounded = pipeline.hasDepthStencil && pipeline.depthStencil.depthBoundsTestEnable;
+                const float low = bounded ? std::clamp(boundsMin, 0.0f, 1.0f) : 0.0f;
+                const float high = bounded ? std::clamp(boundsMax, low, 1.0f) : 1.0f;
+                [render setDepthTestMinBound:low maxBound:high];
+            } else if (pipeline.hasDepthStencil && pipeline.depthStencil.depthBoundsTestEnable) {
+                throw MetalUnsupported("Metal backend: the depth bounds test needs macOS 26");
             }
             stateDirty = false;
         }
@@ -1623,6 +1637,14 @@ void VKAPI_CALL CmdSetDepthBias(VkCommandBuffer buffer, float constant, float cl
     });
 }
 
+void VKAPI_CALL CmdSetDepthBounds(VkCommandBuffer buffer, float minimum, float maximum) {
+    Record(buffer, [minimum, maximum](Encoding& encoding) {
+        encoding.boundsMin = minimum;
+        encoding.boundsMax = maximum;
+        encoding.stateDirty = true;
+    });
+}
+
 void VKAPI_CALL CmdSetBlendConstants(VkCommandBuffer buffer, const float constants[4]) {
     std::array<float, 4> values{constants[0], constants[1], constants[2], constants[3]};
     Record(buffer, [values](Encoding& encoding) { encoding.blendConstants = values; encoding.stateDirty = true; });
@@ -1753,6 +1775,7 @@ void VKAPI_CALL CmdClearAttachments(VkCommandBuffer buffer, std::uint32_t count,
         [encoding.render setCullMode:MTLCullModeNone];
         [encoding.render setTriangleFillMode:MTLTriangleFillModeFill];
         [encoding.render setDepthBias:0 slopeScale:0 clamp:0];
+        if (@available(macOS 26.0, *)) [encoding.render setDepthTestMinBound:0.0f maxBound:1.0f];
         [encoding.render setViewport:MTLViewport{0, 0, static_cast<double>(pass.width), static_cast<double>(pass.height), 0, 1}];
         [encoding.render setFragmentBytes:values.data() length:sizeof(values) atIndex:0];
         for (const auto& region : regions) {
@@ -2085,6 +2108,7 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkCmdSetStencilCompareMask", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetStencilCompareMask));
     use("vkCmdSetStencilWriteMask", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetStencilWriteMask));
     use("vkCmdSetDepthBias", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetDepthBias));
+    use("vkCmdSetDepthBounds", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetDepthBounds));
     use("vkCmdSetBlendConstants", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetBlendConstants));
     use("vkCmdClearAttachments", reinterpret_cast<PFN_vkVoidFunction>(&CmdClearAttachments));
     use("vkCmdDispatchBase", reinterpret_cast<PFN_vkVoidFunction>(&CmdDispatchBase));

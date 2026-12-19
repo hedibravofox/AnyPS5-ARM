@@ -365,7 +365,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         descriptor.tessellationPartitionMode = modes.spacing == spv::ExecutionModeSpacingFractionalEven ? MTLTessellationPartitionModeFractionalEven : modes.spacing == spv::ExecutionModeSpacingFractionalOdd ? MTLTessellationPartitionModeFractionalOdd : MTLTessellationPartitionModeInteger;
         descriptor.tessellationFactorFormat = MTLTessellationFactorFormatHalf;
         descriptor.tessellationFactorStepFunction = MTLTessellationFactorStepFunctionPerPatch;
-        descriptor.tessellationOutputWindingOrder = modes.order == spv::ExecutionModeVertexOrderCw ? MTLWindingClockwise : MTLWindingCounterClockwise;
+        descriptor.tessellationOutputWindingOrder = modes.order == spv::ExecutionModeVertexOrderCw ? MTLWindingCounterClockwise : MTLWindingClockwise;
         descriptor.tessellationControlPointIndexType = MTLTessellationControlPointIndexTypeNone;
         descriptor.maxTessellationFactor = 64;
     }

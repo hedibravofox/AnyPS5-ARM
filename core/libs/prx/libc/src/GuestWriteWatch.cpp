@@ -1489,12 +1489,29 @@ public:
         forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
             if ((state & PROT_WRITE) == 0) partial = true;
         });
+        std::uintptr_t runBegin = 0;
+        std::uintptr_t runEnd = 0;
+        int runProtection = 0;
+        const auto openRun = [&] {
+            if (runEnd != runBegin && ::mprotect(reinterpret_cast<void*>(runBegin), runEnd - runBegin, runProtection) != 0)
+                for (auto page = runBegin; page < runEnd; page += _page) ::mprotect(reinterpret_cast<void*>(page), _page, runProtection);
+            runBegin = runEnd = 0;
+        };
         forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
             if ((state & PROT_WRITE) == 0) return;
             if (partial && openCompared(page, state, heat)) return;
-            if ((state & Protected) != 0) ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
+            if ((state & Protected) != 0) {
+                const int protection = state & ProtectionMask;
+                if (page != runEnd || protection != runProtection) {
+                    openRun();
+                    runBegin = page;
+                    runProtection = protection;
+                }
+                runEnd = page + _page;
+            }
             state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Written);
         });
+        openRun();
     }
 
     void EndHostWrite(std::uintptr_t begin, std::uintptr_t end) {

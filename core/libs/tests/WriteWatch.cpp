@@ -468,6 +468,21 @@ int PageProtection(const void* page) {
     return ((info.protection & VM_PROT_READ) ? PROT_READ : 0) | ((info.protection & VM_PROT_WRITE) ? PROT_WRITE : 0) | ((info.protection & VM_PROT_EXECUTE) ? PROT_EXEC : 0);
 }
 
+void CheckHostWriteRuns() {
+    Region region(8);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    Require(region.Collect() == All(8), "a new range is not reported in full");
+    region.base[2 * region.page] = 1;
+    region.base[5 * region.page] = 1;
+    GuestWriteWatchBeginHostWrite_nid_postfix(region.base + region.page, 6 * region.page);
+    for (std::size_t page = 1; page < 7; ++page) Require(PageProtection(region.base + page * region.page) == (PROT_READ | PROT_WRITE), "a host write left a page of its range protected");
+    Require(PageProtection(region.base) == PROT_READ && PageProtection(region.base + 7 * region.page) == PROT_READ, "a host write opened a page outside its range");
+    GuestWriteWatchEndHostWrite_nid_postfix(region.base + region.page, 6 * region.page);
+    Require(region.Collect() == std::set<std::size_t>({1, 2, 3, 4, 5, 6}), "a host write over open and protected pages is not reported in full");
+    Require(region.Collect().empty(), "a finished host write is reported again");
+    for (std::size_t page = 0; page < 8; ++page) Require(PageProtection(region.base + page * region.page) == PROT_READ, "a page stayed open after its host write was collected");
+}
+
 struct TrapLog {
     std::mutex mutex;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> calls;
@@ -1197,7 +1212,10 @@ int main(int argc, char** argv) {
         else if (mode == "armed") CheckArmed();
         else if (mode == "register") CheckRegisterAgain();
         else if (mode == "mapped") CheckRegisterMapped();
-        else if (mode == "host") CheckHostWrite();
+        else if (mode == "host") {
+            CheckHostWrite();
+            CheckHostWriteRuns();
+        }
         else if (mode == "execute-fault") CheckNonWriteFaults(true);
         else if (mode == "read-fault") CheckNonWriteFaults(false);
         else if (mode == "empty") CheckEmptyRanges();

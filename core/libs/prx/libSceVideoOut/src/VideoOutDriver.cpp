@@ -21,6 +21,7 @@
 #include "SDL_vulkan.h"
 #ifdef __APPLE__
 #include "SDL_metal.h"
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include <unordered_map>
 #endif
 #ifdef __APPLE__
@@ -178,6 +179,9 @@ void headlessDrawableSize(void* context, std::uint32_t* width, std::uint32_t* he
 }
 
 std::vector<const char*> windowExtensions(SDL_Window* window) {
+#ifdef __APPLE__
+    if (AgcDriver::Metal::VulkanOnMetalSelected()) return {"VK_KHR_surface", "VK_EXT_metal_surface"};
+#endif
     return OnMainThread([&] {
         unsigned extensionCount = 0;
         if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, nullptr)) throw std::runtime_error(std::string("SDL_Vulkan_GetInstanceExtensions failed: ") + SDL_GetError());
@@ -243,7 +247,7 @@ void windowDrawableSize(void* context, std::uint32_t* width, std::uint32_t* heig
         }
         int drawableWidth = 0;
         int drawableHeight = 0;
-        SDL_Vulkan_GetDrawableSize(static_cast<SDL_Window*>(context), &drawableWidth, &drawableHeight);
+        WindowPixelSize(static_cast<SDL_Window*>(context), drawableWidth, drawableHeight);
         *width = drawableWidth > 0 ? static_cast<std::uint32_t>(drawableWidth) : 0;
         *height = drawableHeight > 0 ? static_cast<std::uint32_t>(drawableHeight) : 0;
     });

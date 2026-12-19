@@ -52,7 +52,6 @@ alignas(256) constexpr std::array<std::uint32_t, 15> ComparePixelCode{
     0x7e0002ffu, 0x3e0ca226u, 0x7e0202ffu, 0x3fc00000u, 0x7e0402ffu, 0x3fc00000u, 0x7e0602ffu, 0x41000000u,
     0xf0bc0118u, 0x00400300u, 0xbf8c3f70u, 0xf800180fu, 0x03030303u, 0xbf810000u, 0xbf810000u,
 };
-constexpr float CompareReference = 9000.4f / 65535.0f;
 constexpr std::uint32_t Format16UNorm = 7;
 constexpr std::uint32_t CompareEqual = 2;
 constexpr std::uint32_t Size = 64;
@@ -64,7 +63,6 @@ constexpr std::uint32_t CubeSlice = 6;
 constexpr std::uint32_t ArraySlice = 8;
 constexpr std::size_t BlockBytes = 65536;
 alignas(8192) std::array<std::byte, Size * Size * 4 * Slices> Texels{};
-alignas(8192) std::array<std::byte, Size * Size * 4 * Slices> UnormTexels{};
 alignas(8192) std::array<std::byte, Size * Size * 4 * Slices> CodeTexels{};
 alignas(256) std::array<std::byte, 1024> ColorMemory{};
 
@@ -222,7 +220,7 @@ void KindChangesInTheUserData() {
 }
 
 std::array<std::uint32_t, 12> CompareImageAndSampler(std::uint32_t format) {
-    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(format == Format16UNorm ? UnormTexels.data() : CodeTexels.data()));
+    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(CodeTexels.data()));
     return {
         static_cast<std::uint32_t>(address >> 8u),
         static_cast<std::uint32_t>((address >> 40u) & 0xffu) | (format << 20u) | (((Size - 1u) & 3u) << 30u),
@@ -233,28 +231,23 @@ std::array<std::uint32_t, 12> CompareImageAndSampler(std::uint32_t format) {
     };
 }
 
-void FillCodeTexture(std::uint32_t format) {
-    const auto words = CompareImageAndSampler(format);
-    std::array<std::uint32_t, 8> descriptor{};
-    std::copy_n(words.begin(), descriptor.size(), descriptor.begin());
-    auto& texels = format == Format16UNorm ? UnormTexels : CodeTexels;
-    const auto surface = AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(descriptor));
-    Require(surface.layers == Slices && surface.guestBytes <= texels.size(), "image kind between draws: the compare slices do not fit the texel storage");
-    const std::uint16_t code = 9000;
-    const float exact = 9000.0f / 65535.0f;
-    for (std::uint32_t slice = 0; slice < Slices; ++slice) {
-        for (std::uint64_t offset = 0; offset < surface.layerBytes; offset += format == Format16UNorm ? 2u : 4u) {
-            if (format == Format16UNorm) std::memcpy(&texels[surface.GuestLayerOffset(slice) + offset], &code, sizeof(code));
-            else std::memcpy(&texels[surface.GuestLayerOffset(slice) + offset], &exact, sizeof(exact));
-        }
+void FillCodeTexture() {
+    for (const auto format : {Format16UNorm, Format32Float}) {
+        const auto words = CompareImageAndSampler(format);
+        std::array<std::uint32_t, 8> descriptor{};
+        std::copy_n(words.begin(), descriptor.size(), descriptor.begin());
+        const auto surface = AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(descriptor));
+        Require(surface.layers == Slices && surface.guestBytes <= CodeTexels.size(), "image kind between draws: the compare slices do not fit the texel storage");
     }
+    const std::uint16_t code = 9000;
+    for (std::size_t offset = 0; offset < CodeTexels.size(); offset += sizeof(code)) std::memcpy(&CodeTexels[offset], &code, sizeof(code));
 }
 
 void RoundingChangesInTheUserData() {
-    Require(std::bit_cast<std::uint32_t>(CompareReference) == ComparePixelCode[1], "image kind between draws: the compare shader does not hold the reference");
+    const auto reference = std::bit_cast<float>(ComparePixelCode[1]) * 65535.0f;
+    Require(reference > 9000.3f && reference < 9000.5f, "image kind between draws: the compare shader does not hold a reference 0.4 codes above the texel");
     Registered(ComparePixelHeader, ComparePixelCode.data(), sizeof(ComparePixelCode), 1);
-    FillCodeTexture(Format16UNorm);
-    FillCodeTexture(Format32Float);
+    FillCodeTexture();
     constexpr std::array<std::uint32_t, 11> formats{Format32Float, Format32Float, Format32Float, Format16UNorm, Format16UNorm, Format16UNorm, Format32Float, Format16UNorm, Format32Float, Format16UNorm, Format32Float};
     for (std::uint32_t draw = 0; draw < formats.size(); ++draw) {
         auto commands = draw == 0 ? Setup(ComparePixelCode.data(), 12) : std::vector<std::uint32_t>{};

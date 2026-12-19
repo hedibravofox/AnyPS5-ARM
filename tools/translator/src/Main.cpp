@@ -1,5 +1,6 @@
 #include "Elf.hpp"
 #include "Lifter.hpp"
+#include "StateAddresses.hpp"
 
 #include <llvm/CodeGen/LiveIntervals.h>
 #include <llvm/CodeGen/MachineFunctionPass.h>
@@ -14,6 +15,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/Transforms/Scalar/ADCE.h>
 #include <llvm/IR/PassInstrumentation.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/FileSystem.h>
@@ -139,7 +141,12 @@ void Optimize(llvm::Module& module, llvm::TargetMachine& machine, PassTimer* tim
     builder.registerFunctionAnalyses(functions);
     builder.registerLoopAnalyses(loops);
     builder.crossRegisterProxies(loops, functions, cgscc, modules);
-    builder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2).run(module, modules);
+    auto pipeline = builder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+    llvm::FunctionPassManager addresses;
+    addresses.addPass(Translator::StateAddressPass());
+    addresses.addPass(llvm::ADCEPass());
+    pipeline.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(addresses)));
+    pipeline.run(module, modules);
 }
 
 void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, double liftSeconds) {

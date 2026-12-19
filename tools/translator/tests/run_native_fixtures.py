@@ -105,7 +105,9 @@ def main():
         expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
         if expected is not None:
             cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
-    failures = 0
+    checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
+    failures = int(checked.returncode != 0)
+    print("FAIL state-addresses: " + checked.stderr.strip() if failures else "PASS state-addresses")
     for name, build_fixture, expected_exit, expected_output in cases:
         directory = work / name
         shutil.rmtree(directory, ignore_errors=True)

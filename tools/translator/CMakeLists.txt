@@ -12,10 +12,16 @@ find_library(CAPSTONE_LIBRARY NAMES libcapstone.a capstone HINTS /opt/homebrew/o
 
 llvm_map_components_to_libnames(translatorLlvmLibraries core support passes target transformutils aarch64codegen aarch64desc aarch64info)
 
-add_executable(aps5-translator src/Main.cpp src/Lifter.cpp src/LiftVector.cpp src/LiftFloat.cpp src/LiftBits.cpp src/LiftExtra.cpp src/LiftX87.cpp src/LiftStringCompare.cpp src/SwitchTables.cpp src/Elf.cpp)
+add_executable(aps5-translator src/Main.cpp src/Lifter.cpp src/LiftVector.cpp src/LiftFloat.cpp src/LiftBits.cpp src/LiftExtra.cpp src/LiftX87.cpp src/LiftStringCompare.cpp src/SwitchTables.cpp src/StateAddresses.cpp src/Elf.cpp)
 target_include_directories(aps5-translator SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CAPSTONE_INCLUDE_DIR})
 target_compile_definitions(aps5-translator PRIVATE ${LLVM_DEFINITIONS})
 target_link_libraries(aps5-translator PRIVATE ${translatorLlvmLibraries} ${CAPSTONE_LIBRARY})
+
+add_executable(state-addresses-test tests/state_addresses.cpp src/StateAddresses.cpp)
+target_include_directories(state-addresses-test PRIVATE src)
+target_include_directories(state-addresses-test SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_definitions(state-addresses-test PRIVATE ${LLVM_DEFINITIONS})
+target_link_libraries(state-addresses-test PRIVATE ${translatorLlvmLibraries})
 
 # Linked into every translated executable together with the object aps5-translator writes.
 add_library(aps5-translator-runtime STATIC runtime/Runtime.cpp runtime/HostBridge.S)

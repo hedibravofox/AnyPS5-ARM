@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
 #include <algorithm>
 #include <chrono>
@@ -19,6 +20,7 @@ int main(int argc, char** argv) {
         const char* worker = finisher ? "draw finisher" : "draw committer";
         if (finisher && !DrawFinisher::Enabled()) throw std::runtime_error("draw finisher is disabled");
         if (PerformanceTrace::Configured() == disabled) throw std::runtime_error("unexpected trace configuration");
+        if (mode == "driver-first") static_cast<void>(DriverDetail::Driver::Get());
         if (!disabled) PerformanceTrace::Present(1, 1, nullptr);
         bool checked = false;
         const char* failure = nullptr;

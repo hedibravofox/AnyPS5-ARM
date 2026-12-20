@@ -5771,8 +5771,8 @@ int CheckD32ClearPublication() {
             DepthTarget other{target.address, 0u, {5u, 3u}, VK_FORMAT_D32_SFLOAT, 0.0f, 0u, 0u, false, 1u};
             const auto serial = DepthSurfacesSerial();
             const auto replacement = DepthSurfaceView(publishing, other);
-            Require(replacement != VK_NULL_HANDLE && replacement != view && DepthSurfacesSerial() == serial + 1u,
-                    "overlapping depth attachment over cleared D32 did not import a new owner");
+            Require(replacement != VK_NULL_HANDLE && replacement != view && DepthSurfacesSerial() == serial + 2u,
+                    "overlapping depth attachment over cleared D32 did not retire the owner and import a new one");
         } else if (consumer == ClearConsumer::ColorTarget) {
             ColorTarget color{};
             color.address = color.surfaceAddress = target.address;
@@ -6154,7 +6154,7 @@ void CheckReusePublication(Context context, ReuseCase use) {
         }
         Require(hostSamples != 0u && std::memcmp(reinterpret_cast<const void*>(target.address), fill.data(), fill.size()) == 0, "a publication over planes the guest rewrote did not leave the guest's depth page whole");
         const auto before = DepthSurfacesSerial();
-        Require(DepthSurfaceView(context, target) != VK_NULL_HANDLE && DepthSurfacesSerial() == before + 1u, "binding a native depth target ended by a publication over rewritten planes did not import the guest bytes");
+        Require(DepthSurfaceView(context, target) != VK_NULL_HANDLE && DepthSurfacesSerial() == before + 2u, "binding a native depth target ended by a publication over rewritten planes did not retire the owner and import the guest bytes");
         return;
     }
     const bool sameValue = use == ReuseCase::SameValueShaderBufferWrite;

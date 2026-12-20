@@ -225,6 +225,9 @@ bool Run(AgcDriver::VulkanDevice& device) {
     const auto replaced = std::make_shared<ShaderResources>(context, shader);
     RuntimeSwitches::Assign(RuntimeSwitch::NoAliasViews, false);
     Require(replaced->SampledTextures().size() == 1 && replaced->SampledTextures().front() != view, "APS5_NO_ALIAS_VIEWS kept the view over the pending alias");
+    Require(view->Superseded() && !view->Released(), "the lookup replaced the view without marking it superseded, or marked it released");
+    ShaderResources::ProofReport after;
+    Require(!resources->Revalidate(shader, &after) || resources->SampledTextures().front() == replaced->SampledTextures().front(), "a set kept the view the lookup replaced and was proved current by the " + Path(after));
     StorageTexture::FlushPending(surface, bytes, nullptr, "test");
     device.WaitIdle();
     AgcDriver::Graphics::ClearCachedTextures(device.Device());

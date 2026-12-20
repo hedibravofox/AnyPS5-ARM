@@ -1344,6 +1344,10 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
         }
         if (it->bytes.size() == snapshotSize) recycled = std::move(it->bytes);
         else parkSnapshot(cache, it->bytes);
+        if (it->accounted == 0 && it->texture.use_count() > 1) {
+            it->texture->MarkSuperseded();
+            GuestMemory::NoteTextureReleased(it->address);
+        }
         eraseTexture(cache, it);
         ++cache.counts.stale;
     }
@@ -4289,7 +4293,7 @@ bool ShaderResources::fastRevalidate(std::uint64_t serialBefore, std::span<const
             if (!textures[i]->HasReuseLookup() && !DepthSurfaceHolds(context, surface.resource, textures[i].get())) return fail(FastFail::Depth);
             continue;
         }
-        if (textures[i]->Released()) return fail(FastFail::Replaced);
+        if (textures[i]->Released() || textures[i]->Superseded()) return fail(FastFail::Replaced);
         const auto address = surface.resource.baseAddress;
         const auto bytes = static_cast<std::size_t>(surface.bytes);
         if (!FlushDepthPlanes(address, bytes).empty()) return fail(FastFail::Changed);
@@ -4443,7 +4447,7 @@ bool ShaderResources::fastRevalidateEach() {
             if (!textures[i]->HasReuseLookup() && !DepthSurfaceHolds(context, surface.resource, textures[i].get())) return false;
             continue;
         }
-        if (textures[i]->Released()) return false;
+        if (textures[i]->Released() || textures[i]->Superseded()) return false;
         const auto address = surface.resource.baseAddress;
         const auto bytes = static_cast<std::size_t>(surface.bytes);
         if (!FlushDepthPlanes(address, bytes).empty()) return false;

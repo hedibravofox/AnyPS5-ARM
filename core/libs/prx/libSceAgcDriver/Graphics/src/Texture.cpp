@@ -7628,7 +7628,7 @@ bool StorageTexture::ScanPending(std::span<PendingQuery> queries) {
             const bool units = RuntimeSwitches::Set(RuntimeSwitch::ProvenOverwrite);
             for (const auto* texture : pending.textures) {
                 const bool holds = !units || texture->pendingUnitsOverlap(query.begin, bytes);
-                if (query.found == nullptr && holds && texture->descriptor.baseAddress == query.begin && texture->guestBytes >= bytes) query.found = texture;
+                if (holds && texture->descriptor.baseAddress == query.begin && texture->guestBytes >= bytes && (query.found == nullptr || (texture->guestBytes == bytes && query.found->guestBytes != bytes))) query.found = texture;
                 if (texture != query.except && holds && texture->overlaps(query.begin, bytes)) query.overlaps = true;
             }
         }

@@ -115,6 +115,10 @@ int main() {
         Require(StorageTexture::FindPending(surface, chainBytes) == chain, "the write through the 1-mip surface flushed the pending chain");
         const auto single = StorageTexture::FindPending(surface, singleBytes);
         Require(single != nullptr && single != chain && single->GuestBytes() == singleBytes, "a lookup of the 1-mip surface found " + Describe(single) + " instead of the pending 1-mip image");
+        std::array<StorageTexture::PendingQuery, 2> queries{{{surface, surface + singleBytes, nullptr, nullptr, false}, {surface, surface + chainBytes, nullptr, nullptr, false}}};
+        StorageTexture::ScanPending(queries);
+        Require(queries[0].found == single.get(), "the scan of the 1-mip surface named another pending image than the lookup finds");
+        Require(queries[1].found == chain.get(), "the scan of the 2-mip chain named another pending image than the lookup finds");
 
         {
             std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());

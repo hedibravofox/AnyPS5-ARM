@@ -42,6 +42,28 @@ jobs:
           var wrong = 0
           for i in 0..<count where values[i] != UInt32(i) * 2 + 1 { wrong += 1 }
           print("compute kernel:", wrong == 0 ? "correct" : "\(wrong) wrong values", "| GPU time ms:", (commands.gpuEndTime - commands.gpuStartTime) * 1000)
+          print("metal3:", device.supportsFamily(.metal3), "| BC:", device.supportsBCTextureCompression, "| barycentrics:", device.supportsShaderBarycentricCoordinates, "| timestamp sampling:", device.supportsCounterSampling(.atStageBoundary))
+          let target = device.makeBuffer(length: 4096, options: .storageModeShared)!
+          target.contents().storeBytes(of: UInt32(0xA5A5), as: UInt32.self)
+          print("gpuAddress:", String(target.gpuAddress, radix: 16))
+          let pointerSource = "struct P { device uint* p; }; kernel void viaPointer(constant P& a [[buffer(0)]], device uint* out [[buffer(1)]]) { out[0] = a.p[0] + 1u; a.p[1] = 77u; }"
+          let pointerPipeline = try device.makeComputePipelineState(function: try device.makeLibrary(source: pointerSource, options: nil).makeFunction(name: "viaPointer")!)
+          let out = device.makeBuffer(length: 16, options: .storageModeShared)!
+          var address = target.gpuAddress
+          let c2 = queue.makeCommandBuffer()!; let e2 = c2.makeComputeCommandEncoder()!
+          e2.setComputePipelineState(pointerPipeline); e2.setBytes(&address, length: 8, index: 0); e2.setBuffer(out, offset: 0, index: 1); e2.useResource(target, usage: [.read, .write])
+          e2.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1)); e2.endEncoding(); c2.commit(); c2.waitUntilCompleted()
+          let viaRead = out.contents().load(as: UInt32.self); let viaWrite = target.contents().load(fromByteOffset: 4, as: UInt32.self)
+          print("read through gpuAddress:", viaRead == 0xA5A6 ? "correct" : "wrong \(viaRead)", "| write through it:", viaWrite == 77 ? "correct" : "wrong \(viaWrite)", "| error:", c2.error.map { "\($0)" } ?? "none")
+          let page = Int(getpagesize()); let raw = mmap(nil, page * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0)!
+          let host = raw.bindMemory(to: UInt32.self, capacity: page)
+          host[0] = 1234
+          if let nocopy = device.makeBuffer(bytesNoCopy: raw, length: page * 4, options: .storageModeShared, deallocator: nil) {
+              let c3 = queue.makeCommandBuffer()!; let e3 = c3.makeComputeCommandEncoder()!
+              e3.setComputePipelineState(pipeline); e3.setBuffer(nocopy, offset: 0, index: 0)
+              e3.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1)); e3.endEncoding(); c3.commit(); c3.waitUntilCompleted()
+              print("no-copy buffer over host pages (page \(page)):", host[0] == 2469 ? "GPU saw the CPU write and the CPU sees the GPU write" : "wrong \(host[0])")
+          } else { print("no-copy buffer over host pages: refused") }
           exit(wrong == 0 ? 0 : 1)
           SWIFT
           swiftc -O probe.swift -o probe && ./probe

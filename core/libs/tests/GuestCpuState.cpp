@@ -57,22 +57,34 @@ void CheckDefault() {
 
 void CheckRounding() {
     const double third = 1.0 / 3.0;
-    const double below = std::nextafter(third, 0.0);
-    const double above = std::nextafter(third, 1.0);
+    const double aboveThird = std::nextafter(third, 1.0);
+    const double tenth = 1.0 / 10.0;
+    const double belowTenth = std::nextafter(tenth, 0.0);
     const struct {
         std::uint32_t mode;
-        double positive;
-        double negative;
-    } cases[] = {{0x0000, third, -third}, {0x2000, below, -above}, {0x4000, above, -below}, {0x6000, below, -below}};
+        double third;
+        double negativeThird;
+        double tenth;
+        double negativeTenth;
+    } cases[] = {
+        {0x0000, third, -third, tenth, -tenth},
+        {0x2000, third, -aboveThird, belowTenth, -tenth},
+        {0x4000, aboveThird, -third, tenth, -belowTenth},
+        {0x6000, third, -third, belowTenth, -belowTenth},
+    };
     for (const auto& entry : cases) {
         GuestCpu::SetMxcsr(Default | entry.mode);
-        const double positive = Divide(1.0, 3.0);
-        const double negative = Divide(-1.0, 3.0);
+        const double positiveThird = Divide(1.0, 3.0);
+        const double negativeThird = Divide(-1.0, 3.0);
+        const double positiveTenth = Divide(1.0, 10.0);
+        const double negativeTenth = Divide(-1.0, 10.0);
         const auto mode = GuestCpu::Mxcsr() & RoundingMask;
         GuestCpu::SetMxcsr(Default);
         Require(mode == entry.mode, "a rounding mode does not read back");
-        Require(positive == entry.positive, "1/3 is rounded against the mode set");
-        Require(negative == entry.negative, "-1/3 is rounded against the mode set");
+        Require(positiveThird == entry.third, "1/3 is rounded against the mode set");
+        Require(negativeThird == entry.negativeThird, "-1/3 is rounded against the mode set");
+        Require(positiveTenth == entry.tenth, "1/10 is rounded against the mode set");
+        Require(negativeTenth == entry.negativeTenth, "-1/10 is rounded against the mode set");
     }
 }
 

@@ -1119,6 +1119,51 @@ bool ResumeFaultCopy(const siginfo_t* info, void* context) {
     state->__ss.__rip = reinterpret_cast<std::uint64_t>(GuestFaultCopyResume);
     return true;
 }
+#elif defined(__aarch64__)
+extern "C" {
+std::size_t GuestFaultCopyBytes(void* destination, const void* source, std::size_t bytes);
+extern const char GuestFaultCopyResume[];
+}
+
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".private_extern _GuestFaultCopyBytes\n"
+    "_GuestFaultCopyBytes:\n"
+    "    cmp x2, #16\n"
+    "    b.lo 2f\n"
+    "1:\n"
+    "    ldp x3, x4, [x1]\n"
+    "    stp x3, x4, [x0]\n"
+    "    add x1, x1, #16\n"
+    "    add x0, x0, #16\n"
+    "    sub x2, x2, #16\n"
+    "    cmp x2, #16\n"
+    "    b.hs 1b\n"
+    "2:\n"
+    "    cbz x2, 4f\n"
+    "3:\n"
+    "    ldrb w3, [x1]\n"
+    "    strb w3, [x0]\n"
+    "    add x1, x1, #1\n"
+    "    add x0, x0, #1\n"
+    "    subs x2, x2, #1\n"
+    "    b.ne 3b\n"
+    ".private_extern _GuestFaultCopyResume\n"
+    "_GuestFaultCopyResume:\n"
+    "4:\n"
+    "    mov x0, x2\n"
+    "    ret\n");
+
+bool ResumeFaultCopy(const siginfo_t* info, void* context) {
+    if (info == nullptr || context == nullptr || info->si_code <= 0 || info->si_code >= SI_USER) return false;
+    auto* state = static_cast<ucontext_t*>(context)->uc_mcontext;
+    if (state == nullptr) return false;
+    const auto pc = static_cast<std::uintptr_t>(arm_thread_state64_get_pc(state->__ss));
+    if (pc < reinterpret_cast<std::uintptr_t>(&GuestFaultCopyBytes) || pc >= reinterpret_cast<std::uintptr_t>(GuestFaultCopyResume)) return false;
+    arm_thread_state64_set_pc_fptr(state->__ss, reinterpret_cast<void*>(const_cast<char*>(GuestFaultCopyResume)));
+    return true;
+}
 #endif
 
 class Watch {
@@ -1833,7 +1878,7 @@ public:
         const bool write = isWriteFault(info, context);
         if (info->si_code > 0 && info->si_code < SI_USER && watch.resolveTrap(reinterpret_cast<std::uintptr_t>(info->si_addr), write)) return true;
         if (write && watch.record(reinterpret_cast<std::uintptr_t>(info->si_addr))) return true;
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
         // After the watch's own: a checked guest copy into a watched page is recorded and retried.
         return ResumeFaultCopy(info, context);
 #else
@@ -2587,7 +2632,7 @@ bool GuestWriteWatchHandleFault_nid_postfix(std::uintptr_t address) {
 }
 
 int GuestWriteWatchFaultCopy_nid_no_patch(void* destination, const void* source, std::size_t bytes) {
-#if defined(__APPLE__) && defined(__x86_64__)
+#if defined(__APPLE__) && (defined(__x86_64__) || defined(__aarch64__))
     static const bool enabled = std::getenv("APS5_GUEST_COPY_SYSCALL") == nullptr;
     if (!enabled || !Watch::Get().Available()) return -1;
     return GuestFaultCopyBytes(destination, source, bytes) == 0 ? 1 : 0;

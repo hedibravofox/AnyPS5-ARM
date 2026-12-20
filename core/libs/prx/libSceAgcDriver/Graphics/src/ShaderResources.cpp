@@ -1711,6 +1711,12 @@ std::array<std::uint32_t, 8> SurfaceKey(const Context& context, const GuestTextu
     return {static_cast<std::uint32_t>(resource.baseAddress | resource.pipeBankXor), static_cast<std::uint32_t>(resource.baseAddress >> 32u), resource.width, resource.height, (resource.depthOrLastArray << 16u) | (resource.mipCount & 0xffffu), (static_cast<std::uint32_t>(resource.tileMode) << 12u) | (static_cast<std::uint32_t>(StorageDimension(resource)) << 20u), resource.baseArray, static_cast<std::uint32_t>(StorageFormatForGuest(context, resource.format))};
 }
 
+bool BorrowsStoredSource(const Context& context, const GuestTextureResource& resource, std::uint64_t guestBytes, const GuestTextureResource& source) {
+    if (IsBlockCompressed(resource.format) || !StorageFormatAvailable(context, resource.format)) return false;
+    if (SurfaceKey(context, source) == SurfaceKey(context, resource)) return false;
+    return SampledFromStorageEligible(context, resource, guestBytes) || ImportGpuWrittenSampledSurface(context, resource, guestBytes);
+}
+
 struct ExtendedSurfaces {
     AgcDriver::Mutex mutex;
     std::map<std::array<std::uint32_t, 8>, std::uint32_t> levels;
@@ -4188,7 +4194,7 @@ void ShaderResources::captureValidation(bool spaceReusable) {
         if (indices[i] == log.size()) continue;
         const auto& found = log[indices[i]];
         validatedTextures[i] = {found.resource, found.bytes, found.keys, found.generation, 0, found.source, found.depth, true, found.committedGeneration, found.committed};
-        validatedTextures[i].borrowedSource = found.source != nullptr && SurfaceKey(context, found.source->Descriptor()) != SurfaceKey(context, found.resource) && (SampledFromStorageEligible(context, found.resource, found.bytes) || ImportGpuWrittenSampledSurface(context, found.resource, found.bytes));
+        validatedTextures[i].borrowedSource = found.source != nullptr && BorrowsStoredSource(context, found.resource, found.bytes, found.source->Descriptor());
     }
     lookupLog().clear();
     const auto trim = [](auto& scratch) {
@@ -4868,7 +4874,7 @@ bool ShaderResources::reresolveElements(const std::vector<std::size_t>& elements
             return false;
         }
         validatedTextures[i] = {found->resource, found->bytes, found->keys, found->generation, 0, found->source, found->depth, true, found->committedGeneration, found->committed};
-        validatedTextures[i].borrowedSource = found->source != nullptr && SurfaceKey(context, found->source->Descriptor()) != SurfaceKey(context, found->resource) && (SampledFromStorageEligible(context, found->resource, found->bytes) || ImportGpuWrittenSampledSurface(context, found->resource, found->bytes));
+        validatedTextures[i].borrowedSource = found->source != nullptr && BorrowsStoredSource(context, found->resource, found->bytes, found->source->Descriptor());
     }
     lookupLog().clear();
     return true;

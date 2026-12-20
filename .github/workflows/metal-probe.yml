@@ -1,0 +1,47 @@
+name: Metal probe
+on:
+  push:
+    branches: [ci/metal-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Metal device and one compute kernel
+        run: |
+          uname -m; sw_vers
+          system_profiler SPDisplaysDataType | sed -n 1,25p
+          cat > probe.swift <<'SWIFT'
+          import Metal
+          guard let device = MTLCreateSystemDefaultDevice() else { print("no Metal device"); exit(1) }
+          print("device:", device.name, "| low power:", device.isLowPower, "| unified:", device.hasUnifiedMemory)
+          print("apple7:", device.supportsFamily(.apple7), "apple9:", device.supportsFamily(.apple9), "mac2:", device.supportsFamily(.mac2))
+          print("max buffer:", device.maxBufferLength, "| argument buffers tier:", device.argumentBuffersSupport.rawValue)
+          let source = "kernel void twice(device uint* v [[buffer(0)]], uint i [[thread_position_in_grid]]) { v[i] = v[i] * 2u + 1u; }"
+          let library = try device.makeLibrary(source: source, options: nil)
+          let pipeline = try device.makeComputePipelineState(function: library.makeFunction(name: "twice")!)
+          let count = 1 << 20
+          let buffer = device.makeBuffer(length: count * 4, options: .storageModeShared)!
+          let values = buffer.contents().bindMemory(to: UInt32.self, capacity: count)
+          for i in 0..<count { values[i] = UInt32(i) }
+          let queue = device.makeCommandQueue()!
+          let commands = queue.makeCommandBuffer()!
+          let encoder = commands.makeComputeCommandEncoder()!
+          encoder.setComputePipelineState(pipeline)
+          encoder.setBuffer(buffer, offset: 0, index: 0)
+          encoder.dispatchThreads(MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+          encoder.endEncoding()
+          commands.commit(); commands.waitUntilCompleted()
+          if let error = commands.error { print("command buffer error:", error); exit(1) }
+          var wrong = 0
+          for i in 0..<count where values[i] != UInt32(i) * 2 + 1 { wrong += 1 }
+          print("compute kernel:", wrong == 0 ? "correct" : "\(wrong) wrong values", "| GPU time ms:", (commands.gpuEndTime - commands.gpuStartTime) * 1000)
+          exit(wrong == 0 ? 0 : 1)
+          SWIFT
+          swiftc -O probe.swift -o probe && ./probe

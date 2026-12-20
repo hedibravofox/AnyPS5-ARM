@@ -218,12 +218,16 @@ public:
     explicit ReservedSurface(std::size_t bytes) : size(bytes) {
         block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(size, BlockBytes));
         Require(block != nullptr, "partially resident snapshot: cannot reserve the guest surface");
+#ifdef __APPLE__
+        GuestAllocations::Mutation().Add(block, size, false, false, false);
+#else
         GuestAllocations::Mutation().Add(block, size, true, true, true);
+#endif
     }
 
     ~ReservedSurface() {
         GuestAllocations::Mutation().Remove(block);
-        Decommit(0, size);
+        Decommit(0, size, false);
         GuestArena::GuestArenaRelease_nid_postfix(block, size);
     }
 
@@ -231,15 +235,26 @@ public:
     ReservedSurface& operator=(const ReservedSurface&) = delete;
 
     void Commit(std::size_t offset, std::size_t bytes) {
-        Require(mmap(block + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot commit a page");
+        const auto map = [&] { Require(mmap(block + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot commit a page"); };
+#ifdef __APPLE__
+        GuestAllocations::Mutation().Protect(block + offset, bytes, true, true, true, map);
+#else
+        map();
+#endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block + offset, bytes);
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
         for (std::size_t page = 0; page < bytes; page += 4096) static_cast<void>(static_cast<volatile const std::uint8_t*>(block)[offset + page]);
     }
 
-    void Decommit(std::size_t offset, std::size_t bytes) {
+    void Decommit(std::size_t offset, std::size_t bytes, [[maybe_unused]] bool registered = true) {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block + offset, bytes);
-        Require(mmap(block + offset, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot decommit a page");
+        const auto unmap = [&] { Require(mmap(block + offset, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot decommit a page"); };
+#ifdef __APPLE__
+        if (registered) GuestAllocations::Mutation().Protect(block + offset, bytes, false, false, false, unmap);
+        else unmap();
+#else
+        unmap();
+#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
     }
 

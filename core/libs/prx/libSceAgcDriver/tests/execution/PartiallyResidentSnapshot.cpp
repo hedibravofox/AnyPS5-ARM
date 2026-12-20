@@ -19,6 +19,7 @@
 #include "VulkanTestDevice.hpp"
 #include <SDL_loadso.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -747,6 +748,10 @@ std::vector<std::vector<std::uint32_t>> ReferenceSamples(AgcDriver::VulkanDevice
 }
 
 int SampleDecommittedPage() {
+    if (sysconf(_SC_PAGESIZE) > 4096) {
+        std::puts("skipped, a 4 KiB page inside a committed slab cannot be decommitted on a host whose page is larger than 4 KiB");
+        return Skipped;
+    }
     const auto device = OpenVulkanTestDevice();
     if (!device) return Skipped;
     const CommittedCase layout{"the volume with a page decommitted in a committed slab"};

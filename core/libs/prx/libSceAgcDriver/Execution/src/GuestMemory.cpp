@@ -302,6 +302,12 @@ void raiseForgetSlot(std::atomic<std::uint64_t>& slot, std::uint64_t serial) {
 std::atomic<std::uint64_t> forgetBytes{0};
 std::atomic<std::uint64_t> collectMemoHits{0};
 std::atomic<std::uint64_t> sharedWalkHits{0};
+struct OldestTimeHitSlot {};
+
+void noteTimeHit(std::uint64_t walkStarted) {
+    const auto oldest = HostThreadSlot<std::uint64_t, OldestTimeHitSlot>::Get();
+    if (oldest == 0 || walkStarted < oldest) HostThreadSlot<std::uint64_t, OldestTimeHitSlot>::Set(walkStarted);
+}
 std::atomic<bool> sharedCollectWalks{std::getenv("APS5_NO_SHARED_COLLECT_WALKS") == nullptr};
 std::atomic<std::uint64_t> collectEpochBumps{0};
 std::atomic<std::uint64_t> prefetchRanges{0};
@@ -1426,6 +1432,7 @@ struct WriteTracker {
             if (entry.tick >= need) return true;
             if (timeNeed != 0 && entry.time > timeNeed) {
                 hitByTime = true;
+                noteTimeHit(entry.time);
                 return true;
             }
         }
@@ -1467,6 +1474,7 @@ struct WriteTracker {
         const auto timeNeed = since != 0 ? std::max(since, observationTimeFloor.load(std::memory_order_acquire)) : 0;
         const auto last = blockOf(stop - 1);
         bool fromSharedTime = false;
+        auto oldest = std::numeric_limits<std::uint64_t>::max();
         auto block = blockOf(first);
         while (block <= last) {
             const auto index = block / LeafBlocks;
@@ -1482,7 +1490,8 @@ struct WriteTracker {
                         continue;
                     }
                     if (timeNeed == 0) return false;
-                    if (leaf->coarseTimes[group].load(std::memory_order_acquire) > timeNeed) {
+                    if (const auto time = leaf->coarseTimes[group].load(std::memory_order_acquire); time > timeNeed) {
+                        oldest = std::min(oldest, time);
                         fromSharedTime = true;
                         block += CoarseBlocks;
                         continue;
@@ -1490,13 +1499,18 @@ struct WriteTracker {
                 }
                 const auto slot = block % LeafBlocks;
                 if (leaf->ticks[slot].load(std::memory_order_acquire) < need) {
-                    if (timeNeed == 0 || leaf->times[slot].load(std::memory_order_acquire) <= timeNeed) return false;
+                    const auto time = timeNeed != 0 ? leaf->times[slot].load(std::memory_order_acquire) : 0;
+                    if (time <= timeNeed) return false;
+                    oldest = std::min(oldest, time);
                     fromSharedTime = true;
                 }
                 ++block;
             }
         }
-        if (fromSharedTime) sharedWalkHits.fetch_add(1, std::memory_order_relaxed);
+        if (fromSharedTime) {
+            sharedWalkHits.fetch_add(1, std::memory_order_relaxed);
+            noteTimeHit(oldest);
+        }
         return true;
     }
 
@@ -2166,7 +2180,13 @@ Observation observe(std::uint64_t address, std::size_t bytes, bool memoized) {
         bool open = false;
         std::uint64_t from = 0;
         for (auto block = tracker.blockOf(first); block <= lastBlock; ++block) {
-            const bool satisfied = tracker.observedTick(block) >= need || (timeNeed != 0 && tracker.observedTime(block) > timeNeed && (hitByTime = true));
+            bool satisfied = tracker.observedTick(block) >= need;
+            if (!satisfied && timeNeed != 0) {
+                if (const auto time = tracker.observedTime(block); time > timeNeed) {
+                    satisfied = hitByTime = true;
+                    noteTimeHit(time);
+                }
+            }
             if (!satisfied) {
                 if (!open) from = block;
                 open = true;
@@ -2440,10 +2460,17 @@ std::uint64_t CollectSince() {
     return HostThreadSlot<std::uint64_t, CollectSinceSlot>::Get();
 }
 
-void RaiseCollectSince(std::uint64_t since) {
+bool RaiseCollectSince(std::uint64_t since) {
     const auto now = SteadyNanoseconds();
     const auto raised = since == 0 ? now : std::min(since, now);
-    if (raised > HostThreadSlot<std::uint64_t, CollectSinceSlot>::Get()) HostThreadSlot<std::uint64_t, CollectSinceSlot>::Set(raised);
+    if (raised <= HostThreadSlot<std::uint64_t, CollectSinceSlot>::Get()) return false;
+    if (const auto oldest = HostThreadSlot<std::uint64_t, OldestTimeHitSlot>::Get(); oldest != 0 && raised >= oldest) {
+        BumpCollectEpoch();
+        HostThreadSlot<std::uint64_t, CollectSinceSlot>::Set(raised);
+        return true;
+    }
+    HostThreadSlot<std::uint64_t, CollectSinceSlot>::Set(raised);
+    return false;
 }
 
 void BumpCollectEpochSince(std::uint64_t since) {
@@ -2454,6 +2481,7 @@ void BumpCollectEpochSince(std::uint64_t since) {
 }
 
 void BumpCollectEpoch() {
+    HostThreadSlot<std::uint64_t, OldestTimeHitSlot>::Set(0);
     HostThreadSlot<std::uint64_t, CollectSinceSlot>::Set(SteadyNanoseconds());
     const auto epoch = nextCollectEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     HostThreadSlot<std::uint64_t, CollectEpochSlot>::Set(epoch);

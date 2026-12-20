@@ -1660,6 +1660,64 @@ void CheckGenerationWrap() {
     Require(changed[0] == BlockUnchanged && changed[2] == BlockWritten && cpu[0] == 0 && cpu[2] == 1, "per-block changes after 2^32 were misreported");
 }
 
+void CheckReadTrappedPageIsReadable() {
+#ifdef __APPLE__
+    const auto page = static_cast<std::uint64_t>(getpagesize());
+    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(3 * Block));
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    if (!GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix([](std::uintptr_t begin, std::uintptr_t end) { GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(begin, end - begin); })) {
+        std::cout << "read-trapped check without a read trap resolver skipped\n";
+        return;
+    }
+    std::memset(memory, 0x5c, 3 * Block);
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(memory, 3 * Block, true, true, true);
+    }
+    const auto trapped = base + Block;
+    Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "the watched page could not be read-trapped");
+    void* gone = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    Require(gone != MAP_FAILED && munmap(gone, page) == 0, "cannot make an unmapped page");
+    void* closed = mmap(nullptr, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    Require(closed != MAP_FAILED, "cannot map a closed page outside the watch");
+    std::atomic<bool> held{false};
+    std::atomic<bool> release{false};
+    std::thread holder([&] {
+        GuestAllocations::Mutation mutation;
+        held.store(true);
+        while (!release.load()) std::this_thread::yield();
+    });
+    while (!held.load()) std::this_thread::yield();
+    const bool soft = Accessible(reinterpret_cast<const void*>(trapped), page);
+    bool hard = true;
+    try {
+        CheckRange(reinterpret_cast<const void*>(trapped), page, 1);
+    } catch (const std::exception&) {
+        hard = false;
+    }
+    const bool softWrite = Accessible(reinterpret_cast<const void*>(trapped), page, true);
+    const bool goneReadable = Accessible(gone, page);
+    const bool closedReadable = Accessible(closed, page);
+    std::array<std::byte, 64> read{};
+    bool delivered = soft && hard;
+    if (delivered) {
+        Read(trapped + 8, read);
+        delivered = std::all_of(read.begin(), read.end(), [](std::byte value) { return value == std::byte{0x5c}; });
+    }
+    release.store(true);
+    holder.join();
+    munmap(closed, page);
+    Require(soft, "a read-trapped page of mapped guest memory was not accessible while the registry was busy");
+    Require(hard, "the range check refused a read-trapped page of mapped guest memory while the registry was busy");
+    Require(softWrite, "a read-trapped page of writable guest memory was not accessible for writing while the registry was busy");
+    Require(delivered, "a read of a read-trapped page did not deliver the page's bytes");
+    Require(!goneReadable, "an unmapped page counted as accessible");
+    Require(!closedReadable, "a closed page the write watch does not hold counted as accessible");
+#else
+    std::cout << "read-trapped check skipped, no read traps on this host\n";
+#endif
+}
+
 void CheckMarkPossiblyWrittenOrder() {
     auto* memory = static_cast<std::uint8_t*>(AllocateWatched(2 * Block));
     const auto base = reinterpret_cast<std::uint64_t>(memory);
@@ -1705,6 +1763,11 @@ int main(int argc, char** argv) {
         if (!WriteWatched()) {
             std::cout << "no write watching: skipped\n";
             return 77;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--read-trapped-check") {
+            CheckReadTrappedPageIsReadable();
+            std::cout << "read-trapped check test passed\n";
+            return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--generation-wrap") {
             CheckGenerationWrap();

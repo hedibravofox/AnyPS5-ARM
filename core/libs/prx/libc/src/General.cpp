@@ -29,6 +29,7 @@
 #include "prx/libc/include/specifics/linux/GuestFaultCopy.hpp"
 #include "prx/libc/include/specifics/linux/HostMapping.hpp"
 #elif defined(__APPLE__)
+#include <sys/mman.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #endif
@@ -719,7 +720,14 @@ extern "C" bool GuestReadable_nid_no_patch(const void* source, std::size_t bytes
         const auto result = mach_vm_region(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64,
             reinterpret_cast<vm_region_info_t>(&info), &count, &object);
         if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
-        if (result != KERN_SUCCESS || region > address || (info.protection & VM_PROT_READ) == 0) return false;
+        if (result != KERN_SUCCESS || region > address) return false;
+        if ((info.protection & VM_PROT_READ) == 0) {
+            std::uintptr_t watchedEnd = static_cast<std::uintptr_t>(region + size);
+            const int stored = (info.max_protection & VM_PROT_READ) != 0 ? GuestWriteWatch::GuestWriteWatchProtection_nid_postfix(address, watchedEnd, &watchedEnd) : -1;
+            if (stored < 0 || (stored & PROT_READ) == 0 || watchedEnd <= address) return false;
+            address = watchedEnd;
+            continue;
+        }
         address = region + size;
 #else
         throw std::runtime_error("GuestReadable: no checked read is available on this host");
@@ -747,7 +755,14 @@ extern "C" bool GuestWritable_nid_no_patch(void* destination, std::size_t bytes)
         const auto result = mach_vm_region(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64,
             reinterpret_cast<vm_region_info_t>(&info), &count, &object);
         if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
-        if (result != KERN_SUCCESS || region > address || (info.protection & VM_PROT_WRITE) == 0) return false;
+        if (result != KERN_SUCCESS || region > address) return false;
+        if ((info.protection & VM_PROT_WRITE) == 0) {
+            std::uintptr_t watchedEnd = static_cast<std::uintptr_t>(region + size);
+            const int stored = (info.max_protection & VM_PROT_WRITE) != 0 ? GuestWriteWatch::GuestWriteWatchProtection_nid_postfix(address, watchedEnd, &watchedEnd) : -1;
+            if (stored < 0 || (stored & PROT_WRITE) == 0 || watchedEnd <= address) return false;
+            address = watchedEnd;
+            continue;
+        }
         address = region + size;
 #else
         throw std::runtime_error("GuestWritable: no checked write is available on this host");

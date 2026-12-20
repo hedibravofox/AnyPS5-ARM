@@ -1011,8 +1011,14 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
             cursor = gapEnd;
             continue;
         }
-        const auto next = std::min<std::uintptr_t>(end, regionBase + regionSize);
-        const bool readable = (info.protection & VM_PROT_READ) != 0;
+        auto next = std::min<std::uintptr_t>(end, regionBase + regionSize);
+        bool readable = (info.protection & VM_PROT_READ) != 0;
+        if (!readable && (info.max_protection & VM_PROT_READ) != 0) {
+            std::uintptr_t watchedEnd = next;
+            const int stored = GuestWriteWatch::GuestWriteWatchProtection_nid_postfix(cursor, next, &watchedEnd);
+            if (watchedEnd > cursor) next = std::min(next, watchedEnd);
+            readable = stored >= 0 && (stored & PROT_READ) != 0;
+        }
         const bool hostWritable = (info.protection & VM_PROT_WRITE) != 0;
         // A range the write watch protects is writable when the guest's own protection allows writes.
         const bool writable = readable && (hostWritable || watchWritableOver(cursor, next));

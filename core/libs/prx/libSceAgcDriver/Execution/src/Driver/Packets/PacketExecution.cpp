@@ -401,6 +401,13 @@ void Driver::execute(Submission& submission) {
             cursor = nextCursor;
             continue;
         }
+        if (opcode == 0x50 && submission.queue == 0 && DrawFinisher::Busy()) {
+            static std::atomic<std::uint64_t> drained{0};
+            const auto count = drained.fetch_add(1, std::memory_order_relaxed) + 1u;
+            if (profilePackets && (count <= 20u || (count & (count - 1u)) == 0)) AgcDriver::ProfilePrint_nid_no_patch("[finisher] DMA_DATA packet %llu ran on the worker behind held draws and drained them first (source %u, destination %u, %u bytes%s)\n", static_cast<unsigned long long>(count), static_cast<unsigned>(Pm4::DmaSource(packet)), static_cast<unsigned>(Pm4::DmaDestination(packet)), static_cast<unsigned>(packet.size() >= 7 ? Pm4::DmaBytes(packet) : 0u), predicated ? ", predicated" : "");
+            PerformanceTimer finisherWait("Driver.FinisherDrain");
+            DrawFinisher::Get().Drain();
+        }
         if (pipelined && !predicated && (opcode == 0x3c || opcode == 0x93) && header != RenderingWaitPacketHeader && orderedWaits && DrawPipeline::Queue0().Busy()) {
             const auto awaitedBytes = Pm4::WaitAwaitedBytes(packet);
             const std::uint64_t awaited = (packet[2] & (awaitedBytes == 8 ? ~7u : ~3u)) | (static_cast<std::uint64_t>(packet[3]) << 32u);

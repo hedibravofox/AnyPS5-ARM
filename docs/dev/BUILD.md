@@ -41,6 +41,15 @@ of regular files. Subdirectories and symbolic links are rejected.
 git submodule update --init --recursive
 ```
 
+On macOS the full build is x86-64 unless told otherwise, and Apple silicon runs it through Rosetta. `-DCMAKE_OSX_ARCHITECTURES=arm64` configures it for arm64 instead:
+
+```sh
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake --build build-arm64 --target relinker nid_patcher write_watch_tests write_watch_backing_tests
+```
+
+No prx library builds for arm64 yet: each links libc, and libc's guest CPU state, jump buffers and floating-point helpers are x86-64 only ([debt](TechnicalDebt.md#build)). The targets above are what the `Engine (macOS arm64, native)` job builds and tests; its `ARM64_TARGETS` and `ARM64_TESTS` lists in `.github/workflows/anytogether-ci.yml` grow as libraries are ported. An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
+
 ### Self-hosted Linux checkout recovery
 
 The self-hosted Linux `Build` job in [`.github/workflows/build.yml`](../../.github/workflows/build.yml) is designed to recover from an interrupted recursive checkout. Before checkout it removes stale Git lock files. If `actions/checkout` fails, it removes only submodules that have a worktree but no valid `HEAD` (and their matching `.git/modules` directories), then retries the recursive checkout. If no specific broken submodule can be identified safely, it empties the workspace and retries instead.

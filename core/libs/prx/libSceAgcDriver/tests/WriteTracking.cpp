@@ -1622,6 +1622,55 @@ void CheckAdoptLatestEpoch() {
     Require(keptOwn, "adopting the newest collect epoch moved a thread off its own");
 }
 
+std::uint64_t neighbourHookBegin = 0;
+std::uint64_t neighbourHookEnd = 0;
+
+void RecordNeighbourUnwatch(std::uint64_t address, std::size_t bytes) {
+    neighbourHookBegin = neighbourHookBegin == 0 ? address : std::min(neighbourHookBegin, address);
+    neighbourHookEnd = std::max(neighbourHookEnd, address + bytes);
+}
+
+void CheckUnwatchReachesHostPageNeighbours() {
+    const auto page = static_cast<std::uint64_t>(getpagesize());
+    void* memory = AllocateWatched(3 * Block);
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    std::memset(memory, 0x22, 3 * Block);
+    const auto generation = CollectWrites(base, 3 * Block);
+    if (generation == 0) {
+        std::cout << "unwatch neighbours without write watching skipped\n";
+        return;
+    }
+    const auto dropped = base + Block + 4096;
+    const auto hostBegin = dropped & ~(page - 1);
+    const auto hostEnd = (dropped + 4096 + page - 1) & ~(page - 1);
+    neighbourHookBegin = neighbourHookEnd = 0;
+    SetUnwatchHook(&RecordNeighbourUnwatch);
+    Unwatch(dropped, 4096);
+    SetUnwatchHook(nullptr);
+    Require(!Watched(dropped, 4096), "the dropped range is still watched");
+    Require(neighbourHookBegin <= hostBegin && neighbourHookEnd >= hostEnd, "the unwatch hook was not told every page that lost its watch with the dropped range");
+    const auto neighbour = hostBegin == dropped ? dropped + 4096 : hostBegin;
+    if (neighbour >= hostBegin && neighbour + 4096 <= hostEnd) {
+        static_cast<volatile std::uint8_t*>(reinterpret_cast<void*>(neighbour))[0] = 0x33;
+        CollectWrites(neighbour, 4096);
+        Require(!UnchangedSince(neighbour, 4096, generation), "a write to a neighbour on the dropped range's host page counted as unchanged");
+    }
+    Require(Watched(base, Block) && Watched(base + 2 * Block, Block), "the unwatch reached blocks beyond the host page");
+    void* closed = AllocateWatched(3 * Block);
+    const auto closedBase = reinterpret_cast<std::uint64_t>(closed);
+    std::memset(closed, 0x44, 3 * Block);
+    if (CollectWrites(closedBase, 3 * Block) == 0) return;
+    const auto closedDrop = closedBase + Block + 4096;
+    const auto closedPage = closedDrop & ~(page - 1);
+    Require(mprotect(reinterpret_cast<void*>(closedPage), page, PROT_NONE) == 0, "cannot close the host page of the second dropped range");
+    neighbourHookBegin = neighbourHookEnd = 0;
+    SetUnwatchHook(&RecordNeighbourUnwatch);
+    Unwatch(closedDrop, 4096);
+    SetUnwatchHook(nullptr);
+    Require(neighbourHookBegin <= closedDrop && neighbourHookEnd >= closedDrop + 4096, "the unwatch hook was not told the dropped range on a host page that cannot be read");
+    Require(!Watched(closedDrop, 4096), "the dropped range on a host page that cannot be read is still watched");
+}
+
 void CheckGenerationWrap() {
     constexpr std::uint64_t Wrap = std::uint64_t{1} << 32u;
     constexpr std::size_t bytes = 192 * Block;
@@ -1922,6 +1971,11 @@ int main(int argc, char** argv) {
         }
 #endif
 #endif
+        if (argc == 2 && std::string_view(argv[1]) == "--unwatch-neighbours") {
+            CheckUnwatchReachesHostPageNeighbours();
+            std::cout << "unwatch neighbours test passed\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--untrapped-imports") {
             CheckImportUnderUntrappedAccess();
             CheckCpuStoresAcrossUntrappedImports();

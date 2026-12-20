@@ -1932,7 +1932,9 @@ DiskStore& store() {
 }
 
 std::uint64_t SourceVersion() {
-    return SourceVersionFor(NanSpeculation(), ExactF32Arithmetic());
+    auto version = SourceVersionFor(NanSpeculation(), ExactF32Arithmetic());
+    if (!RelaxedF32Adds()) version = (version ^ 0x13198a2e03707344ull) * 0x9e3779b97f4a7c15ull;
+    return version;
 }
 
 std::uint64_t SourceVersionFor(const NanSpeculationConfig& speculation, bool exactF32) {

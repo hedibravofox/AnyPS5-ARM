@@ -5,4 +5,7 @@ set_target_properties(agc_f32_nan_result_selects_tests PROPERTIES CXX_EXTENSIONS
 if(BUILD_TESTING)
     set_target_properties(agc_f32_nan_result_selects_tests PROPERTIES EXCLUDE_FROM_ALL OFF)
     add_test(NAME agc_f32_nan_result_selects COMMAND agc_f32_nan_result_selects_tests)
+    add_test(NAME agc_f32_nan_result_relaxed_float COMMAND agc_f32_nan_result_selects_tests --relaxed-float)
+    add_test(NAME agc_f32_nan_result_relaxed_float_selects COMMAND agc_f32_nan_result_selects_tests --relaxed-float)
+    set_tests_properties(agc_f32_nan_result_relaxed_float_selects PROPERTIES ENVIRONMENT "APS5_RELAXED_F32_ADDS=0")
 endif()

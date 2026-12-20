@@ -92,7 +92,7 @@ std::uint32_t NanSelectsOnResult(const Module& module, std::uint32_t result) {
     return selects;
 }
 
-std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
+std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code, bool relaxedFloat) {
     const std::array<std::uint32_t, 4> userData{0x10000000u, 0x00100000u, 0x40u, 0x00027facu};
     const std::array<std::uint32_t, 2> capabilities{1u, 61u};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
@@ -105,6 +105,7 @@ std::vector<std::uint32_t> Recompiled(std::span<const std::uint32_t> code) {
     request.target.vulkanVersion = 0x00403000u;
     request.target.spirvVersion = 0x00010600u;
     request.target.subgroupSize = 32u;
+    request.target.relaxedFloat = relaxedFloat;
     request.target.bdaAbiVersion = 1;
     request.target.supportedCapabilities = capabilities;
     request.target.supportedExtensions = extensions;
@@ -126,9 +127,11 @@ alignas(256) constexpr std::array<std::uint32_t, 11> Chain{
 
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
-        const auto module = Parse(Recompiled(Chain));
+        const bool relaxedFloat = argc == 2 && std::string(argv[1]) == "--relaxed-float";
+        const bool hostNans = relaxedFloat && RelaxedF32Adds();
+        const auto module = Parse(Recompiled(Chain, relaxedFloat));
         bool passed = true;
         for (std::size_t kind = 0; kind < 2; ++kind) {
             const char* name = kind == 0 ? "v_add_f32" : "v_sub_f32/v_subrev_f32";
@@ -139,13 +142,14 @@ int main() {
             }
             for (const auto result : module.results[kind]) {
                 const auto selects = NanSelectsOnResult(module, result);
-                if (selects != 1u) {
-                    std::printf("FAIL: the %s result %u passes %u NaN selects before the register holds it, expected 1\n", name, result, selects);
+                const std::uint32_t expectedSelects = hostNans ? 0u : 1u;
+                if (selects != expectedSelects) {
+                    std::printf("FAIL: the %s result %u passes %u NaN selects before the register holds it, expected %u\n", name, result, selects, expectedSelects);
                     passed = false;
                 }
             }
         }
-        std::printf(passed ? "PASS: every f32 add and sub result passes one NaN select\n" : "f32 NaN result selects: FAILED\n");
+        std::printf(passed ? hostNans ? "PASS: under relaxed float no f32 add or sub result passes a NaN select\n" : "PASS: every f32 add and sub result passes one NaN select\n" : "f32 NaN result selects: FAILED\n");
         return passed ? 0 : 1;
     } catch (const std::exception& error) {
         std::printf("FAIL: %s\n", error.what());

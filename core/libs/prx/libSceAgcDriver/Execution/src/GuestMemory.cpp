@@ -2580,7 +2580,17 @@ thread_local bool unwatchWritesProven = true;
 std::atomic<int> importWalkFailureForTest{0};
 std::atomic<std::uint64_t> importWalkFailureSpanForTest{0};
 
+void widenToHostPages(std::uint64_t& address, std::size_t& bytes) {
+    static const auto page = static_cast<std::uint64_t>(getpagesize());
+    if (bytes == 0 || page <= 4096u) return;
+    const auto begin = address & ~(page - 1u);
+    const auto end = address + bytes > std::numeric_limits<std::uint64_t>::max() - page ? address + bytes : (address + bytes + page - 1u) & ~(page - 1u);
+    address = begin;
+    bytes = static_cast<std::size_t>(end - begin);
+}
+
 void beforeUnwatch(std::uint64_t address, std::size_t bytes) {
+    widenToHostPages(address, bytes);
     compareLeavingPages(address, bytes);
     const auto hook = unwatchHook.load(std::memory_order_acquire);
     if (hook == nullptr) return;
@@ -2599,6 +2609,7 @@ void beforeUnwatchUnproven(std::uint64_t address, std::size_t bytes) {
 
 void unwatchLocked(WriteTracker& tracker, std::uint64_t address, std::size_t bytes) {
     if (!tracker.watched) return;
+    widenToHostPages(address, bytes);
     if (GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<const void*>(address), bytes)) {
         unwatchSerial.fetch_add(1, std::memory_order_release);
         bumpSubscriptions(address, bytes, WriteBumpSource::Unwatch);

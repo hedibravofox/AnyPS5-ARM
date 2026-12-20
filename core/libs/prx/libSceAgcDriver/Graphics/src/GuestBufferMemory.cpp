@@ -270,6 +270,7 @@ struct ImportFailure {
     std::uint64_t base;
     std::uint64_t bytes;
     GuestAllocations::Mapped ranges;
+    std::optional<std::uint64_t> unreadableAt{};
 };
 
 struct ImportRefusal {
@@ -2033,7 +2034,7 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     if (alignment == 0 || base % alignment != 0 || bytes % alignment != 0) return nullptr;
     if (const auto limit = importMaxBytes.load(std::memory_order_relaxed); limit != 0 && bytes > limit) return nullptr;
     if (const auto failed = failures.find(base); !stepDown && failed != failures.end()) {
-        if (sameRun(failed->second, run)) return nullptr;
+        if (sameRun(failed->second, run) && (!failed->second.unreadableAt || *failed->second.unreadableAt == GuestAllocations::GuestAllocationsGeneration_nid_postfix())) return nullptr;
         failures.erase(failed);
     }
     const auto budget = effectiveBudget(context, state);
@@ -2180,7 +2181,12 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
 #endif
         return step == nullptr;
     }, watchedHostPointer, &unreadable);
-    if (unreadable) return failedImport();
+    if (unreadable) {
+        const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+        const auto* refused = failedImport();
+        if (const auto failed = failures.find(base); failed != failures.end()) failed->second.unreadableAt = generation;
+        return refused;
+    }
     if (step == readTrapped) return nullptr;
     if (dmaBufOnly) {
         const bool hostFallback = GuestArena::GuestArenaSharedBackingHostFallback_nid_no_patch(static_cast<std::uintptr_t>(base), static_cast<std::size_t>(bytes));

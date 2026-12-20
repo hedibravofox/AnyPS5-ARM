@@ -1029,6 +1029,10 @@ if(ANYPS5_RELINKER_ONLY)
     return()
 endif()
 
+if(NOT APPLE)
+    message(FATAL_ERROR "This fork builds the engine for macOS only; on ${CMAKE_SYSTEM_NAME} only the relinker builds (-DANYPS5_RELINKER_ONLY=ON)")
+endif()
+
 if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "^(x86_64|arm64)$")
     message(FATAL_ERROR "The full build on macOS is x86-64 by default or arm64; configure without CMAKE_OSX_ARCHITECTURES or set it to x86_64 or arm64")
 endif()

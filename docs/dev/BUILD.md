@@ -37,6 +37,8 @@ of regular files. Subdirectories and symbolic links are rejected.
 
 ## Full build
 
+This fork builds the engine for macOS only: on any other system the configuration stops with a message, and only the [relinker](#relinker-only) builds there. The Linux notes below describe upstream's build and go as the Linux code is removed.
+
 ```sh
 git submodule update --init --recursive
 ```

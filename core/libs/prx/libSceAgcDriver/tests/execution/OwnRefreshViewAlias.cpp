@@ -46,6 +46,7 @@ constexpr std::uint32_t Threads = 32;
 constexpr std::uint32_t Side = 128;
 constexpr std::uint32_t Format8888UNorm = 56;
 constexpr std::uint32_t Format32Float = 22;
+constexpr std::uint32_t Format32UInt = 20;
 constexpr std::uint32_t TileR64KBX = 0x1b;
 constexpr std::uint32_t Type2D = 9;
 constexpr std::uint32_t ClampEdge = 2;
@@ -130,9 +131,9 @@ ShaderRecompiler::RecompileResult Compile(const AgcDriver::VulkanDevice& device,
     return ShaderRecompiler::Recompile(request);
 }
 
-void Store(AgcDriver::VulkanDevice& device, const std::uint8_t* texels, std::uint32_t value) {
+void Store(AgcDriver::VulkanDevice& device, const std::uint8_t* texels, std::uint32_t value, std::uint32_t format = Format32Float) {
     std::vector<std::uint32_t> userData(16, 0u);
-    const auto texture = TextureDescriptor(texels, Format32Float);
+    const auto texture = TextureDescriptor(texels, format);
     std::copy(texture.begin(), texture.end(), userData.begin() + 4);
     userData[12] = value;
     const auto result = Compile(device, StoreCode, userData);
@@ -140,11 +141,11 @@ void Store(AgcDriver::VulkanDevice& device, const std::uint8_t* texels, std::uin
     device.WaitIdle();
 }
 
-std::vector<std::uint32_t> SampleUserData(const std::uint8_t* texels, std::uint8_t* buffers) {
+std::vector<std::uint32_t> SampleUserData(const std::uint8_t* texels, std::uint8_t* buffers, std::uint32_t format = Format8888UNorm) {
     std::vector<std::uint32_t> userData(24, 0u);
     const auto input = BufferDescriptor(buffers, Threads * 12u);
     const auto output = BufferDescriptor(buffers + 4096u, Threads * 16u);
-    const auto texture = TextureDescriptor(texels, Format8888UNorm);
+    const auto texture = TextureDescriptor(texels, format);
     const std::array<std::uint32_t, 4> sampler{ClampEdge | (ClampEdge << 3u) | (ClampEdge << 6u), 0u, 0u, 0u};
     std::copy(input.begin(), input.end(), userData.begin());
     std::copy(output.begin(), output.end(), userData.begin() + 4);
@@ -174,6 +175,40 @@ void RequireSampled(const std::uint8_t* buffers, std::uint32_t stored, const std
         const auto expected = static_cast<float>((stored >> (channel * 8u)) & 0xffu) / 255.0f;
         Require(std::fabs(sampled[channel] - expected) < 1e-4f, what + ": channel " + std::to_string(channel) + " reads " + std::to_string(sampled[channel]) + ", expected " + std::to_string(expected) + " from the R32 float store of " + Hex(stored));
     }
+}
+
+void RunBorrowedSource(AgcDriver::VulkanDevice& device, const AgcDriver::Graphics::Context& context) {
+    GuestBlock block;
+    GuestBlock buffers;
+    auto* texels = block.Data();
+    const auto surface = AddressOf(texels);
+    const auto bytes = static_cast<std::size_t>(AgcDriver::Graphics::DescribeSurface(AgcDriver::Graphics::DecodeTextureResource(TextureDescriptor(texels, Format32Float))).guestBytes);
+    Store(device, texels, 0x3f000000u, Format32UInt);
+    const auto pending = StorageTexture::FindPending(surface, bytes);
+    Require(pending != nullptr && pending->Descriptor().format == Format32UInt, "the R32 uint store left no pending image over the surface");
+    const auto userData = SampleUserData(texels, buffers.Data(), Format32Float);
+    const auto program = Compile(device, SampleCode, userData);
+    const CompiledShader shader{ShaderStage::Compute, &program, 0};
+    const auto held = std::make_shared<ShaderResources>(context, shader);
+    Require(held->SampledTextures().size() == 1, "the R32 float set over the pending R32 uint image holds no single texture");
+    const auto view = held->SampledTextures().front();
+    Require(view->SharedStorageSource() == pending, "the R32 float lookup does not view the pending R32 uint image, so the borrowed source check proves nothing");
+    std::memset(buffers.Data() + 4096u, 0xff, Threads * 16u);
+    device.Dispatch(program, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(SampleCode.data()));
+    device.WaitIdle();
+    std::vector<std::uint8_t> before(buffers.Data() + 4096u, buffers.Data() + 4096u + Threads * 16u);
+    Require(std::any_of(before.begin(), before.end(), [](std::uint8_t value) { return value != 0xff; }), "the dispatch through the view of the pending R32 uint image wrote nothing");
+    StorageTexture::FlushPending(surface, bytes, nullptr, "test");
+    device.WaitIdle();
+    Require(StorageTexture::FindPending(surface, bytes) == nullptr, "the R32 uint store stayed pending after its flush");
+    ShaderResources::ProofReport report;
+    Require(!held->Revalidate(shader, &report), "a set kept its view of a stored image of another format and was proved current by the " + Path(report));
+    const auto rebuilt = std::make_shared<ShaderResources>(context, shader);
+    Require(rebuilt->SampledTextures().size() == 1 && rebuilt->SampledTextures().front() != view, "the lookup after the store kept the view of the R32 uint image");
+    std::memset(buffers.Data() + 4096u, 0xff, Threads * 16u);
+    device.Dispatch(program, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(SampleCode.data()));
+    device.WaitIdle();
+    Require(std::memcmp(before.data(), buffers.Data() + 4096u, before.size()) == 0, "the texture the lookup binds after the store samples other texels than the view of the R32 uint image did");
 }
 
 bool Run(AgcDriver::VulkanDevice& device) {
@@ -230,6 +265,7 @@ bool Run(AgcDriver::VulkanDevice& device) {
     Require(!resources->Revalidate(shader, &after) || resources->SampledTextures().front() == replaced->SampledTextures().front(), "a set kept the view the lookup replaced and was proved current by the " + Path(after));
     StorageTexture::FlushPending(surface, bytes, nullptr, "test");
     device.WaitIdle();
+    RunBorrowedSource(device, context);
     AgcDriver::Graphics::ClearCachedTextures(device.Device());
     return true;
 }

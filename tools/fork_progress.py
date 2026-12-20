@@ -1,0 +1,266 @@
+import argparse
+import json
+import re
+import subprocess
+import sys
+from html import escape
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LIBRARIES = Path("core/libs/prx")
+AGC = Path("core/libs/prx/libSceAgcDriver")
+RECOMPILER = Path("core/shader/recompiler")
+WORKFLOW = Path(".github/workflows/anytogether-ci.yml")
+SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".inl", ".m", ".mm", ".S", ".s"}
+STATES = {
+    "original": ("Original engine", "\u25cb"),
+    "direct": ("Direct engine", "\u2714"),
+    "progress": ("In progress", "\u25d0"),
+    "removed": ("Removed", "\u2715"),
+}
+VULKAN_CALL = re.compile(r"\bPFN_vk[A-Z][A-Za-z0-9]*")
+METAL_CALL = re.compile(r"\bMTL[A-Z][A-Za-z0-9]*")
+CONDITION = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+PLATFORMS = {
+    "linux": re.compile(r"__linux__|\bLINUX\b"),
+    "x86_64": re.compile(r"__x86_64__|_M_X64|__i386__"),
+    "windows": re.compile(r"\b_WIN32\b|\b_WIN64\b|_MSC_VER"),
+    "arm64": re.compile(r"__aarch64__|__arm64__|_M_ARM64"),
+}
+
+
+def sources(root, directory):
+    base = root / directory
+    if not base.is_dir():
+        return []
+    return sorted(p for p in base.rglob("*") if p.is_file() and p.suffix in SOURCE_SUFFIXES and "tests" not in p.relative_to(root).parts)
+
+
+def read(path):
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def line_count(paths):
+    return sum(read(p).count("\n") for p in paths)
+
+
+def workflow_targets(text, name):
+    match = re.search(r"^\s*" + re.escape(name) + r":\s*(.+)$", text, re.MULTILINE)
+    return match.group(1).strip().strip("'\"").split() if match else []
+
+
+def workflow_list(root, name):
+    path = root / WORKFLOW
+    return workflow_targets(read(path), name) if path.is_file() else []
+
+
+def open_pr_targets(repository):
+    if not repository:
+        return None
+    try:
+        listed = subprocess.run(["gh", "pr", "list", "-R", repository, "--state", "open", "--json", "number,headRefOid"],
+                                capture_output=True, text=True, check=True, timeout=60)
+        targets = {}
+        for pr in json.loads(listed.stdout):
+            content = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw",
+                                      "repos/" + repository + "/contents/" + WORKFLOW.as_posix() + "?ref=" + pr["headRefOid"]],
+                                     capture_output=True, text=True, timeout=60)
+            if content.returncode == 0:
+                for target in workflow_targets(content.stdout, "ARM64_TARGETS"):
+                    targets.setdefault(target, []).append(pr["number"])
+        return targets
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
+
+
+def native(root, prs):
+    targets = set(workflow_list(root, "ARM64_TARGETS"))
+    tests = workflow_list(root, "ARM64_TESTS")
+    rows = []
+    base = root / LIBRARIES
+    for library in sorted(p for p in base.iterdir() if (p / "CMakeLists.txt").is_file()) if base.is_dir() else []:
+        numbers = [] if library.name in targets else sorted(set((prs or {}).get(library.name, [])))
+        state = "direct" if library.name in targets else "progress" if numbers else "original"
+        rows.append({"name": library.name, "state": state, "detail": "built and tested for arm64 in CI" if state == "direct" else "x86-64 under Rosetta", "prs": numbers})
+    converted = sum(r["state"] == "direct" for r in rows)
+    return {
+        "title": "Native arm64",
+        "what": "Host libraries that build and run as native arm64 code, without Rosetta.",
+        "command": "grep -E '^ *ARM64_TARGETS:' .github/workflows/anytogether-ci.yml   # a library is converted when its target is in this list; libraries: core/libs/prx/*/CMakeLists.txt",
+        "note": "Main is merged only when CI is green, so a library in the list builds and passes its arm64 tests. Arm64 test pattern: " + (" ".join(tests) if tests else "none yet") + ".",
+        "converted": converted, "total": len(rows), "unit": "libraries", "rows": rows,
+    }
+
+
+def graphics(root, prs):
+    rows = []
+    vulkan_sites = 0
+    direct_sites = 0
+    layer_lines = 0
+    for path in sources(root, AGC):
+        relative = path.relative_to(root)
+        text = read(path)
+        if path.name.startswith("Metal"):
+            layer_lines += text.count("\n")
+            rows.append({"name": str(relative), "state": "original", "detail": "Vulkan-on-Metal layer, " + str(text.count("\n")) + " lines", "prs": []})
+            continue
+        vulkan = len(VULKAN_CALL.findall(text))
+        metal = len(METAL_CALL.findall(text))
+        vulkan_sites += vulkan
+        direct_sites += metal
+        if vulkan:
+            rows.append({"name": str(relative), "state": "original", "detail": str(vulkan) + " Vulkan calls", "prs": []})
+        elif metal:
+            rows.append({"name": str(relative), "state": "direct", "detail": str(metal) + " direct Metal calls", "prs": []})
+    moltenvk = any("moltenvk" in read(p).lower() for p in [root / "CMakeLists.txt", *sorted((root / "cmake").glob("*.cmake"))] if p.is_file())
+    rows.insert(0, {"name": "MoltenVK in the build", "state": "original" if moltenvk else "removed", "detail": "referenced by the CMake files" if moltenvk else "no CMake file references it", "prs": []})
+    return {
+        "title": "Graphics",
+        "what": "Graphics driver code that calls Vulkan, against driver code that calls Metal directly.",
+        "command": "git grep -c 'PFN_vk[A-Z]' -- core/libs/prx/libSceAgcDriver ':!*tests*' ':!*/Metal*'   # Vulkan calls; direct: MTL* outside the Metal* layer files",
+        "note": str(vulkan_sites) + " Vulkan calls and " + str(direct_sites) + " direct Metal calls in the driver; the Vulkan-on-Metal layer has " + str(layer_lines) + " lines.",
+        "converted": direct_sites, "total": direct_sites + vulkan_sites, "unit": "call sites", "rows": rows,
+    }
+
+
+def shaders(root, prs):
+    rows = []
+    base = root / RECOMPILER
+    backends = sorted(p for p in base.iterdir() if p.is_dir() and p.name.endswith("Backend")) if base.is_dir() else []
+    converted = total = 0
+    for backend in backends:
+        lines = line_count(sources(root, backend.relative_to(root)))
+        direct = "spirv" not in backend.name.lower()
+        rows.append({"name": str(backend.relative_to(root)), "state": "direct" if direct else "original", "detail": str(lines) + " lines, " + ("to Metal's shading language" if direct else "to SPIR-V, then SPIRV-Cross to Metal's shading language"), "prs": []})
+        total += lines
+        converted += lines if direct else 0
+    return {
+        "title": "Shaders",
+        "what": "The shader recompiler's backends: the SPIR-V route against a direct route to Metal's shading language.",
+        "command": "find core/shader/recompiler -maxdepth 1 -type d -name '*Backend' | xargs -I{} sh -c 'find {} -type f | xargs cat | wc -l'",
+        "note": "In use today: " + ("the direct Metal route" if converted and converted == total else "the SPIR-V route") + ".",
+        "converted": converted, "total": total, "unit": "backend lines", "rows": rows,
+    }
+
+
+def conditioned_lines(text):
+    counts = dict.fromkeys(PLATFORMS, 0)
+    stack = []
+    for line in text.splitlines():
+        match = CONDITION.match(line)
+        if match:
+            keyword, rest = match.groups()
+            named = {name for name, pattern in PLATFORMS.items() if pattern.search(rest)}
+            negated = keyword == "ifndef" or re.match(r"\s*!", rest) is not None
+            if keyword in ("if", "ifdef", "ifndef"):
+                stack.append((set() if negated else named, named if negated else set()))
+            elif keyword == "elif" and stack:
+                stack[-1] = (named, set())
+            elif keyword == "else" and stack:
+                stack[-1] = (stack[-1][1], set())
+            elif keyword == "endif" and stack:
+                stack.pop()
+            continue
+        for name in set().union(*(active for active, _ in stack)) if stack else ():
+            counts[name] += 1
+    return counts
+
+
+def platform(root, prs):
+    rows = []
+    totals = dict.fromkeys(PLATFORMS, 0)
+    groups = {}
+    for path in sources(root, Path("core")):
+        counts = conditioned_lines(read(path))
+        parts = path.relative_to(root).parts
+        group = Path(*parts[:4]) if parts[:3] == ("core", "libs", "prx") else Path(*parts[:2])
+        for name, value in counts.items():
+            totals[name] += value
+            groups.setdefault(group, dict.fromkeys(PLATFORMS, 0))[name] += value
+    for group, counts in sorted(groups.items()):
+        legacy = counts["linux"] + counts["x86_64"]
+        if legacy:
+            rows.append({"name": str(group), "state": "original", "detail": str(counts["linux"]) + " Linux lines, " + str(counts["x86_64"]) + " x86-64 lines", "prs": []})
+    rows.insert(0, {"name": "Windows code", "state": "removed" if totals["windows"] == 0 else "original", "detail": str(totals["windows"]) + " lines under Windows conditions", "prs": []})
+    legacy = totals["linux"] + totals["x86_64"]
+    return {
+        "title": "Platform",
+        "what": "Code kept only for Linux or x86-64, which goes when the fork is macOS on Apple silicon only.",
+        "command": "lines inside #if/#ifdef blocks naming __linux__ or __x86_64__ (and _WIN32, __aarch64__) under core/, tests excluded",
+        "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines remain; " + str(totals["arm64"]) + " lines are arm64-only.",
+        "converted": totals["arm64"], "total": totals["arm64"] + legacy, "unit": "platform lines", "rows": rows,
+    }
+
+
+STYLE = """
+:root { --fg:#1f2328; --bg:#ffffff; --muted:#59636e; --line:#d1d9e0; --original:#b35900; --direct:#0a7d55; --progress:#1f6feb; --removed:#6e7781; }
+@media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --bg:#0d1117; --muted:#9198a1; --line:#3d444d; --original:#f0a95a; --direct:#3fc28f; --progress:#6cb6ff; --removed:#9198a1; } }
+body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); max-width:980px; margin:0 auto; padding:24px 16px; }
+h1, h2 { margin:1.2em 0 .4em; } p, li { color:var(--fg); } .muted { color:var(--muted); }
+code { font-size:12px; word-break:break-all; }
+.legend { display:flex; flex-wrap:wrap; gap:8px 20px; padding:8px 12px; border:1px solid var(--line); border-radius:6px; }
+.state { font-weight:600; white-space:nowrap; } .s-original { color:var(--original); } .s-direct { color:var(--direct); } .s-progress { color:var(--progress); } .s-removed { color:var(--removed); text-decoration:line-through; }
+.bar { display:flex; height:18px; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:4px 0 2px; }
+.bar span { display:block; height:100%; } .b-direct { background:var(--direct); } .b-original { background:repeating-linear-gradient(45deg, var(--original) 0 6px, transparent 6px 9px); }
+table { border-collapse:collapse; width:100%; font-size:13px; } th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+details { margin:6px 0 18px; }
+"""
+
+
+def state_cell(state):
+    label, symbol = STATES[state]
+    return '<span class="state s-' + state + '">' + symbol + " " + escape(label) + "</span>"
+
+
+def render(areas, prs_known):
+    out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+           "<title>Fork progress: from the original engine to the direct engine</title><style>" + STYLE + "</style></head><body>",
+           "<h1>Fork progress</h1>",
+           "<p>This fork's goal is to translate PS5 games to the Mac as directly as possible, with the fewest layers in between. "
+           "Every figure on this page is counted from the source tree by <code>tools/fork_progress.py</code>; the rule behind each is shown with it.</p>",
+           '<div class="legend">' + "".join(state_cell(s) for s in STATES) + "</div>",
+           '<p class="muted">' + escape(STATES["original"][0]) + ": the layered path of the original engine (x86-64 under Rosetta, Vulkan and MoltenVK, SPIR-V, Linux code). "
+           + escape(STATES["direct"][0]) + ": native arm64, Metal directly, shaders to Metal's shading language. "
+           + (escape(STATES["progress"][0]) + ": an open pull request on this fork adds the library to the arm64 CI build; graphics, shaders and platform have no in-progress state yet. " if prs_known else "In progress is not shown: this build had no list of open pull requests. ")
+           + escape(STATES["removed"][0]) + ": no longer in the tree.</p>",
+           "<h2>Converted share</h2>"]
+    for area in areas:
+        share = area["converted"] / area["total"] if area["total"] else 0.0
+        out.append("<div><strong>" + escape(area["title"]) + "</strong> " + "{:.1%}".format(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " " + escape(STATES["direct"][0].lower()) + ")</span>")
+        out.append('<div class="bar" role="img" aria-label="' + escape(area["title"]) + " {:.1%} converted".format(share) + '"><span class="b-direct" style="width:' + "{:.2f}".format(share * 100) + '%"></span><span class="b-original" style="width:' + "{:.2f}".format(100 - share * 100) + '%"></span></div></div>')
+    for area in areas:
+        out.append("<h2>" + escape(area["title"]) + "</h2><p>" + escape(area["what"]) + " " + escape(area["note"]) + "</p>")
+        out.append('<p class="muted">Counted by: <code>' + escape(area["command"]) + "</code></p>")
+        counts = {s: sum(r["state"] == s for r in area["rows"]) for s in STATES}
+        out.append("<p>" + " &nbsp; ".join(state_cell(s) + " " + str(counts[s]) for s in STATES if counts[s]) + "</p>")
+        out.append("<details" + (" open" if len(area["rows"]) <= 40 else "") + "><summary>" + str(len(area["rows"])) + " rows</summary><table><tr><th>State</th><th>Item</th><th>Detail</th></tr>")
+        for row in area["rows"]:
+            prs = " ".join("#" + str(n) for n in row["prs"])
+            out.append("<tr><td>" + state_cell(row["state"]) + "</td><td><code>" + escape(row["name"]) + "</code></td><td>" + escape(row["detail"]) + (" (" + prs + ")" if prs else "") + "</td></tr>")
+        out.append("</table></details>")
+    out.append('<p><a href="progress.html">Library and shader progress of the engine</a> (upstream\'s table).</p></body></html>')
+    return "\n".join(out)
+
+
+def measure(root, prs):
+    return [native(root, prs), graphics(root, prs), shaders(root, prs), platform(root, prs)]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Count this fork's progress from the original engine to the direct engine.")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="mark libraries that an open pull request adds to ARM64_TARGETS as in progress (uses gh)")
+    args = parser.parse_args(argv)
+    prs = open_pr_targets(args.open_prs_of)
+    areas = measure(args.root, prs)
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "fork-progress.html").write_text(render(areas, prs is not None), encoding="utf-8")
+    (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas}, indent=1, sort_keys=True), encoding="utf-8")
+    for area in areas:
+        print(area["title"] + ": " + str(area["converted"]) + "/" + str(area["total"]) + " " + area["unit"] + " converted")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

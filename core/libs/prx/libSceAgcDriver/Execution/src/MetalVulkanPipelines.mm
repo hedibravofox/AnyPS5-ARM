@@ -173,6 +173,7 @@ id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request,
 namespace {
 
 VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std::uint32_t count, const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
+    const AutoreleaseScope released;
     auto& owner = *As<Device>(device);
     std::fill_n(pipelines, count, VK_NULL_HANDLE);
     for (std::uint32_t i = 0; i < count; ++i) {

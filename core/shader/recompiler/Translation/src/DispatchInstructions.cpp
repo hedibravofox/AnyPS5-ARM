@@ -270,6 +270,14 @@ bool ExactF32Arithmetic() {
     return exact;
 }
 
+bool RelaxedF32Adds() {
+    static const bool on = [] {
+        const char* text = std::getenv("APS5_RELAXED_F32_ADDS");
+        return text == nullptr || std::strcmp(text, "0") != 0;
+    }();
+    return on;
+}
+
 DebugProbe DebugProbeConfig() {
     static const DebugProbe parsed = [] {
         DebugProbe result;

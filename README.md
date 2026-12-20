@@ -24,6 +24,7 @@ This is a fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5
 - **Platform:** it is developed and tested on Apple silicon Macs. The engine still builds on Linux, and the automatic checks run there too.
 - **No Windows engine:** the engine's Windows code has been removed here. For Windows, use the original [AnyPS5](https://github.com/boykopovar/AnyPS5) or [AnyPS5 Desktop](https://github.com/AnyTogether/AnyPS5-Desktop/releases/latest).
 - **Own Metal driver (experimental):** a graphics driver that runs directly on Metal, without MoltenVK, is being developed here. It needs macOS 15 or later and is off by default; `ANYPS5_GPU_BACKEND=metal` switches it on. MoltenVK is being removed here; until that is finished it stays the default. Once the Metal driver is the default, this fork will require macOS 15 or later.
+- **Native arm64:** games run under Rosetta 2 here too. Running them as native arm64 code without Rosetta is being developed in this fork (GTA V runs that way in testing) and not yet part of main.
 - **Downloads:** the install commands and download links on this page fetch AnyTogether's releases, not builds of this fork. This fork has no releases of its own: [build it from source](docs/user/GUIDE.md#building-from-source) and clone `https://github.com/hedibravofox/AnyPS5-ARM.git` instead of the address given there.
 
 ## The AnyPS5 app
@@ -356,7 +357,7 @@ Per-game status and test reports live in the [Game bring-up](https://github.com/
 
 AnyPS5-ARM is the macOS port of [AnyPS5](https://github.com/boykopovar/AnyPS5). AnyPS5 is not an emulator: its relinker turns a PS5 executable into a native program, and its system libraries are reimplemented as ordinary shared libraries the program links against. On Apple silicon:
 
-- **CPU:** the game's x86-64 code runs under **Rosetta 2**. A [native arm64 mode](https://github.com/AnyTogether/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md) without Rosetta is in development on the `native-arm64` branch.
+- **CPU:** the game's x86-64 code runs under **Rosetta 2**. A [native arm64 mode](https://github.com/AnyTogether/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md) without Rosetta is in development on AnyTogether's `native-arm64` branch, and separately in this fork ([This fork](#this-fork)).
 - **Executable:** the relinker writes a **Mach-O** executable.
 - **Graphics:** the PS5 graphics driver runs on **Vulkan through MoltenVK**, which runs on Metal. This fork also has an experimental driver that runs on Metal directly, without MoltenVK ([This fork](#this-fork)).
 - **Distribution:** the result is a normal **`.app`** you open from Finder.
@@ -367,7 +368,7 @@ Built on [boykopovar/AnyPS5](https://github.com/boykopovar/AnyPS5) and the commu
 
 ## Branches
 
-Each branch is its own project, with its own README:
+These are the branches of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM); this fork does not have them, except an older copy of `native-arm64`. Each branch is its own project, with its own README:
 
 | Branch | What it holds |
 |---|---|

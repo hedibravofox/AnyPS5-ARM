@@ -1700,6 +1700,53 @@ void CheckMarkPossiblyWrittenOrder() {
 
 }
 
+void CheckStoreOverReadTrappedPage() {
+#ifdef __APPLE__
+    const auto page = static_cast<std::uint64_t>(getpagesize());
+    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(3 * Block));
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    static std::atomic<int> resolved{0};
+    if (!GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix([](std::uintptr_t begin, std::uintptr_t end) {
+            const std::lock_guard gpu(GpuMutex());
+            GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(begin, end - begin);
+            {
+                GuestArena::HostWrite write(reinterpret_cast<void*>(begin), end - begin);
+                std::memset(reinterpret_cast<void*>(begin), 0x77, end - begin);
+            }
+            MarkWritten(begin, end - begin);
+            resolved.fetch_add(1);
+        })) {
+        std::cout << "store over a read-trapped page without a read trap resolver skipped\n";
+        return;
+    }
+    std::memset(memory, 0x11, 3 * Block);
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(memory, 3 * Block, true, true, true);
+    }
+    if (CollectWrites(base, 3 * Block) == 0) {
+        std::cout << "store over a read-trapped page without write watching skipped\n";
+        return;
+    }
+    const auto trapped = base + Block;
+    SetOwnStoreCompare(true);
+    Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "the watched page could not be read-trapped");
+    std::array<std::byte, 64> source;
+    source.fill(std::byte{0x99});
+    StoreOwnBytes(trapped + 128, source);
+    SetOwnStoreCompare(false);
+    Require(resolved.load() != 0, "the store ran without the read trap being resolved");
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(trapped);
+    bool right = true;
+    for (std::uint64_t at = 0; at < page; ++at) right = right && bytes[at] == (at >= 128 && at < 192 ? 0x99 : 0x77);
+    Require(right, "the page does not hold the resolved bytes with the driver's store over them");
+    Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "the page could not be read-trapped again after the store");
+    GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(trapped, page);
+#else
+    std::cout << "store over a read-trapped page skipped, no read traps on this host\n";
+#endif
+}
+
 int main(int argc, char** argv) {
     try {
         if (!WriteWatched()) {
@@ -1734,6 +1781,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--import-touches") {
             CheckImportTouchesAreNotStores();
             std::cout << "import touches test passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--store-over-read-trap") {
+            CheckStoreOverReadTrappedPage();
+            std::cout << "store over a read-trapped page test passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--mark-order") {

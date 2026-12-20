@@ -1656,6 +1656,19 @@ void CheckUnwatchReachesHostPageNeighbours() {
         Require(!UnchangedSince(neighbour, 4096, generation), "a write to a neighbour on the dropped range's host page counted as unchanged");
     }
     Require(Watched(base, Block) && Watched(base + 2 * Block, Block), "the unwatch reached blocks beyond the host page");
+    void* closed = AllocateWatched(3 * Block);
+    const auto closedBase = reinterpret_cast<std::uint64_t>(closed);
+    std::memset(closed, 0x44, 3 * Block);
+    if (CollectWrites(closedBase, 3 * Block) == 0) return;
+    const auto closedDrop = closedBase + Block + 4096;
+    const auto closedPage = closedDrop & ~(page - 1);
+    Require(mprotect(reinterpret_cast<void*>(closedPage), page, PROT_NONE) == 0, "cannot close the host page of the second dropped range");
+    neighbourHookBegin = neighbourHookEnd = 0;
+    SetUnwatchHook(&RecordNeighbourUnwatch);
+    Unwatch(closedDrop, 4096);
+    SetUnwatchHook(nullptr);
+    Require(neighbourHookBegin <= closedDrop && neighbourHookEnd >= closedDrop + 4096, "the unwatch hook was not told the dropped range on a host page that cannot be read");
+    Require(!Watched(closedDrop, 4096), "the dropped range on a host page that cannot be read is still watched");
 }
 
 void CheckGenerationWrap() {

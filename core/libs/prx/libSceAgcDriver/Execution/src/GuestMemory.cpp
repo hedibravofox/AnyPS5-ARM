@@ -2590,7 +2590,18 @@ void widenToHostPages(std::uint64_t& address, std::size_t& bytes) {
 }
 
 void beforeUnwatch(std::uint64_t address, std::size_t bytes) {
-    widenToHostPages(address, bytes);
+    {
+        auto wideAddress = address;
+        auto wideBytes = bytes;
+        widenToHostPages(wideAddress, wideBytes);
+        const auto end = address + bytes;
+        const auto wideEnd = wideAddress + wideBytes;
+        const bool before = wideAddress < address && Accessible(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(wideAddress)), static_cast<std::size_t>(address - wideAddress));
+        const bool after = end < wideEnd && Accessible(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(end)), static_cast<std::size_t>(wideEnd - end));
+        const auto first = before ? wideAddress : address;
+        bytes = static_cast<std::size_t>((after ? wideEnd : end) - first);
+        address = first;
+    }
     compareLeavingPages(address, bytes);
     const auto hook = unwatchHook.load(std::memory_order_acquire);
     if (hook == nullptr) return;

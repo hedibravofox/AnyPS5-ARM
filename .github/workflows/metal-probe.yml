@@ -64,6 +64,34 @@ jobs:
               e3.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1)); e3.endEncoding(); c3.commit(); c3.waitUntilCompleted()
               print("no-copy buffer over host pages (page \(page)):", host[0] == 2469 ? "GPU saw the CPU write and the CPU sees the GPU write" : "wrong \(host[0])")
           } else { print("no-copy buffer over host pages: refused") }
+          let textureDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r32Uint, width: 4, height: 4, mipmapped: false)
+          textureDescriptor.usage = [.shaderRead]; textureDescriptor.storageMode = .shared
+          var textures: [MTLTexture] = []
+          for k in 0..<3 { let t = device.makeTexture(descriptor: textureDescriptor)!; var v = [UInt32](repeating: UInt32(100 + k), count: 16); t.replace(region: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0, withBytes: &v, bytesPerRow: 16); textures.append(t) }
+          let ids = textures.map { $0.gpuResourceID }
+          print("gpuResourceID:", ids.map { String($0._impl, radix: 16) }.joined(separator: " "))
+          let tableSource = "struct T { texture2d<uint> t; }; kernel void viaTable(device const T* table [[buffer(0)]], device uint* out [[buffer(1)]], uint i [[thread_position_in_grid]]) { out[i] = table[i].t.read(uint2(1, 1)).x; }"
+          do {
+              let tablePipeline = try device.makeComputePipelineState(function: try device.makeLibrary(source: tableSource, options: nil).makeFunction(name: "viaTable")!)
+              let table = device.makeBuffer(bytes: ids, length: MemoryLayout<MTLResourceID>.stride * 3, options: .storageModeShared)!
+              let out3 = device.makeBuffer(length: 16, options: .storageModeShared)!
+              let c4 = queue.makeCommandBuffer()!; let e4 = c4.makeComputeCommandEncoder()!
+              e4.setComputePipelineState(tablePipeline); e4.setBuffer(table, offset: 0, index: 0); e4.setBuffer(out3, offset: 0, index: 1)
+              for t in textures { e4.useResource(t, usage: .read) }
+              e4.dispatchThreads(MTLSize(width: 3, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 3, height: 1, depth: 1)); e4.endEncoding(); c4.commit(); c4.waitUntilCompleted()
+              let r = (0..<3).map { out3.contents().load(fromByteOffset: $0 * 4, as: UInt32.self) }
+              print("texture table through gpuResourceID:", r == [100, 101, 102] ? "correct" : "wrong \(r)", "| error:", c4.error.map { "\($0)" } ?? "none")
+          } catch { print("texture table through gpuResourceID: shader refused:", error) }
+          let arraySource = "kernel void viaArray(array<texture2d<uint>, 3> ts [[texture(0)]], device uint* out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = ts[i].read(uint2(2, 2)).x; }"
+          do {
+              let arrayPipeline = try device.makeComputePipelineState(function: try device.makeLibrary(source: arraySource, options: nil).makeFunction(name: "viaArray")!)
+              let out4 = device.makeBuffer(length: 16, options: .storageModeShared)!
+              let c5 = queue.makeCommandBuffer()!; let e5 = c5.makeComputeCommandEncoder()!
+              e5.setComputePipelineState(arrayPipeline); e5.setTextures(textures, range: 0..<3); e5.setBuffer(out4, offset: 0, index: 0)
+              e5.dispatchThreads(MTLSize(width: 3, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 3, height: 1, depth: 1)); e5.endEncoding(); c5.commit(); c5.waitUntilCompleted()
+              let r = (0..<3).map { out4.contents().load(fromByteOffset: $0 * 4, as: UInt32.self) }
+              print("array of textures:", r == [100, 101, 102] ? "correct" : "wrong \(r)", "| error:", c5.error.map { "\($0)" } ?? "none")
+          } catch { print("array of textures: shader refused:", error) }
           exit(wrong == 0 ? 0 : 1)
           SWIFT
           swiftc -O probe.swift -o probe && ./probe

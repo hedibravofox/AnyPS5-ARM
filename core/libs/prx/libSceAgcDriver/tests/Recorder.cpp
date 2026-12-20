@@ -17998,6 +17998,9 @@ void dataRunAccessTests(const Device& device, Recorder& recorder) {
 }
 
 int main(int argc, char** argv) {
+#ifdef __APPLE__
+    if (argc == 2 && std::string_view(argv[1]) == "--import-segment-memo-only") setenv("APS5_DEFER_UNWATCHED_WRITEBACK", "1", 1);
+#endif
     _ZSt13set_terminatePFvvE_nid_postfix([] {
         std::fflush(nullptr);
         std::cout.flush();

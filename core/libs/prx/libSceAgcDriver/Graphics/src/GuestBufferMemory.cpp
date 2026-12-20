@@ -2170,7 +2170,7 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
         return importAllocation(context, state, address, lease, requester, end, evict);
     };
     const auto noteUnreadable = [&] {
-        unreadableAt = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+        if (std::all_of(entry.ranges.begin(), entry.ranges.end(), [](const auto& range) { return range->readable && range->writable; })) unreadableAt = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
         const auto refusal = unreadableImportRefusals.fetch_add(1, std::memory_order_relaxed) + 1;
         if (refusal <= 20 || (refusal & (refusal - 1)) == 0) std::fprintf(stderr, "[gpu] host imports refused for memory that could not be read or written: %llu, tried again after a registry change %llu, of them made %llu; latest 0x%llx+0x%llx\n", static_cast<unsigned long long>(refusal), static_cast<unsigned long long>(unreadableImportRetries.load(std::memory_order_relaxed)), static_cast<unsigned long long>(unreadableImportRetriesMade.load(std::memory_order_relaxed)), static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes));
     };

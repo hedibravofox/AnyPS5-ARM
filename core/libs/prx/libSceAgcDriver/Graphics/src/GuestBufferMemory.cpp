@@ -273,6 +273,14 @@ struct ImportFailure {
     std::optional<std::uint64_t> unreadableAt{};
 };
 
+std::atomic<std::uint64_t> unreadableImportRefusals{0};
+std::atomic<std::uint64_t> unreadableImportRetries{0};
+std::atomic<std::uint64_t> unreadableImportRetriesMade{0};
+
+bool unreadableFailureExpired(const ImportFailure& failure) {
+    return failure.unreadableAt && *failure.unreadableAt != GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+}
+
 struct ImportRefusal {
     std::uint64_t base;
     std::uint64_t bytes;
@@ -1405,7 +1413,9 @@ RunBounds importRunBounds(const GuestAllocations::Lease& lease, std::uint64_t ad
         if (containing.address < low || containing.address + containing.bytes > high) return single;
     }
     const auto [first, last] = continuedRun(lease, index, window, low, high);
-    const auto skipped = [&](std::size_t from, std::size_t to) { return rememberedRun(state.failedBlocks, lease, from, to) != nullptr || stillRefused(state, rememberedRun(state.refusals, lease, from, to), budget); };
+    const auto skipped = [&](std::size_t from, std::size_t to) {
+        const auto* failedBlock = rememberedRun(state.failedBlocks, lease, from, to);
+        return (failedBlock != nullptr && !unreadableFailureExpired(*failedBlock)) || stillRefused(state, rememberedRun(state.refusals, lease, from, to), budget); };
     if (window == 0) return first == last || lease[last]->address + lease[last]->bytes - lease[first]->address > largest || skipped(first, last) ? single : RunBounds{first, last, true};
     const auto bounding = [&](std::size_t from, std::size_t to, std::uint64_t value, bool start) {
         const auto found = std::lower_bound(lease.begin() + static_cast<std::ptrdiff_t>(from), lease.begin() + static_cast<std::ptrdiff_t>(to) + 1, value, [start](const auto& range, std::uint64_t wanted) { return (start ? range->address : range->address + range->bytes) < wanted; });
@@ -2033,10 +2043,18 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     }
     if (alignment == 0 || base % alignment != 0 || bytes % alignment != 0) return nullptr;
     if (const auto limit = importMaxBytes.load(std::memory_order_relaxed); limit != 0 && bytes > limit) return nullptr;
+    bool retried = false;
+    std::optional<std::uint64_t> unreadableAt;
     if (const auto failed = failures.find(base); !stepDown && failed != failures.end()) {
-        if (sameRun(failed->second, run) && (!failed->second.unreadableAt || *failed->second.unreadableAt == GuestAllocations::GuestAllocationsGeneration_nid_postfix())) return nullptr;
+        if (sameRun(failed->second, run) && !unreadableFailureExpired(failed->second)) return nullptr;
+        retried = sameRun(failed->second, run);
         failures.erase(failed);
     }
+    if (const auto failed = state.failedBlocks.find(std::pair{base, bytes}); failed != state.failedBlocks.end() && unreadableFailureExpired(failed->second)) {
+        retried = true;
+        state.failedBlocks.erase(failed);
+    }
+    if (retried) unreadableImportRetries.fetch_add(1, std::memory_order_relaxed);
     const auto budget = effectiveBudget(context, state);
     const auto containing = std::find_if(run.ranges.begin(), run.ranges.end(), [address](const auto& range) { return address >= range->address && address < range->address + range->bytes; });
     if (const auto remembered = state.evictingRefusals.find({base, bytes}); evict && requester != ImportRequester::Label && !state.mirrorsYield && remembered != state.evictingRefusals.end()) {
@@ -2148,17 +2166,25 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     entry.backingSerial = entry.ranges.size() == 1 ? entry.range->backingSerial : 0;
     const auto failedBlockImport = [&]() -> const HostImport* {
         ++counts.failed;
-        state.failedBlocks.insert_or_assign(std::pair{base, bytes}, ImportFailure{base, bytes, GuestAllocations::Mapped(entry.ranges.begin(), entry.ranges.end())});
+        state.failedBlocks.insert_or_assign(std::pair{base, bytes}, ImportFailure{base, bytes, GuestAllocations::Mapped(entry.ranges.begin(), entry.ranges.end()), unreadableAt});
         return importAllocation(context, state, address, lease, requester, end, evict);
+    };
+    const auto noteUnreadable = [&] {
+        unreadableAt = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
+        const auto refusal = unreadableImportRefusals.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (refusal <= 20 || (refusal & (refusal - 1)) == 0) std::fprintf(stderr, "[gpu] host imports refused for memory that could not be read or written: %llu, tried again after a registry change %llu, of them made %llu; latest 0x%llx+0x%llx\n", static_cast<unsigned long long>(refusal), static_cast<unsigned long long>(unreadableImportRetries.load(std::memory_order_relaxed)), static_cast<unsigned long long>(unreadableImportRetriesMade.load(std::memory_order_relaxed)), static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes));
     };
     const auto failedImport = [&]() -> const HostImport* {
         if (stepDown) return failedBlockImport();
         ++counts.failed;
-        failures.insert_or_assign(base, ImportFailure{base, bytes, GuestAllocations::Mapped(entry.ranges.begin(), entry.ranges.end())});
+        failures.insert_or_assign(base, ImportFailure{base, bytes, GuestAllocations::Mapped(entry.ranges.begin(), entry.ranges.end()), unreadableAt});
         if (!joined) oweGrowth(context, state, lease, base, bytes, GrowthBlock::Failed, budget);
         return nullptr;
     };
-    if (!GuestMemory::Accessible(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes), true)) return failedImport();
+    if (!GuestMemory::Accessible(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes), true)) {
+        noteUnreadable();
+        return failedImport();
+    }
     VkResult result = VK_SUCCESS;
     const char* step = nullptr;
     const auto watching = importWatching(context, state, false, true, bytes);
@@ -2182,10 +2208,8 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
         return step == nullptr;
     }, watchedHostPointer, &unreadable);
     if (unreadable) {
-        const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
-        const auto* refused = failedImport();
-        if (const auto failed = failures.find(base); failed != failures.end()) failed->second.unreadableAt = generation;
-        return refused;
+        noteUnreadable();
+        return failedImport();
     }
     if (step == readTrapped) return nullptr;
     if (dmaBufOnly) {
@@ -2288,6 +2312,10 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
         state.labelBytes += bytes;
     }
     state.allocationFailures = 0;
+    if (retried) {
+        const auto made = unreadableImportRetriesMade.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (made <= 20 || (made & (made - 1)) == 0) std::fprintf(stderr, "[gpu] host import of 0x%llx+0x%llx made on a new try after its memory could not be read or written (%llu such)\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(made));
+    }
     ++counts.made;
     counts.madeBytes += bytes;
     if (!freed && immediate && pinned + reserved + bytes > budget) {

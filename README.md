@@ -63,7 +63,7 @@ flowchart TB
 What main builds and runs:
 - The engine is x86-64 and runs under Rosetta 2. The full build refuses any other architecture on macOS.
 - Graphics go through the in-tree Metal driver; MoltenVK is no longer used.
-- The build targets macOS 14 or later; the Metal driver needs macOS 15.
+- The build targets macOS 15 or later. On an older macOS the launcher and every game refuse to open and say that macOS 15 is needed.
 - On every pull request that changes the engine, automatic checks build it and run its tests on GitHub's Mac runners under Rosetta. Nothing is built or tested on Linux any more, and the graphics tests have no automatic checks until they run on the runner's Metal device.
 
 In development, not on main:
@@ -77,7 +77,7 @@ Tested titles on this fork: GTA V (PPSA04263) runs its opening on the Metal driv
 This fork has no releases of its own: the install scripts and downloads of AnyTogether's project fetch their builds, not this fork's.
 
 Requirements:
-- A Mac with Apple silicon, macOS 14 or later (macOS 15 or later for the Metal driver)
+- A Mac with Apple silicon, macOS 15 or later
 - Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
 - Xcode command-line tools: `xcode-select --install`
 - CMake 3.24 or later and Ninja: `brew install cmake ninja`

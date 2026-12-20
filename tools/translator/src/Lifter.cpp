@@ -555,17 +555,28 @@ llvm::Value* Lifter::Impl::Pop() {
 void Lifter::Impl::CallGuest(std::uint64_t target, std::uint64_t returnAddress) {
     auto* rspAfter = Gpr64(Rsp);
     Push(Host(returnAddress));
-    if (const auto found = lifted.find(target); found != lifted.end()) EmitGuestCall(found->second, {state}, rspAfter);
-    else EmitGuestCall(callRuntime, {state, Host(target)}, rspAfter);
+    if (const auto found = lifted.find(target); found != lifted.end()) EmitGuestCall(found->second, {state}, rspAfter, returnAddress);
+    else EmitGuestCall(callRuntime, {state, Host(target)}, rspAfter, returnAddress);
 }
 
 void Lifter::Impl::CallIndirect(llvm::Value* target, std::uint64_t returnAddress) {
     auto* rspAfter = Gpr64(Rsp);
     Push(Host(returnAddress));
-    EmitGuestCall(callRuntime, {state, target}, rspAfter);
+    EmitGuestCall(callRuntime, {state, target}, rspAfter, returnAddress);
 }
 
-void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter) {
+std::optional<std::uint64_t> Lifter::Impl::LandingPadOf(std::uint64_t returnAddress) const {
+    const auto sites = callSites.find(currentEntry);
+    if (sites == callSites.end()) return std::nullopt;
+    const auto address = returnAddress - 1;
+    auto after = std::upper_bound(sites->second.begin(), sites->second.end(), address, [](std::uint64_t value, const CallSite& site) { return value < site.begin; });
+    if (after == sites->second.begin()) return std::nullopt;
+    const auto& site = *std::prev(after);
+    if (address >= site.end || blocks.count(site.pad) == 0) return std::nullopt;
+    return site.pad;
+}
+
+void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter, std::uint64_t returnAddress) {
     if (!unwinds) {
         builder.CreateCall(callee, arguments);
         return;
@@ -579,7 +590,9 @@ void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llv
         auto* pad = builder.CreateLandingPad(llvm::StructType::get(context, {builder.getPtrTy(), builder.getInt32Ty()}), 1);
         pad->addClause(llvm::ConstantPointerNull::get(builder.getPtrTy()));
         auto* landing = builder.CreateCall(unwindCatchRuntime, {builder.CreateExtractValue(pad, 0), rspAfter});
-        JumpIndirect(landing);
+        std::vector<std::uint64_t> destinations;
+        if (const auto own = LandingPadOf(returnAddress)) destinations.push_back(*own);
+        JumpSwitch(landing, destinations);
     }
     builder.SetInsertPoint(returned);
 }
@@ -1743,9 +1756,9 @@ Lifter::~Lifter() = default;
 namespace {
 
 std::optional<std::uint64_t> FdeLsda(const Elf& elf, std::uint64_t fdeAddress);
-std::vector<std::uint64_t> LandingPads(const Elf& elf, std::uint64_t functionStart, std::uint64_t lsda);
+std::vector<CallSite> CallSites(const Elf& elf, std::uint64_t functionStart, std::uint64_t lsda);
 
-std::map<std::uint64_t, std::uint64_t> UnwindRanges(const Elf& elf, std::map<std::uint64_t, std::vector<std::uint64_t>>& pads) {
+std::map<std::uint64_t, std::uint64_t> UnwindRanges(const Elf& elf, std::map<std::uint64_t, std::vector<CallSite>>& sites) {
     std::map<std::uint64_t, std::uint64_t> starts;
     const auto& headers = elf.ProgramHeaders();
     for (std::size_t offset = 0; offset + 56 <= headers.size(); offset += 56) {
@@ -1774,8 +1787,8 @@ std::map<std::uint64_t, std::uint64_t> UnwindRanges(const Elf& elf, std::map<std
             }
             starts[start] = end;
             if (const auto lsda = FdeLsda(elf, fdeAddress)) {
-                auto found = LandingPads(elf, start, *lsda);
-                if (!found.empty()) pads[start] = std::move(found);
+                auto found = CallSites(elf, start, *lsda);
+                if (!found.empty()) sites[start] = std::move(found);
             }
         }
     }
@@ -1925,8 +1938,8 @@ std::optional<std::uint64_t> FdeLsda(const Elf& elf, std::uint64_t fdeAddress) {
     return lsda;
 }
 
-std::vector<std::uint64_t> LandingPads(const Elf& elf, std::uint64_t functionStart, std::uint64_t lsda) {
-    std::vector<std::uint64_t> pads;
+std::vector<CallSite> CallSites(const Elf& elf, std::uint64_t functionStart, std::uint64_t lsda) {
+    std::vector<CallSite> sites;
     EhReader reader(elf, lsda);
     const auto startEncoding = static_cast<std::uint8_t>(reader.Fixed(1));
     std::uint64_t base = functionStart;
@@ -1937,13 +1950,14 @@ std::vector<std::uint64_t> LandingPads(const Elf& elf, std::uint64_t functionSta
     const auto tableLength = reader.Uleb();
     const auto tableEnd = reader.Where() + tableLength;
     while (reader.Good() && reader.Where() < tableEnd) {
-        reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
-        reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
+        const auto begin = reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
+        const auto length = reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
         const auto pad = reader.Encoded(static_cast<std::uint8_t>(siteEncoding & 0x0f));
         reader.Uleb();
-        if (reader.Good() && pad && *pad != 0) pads.push_back(base + *pad);
+        if (reader.Good() && begin && length && pad && *pad != 0) sites.push_back({functionStart + *begin, functionStart + *begin + *length, base + *pad});
     }
-    return pads;
+    std::sort(sites.begin(), sites.end(), [](const auto& left, const auto& right) { return left.begin < right.begin; });
+    return sites;
 }
 
 }
@@ -1952,16 +1966,15 @@ void Lifter::Discover() {
     auto& lifter = *impl;
     const auto& elf = lifter.elf;
     std::deque<std::uint64_t> pending;
-    std::map<std::uint64_t, std::vector<std::uint64_t>> landingPads;
-    lifter.unwindRanges = UnwindRanges(elf, landingPads);
+    lifter.unwindRanges = UnwindRanges(elf, lifter.callSites);
     for (const auto& [start, end] : lifter.unwindRanges) lifter.unwindStarts.insert(start);
-    for (const auto& [start, pads] : landingPads) {
-        for (const auto pad : pads) {
-            if (!elf.InExecutable(pad)) continue;
-            lifter.interiorTargets[start].insert(pad);
+    for (const auto& [start, sites] : lifter.callSites) {
+        for (const auto& site : sites) {
+            if (!elf.InExecutable(site.pad)) continue;
+            lifter.interiorTargets[start].insert(site.pad);
             lifter.landingPadFunctions.insert(start);
         }
-        stats.landingPads += pads.size();
+        stats.landingPads += sites.size();
     }
     lifter.trustUnwind = !lifter.unwindStarts.empty() && std::getenv("APS5_TRANSLATOR_ALL_SEEDS") == nullptr;
     const auto& unwindStarts = lifter.unwindStarts;
@@ -2088,6 +2101,7 @@ void Lifter::LoadDiscovery(const std::string& path) {
         for (auto n = Get(in); n != 0; --n) targets.insert(Get(in));
     }
     for (auto count = Get(in); count != 0; --count) lifter.landingPadFunctions.insert(Get(in));
+    UnwindRanges(lifter.elf, lifter.callSites);
     loaded = true;
     stats.functions = lifter.functions.size();
     std::sort(stats.largest.rbegin(), stats.largest.rend());

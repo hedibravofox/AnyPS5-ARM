@@ -8,6 +8,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '41 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -19,6 +21,10 @@ concurrency:
 
 env:
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
+  # The tests of the GPU libraries (AGC driver, VideoOut), the only tests the Linux job runs.
+  GPU_TESTS: '^(agc_|video_out|guest_video)'
+  # Run on every pull request the Mac job tests, next to the tests the change reaches.
+  CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
 
 jobs:
   # Named eligibility for upstream's ci-gate convention (tools/check_conventions.py, run by ctest):
@@ -41,7 +47,7 @@ jobs:
       - id: filter
         shell: bash
         run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_EVENT_NAME" = schedule ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
             echo "Running every part"
             printf 'engine=true\n' >> "$GITHUB_OUTPUT"
             exit 0
@@ -99,8 +105,11 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Build everything and the tests
-        run: cmake --build build
+      - name: Build what the GPU tests run
+        run: |
+          python3 tools/select_tests.py targets build "$GPU_TESTS" > gpu-targets.txt
+          echo "$(wc -l < gpu-targets.txt) targets"
+          xargs cmake --build build --target < gpu-targets.txt
       - name: Build the patched libraries
         run: cmake --build build --target libs
       - name: Leave out the known failures
@@ -118,7 +127,7 @@ jobs:
         run: |
           uname -r
           vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverInfo|apiVersion' || true
-          ctest --test-dir build --output-on-failure --timeout 120 --parallel 4 --no-tests=error --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+          ctest --test-dir build --output-on-failure --timeout 120 --parallel 4 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest.xml
         env:
           ANYPS5_REQUIRE_VULKAN: 1
           GALLIUM_OVERRIDE_CPU_CAPS: avx
@@ -146,6 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 2
           submodules: recursive
           persist-credentials: false
       # Guest code and the prx libraries are x86-64 and run under Rosetta (docs/dev/MACOS_PORT.md).
@@ -184,14 +194,41 @@ jobs:
       # A test that fails gets two more tries (on every platform): on shared runners, and under
       # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
       # keeps failing still fails.
+      # Pull requests run the tests the change reaches, by main's test graph (tools/select_tests.py),
+      # and the core set; pushes to main and the daily run take every test and write the graph.
+      - name: Restore main's test graph
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: test-graph.json
+          key: test-graph-macos-${{ github.event.pull_request.base.sha }}
+          restore-keys: test-graph-macos-
+      - name: Select the tests the change reaches
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --name-only HEAD^1 HEAD > changed.txt
+          python3 tools/select_tests.py select build test-graph.json changed.txt
+          if [ -f build/select.tests ]; then echo "$(tr ',' '\n' < build/select.tests | grep -c .) tests selected"; fi
       - name: Run the tests
-        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel 3 --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+      - name: Run the core set
+        if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
+        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
+      - name: Write main's test graph
+        if: github.event_name != 'pull_request' && success()
+        run: python3 tools/select_tests.py dump build test-graph.json
+      - if: github.event_name != 'pull_request' && success()
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: test-graph.json
+          key: test-graph-macos-${{ github.sha }}
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: ctest-macos
           path: |
             build/ctest.xml
+            build/ctest-core.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 

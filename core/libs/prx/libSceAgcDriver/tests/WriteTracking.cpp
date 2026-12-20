@@ -1747,6 +1747,56 @@ void CheckStoreOverReadTrappedPage() {
 #endif
 }
 
+void CheckHolderStoreWhileResolverWaits() {
+#ifdef __APPLE__
+    const auto page = static_cast<std::uint64_t>(getpagesize());
+    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(3 * Block));
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    static std::atomic<int> waiting{0};
+    static std::atomic<int> resolved{0};
+    GuestWriteWatch::GuestWriteWatchSetReadTrapBypass_nid_postfix([] { return GpuMutex().HeldByThisThread(); });
+    if (!GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix([](std::uintptr_t begin, std::uintptr_t end) {
+            waiting.fetch_add(1);
+            const std::lock_guard gpu(GpuMutex());
+            GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(begin, end - begin);
+            resolved.fetch_add(1);
+        })) {
+        std::cout << "holder store while the resolver waits without a read trap resolver skipped\n";
+        return;
+    }
+    std::memset(memory, 0x11, 3 * Block);
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(memory, 3 * Block, true, true, true);
+    }
+    if (CollectWrites(base, 3 * Block) == 0) {
+        std::cout << "holder store while the resolver waits without write watching skipped\n";
+        return;
+    }
+    const auto trapped = base + Block;
+    std::array<std::byte, 64> source;
+    source.fill(std::byte{0x99});
+    std::thread reader;
+    {
+        const std::lock_guard gpu(GpuMutex());
+        Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "the watched page could not be read-trapped");
+        reader = std::thread([&] { static_cast<void>(static_cast<volatile std::uint8_t*>(reinterpret_cast<void*>(trapped))[0]); });
+        while (waiting.load() == 0) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        StoreOwnBytes(trapped + 128, source);
+        Require(resolved.load() == 0, "the resolver ran although the storing thread held the GPU mutex");
+    }
+    reader.join();
+    Require(resolved.load() != 0, "the resolver never finished after the GPU mutex was free");
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(trapped);
+    bool right = true;
+    for (std::uint64_t at = 0; at < page; ++at) right = right && bytes[at] == (at >= 128 && at < 192 ? 0x99 : 0x11);
+    Require(right, "the page does not hold the holder's store after the resolver finished");
+#else
+    std::cout << "holder store while the resolver waits skipped, no read traps on this host\n";
+#endif
+}
+
 int main(int argc, char** argv) {
     try {
         if (!WriteWatched()) {
@@ -1786,6 +1836,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--store-over-read-trap") {
             CheckStoreOverReadTrappedPage();
             std::cout << "store over a read-trapped page test passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--holder-store-resolver-waits") {
+            CheckHolderStoreWhileResolverWaits();
+            std::cout << "holder store while the resolver waits test passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--mark-order") {

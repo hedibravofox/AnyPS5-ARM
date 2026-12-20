@@ -2089,12 +2089,23 @@ private:
     template <typename TFunction>
     std::invoke_result_t<TFunction> withoutTraps(std::uintptr_t begin, std::uintptr_t end, bool restore, Site site, TFunction function) {
         for (;;) {
+            const auto bypass = _bypass.load(std::memory_order_acquire);
+            const bool bypassed = bypass != nullptr && bypass();
             if (_trapping.load(std::memory_order_acquire)) {
-                waitForResolving(begin, end);
+                if (!bypassed) waitForResolving(begin, end);
                 resolve(begin, end);
             }
             const Lock lock(_lock, site);
-            if (trapCovers(pageStart(begin), pageEnd(end)) || resolvingCovers(pageStart(begin), pageEnd(end), Owner::Others)) continue;
+            if (trapCovers(pageStart(begin), pageEnd(end))) continue;
+            if (resolvingCovers(pageStart(begin), pageEnd(end), Owner::Others)) {
+                if (!bypassed) continue;
+                forEachPage(pageStart(begin), pageEnd(end), [&](std::uintptr_t page, std::uint8_t& state) {
+                    if ((state & ReadTrapped) == 0) return;
+                    state = static_cast<std::uint8_t>(state & ~ReadTrapped);
+                    if (restore) ::mprotect(reinterpret_cast<void*>(page), _page, untrappedProtection(state));
+                    ++_untrapGeneration;
+                });
+            }
             if (restore) untrap(begin, end);
             else forEachPage(pageStart(begin), pageEnd(end), [](std::uintptr_t, std::uint8_t& state) { state = static_cast<std::uint8_t>(state & ~ReadTrapped); });
             return function();

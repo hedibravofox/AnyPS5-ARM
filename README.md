@@ -27,6 +27,27 @@ This is a fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5
 - **Native arm64:** games run under Rosetta 2 here too. Running them as native arm64 code without Rosetta is being developed in this fork (GTA V runs that way in testing) and not yet part of main.
 - **Downloads:** the install commands and download links on this page fetch AnyTogether's releases, not builds of this fork. This fork has no releases of its own: [build it from source](docs/user/GUIDE.md#building-from-source) and clone `https://github.com/hedibravofox/AnyPS5-ARM.git` instead of the address given there.
 
+How a game runs on a Mac, today and with this fork's goal:
+
+```mermaid
+flowchart LR
+    subgraph today["Today (main)"]
+        direction TB
+        a1["PS5 game<br/>(x86-64 code)"] --> a2["Relinked into a Mac program<br/>(x86-64)"]
+        a2 --> a3["Rosetta 2 translates it<br/>to Apple silicon"]
+        a3 ~~~ a4["PS5 graphics"] --> a5["AnyPS5 graphics driver<br/>(Vulkan)"]
+        a5 --> a6["MoltenVK"] --> a7["Metal"] --> a8["Apple GPU"]
+    end
+    subgraph goal["Goal of this fork (in development)"]
+        direction TB
+        b1["PS5 game<br/>(x86-64 code)"] --> b2["Translated once, when the game<br/>is converted, into native arm64"]
+        b2 --> b3["Runs directly<br/>on Apple silicon"]
+        b3 ~~~ b4["PS5 graphics"] --> b5["AnyPS5 graphics driver"]
+        b5 --> b7["Metal directly"] --> b8["Apple GPU"]
+    end
+    today ~~~ goal
+```
+
 ## The AnyPS5 app
 
 **AnyPS5.app** is a launcher laid out like the PS5 home screen. Point it at the folder with your game dumps and it does the rest: it finds the games, unlocks (converts) them for the Mac, starts them, and keeps your controls, saves and trophies per game. No Terminal, build or Vulkan SDK needed.

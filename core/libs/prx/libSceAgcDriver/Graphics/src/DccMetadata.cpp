@@ -9,8 +9,10 @@
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "RdnaDecoder/include/RdnaDecoder/RdnaDescriptorFormat.hpp"
+#include "RdnaDecoder/include/RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -474,10 +476,7 @@ std::size_t DccKeyBytes(std::uint64_t surfaceBytes) {
 std::size_t DccKeyCount(TextureTileMode tileMode, std::uint32_t elementBytes, std::uint32_t width, std::uint32_t height, std::uint64_t surfaceBytes) {
     const auto keys = DccKeyBytes(surfaceBytes);
     if (tileMode != TextureTileMode::kR64KBX || elementBytes != 4) return keys;
-    constexpr std::uint64_t MetaBlockEdge = 512;
-    constexpr std::uint64_t MetaBlockBytes = 4096;
-    const auto console = (width + MetaBlockEdge - 1) / MetaBlockEdge * ((height + MetaBlockEdge - 1) / MetaBlockEdge) * MetaBlockBytes;
-    return std::max(keys, static_cast<std::size_t>(console));
+    return std::max(keys, DccMipKeySlice(width, height, elementBytes));
 }
 
 std::size_t DccKeyCount(const GuestTextureResource& surface, std::uint64_t surfaceBytes) {
@@ -487,11 +486,13 @@ std::size_t DccKeyCount(const GuestTextureResource& surface, std::uint64_t surfa
 }
 
 std::size_t DccMipKeySlice(std::uint32_t width, std::uint32_t height, std::uint32_t elementBytes) {
-    constexpr std::uint32_t MetaBlockEdge = 512;
+    constexpr std::uint32_t Log2MetaBlockTexelBytes = 20;
     constexpr std::size_t MetaBlockKeys = 4096;
-    const auto MetaBlockHeight = 1048576u / MetaBlockEdge / elementBytes;
-    const auto pitch = (width + MetaBlockEdge - 1u) / MetaBlockEdge;
-    const auto rows = (height + MetaBlockHeight - 1u) / MetaBlockHeight;
+    const auto log2Texels = Log2MetaBlockTexelBytes - static_cast<std::uint32_t>(std::countr_zero(elementBytes));
+    const auto metaBlockWidth = 1u << ((log2Texels + 1u) / 2u);
+    const auto metaBlockHeight = 1u << (log2Texels / 2u);
+    const auto pitch = (width + metaBlockWidth - 1u) / metaBlockWidth;
+    const auto rows = (height + metaBlockHeight - 1u) / metaBlockHeight;
     return static_cast<std::size_t>(pitch) * rows * MetaBlockKeys;
 }
 
@@ -712,7 +713,9 @@ bool FillDccClear(VkFormat format, DccKeys keys, bool alphaOnMsb, std::span<std:
     }
     const bool color = keys == DccKeys::Clear1110 || keys == DccKeys::Clear1111;
     const bool alpha = keys == DccKeys::Clear0001 || keys == DccKeys::Clear1111;
-    const int alphaChannel = layout.channels == 3 ? -1 : alphaOnMsb ? static_cast<int>(layout.channels) - 1 : 0;
+    const bool singleComponentColor = layout.channels == 1 && !alphaOnMsb && !ShaderRecompiler::GcnGuestShaders();
+    int alphaChannel = -1;
+    if (layout.channels != 3 && !singleComponentColor) alphaChannel = alphaOnMsb ? static_cast<int>(layout.channels) - 1 : 0;
     std::uint32_t elementBits = 0;
     for (std::uint32_t channel = 0; channel < layout.channels; ++channel) elementBits += layout.bits[channel];
     std::vector<std::byte> element(elementBits / 8u);

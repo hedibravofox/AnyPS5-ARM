@@ -263,8 +263,8 @@ jobs:
     env:
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
-      ARM64_TARGETS: relinker nid_patcher write_watch_tests write_watch_backing_tests
-      ARM64_TESTS: '^(write_watch_.*|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
+      ARM64_TARGETS: relinker nid_patcher write_watch_tests write_watch_backing_tests guest_cpu_state_tests
+      ARM64_TESTS: '^(write_watch_.*|guest_cpu_state|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
     steps:
       - uses: actions/checkout@v7.0.1
         with:

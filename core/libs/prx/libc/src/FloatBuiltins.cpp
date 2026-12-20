@@ -9,6 +9,9 @@
 #include <utility>
 
 #include "prx/libc/include/General.hpp"
+#if defined(__aarch64__)
+#include "prx/libc/include/GuestCpu.hpp"
+#endif
 
 namespace {
 
@@ -216,6 +219,7 @@ TFloat GeneratedNan(TFloat result, TFloat a, TFloat b) {
     return IsNan(result) && !IsNan(a) && !IsNan(b) ? QuietNan<TFloat>() : result;
 }
 
+#if defined(__x86_64__)
 double AddDouble(double a, double b) {
     std::uint32_t saved = 0;
     asm volatile("stmxcsr %[saved]\n\tldmxcsr %[standard]\n\taddsd %[b], %[a]\n\tldmxcsr %[saved]"
@@ -274,6 +278,74 @@ float DivideFloatTowardZero(float a, float b) {
     return a;
 }
 
+#else
+struct StandardFloatingPoint {
+    explicit StandardFloatingPoint(const std::uint64_t rounding) : control(GuestCpu::Fpcr()), status(GuestCpu::Fpsr()) {
+        GuestCpu::SetFpcr((control & ~((3ull << GuestCpu::FpcrRoundingShift) | GuestCpu::FpcrFlushToZero)) | (rounding << GuestCpu::FpcrRoundingShift));
+    }
+    ~StandardFloatingPoint() {
+        GuestCpu::SetFpcr(control);
+        GuestCpu::SetFpsr(status);
+    }
+    StandardFloatingPoint(const StandardFloatingPoint&) = delete;
+    StandardFloatingPoint& operator=(const StandardFloatingPoint&) = delete;
+    std::uint64_t control;
+    std::uint64_t status;
+};
+
+constexpr std::uint64_t ToNearest = 0;
+constexpr std::uint64_t TowardZero = 3;
+
+double AddDouble(double a, double b) {
+    const StandardFloatingPoint standard(ToNearest);
+    asm volatile("fadd %d[a], %d[a], %d[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+double MultiplyDouble(double a, double b) {
+    const StandardFloatingPoint standard(ToNearest);
+    asm volatile("fmul %d[a], %d[a], %d[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+double DivideDouble(double a, double b) {
+    const StandardFloatingPoint standard(ToNearest);
+    asm volatile("fdiv %d[a], %d[a], %d[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+float AddFloat(float a, float b) {
+    const StandardFloatingPoint standard(ToNearest);
+    asm volatile("fadd %s[a], %s[a], %s[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+float MultiplyFloat(float a, float b) {
+    const StandardFloatingPoint standard(ToNearest);
+    asm volatile("fmul %s[a], %s[a], %s[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+float DivideFloat(float a, float b) {
+    const StandardFloatingPoint standard(ToNearest);
+    asm volatile("fdiv %s[a], %s[a], %s[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+double DivideDoubleTowardZero(double a, double b) {
+    const StandardFloatingPoint standard(TowardZero);
+    asm volatile("fdiv %d[a], %d[a], %d[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+float DivideFloatTowardZero(float a, float b) {
+    const StandardFloatingPoint standard(TowardZero);
+    asm volatile("fdiv %s[a], %s[a], %s[b]" : [a] "+w"(a) : [b] "w"(b));
+    return a;
+}
+
+#endif
+
 template<typename TFloat>
 TFloat FlushSubnormalQuotient(TFloat quotient, TFloat truncated) {
     using Format = FloatFormat<TFloat>;
@@ -284,6 +356,7 @@ TFloat FlushSubnormalQuotient(TFloat quotient, TFloat truncated) {
     return std::bit_cast<TFloat>(static_cast<Rep>(std::bit_cast<Rep>(truncated) & signBit));
 }
 
+#if defined(__x86_64__)
 float TruncateDouble(double value) {
     std::uint32_t saved = 0;
     float result;
@@ -291,6 +364,16 @@ float TruncateDouble(double value) {
                  : [result] "=x"(result), [saved] "+m"(saved) : [value] "x"(value), [standard] "m"(DefaultMxcsr));
     return result;
 }
+
+#else
+float TruncateDouble(double value) {
+    const StandardFloatingPoint standard(ToNearest);
+    float result;
+    asm volatile("fcvt %s[result], %d[value]" : [result] "=w"(result) : [value] "w"(value));
+    return result;
+}
+
+#endif
 
 double ExtendFloat(float value) {
     const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);

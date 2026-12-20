@@ -57,7 +57,7 @@ static void RequireFaultsReturnFalse() {
     std::memset(pages, 0x5a, page * 4);
     Require(mprotect(pages + page, page, PROT_NONE) == 0);
     Require(mprotect(pages + page * 2, page, PROT_READ) == 0);
-    Require(munmap(pages + page * 3, page) == 0);
+    Require(mprotect(pages + page * 3, page, PROT_NONE) == 0);
     unsigned char buffer[512] = {};
     Require(GuestCopyIn_nid_no_patch(buffer, Unmapped, 0) && GuestCopyOut_nid_no_patch(Unmapped, buffer, 0));
     for (void* bad : {Unmapped, static_cast<void*>(pages + page), static_cast<void*>(pages + page * 3)}) {
@@ -84,7 +84,7 @@ static void RequireFaultsReturnFalse() {
     }
     Require(GuestCopyIn_nid_no_patch(buffer, pages + page * 2, 64));
     Require(!GuestCopyOut_nid_no_patch(pages + page * 2, buffer, 64));
-    Require(munmap(pages, page * 3) == 0);
+    Require(munmap(pages, page * 4) == 0);
 }
 
 static std::atomic<std::uint64_t> g_written{0};

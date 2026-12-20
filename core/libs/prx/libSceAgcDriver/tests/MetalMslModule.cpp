@@ -1,0 +1,283 @@
+#include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace AgcDriver::Metal;
+
+constexpr std::uint32_t Group = 8;
+constexpr std::uint32_t Groups = 4;
+constexpr std::uint32_t Written = Group * Groups;
+constexpr std::uint32_t Sentinel = 0xa5a5a5a5u;
+
+constexpr char Source[] = R"(#include <metal_stdlib>
+using namespace metal;
+
+struct Set0 {
+    device uint* values [[id(0)]];
+};
+
+kernel void fill(constant Set0& set [[buffer(0)]], uint3 position [[thread_position_in_grid]]) {
+    set.values[position.x] = position.x * 3u + APS5_MSL_FIXED_SUBGROUP_SIZE;
+}
+)";
+
+void Expect(bool condition, const std::string& what) {
+    if (!condition) throw std::runtime_error("metal msl module: " + what);
+}
+
+ShaderTranslation Shader() {
+    ShaderTranslation shader;
+    shader.source = Source;
+    shader.entryPoint = "fill";
+    shader.workgroup = {Group, 1, 1};
+    return shader;
+}
+
+template<typename TCall>
+bool Refused(TCall&& call) {
+    try {
+        call();
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
+
+void ModulesPackAndUnpack() {
+    const auto shader = Shader();
+    const auto words = PackMslModule(shader);
+    Expect(IsMslModule(words), "a packed module is not recognized");
+    Expect(words[0] != 0x07230203u, "an MSL module starts like SPIR-V");
+    const std::array<std::uint32_t, 5> spirv{0x07230203u, 0x00010300u, 0u, 1u, 0u};
+    Expect(!IsMslModule(spirv), "a SPIR-V header is taken for an MSL module");
+    Expect(!IsMslModule({}), "no words are taken for an MSL module");
+    const auto unpacked = UnpackMslModule(words);
+    Expect(unpacked.source == shader.source && unpacked.entryPoint == shader.entryPoint && unpacked.workgroup == shader.workgroup, "a module does not unpack as it was packed");
+    for (const std::size_t length : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{5}}) {
+        auto odd = shader;
+        odd.source.assign(length, 'x');
+        odd.entryPoint.assign(length, 'e');
+        const auto again = UnpackMslModule(PackMslModule(odd));
+        Expect(again.source == odd.source && again.entryPoint == odd.entryPoint, "a source of " + std::to_string(length) + " bytes does not survive");
+    }
+    auto shortened = words;
+    shortened.pop_back();
+    Expect(Refused([&] { UnpackMslModule(shortened); }), "a module with a word missing unpacks");
+    auto lengthened = words;
+    lengthened.push_back(0u);
+    Expect(Refused([&] { UnpackMslModule(lengthened); }), "a module with a word too many unpacks");
+    auto newer = words;
+    newer[1] = MslModuleFormat + 1;
+    Expect(Refused([&] { UnpackMslModule(newer); }), "a module of another format unpacks");
+    Expect(Refused([&] { UnpackMslModule(spirv); }), "SPIR-V unpacks as an MSL module");
+    auto unnamed = shader;
+    unnamed.entryPoint.clear();
+    Expect(Refused([&] { PackMslModule(unnamed); }), "a module without an entry point packs");
+}
+
+void RequestsReachTheSource() {
+    const auto words = PackMslModule(Shader());
+    ShaderRequest request;
+    request.spirv = words;
+    request.entryPoint = "fill";
+    request.fixedSubgroupSize = 32;
+    request.sampleMask = 0x0000000fu;
+    request.points = true;
+    const auto translation = MslModuleTranslation(request);
+    Expect(translation.entryPoint == "fill" && translation.workgroup == std::array<std::uint32_t, 3>{Group, 1, 1}, "the module's entry point or workgroup is lost");
+    Expect(translation.source.ends_with(Source), "the module's source is not the end of the translation");
+    Expect(translation.source.find("#define APS5_MSL_FIXED_SUBGROUP_SIZE 0x20u\n") != std::string::npos, "the subgroup size is not defined");
+    Expect(translation.source.find("#define APS5_MSL_SAMPLE_MASK 0xfu\n") != std::string::npos, "the sample mask is not defined");
+    Expect(translation.source.find("#define APS5_MSL_POINTS 0x1u\n") != std::string::npos, "the point flag is not defined");
+    Expect(translation.source.find("#define APS5_MSL_CLIP_NEGATIVE_ONE_TO_ONE 0x0u\n") != std::string::npos, "the clip flag is not defined");
+    auto renamed = request;
+    renamed.entryPoint = "main";
+    Expect(Refused([&] { MslModuleTranslation(renamed); }), "a pipeline naming another entry point is accepted");
+    auto tessellated = request;
+    tessellated.tessellation = TessellationRole::Control;
+    Expect(Refused([&] { MslModuleTranslation(tessellated); }), "an MSL module is accepted for a tessellation stage");
+    const std::uint32_t value = 1;
+    const VkSpecializationMapEntry entry{0, 0, sizeof(value)};
+    const VkSpecializationInfo constants{1, &entry, sizeof(value), &value};
+    auto specialized = request;
+    specialized.specialization = &constants;
+    Expect(Refused([&] { MslModuleTranslation(specialized); }), "specialization constants on an MSL module are accepted");
+}
+
+void AModuleRunsOnTheDevice() {
+    const auto getInstanceProc = VulkanOnMetalInstanceProcAddr();
+    const auto function = [&](const char* name) {
+        const auto found = getInstanceProc(VK_NULL_HANDLE, name);
+        Expect(found != nullptr, std::string("the backend lacks ") + name);
+        return found;
+    };
+#define LOAD(name) const auto name = reinterpret_cast<PFN_##name>(function(#name))
+    LOAD(vkCreateInstance);
+    LOAD(vkEnumeratePhysicalDevices);
+    LOAD(vkCreateDevice);
+    LOAD(vkGetDeviceQueue);
+    LOAD(vkAllocateMemory);
+    LOAD(vkCreateBuffer);
+    LOAD(vkGetBufferMemoryRequirements);
+    LOAD(vkBindBufferMemory);
+    LOAD(vkMapMemory);
+    LOAD(vkCreateDescriptorSetLayout);
+    LOAD(vkCreateDescriptorPool);
+    LOAD(vkAllocateDescriptorSets);
+    LOAD(vkUpdateDescriptorSets);
+    LOAD(vkCreatePipelineLayout);
+    LOAD(vkCreateShaderModule);
+    LOAD(vkCreateComputePipelines);
+    LOAD(vkCreateCommandPool);
+    LOAD(vkAllocateCommandBuffers);
+    LOAD(vkBeginCommandBuffer);
+    LOAD(vkEndCommandBuffer);
+    LOAD(vkCmdBindPipeline);
+    LOAD(vkCmdBindDescriptorSets);
+    LOAD(vkCmdDispatch);
+    LOAD(vkQueueSubmit);
+    LOAD(vkDeviceWaitIdle);
+#undef LOAD
+
+    VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    application.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    create.pApplicationInfo = &application;
+    VkInstance instance = VK_NULL_HANDLE;
+    Expect(vkCreateInstance(&create, nullptr, &instance) == VK_SUCCESS, "vkCreateInstance failed");
+    std::uint32_t count = 1;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    Expect(vkEnumeratePhysicalDevices(instance, &count, &physical) >= VK_SUCCESS && count == 1, "no physical device");
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &priority;
+    VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    deviceInfo.queueCreateInfoCount = 1;
+    deviceInfo.pQueueCreateInfos = &queueInfo;
+    VkDevice device = VK_NULL_HANDLE;
+    Expect(vkCreateDevice(physical, &deviceInfo, nullptr, &device) == VK_SUCCESS, "vkCreateDevice failed");
+    VkQueue queue = VK_NULL_HANDLE;
+    vkGetDeviceQueue(device, 0, 0, &queue);
+
+    const VkDeviceSize bytes = (Written + 1) * sizeof(std::uint32_t);
+    VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bufferInfo.size = bytes;
+    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    Expect(vkCreateBuffer(device, &bufferInfo, nullptr, &buffer) == VK_SUCCESS, "vkCreateBuffer failed");
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device, buffer, &requirements);
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = requirements.size;
+    allocation.memoryTypeIndex = 1;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    Expect(vkAllocateMemory(device, &allocation, nullptr, &memory) == VK_SUCCESS, "vkAllocateMemory failed");
+    Expect(vkBindBufferMemory(device, buffer, memory, 0) == VK_SUCCESS, "vkBindBufferMemory failed");
+    void* mapped = nullptr;
+    Expect(vkMapMemory(device, memory, 0, bytes, 0, &mapped) == VK_SUCCESS, "vkMapMemory failed");
+    auto* values = static_cast<std::uint32_t*>(mapped);
+    for (std::uint32_t i = 0; i <= Written; ++i) values[i] = Sentinel;
+
+    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layoutInfo.bindingCount = 1;
+    layoutInfo.pBindings = &binding;
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    Expect(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &setLayout) == VK_SUCCESS, "vkCreateDescriptorSetLayout failed");
+    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = 1;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &size;
+    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+    Expect(vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) == VK_SUCCESS, "vkCreateDescriptorPool failed");
+    VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    setInfo.descriptorPool = descriptorPool;
+    setInfo.descriptorSetCount = 1;
+    setInfo.pSetLayouts = &setLayout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    Expect(vkAllocateDescriptorSets(device, &setInfo, &set) == VK_SUCCESS, "vkAllocateDescriptorSets failed");
+    const VkDescriptorBufferInfo bufferWrite{buffer, 0, bytes};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = set;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = &bufferWrite;
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+    VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pipelineLayoutInfo.setLayoutCount = 1;
+    pipelineLayoutInfo.pSetLayouts = &setLayout;
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    Expect(vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout) == VK_SUCCESS, "vkCreatePipelineLayout failed");
+    const auto words = PackMslModule(Shader());
+    VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    moduleInfo.codeSize = words.size() * sizeof(std::uint32_t);
+    moduleInfo.pCode = words.data();
+    VkShaderModule module = VK_NULL_HANDLE;
+    Expect(vkCreateShaderModule(device, &moduleInfo, nullptr, &module) == VK_SUCCESS, "vkCreateShaderModule failed");
+    VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    pipelineInfo.stage.module = module;
+    pipelineInfo.stage.pName = "fill";
+    pipelineInfo.layout = pipelineLayout;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    Expect(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) == VK_SUCCESS, "vkCreateComputePipelines failed");
+
+    VkCommandPoolCreateInfo commandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    Expect(vkCreateCommandPool(device, &commandPoolInfo, nullptr, &commandPool) == VK_SUCCESS, "vkCreateCommandPool failed");
+    VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    commandInfo.commandPool = commandPool;
+    commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandInfo.commandBufferCount = 1;
+    VkCommandBuffer commands = VK_NULL_HANDLE;
+    Expect(vkAllocateCommandBuffers(device, &commandInfo, &commands) == VK_SUCCESS, "vkAllocateCommandBuffers failed");
+    const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    Expect(vkBeginCommandBuffer(commands, &begin) == VK_SUCCESS, "vkBeginCommandBuffer failed");
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &set, 0, nullptr);
+    vkCmdDispatch(commands, Groups, 1, 1);
+    Expect(vkEndCommandBuffer(commands) == VK_SUCCESS, "vkEndCommandBuffer failed");
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &commands;
+    Expect(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS, "vkQueueSubmit failed");
+    Expect(vkDeviceWaitIdle(device) == VK_SUCCESS, "vkDeviceWaitIdle failed");
+
+    for (std::uint32_t i = 0; i < Written; ++i) Expect(values[i] == i * 3u + 32u, "value " + std::to_string(i) + " is " + std::to_string(values[i]) + ", not " + std::to_string(i * 3u + 32u));
+    Expect(values[Written] == Sentinel, "the value after the last thread was written");
+}
+
+}
+
+int main() {
+    try {
+        ModulesPackAndUnpack();
+        RequestsReachTheSource();
+        if (!VulkanOnMetalSelected()) {
+            std::puts("metal msl module: packing passed; the device part did not run, the Metal backend is not selected");
+            return 0;
+        }
+        AModuleRunsOnTheDevice();
+        std::puts("metal msl module: passed");
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}

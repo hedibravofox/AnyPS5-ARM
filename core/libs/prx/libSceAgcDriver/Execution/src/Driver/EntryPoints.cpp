@@ -314,6 +314,7 @@ extern "C" void AgcDriverPrepareCommandWrite_nid_no_patch(std::uint64_t address,
 namespace {
 
 std::atomic<void (*)()> transactionHookForTest{nullptr};
+std::atomic<unsigned> transactionBodies{0};
 
 template<class Work>
 void captureFailure(std::exception_ptr* failure, Work&& work) noexcept {
@@ -361,9 +362,21 @@ extern "C" void AgcDriverGuestMemoryTransaction_nid_no_patch(void (*body)(void* 
         {
             const AgcDriver::Graphics::FlushExclusion exclusion;
             driver.WaitDeviceIdle();
+            struct Body {
+                Body() { transactionBodies.fetch_add(1, std::memory_order_acq_rel); }
+                ~Body() { transactionBodies.fetch_sub(1, std::memory_order_acq_rel); }
+            } running;
             body(context);
         }
         if (driver.SerialProgress().first != idle) throw std::runtime_error("a submission was accepted during a guest memory transaction; the caller must stop submitting first");
+    });
+}
+
+extern "C" void AgcDriverGuestMemoryTransactionWork_nid_no_patch(void (*body)(void* context), void* context, std::exception_ptr* failure) {
+    captureFailure(failure, [&] {
+        if (transactionBodies.load(std::memory_order_acquire) == 0) throw std::runtime_error("guest memory transaction work was started outside a guest memory transaction; only a thread the transaction's body waits for may run it");
+        const AgcDriver::GuestMemory::GpuHolderService service(true);
+        body(context);
     });
 }
 

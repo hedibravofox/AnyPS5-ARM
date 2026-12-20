@@ -1305,13 +1305,17 @@ void SplitPages(std::size_t pages, const Range& range) {
         range(std::size_t{0}, pages);
         return;
     }
+    const bool holder = GpuMutex().HeldByThisThread();
     std::vector<std::jthread> threads;
     threads.reserve(workers - 1);
     for (std::size_t worker = 1; worker < workers; ++worker) {
         const auto from = pages * worker / workers;
         const auto to = pages * (worker + 1) / workers;
         try {
-            threads.emplace_back(range, from, to);
+            threads.emplace_back([&range, holder, from, to] {
+                const GpuHolderService service(holder);
+                range(from, to);
+            });
         } catch (const std::system_error&) {
             range(from, to);
         }
@@ -3668,6 +3672,24 @@ bool GpuMutexType::HeldByThisThread() const {
 std::uint32_t GpuMutexType::DepthOnThisThread() const {
     // `depth` is written by the holder only, so it is read only when that is this thread.
     return HeldByThisThread() ? depth : 0;
+}
+
+namespace {
+
+thread_local unsigned servedGpuHolds = 0;
+
+}
+
+GpuHolderService::GpuHolderService(bool serves) : serving(serves) {
+    if (serving) ++servedGpuHolds;
+}
+
+GpuHolderService::~GpuHolderService() {
+    if (serving) --servedGpuHolds;
+}
+
+bool ServesGpuHolder() {
+    return servedGpuHolds != 0;
 }
 
 void AssertGpuLockHeld(const char* where) {

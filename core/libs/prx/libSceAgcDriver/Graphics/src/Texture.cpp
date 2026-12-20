@@ -5935,7 +5935,7 @@ bool StorageTexture::pendingUnitInside(std::uint64_t address, std::size_t bytes)
 }
 
 bool LabelTrapBypassed() {
-    return GuestMemory::GpuMutex().HeldByThisThread() || CompareHelperServesGpuHolder();
+    return GuestMemory::GpuMutex().HeldByThisThread() || CompareHelperServesGpuHolder() || GuestMemory::ServesGpuHolder();
 }
 
 bool LabelTrapResolveWaits(std::uint64_t address, std::size_t bytes) {

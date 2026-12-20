@@ -23,6 +23,8 @@ This is a fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5
 
 **Goal:** translate PS5 games to the Mac as directly as possible, with the fewest layers between the game and the Mac. Where that means rewriting large parts of the engine, they are rewritten. Only macOS on Apple silicon is supported.
 
+Progress toward the direct engine, counted from the source on every change: [this fork's progress page](https://hedibravofox.github.io/AnyPS5-ARM/). The badges under [Status](#status) count the original AnyPS5 project, not this fork.
+
 How it differs from AnyTogether's fork today:
 
 - **Platform:** macOS on Apple silicon only. The Linux build and its automatic checks stay until the macOS checks replace them, then they go.
@@ -380,6 +382,8 @@ Games unlocked before phone support need **Update and Play** once, so they carry
 <sub>MacBook Pro M3 Pro, macOS 26.6.2. Silksong is unlocked and started from AnyPS5.app; PvZ was converted by hand and has not been tried in it yet.</sub>
 
 ## Status
+
+The badges and pages below are the original AnyPS5 project's. This fork's progress toward the direct engine is on [its own page](https://hedibravofox.github.io/AnyPS5-ARM/).
 
 [![libraries](https://boykopovar.github.io/AnyPS5/badge-libraries.svg)](https://boykopovar.github.io/AnyPS5/progress.html) [![shader forms decoded, counted from the code](https://boykopovar.github.io/AnyPS5/badge-shaders.svg)](https://boykopovar.github.io/AnyPS5/progress.html) [![implemented in 7 days](https://boykopovar.github.io/AnyPS5/badge-week.svg)](https://boykopovar.github.io/AnyPS5/history.html)
 

@@ -19,12 +19,16 @@
 
 ## This fork
 
-This is a fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM) for work on the engine. It differs from it in a few points:
+This is a fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM) for work on the engine.
 
-- **Platform:** it is developed and tested on Apple silicon Macs. The engine still builds on Linux, and the automatic checks run there too.
+**Goal:** translate PS5 games to the Mac as directly as possible, with the fewest layers between the game and the Mac. Where that means rewriting large parts of the engine, they are rewritten. Only macOS on Apple silicon is supported.
+
+How it differs from AnyTogether's fork today:
+
+- **Platform:** macOS on Apple silicon only. The Linux build and its automatic checks stay until the macOS checks replace them, then they go.
 - **No Windows engine:** the engine's Windows code has been removed here. For Windows, use the original [AnyPS5](https://github.com/boykopovar/AnyPS5) or [AnyPS5 Desktop](https://github.com/AnyTogether/AnyPS5-Desktop/releases/latest).
-- **Own Metal driver (experimental):** a graphics driver that runs directly on Metal, without MoltenVK, is being developed here. It needs macOS 15 or later and is off by default; `ANYPS5_GPU_BACKEND=metal` switches it on. MoltenVK is being removed here; until that is finished it stays the default. Once the Metal driver is the default, this fork will require macOS 15 or later.
-- **Native arm64:** games run under Rosetta 2 here too. Running them as native arm64 code without Rosetta is being developed in this fork (GTA V runs that way in testing) and not yet part of main.
+- **Own Metal driver (experimental):** a graphics driver that runs on Metal without MoltenVK is being developed here. It is off by default; `ANYPS5_GPU_BACKEND=metal` switches it on, and it needs macOS 15 or later. It is to become the default, at which point this fork requires macOS 15 and MoltenVK is removed. For now it still takes Vulkan calls and turns them into Metal; a driver that speaks Metal directly, and a shader path straight to Metal's shading language, are planned.
+- **Native arm64 instead of Rosetta (in development):** games run under Rosetta 2 here too, for now. Translating them once, when a game is converted, into native arm64 code is being developed in this fork and is not yet part of main.
 - **Downloads:** the install commands and download links on this page fetch AnyTogether's releases, not builds of this fork. This fork has no releases of its own: [build it from source](docs/user/GUIDE.md#building-from-source) and clone `https://github.com/hedibravofox/AnyPS5-ARM.git` instead of the address given there.
 
 How a game runs on a Mac, today and with this fork's goal:
@@ -38,12 +42,12 @@ flowchart LR
         a3 ~~~ a4["PS5 graphics"] --> a5["AnyPS5 graphics driver<br/>(Vulkan)"]
         a5 --> a6["MoltenVK"] --> a7["Metal"] --> a8["Apple GPU"]
     end
-    subgraph goal["Goal of this fork (in development)"]
+    subgraph goal["Goal of this fork"]
         direction TB
-        b1["PS5 game<br/>(x86-64 code)"] --> b2["Translated once, when the game<br/>is converted, into native arm64"]
+        b1["PS5 game<br/>(x86-64 code)"] --> b2["Translated once<br/>into native arm64<br/>(in development)"]
         b2 --> b3["Runs directly<br/>on Apple silicon"]
-        b3 ~~~ b4["PS5 graphics"] --> b5["AnyPS5 graphics driver"]
-        b5 --> b7["Metal directly"] --> b8["Apple GPU"]
+        b3 ~~~ b4["PS5 graphics<br/>and shaders"] --> b5["AnyPS5 driver<br/>speaking Metal<br/>directly (planned)"]
+        b5 --> b6["Shaders straight<br/>to Metal's shading<br/>language (planned)"] --> b8["Apple GPU"]
     end
     today ~~~ goal
 ```

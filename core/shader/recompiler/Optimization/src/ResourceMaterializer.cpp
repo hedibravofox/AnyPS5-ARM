@@ -2772,6 +2772,7 @@ std::uint32_t ResourceMaterializer::FlatImageMode(std::span<const ImageResource>
 
 bool ResourceMaterializer::RuntimeImageKind(const ImageResource& image, std::span<const ImageResource> modes) {
     if (image.table != NoTable || image.resourceClass != ImageResourceClass::Sampled) return false;
+    if (image.depthCompare) return true;
     for (std::uint32_t mode = 0u; mode < modes.size(); ++mode) if (FlatImageMode(modes, mode) != mode) return true;
     return false;
 }

@@ -707,6 +707,7 @@ private:
         std::uint64_t committedGeneration = 0;
         std::vector<std::pair<std::uint64_t, std::uint64_t>> committed;
         bool committedProved = false;
+        bool borrowedSource = false;
     };
     bool keepsTemplateRecords() const;
     bool recordsEveryTexture() const;

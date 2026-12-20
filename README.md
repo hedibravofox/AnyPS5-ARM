@@ -17,6 +17,15 @@
 
 [Full guide in English and Turkish / Türkçe rehber](docs/user/GUIDE.md)
 
+## This fork
+
+This is a fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM) for work on the engine. It differs from it in a few points:
+
+- **Platform:** it is developed and tested on Apple silicon Macs. The engine still builds on Linux, and the automatic checks run there too.
+- **No Windows engine:** the engine's Windows code has been removed here. For Windows, use the original [AnyPS5](https://github.com/boykopovar/AnyPS5) or [AnyPS5 Desktop](https://github.com/AnyTogether/AnyPS5-Desktop/releases/latest).
+- **Own Metal driver (experimental):** a graphics driver that runs directly on Metal, without MoltenVK, is being developed here. It needs macOS 15 or later and is off by default; `ANYPS5_GPU_BACKEND=metal` switches it on. MoltenVK is being removed here; until that is finished it stays the default. Once the Metal driver is the default, this fork will require macOS 15 or later.
+- **Downloads:** the install commands and download links on this page fetch AnyTogether's releases, not builds of this fork. This fork has no releases of its own: [build it from source](docs/user/GUIDE.md#building-from-source) and clone `https://github.com/hedibravofox/AnyPS5-ARM.git` instead of the address given there.
+
 ## The AnyPS5 app
 
 **AnyPS5.app** is a launcher laid out like the PS5 home screen. Point it at the folder with your game dumps and it does the rest: it finds the games, unlocks (converts) them for the Mac, starts them, and keeps your controls, saves and trophies per game. No Terminal, build or Vulkan SDK needed.
@@ -349,7 +358,7 @@ AnyPS5-ARM is the macOS port of [AnyPS5](https://github.com/boykopovar/AnyPS5). 
 
 - **CPU:** the game's x86-64 code runs under **Rosetta 2**. A [native arm64 mode](https://github.com/AnyTogether/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md) without Rosetta is in development on the `native-arm64` branch.
 - **Executable:** the relinker writes a **Mach-O** executable.
-- **Graphics:** the PS5 graphics driver runs on **Vulkan through MoltenVK**, which runs on Metal.
+- **Graphics:** the PS5 graphics driver runs on **Vulkan through MoltenVK**, which runs on Metal. This fork also has an experimental driver that runs on Metal directly, without MoltenVK ([This fork](#this-fork)).
 - **Distribution:** the result is a normal **`.app`** you open from Finder.
 
 [Building from source](docs/user/GUIDE.md#building-from-source) · [macOS port changes](docs/dev/MACOS_PORT.md) · [Input mapping](docs/user/INPUT_MAPPING.md) · [Technical debt](docs/dev/TechnicalDebt.md)

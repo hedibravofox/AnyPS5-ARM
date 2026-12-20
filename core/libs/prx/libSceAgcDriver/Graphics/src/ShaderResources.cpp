@@ -1353,6 +1353,7 @@ std::shared_ptr<Texture> lookupSampledTexture(const Context& context, std::span<
         else parkSnapshot(cache, it->bytes);
         if (it->accounted == 0 && it->texture.use_count() > 1) {
             it->texture->MarkSuperseded();
+            textureReleases.fetch_add(1, std::memory_order_release);
             GuestMemory::NoteTextureReleased(it->address);
         }
         eraseTexture(cache, it);

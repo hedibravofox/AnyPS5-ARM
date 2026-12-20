@@ -1,4 +1,4 @@
-# AnyPS5-ARM (hedibravofox fork)
+# AnyPS5-ARM-native
 
 AnyPS5 turns PS5 games into Mac programs: it relinks the game's executable into a macOS program and runs it against system libraries that are reimplemented from scratch. It is not an emulator. This repository is a fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM) and supports only macOS on Apple silicon.
 
@@ -6,7 +6,7 @@ AnyPS5 turns PS5 games into Mac programs: it relinks the game's executable into 
 
 Translate PS5 games to the Mac as directly as possible, with the fewest layers between the game and the Mac. Where that means rewriting large parts of the engine, they are rewritten.
 
-Progress toward the direct engine, counted from the source on every change: [this fork's progress page](https://hedibravofox.github.io/AnyPS5-ARM/).
+Progress toward the direct engine, counted from the source on every change: [this fork's progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/).
 
 How a game runs on a Mac, and the layers between the game and the Mac. The goal is to remove the boxes that exist only to translate between other translators.
 
@@ -50,7 +50,7 @@ flowchart TB
 
 ## How it works: PS5, engine, macOS
 
-**Game code.** The [relinker](core/relinker) reads the game's decrypted ELF executable and its bundled modules and writes a Mach-O program for macOS ([usage](docs/user/USAGE.md)). The game's code stays x86-64, so on main it runs under Rosetta 2. Translating it once, when the game is converted, into native arm64 code is in development: the translator is on this fork's [`native-arm64`](https://github.com/hedibravofox/AnyPS5-ARM/tree/native-arm64) branch ([design](https://github.com/hedibravofox/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md)), and the engine's arm64 build is coming to main through pull requests. None of it is on main yet.
+**Game code.** The [relinker](core/relinker) reads the game's decrypted ELF executable and its bundled modules and writes a Mach-O program for macOS ([usage](docs/user/USAGE.md)). The game's code stays x86-64, so on main it runs under Rosetta 2. Translating it once, when the game is converted, into native arm64 code is in development: the translator is on this fork's [`native-arm64`](https://github.com/hedibravofox/AnyPS5-ARM-native/tree/native-arm64) branch ([design](https://github.com/hedibravofox/AnyPS5-ARM-native/blob/native-arm64/docs/dev/NATIVE_ARM64.md)), and the engine's arm64 build is coming to main through pull requests. None of it is on main yet.
 
 **System libraries.** The PS5's system modules are reimplemented as ordinary shared libraries under [core/libs/prx](core/libs/prx), which the relinked program links against. A function that is not implemented yet stops the game with an error naming it; it never pretends to succeed. Known gaps are listed per library in [docs/dev/debt](docs/dev/debt) ([how they are kept](docs/dev/TechnicalDebt.md)).
 
@@ -88,7 +88,7 @@ Requirements:
 Build the relinker and the system libraries (on macOS the build is x86-64 by default):
 
 ```sh
-git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM.git
+git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
 cd AnyPS5-ARM
 cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-mac

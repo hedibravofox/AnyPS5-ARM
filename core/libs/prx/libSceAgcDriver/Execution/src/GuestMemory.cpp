@@ -3025,8 +3025,42 @@ private:
     std::size_t bytes;
 };
 
+thread_local unsigned flushDepth = 0;
+
+class UntrappedStore {
+public:
+    UntrappedStore(std::uint64_t address, std::size_t bytes) {
+        if (bytes > std::numeric_limits<std::uint64_t>::max() - address || flushDepth != 0 || GpuMutex().HeldByThisThread()) return;
+        constexpr std::uint64_t page = 4096;
+        first = address & ~(page - 1);
+        size = static_cast<std::size_t>(((address + bytes + page - 1) & ~(page - 1)) - first);
+        constexpr unsigned Tries = 4096;
+        for (unsigned attempt = 0; !GuestWriteWatch::GuestWriteWatchBeginUntrappedAccess_nid_postfix(reinterpret_cast<const void*>(first), size); ++attempt) {
+            if (attempt == Tries) {
+                char message[160];
+                std::snprintf(message, sizeof(message), "a driver store at 0x%llx+0x%zx found its pages read-trapped after %u tries to have the trap resolved", static_cast<unsigned long long>(address), bytes, Tries);
+                throw std::runtime_error(message);
+            }
+            FlushGpuWrites(first, size);
+            if (attempt >= 8) std::this_thread::sleep_for(std::chrono::microseconds(250));
+        }
+        held = true;
+    }
+    ~UntrappedStore() {
+        if (held) GuestWriteWatch::GuestWriteWatchEndUntrappedAccess_nid_postfix(reinterpret_cast<const void*>(first), size);
+    }
+    UntrappedStore(const UntrappedStore&) = delete;
+    UntrappedStore& operator=(const UntrappedStore&) = delete;
+
+private:
+    std::uint64_t first = 0;
+    std::size_t size = 0;
+    bool held = false;
+};
+
 std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, const std::function<std::pair<std::uint64_t, std::uint64_t>(std::span<std::byte>)>& store, bool complete = true) {
     if (bytes == 0) return 0;
+    const UntrappedStore untrapped(address, bytes);
     const auto pinned = pinStoreRanges(address, bytes);
     BreakProofs();
     const BreakWhenStored breakStored;
@@ -3785,6 +3819,10 @@ void MaterializeKnownZero(std::uint64_t address, std::size_t bytes) {
 }
 
 void FlushGpuWrites(std::uint64_t address, std::size_t bytes) {
+    struct Depth {
+        Depth() { ++flushDepth; }
+        ~Depth() { --flushDepth; }
+    } depth;
     if (const auto hook = flushHook.load(std::memory_order_acquire)) hook(address, bytes);
 }
 

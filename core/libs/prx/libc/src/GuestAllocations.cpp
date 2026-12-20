@@ -1,4 +1,7 @@
 #include "prx/libc/include/GuestAllocations.hpp"
+#ifdef __APPLE__
+#include "prx/libc/include/GuestWriteWatch.hpp"
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -202,13 +205,36 @@ struct MutationState {
 };
 
 void resolveTrapsUnlocked(MutationState* state, std::uintptr_t address, std::size_t bytes) {
+#ifdef __APPLE__
+    if (state == nullptr || bytes == 0 || !state->lock.owns_lock()) return;
+    const auto pointer = reinterpret_cast<const void*>(address);
+    constexpr unsigned Tries = 64;
+    for (unsigned attempt = 0; !GuestWriteWatch::GuestWriteWatchBeginUntrappedAccess_nid_postfix(pointer, bytes); ++attempt) {
+        if (attempt == Tries) throw std::runtime_error("a change of the guest allocation registry found its range read-trapped after 64 tries to have the trap resolved");
+        state->lock.unlock();
+        try {
+            GuestWriteWatch::GuestWriteWatchBeginHostWrite_nid_postfix(pointer, bytes);
+            GuestWriteWatch::GuestWriteWatchEndHostWrite_nid_postfix(pointer, bytes);
+        } catch (...) {
+            state->lock.lock();
+            throw;
+        }
+        state->lock.lock();
+    }
+    state->untrapped.emplace_back(address, bytes);
+#else
     static_cast<void>(state);
     static_cast<void>(address);
     static_cast<void>(bytes);
+#endif
 }
 
 void endUntrapped(MutationState* state) noexcept {
+#ifdef __APPLE__
+    for (const auto& [address, bytes] : state->untrapped) GuestWriteWatch::GuestWriteWatchEndUntrappedAccess_nid_postfix(reinterpret_cast<const void*>(address), bytes);
+#else
     static_cast<void>(state);
+#endif
 }
 
 void recordChange(void* mutation, const void* pointer, std::size_t bytes) {

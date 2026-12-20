@@ -31,25 +31,44 @@ How it differs from AnyTogether's fork today:
 - **Native arm64 instead of Rosetta (in development):** games run under Rosetta 2 here too, for now. Translating them once, when a game is converted, into native arm64 code is being developed in this fork and is not yet part of main.
 - **Downloads:** the install commands and download links on this page fetch AnyTogether's releases, not builds of this fork. This fork has no releases of its own: [build it from source](docs/user/GUIDE.md#building-from-source) and clone `https://github.com/hedibravofox/AnyPS5-ARM.git` instead of the address given there.
 
-How a game runs on a Mac, today and with this fork's goal:
+How a game runs on a Mac, and the layers between the game and the Mac. The goal is to remove the boxes that exist only to translate between other translators.
+
+Today (main):
 
 ```mermaid
-flowchart LR
-    subgraph today["Today (main)"]
-        direction TB
-        a1["PS5 game<br/>(x86-64 code)"] --> a2["Relinked into a Mac program<br/>(x86-64)"]
-        a2 --> a3["Rosetta 2 translates it<br/>to Apple silicon"]
-        a3 ~~~ a4["PS5 graphics"] --> a5["AnyPS5 graphics driver<br/>(Vulkan)"]
-        a5 --> a6["MoltenVK"] --> a7["Metal"] --> a8["Apple GPU"]
+flowchart TB
+    subgraph tcode["Game code"]
+        direction LR
+        a1["PS5 game<br/>(x86-64)"] --> a2["Relinked Mac<br/>program (x86-64)"] --> a3["Rosetta 2"] --> a4["Apple CPU"]
     end
-    subgraph goal["Goal of this fork"]
-        direction TB
-        b1["PS5 game<br/>(x86-64 code)"] --> b2["Translated once<br/>into native arm64<br/>(in development)"]
-        b2 --> b3["Runs directly<br/>on Apple silicon"]
-        b3 ~~~ b4["PS5 graphics<br/>and shaders"] --> b5["AnyPS5 driver<br/>speaking Metal<br/>directly (planned)"]
-        b5 --> b6["Shaders straight<br/>to Metal's shading<br/>language (planned)"] --> b8["Apple GPU"]
+    subgraph tcmd["Graphics commands"]
+        direction LR
+        c1["PS5 graphics<br/>commands"] --> c2["AnyPS5 driver<br/>(Vulkan)"] --> c3["MoltenVK"] --> c4["Metal"] --> c5["Apple GPU"]
     end
-    today ~~~ goal
+    subgraph tsh["Shaders"]
+        direction LR
+        s1["PS5 shader"] --> s2["Engine's own<br/>form"] --> s3["SPIR-V<br/>(Vulkan's format)"] --> s4["Metal shading<br/>language"] --> s5["Apple's shader<br/>compiler"] --> s6["Apple GPU"]
+    end
+    tcode ~~~ tcmd ~~~ tsh
+```
+
+Goal of this fork:
+
+```mermaid
+flowchart TB
+    subgraph gcode["Game code"]
+        direction LR
+        g1["PS5 game<br/>(x86-64)"] --> g2["Translated once to arm64<br/>at conversion (in development)"] --> g3["Apple CPU"]
+    end
+    subgraph gcmd["Graphics commands"]
+        direction LR
+        h1["PS5 graphics<br/>commands"] --> h2["AnyPS5 driver,<br/>Metal directly (planned)"] --> h3["Metal"] --> h4["Apple GPU"]
+    end
+    subgraph gsh["Shaders"]
+        direction LR
+        k1["PS5 shader"] --> k2["Engine's own<br/>form"] --> k3["Metal shading language<br/>(planned)"] --> k5["Apple's shader<br/>compiler"] --> k4["Apple GPU"]
+    end
+    gcode ~~~ gcmd ~~~ gsh
 ```
 
 ## The AnyPS5 app

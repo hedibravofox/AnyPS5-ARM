@@ -5,7 +5,7 @@ string(STRIP "${CMAKE_EXE_LINKER_FLAGS}" CMAKE_EXE_LINKER_FLAGS)
 
 # The guest unwinder steps through the runtime's own frames, and on macOS it reads them from DWARF
 # (__eh_frame); ld64 otherwise folds that into compact unwind info and drops it.
-if(APPLE)
+if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     add_link_options(LINKER:-no_compact_unwind)
 endif()
 
@@ -96,10 +96,19 @@ add_custom_command(
         COMMENT "Listing libc exports"
 )
 
+set(NID_PATCH_UNSIGN)
+set(NID_PATCH_SIGN)
+if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    set(NID_PATCH_UNSIGN COMMAND codesign --remove-signature ${LIBC_PATCHED})
+    set(NID_PATCH_SIGN COMMAND codesign --force --sign - ${LIBC_PATCHED})
+endif()
+
 add_custom_command(
         OUTPUT ${LIBC_PATCHED}
         COMMAND ${CMAKE_COMMAND} -E copy ${LIBC_UNPATCHED} ${LIBC_PATCHED}
+        ${NID_PATCH_UNSIGN}
         COMMAND $<TARGET_FILE:nid_patcher> libc ${LIBC_PATCHED}
+        ${NID_PATCH_SIGN}
         DEPENDS nid_patcher libc ${LIBC_UNPATCHED}
         COMMENT "Patching NIDs for libc"
 )
@@ -146,11 +155,19 @@ foreach(LIB_DIR ${LIBS_DIRS})
 
         set(UNPATCHED_FILE ${UNPATCHED_DIR}/${LIB_NAME}.prx)
         set(PATCHED_FILE ${PATCHED_DIR}/${LIB_NAME}.prx)
+        set(NID_PATCH_UNSIGN)
+        set(NID_PATCH_SIGN)
+        if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+            set(NID_PATCH_UNSIGN COMMAND codesign --remove-signature ${PATCHED_FILE})
+            set(NID_PATCH_SIGN COMMAND codesign --force --sign - ${PATCHED_FILE})
+        endif()
 
         add_custom_command(
                 OUTPUT ${PATCHED_FILE}
                 COMMAND ${CMAKE_COMMAND} -E copy ${UNPATCHED_FILE} ${PATCHED_FILE}
+                ${NID_PATCH_UNSIGN}
                 COMMAND $<TARGET_FILE:nid_patcher> ${LIB_NAME} --preserve-export-list "${LIBC_EXPORT_LIST}" "${PATCHED_FILE}"
+                ${NID_PATCH_SIGN}
                 DEPENDS nid_patcher ${LIB_NAME} ${UNPATCHED_FILE} ${LIBC_EXPORT_LIST}
                 COMMENT "Patching NIDs for ${LIB_NAME}"
         )
@@ -947,7 +964,7 @@ if(BUILD_TESTING)
     target_link_libraries(guest_signin_ap_dialogs_tests PRIVATE libSceSigninDialog libSceNetCtlApDialog)
     add_test(NAME guest_signin_ap_dialogs COMMAND guest_signin_ap_dialogs_tests)
 
-    if(UNIX AND (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" OR CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64"))
+    if(UNIX AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" AND (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" OR CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64"))
         add_subdirectory(tests/register_context)
     endif()
 

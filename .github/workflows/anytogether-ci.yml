@@ -254,6 +254,55 @@ jobs:
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
+  engine-macos-arm64:
+    name: Engine (macOS arm64, native)
+    needs: eligibility
+    if: needs.eligibility.outputs.engine == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CCACHE_MAXSIZE: 1G
+      CCACHE_COMPILERCHECK: content
+      ARM64_TARGETS: relinker nid_patcher write_watch_tests write_watch_backing_tests
+      ARM64_TESTS: '^(write_watch_.*|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Ninja
+        run: brew install ninja
+      - uses: hendrikmuhs/ccache-action@v1.2.24
+        with:
+          key: engine-macos-arm64
+          max-size: 1G
+          save: ${{ github.ref == 'refs/heads/main' }}
+      - id: ffmpeg
+        run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6.1.0
+        with:
+          path: build-arm64/externals
+          key: ffmpeg-macos-arm64-${{ steps.ffmpeg.outputs.commit }}
+      - name: Configure
+        run: >-
+          cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build the arm64 targets
+        run: cmake --build build-arm64 --target $ARM64_TARGETS
+      - name: Check that the relinker is arm64
+        run: test "$(lipo -archs build-arm64/core/relinker/relinker)" = arm64
+      - name: Run the arm64 tests
+        run: ctest --test-dir build-arm64 --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$ARM64_TESTS" --output-junit ctest.xml
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: ctest-macos-arm64
+          path: |
+            build-arm64/ctest.xml
+            build-arm64/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
   # ---------------------------------------------------------------- Mac launcher
 
   launcher:
@@ -405,7 +454,7 @@ jobs:
     # Runs every time: a failed or cancelled job must fail this check, never skip it. The outputs
     # are named only so upstream's ci-gate convention sees the gate.
     if: always() || needs.eligibility.outputs.engine
-    needs: [eligibility, engine-linux, engine-linux-tests, engine-macos, launcher, mobile-test, mobile-android, mobile-ios]
+    needs: [eligibility, engine-linux, engine-linux-tests, engine-macos, engine-macos-arm64, launcher, mobile-test, mobile-android, mobile-ios]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

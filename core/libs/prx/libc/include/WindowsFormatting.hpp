@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 #include <type_traits>
+#include "prx/libc/include/HostArguments.hpp"
 
 extern "C" std::FILE* GuestStandardOutputFile_nid_no_patch();
 extern "C" std::FILE* GuestStandardOutputForWriting_nid_no_patch();
@@ -78,6 +79,9 @@ private:
                 args.overflow_arg_area = static_cast<char*>(args.overflow_arg_area) + 8;
             }
         } else if constexpr (std::is_same_v<T, long double>) {
+#if defined(__aarch64__)
+            if (IsHostArgumentList(args)) return static_cast<long double>(NextHostArgument<double>(&args));
+#endif
             const auto aligned = (reinterpret_cast<std::uintptr_t>(args.overflow_arg_area) + 15) & ~std::uintptr_t(15);
             address = reinterpret_cast<const void*>(aligned);
             args.overflow_arg_area = reinterpret_cast<void*>(aligned + 16);

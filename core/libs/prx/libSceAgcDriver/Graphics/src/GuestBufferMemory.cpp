@@ -2165,6 +2165,7 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     const bool watchedDmaBuf = watching.dmaBuf;
     const bool dmaBufOnly = state.dmaBufSelected && sharedBacked(context, base, bytes);
     static constexpr const char* readTrapped = "read-trapped pages";
+    bool unreadable = false;
     if (!dmaBufOnly) step = readTrapped;
     if (!dmaBufOnly) GuestMemory::ImportWatched(base, bytes, [&] {
 #ifdef __APPLE__
@@ -2178,7 +2179,8 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
         GuestWriteWatch::GuestWriteWatchCloseImport_nid_postfix(reinterpret_cast<const void*>(base), static_cast<std::size_t>(bytes));
 #endif
         return step == nullptr;
-    }, watchedHostPointer);
+    }, watchedHostPointer, &unreadable);
+    if (unreadable) return failedImport();
     if (step == readTrapped) return nullptr;
     if (dmaBufOnly) {
         const bool hostFallback = GuestArena::GuestArenaSharedBackingHostFallback_nid_no_patch(static_cast<std::uintptr_t>(base), static_cast<std::size_t>(bytes));

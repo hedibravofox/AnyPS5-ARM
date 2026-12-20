@@ -2715,7 +2715,7 @@ void Rewatch(std::span<const std::pair<std::uint64_t, std::uint64_t>> ranges) {
     static_cast<void>(ranges);
 }
 
-bool ImportWatched(std::uint64_t address, std::size_t bytes, const std::function<bool()>& import, bool staysWatched, bool importMayWriteGuest) {
+bool ImportWatched(std::uint64_t address, std::size_t bytes, const std::function<bool()>& import, bool staysWatched, bool importMayWriteGuest, bool* unreadable) {
     if (bytes == 0 || bytes > std::numeric_limits<std::uint64_t>::max() - address) return import();
     if (!staysWatched) {
         constexpr std::uint64_t page = 4096;
@@ -2775,7 +2775,17 @@ bool ImportWatched(std::uint64_t address, std::size_t bytes, const std::function
         }
     }
     std::vector<std::uint64_t> hashes(static_cast<std::size_t>((stop - first) / page), 0);
-    for (const auto& [begin, end] : spans) CheckRange(reinterpret_cast<const void*>(begin), static_cast<std::size_t>(end - begin), 1, false);
+    for (const auto& [begin, end] : spans) {
+        if (unreadable == nullptr) {
+            CheckRange(reinterpret_cast<const void*>(begin), static_cast<std::size_t>(end - begin), 1, false);
+        } else if (!Accessible(reinterpret_cast<const void*>(begin), static_cast<std::size_t>(end - begin), false)) {
+            static std::atomic<std::uint64_t> refusals{0};
+            const auto refusal = refusals.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (refusal <= 20 || (refusal & (refusal - 1)) == 0) std::fprintf(stderr, "[gpu] import %llu refused: guest memory 0x%llx+0x%llx of the range 0x%llx+0x%zx is not readable\n", static_cast<unsigned long long>(refusal), static_cast<unsigned long long>(begin), static_cast<unsigned long long>(end - begin), static_cast<unsigned long long>(address), bytes);
+            *unreadable = true;
+            return false;
+        }
+    }
     std::vector<std::uint8_t> unknown(hashes.size(), 0);
     HashPages(first, spans, hashes, unknown);
     const auto failWalk = importWalkFailureForTest.load(std::memory_order_acquire);

@@ -410,7 +410,7 @@ int main(int argc, char** argv) {
         tzset_nid_postfix();
         const std::int64_t sample = 1610712000;
         GuestTm local{};
-        if (localtime_r_nid_postfix(&sample, &local) == nullptr) return 77;
+        if (GuestLocaltimeFull_nid_no_patch(&sample, &local) == nullptr) return 77;
         const std::int64_t expectedOffset = std::strcmp(zone, "America/New_York") == 0 ? -18000
             : std::strcmp(zone, "Europe/Rome") == 0 ? 3600 : std::numeric_limits<std::int64_t>::min();
         if (local.tm_gmtoff != expectedOffset) return 77;

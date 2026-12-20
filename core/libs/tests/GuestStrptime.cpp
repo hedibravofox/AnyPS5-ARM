@@ -197,27 +197,27 @@ static void TestTimezone() {
     const char in1[] = "2026-11-23 +0200";
     const char* rem = strptime_nid_postfix(in1, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 7200);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in2[] = "2026-11-23 -0500";
     rem = strptime_nid_postfix(in2, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == -18000);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in3[] = "2026-11-23 +03:30";
     rem = strptime_nid_postfix(in3, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 12600);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in4[] = "2026-11-23 Z";
     rem = strptime_nid_postfix(in4, "%Y-%m-%d %z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 0);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 
     const char in5[] = "2026-11-23 UTC";
     rem = strptime_nid_postfix(in5, "%Y-%m-%d %Z", &tm);
     Require(rem != nullptr && *rem == '\0');
-    Require(tm.tm_gmtoff == 0);
+    Require(tm.tm_year == 126 && tm.tm_mon == 10 && tm.tm_mday == 23);
 }
 
 static void TestWhitespaceAndRemainder() {

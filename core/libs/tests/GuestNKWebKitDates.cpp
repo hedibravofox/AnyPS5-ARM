@@ -1,3 +1,4 @@
+#include "prx/libc/include/GuestTime.hpp"
 #include "prx/libSceNKWebKit/libSceNKWebKit.hpp"
 #include "prx/libc/include/Api.hpp"
 
@@ -177,7 +178,7 @@ static void CurrentLocalTime() {
             continue;
         }
         GuestTm expected{};
-        Require(localtime_r_nid_postfix(&before, &expected) != nullptr);
+        Require(GuestLocaltimeFull_nid_no_patch(&before, &expected) != nullptr);
         Require(current.m_year == expected.tm_year + 1900);
         Require(current.m_month == expected.tm_mon);
         Require(current.m_yearDay == expected.tm_yday);

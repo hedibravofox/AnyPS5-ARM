@@ -16,6 +16,11 @@ extern "C" [[noreturn]] void NotImplemented_nid_no_patch(const char* funcName);
 extern "C" void SetNotImplementedObserver_nid_no_patch(void (*observer)(const char* funcName));
 extern "C" [[noreturn]] void NotImplementedAt_nid_no_patch(const char* funcName, const char* file, int line);
 #define NotImplemented_nid_no_patch(name) NotImplementedAt_nid_no_patch(name, __FILE__, __LINE__)
+#if defined(__aarch64__)
+#define APS5_X87_LONG_DOUBLE_EXPORT NotImplemented_nid_no_patch(__func__);
+#else
+#define APS5_X87_LONG_DOUBLE_EXPORT
+#endif
 extern "C" std::uint64_t NotImplementedCalls_nid_no_patch();
 extern "C" [[noreturn]] void APS5_VABI UnresolvedImport_nid_no_patch(const char* name, const char* library);
 extern "C" [[noreturn]] void GuestFault_nid_no_patch(const char* funcName);

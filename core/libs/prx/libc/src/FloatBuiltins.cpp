@@ -596,11 +596,11 @@ std::uint32_t APS5_VABI __fixunsdfsi_nid_postfix(double a) {
 
 std::uint64_t APS5_VABI __fixunsdfdi_nid_postfix(double a) { return FixUnsigned<std::uint64_t>(a); }
 Uint128 APS5_VABI __fixunsdfti_nid_postfix(double a) { return FixUnsigned<Uint128>(a); }
-std::int64_t APS5_VABI __fixxfdi_nid_postfix(long double a) { return FixExtendedSigned<std::int64_t>(a); }
-Int128 APS5_VABI __fixxfti_nid_postfix(long double a) { return FixExtendedSigned<Int128>(a); }
-std::uint32_t APS5_VABI __fixunsxfsi_nid_postfix(long double a) { return FixExtendedUnsigned<std::uint32_t>(a); }
-std::uint64_t APS5_VABI __fixunsxfdi_nid_postfix(long double a) { return FixExtendedUnsigned<std::uint64_t>(a); }
-Uint128 APS5_VABI __fixunsxfti_nid_postfix(long double a) { return FixExtendedUnsigned<Uint128>(a); }
+std::int64_t APS5_VABI __fixxfdi_nid_postfix(long double a) { APS5_X87_LONG_DOUBLE_EXPORT return FixExtendedSigned<std::int64_t>(a); }
+Int128 APS5_VABI __fixxfti_nid_postfix(long double a) { APS5_X87_LONG_DOUBLE_EXPORT return FixExtendedSigned<Int128>(a); }
+std::uint32_t APS5_VABI __fixunsxfsi_nid_postfix(long double a) { APS5_X87_LONG_DOUBLE_EXPORT return FixExtendedUnsigned<std::uint32_t>(a); }
+std::uint64_t APS5_VABI __fixunsxfdi_nid_postfix(long double a) { APS5_X87_LONG_DOUBLE_EXPORT return FixExtendedUnsigned<std::uint64_t>(a); }
+Uint128 APS5_VABI __fixunsxfti_nid_postfix(long double a) { APS5_X87_LONG_DOUBLE_EXPORT return FixExtendedUnsigned<Uint128>(a); }
 
 double APS5_VABI __floatsidf_nid_postfix(std::int32_t a) { return static_cast<double>(a); }
 double APS5_VABI __floatunsidf_nid_postfix(std::uint32_t a) { return static_cast<double>(a); }
@@ -608,16 +608,16 @@ float APS5_VABI __floatsisf_nid_postfix(std::int32_t a) { return RoundToFloat<fl
 float APS5_VABI __floatunsisf_nid_postfix(std::uint32_t a) { return RoundToFloat<float>(false, a); }
 double APS5_VABI __floatdidf_nid_postfix(std::int64_t a) { return RoundToFloat<double>(a < 0, Magnitude(a)); }
 float APS5_VABI __floatdisf_nid_postfix(std::int64_t a) { return RoundToFloat<float>(a < 0, Magnitude(a)); }
-long double APS5_VABI __floatdixf_nid_postfix(std::int64_t a) { return static_cast<long double>(a); }
+long double APS5_VABI __floatdixf_nid_postfix(std::int64_t a) { APS5_X87_LONG_DOUBLE_EXPORT return static_cast<long double>(a); }
 double APS5_VABI __floatundidf_nid_postfix(std::uint64_t a) { return RoundToFloat<double>(false, a); }
 float APS5_VABI __floatundisf_nid_postfix(std::uint64_t a) { return RoundToFloat<float>(false, a); }
-long double APS5_VABI __floatundixf_nid_postfix(std::uint64_t a) { return static_cast<long double>(a); }
+long double APS5_VABI __floatundixf_nid_postfix(std::uint64_t a) { APS5_X87_LONG_DOUBLE_EXPORT return static_cast<long double>(a); }
 double APS5_VABI __floattidf_nid_postfix(Int128 a) { return RoundToFloat<double>(a < 0, Magnitude(a)); }
 float APS5_VABI __floattisf_nid_postfix(Int128 a) { return RoundToFloat<float>(a < 0, Magnitude(a)); }
-long double APS5_VABI __floattixf_nid_postfix(Int128 a) { return RoundToExtended(a < 0, Magnitude(a)); }
+long double APS5_VABI __floattixf_nid_postfix(Int128 a) { APS5_X87_LONG_DOUBLE_EXPORT return RoundToExtended(a < 0, Magnitude(a)); }
 double APS5_VABI __floatuntidf_nid_postfix(Uint128 a) { return RoundToFloat<double>(false, a); }
 float APS5_VABI __floatuntisf_nid_postfix(Uint128 a) { return RoundToFloat<float>(false, a); }
-long double APS5_VABI __floatuntixf_nid_postfix(Uint128 a) { return RoundToExtended(false, a); }
+long double APS5_VABI __floatuntixf_nid_postfix(Uint128 a) { APS5_X87_LONG_DOUBLE_EXPORT return RoundToExtended(false, a); }
 
 __complex__ float APS5_VABI __mulsc3_nid_postfix(float a, float b, float c, float d) {
     float real, imaginary;
@@ -631,7 +631,7 @@ __complex__ double APS5_VABI __muldc3_nid_postfix(double a, double b, double c, 
     return MakeComplex(real, imaginary);
 }
 
-__complex__ long double APS5_VABI __mulxc3_nid_postfix(long double a, long double b, long double c, long double d) {
+__complex__ long double APS5_VABI __mulxc3_nid_postfix(long double a, long double b, long double c, long double d) { APS5_X87_LONG_DOUBLE_EXPORT
     long double real, imaginary;
     MultiplyComplex<long double, false>(a, b, c, d, real, imaginary);
     return MakeComplex(real, imaginary);
@@ -649,13 +649,13 @@ __complex__ double APS5_VABI __divdc3_nid_postfix(double a, double b, double c, 
     return MakeComplex(real, imaginary);
 }
 
-__complex__ long double APS5_VABI __divxc3_nid_postfix(long double a, long double b, long double c, long double d) {
+__complex__ long double APS5_VABI __divxc3_nid_postfix(long double a, long double b, long double c, long double d) { APS5_X87_LONG_DOUBLE_EXPORT
     long double real, imaginary;
     DivideComplex<long double, false>(a, b, c, d, real, imaginary);
     return MakeComplex(real, imaginary);
 }
 
-long double APS5_VABI __powixf2_nid_postfix(long double base, int exponent) {
+long double APS5_VABI __powixf2_nid_postfix(long double base, int exponent) { APS5_X87_LONG_DOUBLE_EXPORT
     const bool reciprocal = exponent < 0;
     long double result = (exponent & 1) != 0 ? base : 1.0L;
     for (exponent /= 2; exponent != 0; exponent /= 2) {
@@ -667,15 +667,15 @@ long double APS5_VABI __powixf2_nid_postfix(long double base, int exponent) {
 
 double APS5_VABI creal_nid_postfix(__complex__ double z) { return __real__ z; }
 float APS5_VABI crealf_nid_postfix(__complex__ float z) { return __real__ z; }
-long double APS5_VABI creall_nid_postfix(__complex__ long double z) { return __real__ z; }
+long double APS5_VABI creall_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT return __real__ z; }
 
 double APS5_VABI cimag_nid_postfix(__complex__ double z) { return __imag__ z; }
 float APS5_VABI cimagf_nid_postfix(__complex__ float z) { return __imag__ z; }
-long double APS5_VABI cimagl_nid_postfix(__complex__ long double z) { return __imag__ z; }
+long double APS5_VABI cimagl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT return __imag__ z; }
 
 __complex__ double APS5_VABI conj_nid_postfix(__complex__ double z) { return MakeComplex(__real__ z, -__imag__ z); }
 __complex__ float APS5_VABI conjf_nid_postfix(__complex__ float z) { return MakeComplex(__real__ z, -__imag__ z); }
-__complex__ long double APS5_VABI conjl_nid_postfix(__complex__ long double z) { return MakeComplex(__real__ z, -__imag__ z); }
+__complex__ long double APS5_VABI conjl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT return MakeComplex(__real__ z, -__imag__ z); }
 
 __complex__ double APS5_VABI cproj_nid_postfix(__complex__ double z) {
     if (std::isinf(__real__ z) || std::isinf(__imag__ z)) {
@@ -691,7 +691,7 @@ __complex__ float APS5_VABI cprojf_nid_postfix(__complex__ float z) {
     return z;
 }
 
-__complex__ long double APS5_VABI cprojl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI cprojl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     if (std::isinf(__real__ z) || std::isinf(__imag__ z)) {
         return MakeComplex(std::numeric_limits<long double>::infinity(), std::copysign(0.0L, __imag__ z));
     }
@@ -700,11 +700,11 @@ __complex__ long double APS5_VABI cprojl_nid_postfix(__complex__ long double z) 
 
 double APS5_VABI carg_nid_postfix(__complex__ double z) { return atan2_nid_postfix(__imag__ z, __real__ z); }
 float APS5_VABI cargf_nid_postfix(__complex__ float z) { return atan2f_nid_postfix(__imag__ z, __real__ z); }
-long double APS5_VABI cargl_nid_postfix(__complex__ long double z) { return atan2l_nid_postfix(__imag__ z, __real__ z); }
+long double APS5_VABI cargl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT return atan2l_nid_postfix(__imag__ z, __real__ z); }
 
 double APS5_VABI cabs_nid_postfix(__complex__ double z) { return hypot_nid_postfix(__real__ z, __imag__ z); }
 float APS5_VABI cabsf_nid_postfix(__complex__ float z) { return hypotf_nid_postfix(__real__ z, __imag__ z); }
-long double APS5_VABI cabsl_nid_postfix(__complex__ long double z) { return hypotl_nid_postfix(__real__ z, __imag__ z); }
+long double APS5_VABI cabsl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT return hypotl_nid_postfix(__real__ z, __imag__ z); }
 
 __complex__ double APS5_VABI cacos_nid_postfix(__complex__ double z) {
     const auto result = std::acos(std::complex<double>(__real__ z, __imag__ z));
@@ -942,57 +942,57 @@ __complex__ float APS5_VABI cpowf_nid_postfix(__complex__ float x, __complex__ f
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI cacosl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI cacosl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::acos(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI cacoshl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI cacoshl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::acosh(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI casinl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI casinl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::asin(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI casinhl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI casinhl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::asinh(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI ccosl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI ccosl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::cos(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI ccoshl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI ccoshl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::cosh(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI cexpl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI cexpl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::exp(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI csinl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI csinl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::sin(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI csinhl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI csinhl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::sinh(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI csqrtl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI csqrtl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::sqrt(std::complex<long double>(__real__ z, __imag__ z));
     return MakeComplex(result.real(), result.imag());
 }
 
-__complex__ long double APS5_VABI cpowl_nid_postfix(__complex__ long double x, __complex__ long double y) {
+__complex__ long double APS5_VABI cpowl_nid_postfix(__complex__ long double x, __complex__ long double y) { APS5_X87_LONG_DOUBLE_EXPORT
     const auto result = std::pow(std::complex<long double>(__real__ x, __imag__ x), std::complex<long double>(__real__ y, __imag__ y));
     return MakeComplex(result.real(), result.imag());
 }

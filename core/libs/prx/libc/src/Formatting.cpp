@@ -286,10 +286,19 @@ HexPrefix CheckHexPrefix(const char* field, unsigned long width, bool floating) 
 
 bool DecimalOutOfRange(const std::string& field) {
     if (field.find_first_of("xX") != std::string::npos) return false;
+#if defined(__aarch64__)
+    constexpr std::size_t X87DecimalExponent = 4932;
+    if (field.find_first_of("eE") == std::string::npos && field.size() < X87DecimalExponent) return false;
+    errno = 0;
+    const double inDoubleRange = std::strtod(field.c_str(), nullptr);
+    if (errno == ERANGE && (std::isinf(inDoubleRange) || inDoubleRange == 0.0)) NotImplemented_nid_no_patch(__func__);
+    return false;
+#else
     if (field.find_first_of("eE") == std::string::npos && field.size() < static_cast<std::size_t>(std::numeric_limits<long double>::max_exponent10)) return false;
     errno = 0;
     const long double value = std::strtold(field.c_str(), nullptr);
     return errno == ERANGE && (std::isinf(value) || value == 0.0L);
+#endif
 }
 
 template <typename T>
@@ -688,6 +697,9 @@ int ScanSource(TSource source, const char* format, bool secure, NextPointer next
         directive += specifier;
         directive += "%n";
         const bool floating = std::strchr("aAeEfFgG", conversion) != nullptr;
+#if defined(__aarch64__)
+        if (floating && !suppress && length == "L") NotImplemented_nid_no_patch(__func__);
+#endif
         if constexpr (TSource::Contiguous) if (floating || std::strchr("xXip", conversion) != nullptr) {
             const HexPrefix prefix = CheckHexPrefix(source.Remaining(), width, floating);
             if (prefix == HexPrefix::InputFailure) return finish(converted ? assigned : EOF);

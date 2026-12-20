@@ -45,7 +45,7 @@ __complex__ long double Make(long double real, long double imaginary) {
 
 extern "C" {
 
-__complex__ long double APS5_VABI ctanhl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI ctanhl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const long double x = __real__ z;
     const long double y = __imag__ z;
     if (std::isnan(x)) return Make((x + 0) * (y + 0), y == 0 ? y : (x + 0) * (y + 0));
@@ -63,7 +63,7 @@ __complex__ long double APS5_VABI ctanhl_nid_postfix(__complex__ long double z) 
     return Make(beta * rho * s / denominator, t / denominator);
 }
 
-__complex__ long double APS5_VABI ctanl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI ctanl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const __complex__ long double result = ctanhl_nid_postfix(Make(__imag__ z, __real__ z));
     return Make(__imag__ result, __real__ result);
 }

@@ -382,6 +382,7 @@ static void CheckZoneRace() {
     const std::int64_t moment = 172800;
     std::atomic<bool> stop{false};
     std::atomic<int> torn{0};
+    Require(setenv_nid_postfix("TZ", "UTC+3", 1) == 0, "Could not set the guest time zone");
     std::thread flipper([&] {
         for (bool west = false; !stop.load(); west = !west) {
             setenv_nid_postfix("TZ", west ? "UTC-5" : "UTC+3", 1);

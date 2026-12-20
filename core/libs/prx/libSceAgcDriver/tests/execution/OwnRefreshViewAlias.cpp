@@ -192,12 +192,7 @@ void RunBorrowedSource(AgcDriver::VulkanDevice& device, const AgcDriver::Graphic
     const auto held = std::make_shared<ShaderResources>(context, shader);
     Require(held->SampledTextures().size() == 1, "the R32 float set over the pending R32 uint image holds no single texture");
     const auto view = held->SampledTextures().front();
-    if (view->SharedStorageSource() != pending) {
-        std::puts("borrowed source check skipped, the R32 float lookup does not view the pending R32 uint image");
-        StorageTexture::FlushPending(surface, bytes, nullptr, "test");
-        device.WaitIdle();
-        return;
-    }
+    Require(view->SharedStorageSource() == pending, "the R32 float lookup does not view the pending R32 uint image, so the borrowed source check proves nothing");
     std::memset(buffers.Data() + 4096u, 0xff, Threads * 16u);
     device.Dispatch(program, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(SampleCode.data()));
     device.WaitIdle();

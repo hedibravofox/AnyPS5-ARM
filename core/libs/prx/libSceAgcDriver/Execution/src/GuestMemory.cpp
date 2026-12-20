@@ -929,6 +929,7 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
     pages.initialize();
     const auto end = address + bytes;
     auto cursor = address;
+    [[maybe_unused]] unsigned kernelAsked = 0;
     while (cursor < end) {
         if (const auto* span = pages.spanOf(cursor)) {
             const auto value = span->load(cursor);
@@ -1015,15 +1016,17 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
         bool readable = (info.protection & VM_PROT_READ) != 0;
         if (!readable && (info.max_protection & VM_PROT_READ) != 0) {
             std::uintptr_t watchedEnd = next;
-            const int stored = GuestWriteWatch::GuestWriteWatchProtection_nid_postfix(cursor, next, &watchedEnd);
+            const int stored = GuestWriteWatch::GuestWriteWatchReadTrappedProtection_nid_no_patch(cursor, next, &watchedEnd);
             if (watchedEnd > cursor) next = std::min(next, watchedEnd);
             readable = stored >= 0 && (stored & PROT_READ) != 0;
+            if (!readable && ++kernelAsked <= 3) continue;
         }
         const bool hostWritable = (info.protection & VM_PROT_WRITE) != 0;
         // A range the write watch protects is writable when the guest's own protection allows writes.
         const bool writable = readable && (hostWritable || watchWritableOver(cursor, next));
         if (!emit(PageRun{cursor, next, readable, writable})) return true;
         cursor = next;
+        kernelAsked = 0;
 #else
         const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
         const auto access = pages.accessSerial.load(std::memory_order_acquire);

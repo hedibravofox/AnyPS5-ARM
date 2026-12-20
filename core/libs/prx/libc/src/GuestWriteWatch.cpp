@@ -1621,6 +1621,23 @@ public:
         return -1;
     }
 
+    int ReadTrappedProtection(std::uintptr_t address, std::uintptr_t limit, std::uintptr_t* runEnd) {
+        const auto page = pageStart(address);
+        const Lock lock(_lock, SiteProtection);
+        auto it = _ranges.upper_bound(page);
+        if (_available && it != _ranges.begin() && page < std::prev(it)->second.end) {
+            --it;
+            const auto& pages = it->second.pages;
+            const std::uint8_t state = pages[(page - it->first) / _page] & (ProtectionMask | ReadTrapped);
+            auto end = page + _page;
+            while (end < it->second.end && end < limit && (pages[(end - it->first) / _page] & (ProtectionMask | ReadTrapped)) == state) end += _page;
+            *runEnd = std::min(end, limit);
+            return (state & ReadTrapped) != 0 ? state & ProtectionMask : -1;
+        }
+        *runEnd = it != _ranges.end() ? std::min(it->first, limit) : limit;
+        return -1;
+    }
+
     bool SetReadTrapResolver(void (*resolver)(std::uintptr_t, std::uintptr_t)) {
         if (!_available || resolver == nullptr) return false;
         std::call_once(_resolverStarted, [this] { startResolver(); });
@@ -2745,6 +2762,16 @@ int GuestWriteWatchProtect_nid_postfix(void* pointer, std::size_t bytes, int pro
     static_cast<void>(bytes);
     static_cast<void>(protection);
     return ENOSYS;
+#endif
+}
+
+int GuestWriteWatchReadTrappedProtection_nid_no_patch(std::uintptr_t address, std::uintptr_t limit, std::uintptr_t* runEnd) {
+#if defined(__APPLE__)
+    return Watch::Get().ReadTrappedProtection(address, limit, runEnd);
+#else
+    static_cast<void>(address);
+    *runEnd = limit;
+    return -1;
 #endif
 }
 

@@ -1797,6 +1797,43 @@ void CheckHolderStoreWhileResolverWaits() {
 #endif
 }
 
+void CheckRegistryChangeOverReadTrap() {
+#ifdef __APPLE__
+    const auto page = static_cast<std::uint64_t>(getpagesize());
+    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(3 * Block));
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    static std::atomic<int> resolved{0};
+    if (!GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix([](std::uintptr_t begin, std::uintptr_t end) {
+            static_cast<void>(GuestAllocations::GuestAllocationsLookup_nid_postfix(begin, false));
+            GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(begin, end - begin);
+            resolved.fetch_add(1);
+        })) {
+        std::cout << "registry change over a read trap without a read trap resolver skipped\n";
+        return;
+    }
+    std::memset(memory, 0x11, 3 * Block);
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(memory, 3 * Block, true, true, true);
+    }
+    const auto trapped = base + Block;
+    Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "the watched page could not be read-trapped");
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.RequireUnpinned(reinterpret_cast<const void*>(trapped), page);
+        Require(resolved.load() != 0, "the registry change went on with the read trap still set");
+        Require(!GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "a read trap could be set over the range while the registry change was open");
+        Require(GuestWriteWatch::GuestWriteWatchProtect_nid_postfix(reinterpret_cast<void*>(trapped), page, PROT_READ) == 0, "the protection of the range could not be changed");
+        Require(GuestWriteWatch::GuestWriteWatchProtect_nid_postfix(reinterpret_cast<void*>(trapped), page, PROT_READ | PROT_WRITE) == 0, "the protection of the range could not be changed back");
+    }
+    Require(memory[Block] == 0x11, "the page lost its bytes");
+    Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "the page could not be read-trapped again after the registry change");
+    GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(trapped, page);
+#else
+    std::cout << "registry change over a read trap skipped, no read traps on this host\n";
+#endif
+}
+
 int main(int argc, char** argv) {
     try {
         if (!WriteWatched()) {
@@ -1841,6 +1878,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--holder-store-resolver-waits") {
             CheckHolderStoreWhileResolverWaits();
             std::cout << "holder store while the resolver waits test passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--registry-change-over-read-trap") {
+            CheckRegistryChangeOverReadTrap();
+            std::cout << "registry change over a read trap test passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--mark-order") {

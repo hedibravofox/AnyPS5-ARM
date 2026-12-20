@@ -65,7 +65,7 @@ What main builds and runs:
 - The engine is x86-64 and runs under Rosetta 2. The full build refuses any other architecture on macOS.
 - Graphics go through MoltenVK unless `ANYPS5_GPU_BACKEND=metal` is set.
 - The build targets macOS 14 or later; the Metal driver needs macOS 15.
-- On every pull request that changes the engine, automatic checks build it and run its tests on GitHub's Mac runners under Rosetta, and on Linux. The Linux checks stay until the Mac checks replace them.
+- On every pull request that changes the engine, automatic checks build it and run its tests on GitHub's Mac runners under Rosetta. The graphics tests run there on the runner's Metal device, with the Metal driver. Nothing is built or tested on Linux any more.
 
 In development, not on main:
 - Native arm64 translation of the game's code (`native-arm64` branch and open pull requests).

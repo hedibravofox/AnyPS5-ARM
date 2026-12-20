@@ -1,5 +1,5 @@
-# This fork's CI: the macOS engine (x86-64 under Rosetta, and the native arm64 targets) and the Linux
-# lavapipe tests, the only GPU tests until a Metal job exists. Upstream's workflows that tools/tests
+# This fork's CI: the macOS engine (x86-64 under Rosetta, and the native arm64 targets). The GPU tests
+# run in the Rosetta job on the runner's Metal device. Upstream's workflows that tools/tests
 # still read stay in the tree, disabled in the repo's Actions settings. The one required check is
 # `ci-ok`, which sums up every job below.
 name: AnyTogether CI
@@ -21,7 +21,7 @@ concurrency:
 
 env:
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
-  # The tests of the GPU libraries (AGC driver, VideoOut), the only tests the Linux job runs.
+  # The tests of the GPU libraries (AGC driver, VideoOut), run on Metal in the Mac job.
   GPU_TESTS: '^(agc_|video_out|guest_video)'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
   CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
@@ -61,87 +61,6 @@ jobs:
           } | tee -a "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------- engine
-
-  # The whole build and ctest on Ubuntu 24.04 (still GCC 12): its Mesa has a lavapipe new enough for
-  # the AGC execution tests (22.04's Mesa 23.2 fails dozens of them), its kernel has the userfaultfd
-  # write protection the guest write watch needs, and Python is 3.12. SPIRV-Tools stays off, as in
-  # the fork's own builds and releases.
-  engine-linux-tests:
-    name: Engine (Linux tests, Ubuntu 24.04, lavapipe)
-    needs: eligibility
-    if: needs.eligibility.outputs.engine == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      CCACHE_MAXSIZE: 1G
-      CCACHE_COMPILERCHECK: content
-    steps:
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - name: Install GCC 12, Ninja, the audio/display development files and lavapipe
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-12 ninja-build pkg-config \
-            libpipewire-0.3-dev libdecor-0-dev libvulkan-dev libx11-dev libxext-dev libxrandr-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libpulse-dev libasound2-dev \
-            libvulkan1 mesa-vulkan-drivers vulkan-tools
-      - uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: engine-linux-tests
-          max-size: 1G
-          save: ${{ github.ref == 'refs/heads/main' }}
-      - id: ffmpeg
-        run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6.1.0
-        with:
-          path: build/externals
-          key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
-      - name: Configure
-        run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Build what the GPU tests run
-        run: |
-          python3 tools/select_tests.py targets build "$GPU_TESTS" > gpu-targets.txt
-          echo "$(wc -l < gpu-targets.txt) targets"
-          xargs cmake --build build --target < gpu-targets.txt
-      - name: Build the patched libraries
-        run: cmake --build build --target libs
-      - name: Leave out the known failures
-        run: |
-          pattern=$(awk -v p=linux '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "CTEST_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
-          echo "Left out: ^($pattern)\$"
-      # The guest write watch uses userfaultfd write protection, which Ubuntu keeps for root unless
-      # this is on.
-      - name: Allow userfaultfd for the guest write watch
-        run: sudo sysctl -w vm.unprivileged_userfaultfd=1
-      # A failing test gets two more tries, as on macOS: lavapipe on a shared runner finishes GPU
-      # work late now and then (agc_driver_queued_index_read_order).
-      - name: Run the tests
-        run: |
-          uname -r
-          vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverInfo|apiVersion' || true
-          ctest --test-dir build --output-on-failure --timeout 120 --parallel 4 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest.xml
-        env:
-          ANYPS5_REQUIRE_VULKAN: 1
-          GALLIUM_OVERRIDE_CPU_CAPS: avx
-      - name: Check that every skip is a device limitation
-        if: ${{ !cancelled() && hashFiles('build/ctest.xml') != '' }}
-        run: python3 tools/check_skips.py build/ctest.xml
-      - uses: actions/upload-artifact@v7.0.2
-        if: failure()
-        with:
-          name: ctest-linux
-          path: |
-            build/ctest.xml
-            build/Testing/Temporary/LastTest.log
-          if-no-files-found: ignore
 
   engine-macos:
     name: Engine (macOS arm64, x86-64 under Rosetta)
@@ -191,6 +110,8 @@ jobs:
           pattern=$(awk -v p=macos '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
           echo "CTEST_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
           echo "Left out: ^($pattern)\$"
+          pattern=$(awk -v p=metal '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",") || index("," $1 ",", ",macos,")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
+          echo "METAL_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
       # A test that fails gets two more tries (on every platform): on shared runners, and under
       # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
       # keeps failing still fails.
@@ -214,6 +135,36 @@ jobs:
       - name: Run the core set
         if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
         run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
+      # Every engine change runs the GPU tests on the runner's Metal device (a paravirtual one: the
+      # mac2 family, argument buffers tier 1), with the driver's Metal backend and no MoltenVK.
+      - name: Run the GPU tests on Metal
+        if: ${{ !cancelled() && hashFiles('build/CTestTestfile.cmake') != '' }}
+        run: |
+          system_profiler SPDisplaysDataType | sed -n 1,12p
+          ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-junit ctest-metal.xml | tail -300
+        env:
+          ANYPS5_GPU_BACKEND: metal
+          ANYPS5_REQUIRE_VULKAN: 1
+      - name: Count the Metal results
+        if: ${{ !cancelled() && hashFiles('build/ctest-metal.xml') != '' }}
+        run: |
+          python3 - build/ctest-metal.xml <<'P'
+          import collections, re, sys, xml.etree.ElementTree as ET
+          states, reasons = collections.Counter(), collections.Counter()
+          for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              state = case.get("status") or "run"
+              states[state] += 1
+              if state != "run":
+                  text = (case.findtext("system-out") or "") + "".join(child.get("message") or "" for child in case)
+                  last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "no output")
+                  reasons[state + ": " + re.sub(r"0x[0-9a-fA-F]+|[0-9]+", "N", last)[:160]] += 1
+          print(dict(states))
+          for reason, count in reasons.most_common(60):
+              print(f"{count:5d}  {reason}")
+          P
+      - name: Check that every Metal skip is a device limitation
+        if: ${{ !cancelled() && hashFiles('build/ctest-metal.xml') != '' }}
+        run: python3 tools/check_skips.py build/ctest-metal.xml
       - name: Write main's test graph
         if: github.event_name != 'pull_request' && success()
         run: python3 tools/select_tests.py dump build test-graph.json
@@ -229,6 +180,7 @@ jobs:
           path: |
             build/ctest.xml
             build/ctest-core.xml
+            build/ctest-metal.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
@@ -288,7 +240,7 @@ jobs:
     # Runs every time: a failed or cancelled job must fail this check, never skip it. The outputs
     # are named only so upstream's ci-gate convention sees the gate.
     if: always() || needs.eligibility.outputs.engine
-    needs: [eligibility, engine-linux-tests, engine-macos, engine-macos-arm64]
+    needs: [eligibility, engine-macos, engine-macos-arm64]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

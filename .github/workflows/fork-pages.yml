@@ -1,0 +1,44 @@
+name: Fork pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * *'
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  pages:
+    if: ${{ github.event.repository.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Count the engine's and the fork's progress
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          site="$RUNNER_TEMP/site"
+          python3 tools/progress.py "$site"
+          python3 tools/fork_progress.py --open-prs-of "$GITHUB_REPOSITORY" "$site"
+          printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=fork-progress.html"><a href="fork-progress.html">Fork progress</a>\n' > "$site/index.html"
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: ${{ runner.temp }}/site
+      - id: deployment
+        uses: actions/deploy-pages@v5.0.1

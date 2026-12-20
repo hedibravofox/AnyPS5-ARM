@@ -744,14 +744,9 @@ void remappedEpochTests(Context context) {
         auto* memory = reinterpret_cast<std::uint8_t*>(address);
         GuestAllocations::Mutation mutation;
         mutation.Remove(memory);
-#ifdef _WIN32
-        GuestArena::GuestArenaReset_nid_postfix(memory, SurfaceBytes);
-        GuestArena::GuestArenaCommit_nid_postfix(memory, SurfaceBytes, PAGE_READWRITE, SurfaceBytes);
-#else
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(memory, SurfaceBytes);
         Require(mmap(memory, SurfaceBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot map fresh pages over the surface");
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(memory, SurfaceBytes);
-#endif
         mutation.Add(memory, SurfaceBytes, true, true, true);
     };
     const auto exitInputs = [] { return std::array<std::uint64_t, 8>{AgcDriver::GuestMemory::CollectEpoch(), AgcDriver::GuestMemory::ProofSerial(), StorageTexture::PendingSerial(), ShaderResources::TextureReleases(), AgcDriver::GuestMemory::UnwatchSerial(), HostImportSetGeneration(), RetiredImportSerial(), DepthSurfacesSerial()}; };
@@ -805,66 +800,6 @@ void remappedEpochTests(Context context) {
             ClearCachedTextures(context.device);
         }
     }
-#ifdef _WIN32
-    for (const bool sampled : {true, false}) {
-        const char* kind = sampled ? "sampled" : "storage";
-        ClearHostImports(context.device);
-        auto* memory = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(SurfaceBytes, 65536));
-        Require(memory != nullptr, "cannot reserve the section-backed surface");
-        struct Views {
-            std::uint8_t* memory;
-            std::array<HANDLE, 2> sections{};
-            bool registered = false;
-            ~Views() {
-                if (registered) GuestAllocations::Mutation().Remove(memory);
-                GuestArena::GuestArenaReset_nid_postfix(memory, SurfaceBytes);
-                GuestArena::GuestArenaRelease_nid_postfix(memory, SurfaceBytes);
-                for (auto* section : sections) {
-                    if (section == nullptr) continue;
-                    GuestArena::GuestArenaForgetSection_nid_postfix(section);
-                    CloseHandle(section);
-                }
-            }
-        } views{memory};
-        for (auto& section : views.sections) section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, static_cast<DWORD>(SurfaceBytes), nullptr);
-        Require(views.sections[0] != nullptr && views.sections[1] != nullptr, "cannot create the surface's section backings");
-        auto* fill = MapViewOfFile(views.sections[1], FILE_MAP_WRITE, 0, 0, SurfaceBytes);
-        Require(fill != nullptr, "cannot fill the replacement section");
-        std::memset(fill, 0x33, SurfaceBytes);
-        UnmapViewOfFile(fill);
-        GuestArena::GuestArenaMap_nid_postfix(memory, SurfaceBytes, views.sections[0], 0, PAGE_READWRITE);
-        std::memset(memory, 0x5a, SurfaceBytes);
-        GuestAllocations::Mutation().Add(memory, SurfaceBytes, true, true, true);
-        views.registered = true;
-        const auto address = reinterpret_cast<std::uint64_t>(memory);
-        AgcDriver::GuestMemory::CollectWritesUncached(address, SurfaceBytes);
-        AgcDriver::GuestMemory::BumpCollectEpoch();
-        const auto program = ImageProgramAt(address, sampled);
-        const CompiledShader shader{ShaderRecompiler::ShaderStage::Compute, &program, 0};
-        auto resources = std::make_shared<ShaderResources>(context, shader);
-        const bool settled = resources->Reusable() && settle(*resources, shader);
-        const auto before = exitInputs();
-        {
-            GuestAllocations::Mutation mutation;
-            mutation.Remove(memory);
-            GuestArena::GuestArenaReset_nid_postfix(memory, SurfaceBytes);
-            GuestArena::GuestArenaMap_nid_postfix(memory, SurfaceBytes, views.sections[1], 0, PAGE_READWRITE);
-            mutation.Add(memory, SurfaceBytes, true, true, true);
-        }
-        const auto moved = movedInputs(before);
-        bool exitProved = false;
-        const bool exited = settled && reused(*resources, shader, exitProved);
-        AgcDriver::GuestMemory::BreakProofs();
-        const bool fullProved = resources->Revalidate(shader);
-        std::printf("remapped allocation (section view replaced): a %s template %s, exit inputs moved: %s; the next proof %s the exit and %s; the full proof %s\n", kind, settled ? "on the exit" : "never on the exit", moved.empty() ? "none" : moved.c_str(), exited ? "took" : "did not take", exitProved ? "proved current" : "refused", fullProved ? "proved current" : "refused");
-        Require(settled, std::string("an unchanged section-backed ") + kind + " template in the same collect epoch never took the epoch exit");
-        Require(!exitProved || fullProved, std::string("a ") + kind + " template proved current through the epoch exit over a section view replaced under its image, which the full proof refuses");
-        Require(!exited, std::string("a ") + kind + " template took the epoch exit over a section view replaced under its image");
-        Require(!sampled || !fullProved, "the full proof kept a sampled image over a replaced section view, so the case tests nothing");
-        resources.reset();
-        ClearCachedTextures(context.device);
-    }
-#endif
     AgcDriver::GuestMemory::BumpCollectEpoch();
     const auto program = ImageProgramAt(surface.Address(), true);
     const CompiledShader shader{ShaderRecompiler::ShaderStage::Compute, &program, 0};
@@ -1137,9 +1072,7 @@ void epochVerifyWorkTests(Context context) {
     } release{resources, context.device};
     Require(resources->Reusable() && resources->StorageImages().size() == 1, "the storage image template is not reusable");
     const bool tracked = AgcDriver::GuestMemory::Watched(address, SurfaceBytes);
-#ifndef _WIN32
     Require(tracked, "the storage image's host import left its memory unwatched under APS5_WRITE_WATCH_IMPORTS=watch");
-#endif
     ShaderResources::ProofReport report{};
     Require(resources->Revalidate(shader, &report), "the storage image template did not prove current through the full proof");
     bool settled = false;

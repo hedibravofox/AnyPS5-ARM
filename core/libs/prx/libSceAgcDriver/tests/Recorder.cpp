@@ -3558,11 +3558,7 @@ bool stagedEpochReuseTests(const Device& device, Recorder& recorder) {
     recorder.Sync();
     constexpr std::size_t bytes = 4u << 20u;
     constexpr std::size_t elementBytes = 1u << 20u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the staged epoch reuse block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);
@@ -3674,11 +3670,7 @@ bool importedEpochReuseTests(const Device& device, Recorder& recorder) {
     recorder.Sync();
     constexpr std::size_t bytes = 4u << 20u;
     constexpr std::size_t elementBytes = 1u << 20u;
-#ifdef _WIN32
-    void* block = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
     void* block = std::aligned_alloc(65536, bytes);
-#endif
     Require(block != nullptr, "cannot allocate the imported epoch reuse block");
     std::memset(block, 0, bytes);
     const auto address = reinterpret_cast<std::uint64_t>(block);

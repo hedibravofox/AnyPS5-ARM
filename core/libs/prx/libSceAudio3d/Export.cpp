@@ -21,6 +21,7 @@
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libkernel_sys/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 
 namespace {
 
@@ -287,11 +288,10 @@ int DrainAssociatedAudioOuts() {
 }
 
 void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t port_id, std::uint32_t object_id, int result, const char* function, const char* argument_types, ...) {
-    std::va_list arguments;
-    va_start(arguments, argument_types);
-    static_assert(sizeof(arguments) == sizeof(Audio3dReportArguments));
+    APS5_VA_BEGIN(argument_types);
+    static_assert(sizeof(args) == sizeof(Audio3dReportArguments));
     Audio3dReport report{sizeof(Audio3dReport), port_id, object_id, type, result, function, argument_types, {}};
-    std::memcpy(&report.arguments, arguments, sizeof(report.arguments));
+    std::memcpy(&report.arguments, args, sizeof(report.arguments));
     Audio3dReportSlot slots[AUDIO3D_REPORT_SLOTS];
     {
         std::lock_guard lock(g_report_mutex);
@@ -300,7 +300,7 @@ void APS5_VABI DispatchReport_nid_no_patch(std::uint32_t type, std::uint32_t por
     for (const Audio3dReportSlot& slot : slots) {
         if (slot.handler != nullptr) slot.handler(&report, slot.user_data);
     }
-    va_end(arguments);
+    APS5_VA_END();
 }
 
 template <typename T>

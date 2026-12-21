@@ -12,8 +12,11 @@ namespace AgcDriver::Metal {
 ArgumentSlices ArgumentSliceMode() {
     static const ArgumentSlices mode = [] {
         const char* value = std::getenv("APS5_METAL_ARGUMENT_SLICES");
-        if (value == nullptr || !VulkanOnMetalSelected()) return ArgumentSlices::Off;
-        return std::string_view(value) == "verify" ? ArgumentSlices::Verify : ArgumentSlices::On;
+        if (!VulkanOnMetalSelected()) return ArgumentSlices::Off;
+        if (value == nullptr) return ArgumentSlices::On;
+        const std::string_view text(value);
+        if (text == "verify") return ArgumentSlices::Verify;
+        return text == "0" || text == "off" ? ArgumentSlices::Off : ArgumentSlices::On;
     }();
     return mode;
 }

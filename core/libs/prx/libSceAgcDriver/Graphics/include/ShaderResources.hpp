@@ -311,6 +311,7 @@ public:
         DescriptorCache::SetAllocation allocation;
         std::array<Metal::ArgumentSlice, 2> slices;
         std::vector<Snapshot> snapshots;
+        bool MainBound() const { return allocation.set != VK_NULL_HANDLE || static_cast<bool>(slices[0]); }
         ~DrawBindings();
     };
     struct MovedBuffer {

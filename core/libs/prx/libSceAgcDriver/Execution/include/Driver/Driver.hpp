@@ -149,6 +149,7 @@ public:
     static void SetDispatchItemHook(void (*hook)(std::span<const Graphics::GuestMemorySnapshot>));
 
 private:
+    std::once_flag firstFlip;
     class RecaptureScope {
     public:
         RecaptureScope();
@@ -182,6 +183,7 @@ private:
     bool submissionPaced() const;
     void noteAwaitingTitle(std::uint32_t queue, std::uint64_t awaited);
     void releaseFlipHold();
+    void awaitJournalBeforeFirstFlip();
     void beginFlipReady(std::uint32_t handle);
     void endFlipReady(std::uint32_t handle);
     void finishFlipWork(const std::shared_ptr<FlipWork>& work, std::uint64_t workSerial);

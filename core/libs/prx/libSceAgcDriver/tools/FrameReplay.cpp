@@ -73,6 +73,7 @@ struct Options {
     std::vector<Dump> dumps;
     std::filesystem::path frames;
     bool pace = true;
+    bool journalWait = true;
     bool strict = false;
     bool verifyReset = false;
     ResetFault resetFault = ResetFault::None;
@@ -1262,6 +1263,7 @@ int usage() {
                          "  --submits <n>       replays nothing; lists the first n submissions and flips of the captured frames with\n"
                          "                      their queue and serials, the packets of each and the fields of its waits and releases\n"
                          "  --dump              writes guest memory to a file after the replay (hexadecimal or decimal)\n"
+                         "  --no-journal-wait   starts the first frame without waiting for the pipeline journal's prebuild\n"
                          "  --frames <dir>      writes each recorded and replayed display buffer as reference-<n>.bmp and replay-<n>.bmp,\n"
                          "                      as opaque previews; pixels_identical and max_channel_diff compare all four bytes\n"
                          "                      of each pixel, alpha included\n");
@@ -1610,7 +1612,7 @@ int run(const Options& options) {
     const auto frameStart = std::find_if(calls.begin(), calls.end(), [](const FrameCall& call) { return call.kind == FrameCallKind::FrameStart; });
     for (auto call = calls.begin(); call != frameStart; ++call) replay.execute(*call);
     const auto journalStart = Clock::now();
-    AgcDriverWaitForPipelineJournal_nid_postfix();
+    if (options.journalWait) AgcDriverWaitForPipelineJournal_nid_postfix();
     const auto journalSeconds = std::chrono::duration<double>(Clock::now() - journalStart).count();
     std::set<std::uint32_t> initialOutputs;
     for (const auto& [handle, output] : replay.outputs) initialOutputs.insert(handle);
@@ -1740,6 +1742,7 @@ int main(int argc, char** argv) {
         else if (argument == "--cold-pipelines") options.coldPipelines = true;
         else if (argument == "--dump" && index + 1 < count) options.dumps.push_back(parseDump(paths[++index]));
         else if (argument == "--frames" && index + 1 < count) options.frames = paths[++index];
+        else if (argument == "--no-journal-wait") options.journalWait = false;
         else if (!argument.starts_with("-") && options.directory.empty()) options.directory = paths[index];
         else return usage();
     }

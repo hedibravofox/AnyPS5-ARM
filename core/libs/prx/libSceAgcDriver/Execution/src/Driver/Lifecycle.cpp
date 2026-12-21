@@ -463,6 +463,19 @@ void Driver::WaitForPipelineJournal() {
     localDevice->WaitForPipelineJournalReplay();
 }
 
+void Driver::awaitJournalBeforeFirstFlip() {
+    static const bool skipped = std::getenv("APS5_NO_FIRST_FLIP_JOURNAL_WAIT") != nullptr;
+    if (skipped) return;
+    std::call_once(firstFlip, [this] {
+        const auto localDevice = device.Load();
+        if (localDevice == nullptr) return;
+        const auto begun = std::chrono::steady_clock::now();
+        localDevice->WaitForPipelineJournalReplay();
+        const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
+        std::fprintf(stderr, "[pipeline-journal] the first flip waited %.0f ms for the journal's pipelines\n", waited);
+    });
+}
+
 std::pair<std::uint64_t, std::uint64_t> Driver::SerialProgress() {
     std::lock_guard lock(mutex);
     return {accepted, completed};

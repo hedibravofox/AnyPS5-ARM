@@ -78,16 +78,6 @@ asm(R"(
     .private_extern __Unwind_Resume
     .p2align 2
 __Unwind_Resume:
-    ldr x9, [x0]
-    and x9, x9, #0xfffffffffffffffe
-    movz x10, #0x2b00
-    movk x10, #0x432b, lsl #16
-    movk x10, #0x5950, lsl #32
-    movk x10, #0x414e, lsl #48
-    cmp x9, x10
-    b.eq 1f
-    ldr x9, [x0, #16]
-    cbnz x9, 1f
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x0, [sp, #16]
@@ -96,8 +86,6 @@ __Unwind_Resume:
     ldr x0, [sp, #16]
     ldp x29, x30, [sp], #32
     br x16
-1:
-    b __Unwind_Resume_nid_postfix
 )");
 #endif
 #endif

@@ -278,7 +278,11 @@ Skipped restoreMemory(const FrameCaptureReader& reader) {
     std::uintptr_t base = 0;
     std::size_t size = 0;
     GuestArena::GuestArenaRange_nid_postfix(&base, &size);
-    if (!reader.Header().empty() && headerNumber(reader.Header(), "arena_base") != base) throw std::runtime_error("frame replay: the guest arena is at a different address than in the capture");
+    if (!reader.Header().empty()) {
+        const auto capturedBase = headerNumber(reader.Header(), "arena_base");
+        const auto capturedBytes = reader.Header().find("\"arena_bytes\":") != std::string::npos ? headerNumber(reader.Header(), "arena_bytes") : 0;
+        if (capturedBase < base || capturedBase - base > size || capturedBytes > size - (capturedBase - base)) throw std::runtime_error("frame replay: the captured guest arena does not lie inside this build's guest arena");
+    }
     progress();
     Skipped skipped;
     mapHostRanges(reader, skipped);

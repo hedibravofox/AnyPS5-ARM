@@ -600,15 +600,18 @@ public:
         result.workgroup = hostWorkgroup;
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
-        if (dma) result.source += BdaPrelude(program.Info().bdaWrites);
+        if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
         result.source += Definitions();
         result.source += "kernel void main0(";
         result.source += Parameters();
         result.source += ")\n{\n";
-        if (dma) {
-            result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::FaultBuffer)) + "(0), " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
+        if (faults) {
+            if (faultBuffer) result.source += "    device uint* const aps5_fault = APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::FaultBuffer)) + "(0);\n";
             result.source += "    bool aps5_stop = false;\n";
             if (masksWrites) result.source += "    bool aps5_faulted_h0 = false;\n    bool aps5_faulted_h1 = false;\n";
+        }
+        if (dma) {
+            result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
         for (const auto& declaration : declarations) {
             result.source += "    ";
@@ -632,6 +635,8 @@ private:
     std::uint32_t halves = 1;
     bool dma = false;
     bool masksWrites = false;
+    bool faults = false;
+    bool faultBuffer = false;
     bool inContinue = false;
     std::uint32_t half = 0;
     std::unordered_set<const IrValue*> uniformValues;
@@ -665,15 +670,16 @@ private:
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
         ValidateProgram(program, true);
         if (target.registrationModules) throw MslNotYet("registration modules");
-        if (program.Info().usesFaultBuffer && !program.Info().usesDma) throw MslNotYet("fault buffer without BDA access");
+        faults = program.Info().usesDma || program.Info().usesFaultBuffer;
+        faultBuffer = HasDescriptor(RuntimeAbi::Binding::FaultBuffer);
+        if (faultBuffer) UseBinding(RuntimeAbi::Binding::FaultBuffer, 0u);
+        masksWrites = faults && WaveOperations();
         if (program.Info().usesDma) {
             if (!HasDescriptor(RuntimeAbi::Binding::BdaPagetable) || !HasDescriptor(RuntimeAbi::Binding::FaultBuffer)) throw std::runtime_error("MSL emitter: BDA access without a page table and a fault buffer");
             if (target.bdaAbiVersion != BdaAbi::Version) throw std::runtime_error("MSL emitter: unsupported BDA ABI version");
             dma = true;
             UseBinding(RuntimeAbi::Binding::BdaPagetable, 0u);
-            UseBinding(RuntimeAbi::Binding::FaultBuffer, 0u);
             if (program.Info().bdaWrites) dispatchSpecs.insert(PipelineSpecialization::StorePages);
-            masksWrites = halves == 2u || WaveOperations();
         }
         if (program.Metadata().splitState) throw MslNotYet("split state");
         const auto* compute = inputInfo.compute;
@@ -1337,7 +1343,7 @@ private:
     }
 
     void FoldStop(const IrValue& instruction) {
-        if (!dma || masksWrites == false || inContinue) return;
+        if (!faults || !masksWrites || inContinue) return;
         if (Shared(instruction) && halves == 2u) {
             Line(Faulted(0u) + " = " + Faulted(0u) + " || aps5_stop;");
             Line(Faulted(1u) + " = " + Faulted(1u) + " || aps5_stop;");
@@ -1385,6 +1391,37 @@ private:
         EmitInstruction(instruction);
         --indent;
         Line("}");
+    }
+
+    void ReadConst(const IrValue& instruction) {
+        const auto srt = "APS5_BUFFER_0_" + UseBinding(RuntimeAbi::Binding::FlattenedSrt, 0u) + "(0)";
+        const auto& resources = program.Resources();
+        const auto& guarded = resources.guardedSrtSlots;
+        if (!guarded.empty()) {
+            const IrValue* slot = instruction.Argument(1)->Resolve();
+            if (!slot->HasImmediate()) throw std::runtime_error("MSL emitter: a flattened SRT read at a runtime slot while some slots are guarded");
+            const auto found = std::lower_bound(guarded.begin(), guarded.end(), slot->ImmediateU32());
+            if (found != guarded.end() && *found == slot->ImmediateU32()) {
+                if (!faultBuffer || !faults) throw std::runtime_error("MSL emitter: a guarded SRT slot without a fault buffer");
+                const auto records = resources.srtGuardOffset + static_cast<std::uint32_t>(guarded.size());
+                if (records + 3u * guarded.size() >= (1u << BdaAbi::SrtGuardStageShift)) throw std::runtime_error("MSL emitter: more guarded SRT records than the guard word can name");
+                const auto name = Name(instruction);
+                const auto guard = static_cast<std::uint32_t>(found - guarded.begin());
+                Line("const uint " + name + "_g = " + srt + "[" + Hex(resources.srtGuardOffset + guard) + "];");
+                Line("if (" + name + "_g != 0u) {");
+                const auto value = "((" + Hex(records) + " + (" + name + "_g - 1u) * 3u) | " + Hex(static_cast<std::uint32_t>(resources.stage) << BdaAbi::SrtGuardStageShift) + ")";
+                const auto word = "aps5_word(aps5_fault, " + Hex(BdaAbi::SrtGuardWord) + ")";
+                if (!masksWrites && !inContinue) Line("    atomic_store_explicit(" + word + ", " + value + ", memory_order_relaxed);");
+                else Line("    aps5_cas(" + word + ", 0u, " + value + ");");
+                Line("    aps5_stop = true;");
+                Line("}");
+                StopCheckpoint();
+                Define(instruction, srt + "[" + Arg(instruction, 1) + "]");
+                FoldStop(instruction);
+                return;
+            }
+        }
+        Define(instruction, srt + "[" + Arg(instruction, 1) + "]");
     }
 
     const MemoryInfo& AddressMemory(const IrValue& instruction) const {
@@ -1444,8 +1481,8 @@ private:
     }
 
     void AddressLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t dwords) {
+        if (Memory(instruction).planningOnly && (dwords > 1u || bits == 32u)) return;
         const auto& memory = AddressMemory(instruction);
-        if (memory.planningOnly && (dwords > 1u || bits == 32u)) return;
         if (dwords > 1u && memory.kind == ResourceKind::ScalarAddress) throw std::runtime_error("MSL emitter: a wide scalar address load");
         const auto name = Name(instruction);
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
@@ -1608,6 +1645,7 @@ private:
         case IrOpcode::InstPrefetch:
         case IrOpcode::GetBufferResource:
         case IrOpcode::GetAddressResource:
+        case IrOpcode::GetSrtResource:
             return;
         case IrOpcode::UndefU1:
         case IrOpcode::UndefU8:
@@ -1746,6 +1784,7 @@ private:
             Line("const float " + name + "_f = fract(abs(" + a(0) + "));");
             return Define(instruction, "((" + a(0) + " < 0.0f && " + name + "_f != 0.0f) ? " + FSub("1.0f", name + "_f") + " : " + name + "_f)");
         }
+        case IrOpcode::ReadConst: return ReadConst(instruction);
         case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);
         case IrOpcode::LoadAddressU16: return AddressLoad(instruction, 16u, 1u);
         case IrOpcode::LoadAddressU32: return AddressLoad(instruction, 32u, 1u);

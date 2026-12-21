@@ -570,6 +570,9 @@ struct Encoding {
     }
 
     id<MTLDepthStencilState> DepthStencil(const Pipeline& pipeline);
+    id<MTLDepthStencilState> SharedDepthStencil(const DepthStencilKey& key);
+    DepthStencilKey depthKey;
+    id<MTLDepthStencilState> depthState = nil;
 
     bool PrepareDraw() {
         if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
@@ -717,6 +720,13 @@ id<MTLDepthStencilState> Encoding::DepthStencil(const Pipeline& pipeline) {
     key.state.back.reference = 0;
     key.state.minDepthBounds = 0.0f;
     key.state.maxDepthBounds = 0.0f;
+    if (depthState != nil && key == depthKey) return depthState;
+    depthState = SharedDepthStencil(key);
+    depthKey = key;
+    return depthState;
+}
+
+id<MTLDepthStencilState> Encoding::SharedDepthStencil(const DepthStencilKey& key) {
     const std::string bytes(reinterpret_cast<const char*>(&key.state), sizeof(key.state));
     std::lock_guard lock(device->depthStencilMutex);
     if (const auto found = device->depthStencilStates.find(bytes); found != device->depthStencilStates.end()) return found->second;

@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalShaderCache.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <algorithm>
@@ -160,7 +161,7 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
 }
 
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
-    const auto translation = TranslateVulkanShader(request);
+    const auto translation = CachedTranslation(request);
     if (sourceBytes != nullptr) *sourceBytes = translation.source.size();
     id<MTLLibrary> library = CompileLibrary(device, translation.source);
     NSError* error = nil;

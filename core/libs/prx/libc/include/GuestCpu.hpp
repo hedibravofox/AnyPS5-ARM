@@ -88,8 +88,117 @@ inline void RaiseInvalidForSignalingNan(const float value) {
 
 }
 
+#elif defined(__aarch64__)
+
+#include <cmath>
+
+namespace GuestCpu {
+
+inline std::uint64_t Fpcr() {
+    std::uint64_t value;
+    asm volatile("mrs %0, fpcr" : "=r"(value));
+    return value;
+}
+
+inline void SetFpcr(const std::uint64_t value) { asm volatile("msr fpcr, %0" : : "r"(value)); }
+
+inline std::uint64_t Fpsr() {
+    std::uint64_t value;
+    asm volatile("mrs %0, fpsr" : "=r"(value));
+    return value;
+}
+
+inline void SetFpsr(const std::uint64_t value) { asm volatile("msr fpsr, %0" : : "r"(value)); }
+
+inline constexpr std::uint64_t FpcrRoundingShift = 22;
+inline constexpr std::uint64_t FpcrFlushToZero = 1ull << 24;
+inline constexpr std::uint64_t FpsrInvalid = 1ull << 0;
+inline constexpr std::uint64_t FpsrDivideByZero = 1ull << 1;
+inline constexpr std::uint64_t FpsrOverflow = 1ull << 2;
+inline constexpr std::uint64_t FpsrUnderflow = 1ull << 3;
+inline constexpr std::uint64_t FpsrInexact = 1ull << 4;
+inline constexpr std::uint64_t FpsrDenormal = 1ull << 7;
+inline constexpr std::uint64_t FpsrExceptions = FpsrInvalid | FpsrDivideByZero | FpsrOverflow | FpsrUnderflow | FpsrInexact | FpsrDenormal;
+inline constexpr std::uint32_t MxcsrExceptionMasks = 0x1f80u;
+inline constexpr std::uint32_t MxcsrFlushAndDenormalsAreZero = 0x8040u;
+inline constexpr std::uint32_t RoundingBetweenMxcsrAndFpcr[4] = {0, 2, 1, 3};
+
+inline std::uint32_t Mxcsr() {
+    const auto fpcr = Fpcr();
+    const auto fpsr = Fpsr();
+    std::uint32_t value = MxcsrExceptionMasks | (RoundingBetweenMxcsrAndFpcr[(fpcr >> FpcrRoundingShift) & 3] << 13);
+    if (fpcr & FpcrFlushToZero) value |= MxcsrFlushAndDenormalsAreZero;
+    if (fpsr & FpsrInvalid) value |= 0x01u;
+    if (fpsr & FpsrDenormal) value |= 0x02u;
+    if (fpsr & FpsrDivideByZero) value |= 0x04u;
+    if (fpsr & FpsrOverflow) value |= 0x08u;
+    if (fpsr & FpsrUnderflow) value |= 0x10u;
+    if (fpsr & FpsrInexact) value |= 0x20u;
+    return value;
+}
+
+inline void SetMxcsr(const std::uint32_t value) {
+    auto fpcr = Fpcr() & ~((3ull << FpcrRoundingShift) | FpcrFlushToZero);
+    fpcr |= static_cast<std::uint64_t>(RoundingBetweenMxcsrAndFpcr[(value >> 13) & 3]) << FpcrRoundingShift;
+    if (value & MxcsrFlushAndDenormalsAreZero) fpcr |= FpcrFlushToZero;
+    SetFpcr(fpcr);
+    auto fpsr = Fpsr() & ~FpsrExceptions;
+    if (value & 0x01u) fpsr |= FpsrInvalid;
+    if (value & 0x02u) fpsr |= FpsrDenormal;
+    if (value & 0x04u) fpsr |= FpsrDivideByZero;
+    if (value & 0x08u) fpsr |= FpsrOverflow;
+    if (value & 0x10u) fpsr |= FpsrUnderflow;
+    if (value & 0x20u) fpsr |= FpsrInexact;
+    SetFpsr(fpsr);
+}
+
+struct X87Words {
+    std::uint16_t control = 0x037f;
+    std::uint16_t status = 0;
+};
+
+inline X87Words& X87() {
+    thread_local X87Words words;
+    return words;
+}
+
+inline std::uint16_t X87Control() { return X87().control; }
+inline void SetX87Control(const std::uint16_t value) { X87().control = value; }
+inline std::uint16_t X87Status() { return X87().status; }
+inline void SetX87Status(const std::uint16_t value) { X87().status = value; }
+inline void X87ClearExceptions() { X87().status = static_cast<std::uint16_t>(X87().status & 0x7f00u); }
+inline void X87Wait() {}
+
+template<typename T>
+inline T X87Scale(const T value, const int exponent) {
+    return static_cast<T>(std::ldexp(static_cast<double>(value), exponent));
+}
+
+inline std::uint32_t MxcsrMask() { return 0xffffu; }
+
+inline std::array<std::uint32_t, 7> X87Environment() {
+    std::array<std::uint32_t, 7> environment{};
+    environment[0] = 0xffff0000u | X87().control;
+    environment[1] = 0xffff0000u | X87().status;
+    environment[2] = 0xffffffffu;
+    return environment;
+}
+
+inline void SetX87Environment(const std::array<std::uint32_t, 7>& environment) {
+    X87().control = static_cast<std::uint16_t>(environment[0]);
+    X87().status = static_cast<std::uint16_t>(environment[1]);
+}
+
+inline void RaiseInvalidForSignalingNan(const float value) {
+    volatile float copy = value;
+    volatile bool equal = copy == 0.0f;
+    (void)equal;
+}
+
+}
+
 #else
-#error "GuestCpu.hpp supports only x86-64 targets"
+#error "GuestCpu.hpp supports only x86-64 and arm64 targets"
 #endif
 
 #endif

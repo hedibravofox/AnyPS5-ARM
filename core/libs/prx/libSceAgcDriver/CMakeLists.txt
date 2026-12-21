@@ -711,7 +711,22 @@ if(APPLE)
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
-    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${agcMetalSources})
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${agcMetalSources})
+    file(GLOB agcMslTranslationInputs CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.cpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.hpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.h)
+    list(APPEND agcMslTranslationInputs
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/include/MetalVulkanShaders.hpp)
+    list(SORT agcMslTranslationInputs)
+    set(agcMslTranslationDigests "")
+    foreach(agcMslTranslationInput IN LISTS agcMslTranslationInputs)
+        file(SHA256 ${agcMslTranslationInput} agcMslTranslationInputDigest)
+        string(APPEND agcMslTranslationDigests ${agcMslTranslationInputDigest})
+    endforeach()
+    string(SHA256 agcMslTranslationDigest "${agcMslTranslationDigests}")
+    string(SUBSTRING ${agcMslTranslationDigest} 0 16 agcMslTranslationVersion)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${agcMslTranslationInputs})
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp APPEND PROPERTY COMPILE_DEFINITIONS "ANYPS5_MSL_TRANSLATION_VERSION=0x${agcMslTranslationVersion}ull")
     set_source_files_properties(${agcMetalSources} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc;-Wno-unguarded-availability-new")
     set_property(SOURCE ${agcMetalSources} APPEND PROPERTY COMPILE_DEFINITIONS "VK_ENABLE_BETA_EXTENSIONS;VK_USE_PLATFORM_METAL_EXT")
     target_link_libraries(libSceAgcDriver PRIVATE spirv-cross-msl spirv-cross-glsl spirv-cross-core "-framework Metal" "-framework Foundation" "-framework QuartzCore")

@@ -599,7 +599,7 @@ GuestLocale::OutputIterator APS5_VABI NumPutDouble(const GuestLocale::Facet*, Gu
     return PutFormattedFloating(out, stream, fill, "", value);
 }
 
-GuestLocale::OutputIterator APS5_VABI NumPutLongDouble(const GuestLocale::Facet*, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, long double value) {
+GuestLocale::OutputIterator APS5_VABI NumPutLongDouble(const GuestLocale::Facet*, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, long double value) { APS5_X87_LONG_DOUBLE_EXPORT
     return PutFormattedFloating(out, stream, fill, "L", value);
 }
 

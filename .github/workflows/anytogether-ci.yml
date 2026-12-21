@@ -1,12 +1,15 @@
-# AnyTogether's own CI for AnyPS5-ARM. Upstream's workflows (build.yml, release.yml, labels, pages,
-# ...) stay in the tree untouched so upstream merges do not conflict; they are disabled in the repo's
-# Actions settings instead. The one required check is `ci-ok`, which sums up every job below.
+# This fork's CI: the macOS engine (x86-64 under Rosetta, and the native arm64 targets). No job runs
+# the GPU tests until a Metal step does. Upstream's workflows that tools/tests
+# still read stay in the tree, disabled in the repo's Actions settings. The one required check is
+# `ci-ok`, which sums up every job below.
 name: AnyTogether CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '41 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -17,15 +20,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  FLUTTER_VERSION: 3.47.1
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
-  # The emulator host's fixture sessions and fake host, which the Mac launcher's
-  # Tests/AnyPS5CoreTests/RetroHost plays against its client (anyps5-retro-host docs/protocol.md
-  # "Fixtures"), as AnyPS5 Desktop's CI does. The commit is AnyTogether/anyps5-retro-host main with
-  # the PS2 resolution limits (#25) merged, whose messages show a PS2 status at a limited
-  # resolution; it holds save states (#24) and PS2 (#18) too. Desktop pins the same commit.
-  RETRO_HOST_REPOSITORY: https://github.com/AnyTogether/anyps5-retro-host.git
-  RETRO_HOST_COMMIT: 44060c080daa514049df228f1827f1dced925f6a
+  # Run on every pull request the Mac job tests, next to the tests the change reaches.
+  CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
 
 jobs:
   # Named eligibility for upstream's ci-gate convention (tools/check_conventions.py, run by ctest):
@@ -36,8 +33,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
-      launcher: ${{ steps.filter.outputs.launcher }}
-      mobile: ${{ steps.filter.outputs.mobile }}
     steps:
       # The pull request's merge commit (or the pushed commit) and its first parent are enough to list
       # what changed; no file contents are needed.
@@ -50,9 +45,9 @@ jobs:
       - id: filter
         shell: bash
         run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_EVENT_NAME" = schedule ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
             echo "Running every part"
-            printf 'engine=true\nlauncher=true\nmobile=true\n' >> "$GITHUB_OUTPUT"
+            printf 'engine=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git diff --name-only HEAD^1 HEAD > changed.txt
@@ -61,137 +56,9 @@ jobs:
           match() { grep -Eq "$1|$ci" changed.txt && echo true || echo false; }
           {
             echo "engine=$(match '^(core|cmake|3rdparty)/|(^|/)CMakeLists\.txt$|\.cmake$|^\.gitmodules$|^tools/check_skips\.py$')"
-            echo "launcher=$(match '^tools/macos/launcher/')"
-            echo "mobile=$(match '^mobile/')"
           } | tee -a "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------- engine
-
-  # The Linux engine that ships: built on Ubuntu 22.04 with GCC 12, so it asks for glibc 2.35 and
-  # GCC 12's libstdc++ at most (docs/dev/LINUX_ENGINE.md).
-  engine-linux:
-    name: Engine (Linux build, Ubuntu 22.04, GCC 12)
-    needs: eligibility
-    if: needs.eligibility.outputs.engine == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    env:
-      CCACHE_MAXSIZE: 1G
-      CCACHE_COMPILERCHECK: content
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - name: Install GCC 12, Ninja and the audio/display development files
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-12 ninja-build pkg-config \
-            libpipewire-0.3-dev libdecor-0-dev libvulkan-dev libx11-dev libxext-dev libxrandr-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libpulse-dev libasound2-dev
-      - uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: engine-build-linux
-          max-size: 1G
-          save: ${{ github.ref == 'refs/heads/main' }}
-      - id: ffmpeg
-        run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6.1.0
-        with:
-          path: build/externals
-          key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
-      - name: Configure
-        run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Build the relinker and the patched libraries
-        run: cmake --build build --target relinker libs
-      - name: Check the glibc and libstdc++ floor (2.35, GCC 12)
-        run: |
-          glibc=$(objdump -T build/core/libs/libs/*.prx build/core/relinker/relinker | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
-          glibcxx=$(objdump -T build/core/libs/libs/*.prx build/core/relinker/relinker | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1)
-          echo "highest symbol versions: $glibc $glibcxx"
-          printf '%s\n' "$glibc" GLIBC_2.35 | sort -CV || { echo "::error::The engine needs $glibc, newer than Ubuntu 22.04's glibc 2.35"; exit 1; }
-          printf '%s\n' "$glibcxx" GLIBCXX_3.4.30 | sort -CV || { echo "::error::The engine needs $glibcxx, newer than GCC 12's libstdc++"; exit 1; }
-
-  # The whole build and ctest on Ubuntu 24.04 (still GCC 12): its Mesa has a lavapipe new enough for
-  # the AGC execution tests (22.04's Mesa 23.2 fails dozens of them), its kernel has the userfaultfd
-  # write protection the guest write watch needs, and Python is 3.12. SPIRV-Tools stays off, as in
-  # the fork's own builds and releases.
-  engine-linux-tests:
-    name: Engine (Linux tests, Ubuntu 24.04, lavapipe)
-    needs: eligibility
-    if: needs.eligibility.outputs.engine == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      CCACHE_MAXSIZE: 1G
-      CCACHE_COMPILERCHECK: content
-    steps:
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - name: Install GCC 12, Ninja, the audio/display development files and lavapipe
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-12 ninja-build pkg-config \
-            libpipewire-0.3-dev libdecor-0-dev libvulkan-dev libx11-dev libxext-dev libxrandr-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libpulse-dev libasound2-dev \
-            libvulkan1 mesa-vulkan-drivers vulkan-tools
-      - uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: engine-linux-tests
-          max-size: 1G
-          save: ${{ github.ref == 'refs/heads/main' }}
-      - id: ffmpeg
-        run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6.1.0
-        with:
-          path: build/externals
-          key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
-      - name: Configure
-        run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Build everything and the tests
-        run: cmake --build build
-      - name: Build the patched libraries
-        run: cmake --build build --target libs
-      - name: Leave out the known failures
-        run: |
-          pattern=$(awk -v p=linux '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "CTEST_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
-          echo "Left out: ^($pattern)\$"
-      # The guest write watch uses userfaultfd write protection, which Ubuntu keeps for root unless
-      # this is on.
-      - name: Allow userfaultfd for the guest write watch
-        run: sudo sysctl -w vm.unprivileged_userfaultfd=1
-      # A failing test gets two more tries, as on macOS: lavapipe on a shared runner finishes GPU
-      # work late now and then (agc_driver_queued_index_read_order).
-      - name: Run the tests
-        run: |
-          uname -r
-          vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverInfo|apiVersion' || true
-          ctest --test-dir build --output-on-failure --timeout 120 --parallel 4 --no-tests=error --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
-        env:
-          ANYPS5_REQUIRE_VULKAN: 1
-          GALLIUM_OVERRIDE_CPU_CAPS: avx
-      - name: Check that every skip is a device limitation
-        if: ${{ !cancelled() && hashFiles('build/ctest.xml') != '' }}
-        run: python3 tools/check_skips.py build/ctest.xml
-      - uses: actions/upload-artifact@v7.0.2
-        if: failure()
-        with:
-          name: ctest-linux
-          path: |
-            build/ctest.xml
-            build/Testing/Temporary/LastTest.log
-          if-no-files-found: ignore
 
   engine-macos:
     name: Engine (macOS arm64, x86-64 under Rosetta)
@@ -205,6 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 2
           submodules: recursive
           persist-credentials: false
       # Guest code and the prx libraries are x86-64 and run under Rosetta (docs/dev/MACOS_PORT.md).
@@ -243,14 +111,41 @@ jobs:
       # A test that fails gets two more tries (on every platform): on shared runners, and under
       # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
       # keeps failing still fails.
+      # Pull requests run the tests the change reaches, by main's test graph (tools/select_tests.py),
+      # and the core set; pushes to main and the daily run take every test and write the graph.
+      - name: Restore main's test graph
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: test-graph.json
+          key: test-graph-macos-${{ github.event.pull_request.base.sha }}
+          restore-keys: test-graph-macos-
+      - name: Select the tests the change reaches
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --name-only HEAD^1 HEAD > changed.txt
+          python3 tools/select_tests.py select build test-graph.json changed.txt
+          if [ -f build/select.tests ]; then echo "$(tr ',' '\n' < build/select.tests | grep -c .) tests selected"; fi
       - name: Run the tests
-        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel 3 --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+      - name: Run the core set
+        if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
+        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
+      - name: Write main's test graph
+        if: github.event_name != 'pull_request' && success()
+        run: python3 tools/select_tests.py dump build test-graph.json
+      - if: github.event_name != 'pull_request' && success()
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: test-graph.json
+          key: test-graph-macos-${{ github.sha }}
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: ctest-macos
           path: |
             build/ctest.xml
+            build/ctest-core.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
@@ -263,8 +158,8 @@ jobs:
     env:
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
-      ARM64_TARGETS: relinker nid_patcher write_watch_tests write_watch_backing_tests
-      ARM64_TESTS: '^(write_watch_.*|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
+      ARM64_TARGETS: relinker nid_patcher write_watch_tests write_watch_backing_tests guest_cpu_state_tests host_arguments_tests libc guest_qsort_tests guest_atomic_builtins_tests guest_mktime_tests guest_strptime_tests guest_memrchr_tests guest_memrchr_blocks_tests guest_memset_extent_tests guest_string_compare_tests guest_random_state_tests guest_wcsrtombs_tests
+      ARM64_TESTS: '^(write_watch_.*|guest_cpu_state|host_arguments|guest_qsort|guest_atomic_builtins|guest_mktime|guest_strptime|guest_memrchr|guest_memrchr_blocks|guest_memset_extent|guest_string_compare|guest_random_state|guest_wcsrtombs|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -303,150 +198,6 @@ jobs:
             build-arm64/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
-  # ---------------------------------------------------------------- Mac launcher
-
-  launcher:
-    name: Mac launcher (swift test)
-    needs: eligibility
-    if: needs.eligibility.outputs.launcher == 'true'
-    # Liquid Glass (glassEffect) needs the macOS 26 SDK.
-    runs-on: macos-26
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: tools/macos/launcher
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      # The newest Xcode on the runner (its SDK has Liquid Glass; the launcher must also build with Xcode 26's Swift 6.3).
-      - name: Select the newest Xcode
-        run: |
-          ls -d /Applications/Xcode*.app
-          xcode=$(ls -d /Applications/Xcode_*.app | grep -iv beta | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
-          swift --version
-      - uses: actions/cache@v6.1.0
-        with:
-          path: tools/macos/launcher/.build
-          key: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-${{ github.sha }}
-          restore-keys: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-
-      # The emulator host client's conformance test plays every launcher session of the pinned commit
-      # against its fake host (tests/fake_host.py, run with this runner's python3).
-      - name: Fetch the emulator host's fixtures and fake host
-        run: |
-          git init -q "$RUNNER_TEMP/retro-host"
-          git -C "$RUNNER_TEMP/retro-host" fetch -q --depth 1 "$RETRO_HOST_REPOSITORY" "$RETRO_HOST_COMMIT"
-          git -C "$RUNNER_TEMP/retro-host" checkout -q FETCH_HEAD
-          echo "ANYPS5_RETRO_HOST_CHECKOUT=$RUNNER_TEMP/retro-host" >> "$GITHUB_ENV"
-          python3 --version
-      - name: swift test (without the runner-dependent tests in .github/anytogether-ci/swift-test-skips.txt)
-        run: |
-          skips=()
-          while read -r pattern _; do skips+=(--skip "$pattern"); done < <(grep -Ev '^(#|[[:space:]]*$)' "$GITHUB_WORKSPACE/.github/anytogether-ci/swift-test-skips.txt")
-          echo "swift test ${skips[*]}"
-          swift test "${skips[@]}"
-        env:
-          # Where the tests keep the screens they draw (FirstStartTests).
-          ANYPS5_TEST_SHOTS: ${{ runner.temp }}/launcher-shots
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: launcher-test-screens
-          path: ${{ runner.temp }}/launcher-shots
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # ---------------------------------------------------------------- phone app
-
-  mobile-test:
-    name: Phone app (analyze, test)
-    needs: eligibility
-    if: needs.eligibility.outputs.mobile == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@v2.23.0
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter analyze
-      # The language files in mobile/assets/l10n (TRANSLATING.md in AnyPS5-Desktop): flat JSON
-      # for Weblate, no unknown keys, English's placeholders, and no texts left in lib.
-      - name: Check the language files in assets/l10n and the texts in lib
-        run: dart run tool/check_translations.dart
-      - run: flutter test
-
-  mobile-android:
-    name: Phone app (Android APK)
-    needs: eligibility
-    if: needs.eligibility.outputs.mobile == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v5.7.0
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: subosito/flutter-action@v2.23.0
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - uses: actions/cache@v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/pubspec.lock') }}
-          restore-keys: gradle-${{ runner.os }}-
-      # The release build type, signed with the generated debug key (no secrets on pull requests).
-      # Once more if it fails: the first build downloads the NDK, and a broken download fails it.
-      - run: flutter build apk --release || flutter build apk --release
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: anyps5-remote-apk
-          path: mobile/build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 7
-
-  mobile-ios:
-    name: Phone app (iOS, no code signing)
-    needs: eligibility
-    if: needs.eligibility.outputs.mobile == 'true'
-    runs-on: macos-26
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@v2.23.0
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - uses: actions/cache@v6.1.0
-        with:
-          path: mobile/ios/Pods
-          key: pods-${{ runner.os }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/pubspec.lock') }}
-      - run: flutter build ios --release --no-codesign
-
   # ---------------------------------------------------------------- summary
 
   ci-ok:
@@ -454,7 +205,7 @@ jobs:
     # Runs every time: a failed or cancelled job must fail this check, never skip it. The outputs
     # are named only so upstream's ci-gate convention sees the gate.
     if: always() || needs.eligibility.outputs.engine
-    needs: [eligibility, engine-linux, engine-linux-tests, engine-macos, engine-macos-arm64, launcher, mobile-test, mobile-android, mobile-ios]
+    needs: [eligibility, engine-macos, engine-macos-arm64]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

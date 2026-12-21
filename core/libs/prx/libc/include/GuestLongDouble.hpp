@@ -5,10 +5,19 @@
 #include <cstring>
 #include <limits>
 
+#if defined(__aarch64__)
+#include "prx/libc/include/General.hpp"
+#endif
+
 namespace LibcDetail {
 
 inline constexpr std::size_t GuestLongDoubleBytes = 16;
 
+#if defined(__aarch64__)
+inline long double GuestLongDoubleLoad(const void*) { NotImplemented_nid_no_patch(__func__); }
+
+inline void GuestLongDoubleStore(void*, long double) { NotImplemented_nid_no_patch(__func__); }
+#else
 static_assert(std::numeric_limits<long double>::digits == 64 || std::numeric_limits<long double>::digits == 113);
 
 inline long double GuestLongDoubleLoad(const void* source) {
@@ -48,6 +57,8 @@ inline void GuestLongDoubleStore(void* target, long double value) {
         std::memcpy(target, bytes, sizeof(bytes));
     }
 }
+
+#endif
 
 }
 

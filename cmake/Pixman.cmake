@@ -13,8 +13,12 @@ function(add_bundled_pixman)
     configure_file(${pixmanSourceDir}/pixman-version.h.in ${pixmanBinaryDir}/pixman-version.h @ONLY)
 
     set(pixmanLongSize 8)
+    set(pixmanSimd "#define USE_SSE2 1\n#define USE_SSSE3 1\n")
+    if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        set(pixmanSimd "")
+    endif()
     file(CONFIGURE OUTPUT ${pixmanBinaryDir}/config.h CONTENT
-        "#define PACKAGE \"pixman\"\n#define USE_SSE2 1\n#define USE_SSSE3 1\n#define TLS __thread\n#define TOOLCHAIN_SUPPORTS_ATTRIBUTE_CONSTRUCTOR 1\n#define HAVE_BUILTIN_CLZ 1\n#define SIZEOF_LONG ${pixmanLongSize}\n")
+        "#define PACKAGE \"pixman\"\n${pixmanSimd}#define TLS __thread\n#define TOOLCHAIN_SUPPORTS_ATTRIBUTE_CONSTRUCTOR 1\n#define HAVE_BUILTIN_CLZ 1\n#define SIZEOF_LONG ${pixmanLongSize}\n")
 
     add_library(pixman_backend STATIC EXCLUDE_FROM_ALL
         ${pixmanSourceDir}/pixman.c
@@ -46,11 +50,12 @@ function(add_bundled_pixman)
         ${pixmanSourceDir}/pixman-solid-fill.c
         ${pixmanSourceDir}/pixman-timer.c
         ${pixmanSourceDir}/pixman-trap.c
-        ${pixmanSourceDir}/pixman-utils.c
-        ${pixmanSourceDir}/pixman-sse2.c
-        ${pixmanSourceDir}/pixman-ssse3.c)
-    set_source_files_properties(${pixmanSourceDir}/pixman-sse2.c PROPERTIES COMPILE_OPTIONS -msse2)
-    set_source_files_properties(${pixmanSourceDir}/pixman-ssse3.c PROPERTIES COMPILE_OPTIONS -mssse3)
+        ${pixmanSourceDir}/pixman-utils.c)
+    if(NOT (APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+        target_sources(pixman_backend PRIVATE ${pixmanSourceDir}/pixman-sse2.c ${pixmanSourceDir}/pixman-ssse3.c)
+        set_source_files_properties(${pixmanSourceDir}/pixman-sse2.c PROPERTIES COMPILE_OPTIONS -msse2)
+        set_source_files_properties(${pixmanSourceDir}/pixman-ssse3.c PROPERTIES COMPILE_OPTIONS -mssse3)
+    endif()
     target_include_directories(pixman_backend PUBLIC ${pixmanSourceDir} ${pixmanBinaryDir})
     target_compile_definitions(pixman_backend PRIVATE HAVE_CONFIG_H)
     target_compile_options(pixman_backend PRIVATE -w -fno-strict-aliasing -ftrapping-math)

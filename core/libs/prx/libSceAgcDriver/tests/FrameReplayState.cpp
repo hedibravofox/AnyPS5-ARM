@@ -46,7 +46,7 @@ std::byte* allocate(std::size_t size, bool gpu = true) {
     auto* bytes = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(size, 65536));
     check(bytes != nullptr, "guest allocation failed");
     GuestArena::GuestArenaCommit_nid_postfix(bytes, size, 0x04, size);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(bytes, size);
 #endif
     GuestAllocations::Mutation mutation;
@@ -90,7 +90,7 @@ void testMemoryOrder(const std::filesystem::path& directory) {
 }
 
 void testReusedMemory(const std::filesystem::path& directory) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     constexpr std::size_t Size = 2 * FrameCaptureWriter::BlockBytes;
     auto* bytes = allocate(Size);
     auto* cpu = allocate(FrameCaptureWriter::BlockBytes, false);
@@ -115,7 +115,7 @@ void testReusedMemory(const std::filesystem::path& directory) {
 }
 
 void testSharedPage(const std::filesystem::path& directory) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     constexpr std::size_t Page = 65536;
     auto* page = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(Page, Page));
     check(page != nullptr, "guest reservation failed");
@@ -435,7 +435,7 @@ bool testUntouchedGpuOwner(const std::filesystem::path& directory) {
 }
 
 void testWatchedExisting(const std::filesystem::path& directory) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     constexpr std::size_t Size = 3u * 65536u;
     auto* bytes = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(Size, 65536));
     check(bytes != nullptr, "guest allocation failed");
@@ -463,9 +463,9 @@ void testWatchedExisting(const std::filesystem::path& directory) {
 }
 
 void testHostNeighbors(const std::filesystem::path& directory) {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    void* mapped = mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* mapped = mmap(reinterpret_cast<void*>(std::uintptr_t{0x500000000000}), 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     check(mapped != MAP_FAILED, "host allocation failed");
     auto* occupied = static_cast<std::byte*>(mapped);
     auto* available = occupied + page;
@@ -1180,7 +1180,7 @@ void testShaderCode(const std::filesystem::path& directory, bool host, std::stri
     auto* shader = reinterpret_cast<Shader*>(bytes);
     auto* code = bytes + (1u << 19) + 256;
     constexpr std::size_t CodeBytes = 3 * FrameCaptureWriter::BlockBytes;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     if (host) {
         void* mapped = mmap(nullptr, CodeBytes + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         auto* memory = mapped != MAP_FAILED ? static_cast<std::byte*>(mapped) : nullptr;
@@ -1209,7 +1209,7 @@ void testShaderCode(const std::filesystem::path& directory, bool host, std::stri
     std::vector<std::byte> expectedHeader(sizeof(Shader));
     std::memcpy(expectedHeader.data(), shader, expectedHeader.size());
     if (readOnly) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
         check(mprotect(hostMemory, CodeBytes + 4096, PROT_READ) == 0, "cannot protect host shader pages");
 #endif
     }

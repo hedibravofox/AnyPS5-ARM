@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libSceAgcDriver/State/include/Configuration.hpp"
 #include "prx/libSceAgcDriver/Execution/include/DisplayBuffer.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
@@ -45,6 +46,12 @@
 #include <vector>
 #ifdef __linux__
 #include "prx/libc/include/specifics/linux/HostMapping.hpp"
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include "prx/libc/include/specifics/macos/HostMapping.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Driver/DriverMemory.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -164,7 +171,7 @@ void restore(const FrameCaptureReader& reader, const FrameMemoryChunk& chunk) {
 }
 
 bool committedWritable(std::uint64_t address, std::uint64_t bytes) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     auto cursor = address;
     HostMapping::Walk(address, address + bytes, "frame replay", [&](const HostMapping::Mapping& mapping) {
         if (mapping.start > cursor || !mapping.readable || !mapping.writable) return;
@@ -183,7 +190,7 @@ void commit(const FrameMemoryChunk& chunk) {
     auto last = chunk.address + chunk.bytes;
     auto* const pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(first));
     const auto bytes = static_cast<std::size_t>(last - first);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
     const auto begin = chunk.address & ~(page - 1);
     const auto end = (chunk.address + chunk.bytes + page - 1) & ~(page - 1);
@@ -211,12 +218,68 @@ struct Skipped {
     }
 };
 
+#ifdef __APPLE__
+constexpr std::size_t HostReserveBytes = std::size_t{1} << 30;
+constexpr std::size_t HostReservePage = 16384;
+char hostReserveStorage[HostReserveBytes + HostReservePage];
+
+std::uintptr_t hostReserveLow() {
+    return (reinterpret_cast<std::uintptr_t>(&hostReserveStorage[0]) + HostReservePage - 1) & ~static_cast<std::uintptr_t>(HostReservePage - 1);
+}
+
+bool insideHostReserve(std::uint64_t begin, std::uint64_t end) {
+    const auto low = hostReserveLow();
+    return begin >= low && end <= low + HostReserveBytes;
+}
+#endif
+
+#ifdef __APPLE__
+bool heldReadWrite(std::uint64_t begin, std::uint64_t end) {
+    mach_vm_address_t start = begin;
+    mach_vm_size_t size = 0;
+    natural_t depth = 64;
+    vm_region_submap_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+    if (mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info), &count) != KERN_SUCCESS) return false;
+    return start <= begin && end <= start + size && (info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE);
+}
+#endif
+
+#ifdef __APPLE__
+bool insideDriverMemory(std::uint64_t begin, std::uint64_t end) {
+    return begin >= AgcDriver::DriverDetail::MacOsDriverMemoryBase && end <= AgcDriver::DriverDetail::MacOsDriverMemoryBase + AgcDriver::DriverDetail::DriverMemorySpan && heldReadWrite(begin, end);
+}
+#endif
+
+void reportUnplaced(const std::vector<const FrameMemoryChunk*>& unplaced) {
+    std::uint64_t gpuVisible = 0;
+    for (const auto* chunk : unplaced) {
+        const bool gpu = (chunk->access & FrameRangeAccess::Gpu) != 0;
+        gpuVisible += gpu ? 1 : 0;
+        std::fprintf(stderr, "frame replay: cannot place the host range 0x%llx of %llu bytes (%s)\n", static_cast<unsigned long long>(chunk->address), static_cast<unsigned long long>(chunk->bytes), gpu ? "GPU-visible" : "not GPU-visible, skipped");
+#ifdef __APPLE__
+        mach_vm_address_t start = chunk->address;
+        mach_vm_size_t size = 0;
+        natural_t depth = 64;
+        vm_region_submap_info_data_64_t info{};
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info), &count) == KERN_SUCCESS) {
+            std::fprintf(stderr, "frame replay:   the nearest mapping at or above it is 0x%llx of %llu bytes, protection %d, user tag %u, share mode %u; the tool's reserved area is 0x%llx of %llu bytes\n",
+                         static_cast<unsigned long long>(start), static_cast<unsigned long long>(size), static_cast<int>(info.protection), static_cast<unsigned>(info.user_tag), static_cast<unsigned>(info.share_mode),
+                         static_cast<unsigned long long>(hostReserveLow()), static_cast<unsigned long long>(HostReserveBytes));
+        }
+#endif
+    }
+    if (gpuVisible != 0) throw std::runtime_error("frame replay: cannot map " + std::to_string(gpuVisible) + " GPU-visible host ranges of " + std::to_string(unplaced.size()) + " that could not be placed");
+}
+
 void mapHostRanges(const FrameCaptureReader& reader, Skipped& skipped) {
     std::vector<const FrameMemoryChunk*> host;
     for (const auto& chunk : reader.Chunks()) {
         if (chunk.kind == FrameMemoryKind::Range && chunk.rangeKind == FrameRangeKind::Host) host.push_back(&chunk);
     }
-#if defined(__linux__)
+    std::vector<const FrameMemoryChunk*> unplaced;
+#if defined(__linux__) || defined(__APPLE__)
     const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
     std::sort(host.begin(), host.end(), [](const auto* left, const auto* right) { return left->address < right->address; });
     std::vector<std::pair<std::uint64_t, std::uint64_t>> envelopes;
@@ -226,21 +289,34 @@ void mapHostRanges(const FrameCaptureReader& reader, Skipped& skipped) {
         if (!envelopes.empty() && begin < envelopes.back().second) envelopes.back().second = std::max(envelopes.back().second, end);
         else envelopes.emplace_back(begin, end);
     }
+    std::uintptr_t window = 0;
+    std::size_t windowBytes = 0;
+    int windowError = 0;
+    GuestArena::GuestArenaMapperWindow_nid_no_patch(&window, &windowBytes, &windowError);
     std::vector<std::pair<std::uint64_t, std::uint64_t>> refused;
     for (const auto& [begin, end] : envelopes) {
-        auto* const wanted = reinterpret_cast<void*>(static_cast<std::uintptr_t>(begin));
         const auto bytes = static_cast<std::size_t>(end - begin);
+        if (begin >= window && end <= window + windowBytes && mprotect(reinterpret_cast<void*>(static_cast<std::uintptr_t>(begin)), bytes, PROT_READ | PROT_WRITE) == 0) continue;
+#ifdef __APPLE__
+        if (insideHostReserve(begin, end)) continue;
+        if (insideDriverMemory(begin, end)) continue;
+        mach_vm_address_t placed = begin;
+        if (mach_vm_allocate(mach_task_self(), &placed, bytes, VM_FLAGS_FIXED) == KERN_SUCCESS) continue;
+#else
+        auto* const wanted = reinterpret_cast<void*>(static_cast<std::uintptr_t>(begin));
         void* const placed = mmap(wanted, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (placed == wanted) continue;
         if (placed != MAP_FAILED) munmap(placed, bytes);
+#endif
         refused.emplace_back(begin, end);
     }
     for (const auto* chunk : host) {
         const bool blocked = std::any_of(refused.begin(), refused.end(), [&](const auto& range) { return chunk->address < range.second && range.first < chunk->address + chunk->bytes; });
         if (!blocked) continue;
-        if ((chunk->access & FrameRangeAccess::Gpu) != 0) throw std::runtime_error("frame replay: cannot map the GPU-visible host range at " + std::to_string(chunk->address));
-        skipped.Add(*chunk);
+        unplaced.push_back(chunk);
+        if ((chunk->access & FrameRangeAccess::Gpu) == 0) skipped.Add(*chunk);
     }
+    reportUnplaced(unplaced);
 #else
     for (const auto* chunk : host) skipped.Add(*chunk);
 #endif
@@ -261,7 +337,7 @@ void restoreSnapshot(const FrameCaptureReader& reader, const Skipped& skipped) {
     }
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 void requireWatch(const FrameMemoryChunk& chunk) {
     const auto page = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
     const auto first = chunk.address & ~(page - 1);
@@ -272,6 +348,35 @@ void requireWatch(const FrameMemoryChunk& chunk) {
     throw std::runtime_error("frame replay: the guest write watch does not cover the captured range at " + std::to_string(chunk.address) + " of " + std::to_string(chunk.bytes) + " bytes: " + (*reason != '\0' ? reason : "registration did not take effect"));
 }
 #endif
+
+void registerRange(GuestAllocations::Mutation& mutation, const FrameMemoryChunk& chunk) {
+    const auto has = [&](std::uint32_t access) { return (chunk.access & access) != 0; };
+    mutation.Add(reinterpret_cast<void*>(static_cast<std::uintptr_t>(chunk.address)), static_cast<std::size_t>(chunk.bytes), has(FrameRangeAccess::Readable), has(FrameRangeAccess::Writable), has(FrameRangeAccess::Gpu), has(FrameRangeAccess::GpuWritable));
+}
+
+struct MappedRange {
+    FrameMemoryChunk chunk;
+    bool owned = false;
+    std::uint32_t lastProtection = 0;
+};
+
+std::vector<MappedRange> mappedRanges(const FrameCaptureReader& reader) {
+    std::vector<MappedRange> ranges;
+    for (const auto& chunk : reader.Chunks()) {
+        if (chunk.kind != FrameMemoryKind::Range || chunk.rangeKind == FrameRangeKind::Host) continue;
+        const bool owned = committedWritable(chunk.address, chunk.bytes);
+        if (!ranges.empty()) {
+            auto& last = ranges.back();
+            if (last.owned == owned && last.chunk.rangeKind == chunk.rangeKind && last.chunk.access == chunk.access && last.lastProtection != chunk.protection && last.chunk.address + last.chunk.bytes == chunk.address) {
+                last.chunk.bytes += chunk.bytes;
+                last.lastProtection = chunk.protection;
+                continue;
+            }
+        }
+        ranges.push_back({chunk, owned, chunk.protection});
+    }
+    return ranges;
+}
 
 Skipped restoreMemory(const FrameCaptureReader& reader) {
     if (reader.Version() < 2) throw std::runtime_error("frame replay: calls format 1 does not record whether GPU writes had landed before each memory delta was read; record the capture again");
@@ -286,39 +391,52 @@ Skipped restoreMemory(const FrameCaptureReader& reader) {
     progress();
     Skipped skipped;
     mapHostRanges(reader, skipped);
-    std::vector<bool> owned;
-    for (const auto& chunk : reader.Chunks()) owned.push_back(chunk.kind == FrameMemoryKind::Range && chunk.rangeKind != FrameRangeKind::Host && committedWritable(chunk.address, chunk.bytes));
+    const auto ranges = mappedRanges(reader);
     {
         GuestAllocations::Mutation mutation;
-        for (std::size_t index = 0; index < reader.Chunks().size(); ++index) {
-            const auto& chunk = reader.Chunks()[index];
-            if (chunk.kind != FrameMemoryKind::Range || chunk.rangeKind == FrameRangeKind::Host) continue;
-            const bool gpu = (chunk.access & FrameRangeAccess::Gpu) != 0;
-            if (owned[index]) {
-                if (!gpu) {
-                    skipped.Add(chunk);
-                } else {
-                    std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(chunk.address)), 0, static_cast<std::size_t>(chunk.bytes));
-#ifdef __linux__
-                    if (chunk.rangeKind == FrameRangeKind::Watched) requireWatch(chunk);
+        for (const auto& chunk : reader.Chunks()) {
+            if (chunk.kind != FrameMemoryKind::Range || chunk.rangeKind != FrameRangeKind::Host || (chunk.access & FrameRangeAccess::Gpu) == 0) continue;
+#ifdef __APPLE__
+            if (insideDriverMemory(chunk.address, chunk.address + chunk.bytes)) continue;
 #endif
-                }
-                continue;
+            registerRange(mutation, chunk);
+        }
+        std::vector<const FrameMemoryChunk*> unmapped;
+        for (const auto& range : ranges) {
+            const auto& chunk = range.chunk;
+            if (!range.owned) {
+                unmapped.push_back(&chunk);
+            } else if ((chunk.access & FrameRangeAccess::Gpu) == 0) {
+                skipped.Add(chunk);
+            } else {
+                std::memset(reinterpret_cast<void*>(static_cast<std::uintptr_t>(chunk.address)), 0, static_cast<std::size_t>(chunk.bytes));
+#if defined(__linux__) || defined(__APPLE__)
+                if (chunk.rangeKind == FrameRangeKind::Watched) requireWatch(chunk);
+#endif
             }
-            auto* const pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(chunk.address));
-            const auto bytes = static_cast<std::size_t>(chunk.bytes);
+        }
+        for (std::size_t first = 0; first < unmapped.size();) {
+            auto last = first + 1;
+            const bool gpu = (unmapped[first]->access & FrameRangeAccess::Gpu) != 0;
+            while (gpu && last < unmapped.size() && (unmapped[last]->access & FrameRangeAccess::Gpu) != 0 && unmapped[last - 1]->address + unmapped[last - 1]->bytes == unmapped[last]->address) ++last;
+            const auto run = std::span(unmapped).subspan(first, last - first);
+            first = last;
+            auto whole = *run.front();
+            whole.bytes = run.back()->address + run.back()->bytes - whole.address;
             try {
-                GuestArena::GuestArenaMarkUsed_nid_postfix(pointer, bytes);
+                GuestArena::GuestArenaMarkUsed_nid_postfix(reinterpret_cast<void*>(static_cast<std::uintptr_t>(whole.address)), static_cast<std::size_t>(whole.bytes));
             } catch (const std::exception&) {
                 if (gpu) throw;
-                skipped.Add(chunk);
+                skipped.Add(whole);
                 continue;
             }
-            commit(chunk);
-#ifdef __linux__
-            if (chunk.rangeKind == FrameRangeKind::Watched) requireWatch(chunk);
+            commit(whole);
+            for (const auto* chunk : run) {
+#if defined(__linux__) || defined(__APPLE__)
+                if (chunk->rangeKind == FrameRangeKind::Watched) requireWatch(*chunk);
 #endif
-            mutation.Add(pointer, bytes, (chunk.access & FrameRangeAccess::Readable) != 0, (chunk.access & FrameRangeAccess::Writable) != 0, gpu);
+                registerRange(mutation, *chunk);
+            }
         }
     }
     restoreSnapshot(reader, skipped);
@@ -1325,6 +1443,7 @@ FrameCheck compareFrames(const FrameCaptureReader& reader, const Options& option
         const auto chunk = std::find_if(reader.Chunks().begin(), reader.Chunks().end(), [&](const FrameMemoryChunk& candidate) { return candidate.kind == FrameMemoryKind::Reference && candidate.group == call.values[0]; });
         if (chunk == reader.Chunks().end()) continue;
         const auto reference = reader.Read(*chunk);
+        AgcDriver::Graphics::StorageTexture::FlushDumpSelected("replay");
         const auto replayed = AgcDriver::ReadDisplayBuffer(buffer);
         ++check.compared;
         std::size_t same = 0;

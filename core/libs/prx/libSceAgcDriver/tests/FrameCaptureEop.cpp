@@ -633,6 +633,7 @@ void testStallStopsOnlyWithoutProgress() {
     const char* configured = std::getenv("APS5_FRAME_CAPTURE_STALL_MS");
     check(configured != nullptr && std::string(configured) == "250", "the stall test needs APS5_FRAME_CAPTURE_STALL_MS=250");
     check(recorder->Stall() == std::chrono::milliseconds(250), "the recorder did not take its stall limit from APS5_FRAME_CAPTURE_STALL_MS");
+    check(recorder->StartWait() == std::chrono::milliseconds(750), "the recorder did not take its start wait from APS5_FRAME_CAPTURE_START_WAIT_MS");
     constexpr std::chrono::milliseconds Stall(250);
     using Progress = std::pair<std::uint64_t, std::uint64_t>;
     std::vector<std::chrono::milliseconds> waits;

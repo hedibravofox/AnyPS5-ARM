@@ -81,7 +81,6 @@ Requirements:
 - Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
 - Xcode command-line tools: `xcode-select --install`
 - CMake 3.24 or later and Ninja: `brew install cmake ninja`
-- To package a game with MoltenVK: the [Vulkan SDK for macOS](https://vulkan.lunarg.com/sdk/home#mac), which provides the Vulkan loader and MoltenVK
 - A decrypted dump of a game you own, with a plain ELF executable (a signed SELF does not work)
 
 Build the relinker and the system libraries (on macOS the build is x86-64 by default):
@@ -101,7 +100,7 @@ Convert a game and package it as an app:
 ```sh
 build-mac/core/relinker/relinker --macos --to-rosetta MyGame/eboot.bin out/eboot
 python3 tools/package_macos_app.py --relinked out --game MyGame \
-    --libs build-mac/core/libs/libs --vulkan ~/VulkanSDK/<version>/macOS "My Game.app"
+    --libs build-mac/core/libs/libs "My Game.app"
 ```
 
 `--to-rosetta` rewrites the instructions Rosetta lacks. The steps, the dump's layout, the controls and the logs are in the [guide](docs/user/GUIDE.md#building-from-source); [docs/dev/MACOS_PORT.md](docs/dev/MACOS_PORT.md) lists what the macOS port changes.

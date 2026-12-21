@@ -116,14 +116,14 @@ macOS output (x86-64 Mach-O, which runs under Rosetta on Apple silicon):
 relinker --macos source/input.elf eboot
 ```
 
-Packaged as an application that starts without the Vulkan SDK:
+Packaged as an application:
 
 ```sh
 relinker --macos --to-rosetta source/input.elf out/eboot
-python3 tools/package_macos_app.py --relinked out --game source --libs build/core/libs/libs --vulkan ~/VulkanSDK/<version>/macOS Title.app
+python3 tools/package_macos_app.py --relinked out --game source --libs build/core/libs/libs Title.app
 ```
 
-The bundle holds the title, the prx libraries, the Vulkan loader and MoltenVK. It writes its shader cache to `~/Library/Caches/<bundle id>` and its output to `~/Library/Logs/AnyPS5/<title id>.log`.
+The bundle holds the title and the prx libraries. It writes its shader cache to `~/Library/Caches/<bundle id>` and its output to `~/Library/Logs/AnyPS5/<title id>.log`.
 
 The executable and the module libraries carry an ad-hoc code signature that is marked linker-signed, so they run without `codesign` and `strip` re-signs them instead of invalidating them. One `install_name_tool -add_rpath` attempt on the output failed with `larger updated load commands do not fit` because the writer reserves no header padding; other edits were not measured on the output, and a binary with the same signature layout accepted both `-add_rpath` and `-delete_rpath` while staying valid. Signing one again with `codesign -s - -f` or your own identity replaces the signature and drops the linker-signed mark.
 

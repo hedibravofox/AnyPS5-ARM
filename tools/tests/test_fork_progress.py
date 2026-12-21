@@ -125,5 +125,16 @@ class ForkProgressTests(unittest.TestCase):
         self.assertIn("<strong>Tools and tests on arm64</strong>", html)
         self.assertLess(html.index("Latest steps"), html.index("Converted share"))
 
+    def test_translator_reads_the_fex_summary_or_says_not_yet_in_ci(self):
+        self.assertEqual(fork_progress.fex_summary("x\nFEX asm: 12/20\nFEX asm: 1243/1390\n"), {"passed": 1243, "run": 1390})
+        self.assertIsNone(fork_progress.fex_summary("nothing"))
+        ran = fork_progress.translator({"passed": 1243, "run": 1390, "commit": "abc"})
+        self.assertEqual((ran["converted"], ran["total"], ran["rows"][0]["state"]), (1243, 1390, "direct"))
+        waiting = fork_progress.translator(None)
+        self.assertIsNone(waiting["total"])
+        self.assertEqual(waiting["rows"][0]["detail"], "not yet in CI")
+        html = fork_progress.render([waiting], True)
+        self.assertIn("<strong>Translator: FEX tests</strong> " + fork_progress.state_cell("original"), html)
+
 if __name__ == "__main__":
     unittest.main()

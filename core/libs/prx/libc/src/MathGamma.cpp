@@ -30,7 +30,7 @@ long double LargeLogGamma(long double x) {
 
 extern "C" {
 
-long double APS5_VABI lgammal_nid_postfix(long double x) {
+long double APS5_VABI lgammal_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
     long double integral = x;
     const short kind = _LDint_nid_postfix(&integral, 0);
     if (kind == 0 && x <= 0.0L) {

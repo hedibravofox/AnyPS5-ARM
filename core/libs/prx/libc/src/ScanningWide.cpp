@@ -353,6 +353,9 @@ private:
             const long double extended = std::strtold(field.c_str(), nullptr);
             const bool hexadecimal = field.find_first_of("xX") != std::string::npos;
             const bool outOfRange = !hexadecimal && errno == ERANGE && (std::isinf(extended) || extended == 0.0L);
+#if defined(__aarch64__)
+            if (outOfRange || directive.length == "L") NotImplemented_nid_no_patch(__func__);
+#endif
             if (directive.length == "L") {
                 const long double value = std::isnan(extended) ? std::numeric_limits<long double>::quiet_NaN() : extended;
                 alignas(long double) unsigned char stored[LibcDetail::GuestLongDoubleBytes]{};

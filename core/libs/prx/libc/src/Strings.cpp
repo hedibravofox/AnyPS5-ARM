@@ -844,8 +844,10 @@ double APS5_VABI atof_nid_postfix(const char* str) { return strtod_nid_postfix(s
 float APS5_VABI strtof_nid_postfix(const char* str, char** endptr) {
     return ParseFloat<float>(str, endptr, std::strtof);
 }
-long double APS5_VABI strtold_nid_postfix(const char* str, char** endptr) {
+long double APS5_VABI strtold_nid_postfix(const char* str, char** endptr) { APS5_X87_LONG_DOUBLE_EXPORT
+#if !defined(__aarch64__)
     static_assert(sizeof(long double) == 16, "Guest long double requires x87 extended precision storage");
+#endif
     return ParseFloat<long double>(str, endptr, std::strtold);
 }
 
@@ -1183,8 +1185,8 @@ float APS5_VABI wcstof_nid_postfix(const char16_t* str, char16_t** endptr) {
     return ParseAsciiPrefix(str, endptr, [](const char* text, char** end) { return ParseFloat<float>(text, end, std::strtof); });
 }
 
-long double APS5_VABI wcstold_nid_postfix(const char16_t* str, char16_t** endptr) {
-#ifndef __EMSCRIPTEN__
+long double APS5_VABI wcstold_nid_postfix(const char16_t* str, char16_t** endptr) { APS5_X87_LONG_DOUBLE_EXPORT
+#if !defined(__EMSCRIPTEN__) && !defined(__aarch64__)
     static_assert(sizeof(long double) == 16);
     static_assert(std::numeric_limits<long double>::digits == 64);
 #endif
@@ -1307,7 +1309,7 @@ float APS5_VABI _WStof_nid_postfix(const char16_t* str, char16_t** endptr, std::
     return ParseAsciiPrefix(str, endptr, [pten](const char* text, char** end) { return _Stofx_nid_postfix(text, end, pten, nullptr); });
 }
 
-long double APS5_VABI _WStold_nid_postfix(const char16_t* str, char16_t** endptr, std::int64_t pten) {
+long double APS5_VABI _WStold_nid_postfix(const char16_t* str, char16_t** endptr, std::int64_t pten) { APS5_X87_LONG_DOUBLE_EXPORT
     return ParseAsciiPrefix(str, endptr, [pten](const char* text, char** end) { return _Stoldx_nid_postfix(text, end, pten, nullptr); });
 }
 

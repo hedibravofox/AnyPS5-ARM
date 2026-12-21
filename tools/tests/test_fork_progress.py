@@ -99,9 +99,10 @@ class ForkProgressTests(unittest.TestCase):
         self.assertIsNone(area["total"])
         self.assertEqual(len(without["rows"]), 2)
 
-    def test_ctest_summary_reads_the_last_summary_line(self):
+    def test_ctest_summary_adds_every_summary_line(self):
         log = "x 90% tests passed, 1 tests failed out of 10\ny 100% tests passed, 0 tests failed out of 22\n"
-        self.assertEqual(fork_progress.ctest_summary(log), {"passed": 22, "total": 22})
+        self.assertEqual(fork_progress.ctest_summary(log), {"passed": 31, "total": 32})
+        self.assertEqual(fork_progress.ctest_summary("100% tests passed out of 411\n"), {"passed": 411, "total": 411})
         self.assertIsNone(fork_progress.ctest_summary("no summary"))
 
     def test_open_pr_targets_reads_port_labels(self):

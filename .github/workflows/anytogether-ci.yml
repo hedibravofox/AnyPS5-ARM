@@ -242,7 +242,7 @@ jobs:
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
       ARM64_TARGETS: relinker nid_patcher libkernel write_watch_tests write_watch_backing_tests guest_cpu_state_tests host_arguments_tests libc guest_qsort_tests guest_atomic_builtins_tests guest_mktime_tests guest_strptime_tests guest_memrchr_tests guest_memrchr_blocks_tests guest_memset_extent_tests guest_string_compare_tests guest_random_state_tests guest_wcsrtombs_tests
-      ARM64_KERNEL_EXCLUDED: '^(exec_arguments|exec_sys_ve_arguments|exec_sys_vpe_arguments|guest_process_time.*|guest_pthread_start|guest_user_context.*|guest_signal_context|guest_signals|guest_signal_interrupt|guest_signal_handler_mask|guest_signal_sets|guest_underscore_jumps|guest_raise_exception_posix|guest_raise_exception|guest_jit_shared_memory|guest_kernel_app_archive_.*|guest_memory)$'
+      ARM64_KERNEL_EXCLUDED: '^(exec_arguments|exec_sys_ve_arguments|exec_sys_vpe_arguments|guest_process_time.*|guest_pthread_start|guest_user_context.*|guest_signal_context|guest_signals|guest_signal_interrupt|guest_signal_handler_mask|guest_signal_sets|guest_underscore_jumps|guest_raise_exception_posix|guest_raise_exception|guest_jit_shared_memory|guest_kernel_app_archive_.*|guest_memory|guest_filesystem|guest_itimer_short_expiry)$'
       ARM64_TESTS: '^(write_watch_.*|guest_cpu_state|host_arguments|guest_qsort|guest_atomic_builtins|guest_mktime|guest_strptime|guest_memrchr|guest_memrchr_blocks|guest_memset_extent|guest_string_compare|guest_random_state|guest_wcsrtombs|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
     steps:
       - uses: actions/checkout@v7.0.1

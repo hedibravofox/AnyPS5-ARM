@@ -27,7 +27,6 @@ void GuestWriteWatchEndHostWrite_nid_postfix(const void* pointer, std::size_t by
 void GuestWriteWatchOpenImport_nid_postfix(const void* pointer, std::size_t bytes);
 void GuestWriteWatchCloseImport_nid_postfix(const void* pointer, std::size_t bytes);
 // macOS: the host is about to store into the range without a guest store (see Watch::HostWrites).
-void GuestWriteWatchHostWrites_nid_postfix(const void* pointer, std::size_t bytes);
 // macOS: the watch owns SIGSEGV and SIGBUS; a guest disposition for them is chained behind it (true) instead
 // of replacing its handler.
 bool GuestWriteWatchChainSignal_nid_postfix(int signal, void (*handler)(int));

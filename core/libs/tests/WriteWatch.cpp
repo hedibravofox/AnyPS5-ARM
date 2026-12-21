@@ -341,45 +341,29 @@ void CheckThreads() {
     Require(region.Collect().empty(), "writes are reported after the writers stopped");
 }
 
-void CheckHot() {
+void CheckRearm() {
     Region region(2);
     GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
     Require(region.Collect() == All(2), "a new range is not reported in full");
-    for (int round = 1; round <= 6; ++round) {
+    for (int round = 1; round <= 300; ++round) {
         region.base[0] = static_cast<std::uint8_t>(round);
         Require(region.Collect() == std::set<std::size_t>({0}), "a page written every collection is not reported");
+        Require((KernelProtection(region.base) & PROT_WRITE) == 0, "a page written every collection is left writable after its collection");
     }
-    for (int round = 0; round < 3; ++round) Require(region.Collect().empty(), "an unchanged hot page is reported");
+    Require(region.Collect().empty(), "an unchanged page is reported");
     region.base[region.page - 1] = 0x5a;
-    Require(region.Collect() == std::set<std::size_t>({0}), "a write to a hot page is not reported");
-    Require(region.Collect().empty(), "a hot page is reported twice for one write");
-    Require(::mprotect(region.base, region.page, PROT_NONE) == 0, "cannot take the hot page's access away");
-    Require(region.Collect() == std::set<std::size_t>({0}), "an unreadable hot page does not read as written");
-    Require(::mprotect(region.base, region.page, PROT_READ | PROT_WRITE) == 0, "cannot give the page its access back");
-    GuestWriteWatchProtectionChanged_nid_postfix(region.base, region.page, PROT_READ | PROT_WRITE);
-    Require(region.Collect() == std::set<std::size_t>({0}), "a protection change is not reported");
-    for (int round = 1; round <= 6; ++round) {
-        region.base[0] = static_cast<std::uint8_t>(round + 10);
-        Require(region.Collect() == std::set<std::size_t>({0}), "a page written every collection is not reported");
-    }
-    for (int round = 0; round < 300; ++round) Require(region.Collect().empty(), "an unchanged hot page is reported");
-    region.base[1] = 7;
-    Require(region.Collect() == std::set<std::size_t>({0}), "a write after the page cooled down is not reported");
-    for (int round = 1; round <= 6; ++round) {
-        region.base[0] = static_cast<std::uint8_t>(round + 20);
-        Require(region.Collect() == std::set<std::size_t>({0}), "a page written every collection is not reported");
-    }
+    Require(region.Collect() == std::set<std::size_t>({0}), "a write to a page written every collection before is not reported");
+    Require(region.Collect().empty(), "a page is reported twice for one write");
     const auto before = region.base[0];
-    GuestWriteWatchHostWrites_nid_postfix(region.base, region.page);
-    Require(::mprotect(region.base, region.page, PROT_READ | PROT_WRITE) == 0, "cannot open the page for the host store");
     region.base[0] = static_cast<std::uint8_t>(before + 1);
-    Require(::mprotect(region.base, region.page, PROT_READ) == 0, "cannot restore the watch's protection");
-    Require(region.Collect().empty(), "a host store into a page announced by HostWrites reads as a guest write");
     region.base[0] = before;
-    Require(region.Collect() == std::set<std::size_t>({0}), "a guest store restoring the bytes a hot page had before a host store is not reported");
+    Require(region.Collect() == std::set<std::size_t>({0}), "a store that restores a page's earlier bytes is not reported");
+    Require(::mprotect(region.base, region.page, PROT_NONE) == 0, "cannot take the page's access away");
+    GuestWriteWatchProtectionChanged_nid_postfix(region.base, region.page, PROT_NONE);
+    Require(region.Collect() == std::set<std::size_t>({0}), "a protection change is not reported");
 }
 
-void CheckHostPartialHot() {
+void CheckHostPartial() {
     Region region(3);
     GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
     Require(GuestWriteWatchProtect_nid_postfix(region.base + 2 * region.page, region.page, PROT_READ) == 0, "cannot take write access from the last page");
@@ -387,18 +371,14 @@ void CheckHostPartialHot() {
     Require(region.Collect().empty(), "an untouched range reports writes");
     GuestWriteWatchBeginHostWrite_nid_postfix(region.base, region.bytes);
     Require((KernelProtection(region.base) & PROT_WRITE) != 0, "a partial host write did not open its writable pages");
-    GuestWriteWatchHostWrites_nid_postfix(region.base, 2 * region.page);
-    Require((KernelProtection(region.base) & PROT_WRITE) != 0, "HostWrites protected a page inside an open host write");
-    for (int round = 0; round < 300; ++round) {
-        Require(region.Collect().empty(), "an unchanged page under a partial host write is reported");
+    for (int round = 0; round < 3; ++round) {
+        Require(region.Collect() == std::set<std::size_t>({0, 1}), "a writable page under a partial host write is not reported as written");
         Require((KernelProtection(region.base) & PROT_WRITE) != 0, "a collection re-armed a page inside an open host write");
     }
-    region.base[region.page + 5] = 9;
-    Require(region.Collect() == std::set<std::size_t>({1}), "a store under a partial host write is not reported");
     GuestWriteWatchEndHostWrite_nid_postfix(region.base, region.bytes);
-    Require(region.Collect() == std::set<std::size_t>({1}), "a store under a partial host write is not reported after it ends");
-    for (int round = 0; round < 300; ++round) region.Collect();
-    Require((KernelProtection(region.base) & PROT_WRITE) == 0, "a page opened by a partial host write is never re-armed after it ends");
+    Require(region.Collect() == std::set<std::size_t>({0, 1}), "a page opened by a partial host write is not reported after it ends");
+    Require((KernelProtection(region.base) & PROT_WRITE) == 0, "a page opened by a partial host write is not re-armed after it ends");
+    Require(region.Collect().empty(), "a page opened by a partial host write is reported twice");
     region.base[7] = 3;
     Require(region.Collect() == std::set<std::size_t>({0}), "a store after a partial host write ends is not reported");
 }
@@ -1194,17 +1174,17 @@ void CheckChunks() {
     region.base[(Pages - 1) * region.page] = 4;
     Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 4 * Chunk, 9).empty(), "the partial last chunk reports a page outside the collection");
     Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, 4 * Chunk, 10) == std::set<std::size_t>({Pages - 1}), "a write in the partial last chunk is lost");
-    const std::size_t hot = Chunk + 7;
+    const std::size_t again = Chunk + 7;
     for (int round = 1; round <= 6; ++round) {
-        region.base[hot * region.page] = static_cast<std::uint8_t>(round);
-        Require(region.Collect() == std::set<std::size_t>({hot}), "a page written every collection is not reported");
+        region.base[again * region.page] = static_cast<std::uint8_t>(round);
+        Require(region.Collect() == std::set<std::size_t>({again}), "a page written every collection is not reported");
     }
-    for (int round = 0; round < 3; ++round) Require(region.Collect().empty(), "an unchanged hot page is reported");
-    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, Chunk + 10, 20).empty(), "a collection beside an unchanged hot page reports writes");
-    region.base[hot * region.page + 9] = 0x77;
-    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, Chunk + 10, 20).empty(), "a write to a hot page is reported by a collection that does not cover it");
-    Require(region.Collect() == std::set<std::size_t>({hot}), "a write to a hot page in a chunk collected beside it is lost");
-    Require(region.Collect().empty(), "a hot page is reported twice for one write");
+    Require(region.Collect().empty(), "a page written every collection before is reported without a write");
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, Chunk + 10, 20).empty(), "a collection beside an unchanged page reports writes");
+    region.base[again * region.page + 9] = 0x77;
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, Chunk + 10, 20).empty(), "a write is reported by a collection that does not cover it");
+    Require(region.Collect() == std::set<std::size_t>({again}), "a write in a chunk collected beside it is lost");
+    Require(region.Collect().empty(), "a page is reported twice for one write");
     const std::size_t changed = 3 * Chunk + 30;
     GuestWriteWatchProtectionChanged_nid_postfix(region.base + changed * region.page, region.page, PROT_READ | PROT_WRITE);
     Require(region.Collect() == std::set<std::size_t>({changed}), "a protection change in a clean chunk is not reported");
@@ -1245,7 +1225,7 @@ void CheckChunksRandom() {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-fault-bound, chunks or chunks-random");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-fault-bound, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1262,8 +1242,8 @@ int main(int argc, char** argv) {
         else if (mode == "protection") CheckProtection();
         else if (mode == "overlaps") CheckOverlaps();
         else if (mode == "threads") CheckThreads();
-        else if (mode == "hot") CheckHot();
-        else if (mode == "host-partial-hot") CheckHostPartialHot();
+        else if (mode == "rearm") CheckRearm();
+        else if (mode == "host-partial") CheckHostPartial();
         else if (mode == "chain") CheckChain();
         else if (mode == "fatal") CheckFatal();
         else if (mode == "fatal-trap") CheckLastLine(SIGTRAP);

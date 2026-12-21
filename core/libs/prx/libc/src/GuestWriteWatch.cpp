@@ -46,12 +46,9 @@
 #include <memory>
 #include <pthread.h>
 #include <sched.h>
-#include <setjmp.h>
 #include <sys/mman.h>
 #include <sys/ucontext.h>
-#include <type_traits>
 #include <unistd.h>
-#include <unordered_map>
 #endif
 
 #if (defined(__linux__) && defined(PAGEMAP_SCAN) && defined(UFFD_FEATURE_WP_ASYNC)) || defined(__APPLE__)
@@ -1259,9 +1256,7 @@ public:
                 const auto index = (page - host->first) / _page;
                 auto& state = range.pages[index];
                 if ((state & (Protected | ReadTrapped)) != 0) ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
-                if ((state & Hot) != 0) _snapshots.erase(page);
                 state = pages[(page - begin) / _page];
-                range.heat[index] = 0;
                 range.chunks[index / ChunkPages] = 1;
             }
             if (_lock.profiled) phases[2] = phaseUs(phaseAt);
@@ -1269,8 +1264,7 @@ public:
         }
         erase(begin, end);
         if (_lock.profiled) phases[2] = phaseUs(phaseAt);
-        const auto count = pages.size();
-        _ranges.emplace(begin, Range{end, std::move(pages), std::vector<std::uint8_t>(count, 0)});
+        _ranges.emplace(begin, Range{end, std::move(pages)});
         publishCoverage();
         if (_lock.profiled) {
             phases[3] = phaseUs(phaseAt);
@@ -1296,14 +1290,6 @@ public:
         if (!_available || bytes == 0 || first == second || (first | second | bytes) % _page != 0) return false;
         const Lock lock(_lock, SiteTraps);
         if (!covers(first, first + bytes) || !covers(second, second + bytes) || trapCovers(first, first + bytes) || trapCovers(second, second + bytes)) return false;
-        for (const auto begin : {first, second}) {
-            forEachPage(begin, begin + bytes, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
-                if ((state & Hot) == 0) return;
-                _snapshots.erase(page);
-                state = static_cast<std::uint8_t>((state & ~Hot) | Written);
-                heat = 0;
-            });
-        }
         _links.push_back({first, first + bytes, second});
         _links.push_back({second, second + bytes, first});
         return true;
@@ -1382,7 +1368,7 @@ public:
                 if ((state & PROT_WRITE) != 0) state |= Protected;
             };
             std::vector<std::pair<std::uintptr_t, std::uint8_t*>> views;
-            forEachMarkedPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
+            forEachMarkedPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
                 views.clear();
                 for (const auto& link : links)
                     if (page >= link.begin && page < link.end)
@@ -1401,40 +1387,12 @@ public:
                 }
                 const bool fresh = (state & Fresh) != 0;
                 if ((take == Take::Armed && fresh) || (take == Take::Fresh && !fresh)) return;
-                // A page that faulted HotFaults times after being re-armed (a ring the guest refills every
-                // frame) is left open, as a fault costs ~20 us under Rosetta: a change of its bytes since
-                // the last collection is its write. Unchanged for 256 collections, it is re-armed.
-                if ((state & (Hot | Written)) == Hot) {
-                    if (profiled) _collectStats.hotCompares.fetch_add(1, std::memory_order_relaxed);
-                    if (differs(page)) {
-                        if (profiled) _collectStats.hotChanged.fetch_add(1, std::memory_order_relaxed);
-                        state |= Written;
-                    } else {
-                        if (++heat != 0 || inHostWrite(page)) return;
-                        if (!cool(page, state, heat)) return;
-                    }
-                }
                 if ((state & Written) == 0) return;
                 state &= static_cast<std::uint8_t>(~Fresh);
                 if (!runs.empty() && runs.back().second == page) runs.back().second = page + _page;
                 else runs.emplace_back(page, page + _page);
                 if (inHostWrite(page)) return;
                 state &= static_cast<std::uint8_t>(~Written);
-                const bool open = (state & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE) && (state & ReadTrapped) == 0;
-                if (open && _hotPages && ((state & Hot) != 0 || heat >= HotFaults)) {
-                    if ((state & Hot) == 0) _snapshots[page] = std::make_unique<std::uint8_t[]>(_page);
-                    if (snapshot(page)) {
-                        state |= Hot;
-                        heat = HotFaults;
-                        return;
-                    }
-                    _snapshots.erase(page);
-                    state = static_cast<std::uint8_t>((state & ~Hot) | Written);
-                    heat = 0;
-                    return;
-                }
-                if ((state & Hot) != 0) _snapshots.erase(page);
-                state &= static_cast<std::uint8_t>(~Hot);
                 if ((state & PROT_WRITE) != 0) state |= Protected;
             });
             std::sort(aliased.begin(), aliased.end());
@@ -1449,18 +1407,6 @@ public:
         for (const auto& [first, last] : runs) written(context, first, last);
         for (const auto& [first, last] : aliasRuns) written(context, first, last);
         return true;
-    }
-
-    // The host is about to store into the range (the GPU into a host import, the driver through a shared
-    // alias): a hot page's bytes would change without a guest store, so it goes back to protection first.
-    void HostWrites(std::uintptr_t begin, std::uintptr_t end) {
-        begin = pageStart(begin);
-        end = pageEnd(end);
-        if (!_available || end <= begin) return;
-        const Lock lock(_lock, SiteHostWrites);
-        forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
-            if ((state & Hot) != 0 && !inHostWrite(page)) cool(page, state, heat);
-        });
     }
 
     // The guest's own SIGSEGV or SIGBUS disposition: faults the watch does not own go to it instead of
@@ -1480,8 +1426,7 @@ public:
         end = pageEnd(end);
         if (end <= begin) return;
         withoutTraps(begin, end, false, SiteProtectionChanged, [&] {
-            forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
-                if ((state & Hot) != 0) _snapshots.erase(page);
+            forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
                 state = static_cast<std::uint8_t>(Written | (state & Fresh) | (protection & ProtectionMask));
             });
         });
@@ -1494,8 +1439,7 @@ public:
         return withoutTraps(first, last, true, SiteProtectionChanged, [&] {
             if (::mprotect(reinterpret_cast<void*>(begin), end - begin, protection) != 0) return errno;
             if (first < last) {
-                forEachPage(first, last, [&](std::uintptr_t page, std::uint8_t& state) {
-                    if ((state & Hot) != 0) _snapshots.erase(page);
+                forEachPage(first, last, [&](std::uintptr_t, std::uint8_t& state) {
                     state = static_cast<std::uint8_t>(Written | (state & Fresh) | (protection & ProtectionMask));
                 });
             }
@@ -1535,10 +1479,6 @@ public:
     void openHostWrite(std::uintptr_t begin, std::uintptr_t end) {
         _hostWrites.emplace_back(begin, end);
         _openHostWrites.fetch_add(1, std::memory_order_release);
-        bool partial = false;
-        forEachPage(begin, end, [&](std::uintptr_t, std::uint8_t& state) {
-            if ((state & PROT_WRITE) == 0) partial = true;
-        });
         std::uintptr_t runBegin = 0;
         std::uintptr_t runEnd = 0;
         int runProtection = 0;
@@ -1547,9 +1487,8 @@ public:
                 for (auto page = runBegin; page < runEnd; page += _page) ::mprotect(reinterpret_cast<void*>(page), _page, runProtection);
             runBegin = runEnd = 0;
         };
-        forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
+        forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
             if ((state & PROT_WRITE) == 0) return;
-            if (partial && openCompared(page, state, heat)) return;
             if ((state & Protected) != 0) {
                 const int protection = state & ProtectionMask;
                 if (page != runEnd || protection != runProtection) {
@@ -1785,22 +1724,18 @@ private:
     };
 
 
-    static constexpr std::uint8_t Hot = 0x08;
-    static constexpr std::uint8_t HotFaults = 4;
-    static inline thread_local sigjmp_buf* t_reading = nullptr;
 
     static constexpr std::size_t ChunkPages = 64;
 
     struct Range {
         std::uintptr_t end;
         std::vector<std::uint8_t> pages;
-        std::vector<std::uint8_t> heat;
         std::vector<std::uint8_t> chunks = std::vector<std::uint8_t>((pages.size() + ChunkPages - 1) / ChunkPages, 1);
     };
 
     // Who holds the lock when another thread has to wait (APS5_PROFILE_DRAW, the [watch] line).
-    enum Site : std::uint8_t { SiteRegister, SiteUnregister, SiteCollect, SiteHostWrites, SiteProtectionChanged, SiteBeginHost, SiteEndHost, SiteOpenImport, SiteCloseImport, SiteProtection, SiteFault, SiteCovers, SiteOverlaps, SiteTraps, SiteResolve, SiteCount };
-    static constexpr const char* SiteNames[SiteCount] = {"register", "unregister", "collect", "host writes", "protection change", "host write begin", "host write end", "import open", "import close", "protection query", "fault", "covers", "overlaps", "read traps", "read trap resolve"};
+    enum Site : std::uint8_t { SiteRegister, SiteUnregister, SiteCollect, SiteProtectionChanged, SiteBeginHost, SiteEndHost, SiteOpenImport, SiteCloseImport, SiteProtection, SiteFault, SiteCovers, SiteOverlaps, SiteTraps, SiteResolve, SiteCount };
+    static constexpr const char* SiteNames[SiteCount] = {"register", "unregister", "collect", "protection change", "host write begin", "host write end", "import open", "import close", "protection query", "fault", "covers", "overlaps", "read traps", "read trap resolve"};
 
     struct Turns {
         std::atomic<std::uint64_t> next{0};
@@ -1842,7 +1777,6 @@ private:
     Watch() {
         _lock.profiled = std::getenv("APS5_PROFILE_DRAW") != nullptr;
         if (const char* ahead = std::getenv("APS5_WRITE_WATCH_FAULT_AHEAD")) _faultAhead = static_cast<std::size_t>(std::strtoul(ahead, nullptr, 0));
-        _hotPages = std::getenv("APS5_WRITE_WATCH_NO_HOT") == nullptr;
         for (const int signal : {SIGTRAP, SIGILL}) {
             struct sigaction current {};
             if (sigaction(signal, nullptr, &current) != 0 || (current.sa_flags & SA_SIGINFO) != 0 || current.sa_handler != SIG_DFL) continue;
@@ -1886,14 +1820,6 @@ public:
     // The faults the watch owns: a host read probe's, a read trap's and a write to a watched page.
     // libkernel's exception delivery (Exception.cpp) offers a fault here before a guest handler.
     static bool claim(siginfo_t* info, void* context) {
-        if (t_reading != nullptr) {
-            sigset_t faults;
-            sigemptyset(&faults);
-            sigaddset(&faults, SIGSEGV);
-            sigaddset(&faults, SIGBUS);
-            pthread_sigmask(SIG_UNBLOCK, &faults, nullptr);
-            siglongjmp(*t_reading, 1);
-        }
         auto& watch = Get();
         const bool write = isWriteFault(info, context);
         if (info->si_code > 0 && info->si_code < SI_USER && watch.resolveTrap(reinterpret_cast<std::uintptr_t>(info->si_addr), write)) return true;
@@ -1953,8 +1879,6 @@ private:
                 while (count < limit && (pages[index + count] & (Protected | ReadTrapped)) == Protected && (pages[index + count] & ProtectionMask) == protection) ++count;
             }
             if (::mprotect(reinterpret_cast<void*>(page), count * _page, protection) != 0) return false;
-            auto& heat = it->second.heat[index];
-            if (heat < HotFaults) ++heat;
             for (std::size_t at = index; at < index + count; ++at) {
                 pages[at] = static_cast<std::uint8_t>((pages[at] & (ProtectionMask | Fresh)) | Written);
                 it->second.chunks[at / ChunkPages] = 1;
@@ -2231,64 +2155,13 @@ private:
     }
 
 
-    // The guest may take a hot page's read permission away (mprotect, then ProtectionChanged) while it
-    // is compared: the fault returns here and the page reads as written.
-    template <typename TFunction>
-    bool guarded(TFunction function) {
-        sigjmp_buf jump;
-        if (sigsetjmp(jump, 0) != 0) {
-            t_reading = nullptr;
-            return false;
-        }
-        t_reading = &jump;
-        function();
-        t_reading = nullptr;
-        return true;
-    }
-
-    bool differs(std::uintptr_t page) {
-        bool same = false;
-        return !guarded([&] { same = std::memcmp(reinterpret_cast<const void*>(page), _snapshots.at(page).get(), _page) == 0; }) || !same;
-    }
-
-    // Re-arms a hot page: protected first, so a guest store from now on faults and one before it shows in
-    // the comparison. Returns whether the page is written (the comparison found a change).
-    bool cool(std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
-        ::mprotect(reinterpret_cast<void*>(page), _page, (state & ReadTrapped) != 0 ? PROT_NONE : state & ProtectionMask & ~PROT_WRITE);
-        const bool changed = differs(page);
-        _snapshots.erase(page);
-        state = static_cast<std::uint8_t>((state & ~Hot) | Protected | (changed ? Written : 0));
-        heat = HotFaults - 1;
-        return changed;
-    }
-
     bool inHostWrite(std::uintptr_t page) const {
         return std::any_of(_hostWrites.begin(), _hostWrites.end(), [&](const auto& range) { return page >= range.first && page < range.second; });
     }
 
-    bool snapshot(std::uintptr_t page) {
-        return guarded([&] { std::memcpy(_snapshots.at(page).get(), reinterpret_cast<const void*>(page), _page); });
-    }
-
-    bool openCompared(std::uintptr_t page, std::uint8_t& state, std::uint8_t& heat) {
-        if (!_hotPages || (state & (Protected | Written | Hot | PROT_READ)) != (Protected | PROT_READ)) return false;
-        _snapshots[page] = std::make_unique<std::uint8_t[]>(_page);
-        if (!snapshot(page)) {
-            _snapshots.erase(page);
-            return false;
-        }
-        if (::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask) != 0) {
-            _snapshots.erase(page);
-            return false;
-        }
-        state = static_cast<std::uint8_t>((state & (ProtectionMask | Fresh)) | Hot);
-        heat = HotFaults;
-        return true;
-    }
-
     // APS5_PROFILE_DRAW: what collections walk ([watch] line every 10 s).
     struct CollectStats {
-        std::atomic<std::uint64_t> calls{0}, pages{0}, hotCompares{0}, hotChanged{0}, faults{0}, registers{0}, registerUs{0}, registerMaxUs{0}, registerMaxBytes{0};
+        std::atomic<std::uint64_t> calls{0}, pages{0}, faults{0}, registers{0}, registerUs{0}, registerMaxUs{0}, registerMaxBytes{0};
         std::atomic<std::int64_t> last{0};
     };
     CollectStats _collectStats;
@@ -2310,7 +2183,7 @@ private:
                 std::snprintf(item, sizeof(item), " %s %llu/%llu", SiteNames[site], static_cast<unsigned long long>(waits), static_cast<unsigned long long>(yields));
                 behind += item;
             }
-            std::fprintf(stderr, "[watch] collections (10 s): %llu walks over %llu pages, %llu hot pages compared (%llu changed), %llu faults recorded; %llu registers held the lock %.1f ms (longest %.1f ms, largest 0x%llx bytes); lock waits behind (waits/yields):%s\n", static_cast<unsigned long long>(stats.calls.exchange(0)), static_cast<unsigned long long>(stats.pages.exchange(0)), static_cast<unsigned long long>(stats.hotCompares.exchange(0)), static_cast<unsigned long long>(stats.hotChanged.exchange(0)), static_cast<unsigned long long>(stats.faults.exchange(0)), static_cast<unsigned long long>(stats.registers.exchange(0)), static_cast<double>(stats.registerUs.exchange(0)) / 1000.0, static_cast<double>(stats.registerMaxUs.exchange(0)) / 1000.0, static_cast<unsigned long long>(stats.registerMaxBytes.exchange(0)), behind.c_str());
+            std::fprintf(stderr, "[watch] collections (10 s): %llu walks over %llu pages, %llu faults recorded; %llu registers held the lock %.1f ms (longest %.1f ms, largest 0x%llx bytes); lock waits behind (waits/yields):%s\n", static_cast<unsigned long long>(stats.calls.exchange(0)), static_cast<unsigned long long>(stats.pages.exchange(0)), static_cast<unsigned long long>(stats.faults.exchange(0)), static_cast<unsigned long long>(stats.registers.exchange(0)), static_cast<double>(stats.registerUs.exchange(0)) / 1000.0, static_cast<double>(stats.registerMaxUs.exchange(0)) / 1000.0, static_cast<unsigned long long>(stats.registerMaxBytes.exchange(0)), behind.c_str());
         }
     }
 
@@ -2384,9 +2257,8 @@ private:
     template <typename TFunction>
     void visitPage(Range& range, std::uintptr_t page, std::size_t index, TFunction& function) {
         auto& state = range.pages[index];
-        if constexpr (std::is_invocable_v<TFunction, std::uintptr_t, std::uint8_t&, std::uint8_t&>) function(page, state, range.heat[index]);
-        else function(page, state);
-        if ((state & (Written | Hot)) != 0) range.chunks[index / ChunkPages] = 1;
+        function(page, state);
+        if ((state & Written) != 0) range.chunks[index / ChunkPages] = 1;
     }
 
     template <typename TFunction>
@@ -2412,7 +2284,7 @@ private:
                 const auto visitBegin = std::max(from, chunkBegin);
                 const auto visitEnd = std::min(to, chunkEnd);
                 for (auto index = visitBegin; index < visitEnd; ++index) visitPage(range, it->first + index * _page, index, function);
-                const auto outside = [&](std::size_t index) { return (range.pages[index] & (Written | Hot)) != 0; };
+                const auto outside = [&](std::size_t index) { return (range.pages[index] & Written) != 0; };
                 for (auto index = chunkBegin; index < visitBegin && range.chunks[chunk] == 0; ++index)
                     if (outside(index)) range.chunks[chunk] = 1;
                 for (auto index = visitEnd; index < chunkEnd && range.chunks[chunk] == 0; ++index)
@@ -2501,33 +2373,24 @@ private:
             }
             removed = true;
             auto pages = std::move(it->second.pages);
-            auto heat = std::move(it->second.heat);
             it = _ranges.erase(it);
             const auto cutBegin = std::max(begin, rangeBegin);
             const auto cutEnd = std::min(end, rangeEnd);
             for (auto page = cutBegin; page < cutEnd; page += _page) {
                 const auto state = pages[(page - rangeBegin) / _page];
                 if ((state & (Protected | ReadTrapped)) != 0) ::mprotect(reinterpret_cast<void*>(page), _page, state & ProtectionMask);
-                if ((state & Hot) != 0) _snapshots.erase(page);
             }
             const auto head = static_cast<std::size_t>((cutBegin - rangeBegin) / _page);
             const auto tail = static_cast<std::ptrdiff_t>((cutEnd - rangeBegin) / _page);
             // The tail is copied out and the head keeps the range's own vectors (cut, not copied).
-            std::vector<std::uint8_t> tailPages, tailHeat;
-            if (cutEnd < rangeEnd) {
-                tailPages.assign(pages.begin() + tail, pages.end());
-                tailHeat.assign(heat.begin() + tail, heat.end());
-            }
+            std::vector<std::uint8_t> tailPages;
+            if (cutEnd < rangeEnd) tailPages.assign(pages.begin() + tail, pages.end());
             if (rangeBegin < cutBegin) {
                 pages.resize(head);
-                heat.resize(head);
-                if (head * 4 < pages.capacity()) {
-                    pages.shrink_to_fit();
-                    heat.shrink_to_fit();
-                }
-                _ranges.emplace(rangeBegin, Range{cutBegin, std::move(pages), std::move(heat)});
+                if (head * 4 < pages.capacity()) pages.shrink_to_fit();
+                _ranges.emplace(rangeBegin, Range{cutBegin, std::move(pages)});
             }
-            if (cutEnd < rangeEnd) it = _ranges.emplace(cutEnd, Range{rangeEnd, std::move(tailPages), std::move(tailHeat)}).first;
+            if (cutEnd < rangeEnd) it = _ranges.emplace(cutEnd, Range{rangeEnd, std::move(tailPages)}).first;
         }
         return removed;
     }
@@ -2535,14 +2398,12 @@ private:
     const std::uintptr_t _page = static_cast<std::uintptr_t>(::getpagesize());
     std::size_t _faultAhead = 32;
     // APS5_WRITE_WATCH_NO_HOT: every written page is protected again at collection, never left open as hot.
-    bool _hotPages = true;
     bool _available = false;
     Turns _lock;
     std::map<std::uintptr_t, Range> _ranges;
     std::vector<Link> _links;
     // Covers' copy of the ranges, coalesced and sorted.
     std::shared_ptr<const std::vector<std::pair<std::uintptr_t, std::uintptr_t>>> _coverage;
-    std::unordered_map<std::uintptr_t, std::unique_ptr<std::uint8_t[]>> _snapshots;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _hostWrites;
     // The entries of _hostWrites, read without the lock: EndHostWrite takes the lock only when one is open.
     std::atomic<std::size_t> _openHostWrites{0};
@@ -2749,16 +2610,6 @@ void GuestWriteWatchEndHostWrite_nid_postfix(const void* pointer, std::size_t by
 #elif defined(APS5_LINUX_READ_TRAPS)
     const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
     ReadTraps::Get().EndHostWrite(begin, begin + bytes);
-#else
-    static_cast<void>(pointer);
-    static_cast<void>(bytes);
-#endif
-}
-
-void GuestWriteWatchHostWrites_nid_postfix(const void* pointer, std::size_t bytes) {
-#if defined(__APPLE__)
-    const auto begin = reinterpret_cast<std::uintptr_t>(pointer);
-    Watch::Get().HostWrites(begin, begin + bytes);
 #else
     static_cast<void>(pointer);
     static_cast<void>(bytes);

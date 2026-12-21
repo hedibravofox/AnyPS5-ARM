@@ -3214,7 +3214,6 @@ static std::uint64_t markWritten(std::uint64_t address, std::size_t bytes, bool 
         return 0;
     }
     {
-        GuestWriteWatch::GuestWriteWatchHostWrites_nid_postfix(reinterpret_cast<const void*>(address), bytes);
         const auto blockFirst = address & ~(std::uint64_t{WriteBlockBytes} - 1);
         const auto blockStop = (address + bytes + WriteBlockBytes - 1) & ~(std::uint64_t{WriteBlockBytes} - 1);
         StampRuns runs{tracker, StampKind::Fresh};

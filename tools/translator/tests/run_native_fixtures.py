@@ -42,7 +42,7 @@ def host_reference(source, flags, work):
     return executed.returncode, executed.stdout.strip()
 
 
-EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"]}
+EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libSceLibcInternal.prx"]}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, extra=()):
@@ -105,6 +105,7 @@ def main():
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
         cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
         cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
+        cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))

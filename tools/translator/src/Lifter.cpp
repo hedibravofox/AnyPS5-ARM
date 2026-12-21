@@ -12,7 +12,7 @@ namespace Translator {
 Lifter::Impl::Impl(const Elf& elf, llvm::LLVMContext& context) : elf(elf), context(context), builder(context), imageBegin(elf.ImageBegin()) {
     if (cs_open(CS_ARCH_X86, CS_MODE_64, &capstone) != CS_ERR_OK) throw std::runtime_error("cannot open capstone");
     cs_option(capstone, CS_OPT_DETAIL, CS_OPT_ON);
-    static const std::set<std::string> returnsTwice = {"gNQ1V2vfXDE", "sjpkrhugvVI", "aRo9AhFUXcM", "dar03AOn+nM"};
+    static const std::set<std::string> returnsTwice = {"gNQ1V2vfXDE", "sjpkrhugvVI", "aRo9AhFUXcM", "dar03AOn+nM", "EXH1U-UBywI"};
     for (const auto& relocation : elf.Relocations()) {
         if (relocation.type != RelocationGlobDat && relocation.type != RelocationJumpSlot && relocation.type != RelocationAbsolute64) continue;
         if (relocation.symbol == 0 || relocation.symbol >= elf.Symbols().size()) continue;

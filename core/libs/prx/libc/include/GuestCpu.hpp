@@ -129,11 +129,24 @@ inline constexpr std::uint32_t MxcsrExceptionMasks = 0x1f80u;
 inline constexpr std::uint32_t MxcsrFlushAndDenormalsAreZero = 0x8040u;
 inline constexpr std::uint32_t RoundingBetweenMxcsrAndFpcr[4] = {0, 2, 1, 3};
 
+inline std::uint32_t& MxcsrFlushBits() {
+    thread_local std::uint32_t bits = 0;
+    return bits;
+}
+
+inline std::uint32_t FlushBits(const std::uint64_t fpcr) {
+    if ((fpcr & FpcrFlushToZero) == 0) return 0;
+    const auto bits = MxcsrFlushBits();
+    return bits != 0 ? bits : MxcsrFlushAndDenormalsAreZero;
+}
+
+inline bool DenormalsAreZero() { return (FlushBits(Fpcr()) & 0x0040u) != 0; }
+
 inline std::uint32_t Mxcsr() {
     const auto fpcr = Fpcr();
     const auto fpsr = Fpsr();
     std::uint32_t value = MxcsrExceptionMasks | (RoundingBetweenMxcsrAndFpcr[(fpcr >> FpcrRoundingShift) & 3] << 13);
-    if (fpcr & FpcrFlushToZero) value |= MxcsrFlushAndDenormalsAreZero;
+    value |= FlushBits(fpcr);
     if (fpsr & FpsrInvalid) value |= 0x01u;
     if (fpsr & FpsrDenormal) value |= 0x02u;
     if (fpsr & FpsrDivideByZero) value |= 0x04u;
@@ -147,6 +160,7 @@ inline void SetMxcsr(const std::uint32_t value) {
     auto fpcr = Fpcr() & ~((3ull << FpcrRoundingShift) | FpcrFlushToZero);
     fpcr |= static_cast<std::uint64_t>(RoundingBetweenMxcsrAndFpcr[(value >> 13) & 3]) << FpcrRoundingShift;
     if (value & MxcsrFlushAndDenormalsAreZero) fpcr |= FpcrFlushToZero;
+    MxcsrFlushBits() = value & MxcsrFlushAndDenormalsAreZero;
     SetFpcr(fpcr);
     auto fpsr = Fpsr() & ~FpsrExceptions;
     if (value & 0x01u) fpsr |= FpsrInvalid;

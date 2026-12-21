@@ -1,6 +1,7 @@
 #include "prx/libSceLibcInternal/include/Api.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/FileStream.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "tests/TemporaryFile.hpp"
 #include <cstdarg>
 #include <chrono>
@@ -24,7 +25,12 @@ static void Check(bool condition, int line) {
 static int APS5_VABI WriteFormatted(FileStream* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
+#if defined(__aarch64__)
+    VaList list = LibcDetail::HostArgumentList(args);
+    const int result = __vfprintf_nid_postfix(stream, format, &list);
+#else
     const int result = __vfprintf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+#endif
     va_end(args);
     return result;
 }

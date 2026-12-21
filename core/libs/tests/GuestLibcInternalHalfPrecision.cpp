@@ -13,6 +13,15 @@
 #include <source_location>
 #include <vector>
 
+#if defined(__aarch64__)
+namespace {
+
+std::uint32_t TruncateThroughXmm_nid_no_patch(double value) {
+    return std::bit_cast<std::uint16_t>(__truncdfhf2_nid_postfix(value));
+}
+
+}
+#else
 extern "C" std::uint32_t APS5_VABI TruncateThroughXmm_nid_no_patch(double value);
 
 #if defined(__APPLE__)
@@ -29,6 +38,7 @@ asm(".text\n"
     "    movd %xmm0, %eax\n"
     "    ret\n"
     APS5_ASM_FUNCTION_END("TruncateThroughXmm_nid_no_patch"));
+#endif
 
 namespace {
 
@@ -89,7 +99,7 @@ private:
 };
 
 void Check(double value, std::uint16_t expected, std::source_location location = std::source_location::current()) {
-    Require(__truncdfhf2_nid_postfix(value) == expected, location);
+    Require(std::bit_cast<std::uint16_t>(__truncdfhf2_nid_postfix(value)) == expected, location);
     Require(TruncateThroughXmm_nid_no_patch(value) == expected, location);
 }
 
@@ -168,7 +178,7 @@ void TestNoFloatingPointExceptions() {
     };
     std::uint16_t results[std::size(inputs)];
     std::feclearexcept(FE_ALL_EXCEPT);
-    for (std::size_t index = 0; index < std::size(inputs); ++index) results[index] = __truncdfhf2_nid_postfix(inputs[index]);
+    for (std::size_t index = 0; index < std::size(inputs); ++index) results[index] = std::bit_cast<std::uint16_t>(__truncdfhf2_nid_postfix(inputs[index]));
     Require(std::fetestexcept(FE_ALL_EXCEPT) == 0);
     Require(results[0] == 0x2e66 && results[3] == Infinity && results[6] == 0 && results[11] == 0x7e00);
 }

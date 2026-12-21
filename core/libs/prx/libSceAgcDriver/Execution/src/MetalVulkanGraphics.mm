@@ -491,6 +491,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
 }
 
 VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice device, VkPipelineCache, std::uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
+    const AutoreleaseScope released;
     std::fill_n(pipelines, count, VK_NULL_HANDLE);
     for (std::uint32_t i = 0; i < count; ++i) pipelines[i] = To<VkPipeline>(GraphicsPipeline(*As<Device>(device), infos[i]).release());
     return VK_SUCCESS;

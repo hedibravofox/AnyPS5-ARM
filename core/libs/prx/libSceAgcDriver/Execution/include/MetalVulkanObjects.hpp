@@ -24,7 +24,18 @@
 #include <unordered_set>
 #include <vector>
 
+extern "C" void* objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void* pool);
+
 namespace AgcDriver::Metal {
+
+struct AutoreleaseScope {
+    void* pool = objc_autoreleasePoolPush();
+    AutoreleaseScope() = default;
+    AutoreleaseScope(const AutoreleaseScope&) = delete;
+    AutoreleaseScope& operator=(const AutoreleaseScope&) = delete;
+    ~AutoreleaseScope() { objc_autoreleasePoolPop(pool); }
+};
 
 constexpr std::uint32_t QueueFamily = 0;
 constexpr VkDeviceSize ResourceAlignment = 256;

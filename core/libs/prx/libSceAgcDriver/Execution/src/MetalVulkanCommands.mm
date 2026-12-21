@@ -1322,6 +1322,7 @@ bool SignedFormat(VkFormat format) {
 }
 
 void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo* begin, VkSubpassContents contents) {
+    const AutoreleaseScope released;
     const auto& pass = *As<RenderPass>(begin->renderPass);
     const auto& framebuffer = *As<Framebuffer>(begin->framebuffer);
     const bool fullArea = begin->renderArea.offset.x == 0 && begin->renderArea.offset.y == 0 && begin->renderArea.extent.width >= framebuffer.width && begin->renderArea.extent.height >= framebuffer.height;
@@ -1522,6 +1523,7 @@ void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer buffer, VkQueryPool pool
 }
 
 VkResult VKAPI_CALL GetQueryPoolResults(VkDevice device, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::size_t, void* data, VkDeviceSize stride, VkQueryResultFlags flags) {
+    const AutoreleaseScope released;
     auto* owned = As<QueryPool>(pool);
     As<Device>(device)->queue->WaitEncoded(owned->queued.load(std::memory_order_acquire));
     if ((flags & VK_QUERY_RESULT_PARTIAL_BIT) != 0) throw MetalUnsupported("Metal backend: partial query results are not implemented");
@@ -2097,6 +2099,7 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
 }
 
 VkResult VKAPI_CALL QueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    const AutoreleaseScope released;
     auto& owner = *As<Queue>(queue);
     owner.RethrowFailure();
     if (owner.flight->lost.load()) return VK_ERROR_DEVICE_LOST;

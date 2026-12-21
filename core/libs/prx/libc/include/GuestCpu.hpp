@@ -94,6 +94,12 @@ inline void RaiseInvalidForSignalingNan(const float value) {
 
 namespace GuestCpu {
 
+inline std::uint64_t ReadTsc() {
+    std::uint64_t value;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(value));
+    return value;
+}
+
 inline std::uint64_t Fpcr() {
     std::uint64_t value;
     asm volatile("mrs %0, fpcr" : "=r"(value));

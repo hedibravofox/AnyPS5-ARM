@@ -122,6 +122,7 @@ void SingleWaiterCondition::NotifyOne() {
 
 bool SingleWaiterCondition::waitSignal(const std::uint64_t* deadlineNanos) {
     DeliveryAllowance allowance;
+    const HostErrnoKept kept;
     if (deadlineNanos == nullptr) return dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER) == 0;
     const std::uint64_t now = NowNanos();
     const std::uint64_t remaining = *deadlineNanos > now ? *deadlineNanos - now : 0;

@@ -5,6 +5,7 @@
 #include "RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RuntimeAbi.hpp"
+#include "SpirvBackend/SpirvAnalysis.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <set>
 #include <string_view>
+#include <unordered_set>
 
 namespace ShaderRecompiler {
 
@@ -177,6 +179,46 @@ static inline void aps5_write_dword(aps5_buffer b, uint address, uint value)
     aps5_update(b.data + next, 0xffffffffu >> remaining, value >> remaining);
 }
 
+
+uint4 aps5_ballot(bool predicate)
+{
+    const ulong bits = static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(predicate)));
+    return uint4(uint(bits), uint(bits >> 32u), 0u, 0u);
+}
+
+bool aps5_ballot_bit(uint4 ballot, uint lane)
+{
+    return ((((lane & 32u) != 0u) ? ballot.y : ballot.x) >> (lane & 31u) & 1u) != 0u;
+}
+
+uint aps5_first_lane(uint4 ballot)
+{
+    return ballot.x != 0u ? ctz(ballot.x) : (ballot.y != 0u ? 32u + ctz(ballot.y) : 0u);
+}
+
+uint aps5_masked_read(uint source, uint lane, bool exec)
+{
+    const uint value = simd_shuffle(source, ushort(lane));
+    const uint active = simd_shuffle(exec ? 1u : 0u, ushort(lane));
+    const uint4 present = aps5_ballot(true);
+    return (active != 0u && aps5_ballot_bit(present, lane)) ? value : 0u;
+}
+
+uint aps5_permute(uint source, uint address, bool exec, uint lane)
+{
+    const uint base = lane & ~31u;
+    const uint own = lane & 31u;
+    const uint active = exec ? 1u : 0u;
+    uint result = 0u;
+    for (uint from = 0u; from < 32u; ++from) {
+        const ushort index = ushort(base | from);
+        const uint value = simd_shuffle(source, index);
+        const uint target = simd_shuffle(address, index);
+        const uint enabled = simd_shuffle(active, index);
+        if (enabled != 0u && ((target >> 2u) & 31u) == own) result = value;
+    }
+    return result;
+}
 )";
 
 std::string Hex(std::uint32_t value) {
@@ -220,18 +262,21 @@ public:
 
     MslProgram Emit() {
         CheckProgram();
-        for (std::size_t index = 0; index < program.BlockOrder().size(); ++index) {
-            for (const IrValue* instruction : program.BlockOrder()[index]->Instructions()) EmitInstruction(*instruction);
-        }
+        EmitRegion(0u, InvalidControlFlowId, false);
         MslProgram result;
         result.entryPoint = "main0";
-        result.workgroup = workgroup;
+        result.workgroup = hostWorkgroup;
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
         result.source += Definitions();
         result.source += "kernel void main0(";
         result.source += Parameters();
         result.source += ")\n{\n";
+        for (const auto& declaration : declarations) {
+            result.source += "    ";
+            result.source += declaration;
+            result.source += '\n';
+        }
         result.source += body;
         result.source += "}\n";
         return result;
@@ -244,6 +289,24 @@ private:
     const SpirvTargetOptions& target;
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
     std::string body;
+    std::vector<std::string> declarations;
+    std::set<std::string> declared;
+    std::uint32_t halves = 1;
+    std::uint32_t half = 0;
+    std::unordered_set<const IrValue*> uniformValues;
+    std::array<std::uint32_t, 3> hostWorkgroup{1, 1, 1};
+    std::map<std::uint32_t, std::size_t> blockIndexOfId;
+    std::map<const IrBlock*, std::size_t> blockIndexOf;
+    std::set<std::size_t> emittedBlocks;
+    std::uint32_t indent = 1;
+    struct LoopScope {
+        std::uint32_t header;
+        std::uint32_t merge;
+        std::uint32_t continueBlock;
+        std::string exitFlag;
+        bool inContinue;
+    };
+    std::vector<LoopScope> loops;
     std::set<std::uint32_t> dispatchSpecs;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
     bool usesPush = false;
@@ -270,12 +333,65 @@ private:
         const auto& order = program.BlockOrder();
         const auto& blocks = program.Metadata().blockInfo;
         if (order.size() != blocks.size()) throw std::runtime_error("MSL emitter: block order and block info disagree");
-        if (order.size() != 2u) throw MslNotYet("control flow");
-        if (blocks[0].terminator.kind != TerminatorKind::Branch || blocks[1].terminator.kind != TerminatorKind::Return || blocks[0].terminator.loopHeader || blocks[1].terminator.loopHeader) throw MslNotYet("control flow");
+        hostWorkgroup = workgroup;
+        if (!singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && NeedsWholeWave()) {
+            halves = 2;
+            uniformValues = WaveUniformValues(program);
+            const auto total = workgroup[0] * workgroup[1] * workgroup[2];
+            hostWorkgroup = {(total + 63u) / 64u * 32u, 1u, 1u};
+        }
+        for (std::size_t index = 0; index < order.size(); ++index) {
+            const auto kind = blocks[index].terminator.kind;
+            if (kind != TerminatorKind::Branch && kind != TerminatorKind::ConditionalBranch && kind != TerminatorKind::Return) throw MslNotYet("indirect or unsupported branch");
+            blockIndexOfId[blocks[index].id] = index;
+            blockIndexOf[order[index]] = index;
+        }
+    }
+
+    bool Shared(const IrValue& value) const {
+        return halves == 1u || (uniformValues.contains(&value) && value.Type() != IrType::Void && !IrOpcodeHasSideEffects(value.Opcode()));
+    }
+
+    std::string HalfName(const IrValue& value, std::uint32_t which) const {
+        const auto base = "v" + Decimal(value.Id());
+        return Shared(value) ? base : base + "_h" + Decimal(which);
+    }
+
+    bool NeedsWholeWave() const {
+        const auto& blocks = program.Metadata().blockInfo;
+        for (const auto& info : blocks) {
+            if (info.terminator.kind == TerminatorKind::ConditionalBranch && info.terminator.trueBlock != info.terminator.falseBlock && IsWaveMaskBranch(info.terminator.condition)) return true;
+        }
+        for (const IrBlock* block : program.BlockOrder()) {
+            for (const IrValue* instruction : block->Instructions()) {
+                switch (instruction->Opcode()) {
+                case IrOpcode::Ballot:
+                case IrOpcode::ReadFirstLane:
+                case IrOpcode::ReadLane:
+                case IrOpcode::WriteLane:
+                case IrOpcode::DppMoveU32:
+                case IrOpcode::DppUpdateU32:
+                case IrOpcode::Permlane16U32:
+                case IrOpcode::SwizzleU32:
+                case IrOpcode::BpermuteU32:
+                case IrOpcode::PermuteU32:
+                case IrOpcode::HalfSwapU32: return true;
+                default: break;
+                }
+            }
+        }
+        return false;
     }
 
     std::string Name(const IrValue& value) const {
-        return "v" + Decimal(value.Id());
+        return HalfName(value, half);
+    }
+
+    std::string HalfArg(const IrValue& instruction, std::size_t index, std::uint32_t which) const {
+        const IrValue* argument = instruction.Argument(index)->Resolve();
+        if (argument->HasImmediate()) return Literal(*argument);
+        if (argument->Opcode() == IrOpcode::Void) throw MslNotYet("operand without a value");
+        return HalfName(*argument, which);
     }
 
     std::string Literal(const IrValue& value) const {
@@ -309,13 +425,171 @@ private:
     }
 
     void Line(const std::string& text) {
-        body += "    ";
+        body.append(indent * 4u, ' ');
         body += text;
         body += '\n';
     }
 
+    std::string Declare(const IrValue& value) {
+        if (declared.insert(Name(value)).second) declarations.push_back(TypeName(value.Type()) + " " + Name(value) + ";");
+        return Name(value);
+    }
+
     void Define(const IrValue& instruction, const std::string& expression) {
-        Line("const " + TypeName(instruction.Type()) + " " + Name(instruction) + " = " + expression + ";");
+        Line(Declare(instruction) + " = " + expression + ";");
+    }
+
+    std::size_t BlockIndex(std::uint32_t id) const {
+        const auto found = blockIndexOfId.find(id);
+        if (found == blockIndexOfId.end()) throw std::runtime_error("MSL emitter: branch to an unknown block " + Decimal(id));
+        return found->second;
+    }
+
+    void EmitEdge(std::size_t from, std::uint32_t toId) {
+        for (half = 0; half < halves; ++half) EmitEdgeHalf(from, toId);
+        half = 0;
+    }
+
+    void EmitEdgeHalf(std::size_t from, std::uint32_t toId) {
+        const IrBlock* source = program.BlockOrder()[from];
+        const IrBlock* target = program.BlockOrder()[BlockIndex(toId)];
+        std::vector<std::pair<const IrValue*, std::string>> copies;
+        for (const IrValue* instruction : target->Instructions()) {
+            if (instruction->Opcode() != IrOpcode::Phi) continue;
+            if (half != 0u && Shared(*instruction)) continue;
+            bool found = false;
+            for (std::size_t operand = 0; operand < instruction->PhiBlockCount(); ++operand) {
+                if (instruction->PhiBlock(operand) != source) continue;
+                copies.emplace_back(instruction, Arg(*instruction, operand));
+                found = true;
+                break;
+            }
+            if (!found) throw std::runtime_error("MSL emitter: a phi of block " + Decimal(toId) + " has no operand for one of its predecessors");
+        }
+        if (copies.empty()) return;
+        if (copies.size() == 1u) {
+            Line(Declare(*copies.front().first) + " = " + copies.front().second + ";");
+            return;
+        }
+        const auto temporary = [&](std::size_t copy) { return "p" + Name(*copies[copy].first) + "_" + Decimal(static_cast<std::uint32_t>(from)); };
+        for (std::size_t copy = 0; copy < copies.size(); ++copy) Line("const " + TypeName(copies[copy].first->Type()) + " " + temporary(copy) + " = " + copies[copy].second + ";");
+        for (std::size_t copy = 0; copy < copies.size(); ++copy) Line(Declare(*copies[copy].first) + " = " + temporary(copy) + ";");
+    }
+
+    std::string BranchTest(const BlockInfo& info) {
+        if (info.condition == nullptr) throw std::runtime_error("MSL emitter: a conditional branch without a condition");
+        const IrValue* resolved = info.condition->Resolve();
+        const auto value = [&](std::uint32_t which) { return resolved->HasImmediate() ? Literal(*resolved) : HalfName(*resolved, which); };
+        if (!IsWaveMaskBranch(info.terminator.condition)) return value(0u);
+        const auto kind = info.terminator.condition;
+        const bool nonZero = kind == ShaderRecompiler::BranchCondition::ExecNonZero || kind == ShaderRecompiler::BranchCondition::VccNonZero;
+        if (halves == 2u) {
+            if (nonZero) return "simd_any(" + value(0u) + " || " + value(1u) + ")";
+            return "!simd_any(!" + value(0u) + " || !" + value(1u) + ")";
+        }
+        if (nonZero) return WaveAny(value(0u));
+        return "!" + WaveAny("!" + value(0u));
+    }
+
+    std::string WaveAny(const std::string& predicate) {
+        if (singleLaneHost) throw MslNotYet("wave vote on a single-lane host");
+        if (program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 vote on a 32-lane host subgroup");
+        return "simd_any(" + predicate + ")";
+    }
+
+    void EmitBlockInstructions(std::size_t index) {
+        if (!emittedBlocks.insert(index).second) throw MslNotYet("a block reached outside its construct");
+        for (const IrValue* instruction : program.BlockOrder()[index]->Instructions()) {
+            if (instruction->Opcode() == IrOpcode::Phi) continue;
+            if (Shared(*instruction)) {
+                EmitInstruction(*instruction);
+                continue;
+            }
+            for (half = 0; half < halves; ++half) EmitInstruction(*instruction);
+            half = 0;
+        }
+    }
+
+    void EmitLoop(std::size_t index) {
+        const auto& info = program.Metadata().blockInfo[index];
+        const auto& term = info.terminator;
+        if (term.mergeBlock == InvalidControlFlowId || term.continueBlock == InvalidControlFlowId) throw MslNotYet("a loop without a merge or continue block");
+        const auto flag = "aps5_exit" + Decimal(info.id);
+        Line("bool " + flag + " = false;");
+        Line("for (;;) {");
+        ++indent;
+        loops.push_back({info.id, term.mergeBlock, term.continueBlock, flag, false});
+        Line("do {");
+        ++indent;
+        EmitRegion(index, InvalidControlFlowId, true);
+        --indent;
+        Line("} while (false);");
+        Line("if (" + flag + ") break;");
+        loops.back().inContinue = true;
+        if (term.continueBlock != info.id) EmitRegion(BlockIndex(term.continueBlock), InvalidControlFlowId, false);
+        loops.pop_back();
+        --indent;
+        Line("}");
+    }
+
+    void EmitRegion(std::size_t index, std::uint32_t end, bool loopEntry) {
+        const auto& infos = program.Metadata().blockInfo;
+        bool first = loopEntry;
+        for (;;) {
+            const auto& info = infos[index];
+            if (!first) {
+                if (info.id == end) return;
+                if (!loops.empty()) {
+                    const auto& loop = loops.back();
+                    if (info.id == loop.merge) {
+                        if (!loop.inContinue) Line(loop.exitFlag + " = true;");
+                        Line("break;");
+                        return;
+                    }
+                    if (!loop.inContinue && info.id == loop.continueBlock) {
+                        Line("break;");
+                        return;
+                    }
+                    if (loop.inContinue && info.id == loop.header) {
+                        Line("continue;");
+                        return;
+                    }
+                }
+                if (info.terminator.loopHeader) {
+                    EmitLoop(index);
+                    index = BlockIndex(info.terminator.mergeBlock);
+                    continue;
+                }
+            }
+            first = false;
+            EmitBlockInstructions(index);
+            const auto& term = info.terminator;
+            if (term.kind == TerminatorKind::Return) {
+                Line("return;");
+                return;
+            }
+            if (term.kind == TerminatorKind::Branch || term.trueBlock == term.falseBlock) {
+                EmitEdge(index, term.trueBlock);
+                index = BlockIndex(term.trueBlock);
+                continue;
+            }
+            const auto condition = BranchTest(info);
+            const bool selection = !term.loopHeader && term.mergeBlock != InvalidControlFlowId;
+            const auto arms = selection ? term.mergeBlock : end;
+            Line("if (" + condition + ") {");
+            ++indent;
+            EmitEdge(index, term.trueBlock);
+            EmitRegion(BlockIndex(term.trueBlock), arms, false);
+            --indent;
+            Line("} else {");
+            ++indent;
+            EmitEdge(index, term.falseBlock);
+            EmitRegion(BlockIndex(term.falseBlock), arms, false);
+            --indent;
+            Line("}");
+            if (!selection) return;
+            index = BlockIndex(term.mergeBlock);
+        }
     }
 
     std::string Exact(const std::string& helper, const std::string& left, const std::string& right, const char* plain) const {
@@ -380,8 +654,145 @@ private:
         return Decimal(static_cast<std::uint32_t>(kind));
     }
 
+    void CrossLane() {
+        if (singleLaneHost) throw MslNotYet("cross-lane access on a single-lane host");
+        if (halves == 2u) return;
+        if (program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 cross-lane access on a 32-lane host subgroup");
+        if (program.WaveSize() != target.subgroupSize) throw MslNotYet("cross-lane access on a host subgroup wider than the wave");
+    }
+
+    std::pair<std::string, std::string> DppTarget(std::uint32_t control, const std::string& lane) const {
+        const auto group = [&](std::uint32_t perm, std::uint32_t bits) {
+            const std::uint32_t mask = (1u << bits) - 1u;
+            return std::pair<std::string, std::string>{"((" + lane + " & " + Hex(~mask) + ") | ((" + Hex(perm) + " >> ((" + lane + " & " + Hex(mask) + ") * " + Decimal(bits) + "u)) & " + Hex(mask) + "))", "true"};
+        };
+        const auto row = "(" + lane + " & 0xfffffff0u)";
+        const auto inRow = "(" + lane + " & 0xfu)";
+        if ((control & DppMoveFlags::Lanes8) != 0u) return group(control & ~DppMoveFlags::Lanes8, 3u);
+        if (control <= 0xffu) return group(control, 2u);
+        if (control >= 0x101u && control <= 0x10fu) {
+            const auto amount = control & 0xfu;
+            return {"(" + row + " | (" + inRow + " + " + Hex(amount) + "))", "(" + inRow + " < " + Hex(16u - amount) + ")"};
+        }
+        if (control >= 0x111u && control <= 0x11fu) {
+            const auto amount = control & 0xfu;
+            return {"(" + row + " | (" + inRow + " - " + Hex(amount) + "))", "(" + inRow + " >= " + Hex(amount) + ")"};
+        }
+        if (control >= 0x121u && control <= 0x12fu) {
+            const auto amount = control & 0xfu;
+            return {"(" + row + " | (" + inRow + " >= " + Hex(amount) + " ? " + inRow + " - " + Hex(amount) + " : " + inRow + " + " + Hex(16u - amount) + "))", "true"};
+        }
+        if (control == 0x140u) return {"(" + row + " | (0xfu - " + inRow + "))", "true"};
+        if (control == 0x141u) return {"((" + lane + " & 0xfffffff8u) | (0x7u - (" + lane + " & 0x7u)))", "true"};
+        if (control >= 0x150u && control <= 0x15fu) return {"(" + row + " | " + Hex(control & 0xfu) + ")", "true"};
+        if (control >= 0x160u && control <= 0x16fu) return {"(" + lane + " ^ " + Hex(control & 0xfu) + ")", "true"};
+        throw std::runtime_error("MSL emitter: DPP control " + Decimal(control) + " is not supported");
+    }
+
+    std::string SwizzleTarget(std::uint32_t control, const std::string& lane) const {
+        if ((control & 0xe000u) == 0xe000u) {
+            const std::uint32_t mask = control & 0x1fu;
+            const auto shift = 27u + static_cast<std::uint32_t>(std::popcount(mask));
+            const auto kept = "(" + lane + " & " + Hex(mask | 0xffffffe0u) + ")";
+            if (shift >= 32u) return kept;
+            return "(" + kept + " | (reverse_bits(" + lane + ") >> " + Decimal(shift) + "u))";
+        }
+        if ((control & 0xc000u) == 0xc000u) {
+            const std::uint32_t mask = control & 0x1fu;
+            const std::uint32_t rotate = (control >> 5u) & 0x1fu;
+            const std::uint32_t delta = (control & 0x400u) != 0u ? ((32u - rotate) & 0x1fu) : rotate;
+            const auto own = "(" + lane + " & 0x1fu)";
+            return "((" + lane + " & 0xffffffe0u) | (" + own + " & " + Hex(mask) + ") | (((" + own + " + " + Hex(delta) + ") & 0x1fu) & " + Hex((~mask) & 31u) + "))";
+        }
+        if ((control & 0x8000u) != 0u) return "((" + lane + " & 0xfffffffcu) | ((" + Hex(control) + " >> ((" + lane + " & 0x3u) << 1u)) & 0x3u))";
+        return "((" + lane + " & 0xffffffe0u) | ((((" + lane + " & 0x1fu) & " + Hex(control & 0x1fu) + ") | " + Hex((control >> 5u) & 0x1fu) + ") ^ " + Hex((control >> 10u) & 0x1fu) + "))";
+    }
+
+    std::string WaveBallot(const IrValue& instruction, std::size_t index) const {
+        if (halves == 2u) return "uint4(aps5_ballot(" + HalfArg(instruction, index, 0u) + ").x, aps5_ballot(" + HalfArg(instruction, index, 1u) + ").x, 0u, 0u)";
+        return "aps5_ballot(" + Arg(instruction, index) + ")";
+    }
+
+    std::string InHalf(const std::string& lane) const {
+        if (halves == 2u) return "ushort((" + lane + ") & 0x1fu)";
+        return "ushort(" + lane + ")";
+    }
+
+    void ReadWaveLane(const IrValue& instruction, const std::string& lane) {
+        const auto name = Name(instruction);
+        Line("const uint " + name + "_l = " + lane + ";");
+        if (halves == 1u) return Define(instruction, "simd_shuffle(" + Arg(instruction, 0) + ", ushort(" + name + "_l))");
+        Line("const uint " + name + "_s0 = simd_shuffle(" + HalfArg(instruction, 0, 0u) + ", ushort(" + name + "_l & 0x1fu));");
+        Line("const uint " + name + "_s1 = simd_shuffle(" + HalfArg(instruction, 0, 1u) + ", ushort(" + name + "_l & 0x1fu));");
+        Define(instruction, "((" + name + "_l & 0x20u) != 0u ? " + name + "_s1 : " + name + "_s0)");
+    }
+
+    void EmitCrossLane(const IrValue& instruction) {
+        CrossLane();
+        const auto a = [&](std::size_t index) { return Arg(instruction, index); };
+        const auto name = Name(instruction);
+        const auto lane = SubgroupLane();
+        const auto waveMask = Hex(program.WaveSize() - 1u);
+        switch (instruction.Opcode()) {
+        case IrOpcode::Ballot: return Define(instruction, WaveBallot(instruction, 0));
+        case IrOpcode::ReadFirstLane: return ReadWaveLane(instruction, "aps5_first_lane(" + WaveBallot(instruction, 1) + ")");
+        case IrOpcode::ReadLane: return ReadWaveLane(instruction, "(" + a(1) + " & " + waveMask + ")");
+        case IrOpcode::HalfSwapU32:
+            if (halves != 2u) throw MslNotYet("half-wave exchange without two lanes per invocation");
+            return Define(instruction, HalfArg(instruction, 0, half ^ 1u));
+        case IrOpcode::WriteLane: return Define(instruction, "((" + lane + " == (" + a(1) + " & " + waveMask + ")) ? " + a(0) + " : " + a(2) + ")");
+        case IrOpcode::DppMoveU32: {
+            const auto flags = instruction.Flags<DppMoveFlags>();
+            const auto [targetLane, valid] = DppTarget(flags.control, lane);
+            Line("const uint " + name + "_t = " + targetLane + ";");
+            Line("const uint " + name + "_s = simd_shuffle(" + a(0) + ", " + InHalf(name + "_t") + ");");
+            if (flags.fetchInactive) return Define(instruction, "(" + valid + " ? " + name + "_s : 0u)");
+            Line("const uint4 " + name + "_b = " + WaveBallot(instruction, 1) + ";");
+            return Define(instruction, "((" + valid + " && aps5_ballot_bit(" + name + "_b, " + name + "_t)) ? " + name + "_s : 0u)");
+        }
+        case IrOpcode::DppUpdateU32: {
+            const auto flags = instruction.Flags<DppMoveFlags>();
+            std::string write = "(" + a(2) + " && ((" + Hex(flags.bankMask) + " >> ((" + lane + " >> 2u) & 3u)) & 1u) != 0u && ((" + Hex(flags.rowMask) + " >> ((" + lane + " >> 4u) & 3u)) & 1u) != 0u";
+            if (!flags.boundControl) {
+                const auto [targetLane, valid] = DppTarget(flags.control, lane);
+                write += " && " + valid;
+                if (!flags.fetchInactive && (flags.control & DppMoveFlags::Lanes8) == 0u) {
+                    Line("const uint4 " + name + "_b = " + WaveBallot(instruction, 2) + ";");
+                    write += " && aps5_ballot_bit(" + name + "_b, " + targetLane + ")";
+                }
+            }
+            return Define(instruction, write + ") ? " + a(0) + " : " + a(1));
+        }
+        case IrOpcode::Permlane16U32: {
+            const auto flags = instruction.Flags<PermlaneFlags>();
+            const auto rowBase = flags.x16 ? "((" + lane + " & 0xfffffff0u) ^ 0x10u)" : "(" + lane + " & 0xfffffff0u)";
+            Line("const uint " + name + "_t = " + rowBase + " | ((((" + lane + " & 0xfu) >= 8u ? " + a(2) + " : " + a(1) + ") >> ((" + lane + " & 0x7u) << 2u)) & 0xfu);");
+            Line("const uint " + name + "_s = simd_shuffle(" + a(0) + ", " + InHalf(name + "_t") + ");");
+            if (flags.fetchInactive) return Define(instruction, name + "_s");
+            Line("const uint4 " + name + "_b = " + WaveBallot(instruction, 3) + ";");
+            return Define(instruction, "(aps5_ballot_bit(" + name + "_b, " + name + "_t) ? " + name + "_s : " + (flags.boundControl ? std::string("0u") : a(4)) + ")");
+        }
+        case IrOpcode::SwizzleU32: {
+            const IrValue* control = instruction.Argument(1)->Resolve();
+            const auto pattern = control->HasImmediate() ? control->ImmediateU32() : 0u;
+            const auto swizzled = SwizzleTarget(pattern, lane);
+            return Define(instruction, "aps5_masked_read(" + a(0) + ", " + (halves == 2u ? "(" + swizzled + " & 0x1fu)" : swizzled) + ", " + a(2) + ")");
+        }
+        case IrOpcode::BpermuteU32: {
+            const auto from = halves == 2u ? "((" + a(1) + " >> 2u) & 0x1fu)" : "((" + lane + " & 0xffffffe0u) | ((" + a(1) + " >> 2u) & 0x1fu))";
+            return Define(instruction, "aps5_masked_read(" + a(0) + ", " + from + ", " + a(2) + ")");
+        }
+        case IrOpcode::PermuteU32: return Define(instruction, "aps5_permute(" + a(0) + ", " + a(1) + ", " + a(2) + ", " + (halves == 2u ? std::string("aps5_lane") : lane) + ")");
+        default: throw std::runtime_error("MSL emitter: not a cross-lane opcode");
+        }
+    }
+
     std::string SubgroupLane() {
         if (singleLaneHost) return "0u";
+        if (halves == 2u) {
+            usesLane = true;
+            return half == 0u ? "aps5_lane" : "(aps5_lane + 0x20u)";
+        }
         if (program.WaveSize() > target.subgroupSize) {
             usesIndex = true;
             return "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
@@ -393,6 +804,26 @@ private:
     std::string Builtin(std::uint32_t kind, std::uint32_t component) {
         if (component > 2u) throw std::runtime_error("MSL emitter: builtin component out of range");
         const char* axis = component == 0u ? ".x" : component == 1u ? ".y" : ".z";
+        if (halves == 2u) {
+            const auto guest = "(((aps5_index & 0xffffffe0u) << 1u) + " + Hex(half * 32u) + " + (aps5_index & 0x1fu))";
+            const auto local = [&](std::uint32_t axis) {
+                std::uint32_t below = 1u;
+                for (std::uint32_t lower = 0; lower < axis; ++lower) below *= workgroup[lower];
+                return "((" + guest + " / " + Hex(below) + ") % " + Hex(workgroup[axis]) + ")";
+            };
+            switch (static_cast<StageInputKind>(kind)) {
+            case StageInputKind::LocalInvocationIndex:
+                usesIndex = true;
+                return guest;
+            case StageInputKind::LocalInvocationId:
+                usesIndex = true;
+                return local(component);
+            case StageInputKind::GlobalInvocationId:
+                usesIndex = true;
+                return "(" + local(component) + " + " + Builtin(static_cast<std::uint32_t>(StageInputKind::WorkgroupId), component) + " * " + Hex(workgroup[component]) + ")";
+            default: break;
+            }
+        }
         switch (static_cast<StageInputKind>(kind)) {
         case StageInputKind::LocalInvocationIndex:
             usesIndex = true;
@@ -462,7 +893,9 @@ private:
         const bool gcn = GcnGuestShaders();
         const auto baseHigh = gcn ? "(" + Arg(handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(handle, 1);
         std::string lane;
-        if (program.WaveSize() > target.subgroupSize) {
+        if (halves == 2u) {
+            lane = SubgroupLane();
+        } else if (program.WaveSize() > target.subgroupSize) {
             usesIndex = true;
             lane = "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         } else {
@@ -485,7 +918,7 @@ private:
         CheckBuffer(instruction, memory);
         const auto name = Name(instruction);
         const auto prefix = name + "_";
-        Line(TypeName(instruction.Type()) + " " + name + " = " + Zero(instruction.Type()) + ";");
+        Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         Line("    " + BufferSetup(instruction, memory, prefix));
         for (std::uint32_t component = 0; component < components; ++component) {
@@ -500,7 +933,7 @@ private:
     void BufferStore(const IrValue& instruction, std::uint32_t components) {
         const auto& memory = Memory(instruction);
         CheckBuffer(instruction, memory);
-        const auto prefix = "s" + Decimal(instruction.Id()) + "_";
+        const auto prefix = "s" + Name(instruction) + "_";
         const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         Line("    " + BufferSetup(instruction, memory, prefix));
@@ -528,6 +961,20 @@ private:
     void EmitInstruction(const IrValue& instruction) {
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };
         switch (instruction.Opcode()) {
+        case IrOpcode::Unreachable: throw std::runtime_error("MSL emitter: Unreachable must be lowered before emission");
+        case IrOpcode::Ballot:
+        case IrOpcode::ReadFirstLane:
+        case IrOpcode::ReadLane:
+        case IrOpcode::WriteLane:
+        case IrOpcode::DppMoveU32:
+        case IrOpcode::DppUpdateU32:
+        case IrOpcode::Permlane16U32:
+        case IrOpcode::SwizzleU32:
+        case IrOpcode::BpermuteU32:
+        case IrOpcode::PermuteU32:
+        case IrOpcode::HalfSwapU32: return EmitCrossLane(instruction);
+        case IrOpcode::Reference:
+        case IrOpcode::ReferenceU32:
         case IrOpcode::Identity:
         case IrOpcode::Void:
         case IrOpcode::ControlNop:

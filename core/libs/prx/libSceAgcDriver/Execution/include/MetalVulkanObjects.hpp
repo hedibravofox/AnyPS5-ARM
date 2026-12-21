@@ -2,6 +2,7 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalLibraryStore.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
@@ -60,6 +61,7 @@ struct Device {
     id<MTLCommandQueue> commands = nil;
     id<MTLResidencySet> residency = nil;
     PipelineArchive pipelines;
+    LibraryStore store;
     std::unique_ptr<Queue> queue;
     std::mutex residencyMutex;
     std::mutex libraryMutex;

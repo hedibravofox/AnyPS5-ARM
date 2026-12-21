@@ -653,6 +653,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     device->physical = AsPhysical(physical);
     device->metal = device->physical->device;
     OpenPipelineArchive(device->pipelines, device->metal, PipelineArchiveDirectory(device->metal));
+    OpenLibraryStore(device->store, LibraryStoreDirectory(device->metal));
     device->commands = [device->metal newCommandQueueWithMaxCommandBufferCount:1024];
     if (device->commands == nil) return VK_ERROR_INITIALIZATION_FAILED;
     MTLResidencySetDescriptor* residency = [MTLResidencySetDescriptor new];
@@ -676,6 +677,7 @@ void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
     owned->queue->StopEncoder();
     [owned->commands removeResidencySet:owned->residency];
     static_cast<void>(SavePipelineArchive(owned->pipelines));
+    static_cast<void>(CloseLibraryStore(owned->store));
     delete owned;
 }
 

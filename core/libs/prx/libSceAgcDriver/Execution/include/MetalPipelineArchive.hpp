@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <mutex>
 #include <shared_mutex>
+#include <string>
 #include <vector>
 
 namespace AgcDriver::Metal {
@@ -25,6 +26,8 @@ struct PipelineArchive {
     std::chrono::steady_clock::time_point saved = std::chrono::steady_clock::now();
 };
 
+std::string OperatingSystemBuild();
+std::string FileNameOf(NSString* name);
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device);
 void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std::filesystem::path& directory);
 bool SavePipelineArchive(PipelineArchive& owner);

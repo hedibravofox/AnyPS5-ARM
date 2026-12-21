@@ -15,11 +15,6 @@
 
 namespace AgcDriver::Metal {
 
-namespace {
-
-constexpr auto SaveInterval = std::chrono::seconds(30);
-constexpr std::size_t MaxSegments = 8;
-
 std::string OperatingSystemBuild() {
     char build[64] = {};
     std::size_t size = sizeof(build);
@@ -35,6 +30,11 @@ std::string FileNameOf(NSString* name) {
     }
     return result;
 }
+
+namespace {
+
+constexpr auto SaveInterval = std::chrono::seconds(30);
+constexpr std::size_t MaxSegments = 8;
 
 NSURL* UrlOf(const std::filesystem::path& path) {
     return [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];

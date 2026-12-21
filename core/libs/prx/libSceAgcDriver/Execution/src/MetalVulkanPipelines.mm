@@ -19,11 +19,7 @@ static std::uint32_t LanguageMinor() {
     return 1;
 }
 
-id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
-    {
-        std::lock_guard lock(device.libraryMutex);
-        if (const auto found = device.libraries.find(source); found != device.libraries.end()) return found->second;
-    }
+static MTLCompileOptions* LibraryOptions() {
     MTLCompileOptions* options = [MTLCompileOptions new];
     if (@available(macOS 15.0, *)) {
         options.languageVersion = MTLLanguageVersion3_2;
@@ -32,6 +28,15 @@ id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
     }
     options.mathMode = MTLMathModeSafe;
     options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+    return options;
+}
+
+id<MTLLibrary> CompileLibrary(Device& device, const std::string& source) {
+    {
+        std::lock_guard lock(device.libraryMutex);
+        if (const auto found = device.libraries.find(source); found != device.libraries.end()) return found->second;
+    }
+    MTLCompileOptions* options = LibraryOptions();
     NSError* error = nil;
     id<MTLLibrary> library = BuildWithRetry(device.compileBudget, source.size(), error, [&] { return [device.metal newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()] options:options error:&error]; });
     if (library == nil) throw std::runtime_error("Metal backend: MSL compilation of " + std::to_string(source.size()) + " bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
@@ -163,10 +168,15 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
     const auto translation = CachedTranslation(request);
     if (sourceBytes != nullptr) *sourceBytes = translation.source.size();
-    id<MTLLibrary> library = CompileLibrary(device, translation.source);
-    NSError* error = nil;
-    id<MTLFunction> function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&error];
-    if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    const auto key = device.store.directory.empty() ? std::string() : LibraryStoreKey(translation.source, LibraryOptions());
+    id<MTLFunction> function = key.empty() ? nil : StoredFunction(device.store, device.metal, key);
+    if (function == nil) {
+        id<MTLLibrary> library = CompileLibrary(device, translation.source);
+        NSError* error = nil;
+        function = [library newFunctionWithName:[NSString stringWithUTF8String:translation.entryPoint.c_str()] constantValues:[MTLFunctionConstantValues new] error:&error];
+        if (function == nil) throw std::runtime_error(std::string("Metal backend: the translated entry point is missing: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+        if (!key.empty()) NoteCompiledFunction(device.store, function, key);
+    }
     if (workgroup != nullptr) *workgroup = MTLSizeMake(translation.workgroup[0], translation.workgroup[1], translation.workgroup[2]);
     return function;
 }
@@ -190,6 +200,7 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
         pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
         pipeline->compute = BuildWithRetry(owner.compileBudget, sourceBytes, error, [&] { return ArchivedComputePipeline(owner.pipelines, owner.metal, descriptor, MTLPipelineOptionNone, nil, &error); });
         if (pipeline->compute == nil) throw std::runtime_error("Metal backend: compute pipeline creation from " + std::to_string(sourceBytes) + " source bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+        HarvestLibraries(owner.store, owner.metal, descriptor);
         const auto threads = workgroup.width * workgroup.height * workgroup.depth;
         if (threads == 0 || pipeline->compute.maxTotalThreadsPerThreadgroup < threads) throw std::runtime_error("Metal backend: a compute pipeline runs " + std::to_string(pipeline->compute.maxTotalThreadsPerThreadgroup) + " threads per threadgroup, not its workgroup of " + std::to_string(threads));
         pipeline->workgroup = workgroup;

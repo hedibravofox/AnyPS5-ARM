@@ -230,6 +230,7 @@ id<MTLComputePipelineState> TessellationKernel(Device& device, MTLComputePipelin
     NSError* error = nil;
     id<MTLComputePipelineState> state = ArchivedComputePipeline(device.pipelines, device.metal, descriptor, MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo, reflection, &error);
     if (state == nil) throw std::runtime_error(std::string("Metal backend: a tessellation kernel failed to build: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    HarvestLibraries(device.store, device.metal, descriptor);
     return state;
 }
 
@@ -481,6 +482,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     MTLRenderPipelineReflection* reflection = nil;
     pipeline->render = ArchivedRenderPipeline(device.pipelines, device.metal, descriptor, tessellated ? MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo : MTLPipelineOptionNone, tessellated ? &reflection : nil, &error);
     if (pipeline->render == nil) throw std::runtime_error(std::string("Metal backend: render pipeline creation failed: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    HarvestLibraries(device.store, device.metal, descriptor);
     if (tessellated) {
         const auto pointBytes = BufferBytes(reflection.vertexBindings, TessellationInputBufferIndex);
         const auto patchBytes = BufferBytes(reflection.vertexBindings, TessellationPatchInputBufferIndex);

@@ -6,13 +6,8 @@ workflows:
     '.github/workflows/anytogether-ci.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
-        - 'actions/setup-java@v5.7.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'hendrikmuhs/ccache-action@v1.2.24'
-        - 'subosito/flutter-action@v2.23.0'
-    '.github/workflows/area-labels.yml':
-        - 'actions/cache@v6.1.0'
-        - 'actions/labeler@v7.0.0'
     '.github/workflows/bug-report-tools.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/build.yml':
@@ -38,14 +33,10 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'hendrikmuhs/ccache-action@v1.2.24'
-    '.github/workflows/fix-label.yml': []
     '.github/workflows/fork-pages.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/deploy-pages@v5.0.1'
         - 'actions/upload-pages-artifact@v5.0.0'
-    '.github/workflows/input-mapper.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'actions/setup-node@v7.2.0'
     '.github/workflows/labels.yml': []
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.1'
@@ -68,10 +59,6 @@ workflows:
     '.github/workflows/pr-overlap.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
-    '.github/workflows/pr-ready.yml':
-        - 'actions/checkout@v7.0.1'
-    '.github/workflows/pr-unchanged.yml':
-        - 'actions/checkout@v7.0.1'
     '.github/workflows/progress-comment.yml':
         - 'actions/download-artifact@v8.0.2'
     '.github/workflows/progress-report.yml':
@@ -91,10 +78,6 @@ workflows:
         - 'hendrikmuhs/ccache-action@v1.2.26'
     '.github/workflows/stale-conflicts.yml':
         - 'actions/stale@v11.0.0'
-    '.github/workflows/web-release-tools.yml':
-        - 'actions/checkout@v7.0.1'
-    '.github/workflows/web-tests.yml':
-        - 'actions/checkout@v7.0.1'
 dependencies:
     'actions/cache@v5':
         ref: 'v5'

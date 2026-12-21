@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
+#include <variant>
 #include <pthread.h>
 #include <thread>
 #include <algorithm>
@@ -732,7 +733,66 @@ id<MTLDepthStencilState> Encoding::DepthStencil(const Pipeline& pipeline) {
     return created;
 }
 
-using Command = std::function<void(Encoding&)>;
+struct PipelineRecord {
+    Pipeline* pipeline = nullptr;
+    VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS;
+};
+
+constexpr std::uint32_t InlineSets = 2;
+
+struct SetsRecord {
+    VkPipelineBindPoint point = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    std::array<std::pair<id<MTLBuffer>, NSUInteger>, InlineSets> bound{};
+};
+
+constexpr std::uint32_t InlineVertexBuffers = 4;
+
+struct VertexBuffersRecord {
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    std::array<std::pair<id<MTLBuffer>, NSUInteger>, InlineVertexBuffers> bound{};
+};
+
+struct IndexBufferRecord {
+    id<MTLBuffer> buffer = nil;
+    NSUInteger offset = 0;
+    MTLIndexType type = MTLIndexTypeUInt16;
+};
+
+constexpr std::uint32_t InlinePush = 64;
+
+struct PushRecord {
+    std::uint32_t offset = 0;
+    std::uint32_t size = 0;
+    std::array<std::byte, InlinePush> bytes;
+};
+
+struct DrawRecord {
+    std::uint32_t vertices = 0;
+    std::uint32_t instances = 0;
+    std::uint32_t firstVertex = 0;
+    std::uint32_t firstInstance = 0;
+};
+
+struct DrawIndexedRecord {
+    std::uint32_t indices = 0;
+    std::uint32_t instances = 0;
+    std::uint32_t firstIndex = 0;
+    std::int32_t vertexOffset = 0;
+    std::uint32_t firstInstance = 0;
+};
+
+struct ViewportRecord {
+    VkViewport viewport{};
+};
+
+struct ScissorRecord {
+    VkRect2D scissor{};
+};
+
+using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, SetsRecord, VertexBuffersRecord, IndexBufferRecord, PushRecord, DrawRecord, DrawIndexedRecord, ViewportRecord, ScissorRecord>;
 
 struct CommandBuffer {
     Device* device = nullptr;
@@ -750,8 +810,82 @@ struct CommandBuffer {
     QueryPool* activeQuery = nullptr;
 };
 
+Bindings& BindingsOf(Encoding& encoding, VkPipelineBindPoint point) {
+    return point == VK_PIPELINE_BIND_POINT_COMPUTE ? encoding.computeBindings : encoding.graphicsBindings;
+}
+
+void Apply(Encoding& encoding, const std::function<void(Encoding&)>& command) {
+    command(encoding);
+}
+
+void Apply(Encoding& encoding, const PipelineRecord& record) {
+    if (record.point == VK_PIPELINE_BIND_POINT_COMPUTE) {
+        encoding.computePipeline = record.pipeline;
+        encoding.computeBindings.dirty = true;
+    } else {
+        encoding.graphicsPipeline = record.pipeline;
+        encoding.graphicsDirty = true;
+    }
+}
+
+void Apply(Encoding& encoding, const SetsRecord& record) {
+    auto& bindings = BindingsOf(encoding, record.point);
+    for (std::uint32_t i = 0; i < record.count; ++i) {
+        bindings.sets[record.first + i] = record.bound[i].first;
+        bindings.offsets[record.first + i] = record.bound[i].second;
+        bindings.pushed[record.first + i].clear();
+        bindings.pushedSizes[record.first + i] = nil;
+    }
+    bindings.dirty = true;
+}
+
+void Apply(Encoding& encoding, const VertexBuffersRecord& record) {
+    for (std::uint32_t i = 0; i < record.count; ++i) {
+        encoding.vertexBuffers[record.first + i] = record.bound[i];
+        encoding.vertexDirty |= 1u << (record.first + i);
+    }
+}
+
+void Apply(Encoding& encoding, const IndexBufferRecord& record) {
+    encoding.indexBuffer = record.buffer;
+    encoding.indexOffset = record.offset;
+    encoding.indexType = record.type;
+}
+
+void Apply(Encoding& encoding, const PushRecord& record) {
+    std::memcpy(encoding.push.data() + record.offset, record.bytes.data(), record.size);
+    encoding.pushBytes = std::max<std::uint32_t>(encoding.pushBytes, record.offset + record.size);
+    encoding.computePushDirty = true;
+    encoding.graphicsPushDirty = true;
+}
+
+void Apply(Encoding& encoding, const DrawRecord& record) {
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.vertices, record.instances, record.firstVertex, record.firstInstance, false, 0);
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFan(record.vertices, record.instances, record.firstVertex, record.firstInstance);
+    if (!encoding.PrepareDraw()) return;
+    [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive vertexStart:record.firstVertex vertexCount:record.vertices instanceCount:record.instances baseInstance:record.firstInstance];
+}
+
+void Apply(Encoding& encoding, const DrawIndexedRecord& record) {
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.indices, record.instances, record.vertexOffset, record.firstInstance, true, record.firstIndex);
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFanIndexed(record.indices, record.instances, record.firstIndex, record.vertexOffset, record.firstInstance);
+    if (!encoding.PrepareDraw()) return;
+    const NSUInteger size = encoding.indexType == MTLIndexTypeUInt16 ? 2 : 4;
+    [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexCount:record.indices indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset + record.firstIndex * size instanceCount:record.instances baseVertex:record.vertexOffset baseInstance:record.firstInstance];
+}
+
+void Apply(Encoding& encoding, const ViewportRecord& record) {
+    encoding.viewport = record.viewport;
+    encoding.stateDirty = true;
+}
+
+void Apply(Encoding& encoding, const ScissorRecord& record) {
+    encoding.scissor = record.scissor;
+    encoding.stateDirty = true;
+}
+
 void EncodeCommands(Encoding& encoding, const std::vector<Command>& commands) {
-    for (const auto& command : commands) command(encoding);
+    for (const auto& command : commands) std::visit([&](const auto& record) { Apply(encoding, record); }, command);
 }
 
 namespace {
@@ -862,10 +996,6 @@ VkResult VKAPI_CALL ResetCommandBuffer(VkCommandBuffer buffer, VkCommandBufferRe
     return VK_SUCCESS;
 }
 
-Bindings& BindingsOf(Encoding& encoding, VkPipelineBindPoint point) {
-    return point == VK_PIPELINE_BIND_POINT_COMPUTE ? encoding.computeBindings : encoding.graphicsBindings;
-}
-
 void CheckBindPoint(VkPipelineBindPoint point) {
     if (point != VK_PIPELINE_BIND_POINT_COMPUTE && point != VK_PIPELINE_BIND_POINT_GRAPHICS) throw MetalUnsupported("Metal backend: pipeline bind point " + std::to_string(static_cast<int>(point)) + " is not implemented");
 }
@@ -873,16 +1003,11 @@ void CheckBindPoint(VkPipelineBindPoint point) {
 void VKAPI_CALL CmdBindPipeline(VkCommandBuffer buffer, VkPipelineBindPoint point, VkPipeline pipeline) {
     CheckBindPoint(point);
     auto* bound = As<Pipeline>(pipeline);
-    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) As<CommandBuffer>(buffer)->graphicsPipeline = bound;
-    Record(buffer, [point, bound](Encoding& encoding) {
-        if (point == VK_PIPELINE_BIND_POINT_COMPUTE) {
-            encoding.computePipeline = bound;
-            encoding.computeBindings.dirty = true;
-        } else {
-            encoding.graphicsPipeline = bound;
-            encoding.graphicsDirty = true;
-        }
-    });
+    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+        auto& recording = *As<CommandBuffer>(buffer);
+        recording.graphicsPipeline = bound;
+    }
+    Record(buffer, PipelineRecord{bound, point});
 }
 
 void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer buffer, VkPipelineBindPoint point, VkPipelineLayout, std::uint32_t first, std::uint32_t count, const VkDescriptorSet* sets, std::uint32_t dynamicCount, const std::uint32_t*) {
@@ -893,6 +1018,12 @@ void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer buffer, VkPipelineBindPoin
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto* set = As<DescriptorSet>(sets[i]);
         bound[i] = set == nullptr ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : std::pair<id<MTLBuffer>, NSUInteger>{set->pool->storage, set->offset};
+    }
+    if (count <= InlineSets) {
+        SetsRecord record{point, first, count};
+        for (std::uint32_t i = 0; i < count; ++i) record.bound[i] = bound[i];
+        Record(buffer, std::move(record));
+        return;
     }
     Record(buffer, [point, first, count, bound](Encoding& encoding) {
         auto& bindings = BindingsOf(encoding, point);
@@ -930,6 +1061,12 @@ void VKAPI_CALL CmdPushDescriptorSet(VkCommandBuffer buffer, VkPipelineBindPoint
 
 void VKAPI_CALL CmdPushConstants(VkCommandBuffer buffer, VkPipelineLayout, VkShaderStageFlags, std::uint32_t offset, std::uint32_t size, const void* values) {
     if (offset + size > 4096) throw std::runtime_error("Metal backend: push constants exceed 4096 bytes");
+    if (size <= InlinePush) {
+        PushRecord record{offset, size};
+        std::memcpy(record.bytes.data(), values, size);
+        Record(buffer, std::move(record));
+        return;
+    }
     std::vector<std::byte> bytes(static_cast<const std::byte*>(values), static_cast<const std::byte*>(values) + size);
     Record(buffer, [offset, bytes = std::move(bytes)](Encoding& encoding) {
         std::memcpy(encoding.push.data() + offset, bytes.data(), bytes.size());
@@ -1563,6 +1700,12 @@ VkResult VKAPI_CALL GetQueryPoolResults(VkDevice device, VkQueryPool pool, std::
 
 void VKAPI_CALL CmdBindVertexBuffers(VkCommandBuffer buffer, std::uint32_t first, std::uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
     if (first + count > MaxVertexBindings) throw MetalUnsupported("Metal backend: vertex binding out of range");
+    if (count <= InlineVertexBuffers) {
+        VertexBuffersRecord record{first, count};
+        for (std::uint32_t i = 0; i < count; ++i) record.bound[i] = buffers[i] == VK_NULL_HANDLE ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : Located(buffers[i], offsets[i]);
+        Record(buffer, std::move(record));
+        return;
+    }
     std::vector<std::pair<id<MTLBuffer>, NSUInteger>> bound;
     for (std::uint32_t i = 0; i < count; ++i) bound.push_back(buffers[i] == VK_NULL_HANDLE ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : Located(buffers[i], offsets[i]));
     Record(buffer, [first, bound = std::move(bound)](Encoding& encoding) {
@@ -1577,34 +1720,19 @@ void VKAPI_CALL CmdBindIndexBuffer(VkCommandBuffer buffer, VkBuffer indices, VkD
     if (type != VK_INDEX_TYPE_UINT16 && type != VK_INDEX_TYPE_UINT32) throw MetalUnsupported("Metal backend: index type " + std::to_string(static_cast<int>(type)) + " is not implemented");
     const auto located = Located(indices, offset);
     const auto metalType = type == VK_INDEX_TYPE_UINT16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
-    Record(buffer, [located, metalType](Encoding& encoding) {
-        encoding.indexBuffer = located.first;
-        encoding.indexOffset = located.second;
-        encoding.indexType = metalType;
-    });
+    Record(buffer, IndexBufferRecord{located.first, located.second, metalType});
 }
 
 void VKAPI_CALL CmdDraw(VkCommandBuffer buffer, std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
     if (vertices == 0 || instances == 0) return;
     MatchBarePassSamples(buffer);
-    Record(buffer, [=](Encoding& encoding) {
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(vertices, instances, firstVertex, firstInstance, false, 0);
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFan(vertices, instances, firstVertex, firstInstance);
-        if (!encoding.PrepareDraw()) return;
-        [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive vertexStart:firstVertex vertexCount:vertices instanceCount:instances baseInstance:firstInstance];
-    });
+    Record(buffer, DrawRecord{vertices, instances, firstVertex, firstInstance});
 }
 
 void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
     if (indices == 0 || instances == 0) return;
     MatchBarePassSamples(buffer);
-    Record(buffer, [=](Encoding& encoding) {
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(indices, instances, vertexOffset, firstInstance, true, firstIndex);
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFanIndexed(indices, instances, firstIndex, vertexOffset, firstInstance);
-        if (!encoding.PrepareDraw()) return;
-        const NSUInteger size = encoding.indexType == MTLIndexTypeUInt16 ? 2 : 4;
-        [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexCount:indices indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset + firstIndex * size instanceCount:instances baseVertex:vertexOffset baseInstance:firstInstance];
-    });
+    Record(buffer, DrawIndexedRecord{indices, instances, firstIndex, vertexOffset, firstInstance});
 }
 
 void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
@@ -1638,13 +1766,13 @@ void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer argument
 void VKAPI_CALL CmdSetViewport(VkCommandBuffer buffer, std::uint32_t first, std::uint32_t count, const VkViewport* viewports) {
     if (first != 0 || count != 1) throw MetalUnsupported("Metal backend: several viewports are not implemented");
     const auto viewport = viewports[0];
-    Record(buffer, [viewport](Encoding& encoding) { encoding.viewport = viewport; encoding.stateDirty = true; });
+    Record(buffer, ViewportRecord{viewport});
 }
 
 void VKAPI_CALL CmdSetScissor(VkCommandBuffer buffer, std::uint32_t first, std::uint32_t count, const VkRect2D* scissors) {
     if (first != 0 || count != 1) throw MetalUnsupported("Metal backend: several scissors are not implemented");
     const auto scissor = scissors[0];
-    Record(buffer, [scissor](Encoding& encoding) { encoding.scissor = scissor; encoding.stateDirty = true; });
+    Record(buffer, ScissorRecord{scissor});
 }
 
 void VKAPI_CALL CmdSetStencilReference(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t reference) {

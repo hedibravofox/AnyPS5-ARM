@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "MslBackend/MslEmitter.hpp"
 
 #include <array>
 #include <cstdint>
@@ -64,6 +65,10 @@ void ModulesPackAndUnpack() {
     Expect(!IsMslModule({}), "no words are taken for an MSL module");
     const auto unpacked = UnpackMslModule(words);
     Expect(unpacked.source == shader.source && unpacked.entryPoint == shader.entryPoint && unpacked.workgroup == shader.workgroup, "a module does not unpack as it was packed");
+    auto keyed = words;
+    keyed[2] ^= 0x8000u;
+    const auto unkeyed = UnpackMslModule(keyed);
+    Expect(unkeyed.source == shader.source && unkeyed.entryPoint == shader.entryPoint && unkeyed.workgroup == shader.workgroup, "a module whose word 2 carries the driver's module key does not unpack as it was packed");
     for (const std::size_t length : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4}, std::size_t{5}}) {
         auto odd = shader;
         odd.source.assign(length, 'x');
@@ -78,7 +83,7 @@ void ModulesPackAndUnpack() {
     lengthened.push_back(0u);
     Expect(Refused([&] { UnpackMslModule(lengthened); }), "a module with a word too many unpacks");
     auto newer = words;
-    newer[1] = MslModuleFormat + 1;
+    newer[1] = ShaderRecompiler::MslModuleFormat + 1;
     Expect(Refused([&] { UnpackMslModule(newer); }), "a module of another format unpacks");
     Expect(Refused([&] { UnpackMslModule(spirv); }), "SPIR-V unpacks as an MSL module");
     auto unnamed = shader;
@@ -112,7 +117,28 @@ void RequestsReachTheSource() {
     const VkSpecializationInfo constants{1, &entry, sizeof(value), &value};
     auto specialized = request;
     specialized.specialization = &constants;
-    Expect(Refused([&] { MslModuleTranslation(specialized); }), "specialization constants on an MSL module are accepted");
+    Expect(MslModuleTranslation(specialized).source.find("#define APS5_SPEC_0 0x1u\n") != std::string::npos, "a specialization constant is not defined");
+    const std::uint16_t narrow = 1;
+    const VkSpecializationMapEntry narrowEntry{0, 0, sizeof(narrow)};
+    const VkSpecializationInfo narrowConstants{1, &narrowEntry, sizeof(narrow), &narrow};
+    specialized.specialization = &narrowConstants;
+    Expect(Refused([&] { MslModuleTranslation(specialized); }), "a specialization constant narrower than 32 bits is accepted");
+    const VkSpecializationMapEntry outside{0, 4, sizeof(value)};
+    const VkSpecializationInfo outsideConstants{1, &outside, sizeof(value), &value};
+    specialized.specialization = &outsideConstants;
+    Expect(Refused([&] { MslModuleTranslation(specialized); }), "a specialization constant outside its data is accepted");
+    auto bound = request;
+    bound.bindings.push_back({0, 62, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3});
+    bound.sizeSlots = {5};
+    const auto boundSource = MslModuleTranslation(bound).source;
+    Expect(boundSource.find("#define APS5_SLOT_0_62 3u\n") != std::string::npos && boundSource.find("#define APS5_SIZE_SLOT_0 5u\n") != std::string::npos, "a binding's slot or a set's size slot is not defined");
+    auto main = request;
+    main.entryPoint = "main";
+    auto mainShader = Shader();
+    mainShader.entryPoint = "main0";
+    const auto mainWords = PackMslModule(mainShader);
+    main.spirv = mainWords;
+    Expect(MslModuleTranslation(main).entryPoint == "main0", "a pipeline naming main does not take the module's main0");
 }
 
 void AModuleRunsOnTheDevice() {

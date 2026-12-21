@@ -134,6 +134,8 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Optimization/src/SrtWalker/SrtTape.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Optimization/src/SrtWalker/SrtWalker.cpp
 
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslEmitter.cpp
+
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvModule.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvAnalysis.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvAlu/SpirvAluEmitterMath.cpp
@@ -182,6 +184,7 @@ function(add_shader_recompiler target runtimeTarget)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/IntermediateRepresentation/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Translation/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Optimization/include
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/include
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/include
             ${ANYPS5_SPIRV_HEADERS_INCLUDE_DIR}
             ${ANYPS5_GLSLANG_INCLUDE_DIRS}
@@ -268,12 +271,16 @@ function(add_shader_recompiler target runtimeTarget)
             ExactF32Arithmetic
             HashBytes
             ImageOverwriteCovers
+            IsMslModuleWords
             LayoutBarycentricEmulation
+            MslSpecializationDefine
             MeshBarycentricLayoutOf
             NanSpeculation
             NanSpeculationFallbacks
             NanSpeculationRetryScope
             NoteNanSpeculationFallback
+            PackMslModuleWords
+            UnpackMslModuleWords
             RestoreNanSpeculation
             InjectNanSpeculationFailures
             NanSpeculationRetry

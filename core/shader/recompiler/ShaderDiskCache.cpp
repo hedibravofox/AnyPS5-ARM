@@ -62,7 +62,7 @@ std::filesystem::path ShaderCacheDirectory() {
 namespace ShaderRecompiler::ShaderDiskCache {
 
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__)
-static_assert(sizeof(CompiledShaderArtifact) == 296, "CompiledShaderArtifact changed: update the artifact encoder");
+static_assert(sizeof(CompiledShaderArtifact) == 312, "CompiledShaderArtifact changed: update the artifact encoder");
 static_assert(sizeof(ShaderInvocation) == 216, "ShaderInvocation changed: update the invocation encoder");
 #if defined(__cpp_lib_atomic_shared_ptr)
 static_assert(sizeof(RecompileResult) == 568, "RecompileResult changed: update EncodeResult and DecodeResult");
@@ -507,6 +507,7 @@ void decodeBinding(Reader& reader, DescriptorBinding& binding) {
 void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
     writer.Value(result.runtimeAbiVersion);
     writer.Values(std::span<const std::uint32_t>(result.spirv.Words()));
+    writer.Values(std::span<const std::uint32_t>(result.msl.Words()));
     writer.Value(result.bdaAbiVersion);
     writer.Value(result.windowLaneGuards);
     writer.Value(result.descriptorFaults);
@@ -578,6 +579,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
 void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
     reader.Value(result.runtimeAbiVersion);
     result.spirv = reader.Spirv();
+    result.msl = reader.Spirv();
     reader.Value(result.bdaAbiVersion);
     reader.Value(result.windowLaneGuards);
     reader.Value(result.descriptorFaults);

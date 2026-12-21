@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "MslBackend/MslEmitter.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -10,14 +11,8 @@ namespace AgcDriver::Metal {
 
 namespace {
 
-constexpr std::size_t HeaderWords = 7;
-
 static_assert(sizeof(ShaderRequest) == 232, "ShaderRequest changed: decide whether MslModuleSettings passes the new field on");
 static_assert(sizeof(ShaderTranslation) == 64, "ShaderTranslation changed: add the new field to the MSL module");
-
-std::size_t WordsFor(std::size_t bytes) {
-    return (bytes + sizeof(std::uint32_t) - 1) / sizeof(std::uint32_t);
-}
 
 void Setting(std::string& text, const char* name, std::uint32_t value) {
     char line[96];
@@ -28,38 +23,45 @@ void Setting(std::string& text, const char* name, std::uint32_t value) {
 }
 
 bool IsMslModule(std::span<const std::uint32_t> words) {
-    return !words.empty() && words[0] == MslModuleMagic;
+    return ShaderRecompiler::IsMslModuleWords(words);
 }
 
 std::vector<std::uint32_t> PackMslModule(const ShaderTranslation& shader) {
-    constexpr std::size_t largest = std::numeric_limits<std::uint32_t>::max();
-    if (shader.entryPoint.empty() || shader.entryPoint.size() > largest || shader.source.size() > largest) throw std::runtime_error("Metal backend: an MSL module needs an entry point and at most 4 GiB of source");
-    const auto entryWords = WordsFor(shader.entryPoint.size());
-    std::vector<std::uint32_t> words(HeaderWords + entryWords + WordsFor(shader.source.size()), 0u);
-    words[0] = MslModuleMagic;
-    words[1] = MslModuleFormat;
-    words[2] = shader.workgroup[0];
-    words[3] = shader.workgroup[1];
-    words[4] = shader.workgroup[2];
-    words[5] = static_cast<std::uint32_t>(shader.entryPoint.size());
-    words[6] = static_cast<std::uint32_t>(shader.source.size());
-    std::memcpy(words.data() + HeaderWords, shader.entryPoint.data(), shader.entryPoint.size());
-    std::memcpy(words.data() + HeaderWords + entryWords, shader.source.data(), shader.source.size());
-    return words;
+    try {
+        return ShaderRecompiler::PackMslModuleWords({shader.source, shader.entryPoint, shader.workgroup});
+    } catch (const std::runtime_error& error) {
+        throw std::runtime_error(std::string("Metal backend: ") + error.what());
+    }
 }
 
 ShaderTranslation UnpackMslModule(std::span<const std::uint32_t> words) {
-    if (words.size() < HeaderWords || words[0] != MslModuleMagic) throw std::runtime_error("Metal backend: the shader module is not an MSL module");
-    if (words[1] != MslModuleFormat) throw std::runtime_error("Metal backend: MSL module format " + std::to_string(words[1]) + " is not format " + std::to_string(MslModuleFormat));
-    const std::size_t entryBytes = words[5];
-    const std::size_t sourceBytes = words[6];
-    const auto entryWords = WordsFor(entryBytes);
-    if (entryBytes == 0 || words.size() - HeaderWords < entryWords || words.size() - HeaderWords - entryWords != WordsFor(sourceBytes)) throw std::runtime_error("Metal backend: the MSL module's lengths do not match its " + std::to_string(words.size()) + " words");
-    ShaderTranslation shader;
-    shader.workgroup = {words[2], words[3], words[4]};
-    shader.entryPoint.assign(reinterpret_cast<const char*>(words.data() + HeaderWords), entryBytes);
-    shader.source.assign(reinterpret_cast<const char*>(words.data() + HeaderWords + entryWords), sourceBytes);
-    return shader;
+    try {
+        auto program = ShaderRecompiler::UnpackMslModuleWords(words);
+        ShaderTranslation shader;
+        shader.source = std::move(program.source);
+        shader.entryPoint = std::move(program.entryPoint);
+        shader.workgroup = program.workgroup;
+        return shader;
+    } catch (const std::runtime_error& error) {
+        throw std::runtime_error(std::string("Metal backend: ") + error.what());
+    }
+}
+
+std::string MslModuleResources(const ShaderRequest& request) {
+    std::string text;
+    for (const auto& binding : request.bindings) text += "#define APS5_SLOT_" + std::to_string(binding.set) + "_" + std::to_string(binding.binding) + " " + std::to_string(binding.slot) + "u\n";
+    for (std::uint32_t set = 0; set < request.sizeSlots.size(); ++set) text += "#define APS5_SIZE_SLOT_" + std::to_string(set) + " " + std::to_string(request.sizeSlots[set]) + "u\n";
+    if (request.specialization == nullptr) return text;
+    const auto& info = *request.specialization;
+    const auto* data = static_cast<const std::byte*>(info.pData);
+    for (std::uint32_t index = 0; index < info.mapEntryCount; ++index) {
+        const auto& entry = info.pMapEntries[index];
+        if (entry.size != sizeof(std::uint32_t) || entry.offset > info.dataSize || info.dataSize - entry.offset < entry.size) throw std::runtime_error("Metal backend: a specialization constant of an MSL module is not a 32-bit value inside its data");
+        std::uint32_t value = 0;
+        std::memcpy(&value, data + entry.offset, sizeof(value));
+        text += ShaderRecompiler::MslSpecializationDefine(entry.constantID, value);
+    }
+    return text;
 }
 
 std::string MslModuleSettings(const ShaderRequest& request) {
@@ -77,10 +79,9 @@ std::string MslModuleSettings(const ShaderRequest& request) {
 
 ShaderTranslation MslModuleTranslation(const ShaderRequest& request) {
     if (request.tessellation != TessellationRole::None) throw MetalUnsupported("Metal backend: MSL modules in tessellation pipelines are not implemented");
-    if (request.specialization != nullptr && request.specialization->mapEntryCount != 0) throw MetalUnsupported("Metal backend: specialization constants on an MSL module are not implemented");
     auto shader = UnpackMslModule(request.spirv);
-    if (shader.entryPoint != request.entryPoint) throw std::runtime_error("Metal backend: the pipeline names entry point " + request.entryPoint + " and its MSL module holds " + shader.entryPoint);
-    shader.source.insert(0, MslModuleSettings(request));
+    if (shader.entryPoint != request.entryPoint && !(request.entryPoint == "main" && shader.entryPoint == "main0")) throw std::runtime_error("Metal backend: the pipeline names entry point " + request.entryPoint + " and its MSL module holds " + shader.entryPoint);
+    shader.source.insert(0, MslModuleSettings(request) + MslModuleResources(request));
     return shader;
 }
 

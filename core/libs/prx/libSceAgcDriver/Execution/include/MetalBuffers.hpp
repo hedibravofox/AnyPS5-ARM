@@ -21,6 +21,9 @@ struct MadeBuffer {
 };
 
 VkResult MakeBuffer(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made);
+VkResult BindBuffer(VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer);
+void DestroyBuffer(VkDevice device, VkBuffer buffer);
+void FreeMemory(VkDevice device, VkDeviceMemory memory);
 void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies);
 void CopyBuffer(VkCommandBuffer commands, VkBuffer source, std::uint64_t from, VkBuffer destination, std::uint64_t to, std::uint64_t bytes);
 void FillBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word);

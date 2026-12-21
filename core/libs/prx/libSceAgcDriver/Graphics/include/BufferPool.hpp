@@ -71,7 +71,7 @@ public:
     static VkBufferUsageFlags Usage(VkBufferUsageFlags usage, VkMemoryPropertyFlags properties);
     VkDeviceMemory AllocateMemory(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType = std::nullopt, std::uint32_t* allocatedType = nullptr, bool newImage = false);
 #ifdef __APPLE__
-    Metal::MadeBuffer MakeBuffer(VkDeviceSize memoryBytes, VkDeviceSize bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, const char* operation);
+    Metal::MadeBuffer MakeBuffer(VkDeviceSize memoryBytes, VkDeviceSize bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, const char* operation, std::optional<std::uint32_t> hostType = std::nullopt, std::uint32_t* allocatedType = nullptr);
 #endif
     ImageAllocation AllocateImage(const Context& context, VkImage image, const VkImageCreateInfo& imageInfo, const char* operation, bool newImage, bool budgeted);
     std::size_t ImageSlabBlocks();

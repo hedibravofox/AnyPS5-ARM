@@ -297,15 +297,41 @@ VkResult MakeBuffer(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bu
     return VK_SUCCESS;
 }
 
+VkResult BindBuffer(VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bindBuffer != nullptr) {
+        VkResult result = VK_SUCCESS;
+        if (hooks->bindBuffer(device, memory, offset, bufferBytes, usage, buffer, result)) return result;
+    }
+    auto* owned = As<DeviceMemory>(memory);
+    if (bufferBytes == 0 || offset % ResourceAlignment != 0 || offset + bufferBytes > owned->size) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    auto bound = std::make_unique<Buffer>();
+    bound->size = bufferBytes;
+    bound->usage = usage;
+    bound->memory = owned;
+    bound->offset = offset;
+    buffer = To<VkBuffer>(bound.release());
+    return VK_SUCCESS;
+}
+
+void DestroyBuffer(VkDevice device, VkBuffer buffer) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->destroyBuffer != nullptr && hooks->destroyBuffer(device, buffer)) return;
+    delete As<Buffer>(buffer);
+}
+
+void FreeMemory(VkDevice device, VkDeviceMemory memory) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->freeMemory != nullptr && hooks->freeMemory(device, memory)) return;
+    FreeMemory(device, memory, nullptr);
+}
+
 void RegisterMemoryFunctions(const Register& use) {
     use("vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(&AllocateMemory));
     use("vkGetMemoryHostPointerPropertiesEXT", reinterpret_cast<PFN_vkVoidFunction>(&GetMemoryHostPointerProperties));
-    use("vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(&FreeMemory));
+    use("vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkFreeMemory>(&FreeMemory)));
     use("vkMapMemory", reinterpret_cast<PFN_vkVoidFunction>(&MapMemory));
     use("vkUnmapMemory", reinterpret_cast<PFN_vkVoidFunction>(&UnmapMemory));
     use("vkInvalidateMappedMemoryRanges", reinterpret_cast<PFN_vkVoidFunction>(&InvalidateMappedMemoryRanges));
     use("vkCreateBuffer", reinterpret_cast<PFN_vkVoidFunction>(&CreateBuffer));
-    use("vkDestroyBuffer", reinterpret_cast<PFN_vkVoidFunction>(&DestroyBuffer));
+    use("vkDestroyBuffer", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkDestroyBuffer>(&DestroyBuffer)));
     use("vkGetBufferMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&GetBufferMemoryRequirements));
     use("vkBindBufferMemory", reinterpret_cast<PFN_vkVoidFunction>(&BindBufferMemory));
     use("vkGetBufferDeviceAddressKHR", reinterpret_cast<PFN_vkVoidFunction>(&GetBufferDeviceAddress));

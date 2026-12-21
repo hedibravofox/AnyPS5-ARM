@@ -92,18 +92,56 @@ TFunction MockCommand(PFN_vkGetDeviceProcAddr fallback, const char* name) {
     return reinterpret_cast<TFunction>((chosen != nullptr ? chosen : fallback)(VK_NULL_HANDLE, name));
 }
 
+template<typename TFunction>
+TFunction CachedMockFunction(PFN_vkGetDeviceProcAddr proc, VkDevice device, const char* name) {
+    static std::mutex mutex;
+    static std::map<PFN_vkGetDeviceProcAddr, TFunction> found;
+    std::lock_guard lock(mutex);
+    if (const auto cached = found.find(proc); cached != found.end()) return cached->second;
+    return found[proc] = reinterpret_cast<TFunction>(proc(device, name));
+}
+
+template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
+MockBufferDevice MockDeviceOf(VkDevice device) {
+    MockBufferDevice mock{IsMockHandle(device) ? Proc : nullptr, HostVisibleTypes};
+    auto& devices = RegisteredMockBufferDevices();
+    std::lock_guard lock(devices.mutex);
+    if (const auto found = devices.procs.find(device); found != devices.procs.end()) mock = found->second;
+    return mock;
+}
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
 const AgcDriver::Metal::TestHooks* MockBufferHooks() {
     static const AgcDriver::Metal::TestHooks hooks{
         .makeBuffer = +[](VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
-            MockBufferDevice mock{IsMockHandle(device) ? Proc : nullptr, HostVisibleTypes};
-            {
-                auto& devices = RegisteredMockBufferDevices();
-                std::lock_guard lock(devices.mutex);
-                if (const auto found = devices.procs.find(device); found != devices.procs.end()) mock = found->second;
-            }
+            const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
             if (mock.proc == nullptr) return false;
             return MakeBufferThroughProcs(mock.proc, device, memoryBytes, bufferBytes, usage, memoryType, mock.hostVisibleTypes, made, result);
+        },
+        .bindBuffer = +[](VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer, VkResult& result) {
+            const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
+            if (mock.proc == nullptr) return false;
+            VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            info.size = bufferBytes;
+            info.usage = usage;
+            info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            result = CachedMockFunction<PFN_vkCreateBuffer>(mock.proc, device, "vkCreateBuffer")(device, &info, nullptr, &buffer);
+            if (result != VK_SUCCESS) return true;
+            result = CachedMockFunction<PFN_vkBindBufferMemory>(mock.proc, device, "vkBindBufferMemory")(device, buffer, memory, offset);
+            if (result != VK_SUCCESS) CachedMockFunction<PFN_vkDestroyBuffer>(mock.proc, device, "vkDestroyBuffer")(device, buffer, nullptr);
+            return true;
+        },
+        .destroyBuffer = +[](VkDevice device, VkBuffer buffer) {
+            const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
+            if (mock.proc == nullptr) return false;
+            CachedMockFunction<PFN_vkDestroyBuffer>(mock.proc, device, "vkDestroyBuffer")(device, buffer, nullptr);
+            return true;
+        },
+        .freeMemory = +[](VkDevice device, VkDeviceMemory memory) {
+            const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
+            if (mock.proc == nullptr) return false;
+            CachedMockFunction<PFN_vkFreeMemory>(mock.proc, device, "vkFreeMemory")(device, memory, nullptr);
+            return true;
         },
         .copyBuffer = +[](VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
             if (!IsMockHandle(commands)) return false;

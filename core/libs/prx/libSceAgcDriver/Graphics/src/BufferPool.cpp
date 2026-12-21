@@ -77,12 +77,12 @@ VkDeviceMemory BufferPool::AllocateMemory(const VkMemoryAllocateInfo& allocation
 }
 
 #ifdef __APPLE__
-Metal::MadeBuffer BufferPool::MakeBuffer(VkDeviceSize memoryBytes, VkDeviceSize bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, const char* operation) {
+Metal::MadeBuffer BufferPool::MakeBuffer(VkDeviceSize memoryBytes, VkDeviceSize bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType) {
     VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocation.allocationSize = (std::max(memoryBytes, bufferBytes) + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment;
     allocation.memoryTypeIndex = memoryType;
     Metal::MadeBuffer made;
-    allocateMemoryWithReuse(allocation, operation, std::nullopt, nullptr, false, {}, [&](const VkMemoryAllocateInfo& info, VkDeviceMemory* memory) {
+    allocateMemoryWithReuse(allocation, operation, hostType, allocatedType, false, {}, [&](const VkMemoryAllocateInfo& info, VkDeviceMemory* memory) {
         const auto result = Metal::MakeBuffer(device, info.allocationSize, bufferBytes, usage, info.memoryTypeIndex, made);
         if (result == VK_SUCCESS) *memory = made.memory;
         return result;

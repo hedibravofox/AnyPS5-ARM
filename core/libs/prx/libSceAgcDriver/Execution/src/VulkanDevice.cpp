@@ -20,6 +20,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #endif
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
@@ -1130,15 +1131,32 @@ struct VulkanDevice::State {
         std::memset(markerMapping, 0, buffer.size);
     }
 
+    void ReleaseUpload() {
+#ifdef __APPLE__
+        uploadMapping = nullptr;
+        if (uploadBuffer) Metal::DestroyBuffer(device, uploadBuffer);
+        uploadBuffer = VK_NULL_HANDLE;
+        if (uploadMemory) {
+            Graphics::MemoryAccounting::Forget(device, uploadMemory);
+            Metal::FreeMemory(device, uploadMemory);
+        }
+#else
+        if (uploadMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, uploadMemory);
+        uploadMapping = nullptr;
+        if (uploadBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, uploadBuffer, nullptr);
+        uploadBuffer = VK_NULL_HANDLE;
+        if (uploadMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, uploadMemory);
+#endif
+        uploadMemory = VK_NULL_HANDLE;
+        uploadSize = 0;
+    }
+
     void Upload(std::span<const std::byte> pixels) {
         if (uploadSize < pixels.size()) {
-            if (uploadMapping) DeviceFunction<PFN_vkUnmapMemory>("vkUnmapMemory")(device, uploadMemory);
-            uploadMapping = nullptr;
-            if (uploadBuffer) DeviceFunction<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, uploadBuffer, nullptr);
-            uploadBuffer = VK_NULL_HANDLE;
-            if (uploadMemory) Graphics::MemoryAccounting::Free(DeviceFunction<PFN_vkFreeMemory>("vkFreeMemory"), device, uploadMemory);
-            uploadMemory = VK_NULL_HANDLE;
-            uploadSize = 0;
+            ReleaseUpload();
+#ifdef __APPLE__
+            const VkMemoryRequirements requirements{(pixels.size() + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment, Metal::BufferAlignment, (1u << memoryProperties.memoryTypeCount) - 1u};
+#else
             VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
             buffer.size = pixels.size();
             buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -1146,6 +1164,7 @@ struct VulkanDevice::State {
             check(DeviceFunction<PFN_vkCreateBuffer>("vkCreateBuffer")(device, &buffer, nullptr, &uploadBuffer), "vkCreateBuffer display upload");
             VkMemoryRequirements requirements{};
             DeviceFunction<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(device, uploadBuffer, &requirements);
+#endif
             std::uint32_t memoryType = memoryProperties.memoryTypeCount;
             const auto flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
@@ -1158,10 +1177,19 @@ struct VulkanDevice::State {
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = memoryType;
+#ifdef __APPLE__
+            Metal::MadeBuffer made;
+            check(Metal::MakeBuffer(device, allocation.allocationSize, pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, memoryType, made), "vkAllocateMemory display upload");
+            uploadBuffer = made.buffer;
+            uploadMemory = made.memory;
+            uploadMapping = made.contents;
+            Graphics::MemoryAccounting::Record(device, uploadMemory, allocation, memoryProperties, "display upload");
+#else
             check(DeviceFunction<PFN_vkAllocateMemory>("vkAllocateMemory")(device, &allocation, nullptr, &uploadMemory), "vkAllocateMemory display upload");
             Graphics::MemoryAccounting::Record(device, uploadMemory, allocation, memoryProperties, "display upload");
             check(DeviceFunction<PFN_vkBindBufferMemory>("vkBindBufferMemory")(device, uploadBuffer, uploadMemory, 0), "vkBindBufferMemory display upload");
             check(DeviceFunction<PFN_vkMapMemory>("vkMapMemory")(device, uploadMemory, 0, pixels.size(), 0, &uploadMapping), "vkMapMemory display upload");
+#endif
             uploadSize = pixels.size();
         }
         std::memcpy(uploadMapping, pixels.data(), pixels.size());
@@ -1428,9 +1456,7 @@ struct VulkanDevice::State {
                 if (semaphore) destroySemaphore(device, semaphore, nullptr);
             }
             DestroyRetiredSwapchains();
-            if (uploadMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, uploadMemory);
-            if (uploadBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, uploadBuffer, nullptr);
-            if (uploadMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, uploadMemory);
+            ReleaseUpload();
             if (markerMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, markerMemory);
             if (markerBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, markerBuffer, nullptr);
             if (markerMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, markerMemory);

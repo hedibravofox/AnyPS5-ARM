@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ResidentMirror.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -43,7 +44,7 @@ constexpr VkAccessFlags TransferredAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCES
 
 struct TransientBuffer {
     TransientBuffer(const Context& context, VkBuffer buffer) : context(context), buffer(buffer) {}
-    ~TransientBuffer() { context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr); }
+    ~TransientBuffer() { DestroyBuffer(context, buffer); }
     TransientBuffer(const TransientBuffer&) = delete;
     TransientBuffer& operator=(const TransientBuffer&) = delete;
     Context context;
@@ -407,7 +408,7 @@ ResidentBuffer::~ResidentBuffer() {
 }
 
 void ResidentBuffer::release() noexcept {
-    if (buffer != VK_NULL_HANDLE) context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr);
+    if (buffer != VK_NULL_HANDLE) DestroyBuffer(context, buffer);
     buffer = VK_NULL_HANDLE;
     for (auto& slot : slots) {
         if (slot.host != nullptr) memory->Put(static_cast<ResidentMemory::Slab*>(slot.slab), slot.index);

@@ -1697,6 +1697,10 @@ void TableFill() {
 }
 
 void TableLookups() {
+#ifdef __APPLE__
+    std::printf("buffer cycle through the device function table: skipped, Metal buffers are made, bound and destroyed without Vulkan function lookups\n");
+    return;
+#endif
     mock = MockDevice{};
     auto context = mockContext();
     constexpr auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;

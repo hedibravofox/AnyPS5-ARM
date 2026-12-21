@@ -4,6 +4,7 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestStacks.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/Shutdown.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libkernel/System/include/UserContext.hpp"
@@ -68,10 +69,9 @@ void APS5_VABI makecontext_nid_postfix(UserUcontext* context, void (APS5_VABI* s
     const auto top = (reinterpret_cast<std::uintptr_t>(context->stackPointer) + context->stackSize) & ~static_cast<std::uintptr_t>(15);
     auto* arguments = reinterpret_cast<std::uint64_t*>(top) - MaximumArguments;
     auto* stack = arguments - 1;
-    std::va_list list;
-    va_start(list, count);
-    for (int index = 0; index < count; ++index) arguments[index] = va_arg(list, std::uint64_t);
-    va_end(list);
+    APS5_VA_BEGIN(count);
+    for (int index = 0; index < count; ++index) arguments[index] = APS5_VA_ARG(std::uint64_t);
+    APS5_VA_END();
     for (int index = count; index < MaximumArguments; ++index) arguments[index] = 0;
     *stack = 0;
     auto& machine = context->mcontext;

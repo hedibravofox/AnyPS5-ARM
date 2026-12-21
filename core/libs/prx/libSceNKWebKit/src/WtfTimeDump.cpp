@@ -66,6 +66,7 @@
  */
 
 #include "prx/libc/include/general/VabiMacros.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libSceNKWebKit/include/MediaExports.hpp"
 #include "prx/libSceNKWebKit/include/WtfTimeDumpExports.hpp"
 #include "SceTypes.hpp"
@@ -89,10 +90,9 @@ TFunction Slot(PrintStream& out, std::size_t slot) {
 }
 
 void APS5_VABI Printf_nid_no_patch(PrintStream& out, const char* format, ...) {
-    std::va_list arguments;
-    va_start(arguments, format);
-    Slot<VprintfFunction>(out, NKWebKit::WtfDumpAbi::PrintStreamVprintf)(&out, format, reinterpret_cast<VaList*>(arguments));
-    va_end(arguments);
+    APS5_VA_BEGIN(format);
+    Slot<VprintfFunction>(out, NKWebKit::WtfDumpAbi::PrintStreamVprintf)(&out, format, APS5_VA_GUEST());
+    APS5_VA_END();
 }
 
 void PrintInternal(PrintStream& out, const char* string) {

@@ -103,6 +103,7 @@
  */
 
 #include "prx/libc/include/general/VabiMacros.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libSceNKWebKit/include/JscDumpExports.hpp"
@@ -166,10 +167,9 @@ struct PrintStreamScope {
 };
 
 void APS5_VABI JscDumpPrintf_nid_no_patch(PrintStream* out, VprintfFunction vprintfFn, const char* format, ...) {
-    std::va_list arguments;
-    va_start(arguments, format);
-    vprintfFn(out, format, reinterpret_cast<VaList*>(arguments));
-    va_end(arguments);
+    APS5_VA_BEGIN(format);
+    vprintfFn(out, format, APS5_VA_GUEST());
+    APS5_VA_END();
 }
 
 void PrintText(PrintStream* out, const char* text, const char* function) {

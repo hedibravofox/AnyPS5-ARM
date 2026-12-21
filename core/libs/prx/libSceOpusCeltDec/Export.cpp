@@ -1,4 +1,5 @@
 #include "prx/libSceOpusCeltDec/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libSceOpusDec/include/OpusDecoder.hpp"
 #include "prx/libSceOpusDec/include/OpusDecodeVariants.hpp"
@@ -37,10 +38,9 @@ int APS5_VABI sceOpusCeltDecCreate(void* state, int sampleRate, int channels) {
 }
 
 int APS5_VABI sceOpusCeltDecCtl(void* state, int request, ...) {
-    std::va_list list;
-    va_start(list, request);
-    const auto arguments = OpusDecoderLibrary::ReadCtlArguments(request, [&] { return va_arg(list, int); }, [&] { return va_arg(list, std::int32_t*); });
-    va_end(list);
+    APS5_VA_BEGIN(request);
+    const auto arguments = OpusDecoderLibrary::ReadCtlArguments(request, [&] { return APS5_VA_ARG(int); }, [&] { return APS5_VA_ARG(std::int32_t*); });
+    APS5_VA_END();
     return library.Ctl(state, request, arguments);
 }
 

@@ -38,6 +38,7 @@
 #include "prx/libkernel/Socket/include/SocketPoll.hpp"
 #include "prx/libkernel/File/include/SharedMemory.hpp"
 #include "prx/libkernel/Equeue/Equeue.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 
 
 namespace {
@@ -861,10 +862,9 @@ int APS5_VABI symlinkat_nid_postfix(const char* target, int directory, const cha
 int APS5_VABI openat_nid_postfix(int fd, const char* path, int flags, ...) {
     int mode = 0;
     if (flags & SCE_KERNEL_O_CREAT) {
-        std::va_list arguments;
-        va_start(arguments, flags);
-        mode = va_arg(arguments, int);
-        va_end(arguments);
+        APS5_VA_BEGIN(flags);
+        mode = APS5_VA_ARG(int);
+        APS5_VA_END();
     }
     if (File::InvalidOpenFlags(flags)) return static_cast<int>(Fail(GuestEinval));
     std::string copy;
@@ -878,10 +878,9 @@ int APS5_VABI openat_nid_postfix(int fd, const char* path, int flags, ...) {
 int APS5_VABI _openat_nid_postfix(int fd, const char* path, int flags, ...) {
     int mode = 0;
     if (flags & SCE_KERNEL_O_CREAT) {
-        std::va_list arguments;
-        va_start(arguments, flags);
-        mode = va_arg(arguments, int);
-        va_end(arguments);
+        APS5_VA_BEGIN(flags);
+        mode = APS5_VA_ARG(int);
+        APS5_VA_END();
     }
     return openat_nid_postfix(fd, path, flags, mode);
 }

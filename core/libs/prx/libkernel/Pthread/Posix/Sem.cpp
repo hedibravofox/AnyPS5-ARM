@@ -1,4 +1,5 @@
 #include "prx/libkernel/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <cstdint>
 #include <cstddef>
 #include "SceTypes.hpp"
@@ -226,11 +227,10 @@ void* APS5_VABI sem_open_nid_postfix(const char* name, int flags, ...) {
     }
     unsigned int value = 0;
     if ((flags & GUEST_O_CREAT) != 0) {
-        std::va_list arguments;
-        va_start(arguments, flags);
-        static_cast<void>(va_arg(arguments, int));
-        value = static_cast<unsigned int>(va_arg(arguments, int));
-        va_end(arguments);
+        APS5_VA_BEGIN(flags);
+        static_cast<void>(APS5_VA_ARG(int));
+        value = static_cast<unsigned int>(APS5_VA_ARG(int));
+        APS5_VA_END();
     }
     if (const int error = NamedFileError("sem_open", nameCopy)) {
         Fail(error);

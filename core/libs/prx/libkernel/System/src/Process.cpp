@@ -1,4 +1,5 @@
 #include "prx/libc/include/GuestGs.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libkernel/System/include/ProcessWait.hpp"
 #include "prx/libc/include/Api.hpp"
@@ -718,35 +719,32 @@ std::vector<char*> CollectArguments(const char* first, const void* (*next)(void*
 }
 
 const void* NextVaPointer(void* list) {
-    return va_arg(*static_cast<va_list*>(list), const void*);
+    return LibcDetail::NextArgumentOf<const void*>(list);
 }
 
 }
 
 int APS5_VABI execl_nid_postfix(const char* path, const char* arg, ...) {
-    va_list list;
-    va_start(list, arg);
-    auto arguments = CollectArguments(arg, NextVaPointer, &list);
-    va_end(list);
+    APS5_VA_BEGIN(arg);
+    auto arguments = CollectArguments(arg, NextVaPointer, APS5_VA_STATE());
+    APS5_VA_END();
     arguments.push_back(nullptr);
     return execv_nid_postfix(path, arguments.data());
 }
 
 int APS5_VABI execle_nid_postfix(const char* path, const char* arg, ...) {
-    va_list list;
-    va_start(list, arg);
-    auto arguments = CollectArguments(arg, NextVaPointer, &list);
-    char* const* environment = static_cast<char* const*>(const_cast<void*>(NextVaPointer(&list)));
-    va_end(list);
+    APS5_VA_BEGIN(arg);
+    auto arguments = CollectArguments(arg, NextVaPointer, APS5_VA_STATE());
+    char* const* environment = static_cast<char* const*>(const_cast<void*>(NextVaPointer(APS5_VA_STATE())));
+    APS5_VA_END();
     arguments.push_back(nullptr);
     return execve_nid_postfix(path, arguments.data(), environment);
 }
 
 int APS5_VABI execlp_nid_postfix(const char* file, const char* arg, ...) {
-    va_list list;
-    va_start(list, arg);
-    auto arguments = CollectArguments(arg, NextVaPointer, &list);
-    va_end(list);
+    APS5_VA_BEGIN(arg);
+    auto arguments = CollectArguments(arg, NextVaPointer, APS5_VA_STATE());
+    APS5_VA_END();
     arguments.push_back(nullptr);
     return execvp_nid_postfix(file, arguments.data());
 }

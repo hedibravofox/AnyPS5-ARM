@@ -1,4 +1,5 @@
 #include "prx/libkernel/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libkernel/File/include/FileFlags.hpp"
 #include "prx/libkernel/File/include/NativeStat.hpp"
@@ -494,11 +495,10 @@ int APS5_VABI sceKernelFcntl(int d, int command, ...) {
     const auto type = File::FcntlArgumentOf(command);
     std::intptr_t argument = 0;
     if (type != File::FcntlArgument::None) {
-        std::va_list arguments;
-        va_start(arguments, command);
-        argument = type == File::FcntlArgument::Int ? va_arg(arguments, int)
-                                                    : reinterpret_cast<std::intptr_t>(va_arg(arguments, void*));
-        va_end(arguments);
+        APS5_VA_BEGIN(command);
+        argument = type == File::FcntlArgument::Int ? APS5_VA_ARG(int)
+                                                    : reinterpret_cast<std::intptr_t>(APS5_VA_ARG(void*));
+        APS5_VA_END();
     }
     int result;
     if (GuestSockets::IsOpen(d)) {

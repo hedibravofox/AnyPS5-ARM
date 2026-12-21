@@ -1,4 +1,5 @@
 #include "prx/libSceAvPlayer.native/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <cstdarg>
 #include <cstdint>
 #include <cstddef>
@@ -11,10 +12,9 @@ extern "C" {
 
 int APS5_VABI sceAvPlayerPrintf(const char* format, ...) {
     if (!format) return -1;
-    std::va_list arguments;
-    va_start(arguments, format);
-    const int result = SceAvPlayerWriteLog(format, reinterpret_cast<VaList*>(arguments));
-    va_end(arguments);
+    APS5_VA_BEGIN(format);
+    const int result = SceAvPlayerWriteLog(format, APS5_VA_GUEST());
+    APS5_VA_END();
     return result;
 }
 

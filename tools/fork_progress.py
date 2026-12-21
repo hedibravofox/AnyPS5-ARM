@@ -138,6 +138,56 @@ def native(root, prs):
     }
 
 
+FEX_WORKFLOW = "Translator tests"
+FEX_JOB = "Translator (macOS arm64, FEX instruction tests)"
+FEX_BRANCH = "native-arm64"
+FEX_SUMMARY = re.compile(r"FEX asm: (\d+)/(\d+)")
+
+
+def fex_summary(log):
+    matches = FEX_SUMMARY.findall(log)
+    if not matches:
+        return None
+    passed, run = matches[-1]
+    return {"passed": int(passed), "run": int(run)}
+
+
+def fex_run(repository):
+    if not repository:
+        return None
+    try:
+        runs = json.loads(gh("api", "repos/" + repository + "/actions/runs?branch=" + FEX_BRANCH + "&event=push&status=success&per_page=50"))["workflow_runs"]
+        for run in runs:
+            if run["name"] != FEX_WORKFLOW:
+                continue
+            jobs = json.loads(gh("api", "repos/" + repository + "/actions/runs/" + str(run["id"]) + "/jobs"))["jobs"]
+            for job in jobs:
+                if job["name"] == FEX_JOB and job["conclusion"] == "success":
+                    summary = fex_summary(gh("api", "repos/" + repository + "/actions/jobs/" + str(job["id"]) + "/logs"))
+                    if summary:
+                        return dict(summary, commit=run["head_sha"][:11])
+        return None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
+
+
+def translator(fex):
+    if fex:
+        rows = [{"name": "FEX x86 instruction tests", "state": "direct", "detail": str(fex["passed"]) + " of " + str(fex["run"]) + " passed in " + FEX_BRANCH + "'s CI run for " + fex["commit"], "prs": []}]
+        note = str(fex["passed"]) + " of " + str(fex["run"]) + " FEX instruction tests pass through the translator."
+    else:
+        rows = [{"name": "FEX x86 instruction tests", "state": "original", "detail": "not yet in CI", "prs": []}]
+        note = "Not yet in CI: no successful run of the FEX job on " + FEX_BRANCH + "."
+    return {
+        "title": "Translator: FEX tests",
+        "what": "FEX's x86 instruction tests run through the ahead-of-time translator to arm64.",
+        "command": "the line \"FEX asm: <passed>/<run>\" in the log of the last successful \"" + FEX_JOB + "\" job on " + FEX_BRANCH,
+        "note": note,
+        "converted": fex["passed"] if fex else 0, "total": fex["run"] if fex else None, "unit": "tests passing",
+        "state": "direct" if fex else "original", "rows": rows,
+    }
+
+
 def tools(root, tests):
     base = root / LIBRARIES
     libraries = {p.name for p in base.iterdir() if (p / "CMakeLists.txt").is_file()} if base.is_dir() else set()
@@ -296,7 +346,7 @@ def render(areas, prs_known, steps=None):
     out.append("<h2>Converted share</h2>")
     for area in areas:
         if area["total"] is None:
-            out.append("<div><strong>" + escape(area["title"]) + "</strong> " + state_cell("direct") + ' <span class="muted">(' + escape(area["note"]) + ")</span></div>")
+            out.append("<div><strong>" + escape(area["title"]) + "</strong> " + state_cell(area.get("state", "direct")) + ' <span class="muted">(' + escape(area["note"]) + ")</span></div>")
             continue
         share = area["converted"] / area["total"] if area["total"] else 0.0
         out.append("<div><strong>" + escape(area["title"]) + "</strong> " + "{:.1%}".format(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " " + escape(STATES["direct"][0].lower()) + ")</span>")
@@ -315,8 +365,8 @@ def render(areas, prs_known, steps=None):
     return "\n".join(out)
 
 
-def measure(root, prs, tests=None):
-    return [native(root, prs), tools(root, tests), graphics(root, prs), shaders(root, prs), platform(root, prs)]
+def measure(root, prs, tests=None, fex=None):
+    return [native(root, prs), tools(root, tests), translator(fex), graphics(root, prs), shaders(root, prs), platform(root, prs)]
 
 
 def main(argv=None):
@@ -327,7 +377,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     prs = open_pr_targets(args.open_prs_of)
     steps = latest_steps(args.open_prs_of)
-    areas = measure(args.root, prs, arm64_test_run(args.open_prs_of))
+    areas = measure(args.root, prs, arm64_test_run(args.open_prs_of), fex_run(args.open_prs_of))
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "fork-progress.html").write_text(render(areas, prs is not None, steps), encoding="utf-8")
     (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas, "latest_steps": steps or []}, indent=1, sort_keys=True), encoding="utf-8")

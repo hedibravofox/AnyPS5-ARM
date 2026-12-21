@@ -25,6 +25,7 @@ std::uintptr_t LateTrap = 0;
 std::size_t LateTrapBytes = 0;
 std::atomic<unsigned> Resolves{0};
 std::atomic<bool> ResolvedOnImporter{false};
+std::atomic<int> LateTrapSet{-1};
 std::thread::id Importer;
 
 void Resolve(std::uintptr_t begin, std::uintptr_t end) {
@@ -39,7 +40,18 @@ void Resolve(std::uintptr_t begin, std::uintptr_t end) {
 }
 
 void TrapDuringImport(std::uint64_t, std::size_t) {
-    if (const auto trap = std::exchange(LateTrap, 0); trap != 0) Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trap, LateTrapBytes), "the read trap is unavailable");
+    if (const auto trap = std::exchange(LateTrap, 0); trap != 0) LateTrapSet.store(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trap, LateTrapBytes) ? 1 : 0, std::memory_order_release);
+}
+
+int RefusedDuringImport(std::uintptr_t base, std::uintptr_t trapped, std::size_t page) {
+    Require(HostImportFor(ImportContext, base + 256, 16) != nullptr, "an import over a page whose trap was refused while it was being made was not made");
+    Require(LateTrapSet.load(std::memory_order_acquire) == 0, "a read trap requested while an import over its page was being made was set");
+    Require(Resolves.load(std::memory_order_acquire) == 0, "a refused read trap was resolved");
+    Require(std::all_of(reinterpret_cast<const std::byte*>(trapped), reinterpret_cast<const std::byte*>(trapped + page), [](std::byte byte) { return byte == std::byte{0x11}; }), "a refused read trap changed the page it was asked for");
+    alarm(0);
+    std::puts("a read trap requested while an import over its page was being made was refused, and the import was made at once");
+    ClearHostImports(ImportContext.device);
+    return 0;
 }
 
 std::uintptr_t Allocate(std::size_t bytes) {
@@ -79,7 +91,11 @@ int Run() {
     Memory::SetUnwatchHook(&TrapDuringImport);
     Importer = std::this_thread::get_id();
     alarm(10);
+#ifdef __APPLE__
+    return RefusedDuringImport(base, trapped, page);
+#endif
     Require(HostImportFor(ImportContext, base + 256, 16) == nullptr, "an import over a page trapped while it was being made did not wait for the trap");
+    Require(LateTrapSet.load(std::memory_order_acquire) == 1, "the read trap is unavailable");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (Resolves.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
     Require(Resolves.load(std::memory_order_acquire) == 1, "the trap was not resolved exactly once");

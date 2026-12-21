@@ -53,11 +53,32 @@ struct PhysicalDevice {
 
 struct Queue;
 
+struct ArgumentChunk;
+
+struct ArgumentArena {
+    static constexpr NSUInteger ChunkBytes = 4u << 20u;
+    std::mutex mutex;
+    std::vector<id<MTLBuffer>> free;
+    std::shared_ptr<ArgumentChunk> current;
+};
+
+struct ArgumentChunk {
+    std::shared_ptr<ArgumentArena> arena;
+    id<MTLBuffer> buffer = nil;
+    std::byte* contents = nullptr;
+    NSUInteger used = 0;
+    ~ArgumentChunk() {
+        std::lock_guard lock(arena->mutex);
+        arena->free.push_back(buffer);
+    }
+};
+
 struct Device {
     PhysicalDevice* physical = nullptr;
     id<MTLDevice> metal = nil;
     id<MTLCommandQueue> commands = nil;
     id<MTLResidencySet> residency = nil;
+    std::shared_ptr<ArgumentArena> arguments = std::make_shared<ArgumentArena>();
     std::unique_ptr<Queue> queue;
     std::mutex residencyMutex;
     std::mutex libraryMutex;
@@ -342,6 +363,7 @@ struct DescriptorSet {
     std::shared_ptr<const SetLayout> layout;
     NSUInteger offset = 0;
     NSUInteger bytes = 0;
+    std::uint32_t count = 0;
     std::uint64_t* slots = nullptr;
     std::uint32_t* sizes = nullptr;
 };

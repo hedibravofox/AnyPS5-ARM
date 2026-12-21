@@ -211,7 +211,7 @@ VkResult VKAPI_CALL CreateDescriptorPool(VkDevice device, const VkDescriptorPool
     pool->capacity = std::max<NSUInteger>(slots * (sizeof(std::uint64_t) + sizeof(std::uint32_t)) + info->maxSets * (ResourceAlignment + sizeof(std::uint64_t) + sizeof(std::uint32_t)), ResourceAlignment);
     pool->freeable = (info->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) != 0;
     auto& owner = *As<Device>(device);
-    pool->storage = [owner.metal newBufferWithLength:pool->capacity options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined | MTLResourceHazardTrackingModeUntracked];
+    pool->storage = [owner.metal newBufferWithLength:pool->capacity options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
     if (pool->storage == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     pool->contents = static_cast<std::byte*>(pool->storage.contents);
     owner.MakeResident(pool->storage);
@@ -273,6 +273,7 @@ VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice, const VkDescriptorSetAlloca
             set->bytes = rounded;
             pool.used += rounded;
         }
+        set->count = static_cast<std::uint32_t>(slots);
         set->slots = reinterpret_cast<std::uint64_t*>(pool.contents + set->offset);
         std::memset(set->slots, 0, set->bytes);
         layout->WriteImmutable(set->slots);

@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <deque>
@@ -2886,6 +2887,14 @@ void Queue::CommitReady() {
 
 VkResult SettleQueue(Queue& queue) {
     return Settle(queue);
+}
+
+void BindArguments(VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t index, const ArgumentSlice& slice) {
+    CheckBindPoint(point);
+    if (index >= MaxDescriptorSets) throw std::runtime_error("Metal backend: an argument slice is bound past the last set");
+    SetsRecord record{point, index, 1};
+    record.bound[0] = slice ? std::pair<id<MTLBuffer>, NSUInteger>{slice.chunk->buffer, slice.offset} : std::pair<id<MTLBuffer>, NSUInteger>{nil, 0};
+    Record(commands, std::move(record));
 }
 
 }

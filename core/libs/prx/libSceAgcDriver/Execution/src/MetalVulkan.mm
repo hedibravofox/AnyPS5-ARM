@@ -674,6 +674,12 @@ void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
     static_cast<void>(SettleQueue(*owned->queue));
     owned->queue->StopEncoder();
     [owned->commands removeResidencySet:owned->residency];
+    std::shared_ptr<ArgumentChunk> lastArguments;
+    {
+        std::lock_guard lock(owned->arguments->mutex);
+        lastArguments = std::move(owned->arguments->current);
+    }
+    lastArguments.reset();
     delete owned;
 }
 

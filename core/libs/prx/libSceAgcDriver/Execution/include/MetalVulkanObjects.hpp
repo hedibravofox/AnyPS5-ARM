@@ -65,6 +65,7 @@ struct Device {
     CompileBudget compileBudget;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
     id<MTLComputePipelineState> tessellationSetup = nil;
+    id<MTLDepthStencilState> noDepthStencil = nil;
     id<MTLBuffer> fanPattern = nil;
     NSUInteger fanTriangles = 0;
     std::array<id<MTLComputePipelineState>, 3> fanKernels{};

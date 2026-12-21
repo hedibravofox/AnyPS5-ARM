@@ -312,6 +312,15 @@ struct Encoding {
         if (pushBytes != 0) [encoder setBytes:push.data() length:(pushBytes + 15u) & ~15u atIndex:PushConstantBufferIndex];
     }
 
+    id<MTLDepthStencilState> NoDepthStencil() {
+        std::lock_guard lock(device->depthStencilMutex);
+        if (device->noDepthStencil != nil) return device->noDepthStencil;
+        id<MTLDepthStencilState> state = [device->metal newDepthStencilStateWithDescriptor:[MTLDepthStencilDescriptor new]];
+        if (state == nil) throw std::runtime_error("Metal backend: cannot create the depth and stencil state of a pass with no depth or stencil attachment");
+        device->noDepthStencil = state;
+        return state;
+    }
+
     id<MTLComputePipelineState> TessellationSetup() {
         std::lock_guard lock(device->libraryMutex);
         if (device->tessellationSetup != nil) return device->tessellationSetup;
@@ -626,7 +635,7 @@ struct Encoding {
                 [render setDepthStencilState:DepthStencil(pipeline)];
                 [render setStencilFrontReferenceValue:stencilFront backReferenceValue:stencilBack];
             } else {
-                [render setDepthStencilState:nil];
+                [render setDepthStencilState:NoDepthStencil()];
             }
             if (@available(macOS 26.0, *)) {
                 const bool bounded = pipeline.hasDepthStencil && pipeline.depthStencil.depthBoundsTestEnable;

@@ -21,8 +21,7 @@
 #include "prx/libc/include/SonyCrt.hpp"
 
 #include <unistd.h>
-#define APS5_VA_BEGIN(last) std::va_list args; va_start(args, last)
-#define APS5_VA_END() va_end(args)
+#include "prx/libc/include/HostArguments.hpp"
 
 namespace {
 

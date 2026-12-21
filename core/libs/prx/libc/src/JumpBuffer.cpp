@@ -46,6 +46,19 @@ void APS5_VABI JumpBufferRestoreMask_nid_no_patch(const unsigned char* buffer) {
 // return address, rbx, rsp, rbp, r12-r15, MXCSR, the x87 control word and, as FreeBSD's do, the
 // signal mask at 72 with the flag sigsetjmp keeps at 88, once libkernel has registered sigprocmask.
 
+#if defined(__aarch64__)
+extern "C" {
+
+int APS5_VABI setjmp_nid_postfix(std::uint64_t*) { NotImplemented_nid_no_patch(__func__); }
+
+void APS5_VABI longjmp_nid_postfix(std::uint64_t*, int) { NotImplemented_nid_no_patch(__func__); }
+
+int APS5_VABI _setjmp_nid_postfix(std::uint64_t*) { NotImplemented_nid_no_patch(__func__); }
+
+void APS5_VABI _longjmp_nid_postfix(std::uint64_t*, int) { NotImplemented_nid_no_patch(__func__); }
+
+}
+#else
 #if defined(__APPLE__)
 #define APS5_JUMP_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
 #else
@@ -133,3 +146,4 @@ asm(".text\n"
     "    mov 56(%rdi), %r15\n"
     "    fldcw 64(%rdi)\n"
     "    jmp *0(%rdi)\n");
+#endif

@@ -1,7 +1,8 @@
 # Engine tests that AnyTogether CI (.github/workflows/anytogether-ci.yml) leaves out of ctest.
 #
 # Every line: <platforms> <test name, a regular expression for the whole name> <reason>
-#   platforms: all, or macos
+#   platforms: all, or a comma list of macos, metal (metal: only the GPU tests' own step, on the self-hosted
+#   Mac's Metal device; that step also leaves out the all and macos lines)
 # Only add a test here when it fails on main too (a known, tracked failure) or when it depends on the
 # runner rather than the code (timing under load, real network, a GPU the runner lacks). A test that
 # a pull request breaks is a regression: fix it, do not list it. Remove a line once its test passes.
@@ -58,3 +59,7 @@ macos   guest_complex_trig_long         New upstream checks (ctanhl/catanhl, 9e0
 macos   guest_event_flag_wake           New upstream checks (16329049af) of event flag writes into a read-only host page; aborts without a message on macOS. Which check fails is not known yet.
 macos   guest_host_streams              Upstream changed its checks (d896a03686 to 400620f390: closed stdin child, startup errno); aborts without a message on macOS. Which check fails is not known yet.
 macos   guest_webrtc_thread             New upstream message loop test (5ccf2c8b87): "rtc thread check failed at line 312", 24 messages posted 15 ms ahead not all handled within a 60 ms processMessages, on all three tries on the macOS runner.
+
+# Metal: tests that can hang an Apple GPU with the Metal subset; the self-hosted Mac never runs them.
+metal   agc_driver_(buffer_atomics_or_swap64|depth_expand_review|draw_cache_reuse_off|draw_cache_reuse_draw_pipeline|draw_cache_reuse_plan_verify|flat_apertures_[89]|global_atomics_lanes|image_atomics64|image_atomics_narrow|indirect_argument_snapshot|lds_atomic_lane_order|lds_beyond_device_limit|lds_lock_budget|lds_mask_waterfall|lds_mixed_width_atomics|pooled_buffer_range|prepared_shaders_debug|prepared_shaders_indirect|prepared_shaders_uncached)  Can hang an Apple GPU with the Metal subset, so they are not run on Metal anywhere yet.
+metal   agc_epoch_proofs_draw_cache_.*  Can hang an Apple GPU with the Metal subset, as the line above.

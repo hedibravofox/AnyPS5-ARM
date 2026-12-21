@@ -233,6 +233,7 @@ struct Encoding {
     void BeginRender(MTLRenderPassDescriptor* descriptor, const PassInfo& info) {
         End();
         passDescriptor = [descriptor copy];
+        for (MTLRenderPassDescriptor* clear : std::exchange(folded, {})) FoldInto(passDescriptor, clear);
         for (NSUInteger i = 0; i < colorStores.size(); ++i) {
             colorStores[i] = passDescriptor.colorAttachments[i].storeAction;
             if (passDescriptor.colorAttachments[i].texture != nil) passDescriptor.colorAttachments[i].storeAction = MTLStoreActionUnknown;
@@ -478,6 +479,85 @@ struct Encoding {
     };
 
     std::deque<HoistedTessellation> hoisted;
+    std::vector<MTLRenderPassDescriptor*> folded;
+
+    struct Texel {
+        const void* base = nullptr;
+        NSUInteger level = 0;
+        NSUInteger slice = 0;
+        NSUInteger plane = 0;
+        bool operator==(const Texel&) const = default;
+    };
+
+    static Texel AttachedTexel(MTLRenderPassAttachmentDescriptor* attachment) {
+        id<MTLTexture> texture = attachment.texture;
+        Texel texel{nullptr, attachment.level, attachment.slice, attachment.depthPlane};
+        while (texture.parentTexture != nil) {
+            texel.level += texture.parentRelativeLevel;
+            texel.slice += texture.parentRelativeSlice;
+            texture = texture.parentTexture;
+        }
+        texel.base = (__bridge const void*)texture;
+        return texel;
+    }
+
+    static const void* BaseOf(id<MTLTexture> texture) {
+        while (texture.parentTexture != nil) texture = texture.parentTexture;
+        return (__bridge const void*)texture;
+    }
+
+    static bool SharesTexture(MTLRenderPassDescriptor* a, MTLRenderPassDescriptor* b) {
+        std::vector<const void*> bases;
+        const auto note = [&](MTLRenderPassAttachmentDescriptor* attachment) { if (attachment.texture != nil) bases.push_back(BaseOf(attachment.texture)); };
+        for (NSUInteger index = 0; index < 8; ++index) note(a.colorAttachments[index]);
+        note(a.depthAttachment);
+        note(a.stencilAttachment);
+        const auto shared = [&](MTLRenderPassAttachmentDescriptor* attachment) { return attachment.texture != nil && std::ranges::find(bases, BaseOf(attachment.texture)) != bases.end(); };
+        for (NSUInteger index = 0; index < 8; ++index) {
+            if (shared(b.colorAttachments[index])) return true;
+        }
+        return shared(b.depthAttachment) || shared(b.stencilAttachment);
+    }
+
+    template <typename Visit>
+    static bool EachClearTarget(MTLRenderPassDescriptor* pass, MTLRenderPassDescriptor* clear, Visit visit) {
+        const auto same = [](MTLRenderPassAttachmentDescriptor* a, MTLRenderPassAttachmentDescriptor* b) { return a.texture != nil && b.texture != nil && a.texture.pixelFormat == b.texture.pixelFormat && AttachedTexel(a) == AttachedTexel(b); };
+        for (NSUInteger index = 0; index < 8; ++index) {
+            MTLRenderPassColorAttachmentDescriptor* cleared = clear.colorAttachments[index];
+            if (cleared.texture == nil || cleared.loadAction != MTLLoadActionClear) continue;
+            bool found = false;
+            for (NSUInteger target = 0; target < 8 && !found; ++target) {
+                MTLRenderPassColorAttachmentDescriptor* into = pass.colorAttachments[target];
+                if (into.texture == nil || !same(into, cleared)) continue;
+                if (!visit(into, cleared)) return false;
+                found = true;
+            }
+            if (!found) return false;
+        }
+        if (clear.depthAttachment.texture != nil && clear.depthAttachment.loadAction == MTLLoadActionClear) {
+            if (!same(pass.depthAttachment, clear.depthAttachment) || !visit(pass.depthAttachment, clear.depthAttachment)) return false;
+        }
+        if (clear.stencilAttachment.texture != nil && clear.stencilAttachment.loadAction == MTLLoadActionClear) {
+            if (!same(pass.stencilAttachment, clear.stencilAttachment) || !visit(pass.stencilAttachment, clear.stencilAttachment)) return false;
+        }
+        return true;
+    }
+
+    static bool Foldable(MTLRenderPassDescriptor* pass, MTLRenderPassDescriptor* clear) {
+        if (pass.renderTargetWidth != clear.renderTargetWidth || pass.renderTargetHeight != clear.renderTargetHeight || pass.renderTargetArrayLength > 1) return false;
+        return EachClearTarget(pass, clear, [](MTLRenderPassAttachmentDescriptor* into, MTLRenderPassAttachmentDescriptor*) { return into.loadAction == MTLLoadActionLoad; });
+    }
+
+    static void FoldInto(MTLRenderPassDescriptor* pass, MTLRenderPassDescriptor* clear) {
+        if (!Foldable(pass, clear)) throw std::runtime_error("Metal backend: a folded clear no longer matches the pass it was folded into");
+        EachClearTarget(pass, clear, [](MTLRenderPassAttachmentDescriptor* into, MTLRenderPassAttachmentDescriptor* cleared) {
+            into.loadAction = MTLLoadActionClear;
+            if ([cleared isKindOfClass:[MTLRenderPassColorAttachmentDescriptor class]]) static_cast<MTLRenderPassColorAttachmentDescriptor*>(into).clearColor = static_cast<MTLRenderPassColorAttachmentDescriptor*>(cleared).clearColor;
+            if ([cleared isKindOfClass:[MTLRenderPassDepthAttachmentDescriptor class]]) static_cast<MTLRenderPassDepthAttachmentDescriptor*>(into).clearDepth = static_cast<MTLRenderPassDepthAttachmentDescriptor*>(cleared).clearDepth;
+            if ([cleared isKindOfClass:[MTLRenderPassStencilAttachmentDescriptor class]]) static_cast<MTLRenderPassStencilAttachmentDescriptor*>(into).clearStencil = static_cast<MTLRenderPassStencilAttachmentDescriptor*>(cleared).clearStencil;
+            return true;
+        });
+    }
 
     struct DrawState {
         Pipeline* computePipeline = nullptr;
@@ -902,6 +982,18 @@ struct PassBeginRecord {
 
 struct PassEndRecord {};
 
+struct BarrierRecord {};
+
+struct ClearRecord {
+    std::vector<MTLRenderPassDescriptor*> passes;
+};
+
+struct QueryResetRecord {
+    QueryPool* pool = nullptr;
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+};
+
 struct QueryBeginRecord {
     std::uint32_t query = 0;
     MTLVisibilityResultMode mode = MTLVisibilityResultModeDisabled;
@@ -942,7 +1034,7 @@ struct ScissorRecord {
     VkRect2D scissor{};
 };
 
-using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, SetsRecord, VertexBuffersRecord, IndexBufferRecord, PushRecord, LargePushRecord, DrawRecord, DrawIndexedRecord, PassBeginRecord, PassEndRecord, QueryBeginRecord, QueryEndRecord, StencilRecord, BlendConstantsRecord, DepthBoundsRecord, DepthBiasRecord, ViewportRecord, ScissorRecord>;
+using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, SetsRecord, VertexBuffersRecord, IndexBufferRecord, PushRecord, LargePushRecord, DrawRecord, DrawIndexedRecord, PassBeginRecord, PassEndRecord, BarrierRecord, ClearRecord, QueryResetRecord, QueryBeginRecord, QueryEndRecord, StencilRecord, BlendConstantsRecord, DepthBoundsRecord, DepthBiasRecord, ViewportRecord, ScissorRecord>;
 
 struct CommandBuffer {
     Device* device = nullptr;
@@ -1041,6 +1133,21 @@ void Apply(Encoding& encoding, const ScissorRecord& record) {
     encoding.stateDirty = true;
 }
 
+void Apply(Encoding& encoding, const BarrierRecord&) {
+    if (encoding.compute != nil) [encoding.compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+    if (encoding.render != nil) [encoding.render memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures | MTLBarrierScopeRenderTargets afterStages:MTLRenderStageVertex | MTLRenderStageFragment beforeStages:MTLRenderStageVertex | MTLRenderStageFragment];
+}
+
+void Apply(Encoding& encoding, const ClearRecord& record) {
+    for (MTLRenderPassDescriptor* pass : record.passes) encoding.Pass(pass);
+}
+
+void Apply(Encoding& encoding, const QueryResetRecord& record) {
+    [encoding.Blit() fillBuffer:record.pool->results range:NSMakeRange(record.first * 8ull, record.count * 8ull) value:0];
+    std::lock_guard lock(record.pool->mutex);
+    for (std::uint32_t i = record.first; i < record.first + record.count; ++i) record.pool->writers[i] = nil;
+}
+
 void Apply(Encoding& encoding, const QueryBeginRecord& record) {
     encoding.queryMode = record.mode;
     encoding.queryOffset = record.query * 8ull;
@@ -1104,7 +1211,32 @@ bool HoistDraw(Encoding& encoding, const void* record, bool firstDraw, std::uint
     return !pipeline->drawStores;
 }
 
+bool FoldClears() {
+    static const bool fold = std::getenv("APS5_METAL_NO_CLEAR_FOLD") == nullptr;
+    return fold;
+}
+
+bool FoldClear(Encoding& encoding, const std::vector<Command>& commands, std::size_t at, const ClearRecord& clear) {
+    if (clear.passes.size() != 1) return false;
+    for (std::size_t index = at + 1; index < commands.size(); ++index) {
+        const auto& command = commands[index];
+        if (const auto* begin = std::get_if<PassBeginRecord>(&command)) {
+            if (!Encoding::Foldable(begin->descriptor, clear.passes.front())) return false;
+            encoding.folded.push_back(clear.passes.front());
+            return true;
+        }
+        if (const auto* other = std::get_if<ClearRecord>(&command)) {
+            if (std::ranges::any_of(other->passes, [&](MTLRenderPassDescriptor* pass) { return Encoding::SharesTexture(pass, clear.passes.front()); })) return false;
+            continue;
+        }
+        const bool state = std::holds_alternative<QueryResetRecord>(command) || std::holds_alternative<BarrierRecord>(command) || std::holds_alternative<PipelineRecord>(command) || std::holds_alternative<SetsRecord>(command) || std::holds_alternative<VertexBuffersRecord>(command) || std::holds_alternative<IndexBufferRecord>(command) || std::holds_alternative<PushRecord>(command) || std::holds_alternative<LargePushRecord>(command) || std::holds_alternative<StencilRecord>(command) || std::holds_alternative<BlendConstantsRecord>(command) || std::holds_alternative<DepthBoundsRecord>(command) || std::holds_alternative<DepthBiasRecord>(command) || std::holds_alternative<ViewportRecord>(command) || std::holds_alternative<ScissorRecord>(command);
+        if (!state) return false;
+    }
+    return false;
+}
+
 void HoistPassKernels(Encoding& encoding, const std::vector<Command>& commands, std::size_t begin) {
+    if (!encoding.folded.empty()) return;
     const Pipeline* pipeline = encoding.graphicsPipeline;
     bool tessellated = false;
     for (std::size_t index = begin + 1; index < commands.size() && !tessellated; ++index) {
@@ -1139,6 +1271,7 @@ void HoistPassKernels(Encoding& encoding, const std::vector<Command>& commands, 
 void EncodeCommands(Encoding& encoding, const std::vector<Command>& commands) {
     for (std::size_t index = 0; index < commands.size(); ++index) {
         const auto& command = commands[index];
+        if (const auto* clear = std::get_if<ClearRecord>(&command); clear != nullptr && FoldClears() && FoldClear(encoding, commands, index, *clear)) continue;
         if (std::holds_alternative<PassBeginRecord>(command) && HoistTessellation()) HoistPassKernels(encoding, commands, index);
         std::visit([&](const auto& record) { Apply(encoding, record); }, command);
     }
@@ -1354,10 +1487,7 @@ void VKAPI_CALL CmdDispatchIndirect(VkCommandBuffer buffer, VkBuffer arguments, 
 }
 
 void Barrier(VkCommandBuffer buffer) {
-    Record(buffer, [](Encoding& encoding) {
-        if (encoding.compute != nil) [encoding.compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
-        if (encoding.render != nil) [encoding.render memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures | MTLBarrierScopeRenderTargets afterStages:MTLRenderStageVertex | MTLRenderStageFragment beforeStages:MTLRenderStageVertex | MTLRenderStageFragment];
-    });
+    Record(buffer, BarrierRecord{});
 }
 
 void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer buffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, std::uint32_t, const VkMemoryBarrier*, std::uint32_t, const VkBufferMemoryBarrier*, std::uint32_t, const VkImageMemoryBarrier*) {
@@ -1636,9 +1766,7 @@ void VKAPI_CALL CmdClearColorImage(VkCommandBuffer buffer, VkImage image, VkImag
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.colorAttachments[0].clearColor = clear;
     });
-    Record(buffer, [passes = std::move(passes)](Encoding& encoding) {
-        for (MTLRenderPassDescriptor* pass : passes) encoding.Pass(pass);
-    });
+    Record(buffer, ClearRecord{std::move(passes)});
 }
 
 void VKAPI_CALL CmdClearDepthStencilImage(VkCommandBuffer buffer, VkImage image, VkImageLayout, const VkClearDepthStencilValue* value, std::uint32_t count, const VkImageSubresourceRange* ranges) {
@@ -1665,9 +1793,7 @@ void VKAPI_CALL CmdClearDepthStencilImage(VkCommandBuffer buffer, VkImage image,
             pass.stencilAttachment.clearStencil = clear.stencil;
         }
     });
-    Record(buffer, [passes = std::move(passes)](Encoding& encoding) {
-        for (MTLRenderPassDescriptor* pass : passes) encoding.Pass(pass);
-    });
+    Record(buffer, ClearRecord{std::move(passes)});
 }
 
 MTLLoadAction LoadOf(VkAttachmentLoadOp op) {
@@ -1833,11 +1959,7 @@ void VKAPI_CALL CmdResetQueryPool(VkCommandBuffer buffer, VkQueryPool pool, std:
     As<CommandBuffer>(buffer)->pools.push_back(owned);
     if (first + count > owned->count) throw std::runtime_error("Metal backend: a query reset is out of range");
     if (count == 0) return;
-    Record(buffer, [owned, first, count](Encoding& encoding) {
-        [encoding.Blit() fillBuffer:owned->results range:NSMakeRange(first * 8ull, count * 8ull) value:0];
-        std::lock_guard lock(owned->mutex);
-        for (std::uint32_t i = first; i < first + count; ++i) owned->writers[i] = nil;
-    });
+    Record(buffer, QueryResetRecord{owned, first, count});
 }
 
 void VKAPI_CALL CmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t query, VkQueryControlFlags flags) {

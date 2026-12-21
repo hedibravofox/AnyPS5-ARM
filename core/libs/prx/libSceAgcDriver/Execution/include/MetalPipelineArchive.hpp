@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <shared_mutex>
@@ -13,6 +14,10 @@
 namespace AgcDriver::Metal {
 
 struct PipelineArchive {
+    PipelineArchive() = default;
+    PipelineArchive(const PipelineArchive&) = delete;
+    PipelineArchive& operator=(const PipelineArchive&) = delete;
+    ~PipelineArchive();
     NSArray<id<MTLBinaryArchive>>* lookup = nil;
     id<MTLBinaryArchive> own = nil;
     std::filesystem::path ownPath;
@@ -23,6 +28,9 @@ struct PipelineArchive {
     std::mutex mutex;
     std::uint64_t unsaved = 0;
     std::chrono::steady_clock::time_point saved = std::chrono::steady_clock::now();
+    std::mutex archiverWatch;
+    std::atomic<bool> archiverSettled{false};
+    std::filesystem::path archiver;
 };
 
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device);

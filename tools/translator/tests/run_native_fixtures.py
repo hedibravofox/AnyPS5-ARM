@@ -42,14 +42,18 @@ def host_reference(source, flags, work):
     return executed.returncode, executed.stdout.strip()
 
 
-def translate_and_run(build, libraries, directory, expected_exit, expected_output):
+EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"]}
+
+
+def translate_and_run(build, libraries, directory, expected_exit, expected_output, extra=()):
     translated = subprocess.run([str(build / "aps5-translator"), str(directory / "eboot.elf"), str(directory / "guest.o")], capture_output=True, text=True)
     if translated.returncode != 0:
         return f"translation failed: {translated.stderr.strip()}"
     shutil.rmtree(directory / "libs", ignore_errors=True)
     (directory / "libs").mkdir()
-    shutil.copy2(libraries / "libc.prx", directory / "libs" / "libc.prx")
-    subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(build / "libaps5-translator-runtime.a"), str(directory / "libs/libc.prx"),
+    for library in ["libc.prx", *extra]:
+        shutil.copy2(libraries / library, directory / "libs" / library)
+    subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(build / "libaps5-translator-runtime.a"), *[str(directory / "libs" / library) for library in ["libc.prx", *extra]],
                     "-Wl,-rpath,@executable_path/libs", "-o", str(directory / "eboot")], check=True)
     executed = subprocess.run([str(directory / "eboot")], capture_output=True, text=True, timeout=60, cwd=directory)
     if executed.returncode != expected_exit or executed.stdout.strip() != expected_output:
@@ -100,6 +104,7 @@ def main():
         cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
         cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
+        cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))
@@ -114,7 +119,7 @@ def main():
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
         build_fixture(directory)
-        error = translate_and_run(build, libraries, directory, expected_exit, expected_output)
+        error = translate_and_run(build, libraries, directory, expected_exit, expected_output, EXTRA_LIBRARIES.get(name, ()))
         if error is None and name in PROVEN_SWITCHES:
             error = switch_error(build, directory, name)
         print(f"{'PASS' if error is None else 'FAIL'} {name}" + ("" if error is None else f": {error}"))

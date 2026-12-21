@@ -14,6 +14,7 @@
 #include <shared_mutex>
 #include <type_traits>
 #include <utility>
+#include <thread>
 #include <vector>
 
 #if defined(__linux__)
@@ -590,6 +591,17 @@ public:
         cut(_unlearned, begin, end);
     }
 
+    void StopResolver() {
+        _resolverStopped.store(true, std::memory_order_seq_cst);
+        while (_resolverCalls.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
+    }
+
+    void callResolver(std::uintptr_t begin, std::uintptr_t end) {
+        _resolverCalls.fetch_add(1, std::memory_order_seq_cst);
+        if (!_resolverStopped.load(std::memory_order_seq_cst)) _resolver.load(std::memory_order_acquire)(begin, end);
+        _resolverCalls.fetch_sub(1, std::memory_order_seq_cst);
+    }
+
     bool SetResolver(void (*resolver)(std::uintptr_t, std::uintptr_t)) {
         if (resolver == nullptr || !Watch::Get().Available()) return false;
         std::call_once(_started, [this] { start(); });
@@ -936,8 +948,7 @@ private:
             }
         }
         if (taken.empty()) return;
-        const auto resolver = _resolver.load(std::memory_order_acquire);
-        for (const auto& [first, last] : taken) resolver(first, last);
+        for (const auto& [first, last] : taken) callResolver(first, last);
         const std::lock_guard lock(_lock);
         std::vector<Trap> resolved;
         for (auto it = _traps.begin(); it != _traps.end();) {
@@ -1077,6 +1088,8 @@ private:
     std::uint64_t _batches = 0;
     std::atomic<bool> _trapping{false};
     std::atomic<void (*)(std::uintptr_t, std::uintptr_t)> _resolver{nullptr};
+    std::atomic<bool> _resolverStopped{false};
+    std::atomic<std::uint64_t> _resolverCalls{0};
     std::atomic<bool (*)()> _bypass{nullptr};
     std::once_flag _started;
     std::atomic<bool> _running{false};
@@ -1686,6 +1699,17 @@ public:
         return -1;
     }
 
+    void StopResolver() {
+        _resolverStopped.store(true, std::memory_order_seq_cst);
+        while (_resolverCalls.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
+    }
+
+    void callResolver(std::uintptr_t begin, std::uintptr_t end) {
+        _resolverCalls.fetch_add(1, std::memory_order_seq_cst);
+        if (!_resolverStopped.load(std::memory_order_seq_cst)) _resolver.load(std::memory_order_acquire)(begin, end);
+        _resolverCalls.fetch_sub(1, std::memory_order_seq_cst);
+    }
+
     bool SetReadTrapResolver(void (*resolver)(std::uintptr_t, std::uintptr_t)) {
         if (!_available || resolver == nullptr) return false;
         std::call_once(_resolverStarted, [this] { startResolver(); });
@@ -2077,8 +2101,7 @@ private:
             for (const auto& [first, last] : taken) _resolving.push_back({first, last, self});
         }
         if (taken.empty()) return;
-        const auto resolver = _resolver.load(std::memory_order_acquire);
-        for (const auto& [first, last] : taken) resolver(first, last);
+        for (const auto& [first, last] : taken) callResolver(first, last);
         for (;;) {
             std::pair<std::uintptr_t, std::uintptr_t> deferred;
             {
@@ -2098,7 +2121,7 @@ private:
                 _trapDrops.fetch_add(1, std::memory_order_release);
             }
             taken.push_back(deferred);
-            resolver(deferred.first, deferred.second);
+            callResolver(deferred.first, deferred.second);
         }
         const Lock lock(_lock, SiteResolve);
         for (const auto& [first, last] : taken) {
@@ -2560,6 +2583,8 @@ private:
     std::atomic<std::uint64_t> _trapDrops{0};
     std::atomic<bool> _trapping{false};
     std::atomic<void (*)(std::uintptr_t, std::uintptr_t)> _resolver{nullptr};
+    std::atomic<bool> _resolverStopped{false};
+    std::atomic<std::uint64_t> _resolverCalls{0};
     std::atomic<bool (*)()> _bypass{nullptr};
     std::once_flag _resolverStarted;
     std::atomic<bool> _resolverRunning{false};
@@ -2884,6 +2909,14 @@ bool GuestWriteWatchSetReadTrapResolver_nid_postfix(void (*resolve)(std::uintptr
 #else
     static_cast<void>(resolve);
     return false;
+#endif
+}
+
+void GuestWriteWatchStopReadTrapResolver_nid_postfix() {
+#if defined(__APPLE__)
+    Watch::Get().StopResolver();
+#elif defined(APS5_LINUX_READ_TRAPS)
+    ReadTraps::Get().StopResolver();
 #endif
 }
 

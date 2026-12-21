@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -1243,9 +1244,47 @@ void CheckChunksRandom() {
 
 }
 
+std::atomic<bool> stopEntered{false};
+std::atomic<bool> stopRelease{false};
+std::atomic<int> stopCalls{0};
+
+void ResolveBeforeStop(std::uintptr_t begin, std::uintptr_t end) {
+    stopCalls.fetch_add(1);
+    stopEntered.store(true);
+    while (!stopRelease.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::memset(reinterpret_cast<void*>(begin), 0x5a, end - begin);
+    GuestWriteWatchReleaseReads_nid_postfix(begin, end - begin);
+}
+
+void CheckReadTrapStop() {
+    ::alarm(20);
+    Region region(2);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    Require(GuestWriteWatchSetReadTrapResolver_nid_postfix(&ResolveBeforeStop), "cannot set the read trap resolver");
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(0), region.page), "cannot trap the first page");
+    std::uint8_t first = 0;
+    std::thread reader([&] { first = *reinterpret_cast<const volatile std::uint8_t*>(region.base); });
+    while (!stopEntered.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::atomic<bool> stopped{false};
+    std::thread stopper([&] {
+        GuestWriteWatchStopReadTrapResolver_nid_postfix();
+        stopped.store(true);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Require(!stopped.load(), "stopping the resolver did not wait for the call in progress");
+    stopRelease.store(true);
+    stopper.join();
+    reader.join();
+    Require(stopped.load() && first == 0x5a, "the call in progress did not finish before the stop returned");
+    region.base[region.page] = 0x11;
+    Require(GuestWriteWatchTrapReads_nid_postfix(region.Address(1), region.page), "cannot trap the second page");
+    const auto second = ReadOnThread(region.base + region.page);
+    Require(second == 0x11 && stopCalls.load() == 1, "a read after the stop called the resolver or did not see the memory");
+}
+
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-fault-bound, chunks or chunks-random");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, hot, host-partial-hot, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1279,6 +1318,7 @@ int main(int argc, char** argv) {
         else if (mode == "read-trap-untrapped") CheckReadTrapUntrapped();
         else if (mode == "read-trap-fault") CheckReadTrapFaults();
         else if (mode == "read-trap-late") CheckReadTrapLateFaults();
+        else if (mode == "read-trap-stop") CheckReadTrapStop();
         else if (mode == "read-trap-fault-bound") CheckReadTrapFaultBound();
         else if (mode == "chunks") CheckChunks();
         else if (mode == "chunks-random") CheckChunksRandom();

@@ -235,6 +235,7 @@ static bool SkipsWithoutDisplay(const std::string& reason, bool required) {
          reason.find("libvulkan.1.dylib") != std::string::npos ||
          reason.find("libvulkan.so.1") != std::string::npos);
     return !required && (reason.find("Vulkan support") != std::string::npos ||
+                         reason.find("Metal support") != std::string::npos ||
                          reason.find("doesn't implement the VK_KHR_surface extension") != std::string::npos ||
                          missingVulkanLoader);
 }
@@ -243,6 +244,9 @@ static void SkipPolicyTest() {
     const std::string noVulkan = "DisplayWindow: Vulkan support is either not configured in SDL or not available in current SDL video driver (offscreen) or platform";
     Require(SkipsWithoutDisplay(noVulkan, false), "a missing Vulkan window did not skip");
     Require(!SkipsWithoutDisplay(noVulkan, true), "a missing Vulkan window skipped although a display was required");
+    const std::string noMetal = "DisplayWindow: Metal support is either not configured in SDL or not available in current SDL video driver (offscreen) or platform";
+    Require(SkipsWithoutDisplay(noMetal, false), "a missing Metal window did not skip");
+    Require(!SkipsWithoutDisplay(noMetal, true), "a missing Metal window skipped although a display was required");
     const std::string noSurface = "DisplayWindow: Installed Vulkan doesn't implement the VK_KHR_surface extension";
     Require(SkipsWithoutDisplay(noSurface, false), "a Vulkan driver without surface support did not skip");
     Require(!SkipsWithoutDisplay(noSurface, true), "a Vulkan driver without surface support skipped although a display was required");

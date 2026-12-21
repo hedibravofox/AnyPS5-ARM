@@ -549,7 +549,7 @@ float APS5_VABI _Stofx_nid_postfix(const char* text, char** end, std::int64_t pt
     return ScaledFloat<float>(text, end, pten, error, strtof_nid_postfix, "_Stofx (hexadecimal text with a power-of-ten scale)");
 }
 
-long double APS5_VABI _Stoldx_nid_postfix(const char* text, char** end, std::int64_t pten, int* error) {
+long double APS5_VABI _Stoldx_nid_postfix(const char* text, char** end, std::int64_t pten, int* error) { APS5_X87_LONG_DOUBLE_EXPORT
     return ScaledFloat<long double>(text, end, pten, error, strtold_nid_postfix, "_Stoldx (hexadecimal text with a power-of-ten scale)");
 }
 
@@ -561,7 +561,7 @@ float APS5_VABI _Stof_nid_postfix(const char* text, char** end, std::int64_t pte
     return _Stofx_nid_postfix(text, end, pten, nullptr);
 }
 
-long double APS5_VABI _Stold_nid_postfix(const char* text, char** end, std::int64_t pten) {
+long double APS5_VABI _Stold_nid_postfix(const char* text, char** end, std::int64_t pten) { APS5_X87_LONG_DOUBLE_EXPORT
     return _Stoldx_nid_postfix(text, end, pten, nullptr);
 }
 
@@ -768,7 +768,7 @@ float APS5_VABI _FSin_nid_postfix(float x, unsigned int quadrant) {
     return quadrant != 0 ? cosf_nid_postfix(x) : sinf_nid_postfix(x);
 }
 
-long double APS5_VABI _LSin_nid_postfix(long double x, unsigned int quadrant) {
+long double APS5_VABI _LSin_nid_postfix(long double x, unsigned int quadrant) { APS5_X87_LONG_DOUBLE_EXPORT
     return quadrant != 0 ? cosl_nid_postfix(x) : sinl_nid_postfix(x);
 }
 
@@ -798,8 +798,10 @@ float APS5_VABI _FLog_nid_postfix(float x, int base) {
     return base == 0 ? logf_nid_postfix(x) : log2f_nid_postfix(x);
 }
 
-long double APS5_VABI _LLog_nid_postfix(long double x, int base) {
+long double APS5_VABI _LLog_nid_postfix(long double x, int base) { APS5_X87_LONG_DOUBLE_EXPORT
+#if !defined(__aarch64__)
     static_assert(sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64);
+#endif
     std::uint64_t mantissa;
     std::uint16_t signExponent;
     std::memcpy(&mantissa, &x, sizeof(mantissa));
@@ -841,11 +843,11 @@ long double APS5_VABI _LLog_nid_postfix(long double x, int base) {
     return ((q * -0xb8aa3b295c17f0bcp-63L + 0xa5705fc2eefa1ffbp-89L * y) + y * 0x1.715476p+0f) + e;
 }
 
-long double APS5_VABI _LDivide_nid_postfix(long double x, long double y) {
+long double APS5_VABI _LDivide_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
     return x / y;
 }
 
-long double APS5_VABI _LRecip_nid_postfix(long double x) {
+long double APS5_VABI _LRecip_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
     return 1.0L / x;
 }
 

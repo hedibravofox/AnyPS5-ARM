@@ -23,16 +23,26 @@ inline constexpr long double LogPolynomial[] = {
 template<typename T>
 T Sum(T left, T right) {
     if constexpr (std::is_same_v<T, long double>) return left + right;
+#if defined(__x86_64__)
     else if constexpr (std::is_same_v<T, double>) asm volatile("addsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("addss %1, %0" : "+x"(left) : "x"(right));
+#else
+    else if constexpr (std::is_same_v<T, double>) asm volatile("fadd %d0, %d0, %d1" : "+w"(left) : "w"(right));
+    else asm volatile("fadd %s0, %s0, %s1" : "+w"(left) : "w"(right));
+#endif
     return left;
 }
 
 template<typename T>
 T Product(T left, T right) {
     if constexpr (std::is_same_v<T, long double>) return left * right;
+#if defined(__x86_64__)
     else if constexpr (std::is_same_v<T, double>) asm volatile("mulsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("mulss %1, %0" : "+x"(left) : "x"(right));
+#else
+    else if constexpr (std::is_same_v<T, double>) asm volatile("fmul %d0, %d0, %d1" : "+w"(left) : "w"(right));
+    else asm volatile("fmul %s0, %s0, %s1" : "+w"(left) : "w"(right));
+#endif
     return left;
 }
 

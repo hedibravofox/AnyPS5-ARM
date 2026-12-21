@@ -79,7 +79,7 @@ long double RealPartReciprocal(long double x, long double y) {
 
 extern "C" {
 
-__complex__ long double APS5_VABI catanhl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI catanhl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const long double x = __real__ z;
     const long double y = __imag__ z;
     const long double ax = std::fabs(x);
@@ -104,7 +104,7 @@ __complex__ long double APS5_VABI catanhl_nid_postfix(__complex__ long double z)
     return Make(std::copysign(rx, x), std::copysign(ry, y));
 }
 
-__complex__ long double APS5_VABI catanl_nid_postfix(__complex__ long double z) {
+__complex__ long double APS5_VABI catanl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
     const __complex__ long double result = catanhl_nid_postfix(Make(__imag__ z, __real__ z));
     return Make(__imag__ result, __real__ result);
 }

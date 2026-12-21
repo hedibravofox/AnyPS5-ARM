@@ -310,6 +310,8 @@ struct Pipeline {
     NSUInteger patchStride = 0;
     NSUInteger controlGroup = 0;
     NSUInteger factorBytes = 0;
+    bool drawStores = true;
+    bool tessellationStores = true;
 };
 
 enum DynamicBit : std::uint32_t {

@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
+#include <deque>
 #include <variant>
 #include <pthread.h>
 #include <thread>
@@ -463,11 +464,86 @@ struct Encoding {
         [render drawPatches:pipeline.outputControlPoints patchIndexBuffer:nil patchIndexBufferOffset:0 indirectBuffer:setup indirectBufferOffset:TessellationSetupPatches];
     }
 
-    void DrawTessellated(std::uint32_t count, std::uint32_t instances, std::int64_t first, std::uint32_t firstInstance, bool indexed, std::uint32_t firstIndex) {
-        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
+    struct TessellationOutputs {
+        id<MTLBuffer> vertexOutput = nil;
+        id<MTLBuffer> controlOutput = nil;
+        id<MTLBuffer> patchOutput = nil;
+        id<MTLBuffer> factors = nil;
+        NSUInteger patches = 0;
+    };
+
+    struct HoistedTessellation {
+        const void* record = nullptr;
+        TessellationOutputs outputs;
+    };
+
+    std::deque<HoistedTessellation> hoisted;
+
+    struct DrawState {
+        Pipeline* computePipeline = nullptr;
+        Pipeline* graphicsPipeline = nullptr;
+        Bindings computeBindings;
+        Bindings graphicsBindings;
+        std::array<std::byte, 4096> push{};
+        std::uint32_t pushBytes = 0;
+        bool computePushDirty = true;
+        bool graphicsPushDirty = true;
+        bool graphicsDirty = true;
+        bool stateDirty = true;
+        std::array<std::pair<id<MTLBuffer>, NSUInteger>, MaxVertexBindings> vertexBuffers{};
+        std::uint32_t vertexDirty = 0;
+        id<MTLBuffer> indexBuffer = nil;
+        NSUInteger indexOffset = 0;
+        MTLIndexType indexType = MTLIndexTypeUInt16;
+        VkViewport viewport{};
+        VkRect2D scissor{};
+        std::array<std::uint32_t, 6> stencil{};
+        std::array<float, 5> bias{};
+        std::array<float, 4> blendConstants{};
+    };
+
+    DrawState SaveDrawState() const {
+        return {computePipeline, graphicsPipeline, computeBindings, graphicsBindings, push, pushBytes, computePushDirty, graphicsPushDirty, graphicsDirty, stateDirty, vertexBuffers, vertexDirty, indexBuffer, indexOffset, indexType, viewport, scissor, {stencilFront, stencilBack, compareFront, compareBack, writeFront, writeBack}, {biasConstant, biasSlope, biasClamp, boundsMin, boundsMax}, blendConstants};
+    }
+
+    void RestoreDrawState(DrawState&& state) {
+        computePipeline = state.computePipeline;
+        graphicsPipeline = state.graphicsPipeline;
+        computeBindings = std::move(state.computeBindings);
+        graphicsBindings = std::move(state.graphicsBindings);
+        push = state.push;
+        pushBytes = state.pushBytes;
+        computePushDirty = state.computePushDirty;
+        graphicsPushDirty = state.graphicsPushDirty;
+        graphicsDirty = state.graphicsDirty;
+        stateDirty = state.stateDirty;
+        vertexBuffers = state.vertexBuffers;
+        vertexDirty = state.vertexDirty;
+        indexBuffer = state.indexBuffer;
+        indexOffset = state.indexOffset;
+        indexType = state.indexType;
+        viewport = state.viewport;
+        scissor = state.scissor;
+        stencilFront = state.stencil[0];
+        stencilBack = state.stencil[1];
+        compareFront = state.stencil[2];
+        compareBack = state.stencil[3];
+        writeFront = state.stencil[4];
+        writeBack = state.stencil[5];
+        biasConstant = state.bias[0];
+        biasSlope = state.bias[1];
+        biasClamp = state.bias[2];
+        boundsMin = state.bias[3];
+        boundsMax = state.bias[4];
+        blendConstants = state.blendConstants;
+    }
+
+    static bool TessellationHoistable(const Pipeline& pipeline, std::int64_t first, bool firstDraw) {
+        return first >= 0 && pipeline.inputControlPoints != 0 && (firstDraw || !pipeline.tessellationStores);
+    }
+
+    TessellationOutputs RunTessellationKernels(std::uint32_t count, std::uint32_t instances, std::int64_t first, std::uint32_t firstInstance, bool indexed, std::uint32_t firstIndex) {
         const auto& pipeline = *graphicsPipeline;
-        if (first < 0) throw MetalUnsupported("Metal backend: tessellated draws with a negative vertex offset are not implemented");
-        if (pipeline.inputControlPoints == 0) throw std::runtime_error("Metal backend: a tessellation pipeline with no patch control points");
         const NSUInteger patches = (count + pipeline.inputControlPoints - 1) / pipeline.inputControlPoints * NSUInteger{instances};
         const NSUInteger points = NSUInteger{count} * instances;
         id<MTLBuffer> vertexOutput = Transient(pipeline.vertexStride * points);
@@ -475,9 +551,7 @@ struct Encoding {
         id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * patches);
         id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
         const NSUInteger instancePatches = instances == 0 ? 0 : patches / instances;
-        const std::array<std::uint32_t, 4> params{pipeline.inputControlPoints, static_cast<std::uint32_t>(patches), 0, 0};
         const std::array<std::uint32_t, 4> instanceParams{pipeline.inputControlPoints, static_cast<std::uint32_t>(instancePatches), 0, 0};
-        SuspendRender();
         auto encoder = Compute();
         const std::size_t variant = !indexed ? 0 : indexType == MTLIndexTypeUInt16 ? 1 : 2;
         [encoder setComputePipelineState:pipeline.vertexKernels[variant]];
@@ -508,7 +582,29 @@ struct Encoding {
         End();
         computeBindings.dirty = true;
         computePushDirty = true;
-        OpenRender();
+        return {vertexOutput, controlOutput, patchOutput, factors, patches};
+    }
+
+    void DrawTessellated(std::uint32_t count, std::uint32_t instances, std::int64_t first, std::uint32_t firstInstance, bool indexed, std::uint32_t firstIndex, const void* record = nullptr) {
+        if (render == nil) throw std::runtime_error("Metal backend: a draw outside a render pass");
+        const auto& pipeline = *graphicsPipeline;
+        if (first < 0) throw MetalUnsupported("Metal backend: tessellated draws with a negative vertex offset are not implemented");
+        if (pipeline.inputControlPoints == 0) throw std::runtime_error("Metal backend: a tessellation pipeline with no patch control points");
+        TessellationOutputs outputs;
+        if (record != nullptr && !hoisted.empty() && hoisted.front().record == record) {
+            outputs = hoisted.front().outputs;
+            hoisted.pop_front();
+        } else {
+            SuspendRender();
+            outputs = RunTessellationKernels(count, instances, first, firstInstance, indexed, firstIndex);
+            OpenRender();
+        }
+        id<MTLBuffer> vertexOutput = outputs.vertexOutput;
+        id<MTLBuffer> controlOutput = outputs.controlOutput;
+        id<MTLBuffer> patchOutput = outputs.patchOutput;
+        id<MTLBuffer> factors = outputs.factors;
+        const NSUInteger patches = outputs.patches;
+        const std::array<std::uint32_t, 4> params{pipeline.inputControlPoints, static_cast<std::uint32_t>(patches), 0, 0};
         PrepareDraw();
         [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];
         [render setVertexBuffer:patchOutput offset:0 atIndex:TessellationPatchInputBufferIndex];
@@ -779,6 +875,11 @@ struct PushRecord {
     std::array<std::byte, InlinePush> bytes;
 };
 
+struct LargePushRecord {
+    std::uint32_t offset = 0;
+    std::vector<std::byte> bytes;
+};
+
 struct DrawRecord {
     std::uint32_t vertices = 0;
     std::uint32_t instances = 0;
@@ -794,6 +895,45 @@ struct DrawIndexedRecord {
     std::uint32_t firstInstance = 0;
 };
 
+struct PassBeginRecord {
+    MTLRenderPassDescriptor* descriptor = nil;
+    PassInfo info;
+};
+
+struct PassEndRecord {};
+
+struct QueryBeginRecord {
+    std::uint32_t query = 0;
+    MTLVisibilityResultMode mode = MTLVisibilityResultModeDisabled;
+};
+
+struct QueryEndRecord {
+    QueryPool* pool = nullptr;
+    std::uint32_t query = 0;
+};
+
+struct StencilRecord {
+    enum Kind : std::uint8_t { Compare, Write, Reference };
+    Kind kind = Compare;
+    VkStencilFaceFlags faces = 0;
+    std::uint32_t value = 0;
+};
+
+struct BlendConstantsRecord {
+    std::array<float, 4> values{};
+};
+
+struct DepthBoundsRecord {
+    float minimum = 0.0f;
+    float maximum = 1.0f;
+};
+
+struct DepthBiasRecord {
+    float constant = 0.0f;
+    float clamp = 0.0f;
+    float slope = 0.0f;
+};
+
 struct ViewportRecord {
     VkViewport viewport{};
 };
@@ -802,7 +942,7 @@ struct ScissorRecord {
     VkRect2D scissor{};
 };
 
-using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, SetsRecord, VertexBuffersRecord, IndexBufferRecord, PushRecord, DrawRecord, DrawIndexedRecord, ViewportRecord, ScissorRecord>;
+using Command = std::variant<std::function<void(Encoding&)>, PipelineRecord, SetsRecord, VertexBuffersRecord, IndexBufferRecord, PushRecord, LargePushRecord, DrawRecord, DrawIndexedRecord, PassBeginRecord, PassEndRecord, QueryBeginRecord, QueryEndRecord, StencilRecord, BlendConstantsRecord, DepthBoundsRecord, DepthBiasRecord, ViewportRecord, ScissorRecord>;
 
 struct CommandBuffer {
     Device* device = nullptr;
@@ -869,15 +1009,22 @@ void Apply(Encoding& encoding, const PushRecord& record) {
     encoding.graphicsPushDirty = true;
 }
 
+void Apply(Encoding& encoding, const LargePushRecord& record) {
+    std::memcpy(encoding.push.data() + record.offset, record.bytes.data(), record.bytes.size());
+    encoding.pushBytes = std::max<std::uint32_t>(encoding.pushBytes, record.offset + static_cast<std::uint32_t>(record.bytes.size()));
+    encoding.computePushDirty = true;
+    encoding.graphicsPushDirty = true;
+}
+
 void Apply(Encoding& encoding, const DrawRecord& record) {
-    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.vertices, record.instances, record.firstVertex, record.firstInstance, false, 0);
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.vertices, record.instances, record.firstVertex, record.firstInstance, false, 0, &record);
     if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFan(record.vertices, record.instances, record.firstVertex, record.firstInstance);
     if (!encoding.PrepareDraw()) return;
     [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive vertexStart:record.firstVertex vertexCount:record.vertices instanceCount:record.instances baseInstance:record.firstInstance];
 }
 
 void Apply(Encoding& encoding, const DrawIndexedRecord& record) {
-    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.indices, record.instances, record.vertexOffset, record.firstInstance, true, record.firstIndex);
+    if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) return encoding.DrawTessellated(record.indices, record.instances, record.vertexOffset, record.firstInstance, true, record.firstIndex, &record);
     if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) return encoding.DrawFanIndexed(record.indices, record.instances, record.firstIndex, record.vertexOffset, record.firstInstance);
     if (!encoding.PrepareDraw()) return;
     const NSUInteger size = encoding.indexType == MTLIndexTypeUInt16 ? 2 : 4;
@@ -894,8 +1041,107 @@ void Apply(Encoding& encoding, const ScissorRecord& record) {
     encoding.stateDirty = true;
 }
 
+void Apply(Encoding& encoding, const QueryBeginRecord& record) {
+    encoding.queryMode = record.mode;
+    encoding.queryOffset = record.query * 8ull;
+    if (encoding.render != nil) [encoding.render setVisibilityResultMode:record.mode offset:encoding.queryOffset];
+}
+
+void Apply(Encoding& encoding, const QueryEndRecord& record) {
+    if (encoding.render != nil) [encoding.render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    encoding.queryMode = MTLVisibilityResultModeDisabled;
+    std::lock_guard lock(record.pool->mutex);
+    record.pool->writers[record.query] = encoding.commands;
+}
+
+void Apply(Encoding& encoding, const StencilRecord& record) {
+    auto& front = record.kind == StencilRecord::Compare ? encoding.compareFront : record.kind == StencilRecord::Write ? encoding.writeFront : encoding.stencilFront;
+    auto& back = record.kind == StencilRecord::Compare ? encoding.compareBack : record.kind == StencilRecord::Write ? encoding.writeBack : encoding.stencilBack;
+    if ((record.faces & VK_STENCIL_FACE_FRONT_BIT) != 0) front = record.value;
+    if ((record.faces & VK_STENCIL_FACE_BACK_BIT) != 0) back = record.value;
+    encoding.stateDirty = true;
+}
+
+void Apply(Encoding& encoding, const BlendConstantsRecord& record) {
+    encoding.blendConstants = record.values;
+    encoding.stateDirty = true;
+}
+
+void Apply(Encoding& encoding, const DepthBoundsRecord& record) {
+    encoding.boundsMin = record.minimum;
+    encoding.boundsMax = record.maximum;
+    encoding.stateDirty = true;
+}
+
+void Apply(Encoding& encoding, const DepthBiasRecord& record) {
+    encoding.biasConstant = record.constant;
+    encoding.biasClamp = record.clamp;
+    encoding.biasSlope = record.slope;
+    encoding.stateDirty = true;
+}
+
+void Apply(Encoding& encoding, const PassBeginRecord& record) {
+    encoding.BeginRender(record.descriptor, record.info);
+}
+
+void Apply(Encoding& encoding, const PassEndRecord&) {
+    encoding.hoisted.clear();
+    encoding.End();
+}
+
+bool HoistTessellation() {
+    static const bool hoist = std::getenv("APS5_METAL_NO_TESSELLATION_HOIST") == nullptr;
+    return hoist;
+}
+
+bool HoistDraw(Encoding& encoding, const void* record, bool firstDraw, std::uint32_t count, std::uint32_t instances, std::int64_t first, std::uint32_t firstInstance, bool indexed, std::uint32_t firstIndex) {
+    const auto* pipeline = encoding.graphicsPipeline;
+    if (pipeline == nullptr) return false;
+    if (pipeline->tessellation) {
+        if (!Encoding::TessellationHoistable(*pipeline, first, firstDraw)) return false;
+        encoding.hoisted.push_back({record, encoding.RunTessellationKernels(count, instances, first, firstInstance, indexed, firstIndex)});
+    }
+    return !pipeline->drawStores;
+}
+
+void HoistPassKernels(Encoding& encoding, const std::vector<Command>& commands, std::size_t begin) {
+    const Pipeline* pipeline = encoding.graphicsPipeline;
+    bool tessellated = false;
+    for (std::size_t index = begin + 1; index < commands.size() && !tessellated; ++index) {
+        const auto& command = commands[index];
+        if (std::holds_alternative<PassEndRecord>(command) || std::holds_alternative<PassBeginRecord>(command) || std::holds_alternative<std::function<void(Encoding&)>>(command)) break;
+        if (const auto* bound = std::get_if<PipelineRecord>(&command); bound != nullptr && bound->point == VK_PIPELINE_BIND_POINT_GRAPHICS) pipeline = bound->pipeline;
+        if ((std::holds_alternative<DrawRecord>(command) || std::holds_alternative<DrawIndexedRecord>(command)) && pipeline != nullptr && pipeline->tessellation) tessellated = true;
+    }
+    if (!tessellated) return;
+    auto saved = encoding.SaveDrawState();
+    encoding.End();
+    std::size_t draws = 0;
+    for (std::size_t index = begin + 1; index < commands.size(); ++index) {
+        const auto& command = commands[index];
+        if (std::holds_alternative<PassEndRecord>(command) || std::holds_alternative<PassBeginRecord>(command) || std::holds_alternative<std::function<void(Encoding&)>>(command)) break;
+        if (const auto* draw = std::get_if<DrawRecord>(&command)) {
+            if (!HoistDraw(encoding, draw, draws++ == 0, draw->vertices, draw->instances, draw->firstVertex, draw->firstInstance, false, 0)) break;
+            continue;
+        }
+        if (const auto* draw = std::get_if<DrawIndexedRecord>(&command)) {
+            if (!HoistDraw(encoding, draw, draws++ == 0, draw->indices, draw->instances, draw->vertexOffset, draw->firstInstance, true, draw->firstIndex)) break;
+            continue;
+        }
+        if (std::holds_alternative<QueryBeginRecord>(command) || std::holds_alternative<QueryEndRecord>(command)) continue;
+        std::visit([&](const auto& record) { Apply(encoding, record); }, command);
+    }
+    encoding.RestoreDrawState(std::move(saved));
+    encoding.computeBindings.dirty = true;
+    encoding.computePushDirty = true;
+}
+
 void EncodeCommands(Encoding& encoding, const std::vector<Command>& commands) {
-    for (const auto& command : commands) std::visit([&](const auto& record) { Apply(encoding, record); }, command);
+    for (std::size_t index = 0; index < commands.size(); ++index) {
+        const auto& command = commands[index];
+        if (std::holds_alternative<PassBeginRecord>(command) && HoistTessellation()) HoistPassKernels(encoding, commands, index);
+        std::visit([&](const auto& record) { Apply(encoding, record); }, command);
+    }
 }
 
 namespace {
@@ -1077,13 +1323,7 @@ void VKAPI_CALL CmdPushConstants(VkCommandBuffer buffer, VkPipelineLayout, VkSha
         Record(buffer, std::move(record));
         return;
     }
-    std::vector<std::byte> bytes(static_cast<const std::byte*>(values), static_cast<const std::byte*>(values) + size);
-    Record(buffer, [offset, bytes = std::move(bytes)](Encoding& encoding) {
-        std::memcpy(encoding.push.data() + offset, bytes.data(), bytes.size());
-        encoding.pushBytes = std::max<std::uint32_t>(encoding.pushBytes, offset + static_cast<std::uint32_t>(bytes.size()));
-        encoding.computePushDirty = true;
-        encoding.graphicsPushDirty = true;
-    });
+    Record(buffer, LargePushRecord{offset, std::vector<std::byte>(static_cast<const std::byte*>(values), static_cast<const std::byte*>(values) + size)});
 }
 
 void VKAPI_CALL CmdDispatch(VkCommandBuffer buffer, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
@@ -1545,12 +1785,12 @@ void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeg
     recording.openPass = descriptor;
     recording.openPassBare = pass.depth == VK_ATTACHMENT_UNUSED && std::ranges::all_of(pass.colors, [](std::uint32_t index) { return index == VK_ATTACHMENT_UNUSED; });
     recording.barePassSamples = 0;
-    Record(buffer, [descriptor, info](Encoding& encoding) { encoding.BeginRender(descriptor, info); });
+    Record(buffer, PassBeginRecord{descriptor, info});
 }
 
 void VKAPI_CALL CmdEndRenderPass(VkCommandBuffer buffer) {
     As<CommandBuffer>(buffer)->openPass = nil;
-    Record(buffer, [](Encoding& encoding) { encoding.End(); });
+    Record(buffer, PassEndRecord{});
 }
 
 VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo* info, const VkAllocationCallbacks*, VkQueryPool* result) {
@@ -1609,23 +1849,14 @@ void VKAPI_CALL CmdBeginQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uin
     recording.activeQuery = owned;
     if (recording.openPass != nil) AttachVisibility(recording.openPass, *owned);
     const auto mode = (flags & VK_QUERY_CONTROL_PRECISE_BIT) != 0 ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeBoolean;
-    Record(buffer, [query, mode](Encoding& encoding) {
-        encoding.queryMode = mode;
-        encoding.queryOffset = query * 8ull;
-        if (encoding.render != nil) [encoding.render setVisibilityResultMode:mode offset:encoding.queryOffset];
-    });
+    Record(buffer, QueryBeginRecord{query, mode});
 }
 
 void VKAPI_CALL CmdEndQuery(VkCommandBuffer buffer, VkQueryPool pool, std::uint32_t query) {
     auto* owned = As<QueryPool>(pool);
     As<CommandBuffer>(buffer)->pools.push_back(owned);
     As<CommandBuffer>(buffer)->activeQuery = nullptr;
-    Record(buffer, [owned, query](Encoding& encoding) {
-        if (encoding.render != nil) [encoding.render setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
-        encoding.queryMode = MTLVisibilityResultModeDisabled;
-        std::lock_guard lock(owned->mutex);
-        owned->writers[query] = encoding.commands;
-    });
+    Record(buffer, QueryEndRecord{owned, query});
 }
 
 void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer buffer, VkPipelineStageFlagBits, VkQueryPool pool, std::uint32_t query) {
@@ -1786,49 +2017,28 @@ void VKAPI_CALL CmdSetScissor(VkCommandBuffer buffer, std::uint32_t first, std::
 }
 
 void VKAPI_CALL CmdSetStencilReference(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t reference) {
-    Record(buffer, [faces, reference](Encoding& encoding) {
-        if ((faces & VK_STENCIL_FACE_FRONT_BIT) != 0) encoding.stencilFront = reference;
-        if ((faces & VK_STENCIL_FACE_BACK_BIT) != 0) encoding.stencilBack = reference;
-        encoding.stateDirty = true;
-    });
+    Record(buffer, StencilRecord{StencilRecord::Reference, faces, reference});
 }
 
 void VKAPI_CALL CmdSetStencilCompareMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    Record(buffer, [faces, mask](Encoding& encoding) {
-        if ((faces & VK_STENCIL_FACE_FRONT_BIT) != 0) encoding.compareFront = mask;
-        if ((faces & VK_STENCIL_FACE_BACK_BIT) != 0) encoding.compareBack = mask;
-        encoding.stateDirty = true;
-    });
+    Record(buffer, StencilRecord{StencilRecord::Compare, faces, mask});
 }
 
 void VKAPI_CALL CmdSetStencilWriteMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    Record(buffer, [faces, mask](Encoding& encoding) {
-        if ((faces & VK_STENCIL_FACE_FRONT_BIT) != 0) encoding.writeFront = mask;
-        if ((faces & VK_STENCIL_FACE_BACK_BIT) != 0) encoding.writeBack = mask;
-        encoding.stateDirty = true;
-    });
+    Record(buffer, StencilRecord{StencilRecord::Write, faces, mask});
 }
 
 void VKAPI_CALL CmdSetDepthBias(VkCommandBuffer buffer, float constant, float clamp, float slope) {
-    Record(buffer, [constant, clamp, slope](Encoding& encoding) {
-        encoding.biasConstant = constant;
-        encoding.biasClamp = clamp;
-        encoding.biasSlope = slope;
-        encoding.stateDirty = true;
-    });
+    Record(buffer, DepthBiasRecord{constant, clamp, slope});
 }
 
 void VKAPI_CALL CmdSetDepthBounds(VkCommandBuffer buffer, float minimum, float maximum) {
-    Record(buffer, [minimum, maximum](Encoding& encoding) {
-        encoding.boundsMin = minimum;
-        encoding.boundsMax = maximum;
-        encoding.stateDirty = true;
-    });
+    Record(buffer, DepthBoundsRecord{minimum, maximum});
 }
 
 void VKAPI_CALL CmdSetBlendConstants(VkCommandBuffer buffer, const float constants[4]) {
     std::array<float, 4> values{constants[0], constants[1], constants[2], constants[3]};
-    Record(buffer, [values](Encoding& encoding) { encoding.blendConstants = values; encoding.stateDirty = true; });
+    Record(buffer, BlendConstantsRecord{values});
 }
 
 struct ClearRequest {

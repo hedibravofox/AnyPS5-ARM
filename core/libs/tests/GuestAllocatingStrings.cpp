@@ -4,6 +4,7 @@
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <array>
 #include <cerrno>
 #include <cstdarg>
@@ -90,7 +91,7 @@ void InitializeHeap() {
 static int APS5_VABI CallVasprintf(char** destination, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vasprintf_nid_postfix(destination, format, reinterpret_cast<VaList*>(args));
+    const int result = vasprintf_nid_postfix(destination, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }
@@ -100,7 +101,7 @@ static int APS5_VABI CallVdprintf(int descriptor, const char* format, ...) {
     va_start(args, format);
     int result;
     try {
-        result = vdprintf_nid_postfix(descriptor, format, reinterpret_cast<VaList*>(args));
+        result = vdprintf_nid_postfix(descriptor, format, LibcDetail::GuestArgumentList(args));
     } catch (...) {
         va_end(args);
         throw;

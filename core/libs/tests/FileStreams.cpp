@@ -6,6 +6,7 @@
 #include "prx/libkernel/File/include/FileFlags.hpp"
 #include "prx/libkernel/File/include/RandomDevice.hpp"
 #include "tests/TemporaryFile.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <array>
 #include <iterator>
 #include <memory>
@@ -402,7 +403,7 @@ static void ExpectException(TAction action) {
 static int APS5_VABI ScanList(FileStream* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vfscanf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfscanf_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }
@@ -879,7 +880,7 @@ static void CheckExclusiveCppOpen(const std::string& base) {
 static int APS5_VABI ScanShortCharacterList(FileStream* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vfscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfscanf_s_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }
@@ -1162,7 +1163,7 @@ static std::string ReadWhole(const std::string& path) {
 static int APS5_VABI ScanSafeList(FileStream* stream, const char* format, ...) {
     __builtin_sysv_va_list args;
     __builtin_sysv_va_start(args, format);
-    const int result = vfscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfscanf_s_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
     __builtin_sysv_va_end(args);
     return result;
 }

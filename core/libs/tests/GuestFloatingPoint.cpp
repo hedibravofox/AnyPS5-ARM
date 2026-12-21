@@ -12,7 +12,8 @@
 #include <cstring>
 #include <stdexcept>
 #include <thread>
-#include <xmmintrin.h>
+#include "prx/libc/include/GuestCpu.hpp"
+#include <cmath>
 #include <dlfcn.h>
 #if defined(__linux__) && defined(__x86_64__)
 #include <signal.h>
@@ -30,14 +31,14 @@ struct Environment {
 
 Environment ReadEnvironment() {
     Environment state;
-    asm volatile("fnstenv %0\n\tfldenv %0" : "=m"(state.x87));
-    state.sse = _mm_getcsr();
+    state.x87 = GuestCpu::X87Environment();
+    state.sse = GuestCpu::Mxcsr();
     return state;
 }
 
 void WriteEnvironment(const Environment& state) {
-    asm volatile("fldenv %0" : : "m"(state.x87));
-    _mm_setcsr(state.sse);
+    GuestCpu::SetX87Environment(state.x87);
+    GuestCpu::SetMxcsr(state.sse);
 }
 
 bool SameEnvironment(const Environment& lhs, const Environment& rhs) {
@@ -101,12 +102,17 @@ void CheckRounding() {
         Require(state.x87[1] == before.x87[1] && (state.sse & 0x3f) == (before.sse & 0x3f), "rounding preserves exceptions");
         for (const double input : {1.75, -1.75}) {
             const int expected = input > 0 ? positive[index] : negative[index];
+#if defined(__aarch64__)
+            volatile double operand = input;
+            Require(static_cast<int>(std::lrint(operand)) == expected, "host arithmetic observes rounding");
+#else
             int x87;
             asm volatile("fldl %1\n\tfistpl %0" : "=m"(x87) : "m"(input) : "st");
             Require(x87 == expected, "x87 arithmetic observes rounding");
             int sse;
             asm volatile("cvtsd2si %1, %0" : "=r"(sse) : "x"(input));
             Require(sse == expected, "SSE arithmetic observes rounding");
+#endif
         }
     }
     for (const int invalid : {-1, 1, 0x200, 0x1000, 0x7fffffff}) {
@@ -239,10 +245,10 @@ unsigned SseMasks() {
 }
 
 bool HostKeepsSseTraps() {
-    const unsigned saved = _mm_getcsr();
-    _mm_setcsr(saved & ~(0x01u << 7));
-    const bool kept = (_mm_getcsr() & (0x01u << 7)) == 0;
-    _mm_setcsr(saved);
+    const unsigned saved = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(saved & ~(0x01u << 7));
+    const bool kept = (GuestCpu::Mxcsr() & (0x01u << 7)) == 0;
+    GuestCpu::SetMxcsr(saved);
     return kept;
 }
 

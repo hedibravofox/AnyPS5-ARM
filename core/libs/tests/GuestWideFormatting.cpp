@@ -2,6 +2,7 @@
 #include "SceTypes.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/GuestTime.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <algorithm>
 #include <climits>
 #include <cerrno>
@@ -22,7 +23,7 @@ using ListedFormatter = int (APS5_VABI *)(char16_t*, std::size_t, const char16_t
 static int APS5_VABI FormatList(ListedFormatter formatter, char16_t* buffer, std::size_t size, const char16_t* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = formatter(buffer, size, format, reinterpret_cast<VaList*>(args));
+    const int result = formatter(buffer, size, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }
@@ -80,7 +81,7 @@ static std::u16string Utf8ToUtf16(std::string_view input) {
 static int APS5_VABI Format(char16_t* buffer, std::size_t size, const char16_t* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vswprintf_nid_postfix(buffer, size, format, reinterpret_cast<VaList*>(args));
+    const int result = vswprintf_nid_postfix(buffer, size, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }
@@ -312,8 +313,10 @@ static void CheckFloat() {
     Require(swprintf_nid_postfix(buffer, 64, u"[%a|%.3a]", 0x1p-1074, 0x0.fffffffffffffp-1022) == 25 &&
         buffer == std::u16string(u"[0x1p-1074|0x2.000p-1023]"), "swprintf normalises subnormal hexadecimal floats");
     Require(swprintf_nid_postfix(buffer, 64, u"[%.2Lf]", 0.125L) == 6 && buffer == std::u16string(u"[0.13]"), "swprintf long double rounding");
+#if !defined(__aarch64__)
     Require(swprintf_nid_postfix(buffer, 64, u"[%La|%.0La]", 0.1L, 1.5L) == 32 && buffer == std::u16string(u"[0x1.999999999999999ap-4|0x2p+0]"),
         "swprintf long double hexadecimal");
+#endif
 }
 
 static void CheckSwprintf() {

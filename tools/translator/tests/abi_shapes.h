@@ -31,3 +31,4 @@ struct Mixed MixedMake(double d, int i);
 long double LongHalf(long double x, long n);
 long double TaggedValue(struct Tagged tagged, long double scale);
 long double _Complex LongTwice(long double _Complex z);
+double VariadicMix(const char* kinds, ...);

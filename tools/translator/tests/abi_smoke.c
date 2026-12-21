@@ -29,5 +29,11 @@ void _start(void* block) {
     if (TaggedValue(tagged, base) != 7.75L) failed |= 512;
     long double _Complex doubled = LongTwice(1.5L + 0.25L * 1.0iL);
     if (__real__ doubled != 3 || __imag__ doubled != 0.5L) failed |= 1024;
+    const double variadic = VariadicMix("idiidiiddiddddiiddd", 1L, 0.5, 2L, 3L, 1.25, 4L, 5L, 2.5, 3.75, 6L, 4.5, 5.25, 6.5, 7.75, 7L, 8L, 8.5, 9.25, 10.5);
+    const char* kinds = "idiidiiddiddddiiddd";
+    const double values[] = {1, 0.5, 2, 3, 1.25, 4, 5, 2.5, 3.75, 6, 4.5, 5.25, 6.5, 7.75, 7, 8, 8.5, 9.25, 10.5};
+    double expected = 0;
+    for (int index = 0; kinds[index] != 0; ++index) expected = expected * 3 + values[index];
+    if (variadic != expected) failed |= 2048;
     exit(failed & 255 ? failed & 255 : failed >> 8 ? 128 | (failed >> 8) : 0);
 }

@@ -20,6 +20,10 @@ argument and each side is laid out in registers and stack slots.
 - An 80-bit long double, which the console passes in stack memory and returns in st0 and st1, is
   a double on arm64: the plan converts each one in an argument, alone or inside a structure, and
   pushes a returned one onto the guest's x87 stack.
+- A variadic export reads its unnamed arguments with a System V va_list over the guest call, since
+  Apple arm64 passes them on the stack in a layout that depends on their types. aps5_variadic_exports
+  lists each one by NID with the number of integer and vector registers its named arguments take,
+  where that list starts.
 - Exports the plans cannot express (a floating-point aggregate on the arm64 stack, arguments the
   two sides do not pair, a long double inside a hidden result) are written to the report."""
 import argparse
@@ -478,6 +482,25 @@ def bridged(guest_pieces, host_pieces, result=False):
     return len(guest_pieces) == len(host_pieces)
 
 
+def fixed_registers(types, function):
+    gp, fp = 0, 0
+    for item in function["parameters"]:
+        if item["sret"] or item["byval"]:
+            raise Unsupported("a variadic export with a hidden result or an aggregate argument")
+        kind = types.resolve(types.of(" ".join(item["type"])))
+        if kind[0] != "scalar" and kind[0] != "vector":
+            raise Unsupported("a variadic export with an aggregate argument")
+        if kind in EXTENDED:
+            raise Unsupported("a variadic export with a named 80-bit long double")
+        if types.floating(kind):
+            fp += 1
+        else:
+            gp += 1
+    if gp > len(ARGUMENT_GPRS) or fp > 8:
+        raise Unsupported("a variadic export with named arguments on the stack")
+    return gp, fp
+
+
 def needs_plan(entry):
     if entry["x86_sret"] or entry["arm64_sret"]:
         return True
@@ -641,6 +664,12 @@ struct Aps5AbiExport {
     void (*marshal)(const unsigned char* state, struct Aps5HostFrame* frame);
     void (*result)(unsigned char* state, const struct Aps5HostFrame* frame);
 };
+
+struct Aps5VariadicExport {
+    const char* nid;
+    unsigned fixedGp;
+    unsigned fixedFp;
+};
 """
 
 
@@ -653,7 +682,7 @@ def main():
     parser.add_argument("--sources", nargs="*", default=[])
     arguments = parser.parse_args()
     entries = list(source_commands(arguments.sources)) if arguments.sources else list(commands(arguments.build.resolve(), arguments.libraries))
-    hidden, plans, problems, unbuilt = {}, {}, [], []
+    hidden, plans, variadic, problems, unbuilt = {}, {}, {}, [], []
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         for file, arm64, x86 in pool.map(compare, entries):
             if arm64 is None or x86 is None:
@@ -664,9 +693,14 @@ def main():
             for name, host in host_functions.items():
                 exported = export_name(name)
                 guest = guest_functions.get(name)
-                if exported is None or guest is None or nid(exported) in plans:
+                if exported is None or guest is None or nid(exported) in plans or nid(exported) in variadic:
                     continue
                 try:
+                    if guest["variadic"] or host["variadic"]:
+                        if not (guest["variadic"] and host["variadic"]):
+                            raise Unsupported("variadic on one architecture only")
+                        variadic[nid(exported)] = fixed_registers(types_x86, guest)
+                        continue
                     entry = plan(types_x86, guest, types_arm64, host)
                     if entry is None or not needs_plan(entry):
                         continue
@@ -693,9 +727,13 @@ def main():
             index = plans[key][2]
             out.write(f'    {{"{key}", m{index}, r{index}}},\n')
         out.write("    {0, 0, 0},\n};\n")
+        out.write("\nconst struct Aps5VariadicExport aps5_variadic_exports[] = {\n")
+        for key in sorted(variadic):
+            out.write(f'    {{"{key}", {variadic[key][0]}, {variadic[key][1]}}},\n')
+        out.write("    {0, 0, 0},\n};\n")
     if arguments.report:
         arguments.report.write_text("".join(f"{line}\n" for line in sorted(problems) + sorted(unbuilt)))
-    print(f"{len(hidden)} hidden-result exports and {len(plans)} plans written to {arguments.output}; {len(problems)} exports not translated, {len(unbuilt)} sources not lowered")
+    print(f"{len(hidden)} hidden-result exports, {len(plans)} plans and {len(variadic)} variadic exports written to {arguments.output}; {len(problems)} exports not translated, {len(unbuilt)} sources not lowered")
 
 
 if __name__ == "__main__":

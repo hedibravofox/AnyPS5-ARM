@@ -42,14 +42,21 @@ def host_reference(source, flags, work):
     return executed.returncode, executed.stdout.strip()
 
 
-def translate_and_run(build, libraries, directory, expected_exit, expected_output):
+def hidden_results(libraries, work):
+    table = work / "hidden_results.c"
+    subprocess.run([sys.executable, str(HERE.parent / "hidden_results.py"), str(libraries.resolve().parents[2]), str(table), "--libraries", "libc"], check=True)
+    subprocess.run(["clang", "-arch", "arm64", "-c", str(table), "-o", str(work / "hidden_results.o")], check=True)
+    return work / "hidden_results.o"
+
+
+def translate_and_run(build, libraries, directory, expected_exit, expected_output, table):
     translated = subprocess.run([str(build / "aps5-translator"), str(directory / "eboot.elf"), str(directory / "guest.o")], capture_output=True, text=True)
     if translated.returncode != 0:
         return f"translation failed: {translated.stderr.strip()}"
     shutil.rmtree(directory / "libs", ignore_errors=True)
     (directory / "libs").mkdir()
     shutil.copy2(libraries / "libc.prx", directory / "libs" / "libc.prx")
-    subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(build / "libaps5-translator-runtime.a"), str(directory / "libs/libc.prx"),
+    subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(table), str(build / "libaps5-translator-runtime.a"), str(directory / "libs/libc.prx"),
                     "-Wl,-rpath,@executable_path/libs", "-o", str(directory / "eboot")], check=True)
     executed = subprocess.run([str(directory / "eboot")], capture_output=True, text=True, timeout=60, cwd=directory)
     if executed.returncode != expected_exit or executed.stdout.strip() != expected_output:
@@ -99,12 +106,14 @@ def main():
         cases.append(("jump-table-tail-call", compiled("jump_table_tail_call_smoke.c"), 15, ""))
         cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
+        cases.append(("hidden-result", compiled("hidden_result_smoke.c"), 0, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))
         expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
         if expected is not None:
             cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
+    table = hidden_results(libraries, work)
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)
     print("FAIL state-addresses: " + checked.stderr.strip() if failures else "PASS state-addresses")
@@ -113,7 +122,7 @@ def main():
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
         build_fixture(directory)
-        error = translate_and_run(build, libraries, directory, expected_exit, expected_output)
+        error = translate_and_run(build, libraries, directory, expected_exit, expected_output, table)
         if error is None and name in PROVEN_SWITCHES:
             error = switch_error(build, directory, name)
         print(f"{'PASS' if error is None else 'FAIL'} {name}" + ("" if error is None else f": {error}"))

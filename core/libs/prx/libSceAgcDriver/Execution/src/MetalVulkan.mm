@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanEntryPoints.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 
 #import <Metal/Metal.h>
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <memory>
 #include <mutex>
 #include <time.h>
@@ -303,7 +305,8 @@ VkResult VKAPI_CALL CreateInstance(const VkInstanceCreateInfo* info, const VkAll
     }
     auto instance = std::make_unique<Instance>();
     @autoreleasepool {
-        NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
+        const auto* hooks = ActiveTestHooks();
+        NSArray<id<MTLDevice>>* devices = hooks != nullptr && hooks->hideDevices != nullptr && hooks->hideDevices() ? @[] : MTLCopyAllDevices();
         for (id<MTLDevice> device in devices) {
             auto physical = new PhysicalDevice;
             physical->device = device;
@@ -821,6 +824,14 @@ PFN_vkGetInstanceProcAddr VulkanOnMetalInstanceProcAddr() {
 
 std::vector<std::string> VulkanOnMetalImplementedEntryPoints() {
     return Functions().implemented;
+}
+
+const TestHooks* ActiveTestHooks() {
+    static const TestHooks* const hooks = [] {
+        const auto find = reinterpret_cast<FindTestHooks>(dlsym(RTLD_DEFAULT, TestHooksSymbol));
+        return find != nullptr ? find() : nullptr;
+    }();
+    return hooks;
 }
 
 }

@@ -169,7 +169,7 @@ bool StoredAllSince_nid_no_patch(std::uint64_t address, std::size_t bytes, std::
 // workers bump before every packet as before. CollectEpochBumps counts the bumps ([guestmem] line).
 void BumpCollectEpoch();
 void BumpCollectEpochSince(std::uint64_t since);
-void RaiseCollectSince(std::uint64_t since);
+bool RaiseCollectSince(std::uint64_t since);
 void ShareCollectWalks(bool share);
 bool CollectWalksShared();
 std::uint64_t CollectSince();

@@ -105,7 +105,7 @@ void Driver::bumpEpochSince(std::uint64_t EpochBumps::*counter, std::uint64_t si
 
 void Driver::raiseEpochSince(std::uint64_t since) {
     const auto before = GuestMemory::CollectSince();
-    GuestMemory::RaiseCollectSince(since);
+    if (GuestMemory::RaiseCollectSince(since)) lastEpochBump() = std::chrono::steady_clock::now();
     publishQueueSince(epochQueue());
     if (GuestMemory::CollectSince() != before && DrawPipeline::Active() && !Graphics::RuntimeSwitches::Set(Graphics::RuntimeSwitch::NoSharedCollectWalks)) DrawPipeline::NoteEpochSince(DrawPipeline::EpochToken().fetch_add(1, std::memory_order_relaxed) + 1, GuestMemory::CollectSince());
 }

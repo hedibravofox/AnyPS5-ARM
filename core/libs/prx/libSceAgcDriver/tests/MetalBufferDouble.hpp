@@ -4,6 +4,7 @@
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -69,18 +70,57 @@ inline void RegisterMockBufferDevice(VkDevice device, PFN_vkGetDeviceProcAddr pr
     devices.procs[device] = {proc, hostVisibleTypes};
 }
 
+inline bool IsMockHandle(const void* handle) {
+    return reinterpret_cast<std::uintptr_t>(handle) < (std::uintptr_t{1} << 32u);
+}
+
+inline std::atomic<PFN_vkGetDeviceProcAddr>& MockCommandProc() {
+    static std::atomic<PFN_vkGetDeviceProcAddr> proc{nullptr};
+    return proc;
+}
+
+struct MockCommandProcScope {
+    explicit MockCommandProcScope(PFN_vkGetDeviceProcAddr proc) { MockCommandProc().store(proc); }
+    ~MockCommandProcScope() { MockCommandProc().store(nullptr); }
+    MockCommandProcScope(const MockCommandProcScope&) = delete;
+    MockCommandProcScope& operator=(const MockCommandProcScope&) = delete;
+};
+
+template<typename TFunction>
+TFunction MockCommand(PFN_vkGetDeviceProcAddr fallback, const char* name) {
+    const auto chosen = MockCommandProc().load();
+    return reinterpret_cast<TFunction>((chosen != nullptr ? chosen : fallback)(VK_NULL_HANDLE, name));
+}
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
 const AgcDriver::Metal::TestHooks* MockBufferHooks() {
-    static const AgcDriver::Metal::TestHooks hooks{nullptr, +[](VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
-        MockBufferDevice mock{reinterpret_cast<std::uintptr_t>(device) < (std::uintptr_t{1} << 32u) ? Proc : nullptr, HostVisibleTypes};
-        {
-            auto& devices = RegisteredMockBufferDevices();
-            std::lock_guard lock(devices.mutex);
-            if (const auto found = devices.procs.find(device); found != devices.procs.end()) mock = found->second;
-        }
-        if (mock.proc == nullptr) return false;
-        return MakeBufferThroughProcs(mock.proc, device, memoryBytes, bufferBytes, usage, memoryType, mock.hostVisibleTypes, made, result);
-    }};
+    static const AgcDriver::Metal::TestHooks hooks{
+        .makeBuffer = +[](VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
+            MockBufferDevice mock{IsMockHandle(device) ? Proc : nullptr, HostVisibleTypes};
+            {
+                auto& devices = RegisteredMockBufferDevices();
+                std::lock_guard lock(devices.mutex);
+                if (const auto found = devices.procs.find(device); found != devices.procs.end()) mock = found->second;
+            }
+            if (mock.proc == nullptr) return false;
+            return MakeBufferThroughProcs(mock.proc, device, memoryBytes, bufferBytes, usage, memoryType, mock.hostVisibleTypes, made, result);
+        },
+        .copyBuffer = +[](VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
+            if (!IsMockHandle(commands)) return false;
+            MockCommand<PFN_vkCmdCopyBuffer>(Proc, "vkCmdCopyBuffer")(commands, source, destination, static_cast<std::uint32_t>(copies.size()), copies.data());
+            return true;
+        },
+        .fillBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) {
+            if (!IsMockHandle(commands)) return false;
+            MockCommand<PFN_vkCmdFillBuffer>(Proc, "vkCmdFillBuffer")(commands, destination, offset, bytes, word);
+            return true;
+        },
+        .updateBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) {
+            if (!IsMockHandle(commands)) return false;
+            MockCommand<PFN_vkCmdUpdateBuffer>(Proc, "vkCmdUpdateBuffer")(commands, destination, offset, bytes.size(), bytes.data());
+            return true;
+        },
+    };
     return &hooks;
 }
 

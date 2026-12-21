@@ -7318,6 +7318,9 @@ void copyInputFailureLifetimeTests() {
         auto context = mockContext();
         context.device = makeHandle<VkDevice>();
         context.deviceProc = mockCopyFailureProc;
+#ifdef __APPLE__
+        const MockCommandProcScope copyFailureCommands(mockCopyFailureProc);
+#endif
         context.bufferDeviceAddress = true;
         context.hostImportAlignment = piece;
         context.limits.minStorageBufferOffsetAlignment = 256;

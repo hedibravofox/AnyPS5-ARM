@@ -20,14 +20,8 @@ struct MadeBuffer {
     std::uint64_t bytes = 0;
 };
 
-struct BufferCopy {
-    std::uint64_t from = 0;
-    std::uint64_t to = 0;
-    std::uint64_t bytes = 0;
-};
-
 VkResult MakeBuffer(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made);
-void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const BufferCopy> copies);
+void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies);
 void CopyBuffer(VkCommandBuffer commands, VkBuffer source, std::uint64_t from, VkBuffer destination, std::uint64_t to, std::uint64_t bytes);
 void FillBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word);
 void UpdateBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes);

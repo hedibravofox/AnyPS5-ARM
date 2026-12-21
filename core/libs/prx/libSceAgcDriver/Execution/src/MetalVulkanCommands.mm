@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <pthread.h>
@@ -992,8 +993,7 @@ void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer buffer, VkPipelineStageFlags,
 }
 
 void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer buffer, VkBuffer source, VkBuffer destination, std::uint32_t count, const VkBufferCopy* regions) {
-    static_assert(sizeof(BufferCopy) == sizeof(VkBufferCopy) && offsetof(BufferCopy, from) == offsetof(VkBufferCopy, srcOffset) && offsetof(BufferCopy, to) == offsetof(VkBufferCopy, dstOffset) && offsetof(BufferCopy, bytes) == offsetof(VkBufferCopy, size));
-    CopyBuffer(buffer, source, destination, std::span(reinterpret_cast<const BufferCopy*>(regions), count));
+    CopyBuffer(buffer, source, destination, std::span(regions, count));
 }
 
 void VKAPI_CALL CmdFillBuffer(VkCommandBuffer buffer, VkBuffer destination, VkDeviceSize offset, VkDeviceSize size, std::uint32_t data) {
@@ -2398,13 +2398,14 @@ VkResult SettleQueue(Queue& queue) {
 }
 
 
-void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const BufferCopy> copies) {
+void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyBuffer != nullptr && hooks->copyBuffer(commands, source, destination, copies)) return;
     std::vector<std::tuple<id<MTLBuffer>, NSUInteger, id<MTLBuffer>, NSUInteger, NSUInteger>> located;
     located.reserve(copies.size());
     for (const auto& copy : copies) {
-        const auto from = Located(source, copy.from);
-        const auto to = Located(destination, copy.to);
-        located.emplace_back(from.first, from.second, to.first, to.second, static_cast<NSUInteger>(copy.bytes));
+        const auto from = Located(source, copy.srcOffset);
+        const auto to = Located(destination, copy.dstOffset);
+        located.emplace_back(from.first, from.second, to.first, to.second, static_cast<NSUInteger>(copy.size));
     }
     Record(commands, [located = std::move(located)](Encoding& encoding) {
         auto blit = encoding.Blit();
@@ -2413,11 +2414,12 @@ void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination,
 }
 
 void CopyBuffer(VkCommandBuffer commands, VkBuffer source, std::uint64_t from, VkBuffer destination, std::uint64_t to, std::uint64_t bytes) {
-    const BufferCopy copy{from, to, bytes};
+    const VkBufferCopy copy{from, to, bytes};
     CopyBuffer(commands, source, destination, std::span(&copy, 1));
 }
 
 void FillBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->fillBuffer != nullptr && hooks->fillBuffer(commands, destination, offset, bytes, word)) return;
     const auto* bound = As<Buffer>(destination);
     if (bytes == ToEnd) bytes = (bound->size - offset) & ~std::uint64_t{3};
     const auto located = Located(destination, offset);
@@ -2438,6 +2440,7 @@ void FillBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t of
 }
 
 void UpdateBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->updateBuffer != nullptr && hooks->updateBuffer(commands, destination, offset, bytes)) return;
     auto* owner = As<CommandBuffer>(commands);
     const auto located = Located(destination, offset);
     id<MTLBuffer> upload = [owner->device->metal newBufferWithBytes:bytes.data() length:static_cast<NSUInteger>(bytes.size()) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];

@@ -3,6 +3,7 @@
 #include "prx/libc/include/General.hpp"
 
 #include <cerrno>
+#include <setjmp.h>
 #include <stdexcept>
 #include <cstddef>
 #include <cstdint>
@@ -30,7 +31,7 @@ struct JpegBinding {
     jpeg_error_mgr host_err{};
     jpeg_source_mgr host_src{};
     std::vector<std::unique_ptr<NKWebKit::GuestJpegMarker>> guest_markers;
-    void** jump = nullptr;
+    jmp_buf* jump = nullptr;
 };
 
 static std::mutex g_jpegMutex;
@@ -39,18 +40,18 @@ static std::unordered_map<NKWebKit::GuestJpegDecompress*, std::unique_ptr<JpegBi
 [[noreturn]] static void HostErrorExit(j_common_ptr cinfo) {
     auto* b = static_cast<JpegBinding*>(cinfo->client_data);
     if (!b || !b->jump) std::abort();
-    __builtin_longjmp(b->jump, 1);
+    _longjmp(*b->jump, 1);
 }
 
 template <typename Call>
 static bool RunGuarded(JpegBinding* b, Call call) {
-    void* buffer[5]{};
-    void** const previous = b->jump;
-    if (__builtin_setjmp(buffer) != 0) {
+    jmp_buf buffer;
+    jmp_buf* const previous = b->jump;
+    if (_setjmp(buffer) != 0) {
         b->jump = previous;
         return false;
     }
-    b->jump = buffer;
+    b->jump = &buffer;
     call();
     b->jump = previous;
     return true;

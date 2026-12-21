@@ -265,7 +265,6 @@ private:
         if (program.Metadata().splitState) throw MslNotYet("split state");
         const auto* compute = inputInfo.compute;
         if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
-        if (program.WaveSize() == 64u && compute->hostSubgroupSize == 32u) throw MslNotYet("wave64 on a 32-lane host subgroup");
         workgroup = {compute->threadsNum[0] != 0u ? compute->threadsNum[0] : 1u, compute->threadsNum[1] != 0u ? compute->threadsNum[1] : 1u, compute->threadsNum[2] != 0u ? compute->threadsNum[2] : 1u};
         singleLaneHost = target.subgroupSize == 1u || target.subgroupStages == 0u;
         const auto& order = program.BlockOrder();
@@ -383,6 +382,10 @@ private:
 
     std::string SubgroupLane() {
         if (singleLaneHost) return "0u";
+        if (program.WaveSize() > target.subgroupSize) {
+            usesIndex = true;
+            return "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
+        }
         usesLane = true;
         return "aps5_lane";
     }

@@ -85,5 +85,56 @@ class ForkProgressTests(unittest.TestCase):
         self.assertIn("In progress is not shown", html)
 
 
+    def test_tools_lists_non_library_arm64_targets_and_the_test_count(self):
+        directory, root = tree({
+            ".github/workflows/anytogether-ci.yml": "env:\n  ARM64_TARGETS: relinker libc write_watch_tests\n  ARM64_TESTS: '^(write_watch_.*)$'\n",
+            "core/libs/prx/libc/CMakeLists.txt": "",
+        })
+        with directory:
+            area = fork_progress.tools(root, {"passed": 12, "total": 12, "commit": "abc", "url": "u"})
+            without = fork_progress.tools(root, None)
+        self.assertEqual([row["name"] for row in area["rows"]], ["relinker", "write_watch_tests", "^(write_watch_.*)$"])
+        self.assertTrue(all(row["state"] == "direct" for row in area["rows"]))
+        self.assertIn("12 of 12 tests passed", area["rows"][-1]["detail"])
+        self.assertIsNone(area["total"])
+        self.assertEqual(len(without["rows"]), 2)
+
+    def test_ctest_summary_reads_the_last_summary_line(self):
+        log = "x 90% tests passed, 1 tests failed out of 10\ny 100% tests passed, 0 tests failed out of 22\n"
+        self.assertEqual(fork_progress.ctest_summary(log), {"passed": 22, "total": 22})
+        self.assertIsNone(fork_progress.ctest_summary("no summary"))
+
+    def test_open_pr_targets_reads_port_labels(self):
+        replies = {
+            ("pr", "list"): '[{"number": 129, "headRefOid": "a", "labels": [{"name": "arm64-port:libc"}, {"name": "other"}]}]',
+        }
+        original_gh, original_run = fork_progress.gh, fork_progress.subprocess.run
+        fork_progress.gh = lambda *args: replies[args[:2]]
+        fork_progress.subprocess.run = lambda *args, **kwargs: type("R", (), {"returncode": 1, "stdout": ""})()
+        try:
+            self.assertEqual(fork_progress.open_pr_targets("o/r"), {"libc": [129]})
+        finally:
+            fork_progress.gh, fork_progress.subprocess.run = original_gh, original_run
+
+    def test_render_lists_latest_steps_and_a_line_without_a_bar(self):
+        directory, root = tree({".github/workflows/anytogether-ci.yml": "env:\n  ARM64_TARGETS: relinker\n"})
+        with directory:
+            html = fork_progress.render(fork_progress.measure(root, {}), True, [{"number": 5, "title": "feat: a <b>", "mergedAt": "2026-12-20T10:00:00Z"}])
+        self.assertIn("<h2>Latest steps</h2>", html)
+        self.assertIn("2026-12-20 &nbsp; #5 feat: a &lt;b&gt;", html)
+        self.assertIn("<strong>Tools and tests on arm64</strong>", html)
+        self.assertLess(html.index("Latest steps"), html.index("Converted share"))
+
+    def test_translator_reads_the_fex_summary_or_says_not_yet_in_ci(self):
+        self.assertEqual(fork_progress.fex_summary("x\nFEX asm: 12/20\nFEX asm: 1243/1390\n"), {"passed": 1243, "run": 1390})
+        self.assertIsNone(fork_progress.fex_summary("nothing"))
+        ran = fork_progress.translator({"passed": 1243, "run": 1390, "commit": "abc"})
+        self.assertEqual((ran["converted"], ran["total"], ran["rows"][0]["state"]), (1243, 1390, "direct"))
+        waiting = fork_progress.translator(None)
+        self.assertIsNone(waiting["total"])
+        self.assertEqual(waiting["rows"][0]["detail"], "not yet in CI")
+        html = fork_progress.render([waiting], True)
+        self.assertIn("<strong>Translator: FEX tests</strong> " + fork_progress.state_cell("original"), html)
+
 if __name__ == "__main__":
     unittest.main()

@@ -54,14 +54,24 @@ def workflow_list(root, name):
     return workflow_targets(read(path), name) if path.is_file() else []
 
 
+PORT_LABEL = "arm64-port:"
+ARM64_JOB = "Engine (macOS arm64, native)"
+CTEST_SUMMARY = re.compile(r"(\d+)% tests passed, (\d+) tests? failed out of (\d+)")
+
+
+def gh(*args):
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=True, timeout=60).stdout
+
+
 def open_pr_targets(repository):
     if not repository:
         return None
     try:
-        listed = subprocess.run(["gh", "pr", "list", "-R", repository, "--state", "open", "--json", "number,headRefOid"],
-                                capture_output=True, text=True, check=True, timeout=60)
         targets = {}
-        for pr in json.loads(listed.stdout):
+        for pr in json.loads(gh("pr", "list", "-R", repository, "--state", "open", "--json", "number,headRefOid,labels")):
+            for label in pr.get("labels", []):
+                if label["name"].startswith(PORT_LABEL):
+                    targets.setdefault(label["name"][len(PORT_LABEL):], []).append(pr["number"])
             content = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw",
                                       "repos/" + repository + "/contents/" + WORKFLOW.as_posix() + "?ref=" + pr["headRefOid"]],
                                      capture_output=True, text=True, timeout=60)
@@ -69,6 +79,42 @@ def open_pr_targets(repository):
                 for target in workflow_targets(content.stdout, "ARM64_TARGETS"):
                     targets.setdefault(target, []).append(pr["number"])
         return targets
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
+
+
+def latest_steps(repository, count=10):
+    if not repository:
+        return None
+    try:
+        merged = json.loads(gh("pr", "list", "-R", repository, "--state", "merged", "--limit", "50", "--json", "number,title,mergedAt"))
+        return sorted(merged, key=lambda pr: pr["mergedAt"], reverse=True)[:count]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
+
+
+def ctest_summary(log):
+    matches = CTEST_SUMMARY.findall(log)
+    if not matches:
+        return None
+    _, failed, total = matches[-1]
+    return {"passed": int(total) - int(failed), "total": int(total)}
+
+
+def arm64_test_run(repository):
+    if not repository:
+        return None
+    try:
+        runs = json.loads(gh("run", "list", "-R", repository, "--workflow", WORKFLOW.name, "--branch", "main", "--event", "push",
+                             "--limit", "30", "--json", "databaseId,headSha,url"))
+        for run in runs:
+            jobs = json.loads(gh("run", "view", str(run["databaseId"]), "-R", repository, "--json", "jobs"))["jobs"]
+            for job in jobs:
+                if job["name"] == ARM64_JOB and job["conclusion"] == "success":
+                    summary = ctest_summary(gh("api", "repos/" + repository + "/actions/jobs/" + str(job["databaseId"]) + "/logs"))
+                    if summary:
+                        return dict(summary, commit=run["headSha"][:11], url=run["url"])
+        return None
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         return None
 
@@ -81,7 +127,7 @@ def native(root, prs):
     for library in sorted(p for p in base.iterdir() if (p / "CMakeLists.txt").is_file()) if base.is_dir() else []:
         numbers = [] if library.name in targets else sorted(set((prs or {}).get(library.name, [])))
         state = "direct" if library.name in targets else "progress" if numbers else "original"
-        rows.append({"name": library.name, "state": state, "detail": "built and tested for arm64 in CI" if state == "direct" else "x86-64 under Rosetta", "prs": numbers})
+        rows.append({"name": library.name, "state": state, "detail": "built and tested for arm64 in CI" if state == "direct" else "x86-64 under Rosetta; an open pull request ports it" if numbers else "x86-64 under Rosetta", "prs": numbers})
     converted = sum(r["state"] == "direct" for r in rows)
     return {
         "title": "Native arm64",
@@ -89,6 +135,74 @@ def native(root, prs):
         "command": "grep -E '^ *ARM64_TARGETS:' .github/workflows/anytogether-ci.yml   # a library is converted when its target is in this list; libraries: core/libs/prx/*/CMakeLists.txt",
         "note": "Main is merged only when CI is green, so a library in the list builds and passes its arm64 tests. Arm64 test pattern: " + (" ".join(tests) if tests else "none yet") + ".",
         "converted": converted, "total": len(rows), "unit": "libraries", "rows": rows,
+    }
+
+
+FEX_WORKFLOW = "Translator tests"
+FEX_JOB = "Translator (macOS arm64, FEX instruction tests)"
+FEX_BRANCH = "native-arm64"
+FEX_SUMMARY = re.compile(r"FEX asm: (\d+)/(\d+)")
+
+
+def fex_summary(log):
+    matches = FEX_SUMMARY.findall(log)
+    if not matches:
+        return None
+    passed, run = matches[-1]
+    return {"passed": int(passed), "run": int(run)}
+
+
+def fex_run(repository):
+    if not repository:
+        return None
+    try:
+        runs = json.loads(gh("api", "repos/" + repository + "/actions/runs?branch=" + FEX_BRANCH + "&event=push&status=success&per_page=50"))["workflow_runs"]
+        for run in runs:
+            if run["name"] != FEX_WORKFLOW:
+                continue
+            jobs = json.loads(gh("api", "repos/" + repository + "/actions/runs/" + str(run["id"]) + "/jobs"))["jobs"]
+            for job in jobs:
+                if job["name"] == FEX_JOB and job["conclusion"] == "success":
+                    summary = fex_summary(gh("api", "repos/" + repository + "/actions/jobs/" + str(job["id"]) + "/logs"))
+                    if summary:
+                        return dict(summary, commit=run["head_sha"][:11])
+        return None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
+
+
+def translator(fex):
+    if fex:
+        rows = [{"name": "FEX x86 instruction tests", "state": "direct", "detail": str(fex["passed"]) + " of " + str(fex["run"]) + " passed in " + FEX_BRANCH + "'s CI run for " + fex["commit"], "prs": []}]
+        note = str(fex["passed"]) + " of " + str(fex["run"]) + " FEX instruction tests pass through the translator."
+    else:
+        rows = [{"name": "FEX x86 instruction tests", "state": "original", "detail": "not yet in CI", "prs": []}]
+        note = "Not yet in CI: no successful run of the FEX job on " + FEX_BRANCH + "."
+    return {
+        "title": "Translator: FEX tests",
+        "what": "FEX's x86 instruction tests run through the ahead-of-time translator to arm64.",
+        "command": "the line \"FEX asm: <passed>/<run>\" in the log of the last successful \"" + FEX_JOB + "\" job on " + FEX_BRANCH,
+        "note": note,
+        "converted": fex["passed"] if fex else 0, "total": fex["run"] if fex else None, "unit": "tests passing",
+        "state": "direct" if fex else "original", "rows": rows,
+    }
+
+
+def tools(root, tests):
+    base = root / LIBRARIES
+    libraries = {p.name for p in base.iterdir() if (p / "CMakeLists.txt").is_file()} if base.is_dir() else set()
+    rows = [{"name": target, "state": "direct", "detail": "built for arm64 in CI", "prs": []}
+            for target in workflow_list(root, "ARM64_TARGETS") if target not in libraries]
+    pattern = workflow_list(root, "ARM64_TESTS")
+    if tests:
+        rows.append({"name": " ".join(pattern) or "ARM64_TESTS", "state": "direct",
+                     "detail": str(tests["passed"]) + " of " + str(tests["total"]) + " tests passed on arm64 in main's CI run for " + tests["commit"], "prs": []})
+    return {
+        "title": "Tools and tests on arm64",
+        "what": "Build tools and test programs that CI builds and runs as native arm64 code; the step before the libraries.",
+        "command": "ARM64_TARGETS in .github/workflows/anytogether-ci.yml that are not libraries; the test count is ctest's summary line in the log of main's last successful \"" + ARM64_JOB + "\" job",
+        "note": (str(len(rows) - (1 if tests else 0)) + " targets build for arm64" + (", and " + str(tests["passed"]) + " tests pass there." if tests else "; no test count, since this build could not read main's CI runs.")),
+        "converted": len(rows), "total": None, "unit": "targets and test runs", "rows": rows,
     }
 
 
@@ -212,7 +326,7 @@ def state_cell(state):
     return '<span class="state s-' + state + '">' + symbol + " " + escape(label) + "</span>"
 
 
-def render(areas, prs_known):
+def render(areas, prs_known, steps=None):
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
            "<title>Fork progress: from the original engine to the direct engine</title><style>" + STYLE + "</style></head><body>",
            "<h1>Fork progress</h1>",
@@ -221,10 +335,19 @@ def render(areas, prs_known):
            '<div class="legend">' + "".join(state_cell(s) for s in STATES) + "</div>",
            '<p class="muted">' + escape(STATES["original"][0]) + ": the layered path of the original engine (x86-64 under Rosetta, Vulkan and MoltenVK, SPIR-V, Linux code). "
            + escape(STATES["direct"][0]) + ": native arm64, Metal directly, shaders to Metal's shading language. "
-           + (escape(STATES["progress"][0]) + ": an open pull request on this fork adds the library to the arm64 CI build; graphics, shaders and platform have no in-progress state yet. " if prs_known else "In progress is not shown: this build had no list of open pull requests. ")
+           + (escape(STATES["progress"][0]) + ": an open pull request on this fork adds the library to the arm64 CI build or carries the label arm64-port:<library>; graphics, shaders and platform have no in-progress state yet. " if prs_known else "In progress is not shown: this build had no list of open pull requests. ")
            + escape(STATES["removed"][0]) + ": no longer in the tree.</p>",
-           "<h2>Converted share</h2>"]
+           ]
+    if steps:
+        out.append("<h2>Latest steps</h2><p class=\"muted\">The last " + str(len(steps)) + " pull requests merged into this fork's main.</p><ul>")
+        for pr in steps:
+            out.append("<li>" + escape(pr["mergedAt"][:10]) + " &nbsp; #" + str(pr["number"]) + " " + escape(pr["title"]) + "</li>")
+        out.append("</ul>")
+    out.append("<h2>Converted share</h2>")
     for area in areas:
+        if area["total"] is None:
+            out.append("<div><strong>" + escape(area["title"]) + "</strong> " + state_cell(area.get("state", "direct")) + ' <span class="muted">(' + escape(area["note"]) + ")</span></div>")
+            continue
         share = area["converted"] / area["total"] if area["total"] else 0.0
         out.append("<div><strong>" + escape(area["title"]) + "</strong> " + "{:.1%}".format(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " " + escape(STATES["direct"][0].lower()) + ")</span>")
         out.append('<div class="bar" role="img" aria-label="' + escape(area["title"]) + " {:.1%} converted".format(share) + '"><span class="b-direct" style="width:' + "{:.2f}".format(share * 100) + '%"></span><span class="b-original" style="width:' + "{:.2f}".format(100 - share * 100) + '%"></span></div></div>')
@@ -242,23 +365,24 @@ def render(areas, prs_known):
     return "\n".join(out)
 
 
-def measure(root, prs):
-    return [native(root, prs), graphics(root, prs), shaders(root, prs), platform(root, prs)]
+def measure(root, prs, tests=None, fex=None):
+    return [native(root, prs), tools(root, tests), translator(fex), graphics(root, prs), shaders(root, prs), platform(root, prs)]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Count this fork's progress from the original engine to the direct engine.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="mark libraries that an open pull request adds to ARM64_TARGETS as in progress (uses gh)")
+    parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="mark libraries that an open pull request adds to ARM64_TARGETS or labels arm64-port:<library> as in progress, list the latest merged pull requests and read main's arm64 test count (uses gh)")
     args = parser.parse_args(argv)
     prs = open_pr_targets(args.open_prs_of)
-    areas = measure(args.root, prs)
+    steps = latest_steps(args.open_prs_of)
+    areas = measure(args.root, prs, arm64_test_run(args.open_prs_of), fex_run(args.open_prs_of))
     args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "fork-progress.html").write_text(render(areas, prs is not None), encoding="utf-8")
-    (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas}, indent=1, sort_keys=True), encoding="utf-8")
+    (args.output / "fork-progress.html").write_text(render(areas, prs is not None, steps), encoding="utf-8")
+    (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas, "latest_steps": steps or []}, indent=1, sort_keys=True), encoding="utf-8")
     for area in areas:
-        print(area["title"] + ": " + str(area["converted"]) + "/" + str(area["total"]) + " " + area["unit"] + " converted")
+        print(area["title"] + ": " + str(area["converted"]) + ("" if area["total"] is None else "/" + str(area["total"])) + " " + area["unit"] + " converted")
     return 0
 
 

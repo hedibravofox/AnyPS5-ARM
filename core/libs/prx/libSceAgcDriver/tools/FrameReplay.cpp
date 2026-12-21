@@ -41,6 +41,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #ifdef __linux__
@@ -83,6 +84,7 @@ struct Options {
     bool release = true;
     bool synthesize = true;
     std::size_t repeat = 1;
+    std::uint64_t deltaCacheBytes = std::uint64_t{8} << 30;
     bool shaders = false;
     std::filesystem::path shaderCode;
     std::size_t submits = 0;
@@ -672,6 +674,8 @@ struct Replay {
     std::atomic<std::uint64_t> deltaBytes{0};
     std::atomic<std::uint64_t> keptWords{0};
     std::vector<std::byte> restoreBuffer;
+    std::unordered_map<const FrameMemoryChunk*, std::vector<std::byte>> decodedDeltas;
+    std::uint64_t decodedBytes = 0;
     std::atomic<std::uint64_t> parkRestores{0};
     std::atomic<std::int64_t> paceWaitedNs{0};
     std::atomic<bool> stalled{false};
@@ -945,6 +949,20 @@ struct Replay {
         }
     }
 
+    std::span<const std::byte> decoded(const FrameMemoryChunk& chunk) {
+        if (const auto found = decodedDeltas.find(&chunk); found != decodedDeltas.end()) return found->second;
+        if (decodedBytes + chunk.bytes <= options.deltaCacheBytes) {
+            auto& kept = decodedDeltas[&chunk];
+            kept = reader.Read(chunk);
+            decodedBytes += chunk.bytes;
+            return kept;
+        }
+        const auto size = static_cast<std::size_t>(chunk.bytes);
+        if (restoreBuffer.size() < size) restoreBuffer.resize(size);
+        reader.Read(chunk, std::span(restoreBuffer.data(), size));
+        return std::span<const std::byte>(restoreBuffer.data(), size);
+    }
+
     std::vector<StagedWord> restoreGroup(std::uint64_t group, bool again, const std::vector<AgcDriver::AwaitedWait>& held = {}) {
         std::vector<StagedWord> staged;
         const auto found = groups.find(group);
@@ -963,9 +981,13 @@ struct Replay {
         for (const auto* chunk : found->second) {
             if (skipped.Overlaps(*chunk)) continue;
             const auto size = static_cast<std::size_t>(chunk->bytes);
-            if (restoreBuffer.size() < size) restoreBuffer.resize(size);
-            const std::span bytes(restoreBuffer.data(), size);
-            reader.Read(*chunk, bytes);
+            auto source = decoded(*chunk);
+            if (std::ranges::any_of(held, [&](const auto& wait) { return wait.address >= chunk->address && wait.address + wait.bytes <= chunk->address + size; })) {
+                if (restoreBuffer.size() < size) restoreBuffer.resize(size);
+                if (source.data() != restoreBuffer.data()) std::memcpy(restoreBuffer.data(), source.data(), size);
+                source = std::span<const std::byte>(restoreBuffer.data(), size);
+            }
+            const auto bytes = source;
             auto* const target = reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(chunk->address));
             AgcDriverPrepareCommandWrite_nid_no_patch(chunk->address, size);
             const auto first = static_cast<std::size_t>((4 - chunk->address % 4) % 4);
@@ -987,7 +1009,7 @@ struct Replay {
                 if (wait.address < chunk->address || wait.address + wait.bytes > chunk->address + size) continue;
                 const auto offset = static_cast<std::size_t>(wait.address - chunk->address);
                 staged.push_back({wait.address, {bytes.begin() + static_cast<std::ptrdiff_t>(offset), bytes.begin() + static_cast<std::ptrdiff_t>(offset + wait.bytes)}});
-                std::memcpy(bytes.data() + offset, target + offset, wait.bytes);
+                std::memcpy(restoreBuffer.data() + offset, target + offset, wait.bytes);
             }
             std::size_t from = 0;
             for (const auto at : candidates) {
@@ -1251,6 +1273,8 @@ int usage() {
                          "                      it compared or holds results only on the GPU\n"
                          "  --repeat <n>        replays the frames n times in this process, restoring the snapshot before each pass;\n"
                          "                      with n > 1 the frame times come from passes 2 to n, after the first warmed the caches\n"
+                         "  --delta-cache-mib <n> keeps up to n MiB of decoded memory deltas after their first use, so passes after\n"
+                         "                      the first do not decompress them again (8192; 0 decodes every delta each time)\n"
                          "  --cold-pipelines    starts with an empty Vulkan pipeline cache instead of the title's pipeline cache file\n"
                          "  --shaders           replays nothing and maps no guest memory; lists each shader registration with its code\n"
                          "                      address, size and code hash as the snapshot and the captured writes before it hold them,\n"
@@ -1727,6 +1751,7 @@ int main(int argc, char** argv) {
         else if (argument == "--strict") options.strict = true;
         else if (argument == "--verify-reset") options.verifyReset = true;
         else if (argument == "--repeat" && index + 1 < count) options.repeat = std::max<std::size_t>(1, std::strtoull(arguments[++index].c_str(), nullptr, 10));
+        else if (argument == "--delta-cache-mib" && index + 1 < count) options.deltaCacheBytes = std::strtoull(arguments[++index].c_str(), nullptr, 10) << 20;
         else if (argument == "--shaders") options.shaders = true;
         else if (argument == "--shader-code" && index + 1 < count) {
             options.shaders = true;

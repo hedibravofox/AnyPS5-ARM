@@ -85,6 +85,14 @@ constexpr std::uint64_t CarryFlag = 0x1;
 constexpr std::uint32_t McontextFlagMask = 0x7;
 constexpr std::uint64_t UserCodeSelector = 0x43;
 constexpr std::uint64_t UserDataSelector = 0x3b;
+constexpr std::uint32_t McontextHasFpxstate = 0x4;
+constexpr std::uint64_t UserChangeableFlags = 0x254dd5;
+constexpr std::uint64_t UserPrivilegeLevel = 3;
+constexpr std::uint16_t InitialFpuControlWord = 0x37f;
+constexpr std::uint32_t InitialMxcsr = 0x1f80;
+constexpr std::size_t FxsaveMxcsr = 24;
+constexpr std::size_t FxsaveMxcsrMask = 28;
+constexpr std::uint32_t DefaultMxcsrMask = 0xffbf;
 constexpr int GuestFunctionEntry = 1;
 constexpr int GuestInsideFunction = 2;
 constexpr std::size_t HostStackBytes = 8u << 20;
@@ -330,8 +338,40 @@ int APS5_VABI swapcontext_nid_postfix(UserUcontext* saved, const UserUcontext* n
 }
 
 int SigreturnContext_nid_no_patch(const UserUcontext* context) {
-    static_cast<void>(context);
-    NotImplemented_nid_no_patch(__func__);
+    if (context == nullptr) return Fail(GuestEfault);
+    const auto* runtime = Runtime();
+    GuestContext current {};
+    if (runtime == nullptr || !runtime->capture(&current)) NotImplemented_nid_no_patch("sigreturn: a caller that is not translated guest code");
+    UserUcontext local {};
+    if (!GuestCopyIn_nid_no_patch(&local, context, sizeof(local))) return Fail(GuestEfault);
+    const auto& machine = local.mcontext;
+    if ((machine.flags & ~McontextFlagMask) != 0) return Fail(GuestEinval);
+    if (((machine.rflags ^ current.rflags) & ~UserChangeableFlags) != 0) return Fail(GuestEinval);
+    if ((machine.cs & 3) != UserPrivilegeLevel) NotImplemented_nid_no_patch("sigreturn: a %cs that is not a user selector, for which FreeBSD raises SIGBUS");
+    if ((machine.flags & McontextHasFpxstate) != 0) NotImplemented_nid_no_patch("sigreturn: an extended FPU state (_MC_HASFPXSTATE)");
+    GuestContext target {};
+    ToGuest(machine, target);
+    std::uint32_t mxcsrMask = 0;
+    std::memcpy(&mxcsrMask, current.fxsave + FxsaveMxcsrMask, sizeof(mxcsrMask));
+    if (mxcsrMask == 0) mxcsrMask = DefaultMxcsrMask;
+    std::uint32_t mxcsr = InitialMxcsr;
+    if (machine.fpformat == FpFormatNodev) {
+        std::memcpy(target.fxsave, current.fxsave, sizeof(target.fxsave));
+        std::memcpy(&mxcsr, target.fxsave + FxsaveMxcsr, sizeof(mxcsr));
+    } else if (machine.fpformat != FpFormatXmm) {
+        return Fail(GuestEinval);
+    } else if (machine.ownedfp == FpOwnedNone) {
+        std::memset(target.fxsave, 0, sizeof(target.fxsave));
+        std::memcpy(target.fxsave, &InitialFpuControlWord, sizeof(InitialFpuControlWord));
+    } else if (machine.ownedfp == FpOwnedFpu || machine.ownedfp == FpOwnedPcb) {
+        std::memcpy(&mxcsr, target.fxsave + FxsaveMxcsr, sizeof(mxcsr));
+    } else {
+        return Fail(GuestEinval);
+    }
+    mxcsr &= mxcsrMask;
+    std::memcpy(target.fxsave + FxsaveMxcsr, &mxcsr, sizeof(mxcsr));
+    sigprocmask_nid_postfix(GuestSigSetmask, local.sigmask, nullptr);
+    Transfer(target, local);
 }
 
 }

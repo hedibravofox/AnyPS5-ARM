@@ -29,6 +29,12 @@ inline std::uint64_t Xgetbv(const std::uint32_t index) {
     return (static_cast<std::uint64_t>(high) << 32) | low;
 }
 
+template<typename T, typename... Operands>
+inline T GeneratedNan(const T result, const Operands...) { return result; }
+
+template<typename Operation, typename... Operands>
+inline auto SseArithmetic(const Operation operation, const Operands... operands) { return operation(operands...); }
+
 inline std::uint32_t Mxcsr() { return _mm_getcsr(); }
 inline void SetMxcsr(const std::uint32_t value) { _mm_setcsr(value); }
 
@@ -90,7 +96,9 @@ inline void RaiseInvalidForSignalingNan(const float value) {
 
 #elif defined(__aarch64__)
 
+#include <bit>
 #include <cmath>
+#include <type_traits>
 
 namespace GuestCpu {
 
@@ -129,26 +137,112 @@ inline constexpr std::uint32_t MxcsrExceptionMasks = 0x1f80u;
 inline constexpr std::uint32_t MxcsrFlushAndDenormalsAreZero = 0x8040u;
 inline constexpr std::uint32_t RoundingBetweenMxcsrAndFpcr[4] = {0, 2, 1, 3};
 
-inline std::uint32_t& MxcsrFlushBits() {
+template<typename T>
+inline bool IsNanBits(const T value) {
+    static_assert(std::is_floating_point_v<T> && (sizeof(T) == 4 || sizeof(T) == 8));
+    using Bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    auto bits = std::bit_cast<Bits>(value);
+    asm("" : "+r"(bits));
+    constexpr Bits exponent = static_cast<Bits>(sizeof(T) == 4 ? 0x7f800000ull : 0x7ff0000000000000ull);
+    constexpr Bits magnitude = static_cast<Bits>(sizeof(T) == 4 ? 0x7fffffffull : 0x7fffffffffffffffull);
+    return (bits & magnitude) > exponent;
+}
+
+template<typename T>
+inline T QuietNanBits(const T value) {
+    using Bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    constexpr Bits quiet = static_cast<Bits>(sizeof(T) == 4 ? 0x00400000ull : 0x0008000000000000ull);
+    return std::bit_cast<T>(static_cast<Bits>(std::bit_cast<Bits>(value) | quiet));
+}
+
+template<typename T, typename... Operands>
+inline T GeneratedNan(const T result, const Operands... operands) {
+    if (!IsNanBits(result)) return result;
+    T propagated = result;
+    bool found = false;
+    const auto take = [&](const auto operand) {
+        if constexpr (std::is_same_v<std::remove_cv_t<decltype(operand)>, T>) {
+            if (!found && IsNanBits(operand)) {
+                propagated = QuietNanBits(operand);
+                found = true;
+            }
+        }
+    };
+    (take(operands), ...);
+    if (found) return propagated;
+    if ((IsNanBits(operands) || ...)) return result;
+    if constexpr (sizeof(T) == 4) return std::bit_cast<T>(0xffc00000u);
+    else return std::bit_cast<T>(0xfff8000000000000ull);
+}
+
+inline constexpr std::uint32_t MxcsrDenormalOperand = 0x02u;
+
+inline std::uint32_t& MxcsrKeptBits() {
     thread_local std::uint32_t bits = 0;
     return bits;
 }
 
 inline std::uint32_t FlushBits(const std::uint64_t fpcr) {
     if ((fpcr & FpcrFlushToZero) == 0) return 0;
-    const auto bits = MxcsrFlushBits();
+    const auto bits = MxcsrKeptBits() & MxcsrFlushAndDenormalsAreZero;
     return bits != 0 ? bits : MxcsrFlushAndDenormalsAreZero;
 }
 
+inline void RaiseDenormalOperand() { MxcsrKeptBits() |= MxcsrDenormalOperand; }
+
 inline bool DenormalsAreZero() { return (FlushBits(Fpcr()) & 0x0040u) != 0; }
+
+template<typename T>
+inline bool IsSubnormalBits(const T value) {
+    using Bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    auto bits = std::bit_cast<Bits>(value);
+    asm("" : "+r"(bits));
+    constexpr Bits exponent = static_cast<Bits>(sizeof(T) == 4 ? 0x7f800000ull : 0x7ff0000000000000ull);
+    constexpr Bits magnitude = static_cast<Bits>(sizeof(T) == 4 ? 0x7fffffffull : 0x7fffffffffffffffull);
+    return (bits & exponent) == 0 && (bits & magnitude) != 0;
+}
+
+template<typename T>
+inline T SignedZero(const T value) {
+    using Bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+    constexpr Bits sign = Bits{1} << (sizeof(Bits) * 8 - 1);
+    return std::bit_cast<T>(std::bit_cast<Bits>(value) & sign);
+}
+
+template<typename T>
+inline void Materialize(T& value) {
+    asm volatile("" : "+w"(value));
+}
+
+template<typename Operation, typename... Operands>
+inline auto SseArithmetic(const Operation operation, Operands... operands) {
+    const auto fpcr = Fpcr();
+    const auto flush = FlushBits(fpcr);
+    const bool denormalsAreZero = (flush & 0x0040u) != 0;
+    const bool flushToZero = (flush & 0x8000u) != 0;
+    const bool nanOperand = (IsNanBits(operands) || ...);
+    const bool subnormalOperand = (IsSubnormalBits(operands) || ...);
+    if (denormalsAreZero) ((operands = IsSubnormalBits(operands) ? SignedZero(operands) : operands), ...);
+    else if (subnormalOperand && !nanOperand) RaiseDenormalOperand();
+    if ((fpcr & FpcrFlushToZero) != 0) SetFpcr(fpcr & ~FpcrFlushToZero);
+    (Materialize(operands), ...);
+    auto result = operation(operands...);
+    Materialize(result);
+    if ((fpcr & FpcrFlushToZero) != 0) SetFpcr(fpcr);
+    if (flushToZero && IsSubnormalBits(result)) {
+        result = SignedZero(result);
+        SetFpsr(Fpsr() | FpsrUnderflow | FpsrInexact);
+    }
+    return GeneratedNan(result, operands...);
+}
 
 inline std::uint32_t Mxcsr() {
     const auto fpcr = Fpcr();
     const auto fpsr = Fpsr();
     std::uint32_t value = MxcsrExceptionMasks | (RoundingBetweenMxcsrAndFpcr[(fpcr >> FpcrRoundingShift) & 3] << 13);
     value |= FlushBits(fpcr);
+    value |= MxcsrKeptBits() & MxcsrDenormalOperand;
     if (fpsr & FpsrInvalid) value |= 0x01u;
-    if (fpsr & FpsrDenormal) value |= 0x02u;
     if (fpsr & FpsrDivideByZero) value |= 0x04u;
     if (fpsr & FpsrOverflow) value |= 0x08u;
     if (fpsr & FpsrUnderflow) value |= 0x10u;
@@ -160,11 +254,10 @@ inline void SetMxcsr(const std::uint32_t value) {
     auto fpcr = Fpcr() & ~((3ull << FpcrRoundingShift) | FpcrFlushToZero);
     fpcr |= static_cast<std::uint64_t>(RoundingBetweenMxcsrAndFpcr[(value >> 13) & 3]) << FpcrRoundingShift;
     if (value & MxcsrFlushAndDenormalsAreZero) fpcr |= FpcrFlushToZero;
-    MxcsrFlushBits() = value & MxcsrFlushAndDenormalsAreZero;
+    MxcsrKeptBits() = value & (MxcsrFlushAndDenormalsAreZero | MxcsrDenormalOperand);
     SetFpcr(fpcr);
     auto fpsr = Fpsr() & ~FpsrExceptions;
     if (value & 0x01u) fpsr |= FpsrInvalid;
-    if (value & 0x02u) fpsr |= FpsrDenormal;
     if (value & 0x04u) fpsr |= FpsrDivideByZero;
     if (value & 0x08u) fpsr |= FpsrOverflow;
     if (value & 0x10u) fpsr |= FpsrUnderflow;

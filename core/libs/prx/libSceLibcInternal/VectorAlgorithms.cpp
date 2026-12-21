@@ -78,7 +78,8 @@ TValue Select(const Operands<TValue>& operands) {
 }
 
 void Raise(std::uint64_t raised) {
-    if (raised != 0) GuestCpu::SetFpsr(GuestCpu::Fpsr() | raised);
+    if ((raised & GuestCpu::FpsrDenormal) != 0) GuestCpu::RaiseDenormalOperand();
+    if ((raised & GuestCpu::FpsrInvalid) != 0) GuestCpu::SetFpsr(GuestCpu::Fpsr() | GuestCpu::FpsrInvalid);
 }
 
 template<bool TMinimum, typename TVector>

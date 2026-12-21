@@ -144,6 +144,10 @@ inline std::string Hex(std::uint64_t value) {
 }
 
 
+struct CallSite {
+    std::uint64_t begin = 0, end = 0, pad = 0;
+};
+
 struct Lifter::Impl {
     Impl(const Elf& elf, llvm::LLVMContext& context);
     ~Impl() { cs_close(&capstone); }
@@ -265,6 +269,8 @@ struct Lifter::Impl {
     }
     std::map<std::uint64_t, std::set<std::uint64_t>> interiorTargets;
     std::set<std::uint64_t> landingPadFunctions;
+    std::map<std::uint64_t, std::vector<CallSite>> callSites;
+    std::optional<std::uint64_t> LandingPadOf(std::uint64_t returnAddress) const;
     bool unwinds = false;
     bool trustUnwind = false;
     std::set<std::uint64_t> branchLoads;
@@ -425,7 +431,7 @@ struct Lifter::Impl {
     llvm::Value* Pop();
     void CallGuest(std::uint64_t target, std::uint64_t returnAddress);
     void CallIndirect(llvm::Value* target, std::uint64_t returnAddress);
-    void EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter);
+    void EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* rspAfter, std::uint64_t returnAddress);
     void Jump(std::uint64_t target);
     void JumpIndirect(llvm::Value* target);
     void JumpSwitch(llvm::Value* target, const std::vector<std::uint64_t>& destinations);

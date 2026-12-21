@@ -80,6 +80,51 @@ struct PassTimer {
     }
 };
 
+struct CodegenTimer {
+    static constexpr unsigned LargeBlocks = 10000;
+    std::optional<std::chrono::steady_clock::time_point> previousEnd;
+    std::map<std::string, double> byFunction;
+
+    double SincePreviousEnd(std::chrono::steady_clock::time_point now) {
+        if (!previousEnd) previousEnd = now;
+        return std::chrono::duration<double>(now - *previousEnd).count();
+    }
+};
+
+struct CodegenSelected : llvm::MachineFunctionPass {
+    static inline char ID = 0;
+    CodegenTimer& timer;
+
+    explicit CodegenSelected(CodegenTimer& timer) : llvm::MachineFunctionPass(ID), timer(timer) {}
+
+    void getAnalysisUsage(llvm::AnalysisUsage& usage) const override {
+        usage.setPreservesAll();
+        llvm::MachineFunctionPass::getAnalysisUsage(usage);
+    }
+
+    bool runOnMachineFunction(llvm::MachineFunction& function) override {
+        const auto seconds = timer.SincePreviousEnd(std::chrono::steady_clock::now());
+        if (function.size() >= CodegenTimer::LargeBlocks) std::fprintf(stderr, "codegen selected %s: %u blocks after %.1f s\n", function.getName().str().c_str(), static_cast<unsigned>(function.size()), seconds);
+        return false;
+    }
+};
+
+struct CodegenEmitted : llvm::FunctionPass {
+    static inline char ID = 0;
+    CodegenTimer& timer;
+
+    explicit CodegenEmitted(CodegenTimer& timer) : llvm::FunctionPass(ID), timer(timer) {}
+
+    void getAnalysisUsage(llvm::AnalysisUsage& usage) const override { usage.setPreservesAll(); }
+
+    bool runOnFunction(llvm::Function& function) override {
+        const auto now = std::chrono::steady_clock::now();
+        timer.byFunction[function.getName().str()] += timer.SincePreviousEnd(now);
+        timer.previousEnd = now;
+        return false;
+    }
+};
+
 struct RegionSplitLimit : llvm::MachineFunctionPass {
     static inline char ID = 0;
     static constexpr const char* Option = "grow-region-complexity-budget";
@@ -242,6 +287,7 @@ int Translate(int argc, char** argv) {
         module->setDataLayout(machine->createDataLayout());
         const bool timing = std::getenv("APS5_TRANSLATOR_TIMING") != nullptr;
         PassTimer timer;
+        CodegenTimer codegenTimer;
         const auto optimizing = std::chrono::steady_clock::now();
         Optimize(*module, *machine, timing ? &timer : nullptr);
         const auto optimized = std::chrono::steady_clock::now();
@@ -255,12 +301,16 @@ int Translate(int argc, char** argv) {
         if (emitLlvm) {
             module->print(output, nullptr);
         } else {
-            const llvm::RegisterTargetPassConfigCallback limitRegionSplits([](auto&, auto&, llvm::TargetPassConfig* config) { config->insertPass(&llvm::MachineSchedulerID, new RegionSplitLimit()); });
+            const llvm::RegisterTargetPassConfigCallback limitRegionSplits([&](auto&, auto&, llvm::TargetPassConfig* config) {
+                config->insertPass(&llvm::MachineSchedulerID, new RegionSplitLimit());
+                if (timing) config->insertPass(&llvm::FinalizeISelID, new CodegenSelected(codegenTimer));
+            });
             llvm::legacy::PassManager passes;
             if (machine->addPassesToEmitFile(passes, output, nullptr, llvm::CodeGenFileType::ObjectFile)) {
                 std::fprintf(stderr, "the target cannot emit an object file\n");
                 return 1;
             }
+            if (timing) passes.add(new CodegenEmitted(codegenTimer));
             passes.run(*module);
         }
         if (timing) {
@@ -268,6 +318,7 @@ int Translate(int argc, char** argv) {
             std::fprintf(stderr, "timing discover+lift %.1f s, optimize %.1f s, codegen %.1f s\n", since(started, optimizing), since(optimizing, optimized), since(optimized, std::chrono::steady_clock::now()));
             PassTimer::Print("optimized functions", timer.byFunction, 25);
             PassTimer::Print("passes", timer.byPass, 25);
+            if (!emitLlvm) PassTimer::Print("codegen functions", codegenTimer.byFunction, 25);
         }
 
         const auto& stats = lifter.Stats();

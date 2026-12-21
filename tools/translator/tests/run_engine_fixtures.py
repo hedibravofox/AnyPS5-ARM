@@ -31,13 +31,16 @@ def main():
             guesttools.link_executable([str(directory / "main.nid.o")], [str(directory / "libc.prx"), str(directory / "libkernel.prx")], str(directory / "eboot.elf"))
         cases.append(("message-passing", message_passing, 0))
 
-        def callback_exception(directory):
-            guesttools.compile(str(pathlib.Path(__file__).resolve().parent / "callback_exception_smoke.cpp"), str(directory / "main.o"))
-            names = guesttools.symbols(str(directory / "main.o"), "-u")
-            guesttools.nidify(str(directory / "main.o"), str(directory / "main.nid.o"))
-            guesttools.stub_library(names, str(directory / "libc.prx"), "libc.prx")
-            guesttools.link_executable([str(directory / "main.nid.o")], [str(directory / "libc.prx")], str(directory / "eboot.elf"))
-        cases.append(("callback-exception", callback_exception, 65))
+        def compiled_cpp(source):
+            def build_fixture(directory):
+                guesttools.compile(str(pathlib.Path(__file__).resolve().parent / source), str(directory / "main.o"))
+                names = guesttools.symbols(str(directory / "main.o"), "-u")
+                guesttools.nidify(str(directory / "main.o"), str(directory / "main.nid.o"))
+                guesttools.stub_library(names, str(directory / "libc.prx"), "libc.prx")
+                guesttools.link_executable([str(directory / "main.nid.o")], [str(directory / "libc.prx")], str(directory / "eboot.elf"))
+            return build_fixture
+        cases.append(("callback-exception", compiled_cpp("callback_exception_smoke.cpp"), 65))
+        cases.append(("landing-pad-sites", compiled_cpp("landing_pad_sites_smoke.cpp"), 63))
     selected = os.environ.get("APS5_ENGINE_FIXTURES")
     if selected:
         cases = [case for case in cases if case[0] in selected.split(",")]

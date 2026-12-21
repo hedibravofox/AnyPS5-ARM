@@ -272,6 +272,11 @@ struct Lifter::Impl {
     std::map<std::uint64_t, std::vector<CallSite>> callSites;
     std::optional<std::uint64_t> LandingPadOf(std::uint64_t returnAddress) const;
     bool unwinds = false;
+    std::set<std::uint64_t> returnsTwiceSlots;
+    std::vector<std::uint64_t> returnsTwiceReturns;
+    llvm::Value* frameTop = nullptr;
+    std::optional<std::uint64_t> SlotOf(const Instruction& instruction) const;
+    bool CallsReturnsTwice(const Instruction& instruction) const;
     bool trustUnwind = false;
     std::set<std::uint64_t> branchLoads;
     void FindBranchLoads(const std::set<std::uint64_t>& addresses);

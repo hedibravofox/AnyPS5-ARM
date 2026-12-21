@@ -99,6 +99,7 @@ def main():
         cases.append(("jump-table-tail-call", compiled("jump_table_tail_call_smoke.c"), 15, ""))
         cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
+        cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))

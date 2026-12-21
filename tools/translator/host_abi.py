@@ -1,0 +1,643 @@
+"""Writes the tables the translator runtime uses to call host exports whose arm64 calling convention
+differs from the console's.
+
+    python3 tools/translator/host_abi.py <output .c> --build <arm64 engine build dir> [--libraries <name>...] [--report <file>]
+    python3 tools/translator/host_abi.py <output .c> --sources <file>... [--report <file>]
+
+Each library source is compiled to LLVM IR for arm64 and for x86-64 with its own build command (or,
+with --sources, with plain clang flags), and every exported definition is read on both sides. Clang
+has already applied each ABI there: an x86-64 structure argument is split into eightbytes
+(name.coerce0, name.coerce1) or passed in stack memory (byval), an arm64 one is a register array, a
+homogeneous floating-point aggregate or a pointer to a copy. The two lowerings are paired argument by
+argument and each side is laid out in registers and stack slots.
+
+- An export that returns through a hidden result pointer on both sides and has nothing else to
+  translate is listed in aps5_hidden_result_exports: the bridge passes rdi as x8.
+- An export with any structure argument or result that the two ABIs pass differently gets a plan: a
+  marshal function that builds the arm64 registers and stack from the guest's state, and a result
+  function that writes the arm64 result back where the guest expects it. aps5_abi_exports lists
+  them by NID.
+- Exports the plans cannot express (80-bit long double, a floating-point aggregate on the arm64
+  stack, arguments the two sides do not pair) are written to the report."""
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "core/relinker/relinker/tests/macos"))
+from nid import nid
+
+DEFINE = re.compile(r'^define (?P<attributes>[^@]*)@"?(?P<name>[\w.$]+)"?\((?P<parameters>.*)\)[^)]*\{$')
+TYPE_DEFINITION = re.compile(r'^(?P<name>%[\w.$:"<>, *&()\-]+?) = type (?P<body>.*)$')
+LOCAL = {"internal", "private", "hidden", "linkonce", "linkonce_odr", "weak", "weak_odr", "available_externally"}
+RESULT = re.compile(r"(\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\S+)\s*$")
+COERCED = re.compile(r"^(?P<base>.*)\.coerce(?P<index>\d?)\d*$")
+
+GPR_OFFSETS = {"rdi": 56, "rsi": 48, "rdx": 16, "rcx": 8, "r8": 64, "r9": 72, "rax": 0}
+ARGUMENT_GPRS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+RSP_OFFSET = 32
+XMM_OFFSET = 160
+XMM_STRIDE = 32
+
+
+class Unsupported(Exception):
+    pass
+
+
+def tokens(text):
+    return re.findall(r'%"[^"]*"|%[\w.$:]+|<\{|\}>|[\[\]{}<>,]|x86_fp80|fp128|ptr|void|half|float|double|i\d+|\d+|x', text)
+
+
+class Types:
+    def __init__(self, definitions):
+        self.definitions = definitions
+        self.cache = {}
+
+    def parse(self, items, at):
+        token = items[at]
+        if token == "[":
+            count = int(items[at + 1])
+            element, at = self.parse(items, at + 3)
+            return ("array", count, element), at + 1
+        if token == "<":
+            count = int(items[at + 1])
+            element, at = self.parse(items, at + 3)
+            return ("vector", count, element), at + 1
+        if token in ("{", "<{"):
+            packed = token == "<{"
+            members = []
+            at += 1
+            while items[at] not in ("}", "}>"):
+                member, at = self.parse(items, at)
+                members.append(member)
+                if items[at] == ",":
+                    at += 1
+            return ("struct", packed, tuple(members)), at + 1
+        if token.startswith("%"):
+            return ("named", token), at + 1
+        return ("scalar", token), at + 1
+
+    def of(self, text):
+        try:
+            parsed, _ = self.parse(tokens(text), 0)
+        except (IndexError, ValueError) as error:
+            raise Unsupported(f"type {text}") from error
+        return parsed
+
+    def resolve(self, kind):
+        if kind[0] == "named":
+            body = self.definitions.get(kind[1])
+            if body is None or body.strip() == "opaque":
+                raise Unsupported(f"opaque type {kind[1]}")
+            return self.resolve(self.of(body))
+        return kind
+
+    def layout(self, kind):
+        kind = self.resolve(kind)
+        if kind[0] == "scalar":
+            name = kind[1]
+            if name in ("ptr", "i64", "double"):
+                return 8, 8
+            if name in ("x86_fp80", "fp128", "i128"):
+                return 16, 16
+            if name in ("i32", "float"):
+                return 4, 4
+            if name in ("i16", "half"):
+                return 2, 2
+            if name in ("i8", "i1"):
+                return 1, 1
+            if re.fullmatch(r"i\d+", name) and int(name[1:]) <= 64:
+                size = (int(name[1:]) + 7) // 8
+                return size, 1 << (size - 1).bit_length()
+            raise Unsupported(f"type {name}")
+        if kind[0] == "array":
+            size, align = self.layout(kind[2])
+            return size * kind[1], align
+        if kind[0] == "vector":
+            size, _ = self.layout(kind[2])
+            total = size * kind[1]
+            return total, min(max(total, 1), 16) if total & (total - 1) == 0 else 16
+        offset, largest = 0, 1
+        for member in kind[2]:
+            size, align = self.layout(member)
+            if not kind[1]:
+                offset = (offset + align - 1) // align * align
+                largest = max(largest, align)
+            offset += size
+        if not kind[1]:
+            offset = (offset + largest - 1) // largest * largest
+        return offset, largest
+
+    def flatten(self, kind, base=0):
+        kind = self.resolve(kind)
+        if kind[0] in ("scalar", "vector"):
+            yield base, kind
+            return
+        if kind[0] == "array":
+            size, _ = self.layout(kind[2])
+            for index in range(kind[1]):
+                yield from self.flatten(kind[2], base + index * size)
+            return
+        offset = 0
+        for member in kind[2]:
+            size, align = self.layout(member)
+            if not kind[1]:
+                offset = (offset + align - 1) // align * align
+            yield from self.flatten(member, base + offset)
+            offset += size
+
+    def floating(self, kind):
+        kind = self.resolve(kind)
+        return (kind[0] == "scalar" and kind[1] in ("float", "double", "half")) or kind[0] == "vector"
+
+    def homogeneous(self, kind):
+        pieces = list(self.flatten(kind))
+        if not 1 <= len(pieces) <= 4 or len({piece for _, piece in pieces}) != 1 or not self.floating(pieces[0][1]):
+            return None
+        return pieces
+
+
+def split_top(text):
+    parts, depth, current = [], 0, []
+    for character in text:
+        if character in "([{<":
+            depth += 1
+        elif character in ")]}>":
+            depth -= 1
+        if character == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(character)
+    if "".join(current).strip():
+        parts.append("".join(current).strip())
+    return parts
+
+
+def parameter(text):
+    items = tokens(text)
+    name = text.split()[-1] if text.split()[-1].startswith("%") else ""
+    byval = re.search(r"byval\((%[^)]*|\{[^)]*\})\)", text)
+    sret = " sret(" in f" {text}"
+    align = re.search(r"\balign (\d+)", text)
+    return {"text": text, "type": items, "name": name.lstrip("%").strip('"'), "byval": byval.group(1) if byval else None, "sret": sret,
+            "align": int(align.group(1)) if align else 8}
+
+
+def lowered(entry, architecture):
+    arguments = shlex.split(entry["command"]) if "command" in entry else list(entry["arguments"])
+    kept = []
+    skip = False
+    for argument in arguments:
+        if skip:
+            skip = False
+            continue
+        if argument in ("-o", "-MF", "-MT", "-MQ"):
+            skip = True
+            continue
+        if argument in ("-c", "-MD", "-MMD") or argument.startswith(("-march=", "-mcpu=", "-mtune=")):
+            continue
+        kept.append(argument)
+    for index, argument in enumerate(kept[:-1]):
+        if argument == "-arch":
+            kept[index + 1] = architecture
+    kept += ["-S", "-emit-llvm", "-O0", "-w", "-fno-discard-value-names", "-o", "-"]
+    for _ in range(2):
+        result = subprocess.run(kept, cwd=entry["directory"], capture_output=True, text=True)
+        if result.returncode == 0:
+            break
+    else:
+        return None
+    definitions, functions = {}, {}
+    for line in result.stdout.splitlines():
+        typed = TYPE_DEFINITION.match(line)
+        if typed:
+            definitions[typed.group("name")] = typed.group("body")
+            continue
+        match = DEFINE.match(line)
+        if not match or LOCAL & set(match.group("attributes").split()):
+            continue
+        result_text = RESULT.search(match.group("attributes")).group(1)
+        parts = split_top(match.group("parameters"))
+        functions[match.group("name")] = {"result": result_text, "variadic": "..." in parts, "parameters": [parameter(part) for part in parts if part != "..."]}
+    return Types(definitions), functions
+
+
+def x86_groups(types, function):
+    groups, sret = [], False
+    for item in function["parameters"]:
+        if item["sret"]:
+            sret = True
+            continue
+        coerced = COERCED.match(item["name"])
+        if coerced and coerced.group("index") == "1":
+            if not groups or groups[-1]["kind"] != "registers":
+                raise Unsupported("an eightbyte without its first")
+            groups[-1]["pieces"].append((8, types.of(" ".join(item["type"]))))
+            continue
+        if item["byval"]:
+            if any(piece == ("scalar", "x86_fp80") for _, piece in types.flatten(types.of(item["byval"]))):
+                raise Unsupported("80-bit long double argument")
+            size, align = types.layout(types.of(item["byval"]))
+            groups.append({"kind": "memory", "size": size, "align": max(align, item["align"], 8)})
+            continue
+        kind = types.of(" ".join(item["type"]))
+        if kind == ("scalar", "x86_fp80") or kind == ("scalar", "fp128"):
+            raise Unsupported("80-bit long double argument")
+        if kind == ("scalar", "i128"):
+            groups.append({"kind": "registers", "pieces": [(0, ("scalar", "i64")), (8, ("scalar", "i64"))], "aggregate": False})
+            continue
+        groups.append({"kind": "registers", "pieces": [(0, kind)], "aggregate": bool(coerced)})
+    return groups, sret
+
+
+def place_x86(types, groups):
+    gpr, xmm, stack = 0, 0, 0
+    for group in groups:
+        if group["kind"] == "memory":
+            stack = (stack + group["align"] - 1) // group["align"] * group["align"]
+            group["at"] = ("stack", stack)
+            stack += (group["size"] + 7) // 8 * 8
+            continue
+        needs_gpr = sum(1 for _, kind in group["pieces"] if not types.floating(kind))
+        needs_xmm = len(group["pieces"]) - needs_gpr
+        if gpr + needs_gpr <= 6 and xmm + needs_xmm <= 8:
+            locations = []
+            for offset, kind in group["pieces"]:
+                size, _ = types.layout(kind)
+                if types.floating(kind):
+                    locations.append((offset, size, ("xmm", xmm)))
+                    xmm += 1
+                else:
+                    locations.append((offset, size, ("gpr", ARGUMENT_GPRS[gpr])))
+                    gpr += 1
+            group["at"] = ("registers", locations)
+        elif len(group["pieces"]) == 1:
+            size, _ = types.layout(group["pieces"][0][1])
+            group["at"] = ("registers", [(0, size, ("stack", stack))])
+            stack += 8
+            if types.floating(group["pieces"][0][1]):
+                xmm = 8
+        else:
+            raise Unsupported("a split aggregate without registers left")
+        group["size"] = max(offset + size for offset, size, _ in group["at"][1]) if group["at"][0] == "registers" else group["size"]
+    return stack
+
+
+def arm64_groups(types, function, x86):
+    groups, sret = [], False
+    parameters = [item for item in function["parameters"] if not item["sret"]]
+    sret = len(parameters) != len(function["parameters"])
+    if len(parameters) != len(x86):
+        raise Unsupported(f"{len(x86)} x86-64 arguments and {len(parameters)} arm64 arguments")
+    for item, guest in zip(parameters, x86):
+        kind = types.of(" ".join(item["type"]))
+        if guest["kind"] == "memory" and kind == ("scalar", "ptr"):
+            groups.append({"kind": "indirect"})
+            continue
+        homogeneous = types.homogeneous(kind) if kind[0] in ("array", "struct", "named") else None
+        if homogeneous:
+            groups.append({"kind": "vector", "pieces": homogeneous, "aggregate": True})
+            continue
+        size, align = types.layout(kind)
+        if kind[0] in ("array", "struct", "named") or kind == ("scalar", "i128"):
+            if size > 16:
+                raise Unsupported(f"arm64 argument of {size} bytes in registers")
+            groups.append({"kind": "general", "size": size, "align": align, "aggregate": True})
+            continue
+        groups.append({"kind": "vector" if types.floating(kind) else "general", "pieces": [(0, kind)], "size": size, "align": align, "aggregate": False})
+    return groups, sret
+
+
+def place_arm64(types, groups):
+    ngrn, nsrn, stack = 0, 0, 0
+    for group in groups:
+        if group["kind"] == "indirect":
+            if ngrn < 8:
+                group["at"] = [(0, 8, ("x", ngrn))]
+                ngrn += 1
+            else:
+                group["at"] = [(0, 8, ("stack", stack))]
+                stack += 8
+            continue
+        if group["kind"] == "vector":
+            pieces = group["pieces"]
+            if nsrn + len(pieces) <= 8:
+                group["at"] = []
+                for offset, kind in pieces:
+                    size, _ = types.layout(kind)
+                    group["at"].append((offset, size, ("v", nsrn)))
+                    nsrn += 1
+                continue
+            if len(pieces) > 1:
+                raise Unsupported("a floating-point aggregate on the arm64 stack")
+            nsrn = 8
+            size, _ = types.layout(pieces[0][1])
+            stack = (stack + size - 1) // size * size
+            group["at"] = [(0, size, ("stack", stack))]
+            stack += size
+            continue
+        size, align = group["size"], group["align"]
+        registers = (size + 7) // 8
+        if align == 16 and registers == 2:
+            ngrn = (ngrn + 1) // 2 * 2
+        if ngrn + registers <= 8:
+            group["at"] = [(8 * index, min(8, size - 8 * index), ("x", ngrn + index)) for index in range(registers)]
+            ngrn += registers
+            continue
+        ngrn = 8
+        natural = max(align, 8) if group["aggregate"] else align
+        stack = (stack + natural - 1) // natural * natural
+        group["at"] = [(0, size, ("stack", stack))]
+        stack += (size + 7) // 8 * 8 if group["aggregate"] else size
+    return stack
+
+
+def x86_result(types, function, sret):
+    text = function["result"]
+    if sret:
+        return ("memory", None)
+    if text == "void":
+        return ("none", None)
+    kind = types.of(text)
+    if any(piece in (("scalar", "x86_fp80"), ("scalar", "fp128")) for _, piece in types.flatten(kind)):
+        raise Unsupported("80-bit long double result")
+    members = list(kind[2]) if kind[0] == "struct" else [("scalar", "i64")] * 2 if kind == ("scalar", "i128") else [kind]
+    if len(members) > 2:
+        raise Unsupported(f"x86-64 result {text}")
+    locations, gpr, xmm = [], 0, 0
+    for index, member in enumerate(members):
+        size, _ = types.layout(member)
+        if types.floating(member):
+            locations.append((8 * index, size, ("xmm", xmm)))
+            xmm += 1
+        else:
+            locations.append((8 * index, size, ("gpr", ("rax", "rdx")[gpr])))
+            gpr += 1
+    return ("registers", locations)
+
+
+def arm64_result(types, function, sret):
+    text = function["result"]
+    if sret:
+        return ("memory", None)
+    if text == "void":
+        return ("none", None)
+    kind = types.of(text)
+    homogeneous = types.homogeneous(kind) if kind[0] in ("array", "struct", "named") else None
+    if homogeneous:
+        return ("registers", [(offset, types.layout(piece)[0], ("v", index)) for index, (offset, piece) in enumerate(homogeneous)])
+    size, _ = types.layout(kind)
+    if size > 16:
+        raise Unsupported(f"arm64 result of {size} bytes in registers")
+    if types.floating(kind):
+        return ("registers", [(0, size, ("v", 0))])
+    return ("registers", [(8 * index, min(8, size - 8 * index), ("x", index)) for index in range((size + 7) // 8)])
+
+
+def plan(types_x86, guest, types_arm64, host):
+    x86, x86_sret = x86_groups(types_x86, guest)
+    arm64, arm64_sret = arm64_groups(types_arm64, host, x86)
+    x86_result_place = x86_result(types_x86, guest, x86_sret)
+    arm64_result_place = arm64_result(types_arm64, host, arm64_sret)
+    if (guest.get("variadic") or host.get("variadic")) and any(group.get("aggregate") or group["kind"] in ("memory", "indirect") for group in x86 + arm64):
+        raise Unsupported("a variadic export with aggregate arguments")
+    aggregate = any(group.get("aggregate") or group["kind"] in ("memory", "indirect") for group in x86 + arm64)
+    if x86_sret and not arm64_sret and arm64_result_place[0] == "none":
+        raise Unsupported("hidden result on x86-64 only, with no arm64 result")
+    if arm64_sret and not x86_sret:
+        raise Unsupported("hidden result on arm64 only")
+    result_differs = x86_result_place != ("memory", None) and arm64_result_place != ("memory", None) and \
+        [(o, s, l[0]) for o, s, l in x86_result_place[1] or []] != [(o, s, {"x": "gpr", "v": "xmm"}[l[0]]) for o, s, l in arm64_result_place[1] or []]
+    if not aggregate and not result_differs and not x86_sret and not arm64_sret:
+        return None
+    if x86_sret:
+        x86 = [{"kind": "registers", "pieces": [(0, ("scalar", "ptr"))], "result": True}] + x86
+    x86_stack = place_x86(types_x86, x86)
+    if x86_sret:
+        x86 = x86[1:]
+    arm64_stack = place_arm64(types_arm64, arm64)
+    return {"x86": x86, "arm64": arm64, "x86_sret": x86_sret, "arm64_sret": arm64_sret, "x86_result": x86_result_place,
+            "arm64_result": arm64_result_place, "stack": (arm64_stack + 15) // 16 * 16, "x86_stack": x86_stack}
+
+
+def bridged(guest_pieces, host_pieces, result=False):
+    names = {("gpr", name): ("x", index) for index, name in enumerate(("rax", "rdx") if result else ARGUMENT_GPRS)}
+    names.update({("xmm", index): ("v", index) for index in range(8)})
+    for offset, size, location in host_pieces:
+        covering = [piece for piece in guest_pieces if piece[0] <= offset < piece[0] + max(piece[1], 8 if piece[2][0] == "gpr" else piece[1])]
+        if len(covering) != 1 or covering[0][0] != offset or names.get(tuple(covering[0][2])) != tuple(location):
+            return False
+        if location[0] == "v" and covering[0][1] != size:
+            return False
+    return len(guest_pieces) == len(host_pieces)
+
+
+def needs_plan(entry):
+    if entry["x86_sret"] or entry["arm64_sret"]:
+        return True
+    for guest, host in zip(entry["x86"], entry["arm64"]):
+        if guest["kind"] != "registers" or host["kind"] == "indirect" or not bridged(guest["at"][1], host["at"]):
+            return True
+    if entry["x86_result"][0] == "none":
+        return False
+    if entry["x86_result"][0] == "registers" and entry["arm64_result"][0] == "registers":
+        return not bridged(entry["x86_result"][1], entry["arm64_result"][1], True)
+    return entry["x86_result"][0] != entry["arm64_result"][0]
+
+
+def source_location(location):
+    kind, index = location
+    if kind == "gpr":
+        return f"s + {GPR_OFFSETS[index]}"
+    if kind == "xmm":
+        return f"s + {XMM_OFFSET + XMM_STRIDE * index}"
+    return f"a + {index}"
+
+
+def destination(location):
+    kind, index = location
+    if kind == "x":
+        return f"(unsigned char*)&f->x[{index}]"
+    if kind == "v":
+        return f"f->v[{index}]"
+    return f"f->stack + {index}"
+
+
+def emit(out, key, entry):
+    lines = [f"static void m{key}(const unsigned char* s, struct Aps5HostFrame* f) {{",
+             "    const unsigned char* a = (const unsigned char*)(*(const unsigned long long*)(s + 32) + 8);",
+             "    unsigned char* t = f->scratch;"]
+    scratch = 0
+    if entry["x86_sret"]:
+        lines.append(f"    memcpy(&f->guestResult, s + {GPR_OFFSETS['rdi']}, 8);")
+        if entry["arm64_sret"]:
+            lines.append("    f->x[8] = f->guestResult;")
+    elif entry["arm64_sret"]:
+        raise Unsupported("hidden result on arm64 only")
+    for guest, host in zip(entry["x86"], entry["arm64"]):
+        if guest["kind"] == "memory" and host["kind"] == "indirect":
+            lines.append(f"    {{ unsigned long long p = (unsigned long long)(a + {guest['at'][1]}); memcpy({destination(host['at'][0][2])}, &p, 8); }}")
+            continue
+        if host["kind"] == "indirect":
+            raise Unsupported("an arm64 copy of an aggregate passed in x86-64 registers")
+        base = scratch
+        scratch += (max(guest.get("size", 16), 16) + 15) // 16 * 16
+        if guest["kind"] == "memory":
+            lines.append(f"    memcpy(t + {base}, a + {guest['at'][1]}, {guest['size']});")
+        else:
+            for offset, size, location in guest["at"][1]:
+                lines.append(f"    memcpy(t + {base + offset}, {source_location(location)}, {size if location[0] == 'stack' else (8 if location[0] == 'gpr' else size)});")
+        for offset, size, location in host["at"]:
+            width = 8 if location[0] == "x" and not host.get("aggregate") else size
+            lines.append(f"    memcpy({destination(location)}, t + {base + offset}, {width});")
+    if scratch > 1024:
+        raise Unsupported("more than 1024 bytes of aggregate arguments")
+    if entry["stack"] > 512:
+        raise Unsupported("more than 512 bytes of arm64 stack arguments")
+    lines.append(f"    f->stackBytes = {entry['stack']};")
+    lines.append("}")
+    body = "\n".join(lines[3:])
+    lines = lines[:1] + [line for line, name in ((lines[1], "a + "), (lines[2], "t + ")) if name in body] + lines[3:]
+    lines.append(f"static void r{key}(unsigned char* s, const struct Aps5HostFrame* f) {{")
+    host_kind, host_places = entry["arm64_result"]
+    guest_kind, guest_places = entry["x86_result"]
+    if guest_kind == "memory" and host_kind != "memory":
+        lines.append("    unsigned char* m = (unsigned char*)f->guestResult;")
+        for offset, size, location in host_places:
+            source = f"&f->x[{location[1]}]" if location[0] == "x" else f"f->v[{location[1]}]"
+            lines.append(f"    memcpy(m + {offset}, {source}, {size});")
+        lines.append("    memcpy(s, &f->guestResult, 8);")
+    elif guest_kind == "memory":
+        lines.append("    memcpy(s, &f->guestResult, 8);")
+    elif guest_kind == "registers":
+        lines.append("    unsigned char t[32] = {0};")
+        for offset, size, location in host_places:
+            source = f"&f->x[{location[1]}]" if location[0] == "x" else f"f->v[{location[1]}]"
+            lines.append(f"    memcpy(t + {offset}, {source}, {size});")
+        for offset, size, location in guest_places:
+            if location[0] == "gpr":
+                lines.append(f"    memcpy(s + {GPR_OFFSETS[location[1]]}, t + {offset}, 8);")
+            else:
+                lines.append(f"    memset(s + {XMM_OFFSET + XMM_STRIDE * location[1]}, 0, 16);")
+                lines.append(f"    memcpy(s + {XMM_OFFSET + XMM_STRIDE * location[1]}, t + {offset}, {size});")
+    lines.append("}")
+    out.extend(lines)
+
+
+def compare(entry):
+    return entry["file"], lowered(entry, "arm64"), lowered(entry, "x86_64")
+
+
+def commands(build, names):
+    database = build / "compile_commands.json"
+    if not database.exists():
+        listing = subprocess.run(["ninja", "-C", str(build), "-t", "compdb"], capture_output=True, text=True, check=True).stdout
+        database.write_text(listing)
+    source = Path(next(line.split("=", 1)[1] for line in (build / "CMakeCache.txt").read_text().splitlines() if line.startswith("CMAKE_HOME_DIRECTORY:")))
+    roots = [str(source / "core/libs/prx" / name) + os.sep for name in names] if names else [str(source / "core/libs/prx") + os.sep]
+    chosen = {}
+    for entry in json.loads(database.read_text()):
+        file = str(Path(entry["directory"], entry["file"]).resolve())
+        if file.startswith(tuple(roots)) and "/tests/" not in file and file.endswith((".c", ".cc", ".cpp")):
+            test_target = "test" in Path(entry.get("output", "")).parent.as_posix()
+            if file not in chosen or (chosen[file][0] and not test_target):
+                chosen[file] = (test_target, entry)
+    for _, entry in chosen.values():
+        yield entry
+
+
+def source_commands(files):
+    for file in files:
+        path = Path(file).resolve()
+        yield {"directory": str(path.parent), "file": str(path), "arguments": ["clang", "-arch", "arm64", "-x", "c", "-c", str(path)]}
+
+
+def export_name(name):
+    if "_nid_no_patch" in name:
+        return None
+    return name[: -len("_nid_postfix")] if name.endswith("_nid_postfix") else name
+
+
+HEADER = """#include <string.h>
+
+struct Aps5HostFrame {
+    unsigned long long x[9];
+    unsigned long long padding;
+    unsigned char v[8][16];
+    unsigned long long stackBytes;
+    unsigned long long guestResult;
+    unsigned char stack[512];
+    unsigned char scratch[1024];
+};
+
+struct Aps5AbiExport {
+    const char* nid;
+    void (*marshal)(const unsigned char* state, struct Aps5HostFrame* frame);
+    void (*result)(unsigned char* state, const struct Aps5HostFrame* frame);
+};
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--build", type=Path)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--libraries", nargs="*", default=[])
+    parser.add_argument("--sources", nargs="*", default=[])
+    arguments = parser.parse_args()
+    entries = list(source_commands(arguments.sources)) if arguments.sources else list(commands(arguments.build.resolve(), arguments.libraries))
+    hidden, plans, problems, unbuilt = {}, {}, [], []
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        for file, arm64, x86 in pool.map(compare, entries):
+            if arm64 is None or x86 is None:
+                unbuilt.append(f"{file}: {'arm64' if arm64 is None else 'x86-64'} IR failed")
+                continue
+            types_arm64, host_functions = arm64
+            types_x86, guest_functions = x86
+            for name, host in host_functions.items():
+                exported = export_name(name)
+                guest = guest_functions.get(name)
+                if exported is None or guest is None or nid(exported) in plans:
+                    continue
+                try:
+                    entry = plan(types_x86, guest, types_arm64, host)
+                    if entry is None or not needs_plan(entry):
+                        continue
+                    simple_hidden = entry["x86_sret"] and entry["arm64_sret"] and not any(
+                        group.get("aggregate") or group["kind"] in ("memory", "indirect") for group in entry["x86"] + entry["arm64"])
+                    if simple_hidden:
+                        hidden[nid(exported)] = exported
+                        continue
+                    lines = []
+                    emit(lines, len(plans), entry)
+                    plans[nid(exported)] = (exported, lines, len(plans))
+                except Unsupported as error:
+                    problems.append(f"{exported}: {error} ({file})")
+    with arguments.output.open("w") as out:
+        out.write(HEADER)
+        out.write("\nconst char* const aps5_hidden_result_exports[] = {\n")
+        for key in sorted(hidden):
+            out.write(f'    "{key}",\n')
+        out.write("    0,\n};\n\n")
+        for key in sorted(plans):
+            out.write("\n".join(plans[key][1]) + "\n")
+        out.write("\nconst struct Aps5AbiExport aps5_abi_exports[] = {\n")
+        for key in sorted(plans):
+            index = plans[key][2]
+            out.write(f'    {{"{key}", m{index}, r{index}}},\n')
+        out.write("    {0, 0, 0},\n};\n")
+    if arguments.report:
+        arguments.report.write_text("".join(f"{line}\n" for line in sorted(problems) + sorted(unbuilt)))
+    print(f"{len(hidden)} hidden-result exports and {len(plans)} plans written to {arguments.output}; {len(problems)} exports not translated, {len(unbuilt)} sources not lowered")
+
+
+if __name__ == "__main__":
+    main()

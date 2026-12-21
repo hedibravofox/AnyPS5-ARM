@@ -1304,6 +1304,68 @@ private:
         Line("}");
     }
 
+    void ReadConstBuffer(const IrValue& instruction) {
+        const auto& memory = Memory(instruction);
+        if (memory.planningOnly) return;
+        if (memory.kind != ResourceKind::ScalarBuffer) throw std::runtime_error("MSL emitter: ReadConstBuffer must read a scalar buffer resource");
+        if (memory.coherent) throw MslNotYet("coherent scalar buffer access");
+        const IrValue* handle = instruction.Argument(0)->Resolve();
+        if (handle->Opcode() != IrOpcode::GetBufferResource || handle->ArgumentCount() != 4u) throw std::runtime_error("MSL emitter: ReadConstBuffer requires a runtime four-dword V#");
+        if (memory.gpuDescriptor) return ReadConstBufferAddress(instruction, *handle);
+        const auto first = PipelineSpecialization::BufferBase + memory.resource * PipelineSpecialization::BufferWords;
+        const auto element = BufferElement(memory.resource);
+        const auto binding = UseBinding(RuntimeAbi::Binding::Buffers, element);
+        const auto baseHigh = GcnGuestShaders() ? "(" + Arg(*handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(*handle, 1);
+        const auto name = Name(instruction);
+        const auto prefix = name + "_";
+        const auto start = Arg(instruction, 1);
+        Line("const uint " + prefix + "stride = extract_bits(" + Spec(first) + ", 16u, 14u);");
+        Line("const uint " + prefix + "records = " + Arg(*handle, 2) + ";");
+        Line("const bool " + prefix + "valid = " + prefix + "records != 0u && (" + Arg(*handle, 0) + " != 0u || (" + baseHigh + " & 0xffffu) != 0u);");
+        Line("const ulong " + prefix + "size = " + prefix + "stride == 0u ? ulong(" + prefix + "records) : ulong(" + prefix + "stride) * ulong(" + prefix + "records);");
+        Line("const uint " + prefix + "limit = uint(min(" + prefix + "size, 0x100000000ul) >> 2u);");
+        Line("const uint " + prefix + "address = " + start + " + " + Hex(memory.offset) + ";");
+        Line("const bool " + prefix + "carry = " + prefix + "address >= " + start + ";");
+        Line("const uint " + prefix + "byte = " + prefix + "address & 0xfffffffcu;");
+        Line("const bool " + prefix + "bounded = " + prefix + "carry && " + prefix + "valid && (" + prefix + "byte >> 2u) < " + prefix + "limit;");
+        Line("const bool " + prefix + "whole = " + Spec(first + 3u) + " == 0u && " + Spec(first + 2u) + " == 0u;");
+        Line("aps5_buffer " + prefix + "b;");
+        Line(prefix + "b.data = APS5_BUFFER_0_" + binding + "(" + Hex(element) + ");");
+        Line(prefix + "b.length = APS5_BUFFER_BYTES_0_" + binding + "(" + Hex(element) + ") >> 2u;");
+        Line(prefix + "b.byteOffset = " + MemoryByteOffset(element) + ";");
+        Line(prefix + "b.misalignment = " + Spec(first + 3u) + ";");
+        Define(instruction, "aps5_read_dword(" + prefix + "b, " + prefix + "byte, " + prefix + "whole ? " + prefix + "carry : " + prefix + "bounded)");
+    }
+
+    void ReadConstBufferAddress(const IrValue& instruction, const IrValue& handle) {
+        if (!dma) throw std::runtime_error("MSL emitter: a scalar buffer through a GPU descriptor in a program without BDA access");
+        const auto word1 = GcnGuestShaders() ? "(" + Arg(handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(handle, 1);
+        const auto name = Name(instruction);
+        const auto prefix = name + "_";
+        const auto start = Arg(instruction, 1);
+        const auto probe = BdaByteReads() ? std::string("false") : std::string("true");
+        Line(Declare(instruction) + " = 0u;");
+        Line("{");
+        ++indent;
+        Line("const ulong " + prefix + "base = ulong(" + Arg(handle, 0) + ") | (ulong(" + word1 + " & 0xffffu) << 32u);");
+        Line("const uint " + prefix + "stride = extract_bits(" + word1 + ", 16u, 14u);");
+        Line("const uint " + prefix + "records = " + Arg(handle, 2) + ";");
+        Line("const ulong " + prefix + "size = " + prefix + "stride == 0u ? ulong(" + prefix + "records) : ulong(" + prefix + "stride) * ulong(" + prefix + "records);");
+        Line("const uint " + prefix + "limit = uint(min(" + prefix + "size, 0x100000000ul) >> 2u);");
+        Line("const uint " + prefix + "address = " + start + " + " + Hex(Memory(instruction).offset) + ";");
+        Line("const uint " + prefix + "byte = " + prefix + "address & 0xfffffffcu;");
+        Line("if (" + prefix + "address >= " + start + " && " + prefix + "base != 0ul && (" + prefix + "byte >> 2u) < " + prefix + "limit) {");
+        ++indent;
+        Line("const ulong " + prefix + "a = aps5_bda_move(aps5_b, " + prefix + "base, ulong(" + prefix + "byte), false, " + Pc(instruction) + ", aps5_stop);");
+        Line("if (!aps5_stop) " + name + " = aps5_bda_read(aps5_b, " + prefix + "a, 0u, 1u, " + Pc(instruction) + ", false, " + probe + ", aps5_stop).x;");
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void BufferStore(const IrValue& instruction, std::uint32_t components) {
         const auto& memory = Memory(instruction);
         CheckBuffer(instruction, memory);
@@ -1785,6 +1847,7 @@ private:
             return Define(instruction, "((" + a(0) + " < 0.0f && " + name + "_f != 0.0f) ? " + FSub("1.0f", name + "_f") + " : " + name + "_f)");
         }
         case IrOpcode::ReadConst: return ReadConst(instruction);
+        case IrOpcode::ReadConstBuffer: return ReadConstBuffer(instruction);
         case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);
         case IrOpcode::LoadAddressU16: return AddressLoad(instruction, 16u, 1u);
         case IrOpcode::LoadAddressU32: return AddressLoad(instruction, 32u, 1u);

@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <iterator>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -31,10 +33,55 @@ std::string FileNameOf(NSString* name) {
     return result;
 }
 
+std::filesystem::path GpuArchiverDirectory() {
+    char cache[1024] = {};
+    if (confstr(_CS_DARWIN_USER_CACHE_DIR, cache, sizeof(cache)) == 0 || cache[0] == '\0') return {};
+    NSString* bundle = NSBundle.mainBundle.bundleIdentifier;
+    if (bundle.length != 0) return std::filesystem::path(cache) / bundle.UTF8String / "com.apple.gpuarchiver";
+    return std::filesystem::path(cache) / "com.apple.gpuarchiver";
+}
+
+std::set<std::string> GpuArchiverFolders(const std::filesystem::path& directory) {
+    std::set<std::string> folders;
+    if (directory.empty()) return folders;
+    std::error_code failed;
+    for (std::filesystem::directory_iterator it(directory, failed), end; !failed && it != end; it.increment(failed)) {
+        const auto name = it->path().filename().string();
+        if (name.starts_with("gpuarchiver-")) folders.insert(name);
+    }
+    return folders;
+}
+
+std::mutex& GpuArchiverWatch() {
+    static std::mutex watch;
+    return watch;
+}
+
+std::vector<std::string> NewGpuArchiverFolders(const std::filesystem::path& directory, const std::set<std::string>& before) {
+    const auto after = GpuArchiverFolders(directory);
+    std::vector<std::string> created;
+    std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(created));
+    return created;
+}
+
 namespace {
 
 constexpr auto SaveInterval = std::chrono::seconds(30);
 constexpr std::size_t MaxSegments = 8;
+
+template <typename TStep>
+auto WatchingArchiver(PipelineArchive& owner, TStep&& step) {
+    if (owner.archiverSettled.load(std::memory_order_acquire)) return step();
+    std::lock_guard watch(GpuArchiverWatch());
+    if (owner.archiverSettled.load(std::memory_order_relaxed)) return step();
+    const auto directory = GpuArchiverDirectory();
+    const auto before = GpuArchiverFolders(directory);
+    const auto result = step();
+    const auto created = NewGpuArchiverFolders(directory, before);
+    if (created.size() == 1u) owner.archiver = directory / created.front();
+    if (!created.empty()) owner.archiverSettled.store(true, std::memory_order_release);
+    return result;
+}
 
 NSURL* UrlOf(const std::filesystem::path& path) {
     return [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
@@ -59,8 +106,8 @@ TState Archived(PipelineArchive& owner, TBuild&& build, TAdd&& add) {
         std::shared_lock shared(owner.use);
         state = build(MTLPipelineOptionFailOnBinaryArchiveMiss);
         if (state != nil) {
-            if (owner.compacting && add()) due = NoteAdded(owner);
-        } else if (add()) {
+            if (owner.compacting && WatchingArchiver(owner, add)) due = NoteAdded(owner);
+        } else if (WatchingArchiver(owner, add)) {
             due = NoteAdded(owner);
             state = build(MTLPipelineOptionFailOnBinaryArchiveMiss);
         }
@@ -69,6 +116,14 @@ TState Archived(PipelineArchive& owner, TBuild&& build, TAdd&& add) {
     return state;
 }
 
+}
+
+PipelineArchive::~PipelineArchive() {
+    own = nil;
+    lookup = nil;
+    if (archiver.empty()) return;
+    std::error_code failed;
+    std::filesystem::remove_all(archiver, failed);
 }
 
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device) {
@@ -122,7 +177,7 @@ bool SavePipelineArchive(PipelineArchive& owner) {
     auto temporary = owner.ownPath;
     temporary += ".tmp";
     NSError* error = nil;
-    if (![owner.own serializeToURL:UrlOf(temporary) error:&error]) {
+    if (!WatchingArchiver(owner, [&] { return static_cast<bool>([owner.own serializeToURL:UrlOf(temporary) error:&error]); })) {
         Report("cannot write", temporary, error);
         std::filesystem::remove(temporary, failed);
         return false;

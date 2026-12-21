@@ -51,25 +51,6 @@ void Report(const char* what, const std::string& detail) {
     if (reported.fetch_add(1) < 4) std::fprintf(stderr, "[metal-library-store] %s: %s\n", what, detail.c_str());
 }
 
-std::filesystem::path ArchiverDirectory() {
-    char cache[1024] = {};
-    if (confstr(_CS_DARWIN_USER_CACHE_DIR, cache, sizeof(cache)) == 0 || cache[0] == '\0') return {};
-    NSString* bundle = NSBundle.mainBundle.bundleIdentifier;
-    if (bundle.length != 0) return std::filesystem::path(cache) / bundle.UTF8String / "com.apple.gpuarchiver";
-    return std::filesystem::path(cache) / "com.apple.gpuarchiver";
-}
-
-std::set<std::string> ArchiverFolders(const std::filesystem::path& directory) {
-    std::set<std::string> folders;
-    if (directory.empty()) return folders;
-    std::error_code failed;
-    for (std::filesystem::directory_iterator it(directory, failed), end; !failed && it != end; it.increment(failed)) {
-        const auto name = it->path().filename().string();
-        if (name.starts_with("gpuarchiver-")) folders.insert(name);
-    }
-    return folders;
-}
-
 std::vector<Harvest> TakePending(LibraryStore& store, std::initializer_list<id<MTLFunction>> functions) {
     std::vector<Harvest> taken;
     std::lock_guard lock(store.mutex);
@@ -101,11 +82,12 @@ void HarvestOne(LibraryStore& store, id<MTLDevice> device, const std::vector<Har
         store.dropped += harvests.size();
         return;
     }
-    const auto archiver = ArchiverDirectory();
+    const auto archiver = GpuArchiverDirectory();
     static std::atomic<unsigned> serial{0};
     const auto temporary = store.directory / (".harvest-" + std::to_string(getpid()) + "-" + std::to_string(serial.fetch_add(1)));
     std::vector<std::uint8_t> archive;
-    const auto before = ArchiverFolders(archiver);
+    std::unique_lock watch(GpuArchiverWatch());
+    const auto before = GpuArchiverFolders(archiver);
     @autoreleasepool {
         NSError* error = nil;
         id<MTLBinaryArchive> made = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&error];
@@ -125,13 +107,12 @@ void HarvestOne(LibraryStore& store, id<MTLDevice> device, const std::vector<Har
         }
         std::filesystem::remove(temporary, failed);
     }
-    const auto after = ArchiverFolders(archiver);
-    std::set<std::string> created;
-    std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::inserter(created, created.end()));
+    const auto created = NewGpuArchiverFolders(archiver, before);
     if (created.size() == 1u && !archive.empty()) {
         std::error_code failed;
-        std::filesystem::remove_all(archiver / *created.begin(), failed);
+        std::filesystem::remove_all(archiver / created.front(), failed);
     }
+    watch.unlock();
     const auto slice = ArchiveLibrarySlice(archive);
     id<MTLLibrary> library = nil;
     if (!slice.empty()) {

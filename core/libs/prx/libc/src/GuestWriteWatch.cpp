@@ -1124,6 +1124,7 @@ bool ResumeFaultCopy(const siginfo_t* info, void* context) {
 #elif defined(__aarch64__)
 extern "C" {
 std::size_t GuestFaultCopyBytes(void* destination, const void* source, std::size_t bytes);
+extern const char GuestFaultCopyBytewise[];
 extern const char GuestFaultCopyResume[];
 }
 
@@ -1144,6 +1145,9 @@ __asm__(
     "    b.hs 1b\n"
     "2:\n"
     "    cbz x2, 4f\n"
+    ".private_extern _GuestFaultCopyBytewise\n"
+    ".alt_entry _GuestFaultCopyBytewise\n"
+    "_GuestFaultCopyBytewise:\n"
     "3:\n"
     "    ldrb w3, [x1]\n"
     "    strb w3, [x0]\n"
@@ -1164,7 +1168,8 @@ bool ResumeFaultCopy(const siginfo_t* info, void* context) {
     if (state == nullptr) return false;
     const auto pc = static_cast<std::uintptr_t>(arm_thread_state64_get_pc(state->__ss));
     if (pc < reinterpret_cast<std::uintptr_t>(&GuestFaultCopyBytes) || pc >= reinterpret_cast<std::uintptr_t>(GuestFaultCopyResume)) return false;
-    arm_thread_state64_set_pc_fptr(state->__ss, reinterpret_cast<void*>(const_cast<char*>(GuestFaultCopyResume)));
+    const char* resume = pc < reinterpret_cast<std::uintptr_t>(GuestFaultCopyBytewise) ? GuestFaultCopyBytewise : GuestFaultCopyResume;
+    arm_thread_state64_set_pc_fptr(state->__ss, reinterpret_cast<void*>(const_cast<char*>(resume)));
     return true;
 }
 #endif

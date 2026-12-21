@@ -86,6 +86,71 @@ struct MockCommandProcScope {
     MockCommandProcScope& operator=(const MockCommandProcScope&) = delete;
 };
 
+inline std::atomic<PFN_vkGetDeviceProcAddr>& MockDeviceProc() {
+    static std::atomic<PFN_vkGetDeviceProcAddr> proc{nullptr};
+    return proc;
+}
+
+struct MockDeviceProcScope {
+    explicit MockDeviceProcScope(PFN_vkGetDeviceProcAddr proc) { MockDeviceProc().store(proc); }
+    ~MockDeviceProcScope() { MockDeviceProc().store(nullptr); }
+    MockDeviceProcScope(const MockDeviceProcScope&) = delete;
+    MockDeviceProcScope& operator=(const MockDeviceProcScope&) = delete;
+};
+
+inline constexpr std::uintptr_t UndefinedImportHandle = 0xdeadbeef;
+
+struct ImportFailureInjection {
+    std::atomic<VkResult> next{VK_SUCCESS};
+    std::atomic<unsigned> injected{0};
+    std::atomic<unsigned> invalidReleases{0};
+};
+
+inline ImportFailureInjection& ImportFailures() {
+    static ImportFailureInjection failures;
+    return failures;
+}
+
+inline bool ReleasesUndefinedImportHandle(const void* handle) {
+    if (reinterpret_cast<std::uintptr_t>(handle) != UndefinedImportHandle) return false;
+    ImportFailures().invalidReleases.fetch_add(1);
+    return true;
+}
+
+inline bool ImportHostBufferThroughProcs(PFN_vkGetDeviceProcAddr proc, VkDevice device, void* host, std::uint64_t bytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
+    const auto function = [&]<typename TFunction>(const char* name) { return reinterpret_cast<TFunction>(proc(device, name)); };
+    const VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &external};
+    info.size = bytes;
+    info.usage = usage;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    if ((result = function.template operator()<PFN_vkCreateBuffer>("vkCreateBuffer")(device, &info, nullptr, &buffer)) != VK_SUCCESS) return true;
+    const VkImportMemoryHostPointerInfoEXT import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host};
+    const VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, &import, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
+    allocation.allocationSize = bytes;
+    allocation.memoryTypeIndex = memoryType;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if ((result = function.template operator()<PFN_vkAllocateMemory>("vkAllocateMemory")(device, &allocation, nullptr, &memory)) != VK_SUCCESS) {
+        function.template operator()<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, buffer, nullptr);
+        return true;
+    }
+    if ((result = function.template operator()<PFN_vkBindBufferMemory>("vkBindBufferMemory")(device, buffer, memory, 0)) != VK_SUCCESS) {
+        function.template operator()<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, buffer, nullptr);
+        function.template operator()<PFN_vkFreeMemory>("vkFreeMemory")(device, memory, nullptr);
+        return true;
+    }
+    const VkBufferDeviceAddressInfo address{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
+    made.buffer = buffer;
+    made.memory = memory;
+    made.contents = host;
+    made.bytes = bytes;
+    const auto addressOf = function.template operator()<PFN_vkGetBufferDeviceAddressKHR>("vkGetBufferDeviceAddressKHR");
+    made.address = addressOf != nullptr ? addressOf(device, &address) : 0;
+    return true;
+}
+
 template<typename TFunction>
 TFunction MockCommand(PFN_vkGetDeviceProcAddr fallback, const char* name) {
     const auto chosen = MockCommandProc().load();
@@ -104,10 +169,19 @@ TFunction CachedMockFunction(PFN_vkGetDeviceProcAddr proc, VkDevice device, cons
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
 MockBufferDevice MockDeviceOf(VkDevice device) {
     MockBufferDevice mock{IsMockHandle(device) ? Proc : nullptr, HostVisibleTypes};
-    auto& devices = RegisteredMockBufferDevices();
-    std::lock_guard lock(devices.mutex);
-    if (const auto found = devices.procs.find(device); found != devices.procs.end()) mock = found->second;
+    {
+        auto& devices = RegisteredMockBufferDevices();
+        std::lock_guard lock(devices.mutex);
+        if (const auto found = devices.procs.find(device); found != devices.procs.end()) mock = found->second;
+    }
+    if (const auto chosen = MockDeviceProc().load(); chosen != nullptr && mock.proc != nullptr) mock.proc = chosen;
     return mock;
+}
+
+template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
+MockBufferDevice ObservedDeviceOf(VkDevice device) {
+    if (const auto chosen = MockDeviceProc().load(); chosen != nullptr) return {chosen, HostVisibleTypes};
+    return MockDeviceOf<Proc, HostVisibleTypes>(device);
 }
 
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
@@ -117,6 +191,18 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
             if (mock.proc == nullptr) return false;
             return MakeBufferThroughProcs(mock.proc, device, memoryBytes, bufferBytes, usage, memoryType, mock.hostVisibleTypes, made, result);
+        },
+        .importHostBuffer = +[](VkDevice device, void* host, std::uint64_t bytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
+            if (const auto injected = ImportFailures().next.exchange(VK_SUCCESS); injected != VK_SUCCESS) {
+                ImportFailures().injected.fetch_add(1);
+                made.buffer = reinterpret_cast<VkBuffer>(UndefinedImportHandle);
+                made.memory = reinterpret_cast<VkDeviceMemory>(UndefinedImportHandle);
+                result = injected;
+                return true;
+            }
+            const auto mock = ObservedDeviceOf<Proc, HostVisibleTypes>(device);
+            if (mock.proc == nullptr) return false;
+            return ImportHostBufferThroughProcs(mock.proc, device, host, bytes, usage, memoryType, made, result);
         },
         .bindBuffer = +[](VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer, VkResult& result) {
             const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
@@ -132,13 +218,15 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             return true;
         },
         .destroyBuffer = +[](VkDevice device, VkBuffer buffer) {
-            const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
+            if (!IsMockHandle(device) && ReleasesUndefinedImportHandle(buffer)) return true;
+            const auto mock = ObservedDeviceOf<Proc, HostVisibleTypes>(device);
             if (mock.proc == nullptr) return false;
             CachedMockFunction<PFN_vkDestroyBuffer>(mock.proc, device, "vkDestroyBuffer")(device, buffer, nullptr);
             return true;
         },
         .freeMemory = +[](VkDevice device, VkDeviceMemory memory) {
-            const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
+            if (!IsMockHandle(device) && ReleasesUndefinedImportHandle(memory)) return true;
+            const auto mock = ObservedDeviceOf<Proc, HostVisibleTypes>(device);
             if (mock.proc == nullptr) return false;
             CachedMockFunction<PFN_vkFreeMemory>(mock.proc, device, "vkFreeMemory")(device, memory, nullptr);
             return true;

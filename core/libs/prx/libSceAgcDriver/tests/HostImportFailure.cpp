@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
+#include "MetalBufferDouble.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -12,12 +13,13 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 namespace {
 
 using namespace AgcDriver::Graphics;
 
-enum class Step { None, Create, Allocate, Bind };
+enum class Step { None, Create, Allocate, Bind, Import };
 
 struct Probe {
     PFN_vkGetDeviceProcAddr backend = nullptr;
@@ -118,7 +120,12 @@ private:
 
 void AgcDriver::Tests::RunHostImportFailureTests(const Graphics::Context& original, bool native) {
     unsigned failures = 0;
-    for (const auto step : {Step::Create, Step::Allocate, Step::Bind}) {
+#ifdef __APPLE__
+    const auto steps = native ? std::vector<Step>{Step::Import} : std::vector<Step>{Step::Create, Step::Allocate, Step::Bind};
+#else
+    const auto steps = std::vector<Step>{Step::Create, Step::Allocate, Step::Bind};
+#endif
+    for (const auto step : steps) {
         for (const auto result : {VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY}) {
             Heap heap;
             std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
@@ -129,6 +136,13 @@ void AgcDriver::Tests::RunHostImportFailureTests(const Graphics::Context& origin
             probe.result = result;
             auto context = original;
             context.deviceProc = DeviceProc;
+#ifdef __APPLE__
+            const MockDeviceProcScope importProcs(native ? nullptr : DeviceProc);
+            auto& injection = ImportFailures();
+            const auto injectedBefore = injection.injected.load();
+            const auto invalidBefore = injection.invalidReleases.load();
+            if (step == Step::Import) injection.next.store(result);
+#endif
             struct Cleanup {
                 VkDevice device;
                 ~Cleanup() { ClearHostImports(device); }
@@ -141,6 +155,11 @@ void AgcDriver::Tests::RunHostImportFailureTests(const Graphics::Context& origin
             } catch (const std::runtime_error&) {
                 threw = true;
             }
+#ifdef __APPLE__
+            injection.next.store(VK_SUCCESS);
+            probe.injected += injection.injected.load() - injectedBefore;
+            probe.invalid += injection.invalidReleases.load() - invalidBefore;
+#endif
             const bool rejected = failed == nullptr && probe.injected == 1 && ExistingHostImportFor(context, heap.Address(), Bytes) == nullptr && HostImportLiveBytes() == 0;
             const bool released = probe.buffers.empty() && probe.memories.empty();
             const auto invalid = probe.invalid;

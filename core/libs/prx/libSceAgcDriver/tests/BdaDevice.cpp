@@ -2,6 +2,7 @@
 #include "BdaShader.hpp"
 #include "ColorTransferTests.hpp"
 #include "HostImportFailure.hpp"
+#include "MetalBufferDouble.hpp"
 #include <fstream>
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -219,6 +220,12 @@ private:
 };
 
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main(int argc, char** argv) {
     try {

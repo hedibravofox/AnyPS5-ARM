@@ -297,6 +297,38 @@ VkResult MakeBuffer(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bu
     return VK_SUCCESS;
 }
 
+VkResult ImportHostBuffer(VkDevice device, void* host, std::uint64_t bytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->importHostBuffer != nullptr) {
+        VkResult result = VK_SUCCESS;
+        if (hooks->importHostBuffer(device, host, bytes, usage, memoryType, made, result)) return result;
+    }
+    auto* owner = As<Device>(device);
+    const auto page = HostPageSize();
+    const auto pointer = reinterpret_cast<std::uintptr_t>(host);
+    if (memoryType >= owner->physical->memory.memoryTypeCount || (owner->physical->memory.memoryTypes[memoryType].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (bytes == 0 || pointer % page != 0 || bytes % page != 0) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    if (bytes > owner->metal.maxBufferLength) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    auto memory = std::make_unique<DeviceMemory>();
+    memory->size = bytes;
+    memory->type = memoryType;
+    memory->buffer = [owner->metal newBufferWithBytesNoCopy:host length:bytes options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked deallocator:nil];
+    if (memory->buffer == nil) return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    memory->imported = true;
+    memory->address = memory->buffer.gpuAddress;
+    memory->contents = static_cast<std::byte*>(memory->buffer.contents);
+    owner->MakeResident(memory->buffer);
+    auto buffer = std::make_unique<Buffer>();
+    buffer->size = bytes;
+    buffer->usage = usage;
+    buffer->memory = memory.get();
+    made.contents = memory->contents;
+    made.address = memory->address;
+    made.bytes = bytes;
+    made.memory = To<VkDeviceMemory>(memory.release());
+    made.buffer = To<VkBuffer>(buffer.release());
+    return VK_SUCCESS;
+}
+
 VkResult BindBuffer(VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bindBuffer != nullptr) {
         VkResult result = VK_SUCCESS;

@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "PortabilitySubset.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -17925,6 +17926,12 @@ void dataRunAccessTests(const Device& device, Recorder& recorder) {
     recorder.Sync();
     std::cout << "data run accesses checked\n";
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main(int argc, char** argv) {
 #ifdef __APPLE__

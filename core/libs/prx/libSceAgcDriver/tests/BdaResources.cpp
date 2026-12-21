@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "BdaTests.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BdaResources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -1256,6 +1257,9 @@ private:
 
     Context& context;
     PFN_vkGetDeviceProcAddr original;
+#ifdef __APPLE__
+    MockDeviceProcScope observed{Resolve};
+#endif
     inline static thread_local ImportAllocationProbe* active = nullptr;
 };
 

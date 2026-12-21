@@ -21,6 +21,7 @@ struct MadeBuffer {
 };
 
 VkResult MakeBuffer(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made);
+VkResult ImportHostBuffer(VkDevice device, void* host, std::uint64_t bytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made);
 VkResult BindBuffer(VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer);
 void DestroyBuffer(VkDevice device, VkBuffer buffer);
 void FreeMemory(VkDevice device, VkDeviceMemory memory);

@@ -217,6 +217,13 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             if (result != VK_SUCCESS) CachedMockFunction<PFN_vkDestroyBuffer>(mock.proc, device, "vkDestroyBuffer")(device, buffer, nullptr);
             return true;
         },
+        .bufferAddress = +[](VkDevice device, VkBuffer buffer, VkDeviceAddress& address) {
+            const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
+            if (mock.proc == nullptr) return false;
+            const VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
+            address = CachedMockFunction<PFN_vkGetBufferDeviceAddressKHR>(mock.proc, device, "vkGetBufferDeviceAddressKHR")(device, &info);
+            return true;
+        },
         .destroyBuffer = +[](VkDevice device, VkBuffer buffer) {
             if (!IsMockHandle(device) && ReleasesUndefinedImportHandle(buffer)) return true;
             const auto mock = ObservedDeviceOf<Proc, HostVisibleTypes>(device);
@@ -229,6 +236,12 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             const auto mock = ObservedDeviceOf<Proc, HostVisibleTypes>(device);
             if (mock.proc == nullptr) return false;
             CachedMockFunction<PFN_vkFreeMemory>(mock.proc, device, "vkFreeMemory")(device, memory, nullptr);
+            return true;
+        },
+        .memoryBarrier = +[](VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
+            if (!IsMockHandle(commands)) return false;
+            const VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, sourceAccess, destinationAccess};
+            MockCommand<PFN_vkCmdPipelineBarrier>(Proc, "vkCmdPipelineBarrier")(commands, sourceStages, destinationStages, 0, 1, &barrier, 0, nullptr, 0, nullptr);
             return true;
         },
         .copyBuffer = +[](VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {

@@ -2398,6 +2398,11 @@ VkResult SettleQueue(Queue& queue) {
 }
 
 
+void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->memoryBarrier != nullptr && hooks->memoryBarrier(commands, sourceStages, destinationStages, sourceAccess, destinationAccess)) return;
+    Barrier(commands);
+}
+
 void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyBuffer != nullptr && hooks->copyBuffer(commands, source, destination, copies)) return;
     std::vector<std::tuple<id<MTLBuffer>, NSUInteger, id<MTLBuffer>, NSUInteger, NSUInteger>> located;

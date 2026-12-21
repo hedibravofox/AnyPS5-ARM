@@ -11,6 +11,27 @@
 
 namespace AgcDriver::Graphics {
 
+inline void PipelineBarrier(const Context& context, VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, std::span<const VkMemoryBarrier> memory, std::span<const VkBufferMemoryBarrier> buffers, bool byName = false) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    static_cast<void>(byName);
+    VkAccessFlags sourceAccess = 0;
+    VkAccessFlags destinationAccess = 0;
+    for (const auto& barrier : memory) {
+        sourceAccess |= barrier.srcAccessMask;
+        destinationAccess |= barrier.dstAccessMask;
+    }
+    for (const auto& barrier : buffers) {
+        sourceAccess |= barrier.srcAccessMask;
+        destinationAccess |= barrier.dstAccessMask;
+    }
+    Metal::MemoryBarrier(commands, sourceStages, destinationStages, sourceAccess, destinationAccess);
+#else
+    const auto barrier = byName ? context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier") : context.Resolved(&DeviceFunctions::cmdPipelineBarrier, "vkCmdPipelineBarrier");
+    barrier(commands, sourceStages, destinationStages, 0, static_cast<std::uint32_t>(memory.size()), memory.data(), static_cast<std::uint32_t>(buffers.size()), buffers.data(), 0, nullptr);
+#endif
+}
+
 inline void CopyBuffer(const Context& context, VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::uint32_t count, const VkBufferCopy* regions) {
 #ifdef __APPLE__
     static_cast<void>(context);

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include <chrono>
@@ -49,7 +50,7 @@ TextureDetiler::WordGroupProbeResult TextureDetiler::ProbeWordGroups(const Conte
         detiler.BeginBatch();
         detiler.Dispatch(batch.Handle(), TextureTileMode::kLinear, elementBytes, source.Handle(), 0, destination.Handle(), 0, layout);
         const VkMemoryBarrier toHost{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
-        context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(batch.Handle(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toHost, 0, nullptr, 0, nullptr);
+        PipelineBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, std::span<const VkMemoryBarrier>(&toHost, 1), {}, true);
         batch.SubmitAndWait();
         for (std::size_t index = 0; index < bytes; ++index) {
             if (destination.Bytes()[index] != expected(index)) ++result.mismatches;

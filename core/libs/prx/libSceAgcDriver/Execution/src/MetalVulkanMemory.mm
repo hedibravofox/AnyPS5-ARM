@@ -329,6 +329,15 @@ VkResult ImportHostBuffer(VkDevice device, void* host, std::uint64_t bytes, VkBu
     return VK_SUCCESS;
 }
 
+VkDeviceAddress BufferAddress(VkDevice device, VkBuffer buffer) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bufferAddress != nullptr) {
+        VkDeviceAddress address = 0;
+        if (hooks->bufferAddress(device, buffer, address)) return address;
+    }
+    const auto* owned = As<Buffer>(buffer);
+    return owned->memory == nullptr ? 0 : owned->memory->address + owned->offset;
+}
+
 VkResult BindBuffer(VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bindBuffer != nullptr) {
         VkResult result = VK_SUCCESS;

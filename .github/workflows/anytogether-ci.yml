@@ -25,6 +25,10 @@ env:
   GPU_TESTS: '^(agc_|video_out|guest_video)'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
   CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
+  # The libraries whose tests run natively in the arm64 job; there the tests ARM64_LIBRARY_EXCLUDED
+  # names are left out. The Rosetta job runs those and leaves out every other test of the libraries.
+  ARM64_LIBRARIES: core/libs/prx/libc core/libs/prx/libkernel core/libs/prx/libSceLibcInternal core/libs/prx/libwebrtc core/libs/prx/libpng16 core/libs/prx/libScePngDec core/libs/prx/libSceAudio3d core/libs/prx/libSceAudioPropagation core/libs/prx/libSceNKWebKitRequirements core/libs/prx/libcairo core/libs/prx/libSceNKWebKit
+  ARM64_LIBRARY_EXCLUDED: '^(exec_arguments|exec_sys_ve_arguments|exec_sys_vpe_arguments|guest_process_time.*|guest_pthread_start|guest_user_context.*|guest_signal_context|guest_signals|guest_signal_interrupt|guest_signal_handler_mask|guest_signal_sets|guest_underscore_jumps|guest_raise_exception_posix|guest_raise_exception|guest_jit_shared_memory|guest_kernel_app_archive_.*|guest_memory|guest_libc_internal_num_get_do_get|guest_libc_internal_scaled_pow|guest_libc_internal_logpoly|guest_libc_internal_scaled_hypot|guest_libc_internal_extended_precision|guest_fminf|guest_libc_internal_quad|guest_libc_internal_quadrant_trig|guest_libc_internal_float_digits|guest_libc_internal_log_gamma|guest_libc_internal_rint|guest_libc_internal_tgamma|guest_libc_internal_mtx|guest_libc_internal_exception_virtuals|guest_dinkum_thread_errors_throws|guest_dinkum_thread_errors_allocation_failure|guest_libc_internal_longjmp|guest_update_env|guest_update_env_pending_[0-5]_[0-2]|guest_set_env|guest_set_env_pending_[0-5]|guest_math|guest_math_exact|guest_dinkumware_float_bits|guest_dinkumware_internals|guest_lgamma_large|guest_lgamma_poles|guest_complex_trig_long|guest_sce_v2_float_constants|guest_sce_v2_log_gamma|guest_float_builtins|guest_formatting|guest_locale|guest_wide_strings|guest_wide_conversion|exception_compact_unwind|guest_bad_optional_access|guest_exception_pointer|guest_future_category|guest_libc_static_imports|guest_libcxx_exception_pointer|guest_libcxx_locale|guest_libcxx_sto|guest_libcxx_string_erase|guest_libcxx_system_error|guest_libcxx_to_string_float|guest_throw_bad_array_new_length|unwind_callback_abi_backtrace|unwind_callback_abi_forced_unwind|unwind_cursor|unwind_cursor_get_float_register|unwind_cursor_get_register|unwind_cursor_set_float_register|unwind_cursor_set_register|unwind_enclosing_function|guest_webrtc_crop_and_scale|guest_libpng16|nkwebkit_dovicodecparameters|nkwebkit_exceptiondata|nkwebkit_hevccodecparameters|nkwebkit_mediatime)$'
 
 jobs:
   # Named eligibility for upstream's ci-gate convention (tools/check_conventions.py, run by ctest):
@@ -179,8 +183,51 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           -DCMAKE_OSX_ARCHITECTURES=x86_64
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Leave out the tests the arm64 job runs
+        run: |
+          python3 - build "$ARM64_LIBRARY_EXCLUDED" $ARM64_LIBRARIES <<'EOF'
+          import os, re, subprocess, sys
+          build = os.path.realpath(sys.argv[1])
+          excluded = re.compile(sys.argv[2])
+          libraries = [os.path.join(build, library) + os.sep for library in sys.argv[3:]]
+          token = re.compile(r'"((?:[^"\\]|\\.)*)"|\[(=*)\[(.*?)\]\2\]')
+          moved, kept_outputs, moved_outputs = [], set(), set()
+          for root, _, files in os.walk(build):
+              if "CTestTestfile.cmake" not in files: continue
+              in_library = (root + os.sep).startswith(tuple(libraries))
+              for line in open(os.path.join(root, "CTestTestfile.cmake")):
+                  if not line.startswith("add_test("): continue
+                  values = [m.group(1) if m.group(1) is not None else m.group(3) for m in token.finditer(line)]
+                  if not values: continue
+                  outputs = {os.path.relpath(os.path.realpath(v), build) for v in values[1:] if os.path.realpath(v).startswith(build + os.sep)}
+                  if in_library and not excluded.search(values[0]):
+                      moved.append(values[0])
+                      moved_outputs |= outputs
+                  else:
+                      kept_outputs |= outputs
+          def query(targets):
+              found, current, reading = {}, None, False
+              for line in subprocess.run(["ninja", "-C", build, "-t", "query", *targets], capture_output=True, text=True, check=True).stdout.splitlines():
+                  if not line.startswith(" "): current = line.rstrip(":"); found[current] = []; reading = False
+                  elif line.startswith("  input:"): reading = True
+                  elif line.startswith("  outputs:"): reading = False
+                  elif reading and line.startswith("    "): found[current].append(line.strip())
+              return found
+          inputs, pending = [], ["all"]
+          while pending:
+              found = query(pending)
+              pending = []
+              for target in found.values():
+                  for name in target:
+                      (pending if name == "all" or name.endswith("/all") else inputs).append(name)
+          skipped = moved_outputs - kept_outputs
+          open(os.path.join(build, "arm64-moved.tests"), "w").write("".join(f"{name}\n" for name in sorted(moved)))
+          escape = lambda path: path.replace("$", "$$").replace(" ", "$ ").replace(":", "$:")
+          open(os.path.join(build, "rosetta.ninja"), "w").write("include build.ninja\nbuild rosetta: phony " + " ".join(escape(t) for t in inputs if t not in skipped) + "\n")
+          print(f"{len(moved)} tests run in the arm64 job instead; {len(skipped & set(inputs))} of their build outputs are not built here")
+          EOF
       - name: Build everything and the tests
-        run: cmake --build build
+        run: ninja -C build -f rosetta.ninja rosetta
       - name: Build the patched libraries
         run: cmake --build build --target libs
       # What the toolkit takes from the build must load on the launcher's oldest macOS (CMakeLists.txt).
@@ -210,10 +257,10 @@ jobs:
           python3 tools/select_tests.py select build test-graph.json changed.txt
           if [ -f build/select.tests ]; then echo "$(tr ',' '\n' < build/select.tests | grep -c .) tests selected"; fi
       - name: Run the tests
-        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel 3 --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel 3 --repeat until-pass:3 -E "$CTEST_EXCLUDE" --exclude-from-file "$PWD/build/arm64-moved.tests" --output-junit ctest.xml
       - name: Run the core set
         if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
-        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
+        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --exclude-from-file build/arm64-moved.tests --output-junit ctest-core.xml
       - name: Write main's test graph
         if: github.event_name != 'pull_request' && success()
         run: python3 tools/select_tests.py dump build test-graph.json
@@ -242,8 +289,6 @@ jobs:
       CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
       ARM64_TARGETS: relinker nid_patcher libkernel libSceLibcInternal libSceAgcDriver libwebrtc libpng16 libScePngDec libSceAudio3d libSceAudioPropagation libSceNKWebKitRequirements libcairo libSceNKWebKit write_watch_tests write_watch_backing_tests guest_cpu_state_tests host_arguments_tests libc
-      ARM64_LIBRARIES: core/libs/prx/libc core/libs/prx/libkernel core/libs/prx/libSceLibcInternal core/libs/prx/libwebrtc core/libs/prx/libpng16 core/libs/prx/libScePngDec core/libs/prx/libSceAudio3d core/libs/prx/libSceAudioPropagation core/libs/prx/libSceNKWebKitRequirements core/libs/prx/libcairo core/libs/prx/libSceNKWebKit
-      ARM64_LIBRARY_EXCLUDED: '^(exec_arguments|exec_sys_ve_arguments|exec_sys_vpe_arguments|guest_process_time.*|guest_pthread_start|guest_user_context.*|guest_signal_context|guest_signals|guest_signal_interrupt|guest_signal_handler_mask|guest_signal_sets|guest_underscore_jumps|guest_raise_exception_posix|guest_raise_exception|guest_jit_shared_memory|guest_kernel_app_archive_.*|guest_memory|guest_libc_internal_num_get_do_get|guest_libc_internal_scaled_pow|guest_libc_internal_logpoly|guest_libc_internal_scaled_hypot|guest_libc_internal_extended_precision|guest_fminf|guest_libc_internal_quad|guest_libc_internal_quadrant_trig|guest_libc_internal_float_digits|guest_libc_internal_log_gamma|guest_libc_internal_rint|guest_libc_internal_tgamma|guest_libc_internal_mtx|guest_libc_internal_exception_virtuals|guest_dinkum_thread_errors_throws|guest_dinkum_thread_errors_allocation_failure|guest_libc_internal_longjmp|guest_update_env|guest_update_env_pending_[0-5]_[0-2]|guest_set_env|guest_set_env_pending_[0-5]|guest_math|guest_math_exact|guest_dinkumware_float_bits|guest_dinkumware_internals|guest_lgamma_large|guest_lgamma_poles|guest_complex_trig_long|guest_sce_v2_float_constants|guest_sce_v2_log_gamma|guest_float_builtins|guest_formatting|guest_locale|guest_wide_strings|guest_wide_conversion|exception_compact_unwind|guest_bad_optional_access|guest_exception_pointer|guest_future_category|guest_libc_static_imports|guest_libcxx_exception_pointer|guest_libcxx_locale|guest_libcxx_sto|guest_libcxx_string_erase|guest_libcxx_system_error|guest_libcxx_to_string_float|guest_throw_bad_array_new_length|unwind_callback_abi_backtrace|unwind_callback_abi_forced_unwind|unwind_cursor|unwind_cursor_get_float_register|unwind_cursor_get_register|unwind_cursor_set_float_register|unwind_cursor_set_register|unwind_enclosing_function|guest_webrtc_crop_and_scale|guest_libpng16|nkwebkit_dovicodecparameters|nkwebkit_exceptiondata|nkwebkit_hevccodecparameters|nkwebkit_mediatime)$'
       ARM64_TESTS: '^(write_watch_.*|guest_cpu_state|host_arguments|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
     steps:
       - uses: actions/checkout@v7.0.1

@@ -20,12 +20,13 @@ all     public_headers(_compile_[0-9]+)?  Our local guest declarations not yet m
 # Timing tests: they measure wall-clock sleeps, which a shared runner cannot keep.
 all     precise_wait                    Spin/sleep deadline test; upstream's own release job leaves it out too.
 
-# macOS: x86-64 under Rosetta in a virtual machine, and no MoltenVK on the runner.
+# macOS: x86-64 under Rosetta in a virtual machine; GPU tests run on the runner's virtual Metal device.
 macos   macos_fixtures                  Its argv fixture ends in int3, which stays exiting in the kernel under Rosetta.
 macos   guest_kernel_fcntl              Flaky under parallel ctest on macOS.
 macos   guest_libc_internal_exception_virtuals  New upstream test: host code catches a guest-thrown std::future_error by type, which macOS's libc++ names NSt3__112future_errorE, a different class from the guest's St12future_error; matching the two names makes the host handler take a guest object as its own (_Unwind_Resume aborts). Needs a look.
 macos   guest_libcxx_exception_pointer  New upstream test (f56e21848f): host code catches, as int, an exception the guest runtime rethrows. On macOS the host catch runs libc++abi's personality, which takes the guest runtime's exception class (ANYPC++, Runtime.hpp) as foreign and matches only catch (...); on Linux and Windows the guest runtime is the host's. Fails on all three tries of the merge run 44859973962 ("did not rethrow its guest exception"). Needs a look.
-macos   agc_submit_progress(_no_timeline)?  Needs a Vulkan device; the runner has no MoltenVK (also fails on the developers' Macs).
+macos   agc_submit_progress(_no_timeline)?  Fails on the developers' Macs too; not yet run on the runner's Metal device.
+macos   agc_driver_(buffer_atomics_or_swap64|depth_expand_review|draw_cache_reuse_off|flat_apertures_[89]|global_atomics_lanes|image_atomics64|image_atomics_narrow|indirect_argument_snapshot|lds_atomic_lane_order|lds_beyond_device_limit|lds_lock_budget|lds_mask_waterfall|lds_mixed_width_atomics|pooled_buffer_range|prepared_shaders_(debug|indirect|uncached))  Can hang the GPU on Metal; never run on Macs until each is read against the Metal subset.
 macos   nkwebkit_wtfparkinglot          New upstream check (2ae79d8437): 20 ParkingLot parks of 2 ms must end within 200 ms. On the runner's macOS VM any 2 ms timed wait takes 5 to 20 ms: in diagnostic run 47694949496 the 20 parks took 278 ms, 20 plain std::condition_variable::wait_for(2 ms) 313 ms and std::condition_variable_any 248 ms, so no timed wait can meet the bound there.
 macos   guest_memory                    Known macOS failure: mprotect of guest memory is refused (deterministic since the eighth merge).
 macos   font_face_lifetime(_replace|_churn)?  The test finishes, then its process does not exit within the timeout under Rosetta on the runner.

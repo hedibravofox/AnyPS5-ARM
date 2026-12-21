@@ -14,9 +14,10 @@ _Static_assert(sizeof(Ucontext) == 0x500, "ucontext_t size");
 int setcontext(const Ucontext* context);
 [[gnu::returns_twice]] int swapcontext(Ucontext* saved, const Ucontext* next);
 void makecontext(Ucontext* context, void (*start)(void), int count, ...);
+int sigreturn(const Ucontext* context);
 void exit(int code);
 
-static Ucontext mainContext, first, second, loop;
+static Ucontext mainContext, first, second, loop, returning, rejected;
 static _Alignas(16) unsigned char firstStack[64 * 1024];
 static _Alignas(16) unsigned char secondStack[64 * 1024];
 static volatile int failed;
@@ -45,6 +46,26 @@ static void SecondEntry(u64 value) {
     failed |= 64;
 }
 
+static u64* Machine(Ucontext* context, unsigned offset) {
+    return (u64*)(context->machine + offset);
+}
+
+static void ReturnThroughSigreturn(void) {
+    volatile int rounds = 0;
+    volatile int value = getcontext(&returning);
+    rounds = rounds + 1;
+    if (rounds == 1) {
+        if (value != 0) failed |= 1024;
+        rejected = returning;
+        *Machine(&rejected, 0xf0) ^= 0x2;
+        if (sigreturn(&rejected) != -1) failed |= 2048;
+        *Machine(&returning, 0x78) = 7;
+        sigreturn(&returning);
+        failed |= 4096;
+    }
+    if (rounds != 2 || value != 7) failed |= 8192;
+}
+
 void _start(void* block) {
     (void)block;
     volatile int count = 0;
@@ -66,5 +87,6 @@ void _start(void* block) {
     if (swapcontext(&mainContext, &first) != 0) failed |= 128;
     if (trail != 123) failed |= 256;
     if (before != 77) failed |= 512;
+    ReturnThroughSigreturn();
     exit(failed);
 }

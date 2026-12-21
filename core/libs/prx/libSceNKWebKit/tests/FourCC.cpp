@@ -8,6 +8,12 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::WebCoreAbi::OptionalFourCC;
 using NKWebKit::WtfAbi::String;
@@ -63,15 +69,15 @@ static bool Rejected(const String* string) {
 }
 
 static unsigned char* MapGuardedPage() {
-    void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
-    Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
+    Require(mprotect(pages + PageSize(), PageSize(), PROT_NONE) == 0);
     return pages;
 }
 
 static void UnmapGuardedPage(unsigned char* pages) {
-    Require(munmap(pages, 8192) == 0);
+    Require(munmap(pages, 2 * PageSize()) == 0);
 }
 
 static void TestGuestPointers() {
@@ -88,15 +94,15 @@ static void TestGuestPointers() {
     Require(Rejected(&string));
 
     unsigned char* pages = MapGuardedPage();
-    std::memcpy(pages + 4096 - 4, "mp4a", 4);
-    impl.data = pages + 4096 - 4;
+    std::memcpy(pages + PageSize() - 4, "mp4a", 4);
+    impl.data = pages + PageSize() - 4;
     impl.hashAndFlags = 4;
     Check(string, true, 0x6d703461);
     impl.hashAndFlags = 0;
     Require(Rejected(&string));
     const char16_t wide[] = u"mp4a";
-    std::memcpy(pages + 4096 - 8, wide, 8);
-    impl.data = pages + 4096 - 8;
+    std::memcpy(pages + PageSize() - 8, wide, 8);
+    impl.data = pages + PageSize() - 8;
     Check(string, true, 0x6d703461);
     UnmapGuardedPage(pages);
     string.impl = nullptr;

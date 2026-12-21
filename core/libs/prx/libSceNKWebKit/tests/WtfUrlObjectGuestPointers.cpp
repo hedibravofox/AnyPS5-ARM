@@ -8,6 +8,12 @@
 #include <stdexcept>
 #include <string_view>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::WtfAbi::String;
 using NKWebKit::WtfAbi::StringView;
@@ -32,17 +38,17 @@ static bool Throws(Function function) {
 }
 
 static unsigned char* MapPages() {
-    void* pages = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* pages = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
     return static_cast<unsigned char*>(pages);
 }
 
 static void Protect(unsigned char* page, bool readable) {
-    Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
+    Require(mprotect(page, PageSize(), readable ? PROT_READ : PROT_NONE) == 0);
 }
 
 static void UnmapPages(unsigned char* pages) {
-    Require(munmap(pages, 8192) == 0);
+    Require(munmap(pages, 2 * PageSize()) == 0);
 }
 
 static String Make(std::string_view text) {
@@ -91,9 +97,9 @@ int main() {
     Require(Throws([&] { return truncated(unreadable); }));
 
     unsigned char* pages = MapPages();
-    Protect(pages + 4096, false);
-    Require(Throws([&] { return truncated(reinterpret_cast<const URL*>(pages + 4096 - 16)); }));
-    Require(Throws([&] { removeCredentials(reinterpret_cast<URL*>(pages + 4096 - 16)); return 0; }));
+    Protect(pages + PageSize(), false);
+    Require(Throws([&] { return truncated(reinterpret_cast<const URL*>(pages + PageSize() - 16)); }));
+    Require(Throws([&] { removeCredentials(reinterpret_cast<URL*>(pages + PageSize() - 16)); return 0; }));
 
     std::memcpy(pages, &parsed, sizeof(parsed));
     Protect(pages, true);
@@ -113,7 +119,7 @@ int main() {
     Require(Same(fromGuest, parsed));
 
     unsigned char* writablePages = MapPages();
-    auto* writable = reinterpret_cast<URL*>(writablePages + 4096 - sizeof(URL));
+    auto* writable = reinterpret_cast<URL*>(writablePages + PageSize() - sizeof(URL));
     construct(writable, &none, &input, nullptr);
     URL hostCopy{};
     construct(&hostCopy, &none, &input, nullptr);

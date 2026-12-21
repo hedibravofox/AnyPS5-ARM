@@ -11,4 +11,10 @@
 #define APS5_ASM_FUNCTION_END(name) ".size " name ", .-" name "\n"
 #endif
 
+#if defined(__aarch64__)
+#define APS5_ASM_TAIL_CALL(name) "b " APS5_ASM_SYMBOL(name) "\n"
+#else
+#define APS5_ASM_TAIL_CALL(name) "jmp " APS5_ASM_SYMBOL(name) "\n"
+#endif
+
 #endif

@@ -9,6 +9,7 @@
 #include <string>
 
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include "../src/WtfTextAbi.hpp"
 
@@ -54,7 +55,7 @@ public:
 
     std::uint8_t* readableEnd() { return memory + pageSize; }
 
-    static constexpr std::size_t pageSize = 4096;
+    const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
 
 private:
     std::uint8_t* memory;

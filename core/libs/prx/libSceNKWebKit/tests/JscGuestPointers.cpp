@@ -12,6 +12,11 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::InspectorAbi::ScriptCallFrame;
 using NKWebKit::InspectorAbi::ScriptCallStack;
@@ -39,17 +44,17 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static unsigned char* MapPages(std::size_t count) {
-    void* page = mmap(nullptr, 4096 * count, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* page = mmap(nullptr, PageSize() * count, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
     return static_cast<unsigned char*>(page);
 }
 
 static void Protect(void* page, bool readable) {
-    Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
+    Require(mprotect(page, PageSize(), readable ? PROT_READ : PROT_NONE) == 0);
 }
 
 static void UnmapPages(void* page, std::size_t count) {
-    Require(munmap(page, 4096 * count) == 0);
+    Require(munmap(page, PageSize() * count) == 0);
 }
 
 static bool ToExponential(const DoubleToStringConverter* converter, double value, int digits, DoubleConversionStringBuilder* builder) {
@@ -63,8 +68,8 @@ static void TestDoubleToStringConverter() {
     auto* unreadableBuilder = reinterpret_cast<DoubleConversionStringBuilder*>(0x10);
 
     unsigned char* pages = MapPages(3);
-    std::memset(pages, 0xcc, 4096 * 2);
-    Protect(pages + 4096 * 2, false);
+    std::memset(pages, 0xcc, PageSize() * 2);
+    Protect(pages + PageSize() * 2, false);
     char* text = reinterpret_cast<char*>(pages + 1024);
     auto* builder = reinterpret_cast<DoubleConversionStringBuilder*>(pages);
     *builder = DoubleConversionStringBuilder{{text, 64}, 2};
@@ -82,11 +87,11 @@ static void TestDoubleToStringConverter() {
     Require(FaultsAsNotImplemented([&] { return ToExponential(ecma, 1.0, 2, badBuffer); }, name));
     Require(badBuffer->position == 0);
 
-    char* symbols = reinterpret_cast<char*>(pages + 4096);
-    std::memcpy(symbols + 4096 - 4, "Inf", 4);
+    char* symbols = reinterpret_cast<char*>(pages + PageSize());
+    std::memcpy(symbols + PageSize() - 4, "Inf", 4);
     std::memset(symbols + 2048, 'x', 2048 - 4);
     DoubleToStringConverter converter = *ecma;
-    converter.infinitySymbol = symbols + 4096 - 4;
+    converter.infinitySymbol = symbols + PageSize() - 4;
     converter.nanSymbol = nullptr;
     *builder = DoubleConversionStringBuilder{{text, 64}, 0};
     Require(ToExponential(&converter, -std::numeric_limits<double>::infinity(), 2, builder));
@@ -95,7 +100,7 @@ static void TestDoubleToStringConverter() {
     converter.infinitySymbol = reinterpret_cast<const char*>(0x10);
     Require(FaultsAsNotImplemented([&] { return ToExponential(&converter, std::numeric_limits<double>::infinity(), 2, builder); }, name));
     converter.infinitySymbol = symbols + 2048;
-    std::memset(symbols + 4096 - 4, 'x', 4);
+    std::memset(symbols + PageSize() - 4, 'x', 4);
     bool overflowed = false;
     try {
         ToExponential(&converter, std::numeric_limits<double>::infinity(), 2, builder);
@@ -103,7 +108,7 @@ static void TestDoubleToStringConverter() {
         overflowed = true;
     }
     Require(overflowed && builder->position == 4);
-    converter.infinitySymbol = symbols + 4096 - 3;
+    converter.infinitySymbol = symbols + PageSize() - 3;
     for (int negative = 0; negative < 2; ++negative) {
         *builder = DoubleConversionStringBuilder{{text, 64}, 62 - negative};
         overflowed = false;
@@ -114,12 +119,12 @@ static void TestDoubleToStringConverter() {
         }
         Require(overflowed && builder->position == 62 - negative);
     }
-    std::memcpy(symbols + 4096 - 2, "I", 2);
+    std::memcpy(symbols + PageSize() - 2, "I", 2);
     *builder = DoubleConversionStringBuilder{{text, 64}, 60};
     Require(ToExponential(&converter, -std::numeric_limits<double>::infinity(), 2, builder));
     Require(builder->position == 63 && std::memcmp(text + 60, "-xI", 3) == 0);
-    std::memset(symbols + 4096 - 2, 'x', 2);
-    converter.infinitySymbol = symbols + 4096 - 2;
+    std::memset(symbols + PageSize() - 2, 'x', 2);
+    converter.infinitySymbol = symbols + PageSize() - 2;
     *builder = DoubleConversionStringBuilder{{text, 64}, 61};
     overflowed = false;
     try {
@@ -128,8 +133,8 @@ static void TestDoubleToStringConverter() {
         overflowed = true;
     }
     Require(overflowed && builder->position == 61 && std::memcmp(text + 60, "-xI", 3) == 0);
-    std::memcpy(symbols + 4096 - 4, "xyz", 4);
-    converter.infinitySymbol = symbols + 4096 - 4;
+    std::memcpy(symbols + PageSize() - 4, "xyz", 4);
+    converter.infinitySymbol = symbols + PageSize() - 4;
     *builder = DoubleConversionStringBuilder{{text, 64}, 60};
     overflowed = false;
     try {
@@ -152,7 +157,7 @@ static void TestDoubleToStringConverter() {
         Require(overflowed && builder->position == std::numeric_limits<int>::max());
     }
 
-    char* writableText = reinterpret_cast<char*>(pages + 4096);
+    char* writableText = reinterpret_cast<char*>(pages + PageSize());
     std::memset(writableText, 0xcc, 64);
     auto* readOnlyBuilder = reinterpret_cast<DoubleConversionStringBuilder*>(pages + 512);
     *readOnlyBuilder = DoubleConversionStringBuilder{{writableText, 64}, 0};
@@ -183,9 +188,9 @@ static void TestScriptCallFrame() {
 
     auto* unreadable = reinterpret_cast<ScriptCallFrame*>(0x10);
     unsigned char* pages = MapPages(2);
-    std::memset(pages, 0xcc, 4096 * 2);
-    auto* readOnly = reinterpret_cast<ScriptCallFrame*>(pages + 4096);
-    Protect(pages + 4096, true);
+    std::memset(pages, 0xcc, PageSize() * 2);
+    auto* readOnly = reinterpret_cast<ScriptCallFrame*>(pages + PageSize());
+    Protect(pages + PageSize(), true);
 
     ScriptCallFrame* writable = reinterpret_cast<ScriptCallFrame*>(pages);
     Require(FaultsAsNotImplemented([&] { _ZN9Inspector15ScriptCallFrameC1ERKS0_(writable, unreadable); return 0; }, name1));
@@ -195,7 +200,7 @@ static void TestScriptCallFrame() {
     _ZN9Inspector15ScriptCallFrameC1ERKS0_(writable, &source);
     Require(writable->functionName.impl == &impl && writable->scriptName.impl == &impl && writable->preRedirectURL.impl == &impl);
     Require(writable->sourceID == 7 && writable->lineNumber == 8 && writable->column == 9 && impl.refCount == refCount + 6);
-    for (std::size_t index = offsetof(ScriptCallFrame, column) + sizeof(unsigned); index < 4096; ++index)
+    for (std::size_t index = offsetof(ScriptCallFrame, column) + sizeof(unsigned); index < PageSize(); ++index)
         Require(pages[index] == 0xcc);
     _ZN9Inspector15ScriptCallFrameD1Ev(writable);
     Require(impl.refCount == refCount);
@@ -207,13 +212,13 @@ static void TestScriptCallStack() {
     const char* name = "_ZNK9Inspector15ScriptCallStack7isEqualEPS0_";
     auto* unreadable = reinterpret_cast<ScriptCallStack*>(0x10);
     unsigned char* pages = MapPages(4);
-    std::memset(pages, 0, 4096 * 4);
+    std::memset(pages, 0, PageSize() * 4);
     auto* first = reinterpret_cast<ScriptCallStack*>(pages);
     auto* second = reinterpret_cast<ScriptCallStack*>(pages + 64);
     _ZN9Inspector15ScriptCallStackC1Ev(first);
     _ZN9Inspector15ScriptCallStackC1Ev(second);
-    auto* firstFrames = reinterpret_cast<ScriptCallFrame*>(pages + 4096);
-    auto* secondFrames = reinterpret_cast<ScriptCallFrame*>(pages + 4096 * 2);
+    auto* firstFrames = reinterpret_cast<ScriptCallFrame*>(pages + PageSize());
+    auto* secondFrames = reinterpret_cast<ScriptCallFrame*>(pages + PageSize() * 2);
     for (unsigned index = 0; index < 4; ++index) {
         firstFrames[index].lineNumber = index;
         secondFrames[index].lineNumber = index;
@@ -232,7 +237,7 @@ static void TestScriptCallStack() {
     Require(FaultsAsNotImplemented([&] { return _ZNK9Inspector15ScriptCallStack7isEqualEPS0_(first, second); }, name));
 
     constexpr unsigned oversized = std::numeric_limits<unsigned>::max();
-    Protect(pages + 4096 * 3, false);
+    Protect(pages + PageSize() * 3, false);
     first->frames = {firstFrames, oversized, oversized};
     second->frames = {secondFrames, oversized, oversized};
     for (unsigned index = 0; index < 4; ++index)
@@ -271,9 +276,9 @@ static void TestJscContext() {
     Require(group != nullptr && ctx != nullptr);
 
     unsigned char* pages = MapPages(2);
-    std::memset(pages, 0, 4096);
-    Protect(pages + 4096, false);
-    char* tail = reinterpret_cast<char*>(pages + 4096 - 3);
+    std::memset(pages, 0, PageSize());
+    Protect(pages + PageSize(), false);
+    char* tail = reinterpret_cast<char*>(pages + PageSize() - 3);
     std::memcpy(tail, "1+1", 3);
     auto script = JSScriptCreateReferencingImmortalASCIIText(group, nullptr, 1, tail, 3, nullptr, nullptr);
     Require(script != nullptr);

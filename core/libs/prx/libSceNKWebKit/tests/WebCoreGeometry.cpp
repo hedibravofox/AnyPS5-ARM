@@ -16,7 +16,6 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include <emmintrin.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -990,13 +989,13 @@ static WebCore::TransformationMatrix ReferencePerspective(const WebCore::Transfo
     };
     WebCore::TransformationMatrix result;
     for (unsigned row = 0; row < 4; ++row) {
-        for (unsigned column = 0; column < 4; column += 2) {
-            auto value = _mm_mul_pd(_mm_loadu_pd(&input.m_matrix[0][column]), _mm_set1_pd(transform[row * 4]));
+        for (unsigned column = 0; column < 4; ++column) {
+            double value = input.m_matrix[0][column] * transform[row * 4];
             for (unsigned term = 1; term < 4; ++term) {
-                value = _mm_add_pd(value, _mm_mul_pd(_mm_loadu_pd(&input.m_matrix[term][column]),
-                                                  _mm_set1_pd(transform[row * 4 + term])));
+                const double product = input.m_matrix[term][column] * transform[row * 4 + term];
+                value = value + product;
             }
-            _mm_storeu_pd(&result.m_matrix[row][column], value);
+            result.m_matrix[row][column] = value;
         }
     }
     return result;

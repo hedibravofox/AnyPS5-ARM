@@ -9,6 +9,12 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -29,7 +35,7 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static unsigned char* MapPages(std::size_t count) {
-    void* page = mmap(nullptr, 4096 * count, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* page = mmap(nullptr, PageSize() * count, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
     return static_cast<unsigned char*>(page);
 }
@@ -39,11 +45,11 @@ static unsigned char* MapPage() {
 }
 
 static void ProtectReadOnly(void* page) {
-    Require(mprotect(page, 4096, PROT_READ) == 0);
+    Require(mprotect(page, PageSize(), PROT_READ) == 0);
 }
 
 static void UnmapPages(void* page, std::size_t count) {
-    Require(munmap(page, 4096 * count) == 0);
+    Require(munmap(page, PageSize() * count) == 0);
 }
 
 static void UnmapPage(void* page) {
@@ -100,12 +106,12 @@ int main() {
     Require(std::memcmp(inPlaceBytes, static_cast<const void*>(inPlace), sizeof(inPlaceBytes)) == 0);
 
     unsigned char* splitPages = MapPages(2);
-    std::memset(splitPages, 0x3c, 8192);
-    auto* splitBuffer = reinterpret_cast<WebCore::PlatformTimeRanges::Range*>(splitPages + 4096 - sizeof(WebCore::PlatformTimeRanges::Range));
+    std::memset(splitPages, 0x3c, 2 * PageSize());
+    auto* splitBuffer = reinterpret_cast<WebCore::PlatformTimeRanges::Range*>(splitPages + PageSize() - sizeof(WebCore::PlatformTimeRanges::Range));
     splitBuffer[0] = WebCore::PlatformTimeRanges::Range{Seconds(10), Seconds(20)};
     static unsigned char splitBytes[8192];
     std::memcpy(splitBytes, splitPages, sizeof(splitBytes));
-    ProtectReadOnly(splitPages + 4096);
+    ProtectReadOnly(splitPages + PageSize());
     WebCore::PlatformTimeRanges split;
     split.m_ranges = VectorRange{splitBuffer, 4, 1};
     Require(FaultsAsNotImplemented([&] { _ZN7WebCore18PlatformTimeRanges3addERKN3WTF9MediaTimeES4_(&split, zero, five); return 0; }, add));
@@ -187,7 +193,7 @@ int main() {
 
     unsigned char* rangePage = MapPage();
     auto* pageRanges = reinterpret_cast<WebCore::PlatformTimeRanges::Range*>(rangePage);
-    for (std::size_t index = 0; index < 4096 / sizeof(WebCore::PlatformTimeRanges::Range); ++index)
+    for (std::size_t index = 0; index < PageSize() / sizeof(WebCore::PlatformTimeRanges::Range); ++index)
         pageRanges[index] = WebCore::PlatformTimeRanges::Range{Seconds(static_cast<std::int64_t>(index) * 2), Seconds(static_cast<std::int64_t>(index) * 2 + 1)};
     constexpr unsigned oversizedCount = std::numeric_limits<unsigned>::max();
     WebCore::PlatformTimeRanges oversized;
@@ -210,7 +216,7 @@ int main() {
     Require(unchanged());
 
     unsigned char* writablePage = MapPage();
-    std::memset(writablePage, 0xcc, 4096);
+    std::memset(writablePage, 0xcc, PageSize());
     auto* writable = reinterpret_cast<WebCore::PlatformTimeRanges*>(writablePage);
     _ZN7WebCore18PlatformTimeRangesC1Ev(writable);
     Require(!writable->m_ranges.m_buffer && !writable->m_ranges.m_capacity && !writable->m_ranges.m_size);
@@ -253,7 +259,7 @@ int main() {
     Require(writableTimeRanges->m_refCount == 1 && _ZNK7WebCore10TimeRanges6lengthEv(writableTimeRanges) == 1);
     Require(_ZNK7WebCore10TimeRanges7nearestEd(writableTimeRanges, 3.0) == 2.0);
     _ZN7WebCore18PlatformTimeRangesD1Ev(&writableTimeRanges->m_ranges);
-    for (std::size_t index = 160; index < 4096; ++index)
+    for (std::size_t index = 160; index < PageSize(); ++index)
         Require(writablePage[index] == 0xcc);
 
     _ZN7WebCore18PlatformTimeRangesD1Ev(writable);

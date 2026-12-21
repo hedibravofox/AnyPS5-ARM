@@ -9,6 +9,12 @@
 #include <stdexcept>
 #include <string_view>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::WtfAbi::String;
 
@@ -31,17 +37,17 @@ static bool Throws(Function function) {
 }
 
 static unsigned char* MapPages() {
-    void* pages = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* pages = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
     return static_cast<unsigned char*>(pages);
 }
 
 static void Protect(unsigned char* page, bool readable) {
-    Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
+    Require(mprotect(page, PageSize(), readable ? PROT_READ : PROT_NONE) == 0);
 }
 
 static void UnmapPages(unsigned char* pages) {
-    Require(munmap(pages, 8192) == 0);
+    Require(munmap(pages, 2 * PageSize()) == 0);
 }
 
 static String Make(std::string_view text) {
@@ -72,8 +78,8 @@ int main() {
     Require(Throws([&] { return simplify(unreadable, Whitespace); }));
 
     unsigned char* pages = MapPages();
-    Protect(pages + 4096, false);
-    const auto* crossing = reinterpret_cast<const String*>(pages + 4096 - 4);
+    Protect(pages + PageSize(), false);
+    const auto* crossing = reinterpret_cast<const String*>(pages + PageSize() - 4);
     Require(Throws([&] { return suffix(crossing); }));
     Require(Throws([&] { return top(crossing); }));
     Require(Throws([&] { return simplify(crossing, Whitespace); }));

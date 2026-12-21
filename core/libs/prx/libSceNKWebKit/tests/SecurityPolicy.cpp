@@ -11,6 +11,12 @@
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 namespace {
 
@@ -99,15 +105,15 @@ bool Rejected(const String* referrer) {
 }
 
 unsigned char* MapGuardedPage() {
-    void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED, __LINE__);
     auto* pages = static_cast<unsigned char*>(mapped);
-    Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0, __LINE__);
+    Require(mprotect(pages + PageSize(), PageSize(), PROT_NONE) == 0, __LINE__);
     return pages;
 }
 
 void UnmapGuardedPage(unsigned char* pages) {
-    Require(munmap(pages, 8192) == 0, __LINE__);
+    Require(munmap(pages, 2 * PageSize()) == 0, __LINE__);
 }
 
 void TestGuestPointers() {
@@ -126,20 +132,20 @@ void TestGuestPointers() {
     Require(Rejected(&referrer), __LINE__);
 
     unsigned char* pages = MapGuardedPage();
-    std::memset(pages, ' ', 4096);
+    std::memset(pages, ' ', PageSize());
     impl.data = pages;
-    impl.length = 8192;
+    impl.length = 2 * PageSize();
     impl.hashAndFlags = 4;
     Require(Rejected(&referrer), __LINE__);
 
     const URL url{};
-    std::memcpy(pages + 4096 - 5, "http:", 5);
-    impl.data = pages + 4096 - 5;
+    std::memcpy(pages + PageSize() - 5, "http:", 5);
+    impl.data = pages + PageSize() - 5;
     impl.length = 100;
     Require(!_ZN7WebCore14SecurityPolicy18shouldHideReferrerERKN3WTF3URLERKNS1_6StringE(&url, &referrer), __LINE__);
     const char16_t wide[] = u"http:";
-    std::memcpy(pages + 4096 - 10, wide, 10);
-    impl.data = pages + 4096 - 10;
+    std::memcpy(pages + PageSize() - 10, wide, 10);
+    impl.data = pages + PageSize() - 10;
     impl.hashAndFlags = 0;
     Require(!_ZN7WebCore14SecurityPolicy18shouldHideReferrerERKN3WTF3URLERKNS1_6StringE(&url, &referrer), __LINE__);
     UnmapGuardedPage(pages);

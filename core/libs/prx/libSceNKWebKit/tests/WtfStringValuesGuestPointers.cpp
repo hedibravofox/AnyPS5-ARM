@@ -9,6 +9,12 @@
 #include <string>
 #include <utility>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::WtfAbi::SplitResult;
 using NKWebKit::WtfAbi::SplitResultIterator;
@@ -35,17 +41,17 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static unsigned char* MapPages(std::size_t pages) {
-    void* page = mmap(nullptr, pages * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* page = mmap(nullptr, pages * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(page != MAP_FAILED);
     return static_cast<unsigned char*>(page);
 }
 
 static void Protect(void* page, bool readable) {
-    Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
+    Require(mprotect(page, PageSize(), readable ? PROT_READ : PROT_NONE) == 0);
 }
 
 static void UnmapPages(void* page, std::size_t pages) {
-    Require(munmap(page, pages * 4096) == 0);
+    Require(munmap(page, pages * PageSize()) == 0);
 }
 
 static String Latin1(const char* text) {
@@ -77,8 +83,8 @@ static void TestReplace() {
     Require(untouched.impl == latin1.impl);
 
     unsigned char* pages = MapPages(2);
-    Protect(pages + 4096, false);
-    unsigned char* tail = pages + 4096 - 3;
+    Protect(pages + PageSize(), false);
+    unsigned char* tail = pages + PageSize() - 3;
     std::memcpy(tail, "<->", 3);
     Require(FaultsAsNotImplemented([&] { return _ZN3WTF10StringImpl7replaceEDsPKhj(latin1.impl, ',', tail, 0x10000000U); },
         "_ZN3WTF10StringImpl7replaceEDsPKhj"));
@@ -91,11 +97,11 @@ static void TestReplace() {
     Require(std::memcmp(wideReplaced.impl->data, expected, sizeof(expected)) == 0);
 
     unsigned char* chunked = MapPages(3);
-    std::memset(chunked, 'x', 3 * 4096);
-    String chunkedReplaced = _ZN3WTF10StringImpl7replaceEDsPKhj(latin1.impl, ',', chunked + 1, 3 * 4096 - 1);
-    Require(chunkedReplaced.impl && chunkedReplaced.impl->length == 3 + 2 * (3 * 4096 - 1));
+    std::memset(chunked, 'x', 3 * PageSize());
+    String chunkedReplaced = _ZN3WTF10StringImpl7replaceEDsPKhj(latin1.impl, ',', chunked + 1, 3 * PageSize() - 1);
+    Require(chunkedReplaced.impl && chunkedReplaced.impl->length == 3 + 2 * (3 * PageSize() - 1));
     const auto* replacedBytes = static_cast<const unsigned char*>(chunkedReplaced.impl->data);
-    Require(replacedBytes[0] == 'a' && replacedBytes[1] == 'x' && replacedBytes[3 * 4096] == 'b' && replacedBytes[chunkedReplaced.impl->length - 2] == 'x');
+    Require(replacedBytes[0] == 'a' && replacedBytes[1] == 'x' && replacedBytes[3 * PageSize()] == 'b' && replacedBytes[chunkedReplaced.impl->length - 2] == 'x');
     UnmapPages(chunked, 3);
     UnmapPages(pages, 2);
 }

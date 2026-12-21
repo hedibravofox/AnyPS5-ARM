@@ -10,6 +10,12 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -30,18 +36,18 @@ static bool FaultsAsNotImplemented(Function function, const char* name) {
 }
 
 static unsigned char* MapGuardedPage() {
-    void* pages = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* pages = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
-    Require(mprotect(static_cast<unsigned char*>(pages) + 4096, 4096, PROT_NONE) == 0);
+    Require(mprotect(static_cast<unsigned char*>(pages) + PageSize(), PageSize(), PROT_NONE) == 0);
     return static_cast<unsigned char*>(pages);
 }
 
 static void ProtectReadOnly(void* page) {
-    Require(mprotect(page, 4096, PROT_READ) == 0);
+    Require(mprotect(page, PageSize(), PROT_READ) == 0);
 }
 
 static void UnmapPages(void* pages) {
-    Require(munmap(pages, 8192) == 0);
+    Require(munmap(pages, 2 * PageSize()) == 0);
 }
 
 static std::uintptr_t g_expectedHostWriteAddress = 0;
@@ -108,18 +114,18 @@ static void TestTryMalloc() {
 static void TestFastStrDup() {
     unsigned char* page = MapGuardedPage();
     auto* text = reinterpret_cast<char*>(page);
-    std::memcpy(text + 4096 - 4, "abc", 4);
-    char* dup = _ZN3WTF10fastStrDupEPKc(text + 4096 - 4);
+    std::memcpy(text + PageSize() - 4, "abc", 4);
+    char* dup = _ZN3WTF10fastStrDupEPKc(text + PageSize() - 4);
     Require(std::strcmp(dup, "abc") == 0);
     _ZN3WTF8fastFreeEPv(dup);
 
-    std::memset(text + 4096 - 300, 'x', 299);
-    dup = _ZN3WTF10fastStrDupEPKc(text + 4096 - 300);
+    std::memset(text + PageSize() - 300, 'x', 299);
+    dup = _ZN3WTF10fastStrDupEPKc(text + PageSize() - 300);
     Require(std::strlen(dup) == 299 && std::string(dup) == std::string(299, 'x'));
     _ZN3WTF8fastFreeEPv(dup);
 
-    std::memset(text + 4096 - 300, 'x', 300);
-    Require(FaultsAsNotImplemented([&] { return _ZN3WTF10fastStrDupEPKc(text + 4096 - 300); }, "_ZN3WTF10fastStrDupEPKc"));
+    std::memset(text + PageSize() - 300, 'x', 300);
+    Require(FaultsAsNotImplemented([&] { return _ZN3WTF10fastStrDupEPKc(text + PageSize() - 300); }, "_ZN3WTF10fastStrDupEPKc"));
     Require(FaultsAsNotImplemented([&] { return _ZN3WTF10fastStrDupEPKc(reinterpret_cast<const char*>(0x10)); }, "_ZN3WTF10fastStrDupEPKc"));
     Require(_ZN3WTF10fastStrDupEPKc(nullptr) == nullptr);
     UnmapPages(page);

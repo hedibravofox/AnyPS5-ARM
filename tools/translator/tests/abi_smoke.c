@@ -24,5 +24,10 @@ void _start(void* block) {
     if (Crowded(1, 2, 3, 4, 5, 6, m, q, big, 7) != 21 + 9 + 2 + 10 + 6 + 7000) failed |= 64;
     struct Mixed mixed = MixedMake(base, 5);
     if (mixed.d != 3 || mixed.i != 15) failed |= 128;
-    exit(failed);
+    if (LongHalf(base * 3, 7) != 9.25L) failed |= 256;
+    struct Tagged tagged = {4, 2.5L};
+    if (TaggedValue(tagged, base) != 7.75L) failed |= 512;
+    long double _Complex doubled = LongTwice(1.5L + 0.25L * 1.0iL);
+    if (__real__ doubled != 3 || __imag__ doubled != 0.5L) failed |= 1024;
+    exit(failed & 255 ? failed & 255 : failed >> 8 ? 128 | (failed >> 8) : 0);
 }

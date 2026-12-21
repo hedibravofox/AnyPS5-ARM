@@ -11,6 +11,11 @@ struct Big {
     long a, b, c;
 };
 
+struct Tagged {
+    int tag;
+    long double value;
+};
+
 struct Rect {
     double x, y, w, h;
 };
@@ -23,3 +28,6 @@ struct Rect RectMake(double base);
 float _Complex Twice(float _Complex z);
 long Crowded(long a, long b, long c, long d, long e, long f, struct Mixed m, struct Quad q, struct Big g, long z);
 struct Mixed MixedMake(double d, int i);
+long double LongHalf(long double x, long n);
+long double TaggedValue(struct Tagged tagged, long double scale);
+long double _Complex LongTwice(long double _Complex z);

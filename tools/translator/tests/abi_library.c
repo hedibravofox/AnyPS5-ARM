@@ -34,3 +34,15 @@ struct Mixed MixedMake(double d, int i) {
     struct Mixed m = {d * 2, i * 3};
     return m;
 }
+
+long double LongHalf(long double x, long n) {
+    return x / 2 + n;
+}
+
+long double TaggedValue(struct Tagged tagged, long double scale) {
+    return tagged.value * scale + tagged.tag;
+}
+
+long double _Complex LongTwice(long double _Complex z) {
+    return z * 2;
+}

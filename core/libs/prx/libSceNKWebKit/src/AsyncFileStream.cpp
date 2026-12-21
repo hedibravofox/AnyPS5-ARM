@@ -370,7 +370,9 @@ struct GuestOperation {
     }
 
     GuestMainThreadWork operator()(FileStream& stream) {
-        return GuestMainThreadWork{callable->vtable->call(callable, &stream)};
+        GuestMainThreadWork work;
+        callable->vtable->call(&work.function, callable, &stream);
+        return work;
     }
 };
 

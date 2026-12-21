@@ -93,6 +93,7 @@ constexpr std::uint64_t StackGuard = 0x5a17c0de2b6e4d91ull;
 thread_local GuestState* threadState = nullptr;
 // The state of the guest call into the host that is running on this thread, for variadic exports.
 thread_local GuestState* bridgedState = nullptr;
+thread_local std::uint64_t hostCallBoundary = 0;
 
 struct sigaction previousBus {}, previousSegv {};
 // APS5_NATIVE_TRACE: report each redirected host call into guest code.
@@ -642,9 +643,14 @@ void aps5_call(GuestState* state, std::uint64_t target) {
     }
     struct Bridged {
         GuestState* outer;
-        ~Bridged() { bridgedState = outer; }
-    } bridged {bridgedState};
+        std::uint64_t outerBoundary;
+        ~Bridged() {
+            bridgedState = outer;
+            hostCallBoundary = outerBoundary;
+        }
+    } bridged {bridgedState, hostCallBoundary};
     bridgedState = state;
+    hostCallBoundary = reinterpret_cast<std::uint64_t>(__builtin_frame_address(0));
     if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);
     else aps5_host_bridge(state, target);
     if (callLog != nullptr) LogCall(state, target, callReturn, callArguments);
@@ -686,6 +692,10 @@ struct GuestUnwind {
 };
 
 constexpr unsigned DwarfRegisters[16] = {Rax, Rdx, Rcx, Rbx, Rsi, Rdi, Rbp, Rsp, R8, R9, R10, R11, R12, R13, R14, R15};
+
+std::uint64_t aps5_host_call_boundary() {
+    return hostCallBoundary;
+}
 
 bool aps5_guest_unwind_capture(std::uint64_t* registers) {
     const auto* state = bridgedState;

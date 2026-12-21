@@ -5,11 +5,16 @@
 #include "RdnaDecoder/RdnaDescriptorFormat.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RuntimeAbi.hpp"
+#include "BdaAbi.hpp"
+#include "PipelineSpecialization.hpp"
 #include "SpirvBackend/SpirvAnalysis.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cctype>
+#include <cstddef>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -17,6 +22,7 @@
 #include <set>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 
 namespace ShaderRecompiler {
 
@@ -235,6 +241,332 @@ std::string Spec(std::uint32_t id) {
     return "APS5_SPEC_" + Decimal(id);
 }
 
+std::string BdaPrelude(bool pages) {
+    using namespace BdaAbi;
+    const auto word = [](std::uint32_t value) { return Decimal(value) + "u"; };
+    std::string text = R"(
+struct aps5_bda {
+    device uint* table;
+    uint words;
+    device uint* fault;
+    uint stage;
+    uint pages;
+};
+
+device atomic_uint* aps5_word(device uint* words, uint index)
+{
+    return reinterpret_cast<device atomic_uint*>(words + index);
+}
+
+device atomic_uint* aps5_device_word(ulong address)
+{
+    return reinterpret_cast<device atomic_uint*>(address);
+}
+
+ulong aps5_u64(device const uint* words, uint index)
+{
+    return ulong(words[index]) | (ulong(words[index + 1u]) << 32u);
+}
+
+uint aps5_cas(device atomic_uint* pointer, uint expected, uint desired)
+{
+    uint observed = expected;
+    while (!atomic_compare_exchange_weak_explicit(pointer, &observed, desired, memory_order_relaxed, memory_order_relaxed)) {
+        if (observed != expected) return observed;
+        observed = expected;
+    }
+    return expected;
+}
+
+void aps5_bda_fault(aps5_bda b, uint reason, ulong address, uint bytes, uint pc)
+{
+    const uint previous = atomic_fetch_or_explicit(aps5_word(b.fault, CLAIM), reason != UNALIGNED ? 3u : 1u, memory_order_relaxed);
+    const bool won = (previous & 1u) == 0u;
+    const uint discard = DISCARD;
+    b.fault[won ? 1u : discard] = reason;
+    b.fault[won ? 2u : discard] = uint(address);
+    b.fault[won ? 3u : discard] = uint(address >> 32u);
+    b.fault[won ? 4u : discard] = bytes;
+    b.fault[won ? 5u : discard] = b.stage;
+    b.fault[won ? 6u : discard] = pc;
+    b.fault[won ? 0u : discard] = READY;
+}
+
+ulong aps5_store_page(aps5_bda b, ulong address, uint bytes, ulong result, uint permissions, bool writes)
+{
+    const ulong pool = aps5_u64(b.fault, POOL_WORD);
+    const ulong base = aps5_u64(b.fault, BASE_WORD);
+    const uint slots = b.fault[SLOTS_WORD];
+    const uint offset = uint(address & PAGE_MASK);
+    const bool fits = offset + bytes <= PAGE_BYTES;
+    uint found = NO_PAGE;
+    if (pool != 0ul && slots > 1u && fits && address >= base) {
+        const uint key = uint((address - base) >> PAGE_SHIFT) + 1u;
+        const uint hash = (key * 0x9e3779b1u) >> (32u - ctz(slots));
+        const uint comparator = writes ? 0u : key;
+        bool done = false;
+        for (uint probe = 0u; !done && probe < PAGE_PROBES; ++probe) {
+            const uint slot = (hash + probe) & (slots - 1u);
+            const uint previous = aps5_cas(aps5_device_word(pool + (ulong(slot) << 2u)), comparator, key);
+            const bool empty = previous == 0u;
+            const bool hit = previous == key || (writes && empty);
+            if (hit) found = slot;
+            done = hit || empty;
+        }
+    }
+    const bool hit = found != NO_PAGE;
+    if (writes && fits && !hit) atomic_store_explicit(aps5_word(b.fault, PAGE_OVERFLOW_WORD), 1u, memory_order_relaxed);
+    if (writes && hit && (permissions & MASKED) != 0u) {
+        const ulong first = ulong(slots) + ulong(found) * MASK_WORDS + ulong(offset >> 5u);
+        const ulong bits = ((1ul << ulong(bytes)) - 1ul) << ulong(offset & 31u);
+        atomic_fetch_or_explicit(aps5_device_word(pool + (first << 2u)), uint(bits), memory_order_relaxed);
+        const uint high = uint(bits >> 32u);
+        if (high != 0u) atomic_fetch_or_explicit(aps5_device_word(pool + ((first + 1ul) << 2u)), high, memory_order_relaxed);
+    }
+    const ulong page = pool + ((ulong(slots) * (1ul + MASK_WORDS) + ulong(found) * PAGE_WORDS) << 2u);
+    const ulong redirected = (hit && (permissions & SPILL) != 0u) ? page + ulong(offset) : result;
+    const bool failed = writes ? !hit : !fits;
+    return failed ? 0ul : redirected;
+}
+
+ulong aps5_bda_lookup(aps5_bda b, ulong address, uint bytes, uint pc, uint permission, bool record)
+{
+    uint reason = 0u;
+    ulong result = 0ul;
+    const ulong end = address + ulong(bytes);
+    if (b.words < 4u) {
+        reason = INVALID_TABLE;
+    } else {
+        const uint count = b.table[1];
+        const uint available = b.words - 4u;
+        if (b.table[0] != VERSION || b.table[2] != ENTRY_BYTES || b.table[3] != 0u || (available & 7u) != 0u || count != (available >> 3u)) {
+            reason = INVALID_TABLE;
+        } else if (bytes == 0u || end <= address) {
+            reason = OVERFLOW;
+        } else {
+            uint lower = 0u;
+            uint upper = count;
+            while (lower < upper) {
+                const uint middle = lower + ((upper - lower) >> 1u);
+                if (address < aps5_u64(b.table, 4u + middle * 8u)) upper = middle;
+                else lower = middle + 1u;
+            }
+            if (lower == 0u) {
+                reason = UNMAPPED;
+            } else {
+                const uint entry = 4u + (lower - 1u) * 8u;
+                const ulong begin = aps5_u64(b.table, entry);
+                const ulong finish = aps5_u64(b.table, entry + 2u);
+                const ulong base = aps5_u64(b.table, entry + 4u);
+                const uint permissions = b.table[entry + 6u];
+                result = base + (address - begin);
+                const ulong deviceEnd = result + ulong(bytes);
+                if (b.table[entry + 7u] != 0u || begin >= finish) reason = INVALID_TABLE;
+                else if (end > finish) reason = UNMAPPED;
+                else if ((permissions & permission) != permission) reason = PERMISSION;
+                else if (base == 0ul) reason = INVALID_TABLE;
+                else if (result < base || deviceEnd <= result) reason = OVERFLOW;
+                else if (PAGES) {
+                    const bool writes = (permission & WRITE) != 0u;
+                    if ((permissions & (writes ? (SPILL | MASKED) : SPILL)) != 0u) {
+                        result = b.pages != 0u ? aps5_store_page(b, address, bytes, result, permissions, writes) : 0ul;
+                        if (result == 0ul) reason = STORE_PAGES;
+                    }
+                }
+            }
+        }
+    }
+    if (reason == 0u) return result;
+    if (record) aps5_bda_fault(b, reason, address, bytes, pc);
+    return 0ul;
+}
+
+ulong aps5_bda_move(aps5_bda b, ulong address, ulong magnitude, bool subtract, uint pc, thread bool& stop)
+{
+    const ulong result = subtract ? address - magnitude : address + magnitude;
+    const bool overflow = subtract ? magnitude > address : result < address;
+    if (overflow) {
+        aps5_bda_fault(b, OVERFLOW, address, 0u, pc);
+        stop = true;
+    }
+    return result;
+}
+
+ulong aps5_bda_offset(aps5_bda b, ulong address, uint offset, uint pc, thread bool& stop)
+{
+    const bool negative = as_type<int>(offset) < 0;
+    return aps5_bda_move(b, address, ulong(negative ? 0u - offset : offset), negative, pc, stop);
+}
+
+void aps5_bda_overflow(aps5_bda b, ulong address, uint bytes, uint pc, thread bool& stop)
+{
+    if (address > 0xfffffffffffffffful - ulong(bytes)) {
+        aps5_bda_fault(b, OVERFLOW, address, bytes, pc);
+        stop = true;
+    }
+}
+
+uint aps5_bda_byte(aps5_bda b, ulong address, uint pc, bool ordered, thread bool& stop)
+{
+    const ulong physical = aps5_bda_lookup(b, address, 1u, pc, READ, true);
+    if (physical == 0ul) {
+        stop = true;
+        return 0u;
+    }
+    if (ordered) return uint(*reinterpret_cast<volatile device uchar*>(physical));
+    return uint(*reinterpret_cast<device uchar*>(physical));
+}
+
+uint aps5_bda_bytes(aps5_bda b, ulong address, uint count, uint pc, bool ordered, thread bool& stop)
+{
+    uint result = 0u;
+    for (uint byte = 0u; byte < count && !stop; ++byte) result |= aps5_bda_byte(b, address + ulong(byte), pc, ordered, stop) << (byte << 3u);
+    return result;
+}
+
+uint aps5_bda_dword(aps5_bda b, ulong address, uint pc, bool ordered, bool probe, thread bool& stop)
+{
+    aps5_bda_overflow(b, address, 4u, pc, stop);
+    if (stop) return 0u;
+    if (ordered && probe) {
+        const ulong physical = aps5_bda_lookup(b, address, 4u, pc, READ, false);
+        if (physical != 0ul && (physical & 3ul) == 0ul) return atomic_load_explicit(aps5_device_word(physical), memory_order_relaxed);
+    }
+    return aps5_bda_bytes(b, address, 4u, pc, ordered, stop);
+}
+
+uint4 aps5_bda_read(aps5_bda b, ulong address, uint offset, uint used, uint pc, bool ordered, bool probe, thread bool& stop)
+{
+    uint4 values = uint4(0u);
+    const uint first = ctz(used);
+    const uint last = 31u - clz(used);
+    const ulong firstAddress = aps5_bda_offset(b, address, offset + first * 4u, pc, stop);
+    if (stop) return values;
+    ulong physical = 0ul;
+    if (probe) physical = aps5_bda_lookup(b, firstAddress, (last + 1u) * 4u - first * 4u, pc, READ, false);
+    if (physical != 0ul && (physical & 3ul) == 0ul) {
+        for (uint dword = first; dword <= last; ++dword) {
+            if ((used & (1u << dword)) == 0u) continue;
+            const ulong at = physical + ulong(dword * 4u - first * 4u);
+            values[dword] = ordered ? atomic_load_explicit(aps5_device_word(at), memory_order_relaxed) : *reinterpret_cast<device uint*>(at);
+        }
+        return values;
+    }
+    for (uint dword = first; dword <= last && !stop; ++dword) {
+        if ((used & (1u << dword)) == 0u) continue;
+        const ulong at = dword == first ? firstAddress : aps5_bda_offset(b, address, offset + dword * 4u, pc, stop);
+        if (stop) break;
+        values[dword] = aps5_bda_dword(b, at, pc, ordered, probe, stop);
+    }
+    return values;
+}
+
+void aps5_bda_note(aps5_bda b, ulong address)
+{
+    const uint key = uint(address >> CHUNK_SHIFT) + 1u;
+    const uint bit = 1u << (uint(address >> WRITTEN_PAGE_SHIFT) & (CHUNK_PAGES - 1u));
+    const uint hash = (key * 0x9e3779b1u) >> HASH_SHIFT;
+    bool done = false;
+    for (uint probe = 0u; !done && probe < WRITTEN_PROBES; ++probe) {
+        const uint slot = (hash + probe) & (WRITTEN_SLOTS - 1u);
+        const uint keyWord = SLOTS_BASE + (slot << 1u);
+        const uint current = atomic_load_explicit(aps5_word(b.fault, keyWord), memory_order_relaxed);
+        done = current == key;
+        if (!done) {
+            const uint previous = aps5_cas(aps5_word(b.fault, keyWord), 0u, key);
+            const bool claimed = previous == 0u;
+            done = claimed || previous == key;
+            if (claimed) {
+                const uint index = atomic_fetch_add_explicit(aps5_word(b.fault, COUNT_WORD), 1u, memory_order_relaxed);
+                atomic_store_explicit(aps5_word(b.fault, LIST_WORD + index), slot, memory_order_relaxed);
+            }
+        }
+        if (done) {
+            const uint mask = atomic_load_explicit(aps5_word(b.fault, keyWord + 1u), memory_order_relaxed);
+            if ((mask & bit) == 0u) atomic_fetch_or_explicit(aps5_word(b.fault, keyWord + 1u), bit, memory_order_relaxed);
+        }
+    }
+    if (!done) atomic_store_explicit(aps5_word(b.fault, OVERFLOW_WORD), 1u, memory_order_relaxed);
+}
+
+void aps5_bda_store_at(aps5_bda b, ulong address, uint bytes, uint value, uint pc, bool ordered)
+{
+    const ulong physical = aps5_bda_lookup(b, address, bytes, pc, WRITE, true);
+    if (physical == 0ul) return;
+    if (bytes == 1u) {
+        if (ordered) *reinterpret_cast<volatile device uchar*>(physical) = uchar(value);
+        else *reinterpret_cast<device uchar*>(physical) = uchar(value);
+    } else {
+        if (ordered) *reinterpret_cast<volatile device uint*>(physical) = value;
+        else *reinterpret_cast<device uint*>(physical) = value;
+    }
+    aps5_bda_note(b, address);
+}
+
+void aps5_bda_store(aps5_bda b, ulong address, uint value, uint bytes, uint pc, bool ordered)
+{
+    if (bytes == 4u && (address & 3ul) == 0ul) {
+        aps5_bda_store_at(b, address, 4u, value, pc, ordered);
+        return;
+    }
+    for (uint byte = 0u; byte < bytes; ++byte) aps5_bda_store_at(b, address + ulong(byte), 1u, value >> (byte << 3u), pc, ordered);
+}
+)";
+    const std::pair<const char*, std::string> names[] = {
+        {"CLAIM", word(offsetof(Fault, claim) / 4u)},
+        {"DISCARD", word(offsetof(Fault, discard) / 4u)},
+        {"READY", word(static_cast<std::uint32_t>(FaultState::Ready))},
+        {"UNALIGNED", word(static_cast<std::uint32_t>(FaultReason::Unaligned))},
+        {"INVALID_TABLE", word(static_cast<std::uint32_t>(FaultReason::InvalidTable))},
+        {"OVERFLOW_WORD", word(WrittenOverflowWord)},
+        {"OVERFLOW", word(static_cast<std::uint32_t>(FaultReason::Overflow))},
+        {"UNMAPPED", word(static_cast<std::uint32_t>(FaultReason::Unmapped))},
+        {"PERMISSION", word(static_cast<std::uint32_t>(FaultReason::Permission))},
+        {"STORE_PAGES", word(static_cast<std::uint32_t>(FaultReason::StorePages))},
+        {"POOL_WORD", word(StorePagesWord)},
+        {"BASE_WORD", word(StorePageBaseWord)},
+        {"SLOTS_WORD", word(StorePageSlotsWord)},
+        {"PAGE_OVERFLOW_WORD", word(StorePageOverflowWord)},
+        {"PAGE_MASK", Decimal(StorePageBytes - 1u) + "ul"},
+        {"PAGE_BYTES", word(StorePageBytes)},
+        {"PAGE_SHIFT", word(StorePageShift)},
+        {"PAGE_PROBES", word(StorePageProbes)},
+        {"NO_PAGE", word(StorePageNone)},
+        {"MASK_WORDS", Decimal(StoreMaskWords) + "ul"},
+        {"PAGE_WORDS", Decimal(StorePageWords) + "ul"},
+        {"MASKED", word(Masked)},
+        {"SPILL", word(Spill)},
+        {"VERSION", word(Version)},
+        {"ENTRY_BYTES", word(sizeof(Range))},
+        {"PAGES", pages ? "true" : "false"},
+        {"WRITE", word(Write)},
+        {"READ", word(Read)},
+        {"CHUNK_SHIFT", word(WrittenChunkShift)},
+        {"WRITTEN_PAGE_SHIFT", word(WrittenPageShift)},
+        {"CHUNK_PAGES", word(WrittenChunkPages)},
+        {"HASH_SHIFT", word(32u - static_cast<std::uint32_t>(std::countr_zero(WrittenPageSlots)))},
+        {"WRITTEN_PROBES", word(WrittenPageProbes)},
+        {"WRITTEN_SLOTS", word(WrittenPageSlots)},
+        {"SLOTS_BASE", word(WrittenSlotsWord)},
+        {"COUNT_WORD", word(WrittenCountWord)},
+        {"LIST_WORD", word(WrittenListWord)},
+    };
+    for (const auto& [name, value] : names) {
+        const std::string key(name);
+        for (std::size_t at = 0; (at = text.find(key, at)) != std::string::npos;) {
+            const bool before = at == 0 || !(std::isalnum(static_cast<unsigned char>(text[at - 1])) || text[at - 1] == '_');
+            const bool after = at + key.size() >= text.size() || !(std::isalnum(static_cast<unsigned char>(text[at + key.size()])) || text[at + key.size()] == '_');
+            if (before && after) {
+                text.replace(at, key.size(), value);
+                at += value.size();
+            } else {
+                at += key.size();
+            }
+        }
+    }
+    return text;
+}
+
 std::string TypeName(IrType type) {
     switch (type) {
     case IrType::U1: return "bool";
@@ -268,10 +600,16 @@ public:
         result.workgroup = hostWorkgroup;
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
+        if (dma) result.source += BdaPrelude(program.Info().bdaWrites);
         result.source += Definitions();
         result.source += "kernel void main0(";
         result.source += Parameters();
         result.source += ")\n{\n";
+        if (dma) {
+            result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::FaultBuffer)) + "(0), " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
+            result.source += "    bool aps5_stop = false;\n";
+            if (masksWrites) result.source += "    bool aps5_faulted_h0 = false;\n    bool aps5_faulted_h1 = false;\n";
+        }
         for (const auto& declaration : declarations) {
             result.source += "    ";
             result.source += declaration;
@@ -292,6 +630,9 @@ private:
     std::vector<std::string> declarations;
     std::set<std::string> declared;
     std::uint32_t halves = 1;
+    bool dma = false;
+    bool masksWrites = false;
+    bool inContinue = false;
     std::uint32_t half = 0;
     std::unordered_set<const IrValue*> uniformValues;
     std::array<std::uint32_t, 3> hostWorkgroup{1, 1, 1};
@@ -324,7 +665,16 @@ private:
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
         ValidateProgram(program, true);
         if (target.registrationModules) throw MslNotYet("registration modules");
-        if (program.Info().usesDma || program.Info().usesFaultBuffer) throw MslNotYet("BDA access or fault buffer");
+        if (program.Info().usesFaultBuffer && !program.Info().usesDma) throw MslNotYet("fault buffer without BDA access");
+        if (program.Info().usesDma) {
+            if (!HasDescriptor(RuntimeAbi::Binding::BdaPagetable) || !HasDescriptor(RuntimeAbi::Binding::FaultBuffer)) throw std::runtime_error("MSL emitter: BDA access without a page table and a fault buffer");
+            if (target.bdaAbiVersion != BdaAbi::Version) throw std::runtime_error("MSL emitter: unsupported BDA ABI version");
+            dma = true;
+            UseBinding(RuntimeAbi::Binding::BdaPagetable, 0u);
+            UseBinding(RuntimeAbi::Binding::FaultBuffer, 0u);
+            if (program.Info().bdaWrites) dispatchSpecs.insert(PipelineSpecialization::StorePages);
+            masksWrites = halves == 2u || WaveOperations();
+        }
         if (program.Metadata().splitState) throw MslNotYet("split state");
         const auto* compute = inputInfo.compute;
         if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
@@ -355,6 +705,16 @@ private:
     std::string HalfName(const IrValue& value, std::uint32_t which) const {
         const auto base = "v" + Decimal(value.Id());
         return Shared(value) ? base : base + "_h" + Decimal(which);
+    }
+
+    bool HasDescriptor(RuntimeAbi::Binding kind) const {
+        const auto& descriptors = program.Metadata().bindings.descriptors;
+        return std::any_of(descriptors.begin(), descriptors.end(), [&](const auto& descriptor) { return descriptor.kind == kind; });
+    }
+
+    bool WaveOperations() const {
+        if (halves == 2u) return true;
+        return NeedsWholeWave();
     }
 
     bool NeedsWholeWave() const {
@@ -497,15 +857,23 @@ private:
         return "simd_any(" + predicate + ")";
     }
 
+    bool IsContinueTarget(std::uint32_t id) const {
+        for (const auto& info : program.Metadata().blockInfo) {
+            if (info.terminator.loopHeader && info.terminator.continueBlock == id) return true;
+        }
+        return false;
+    }
+
     void EmitBlockInstructions(std::size_t index) {
         if (!emittedBlocks.insert(index).second) throw MslNotYet("a block reached outside its construct");
+        inContinue = IsContinueTarget(program.Metadata().blockInfo[index].id);
         for (const IrValue* instruction : program.BlockOrder()[index]->Instructions()) {
             if (instruction->Opcode() == IrOpcode::Phi) continue;
             if (Shared(*instruction)) {
-                EmitInstruction(*instruction);
+                EmitGuarded(*instruction);
                 continue;
             }
-            for (half = 0; half < halves; ++half) EmitInstruction(*instruction);
+            for (half = 0; half < halves; ++half) EmitGuarded(*instruction);
             half = 0;
         }
     }
@@ -946,6 +1314,264 @@ private:
         Line("}");
     }
 
+    static bool BdaByteReads() {
+        static const bool forced = std::getenv("APS5_BDA_BYTE_READS") != nullptr;
+        return forced;
+    }
+
+    static bool AtomicBarrierDisabled() {
+        static const bool disabled = std::getenv("APS5_NO_ATOMIC_BARRIER") != nullptr;
+        return disabled;
+    }
+
+    std::string Faulted(std::uint32_t which) const {
+        return "aps5_faulted_h" + Decimal(which);
+    }
+
+    void StopCheckpoint() {
+        if (inContinue) {
+            Line("aps5_stop = false;");
+            return;
+        }
+        if (!masksWrites) Line("if (aps5_stop) return;");
+    }
+
+    void FoldStop(const IrValue& instruction) {
+        if (!dma || masksWrites == false || inContinue) return;
+        if (Shared(instruction) && halves == 2u) {
+            Line(Faulted(0u) + " = " + Faulted(0u) + " || aps5_stop;");
+            Line(Faulted(1u) + " = " + Faulted(1u) + " || aps5_stop;");
+        } else {
+            Line(Faulted(half) + " = " + Faulted(half) + " || aps5_stop;");
+        }
+        Line("aps5_stop = false;");
+    }
+
+    bool WritesGuestMemory(IrOpcode opcode) const {
+        switch (opcode) {
+        case IrOpcode::StoreBufferU32:
+        case IrOpcode::StoreBufferU32x2:
+        case IrOpcode::StoreBufferU32x3:
+        case IrOpcode::StoreBufferU32x4:
+        case IrOpcode::StoreAddressU8:
+        case IrOpcode::StoreAddressU16:
+        case IrOpcode::StoreAddressU32:
+        case IrOpcode::StoreAddressU32x2:
+        case IrOpcode::StoreAddressU32x3:
+        case IrOpcode::StoreAddressU32x4:
+        case IrOpcode::AddressAtomicSwap32:
+        case IrOpcode::AddressAtomicCmpSwap32:
+        case IrOpcode::AddressAtomicIAdd32:
+        case IrOpcode::AddressAtomicISub32:
+        case IrOpcode::AddressAtomicSMin32:
+        case IrOpcode::AddressAtomicUMin32:
+        case IrOpcode::AddressAtomicSMax32:
+        case IrOpcode::AddressAtomicUMax32:
+        case IrOpcode::AddressAtomicAnd32:
+        case IrOpcode::AddressAtomicOr32:
+        case IrOpcode::AddressAtomicXor32: return true;
+        default: return false;
+        }
+    }
+
+    void EmitGuarded(const IrValue& instruction) {
+        if (!masksWrites || !WritesGuestMemory(instruction.Opcode())) {
+            EmitInstruction(instruction);
+            return;
+        }
+        if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        Line("if (!" + Faulted(half) + ") {");
+        ++indent;
+        EmitInstruction(instruction);
+        --indent;
+        Line("}");
+    }
+
+    const MemoryInfo& AddressMemory(const IrValue& instruction) const {
+        const auto& memory = Memory(instruction);
+        if (!dma) throw std::runtime_error("MSL emitter: an address access in a program without BDA access");
+        if (memory.kind == ResourceKind::Flat) throw MslNotYet("flat address access");
+        if (memory.kind != ResourceKind::Global && memory.kind != ResourceKind::ScalarAddress) throw MslNotYet("address access to a scratch resource");
+        return memory;
+    }
+
+    std::string Pc(const IrValue& instruction) const {
+        return Hex(instruction.Flags<MemoryFlags>().pc);
+    }
+
+    std::string Coherent(const MemoryInfo& memory) const {
+        return memory.coherent ? "true" : "false";
+    }
+
+    std::string AddressWords(const std::string& low, const std::string& high) const {
+        return "(ulong(" + low + ") | (ulong(" + high + ") << 32u))";
+    }
+
+    std::string GuestAddressBase(const IrValue& instruction, const MemoryInfo& memory) {
+        auto low = Arg(instruction, 1);
+        if (memory.kind == ResourceKind::ScalarAddress) low = "(" + low + " & 0xfffffffcu)";
+        if (memory.addressIsFull) return AddressWords(low, Arg(instruction, 2));
+        const IrValue* handle = instruction.Argument(0)->Resolve();
+        if (handle->Opcode() != IrOpcode::GetAddressResource || handle->ArgumentCount() != 2u) throw std::runtime_error("MSL emitter: an address access without an address base pair");
+        return "aps5_bda_move(aps5_b, " + AddressWords(Arg(*handle, 0), Arg(*handle, 1)) + ", ulong(" + low + "), false, " + Pc(instruction) + ", aps5_stop)";
+    }
+
+    std::string AddImmediate(const IrValue& instruction, const std::string& address, std::int32_t immediate) const {
+        if (immediate == 0) return address;
+        const auto magnitude = immediate < 0 ? static_cast<std::uint64_t>(-static_cast<std::int64_t>(immediate)) : static_cast<std::uint64_t>(immediate);
+        return "aps5_bda_move(aps5_b, " + address + ", " + Decimal(static_cast<std::uint32_t>(magnitude)) + "ul, " + (immediate < 0 ? "true" : "false") + ", " + Pc(instruction) + ", aps5_stop)";
+    }
+
+    std::string GuestAddress(const IrValue& instruction, const MemoryInfo& memory) {
+        const auto base = GuestAddressBase(instruction, memory);
+        auto immediate = static_cast<std::int32_t>(memory.offset);
+        if (memory.kind == ResourceKind::ScalarAddress) immediate = static_cast<std::int32_t>(memory.offset & ~3u);
+        return AddImmediate(instruction, base, immediate);
+    }
+
+    static std::uint32_t UsedDwords(const IrValue& instruction, std::uint32_t dwords) {
+        const auto all = (1u << dwords) - 1u;
+        if (dwords == 1u) return all;
+        std::uint32_t used = 0;
+        for (const IrValue* user : instruction.Uses()) {
+            const auto opcode = user->Opcode();
+            if (opcode != IrOpcode::CompositeExtractU32x2 && opcode != IrOpcode::CompositeExtractU32x3 && opcode != IrOpcode::CompositeExtractU32x4) return all;
+            const IrValue* index = user->ArgumentCount() > 1u ? user->Argument(1) : nullptr;
+            if (index == nullptr || !index->HasImmediate() || index->ImmediateU32() >= dwords) return all;
+            used |= 1u << index->ImmediateU32();
+        }
+        return used;
+    }
+
+    void AddressLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t dwords) {
+        const auto& memory = AddressMemory(instruction);
+        if (memory.planningOnly && (dwords > 1u || bits == 32u)) return;
+        if (dwords > 1u && memory.kind == ResourceKind::ScalarAddress) throw std::runtime_error("MSL emitter: a wide scalar address load");
+        const auto name = Name(instruction);
+        Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        const auto probe = BdaByteReads() ? std::string("false") : std::string("true");
+        if (bits != 32u) {
+            const auto bytes = Decimal(bits / 8u) + "u";
+            Line("const ulong " + name + "_a = " + GuestAddress(instruction, memory) + ";");
+            Line("if (!aps5_stop) aps5_bda_overflow(aps5_b, " + name + "_a, " + bytes + ", " + Pc(instruction) + ", aps5_stop);");
+            Line("if (!aps5_stop) " + name + " = aps5_bda_bytes(aps5_b, " + name + "_a, " + bytes + ", " + Pc(instruction) + ", " + Coherent(memory) + ", aps5_stop);");
+        } else if (dwords == 1u) {
+            Line("const ulong " + name + "_a = " + GuestAddress(instruction, memory) + ";");
+            Line("if (!aps5_stop) " + name + " = aps5_bda_read(aps5_b, " + name + "_a, 0u, 1u, " + Pc(instruction) + ", " + Coherent(memory) + ", " + probe + ", aps5_stop).x;");
+        } else {
+            const auto used = UsedDwords(instruction, dwords);
+            if (used != 0u) {
+                Line("const ulong " + name + "_a = " + GuestAddressBase(instruction, memory) + ";");
+                Line("uint4 " + name + "_v = uint4(0u);");
+                Line("if (!aps5_stop) " + name + "_v = aps5_bda_read(aps5_b, " + name + "_a, " + Hex(memory.offset) + ", " + Hex(used) + ", " + Pc(instruction) + ", " + Coherent(memory) + ", " + probe + ", aps5_stop);");
+                Line(name + " = " + (dwords == 2u ? name + "_v.xy" : dwords == 3u ? name + "_v.xyz" : name + "_v") + ";");
+            }
+        }
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
+    void AddressStore(const IrValue& instruction, std::uint32_t bits, std::uint32_t dwords) {
+        const auto& memory = AddressMemory(instruction);
+        if (memory.kind != ResourceKind::Global) throw std::runtime_error("MSL emitter: a store to a scalar address resource");
+        if (!program.Info().bdaWrites) throw std::runtime_error("MSL emitter: an address store in a program without BDA writes");
+        const auto prefix = "s" + Name(instruction) + "_";
+        const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
+        const auto pc = Pc(instruction);
+        const auto coherent = Coherent(memory);
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        if (dwords == 1u) {
+            Line("const ulong " + prefix + "a = " + GuestAddress(instruction, memory) + ";");
+            StopCheckpoint();
+            Line("aps5_bda_store(aps5_b, " + prefix + "a, " + data + ", " + Decimal(bits / 8u) + "u, " + pc + ", " + coherent + ");");
+        } else {
+            Line("const ulong " + prefix + "b = " + GuestAddressBase(instruction, memory) + ";");
+            for (std::uint32_t dword = 0; dword < dwords; ++dword) {
+                Line("const ulong " + prefix + "a" + Decimal(dword) + " = " + AddImmediate(instruction, prefix + "b", static_cast<std::int32_t>(memory.offset + dword * 4u)) + ";");
+            }
+            StopCheckpoint();
+            const auto value = [&](std::uint32_t dword) { return data + "." + "xyzw"[dword]; };
+            const auto separate = [&](const std::string& indentText) {
+                for (std::uint32_t dword = 0; dword < dwords; ++dword) {
+                    Line(indentText + "*reinterpret_cast<" + (memory.coherent ? std::string("volatile ") : std::string()) + "device uint*>(" + prefix + "p + " + Decimal(dword * 4u) + "ul) = " + value(dword) + ";");
+                }
+            };
+            if (BdaByteReads()) {
+                for (std::uint32_t dword = 0; dword < dwords; ++dword) Line("aps5_bda_store(aps5_b, " + prefix + "a" + Decimal(dword) + ", " + value(dword) + ", 4u, " + pc + ", " + coherent + ");");
+            } else {
+                Line("const ulong " + prefix + "p = aps5_bda_lookup(aps5_b, " + prefix + "a0, " + Decimal(dwords * 4u) + "u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, false);");
+                Line("if (" + prefix + "p != 0ul && (" + prefix + "a0 & 3ul) == 0ul && (" + prefix + "p & 3ul) == 0ul) {");
+                if (dwords == 3u) {
+                    separate("    ");
+                } else {
+                    const auto vector = dwords == 2u ? std::string("uint2") : std::string("uint4");
+                    Line("    if ((" + prefix + "p & " + Decimal(dwords * 4u - 1u) + "ul) == 0ul) {");
+                    Line("        *reinterpret_cast<" + (memory.coherent ? std::string("volatile ") : std::string()) + "device " + vector + "*>(" + prefix + "p) = " + data + ";");
+                    Line("    } else {");
+                    separate("        ");
+                    Line("    }");
+                }
+                const auto last = prefix + "a" + Decimal(dwords - 1u);
+                Line("    aps5_bda_note(aps5_b, " + prefix + "a0);");
+                Line("    if ((" + prefix + "a0 >> " + Decimal(BdaAbi::WrittenPageShift) + "u) != (" + last + " >> " + Decimal(BdaAbi::WrittenPageShift) + "u)) aps5_bda_note(aps5_b, " + last + ");");
+                Line("} else {");
+                for (std::uint32_t dword = 0; dword < dwords; ++dword) Line("    aps5_bda_store(aps5_b, " + prefix + "a" + Decimal(dword) + ", " + value(dword) + ", 4u, " + pc + ", " + coherent + ");");
+                Line("}");
+            }
+        }
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
+    void AddressAtomic(const IrValue& instruction) {
+        const auto& memory = AddressMemory(instruction);
+        if (memory.kind != ResourceKind::Global) throw std::runtime_error("MSL emitter: an atomic on a scalar address resource");
+        if (!program.Info().bdaWrites) throw std::runtime_error("MSL emitter: an address atomic in a program without BDA writes");
+        const auto name = Name(instruction);
+        const auto pointer = "aps5_device_word(" + name + "_p)";
+        const auto value = Arg(instruction, 3);
+        std::string operation;
+        switch (instruction.Opcode()) {
+        case IrOpcode::AddressAtomicSwap32: operation = "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::AddressAtomicCmpSwap32: operation = "aps5_cas(" + pointer + ", " + Arg(instruction, 4) + ", " + value + ")"; break;
+        case IrOpcode::AddressAtomicIAdd32: operation = "atomic_fetch_add_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::AddressAtomicISub32: operation = "atomic_fetch_sub_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::AddressAtomicUMin32: operation = "atomic_fetch_min_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::AddressAtomicUMax32: operation = "atomic_fetch_max_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::AddressAtomicSMin32: operation = "as_type<uint>(atomic_fetch_min_explicit(reinterpret_cast<device atomic_int*>(" + name + "_p), as_type<int>(" + value + "), memory_order_relaxed))"; break;
+        case IrOpcode::AddressAtomicSMax32: operation = "as_type<uint>(atomic_fetch_max_explicit(reinterpret_cast<device atomic_int*>(" + name + "_p), as_type<int>(" + value + "), memory_order_relaxed))"; break;
+        case IrOpcode::AddressAtomicAnd32: operation = "atomic_fetch_and_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::AddressAtomicOr32: operation = "atomic_fetch_or_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::AddressAtomicXor32: operation = "atomic_fetch_xor_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
+        }
+        const auto pc = Pc(instruction);
+        Line(Declare(instruction) + " = 0u;");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        Line("    const ulong " + name + "_a = " + GuestAddress(instruction, memory) + ";");
+        ++indent;
+        StopCheckpoint();
+        --indent;
+        Line("    if ((" + name + "_a & 3ul) != 0ul) {");
+        Line("        aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + name + "_a, 4u, " + pc + ");");
+        Line("    } else {");
+        Line("        const ulong " + name + "_p = aps5_bda_lookup(aps5_b, " + name + "_a, 4u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, true);");
+        Line("        if (" + name + "_p != 0ul) {");
+        Line("            " + name + " = " + operation + ";");
+        if (!AtomicBarrierDisabled()) Line(std::string("            atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);");
+        Line("            aps5_bda_note(aps5_b, " + name + "_a);");
+        Line("        }");
+        Line("    }");
+        Line("}");
+        FoldStop(instruction);
+    }
+
     std::string Shift64(const IrValue& instruction, const char* op) const {
         const IrValue* amount = instruction.Argument(1)->Resolve();
         if (!amount->HasImmediate() || amount->ImmediateU32() >= 64u) throw MslNotYet("64-bit shift by a variable or out-of-range amount");
@@ -981,6 +1607,7 @@ private:
         case IrOpcode::Waitcnt:
         case IrOpcode::InstPrefetch:
         case IrOpcode::GetBufferResource:
+        case IrOpcode::GetAddressResource:
             return;
         case IrOpcode::UndefU1:
         case IrOpcode::UndefU8:
@@ -1119,6 +1746,29 @@ private:
             Line("const float " + name + "_f = fract(abs(" + a(0) + "));");
             return Define(instruction, "((" + a(0) + " < 0.0f && " + name + "_f != 0.0f) ? " + FSub("1.0f", name + "_f") + " : " + name + "_f)");
         }
+        case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);
+        case IrOpcode::LoadAddressU16: return AddressLoad(instruction, 16u, 1u);
+        case IrOpcode::LoadAddressU32: return AddressLoad(instruction, 32u, 1u);
+        case IrOpcode::LoadAddressU32x2: return AddressLoad(instruction, 32u, 2u);
+        case IrOpcode::LoadAddressU32x3: return AddressLoad(instruction, 32u, 3u);
+        case IrOpcode::LoadAddressU32x4: return AddressLoad(instruction, 32u, 4u);
+        case IrOpcode::StoreAddressU8: return AddressStore(instruction, 8u, 1u);
+        case IrOpcode::StoreAddressU16: return AddressStore(instruction, 16u, 1u);
+        case IrOpcode::StoreAddressU32: return AddressStore(instruction, 32u, 1u);
+        case IrOpcode::StoreAddressU32x2: return AddressStore(instruction, 32u, 2u);
+        case IrOpcode::StoreAddressU32x3: return AddressStore(instruction, 32u, 3u);
+        case IrOpcode::StoreAddressU32x4: return AddressStore(instruction, 32u, 4u);
+        case IrOpcode::AddressAtomicSwap32:
+        case IrOpcode::AddressAtomicCmpSwap32:
+        case IrOpcode::AddressAtomicIAdd32:
+        case IrOpcode::AddressAtomicISub32:
+        case IrOpcode::AddressAtomicSMin32:
+        case IrOpcode::AddressAtomicUMin32:
+        case IrOpcode::AddressAtomicSMax32:
+        case IrOpcode::AddressAtomicUMax32:
+        case IrOpcode::AddressAtomicAnd32:
+        case IrOpcode::AddressAtomicOr32:
+        case IrOpcode::AddressAtomicXor32: return AddressAtomic(instruction);
         case IrOpcode::LoadBufferU32: return BufferLoad(instruction, 1u);
         case IrOpcode::LoadBufferU32x2: return BufferLoad(instruction, 2u);
         case IrOpcode::LoadBufferU32x3: return BufferLoad(instruction, 3u);

@@ -3,6 +3,9 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageMemory.hpp"
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#endif
 #include <array>
 #include <chrono>
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
@@ -67,6 +70,9 @@ public:
     static std::size_t Capacity(std::size_t bytes);
     static VkBufferUsageFlags Usage(VkBufferUsageFlags usage, VkMemoryPropertyFlags properties);
     VkDeviceMemory AllocateMemory(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType = std::nullopt, std::uint32_t* allocatedType = nullptr, bool newImage = false);
+#ifdef __APPLE__
+    Metal::MadeBuffer MakeBuffer(VkDeviceSize memoryBytes, VkDeviceSize bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, const char* operation);
+#endif
     ImageAllocation AllocateImage(const Context& context, VkImage image, const VkImageCreateInfo& imageInfo, const char* operation, bool newImage, bool budgeted);
     std::size_t ImageSlabBlocks();
     static VkDeviceSize ImageBudget(VkDeviceSize deviceBudget);
@@ -84,7 +90,7 @@ public:
 
 private:
     friend class ImageAllocation;
-    VkDeviceMemory allocateMemoryWithReuse(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType, bool newImage, const std::function<bool(std::uint32_t)>& reuse);
+    VkDeviceMemory allocateMemoryWithReuse(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType, bool newImage, const std::function<bool(std::uint32_t)>& reuse, const std::function<VkResult(const VkMemoryAllocateInfo&, VkDeviceMemory*)>& make = {});
     static constexpr VkDeviceSize imageUnitBytes = 256;
     static constexpr VkDeviceSize imageBlockBytes = VkDeviceSize{4} << 20u;
     static constexpr std::uint32_t imageBlockUnits = static_cast<std::uint32_t>(imageBlockBytes / imageUnitBytes);

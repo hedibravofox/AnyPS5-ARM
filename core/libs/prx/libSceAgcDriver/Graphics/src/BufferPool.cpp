@@ -76,10 +76,26 @@ VkDeviceMemory BufferPool::AllocateMemory(const VkMemoryAllocateInfo& allocation
     return allocateMemoryWithReuse(allocation, operation, hostType, allocatedType, newImage, {});
 }
 
-VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType, bool newImage, const std::function<bool(std::uint32_t)>& reuse) {
+#ifdef __APPLE__
+Metal::MadeBuffer BufferPool::MakeBuffer(VkDeviceSize memoryBytes, VkDeviceSize bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, const char* operation) {
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = (std::max(memoryBytes, bufferBytes) + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment;
+    allocation.memoryTypeIndex = memoryType;
+    Metal::MadeBuffer made;
+    allocateMemoryWithReuse(allocation, operation, std::nullopt, nullptr, false, {}, [&](const VkMemoryAllocateInfo& info, VkDeviceMemory* memory) {
+        const auto result = Metal::MakeBuffer(device, info.allocationSize, bufferBytes, usage, info.memoryTypeIndex, made);
+        if (result == VK_SUCCESS) *memory = made.memory;
+        return result;
+    });
+    return made;
+}
+
+#endif
+VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType, bool newImage, const std::function<bool(std::uint32_t)>& reuse, const std::function<VkResult(const VkMemoryAllocateInfo&, VkDeviceMemory*)>& make) {
     if (allocatedType != nullptr) *allocatedType = allocation.memoryTypeIndex;
+    const auto attempt = [&](const VkMemoryAllocateInfo& info, VkDeviceMemory* made) { return make ? make(info, made) : allocateMemory(device, &info, nullptr, made); };
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    auto result = allocateMemory(device, &allocation, nullptr, &memory);
+    auto result = attempt(allocation, &memory);
     const auto initialResult = result;
     unsigned attempts = 1;
     VkDeviceSize reclaimed = 0;
@@ -91,7 +107,7 @@ VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& a
         if (reuse && reuse(allocation.memoryTypeIndex)) return VK_NULL_HANDLE;
         if (reclaimed != 0) {
             memory = VK_NULL_HANDLE;
-            result = allocateMemory(device, &allocation, nullptr, &memory);
+            result = attempt(allocation, &memory);
             ++attempts;
         }
     }
@@ -101,7 +117,7 @@ VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& a
         if (released != 0) {
             reclaimed += trim();
             memory = VK_NULL_HANDLE;
-            result = allocateMemory(device, &allocation, nullptr, &memory);
+            result = attempt(allocation, &memory);
             ++attempts;
         }
     }
@@ -110,7 +126,7 @@ VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& a
         auto host = allocation;
         host.memoryTypeIndex = *hostType;
         memory = VK_NULL_HANDLE;
-        result = allocateMemory(device, &host, nullptr, &memory);
+        result = attempt(host, &memory);
         ++attempts;
         if (result == VK_SUCCESS) {
             if (allocatedType != nullptr) *allocatedType = *hostType;

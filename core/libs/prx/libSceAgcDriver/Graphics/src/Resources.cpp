@@ -103,6 +103,41 @@ Buffer::Buffer(const Context& context, std::size_t size, VkBufferUsageFlags usag
         ready = true;
         return;
     }
+#ifdef __APPLE__
+    try {
+        bufferBytes = classSized && capacity >= ClassSizedMinimum ? capacity : size;
+        const VkMemoryRequirements requirements{(bufferBytes + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment, Metal::BufferAlignment, (1u << context.memory.memoryTypeCount) - 1u};
+        allocationBytes = ClassAllocationBytes(requirements, capacity);
+        const bool useSlab = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 && BufferPool::SlabEligible(capacity, requirements.alignment, requirements.size, context.limits.nonCoherentAtomSize);
+        const auto memoryType = context.BufferMemoryType(requirements.memoryTypeBits, properties, useSlab ? BufferPool::SlabBlockBytes(capacity) : allocationBytes);
+        if (headroom && !context.DeviceLocalHeadroom(memoryType, useSlab ? BufferPool::SlabBlockBytes(capacity) : allocationBytes)) return;
+        if (useSlab) {
+            const auto slot = cache->TakeSlot(context, memoryType, capacity, addressable);
+            memory = slot.memory;
+            offset = slot.offset;
+            slab = true;
+            allocationBytes = capacity;
+            mapping = slot.mapping;
+            buffer = BindExactBuffer(context, bufferBytes, this->usage, memory, offset, allocationBytes);
+            initializeAddress(usage);
+            ClearPooledTail(mapping, size, capacity, properties);
+            ready = true;
+            return;
+        }
+        const auto made = cache->MakeBuffer(allocationBytes, bufferBytes, this->usage, memoryType, "vkAllocateMemory buffer");
+        buffer = made.buffer;
+        memory = made.memory;
+        mapping = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 ? made.contents : nullptr;
+        allocationBytes = made.bytes;
+        if (addressable) deviceAddress = made.address;
+        PerformanceTrace::Allocated(AllocationPool::BufferPool, allocationBytes);
+        Require((properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0 || mapping != nullptr, "a host-visible Metal buffer has no contents");
+        ready = true;
+    } catch (...) {
+        release();
+        throw;
+    }
+#else
     try {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bufferBytes = classSized && capacity >= ClassSizedMinimum ? capacity : size;
@@ -151,6 +186,7 @@ Buffer::Buffer(const Context& context, std::size_t size, VkBufferUsageFlags usag
         release();
         throw;
     }
+#endif
 }
 
 Buffer::~Buffer() {

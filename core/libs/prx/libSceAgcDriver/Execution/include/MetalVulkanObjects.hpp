@@ -1,6 +1,7 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
@@ -38,7 +39,7 @@ struct AutoreleaseScope {
 };
 
 constexpr std::uint32_t QueueFamily = 0;
-constexpr VkDeviceSize ResourceAlignment = 256;
+constexpr VkDeviceSize ResourceAlignment = BufferAlignment;
 
 using Register = std::function<void(std::string_view, PFN_vkVoidFunction)>;
 

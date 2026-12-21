@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <unistd.h>
@@ -263,6 +265,36 @@ VkResult VKAPI_CALL CreateCommandPool(VkDevice, const VkCommandPoolCreateInfo* i
     return VK_SUCCESS;
 }
 
+}
+
+VkResult MakeBuffer(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->makeBuffer != nullptr) {
+        VkResult result = VK_SUCCESS;
+        if (hooks->makeBuffer(device, memoryBytes, bufferBytes, usage, memoryType, made, result)) return result;
+    }
+    auto* owner = As<Device>(device);
+    const auto rounded = (std::max(memoryBytes, bufferBytes) + ResourceAlignment - 1) / ResourceAlignment * ResourceAlignment;
+    if (bufferBytes == 0 || rounded > owner->metal.maxBufferLength || memoryType >= owner->physical->memory.memoryTypeCount) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    const bool shared = (owner->physical->memory.memoryTypes[memoryType].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+    auto memory = std::make_unique<DeviceMemory>();
+    memory->size = rounded;
+    memory->type = memoryType;
+    const MTLResourceOptions storage = shared ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
+    memory->buffer = [owner->metal newBufferWithLength:rounded options:storage | MTLResourceHazardTrackingModeUntracked];
+    if (memory->buffer == nil) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    memory->address = memory->buffer.gpuAddress;
+    memory->contents = shared ? static_cast<std::byte*>(memory->buffer.contents) : nullptr;
+    owner->MakeResident(memory->buffer);
+    auto buffer = std::make_unique<Buffer>();
+    buffer->size = bufferBytes;
+    buffer->usage = usage;
+    buffer->memory = memory.get();
+    made.contents = memory->contents;
+    made.address = memory->address;
+    made.bytes = rounded;
+    made.memory = To<VkDeviceMemory>(memory.release());
+    made.buffer = To<VkBuffer>(buffer.release());
+    return VK_SUCCESS;
 }
 
 void RegisterMemoryFunctions(const Register& use) {

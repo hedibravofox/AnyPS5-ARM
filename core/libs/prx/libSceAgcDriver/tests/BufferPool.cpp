@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -376,6 +377,9 @@ void StagingHeadroom() {
         Expect(mock.liveBuffers.size() == buffers, "a refused staging buffer left its VkBuffer alive");
     }
     mock = MockDevice{};
+#ifdef __APPLE__
+    std::printf("device-local headroom under a buffer's memory type mask: skipped, Metal buffers accept every memory type\n");
+#else
     {
         auto context = budgetContext();
         context.memory.memoryHeapCount = 3;
@@ -398,6 +402,7 @@ void StagingHeadroom() {
         make("the first device-local heap is full, the buffer's mask allows only the second", 1900 * MiB, 1000 * MiB, 24 * MiB + 4096, true);
         make("the second device-local heap is full, the buffer's mask allows only the second", 1000 * MiB, 1900 * MiB, 40 * MiB, false);
     }
+#endif
     reportedSecondBudget = 0;
     reportedSecondUsage = 0;
 }
@@ -1723,6 +1728,12 @@ void TableLookups() {
     cycle(tabled);
     Expect(mock.lookups == before, "a host and a device buffer cycle of new sizes looked up " + std::to_string(mock.lookups - before) + " Vulkan functions by name while the device's function table holds them");
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<mockProc, 0b10u>();
+}
+#endif
 
 int main(int argc, char** argv) {
     try {

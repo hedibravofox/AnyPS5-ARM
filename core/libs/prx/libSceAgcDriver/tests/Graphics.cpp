@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "BdaTests.hpp"
@@ -16601,6 +16602,12 @@ void commandStateTests() {
     stateLog.clear();
     statePipelines.clear();
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<mockProc>();
+}
+#endif
 
 int main(int argc, char** argv) {
     setenv("APS5_PIN_WAIT_MS", "200", 1);

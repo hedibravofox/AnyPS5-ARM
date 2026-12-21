@@ -815,11 +815,6 @@ MTLPixelFormat PixelFormatOf(VkFormat format) {
     return found == nullptr ? MTLPixelFormatInvalid : found->pixel;
 }
 
-bool VulkanOnMetalSelected() {
-    const char* backend = std::getenv("ANYPS5_GPU_BACKEND");
-    return backend != nullptr && std::string_view(backend) == "metal";
-}
-
 PFN_vkGetInstanceProcAddr VulkanOnMetalInstanceProcAddr() {
     return &GetInstanceProcAddr;
 }

@@ -46,3 +46,7 @@
 [submodule "3rdparty/ZArchive"]
 	path = 3rdparty/ZArchive
 	url = https://github.com/Exzap/ZArchive.git
+[submodule "3rdparty/FEX"]
+	path = 3rdparty/FEX
+	url = https://github.com/FEX-Emu/FEX.git
+	shallow = true

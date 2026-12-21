@@ -5,6 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#if defined(__aarch64__)
+#include <dlfcn.h>
+#endif
 
 namespace JumpBuffer {
 namespace {
@@ -47,15 +50,123 @@ void APS5_VABI JumpBufferRestoreMask_nid_no_patch(const unsigned char* buffer) {
 // signal mask at 72 with the flag sigsetjmp keeps at 88, once libkernel has registered sigprocmask.
 
 #if defined(__aarch64__)
+namespace JumpBuffer {
+namespace {
+
+constexpr unsigned CapturedRax = 0, CapturedRbx = 3, CapturedRbp = 6, CapturedRsp = 7, CapturedR12 = 12, CapturedReturn = 16, CapturedCount = 17;
+constexpr std::size_t FcwOffset = 64;
+constexpr std::size_t MxcsrOffset = 68;
+constexpr std::uint32_t MxcsrFlags = 63;
+
+template <typename Function> Function RuntimeFunction(const char* name) {
+    return reinterpret_cast<Function>(dlsym(RTLD_DEFAULT, name));
+}
+
+struct GuestRuntime {
+    bool (*capture)(std::uint64_t*);
+    void (*resume)(const std::uint64_t*);
+    void (*fpControl)(std::uint32_t*, std::uint16_t*);
+    void (*setFpControl)(std::uint32_t, std::uint16_t);
+};
+
+const GuestRuntime* Runtime() {
+    static const GuestRuntime runtime{RuntimeFunction<bool (*)(std::uint64_t*)>("aps5_guest_unwind_capture"),
+                                      RuntimeFunction<void (*)(const std::uint64_t*)>("aps5_guest_unwind_resume"),
+                                      RuntimeFunction<void (*)(std::uint32_t*, std::uint16_t*)>("aps5_guest_fp_control"),
+                                      RuntimeFunction<void (*)(std::uint32_t, std::uint16_t)>("aps5_guest_set_fp_control")};
+    if (runtime.capture == nullptr || runtime.resume == nullptr || runtime.fpControl == nullptr || runtime.setFpControl == nullptr) return nullptr;
+    return &runtime;
+}
+
+void Store(unsigned char* buffer, const GuestJumpState& state) {
+    const std::uint64_t saved[8] = {state.returnAddress, state.rbx, state.rsp, state.rbp, state.r12, state.r13, state.r14, state.r15};
+    std::memcpy(buffer, saved, sizeof(saved));
+    std::memcpy(buffer + FcwOffset, &state.fcw, sizeof(state.fcw));
+    std::memcpy(buffer + MxcsrOffset, &state.mxcsr, sizeof(state.mxcsr));
+}
+
+GuestJumpState Load(const unsigned char* buffer) {
+    std::uint64_t saved[8] = {};
+    std::memcpy(saved, buffer, sizeof(saved));
+    GuestJumpState state{saved[0], saved[1], saved[2], saved[3], saved[4], saved[5], saved[6], saved[7], 0, 0};
+    std::memcpy(&state.fcw, buffer + FcwOffset, sizeof(state.fcw));
+    std::memcpy(&state.mxcsr, buffer + MxcsrOffset, sizeof(state.mxcsr));
+    return state;
+}
+
+}
+
 extern "C" {
 
-int APS5_VABI setjmp_nid_postfix(std::uint64_t*) { NotImplemented_nid_no_patch(__func__); }
+bool GuestJumpCapture_nid_no_patch(GuestJumpState* state) {
+    const auto* runtime = Runtime();
+    std::uint64_t captured[CapturedCount] = {};
+    if (runtime == nullptr || !runtime->capture(captured)) return false;
+    *state = {captured[CapturedReturn], captured[CapturedRbx], captured[CapturedRsp], captured[CapturedRbp],
+              captured[CapturedR12], captured[CapturedR12 + 1], captured[CapturedR12 + 2], captured[CapturedR12 + 3], 0, 0};
+    runtime->fpControl(&state->mxcsr, &state->fcw);
+    return true;
+}
 
-void APS5_VABI longjmp_nid_postfix(std::uint64_t*, int) { NotImplemented_nid_no_patch(__func__); }
+void GuestJumpResume_nid_no_patch(const GuestJumpState* state, int value) {
+    const auto* runtime = Runtime();
+    std::uint64_t captured[CapturedCount] = {};
+    if (runtime == nullptr || !runtime->capture(captured)) return;
+    captured[CapturedReturn] = state->returnAddress;
+    captured[CapturedRbx] = state->rbx;
+    captured[CapturedRsp] = state->rsp;
+    captured[CapturedRbp] = state->rbp;
+    captured[CapturedR12] = state->r12;
+    captured[CapturedR12 + 1] = state->r13;
+    captured[CapturedR12 + 2] = state->r14;
+    captured[CapturedR12 + 3] = state->r15;
+    captured[CapturedRax] = static_cast<std::uint32_t>(value == 0 ? 1 : value);
+    runtime->setFpControl(state->mxcsr, state->fcw);
+    runtime->resume(captured);
+}
 
-int APS5_VABI _setjmp_nid_postfix(std::uint64_t*) { NotImplemented_nid_no_patch(__func__); }
+}
 
-void APS5_VABI _longjmp_nid_postfix(std::uint64_t*, int) { NotImplemented_nid_no_patch(__func__); }
+}
+
+extern "C" {
+
+int APS5_VABI setjmp_nid_postfix(std::uint64_t* buffer) {
+    auto* bytes = reinterpret_cast<unsigned char*>(buffer);
+    JumpBuffer::GuestJumpState state{};
+    if (!JumpBuffer::GuestJumpCapture_nid_no_patch(&state)) NotImplemented_nid_no_patch(__func__);
+    JumpBuffer::Store(bytes, state);
+    JumpBuffer::JumpBufferSaveMask_nid_no_patch(bytes);
+    return 0;
+}
+
+void APS5_VABI longjmp_nid_postfix(std::uint64_t* buffer, int value) {
+    const auto* bytes = reinterpret_cast<const unsigned char*>(buffer);
+    JumpBuffer::JumpBufferRestoreMask_nid_no_patch(bytes);
+    const auto state = JumpBuffer::Load(bytes);
+    JumpBuffer::GuestJumpResume_nid_no_patch(&state, value);
+    NotImplemented_nid_no_patch(__func__);
+}
+
+int APS5_VABI _setjmp_nid_postfix(std::uint64_t* buffer) {
+    auto* bytes = reinterpret_cast<unsigned char*>(buffer);
+    const std::int32_t unsaved = 0;
+    std::memcpy(bytes + JumpBuffer::MaskSavedOffset, &unsaved, sizeof(unsaved));
+    JumpBuffer::GuestJumpState state{};
+    if (!JumpBuffer::GuestJumpCapture_nid_no_patch(&state)) NotImplemented_nid_no_patch(__func__);
+    JumpBuffer::Store(bytes, state);
+    return 0;
+}
+
+void APS5_VABI _longjmp_nid_postfix(std::uint64_t* buffer, int value) {
+    auto state = JumpBuffer::Load(reinterpret_cast<const unsigned char*>(buffer));
+    JumpBuffer::GuestJumpState current{};
+    if (JumpBuffer::GuestJumpCapture_nid_no_patch(&current)) {
+        state.mxcsr = (state.mxcsr & ~JumpBuffer::MxcsrFlags) | (current.mxcsr & JumpBuffer::MxcsrFlags);
+        JumpBuffer::GuestJumpResume_nid_no_patch(&state, value);
+    }
+    NotImplemented_nid_no_patch(__func__);
+}
 
 }
 #else

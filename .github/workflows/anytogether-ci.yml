@@ -2,11 +2,6 @@
 # the GPU tests until a Metal step does. Upstream's workflows that tools/tests
 # still read stay in the tree, disabled in the repo's Actions settings. The one required check is
 # `ci-ok`, which sums up every job below.
-# Both Mac jobs run on the maintainer's own Mac (a self-hosted runner labelled anyps5) only for events
-# that come from this repository: pushes to main, the daily run, manual runs, and pull requests whose
-# branch is in this repository. A pull request from another fork runs on GitHub's hosted runners. No
-# job here uses pull_request_target. On the self-hosted Mac the GPU tests run in their own step, under
-# the Mac's run lock, and the tests that can hang its GPU are left out.
 name: AnyTogether CI
 
 on:
@@ -148,9 +143,6 @@ jobs:
       - name: Run the core set
         if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
         run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
-      # On the self-hosted Mac the GPU is shared with local work: the GPU tests wait for the Mac's run
-      # lock (the folder named by RUN_LOCK in the runner's .env), hold it while they run and release it.
-      # They report without failing the job until the Metal subset's known failures are listed here.
       - name: Take the Mac's run lock
         if: ${{ !cancelled() && runner.environment != 'github-hosted' && hashFiles('build/CTestTestfile.cmake') != '' }}
         run: |

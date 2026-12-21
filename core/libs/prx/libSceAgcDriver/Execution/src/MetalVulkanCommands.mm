@@ -1776,7 +1776,7 @@ VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo
     if (timestamps) {
         MTLCounterSampleBufferDescriptor* descriptor = [MTLCounterSampleBufferDescriptor new];
         descriptor.counterSet = owner.physical->timestamps;
-        descriptor.storageMode = MTLStorageModePrivate;
+        descriptor.storageMode = MTLStorageModeShared;
         descriptor.sampleCount = std::max<NSUInteger>(1, info->queryCount);
         NSError* error = nil;
         pool->samples = [owner.metal newCounterSampleBufferWithDescriptor:descriptor error:&error];
@@ -1844,7 +1844,6 @@ void VKAPI_CALL CmdWriteTimestamp(VkCommandBuffer buffer, VkPipelineStageFlagBit
         [sampled fillBuffer:owned->results range:NSMakeRange(owned->count * 8ull, 4) value:0];
         [sampled updateFence:encoding.device->order];
         [sampled endEncoding];
-        [encoding.Blit() resolveCounters:owned->samples inRange:NSMakeRange(query, 1) destinationBuffer:owned->results destinationOffset:query * 8ull];
         std::lock_guard lock(owned->mutex);
         owned->writers[query] = encoding.commands;
     });
@@ -1855,6 +1854,7 @@ void VKAPI_CALL CmdCopyQueryPoolResults(VkCommandBuffer buffer, VkQueryPool pool
     As<CommandBuffer>(buffer)->pools.push_back(owned);
     if ((flags & (VK_QUERY_RESULT_WITH_AVAILABILITY_BIT | VK_QUERY_RESULT_PARTIAL_BIT)) != 0) throw MetalUnsupported("Metal backend: copying query availability or partial results is not implemented");
     if (first + count > owned->count) throw std::runtime_error("Metal backend: a query copy is out of range");
+    if (owned->samples != nil) throw MetalUnsupported("Metal backend: copying timestamp query results on the GPU is not implemented");
     const auto located = Located(destination, offset);
     const NSUInteger size = (flags & VK_QUERY_RESULT_64_BIT) != 0 ? 8 : 4;
     Record(buffer, [owned, first, count, located, stride, size](Encoding& encoding) {
@@ -1887,7 +1887,12 @@ VkResult VKAPI_CALL GetQueryPoolResults(VkDevice device, VkQueryPool pool, std::
         if (!ready) result = VK_NOT_READY;
         auto* target = static_cast<std::byte*>(data) + i * stride;
         std::uint64_t value = 0;
-        std::memcpy(&value, static_cast<const std::byte*>(owned->results.contents) + (first + i) * 8ull, sizeof(value));
+        if (owned->samples != nil && ready) {
+            NSData* resolved = [owned->samples resolveCounterRange:NSMakeRange(first + i, 1)];
+            if (resolved != nil && resolved.length >= sizeof(MTLCounterResultTimestamp)) value = static_cast<const MTLCounterResultTimestamp*>(resolved.bytes)->timestamp;
+        } else {
+            std::memcpy(&value, static_cast<const std::byte*>(owned->results.contents) + (first + i) * 8ull, sizeof(value));
+        }
         if (wide) {
             if (ready) std::memcpy(target, &value, 8);
             if (availability) {

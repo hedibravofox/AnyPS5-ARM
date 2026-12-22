@@ -1410,6 +1410,7 @@ public:
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
+            if (readsHelper) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else {
@@ -1894,7 +1895,7 @@ private:
             EmitBlockInstructions(index);
             const auto& term = info.terminator;
             if (term.kind == TerminatorKind::Return) {
-                Line(vertexStage ? "APS5_VERTEX_RETURN;" : pixelStage ? "APS5_PIXEL_RETURN;" : "return;");
+                Line(std::string(StageReturn()) + ";");
                 return;
             }
             if (term.kind == TerminatorKind::Branch || term.trueBlock == term.falseBlock) {
@@ -2327,7 +2328,7 @@ private:
             usesFrontFacing = true;
             return "(aps5_front_facing ? 0x3f800000u : 0xbf800000u)";
         case StageInputKind::HelperInvocation:
-            return inputInfo.pixel->QuadMasked() ? "((simd_is_helper_thread() || aps5_uncovered) ? 1u : 0u)" : "(simd_is_helper_thread() ? 1u : 0u)";
+            return inputInfo.pixel->QuadMasked() ? "((aps5_helper || aps5_uncovered) ? 1u : 0u)" : "(aps5_helper ? 1u : 0u)";
         case StageInputKind::SampleMask: return "(aps5_coverage & APS5_MSL_SAMPLE_MASK)";
         case StageInputKind::Layer:
             usesLayerInput = true;
@@ -5041,12 +5042,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "aps5_faulted_h" + Decimal(which);
     }
 
+    const char* StageReturn() const {
+        return vertexStage ? "APS5_VERTEX_RETURN" : pixelStage ? "APS5_PIXEL_RETURN" : "return";
+    }
+
     void StopCheckpoint() {
         if (inContinue) {
             Line("aps5_stop = false;");
             return;
         }
-        if (!masksWrites) Line("if (aps5_stop) return;");
+        if (!masksWrites) Line(pixelStage ? std::string("if (aps5_stop) { discard_fragment(); return aps5_out; }") : "if (aps5_stop) " + std::string(StageReturn()) + ";");
     }
 
     void FoldStop(const IrValue& instruction) {
@@ -6745,7 +6750,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         text += "static inline float4 aps5_route(float4 value, uint code, uint shift) {\n    float4 routed;\n    for (uint component = 0u; component < 4u; ++component) {\n        const uint route = (code >> (shift + " + Decimal(ReversedBlendCode::RouteBits) + "u * component)) & " + Hex(ReversedBlendCode::RouteMask) + ";\n        routed[component] = route == " + Hex(ReversedBlendCode::Own) + " ? value[component] : route == " + Hex(ReversedBlendCode::Component0) + " ? value[0] : route == " + Hex(ReversedBlendCode::Zero) + " ? 0.0f : 1.0f;\n    }\n    return routed;\n}\n";
         text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
         std::string keep = "aps5_valid != 0u";
-        if (readsHelper) keep += " || simd_is_helper_thread()";
+        if (readsHelper) keep += " || aps5_helper";
         text += pixelValidMask ? "#define APS5_PIXEL_RETURN { if (!(" + keep + ")) discard_fragment(); APS5_COVERAGE_FINISH return aps5_out; }\n" : "#define APS5_PIXEL_RETURN { APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }

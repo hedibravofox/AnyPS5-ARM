@@ -29,6 +29,7 @@ ArgumentSlice CopyArguments(VkDevice device, VkDescriptorSetLayout layout, VkDes
 void WriteArguments(ArgumentSlice& slice, const VkWriteDescriptorSet& write);
 void BindArguments(VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t index, const ArgumentSlice& slice);
 std::string ArgumentDifference(const ArgumentSlice& slice, VkDescriptorSet set);
+std::string ArgumentDifference(const ArgumentSlice& slice, const ArgumentSlice& other);
 
 }
 

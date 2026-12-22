@@ -88,17 +88,31 @@ void WriteArguments(ArgumentSlice& slice, const VkWriteDescriptorSet& write) {
     WriteDescriptors(*static_cast<const SetLayout*>(slice.layout), slice.slots, slice.sizes, write);
 }
 
+namespace {
+
+std::string SlotDifference(const ArgumentSlice& slice, const char* name, const void* layout, std::uint32_t count, const std::uint64_t* slots, const std::uint32_t* sizes) {
+    if (layout != slice.layout) return std::string("the ") + name + " has another layout";
+    if (count != slice.count) return std::string("slot counts differ: ") + name + " " + std::to_string(count) + ", slice " + std::to_string(slice.count);
+    const auto& setLayout = *static_cast<const SetLayout*>(slice.layout);
+    for (std::uint32_t slot = 0; slot < slice.count; ++slot) {
+        if (slice.sizes != nullptr && slot == setLayout.sizesSlot) continue;
+        if (slots[slot] != slice.slots[slot]) return "slot " + std::to_string(slot) + ": " + name + " " + std::to_string(slots[slot]) + ", slice " + std::to_string(slice.slots[slot]);
+        if (slice.sizes != nullptr && sizes[slot] != slice.sizes[slot]) return "size of slot " + std::to_string(slot) + ": " + name + " " + std::to_string(sizes[slot]) + ", slice " + std::to_string(slice.sizes[slot]);
+    }
+    return {};
+}
+
+}
+
 std::string ArgumentDifference(const ArgumentSlice& slice, VkDescriptorSet source) {
     const auto* set = As<DescriptorSet>(source);
     if (set == nullptr) return "the old path made no set";
-    if (set->count != slice.count) return "slot counts differ: set " + std::to_string(set->count) + ", slice " + std::to_string(slice.count);
-    const auto& layout = *static_cast<const SetLayout*>(slice.layout);
-    for (std::uint32_t slot = 0; slot < slice.count; ++slot) {
-        if (slice.sizes != nullptr && slot == layout.sizesSlot) continue;
-        if (set->slots[slot] != slice.slots[slot]) return "slot " + std::to_string(slot) + ": set " + std::to_string(set->slots[slot]) + ", slice " + std::to_string(slice.slots[slot]);
-        if (slice.sizes != nullptr && set->sizes[slot] != slice.sizes[slot]) return "size of slot " + std::to_string(slot) + ": set " + std::to_string(set->sizes[slot]) + ", slice " + std::to_string(slice.sizes[slot]);
-    }
-    return {};
+    return SlotDifference(slice, "set", set->layout.get(), set->count, set->slots, set->sizes);
+}
+
+std::string ArgumentDifference(const ArgumentSlice& slice, const ArgumentSlice& other) {
+    if (!other) return "the other slice is empty";
+    return SlotDifference(slice, "other slice", other.layout, other.count, other.slots, other.sizes);
 }
 
 }

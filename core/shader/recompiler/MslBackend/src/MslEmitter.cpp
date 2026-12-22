@@ -2162,7 +2162,15 @@ private:
         if (!storage && image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: an image has no resource class");
         if (storage && image.atomic) throw MslNotYet("atomic image view");
         if (storage && image.numericClass == IrTextureNumericClass::Sint) throw std::runtime_error("MSL emitter: a storage image is sint");
-        if (image.depthCompare) throw MslNotYet("depth-compare image");
+        if (image.depthCompare) {
+            switch (image.dimension) {
+            case RdnaImageDimension::Dim1D:
+            case RdnaImageDimension::Dim2D: return "depth2d<float>";
+            case RdnaImageDimension::Dim1DArray:
+            case RdnaImageDimension::Dim2DArray: return "depth2d_array<float>";
+            default: throw MslNotYet("depth-compare image of this dimension");
+            }
+        }
         std::string scalar;
         switch (image.numericClass) {
         case IrTextureNumericClass::Float: scalar = "float"; break;
@@ -3014,7 +3022,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (image.layerRows) throw MslNotYet("sample of a 1D array laid out as rows");
         if (image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: samples a non-sampled image");
         const auto layout = SampleLayout(memory);
-        if (layout.dref != NoImageComponent) throw MslNotYet("depth-compare sample");
+        const bool dref = layout.dref != NoImageComponent;
+        if (!dref && image.depthCompare) throw MslNotYet("plain sample of a comparison image view");
+        if (dref && image.numericClass != IrTextureNumericClass::Float) throw std::runtime_error("MSL emitter: a depth compare samples an integer image");
+        if (dref && gather) throw MslNotYet("depth-compare gather");
+        const bool emulatedCompare = dref && (image.emulatedCompare & EmulatedCompare::Enabled) != 0u;
+        if (dref && !emulatedCompare && !image.depthCompare) throw MslNotYet("depth-compare sample of an image view without comparison");
+        if (dref && image.conversionFormat != IrBufferFormat::Invalid) throw std::runtime_error("MSL emitter: a depth compare reads a packed integer image");
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
         if (info.multisampled != 0u) throw MslNotYet("multisampled sample");
@@ -3024,7 +3038,40 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.conversionFormat != IrBufferFormat::Invalid || image.depthBits;
         const auto samplerExpression = Sampler(memory.sampler, point);
         if (image.cube && image.dimension != RdnaImageDimension::Dim2DArray) throw std::runtime_error("MSL emitter: a cube image is not a 2D array");
-        Line("const " + std::string(info.coordinateComponents == 1u ? "float " : info.coordinateComponents == 2u ? "float2 " : "float3 ") + name + "_c = " + SampleCoord(address, memory, layout.coord, info.coordinateComponents, addressed.coordinateComponents, image.cube ? &image : nullptr, texture) + ";");
+        const bool lineCompare = image.depthCompare && !image.cube && info.coordinateComponents >= 2u && (image.remappedDepth1D || memory.imageDimension == RdnaImageDimension::Dim1D || memory.imageDimension == RdnaImageDimension::Dim1DArray);
+        if (lineCompare) {
+            if (memory.imageAddressComponents <= layout.coord) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
+            const auto x = ImageAddressF32(address, memory, layout.coord);
+            const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || (image.remappedDepth1D && image.dimension == RdnaImageDimension::Dim2DArray);
+            std::string third;
+            if (info.coordinateComponents == 3u) {
+                const auto index = layered ? 1u : 2u;
+                if (addressed.coordinateComponents <= index || memory.imageAddressComponents <= layout.coord + index) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
+                third = ", " + ImageAddressF32(address, memory, layout.coord + index);
+            }
+            Line("const " + std::string(info.coordinateComponents == 2u ? "float2 " : "float3 ") + name + "_c = " + (info.coordinateComponents == 2u ? "float2(" : "float3(") + x + ", 0.5f" + third + ");");
+        } else {
+            Line("const " + std::string(info.coordinateComponents == 1u ? "float " : info.coordinateComponents == 2u ? "float2 " : "float3 ") + name + "_c = " + SampleCoord(address, memory, layout.coord, info.coordinateComponents, addressed.coordinateComponents, image.cube ? &image : nullptr, texture) + ";");
+        }
+        std::string reference;
+        if (dref && !emulatedCompare) {
+            if (memory.imageAddressComponents <= layout.dref) throw std::runtime_error("MSL emitter: an image address has no depth reference");
+            const auto& bindings = program.Metadata().bindings;
+            const auto kindSlot = bindings.ImageKindSlot(memory.resource);
+            std::string unorm16;
+            if (kindSlot.has_value()) {
+                const auto word = ShaderDataDword(bindings.ImageKindDword() + *kindSlot / RuntimeAbi::ImageKindsPerDword);
+                unorm16 = "(" + word + " & " + Hex(RuntimeAbi::ImageKindUnorm16Reference << (*kindSlot % RuntimeAbi::ImageKindsPerDword * RuntimeAbi::ImageKindBits)) + ") != 0u";
+            } else {
+                const auto id = PipelineSpecialization::CompareReferenceFormatBase + memory.resource;
+                dispatchSpecs.emplace(id, 0u);
+                unorm16 = Spec(id) + " == " + Hex(static_cast<std::uint32_t>(IrBufferFormat::Format16UNorm));
+            }
+            const auto raw = name + "_r0";
+            reference = name + "_r";
+            Line("const float " + raw + " = " + ImageAddressF32(address, memory, layout.dref) + ";");
+            Line("const float " + reference + " = " + unorm16 + " ? ((" + raw + " >= 0.0f && " + raw + " <= 1.0f) ? clamp(rint(" + raw + " * 65535.0f), 0.0f, 65535.0f) / 65535.0f : " + raw + ") : " + raw + ";");
+        }
         const auto coordinates = [&](const std::string& coord) -> std::string {
             switch (image.dimension) {
             case RdnaImageDimension::Dim1D: return "float2(" + coord + ", 0.5)";
@@ -3075,6 +3122,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 Line("const " + type + " " + foldedOffset + " = " + (info.spatialComponents == 1u ? folded[0] : type + "(" + folded[0] + ", " + folded[1] + (info.spatialComponents == 3u ? ", " + folded[2] : std::string()) + ")") + ";");
             }
         }
+        if (emulatedCompare) return EmulatedCompareSample(instruction, memory, address, image, texture, name, layout);
         if (IsConvertedUnormTextureFormat(image.conversionFormat) && !gather) return EmulatedSample(instruction, memory, image, texture, name, offset);
         Line(scalar + "4 " + name + "_s;");
         const auto sampled = name + "_s";
@@ -3165,14 +3213,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         const auto gradient = [&](const std::string& x, const std::string& y) { return std::string(image.dimension == RdnaImageDimension::Dim3D ? "gradient3d(" : "gradient2d(") + x + ", " + y + ")"; };
         const auto sample = [&](const std::string& coord, const std::string& level, const std::string& gx, const std::string& gy, bool clamps, bool offsets) {
-            std::string call = texture + ".sample(" + samplerExpression + ", " + coordinates(coord);
+            std::string call = texture + (dref ? ".sample_compare(" : ".sample(") + samplerExpression + ", " + coordinates(coord) + (dref ? ", " + reference : std::string());
             if (!level.empty()) call += ", level(" + level + ")";
             if (!gx.empty()) call += ", " + gradient(gx, gy);
             if (clamps && !minLod.empty()) call += ", min_lod_clamp(" + minLod + ")";
             if (offsets && !offset.empty()) call += ", " + offset;
-            Line(sampled + " = " + call + ");");
+            Line(sampled + " = " + (dref ? "float4(" + call + "))" : call + ")") + ";");
         };
-        const bool mirrors = !image.cube && (image.dimension == RdnaImageDimension::Dim1D || image.dimension == RdnaImageDimension::Dim2D) && MirrorsIfUnnormalized(sampler);
+        const bool mirrors = !dref && !image.cube && (image.dimension == RdnaImageDimension::Dim1D || image.dimension == RdnaImageDimension::Dim2D) && MirrorsIfUnnormalized(sampler);
         const auto mirrored = [&](const std::string& level, const std::string& gx, const std::string& gy, bool clamps, bool offsets, const std::string& coord) {
             if (!mirrors) return sample(coord, level, gx, gy, clamps, offsets);
             const auto id = PipelineSpecialization::MirrorUnnormalizedBase + memory.sampler;
@@ -3216,7 +3264,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line("}");
         };
         const bool alreadyBaseLevel = !hasOffset && gradX.empty() && !has(RdnaImageSampleFlagLod) && layout.clamp == NoImageComponent;
-        if (!alreadyBaseLevel && SamplesBaseLevelIfUnnormalized(sampler)) {
+        if (!dref && !alreadyBaseLevel && SamplesBaseLevelIfUnnormalized(sampler)) {
             const auto id = PipelineSpecialization::UnnormalizedBaseLevelBase + memory.sampler;
             dispatchSpecs.emplace(id, 0u);
             Line("if (" + Spec(id) + " != 0u) {");
@@ -3245,7 +3293,107 @@ static inline float aps5_quantize(float texel, uint4 words) {
             --indent;
             Line("}");
         }
+        if (dref) {
+            Line(Name(instruction) + " = uint4(as_type<uint>(" + sampled + ".x));");
+            return;
+        }
         Line(Name(instruction) + " = " + SampleResult(memory, image, unpacks ? UnpackedTexel(memory, image, sampled) : sampled, false) + ";");
+    }
+
+    void EmulatedCompareSample(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image, const std::string& texture, const std::string& name, const ImageSampleLayout& layout) {
+        const auto has = [&](std::uint32_t flag) { return (memory.imageSampleFlags & flag) != 0u; };
+        if (has(RdnaImageSampleFlagDerivative) || has(RdnaImageSampleFlagLod)) throw std::runtime_error("MSL emitter: an emulated compare has gradients or an explicit LOD");
+        const bool arrayed = image.dimension == RdnaImageDimension::Dim2DArray;
+        if (image.dimension != RdnaImageDimension::Dim2D && !arrayed) throw std::runtime_error("MSL emitter: an emulated compare reads an image that is not 2D");
+        if (image.cube) throw MslNotYet("emulated compare of a cube image");
+        if (image.numericClass != IrTextureNumericClass::Float || image.conversionFormat != IrBufferFormat::Invalid) throw std::runtime_error("MSL emitter: an emulated compare reads a texture that is not float");
+        if (memory.imageAddressComponents <= layout.dref) throw std::runtime_error("MSL emitter: an image address has no depth reference");
+        const auto parameter = [&](std::uint32_t word) {
+            const auto id = PipelineSpecialization::CompareBase + memory.resource * PipelineSpecialization::CompareWords + word;
+            dispatchSpecs.emplace(id, 0u);
+            return Spec(id);
+        };
+        Line("const int " + name + "_w = int(" + texture + ".get_width(0));");
+        Line("const int " + name + "_h = int(" + texture + ".get_height(0));");
+        if (arrayed) Line("const uint " + name + "_l = uint(clamp(int(rint(" + name + "_c.z)), 0, int(" + texture + ".get_array_size()) - 1));");
+        const auto reference = name + "_ref";
+        Line("float " + reference + " = " + ImageAddressF32(address, memory, layout.dref) + ";");
+        Line("if (" + parameter(4u) + " == " + Hex(EmulatedCompare::ReferenceUnorm) + ") " + reference + " = clamp(" + reference + ", 0.0f, 1.0f);");
+        Line("if (" + parameter(4u) + " == " + Hex(EmulatedCompare::ReferenceSnorm) + ") " + reference + " = clamp(" + reference + ", -1.0f, 1.0f);");
+        const auto modeX = parameter(2u);
+        const auto modeY = parameter(3u);
+        const auto wrap = [&](const std::string& index, const std::string& extent, const std::string& mode) {
+            return "(" + mode + " == " + Hex(EmulatedCompare::AddressWrap) + " ? (" + index + " % " + extent + " + (" + index + " % " + extent + " < 0 ? " + extent + " : 0)) : clamp(" + index + ", 0, " + extent + " - 1))";
+        };
+        const auto border = "(" + parameter(5u) + " == 1u ? 1.0f : 0.0f)";
+        std::string swizzle[3];
+        for (std::uint32_t channel = 0; channel < 3u; ++channel) swizzle[channel] = ImageSwizzle(memory.resource, channel);
+        static constexpr const char* operations[] = {"<", "==", "<=", ">", "!=", ">="};
+        std::uint32_t fetches = 0;
+        const auto compared = [&](const std::string& x, const std::string& y) {
+            const auto texel = name + "_t" + Decimal(fetches);
+            const auto red = name + "_red" + Decimal(fetches);
+            const auto result = name + "_cmp" + Decimal(fetches++);
+            Line("const int " + texel + "x = " + x + ";");
+            Line("const int " + texel + "y = " + y + ";");
+            Line("const float4 " + texel + " = " + texture + ".read(uint2(uint(" + wrap(texel + "x", name + "_w", modeX) + "), uint(" + wrap(texel + "y", name + "_h", modeY) + "))" + (arrayed ? ", " + name + "_l" : std::string()) + ", 0);");
+            Line("float " + red + " = " + texel + ".w;");
+            for (std::uint32_t channel = 3u; channel-- > 0u;) Line("if (" + swizzle[channel] + " == 4u) " + red + " = " + texel + "[" + Decimal(channel) + "];");
+            Line("if (" + modeX + " == " + Hex(EmulatedCompare::AddressBorder) + " && !(" + texel + "x >= 0 && " + texel + "x < " + name + "_w)) " + red + " = " + border + ";");
+            Line("if (" + modeY + " == " + Hex(EmulatedCompare::AddressBorder) + " && !(" + texel + "y >= 0 && " + texel + "y < " + name + "_h)) " + red + " = " + border + ";");
+            Line("float " + result + " = " + parameter(0u) + " == 7u ? 1.0f : 0.0f;");
+            for (std::uint32_t index = 0; index < 6u; ++index) {
+                const auto test = index == 4u ? "(" + reference + " != " + red + " || isunordered(" + reference + ", " + red + "))" : "(" + reference + " " + operations[index] + " " + red + ")";
+                Line("if (" + parameter(0u) + " == " + Decimal(index + 1u) + "u) " + result + " = " + test + " ? 1.0f : 0.0f;");
+            }
+            Line("if (" + parameter(4u) + " == " + Hex(EmulatedCompare::ReferenceZero) + ") " + result + " = 0.0f;");
+            return result;
+        };
+        std::string offsetX = "0";
+        std::string offsetY = "0";
+        if (layout.offset != NoImageComponent) {
+            if (memory.imageAddressComponents <= layout.offset) throw std::runtime_error("MSL emitter: an image address has no texel offset");
+            Line("const int " + name + "_eo = as_type<int>(" + ImageAddressComponent(address, memory, layout.offset) + ");");
+            offsetX = "extract_bits(" + name + "_eo, 0u, 6u)";
+            offsetY = "extract_bits(" + name + "_eo, 8u, 6u)";
+        }
+        Line("const float " + name + "_u = " + name + "_c.x * float(" + name + "_w);");
+        Line("const float " + name + "_v = " + name + "_c.y * float(" + name + "_h);");
+        Line("float " + name + "_f;");
+        Line("if (" + parameter(1u) + " == 0u) {");
+        ++indent;
+        Line(name + "_f = " + compared("(int(floor(" + name + "_u)) + " + offsetX + ")", "(int(floor(" + name + "_v)) + " + offsetY + ")") + ";");
+        --indent;
+        Line("} else {");
+        ++indent;
+        Line("const float " + name + "_cu = " + name + "_u - 0.5f;");
+        Line("const float " + name + "_cv = " + name + "_v - 0.5f;");
+        Line("const float " + name + "_fu = floor(" + name + "_cu);");
+        Line("const float " + name + "_fv = floor(" + name + "_cv);");
+        Line("const float " + name + "_wu = " + name + "_cu - " + name + "_fu;");
+        Line("const float " + name + "_wv = " + name + "_cv - " + name + "_fv;");
+        Line("const int " + name + "_x0 = int(" + name + "_fu) + " + offsetX + ";");
+        Line("const int " + name + "_y0 = int(" + name + "_fv) + " + offsetY + ";");
+        const auto x0 = name + "_x0";
+        const auto y0 = name + "_y0";
+        const auto x1 = "(" + x0 + " + 1)";
+        const auto y1 = "(" + y0 + " + 1)";
+        const auto topLeft = compared(x0, y0);
+        const auto topRight = compared(x1, y0);
+        Line("const float " + name + "_top = mix(" + topLeft + ", " + topRight + ", " + name + "_wu);");
+        const auto bottomLeft = compared(x0, y1);
+        const auto bottomRight = compared(x1, y1);
+        Line("const float " + name + "_bottom = mix(" + bottomLeft + ", " + bottomRight + ", " + name + "_wu);");
+        Line(name + "_f = mix(" + name + "_top, " + name + "_bottom, " + name + "_wv);");
+        --indent;
+        Line("}");
+        std::string channels[4];
+        for (std::uint32_t channel = 0; channel < 4u; ++channel) {
+            const auto selector = ImageSwizzle(memory.resource, channel);
+            channels[channel] = "(" + selector + " == 0u ? 0.0f : (" + selector + " == 1u ? 1.0f : " + name + "_f))";
+        }
+        Line("const float4 " + name + "_e = float4(" + channels[0] + ", " + channels[1] + ", " + channels[2] + ", " + channels[3] + ");");
+        Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_e", false) + ";");
     }
 
     void EmulatedSample(const IrValue& instruction, const MemoryInfo& memory, const ImageResource& image, const std::string& texture, const std::string& name, const std::string& offset) {

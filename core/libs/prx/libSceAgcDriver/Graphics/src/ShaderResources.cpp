@@ -8700,18 +8700,18 @@ void ShaderResources::CheckFaults() const {
 }
 
 void ShaderResources::WriteBackBuffers() {
-    std::exception_ptr unaligned;
+    std::exception_ptr fault;
     if (bda) {
         try {
             bda->CheckFault();
-        } catch (const BdaUnalignedAccess&) {
-            unaligned = std::current_exception();
+        } catch (const std::exception&) {
+            fault = std::current_exception();
         }
         guestMemory.NoteAddressStores(bda->TakeWrittenPages());
         guestMemory.NoteStorePages(bda->TakeStorePages());
     }
     if (!SkipWriteBack()) guestMemory.WriteBack();
-    if (unaligned) std::rethrow_exception(unaligned);
+    if (fault) std::rethrow_exception(fault);
 }
 
 std::span<const std::byte> ShaderResources::AddressTableBytes() const {

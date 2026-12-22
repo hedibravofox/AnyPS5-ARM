@@ -650,6 +650,7 @@ int main() {
             CheckHexResult(computed, entry.digest);
         }
 
+#if defined(__x86_64__)
         using RawSretCall = void* (APS5_VABI*)(CStringBuffer**, const SHA1Digest*);
         const auto rawCall = reinterpret_cast<RawSretCall>(&_ZN3WTF4SHA19hexDigestERKSt5arrayIhLm20EE);
         CStringBuffer* sretSlot = nullptr;
@@ -658,6 +659,7 @@ int main() {
         Check(sretSlot != nullptr && sretSlot->refCount == 1u && sretSlot->length == 40u, __LINE__);
         Check(std::memcmp(reinterpret_cast<const char*>(sretSlot + 1), "000102030405060708090A0B0C0D0E0F10111213", 41) == 0, __LINE__);
         TestDeallocate(sretSlot);
+#endif
 
         state.failNext = true;
         Check(ThrowsException<std::bad_alloc>([&] {

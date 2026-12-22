@@ -1012,8 +1012,8 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     }
     if (request.target.mslModules && request.shader.stage == ShaderStage::Vertex) {
         try {
-            static_cast<void>(EmitMsl(program, inputInfo, bindings, targetOptions));
-            NoteMslCoverage("vertex shaders written as MSL, not dispatched");
+            result.msl = PackMslModuleWords(EmitMsl(program, inputInfo, bindings, targetOptions));
+            NoteMslCoverage("vertex shaders written as MSL, run only by the draw verifier");
         } catch (const MslNotYet& error) {
             NoteMslCoverage((std::string("vertex not yet, ") + error.what()).c_str());
         } catch (const std::exception& error) {

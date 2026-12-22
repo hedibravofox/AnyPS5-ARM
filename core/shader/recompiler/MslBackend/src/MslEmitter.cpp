@@ -1393,7 +1393,7 @@ public:
             result.source += "APS5_VERTEX_RESULT main0(";
             result.source += Parameters();
             result.source += ")\n{\n    aps5_vertex_out aps5_out = {};\n";
-            if (!writesPointSize) result.source += "#if APS5_POINTS\n    aps5_out.point_size = 1.0f;\n#endif\n";
+            if (!writesPointSize) result.source += "#if APS5_MSL_POINTS\n    aps5_out.point_size = 1.0f;\n#endif\n";
         } else {
             result.source += "kernel void main0(";
             result.source += Parameters();
@@ -6260,12 +6260,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
             }
             text += "};\n";
         }
-        text += "#ifndef APS5_POINTS\n#define APS5_POINTS 0\n#endif\n#ifndef APS5_CLIP_HALF_Z\n#define APS5_CLIP_HALF_Z 0\n#endif\n#ifndef APS5_RASTERIZATION_OFF\n#define APS5_RASTERIZATION_OFF 0\n#endif\n";
+        text += "#ifndef APS5_MSL_POINTS\n#define APS5_MSL_POINTS 0\n#endif\n#ifndef APS5_MSL_CLIP_NEGATIVE_ONE_TO_ONE\n#define APS5_MSL_CLIP_NEGATIVE_ONE_TO_ONE 0\n#endif\n#ifndef APS5_MSL_RASTERIZATION_DISABLED\n#define APS5_MSL_RASTERIZATION_DISABLED 0\n#endif\n";
         text += "struct aps5_vertex_out {\n    float4 position [[position, invariant]];\n";
         if (writesPointSize) {
-            text += "#if APS5_POINTS\n    float point_size [[point_size]];\n#else\n    float point_size;\n#endif\n";
+            text += "#if APS5_MSL_POINTS\n    float point_size [[point_size]];\n#else\n    float point_size;\n#endif\n";
         } else {
-            text += "#if APS5_POINTS\n    float point_size [[point_size]];\n#endif\n";
+            text += "#if APS5_MSL_POINTS\n    float point_size [[point_size]];\n#endif\n";
         }
         if (clipDistances != 0u) text += "    float clip [[clip_distance]] [" + Decimal(clipDistances) + "];\n";
         if (writesLayer) text += "    uint layer [[render_target_array_index]];\n";
@@ -6274,8 +6274,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (const auto& [index, location] : parameterOutputs) locations.insert(location);
         for (const auto location : locations) text += "    float4 p" + Decimal(location) + " [[user(locn" + Decimal(location) + ")]];\n";
         text += "};\n";
-        text += "static inline aps5_vertex_out aps5_vertex_finish(aps5_vertex_out out) {\n#if APS5_CLIP_HALF_Z\n    out.position.z = (out.position.z + out.position.w) * 0.5f;\n#endif\n    out.position.y = -(out.position.y);\n    return out;\n}\n";
-        text += "#if APS5_RASTERIZATION_OFF\n#define APS5_VERTEX_RESULT vertex void\n#define APS5_VERTEX_RETURN return\n#else\n#define APS5_VERTEX_RESULT vertex aps5_vertex_out\n#define APS5_VERTEX_RETURN return aps5_vertex_finish(aps5_out)\n#endif\n";
+        text += "static inline aps5_vertex_out aps5_vertex_finish(aps5_vertex_out out) {\n#if APS5_MSL_CLIP_NEGATIVE_ONE_TO_ONE\n    out.position.z = (out.position.z + out.position.w) * 0.5f;\n#endif\n    out.position.y = -(out.position.y);\n    return out;\n}\n";
+        text += "#if APS5_MSL_RASTERIZATION_DISABLED\n#define APS5_VERTEX_RESULT vertex void\n#define APS5_VERTEX_RETURN return\n#else\n#define APS5_VERTEX_RESULT vertex aps5_vertex_out\n#define APS5_VERTEX_RETURN return aps5_vertex_finish(aps5_out)\n#endif\n";
         return text;
     }
 

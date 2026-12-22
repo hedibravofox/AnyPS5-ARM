@@ -19,6 +19,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
 #endif
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
@@ -5432,6 +5433,9 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
         return backend != nullptr && std::string_view(backend) == "msl";
     }();
     target.mslModules = mslModules && Metal::VulkanOnMetalSelected();
+#ifdef __APPLE__
+    if (target.mslModules && VerifyMslDispatches()) Metal::InstallMslDrawVerifier();
+#endif
     target.laneOrderedLdsAtomics = state->laneOrderedLdsAtomics;
     target.deviceAtomicWorkgroupMemoryBarriers = state->deviceAtomicWorkgroupMemoryBarriers;
     target.meshWindowBuffer = state->driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY && std::getenv("APS5_NO_MESH_WINDOW_BUFFER") == nullptr;

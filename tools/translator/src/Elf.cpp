@@ -13,6 +13,7 @@ constexpr std::uint32_t PtLoad = 1;
 constexpr std::uint32_t PtDynamic = 2;
 constexpr std::uint32_t PtTls = 7;
 constexpr std::int64_t DtNull = 0, DtNeeded = 1, DtPltRelSz = 2, DtStrTab = 5, DtSymTab = 6, DtRela = 7, DtRelaSz = 8;
+constexpr std::int64_t DtSoName = 14, DtOsOriginalFileName = 0x61000041;
 constexpr std::int64_t DtInit = 12, DtStrSz = 10, DtJmpRel = 23, DtInitArray = 25, DtInitArraySz = 27;
 constexpr std::int64_t DtOsInit = 0x6000000c, DtOsInitArray = 0x60000019, DtOsInitArraySz = 0x6000001b;
 constexpr std::int64_t DtOsJmpRel = 0x61000029, DtOsPltRelSz = 0x6100002d, DtOsRela = 0x6100002f, DtOsRelaSz = 0x61000031;
@@ -101,9 +102,19 @@ std::uint64_t Elf::ImageEnd() const {
     return (end + 0x3fff) & ~0x3fffull;
 }
 
+std::string Elf::FileName() const {
+    if (!HasTag(DtOsOriginalFileName)) return HasTag(DtSoName) ? String(Tag(DtSoName)) : std::string();
+    const auto path = String(Tag(DtOsOriginalFileName) & 0xffffffffull);
+    return path.substr(path.find_last_of("/\\") + 1);
+}
+
+bool Elf::HasInitEntry() const {
+    return HasTag(DtOsInit) || HasTag(DtInit);
+}
+
 std::vector<std::uint64_t> Elf::InitFunctions() const {
     std::vector<std::uint64_t> functions;
-    if (HasTag(DtOsInit) || HasTag(DtInit)) functions.push_back(HasTag(DtOsInit) ? Tag(DtOsInit) : Tag(DtInit));
+    if (HasInitEntry()) functions.push_back(HasTag(DtOsInit) ? Tag(DtOsInit) : Tag(DtInit));
     const auto array = HasTag(DtOsInitArray) ? Tag(DtOsInitArray) : Tag(DtInitArray);
     const auto size = HasTag(DtOsInitArraySz) ? Tag(DtOsInitArraySz) : Tag(DtInitArraySz);
     for (std::uint64_t at = 0; array != 0 && at + 8 <= size; at += 8) {

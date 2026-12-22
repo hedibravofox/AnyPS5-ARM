@@ -1702,6 +1702,17 @@ std::string Lifter::Impl::GlobalName(const std::string& name) const {
     return moduleName + "_" + name;
 }
 
+void Lifter::Impl::EmitDependencies() {
+    auto* ptr = builder.getPtrTy();
+    std::vector<llvm::Constant*> needed;
+    for (const auto& name : elf.Needed()) needed.push_back(builder.CreateGlobalString(name, "", 0, module));
+    auto* neededType = llvm::ArrayType::get(ptr, needed.size());
+    auto* names = new llvm::GlobalVariable(*module, neededType, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(neededType, needed));
+    auto* type = llvm::StructType::get(context, {ptr, ptr, builder.getInt64Ty(), builder.getInt64Ty()});
+    auto* value = llvm::ConstantStruct::get(type, {builder.CreateGlobalString(elf.FileName(), "", 0, module), names, builder.getInt64(needed.size()), builder.getInt64(elf.HasInitEntry() ? 1 : 0)});
+    new llvm::GlobalVariable(*module, type, true, llvm::GlobalValue::ExternalLinkage, value, GlobalName("aps5_guest_dependencies"));
+}
+
 void Lifter::Impl::EmitModule() {
     auto* i64 = builder.getInt64Ty();
     auto* ptr = builder.getPtrTy();
@@ -2223,6 +2234,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     }
     if (primary) {
         lifter.EmitTables();
+        lifter.EmitDependencies();
         if (lifter.moduleName.empty()) lifter.EmitImageMetadata();
         else lifter.EmitModule();
     }

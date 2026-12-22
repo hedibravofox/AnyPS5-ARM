@@ -9,6 +9,7 @@
 #include <chrono>
 #include <thread>
 #include <cinttypes>
+#include <condition_variable>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <unordered_map>
 #include <vector>
 #include <string>
+#include <strings.h>
 #include <sys/mman.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -78,6 +80,15 @@ struct GuestModule {
 };
 __attribute__((weak)) extern const GuestModule* const aps5_guest_modules[1] = {nullptr};
 __attribute__((weak)) extern const std::uint64_t aps5_guest_module_count = 0;
+
+struct GuestDependencies {
+    const char* fileName;
+    const char* const* needed;
+    std::uint64_t neededCount;
+    std::uint64_t hasEntry;
+};
+[[gnu::weak]] extern const GuestDependencies* const aps5_guest_module_dependencies[1] = {nullptr};
+[[gnu::weak]] extern const GuestDependencies* const aps5_guest_program_dependencies = nullptr;
 
 void aps5_host_bridge(GuestState* state, std::uint64_t target);
 void aps5_host_bridge_stack(GuestState* state, std::uint64_t target, const void* stack, std::uint64_t bytes);
@@ -1301,9 +1312,80 @@ void ApplyAllFixups() {
     for (std::uint64_t i = 0; i < ModuleCount(); ++i) ApplyFixups(aps5_guest_modules[i]->image, aps5_guest_modules[i]->fixups, aps5_guest_modules[i]->fixupCount);
 }
 
+enum class ModuleStart { Waiting, Running, Done, Failed };
+
+struct ModuleStarts {
+    std::mutex lock;
+    std::condition_variable changed;
+    std::vector<ModuleStart> state = std::vector<ModuleStart>(ModuleCount(), ModuleStart::Waiting);
+    std::vector<std::thread::id> owner = std::vector<std::thread::id>(ModuleCount());
+};
+
+ModuleStarts& Starts() {
+    static auto* starts = new ModuleStarts;
+    return *starts;
+}
+
+int FindModule(const char* fileName) {
+    for (std::uint64_t i = 0; i < ModuleCount(); ++i) {
+        const char* name = aps5_guest_module_dependencies[i]->fileName;
+        if (*name != '\0' && strcasecmp(name, fileName) == 0) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int StartModule(int index, std::size_t bytes, const void* argument);
+
+void StartNeeded(const GuestDependencies& dependencies) {
+    for (std::uint64_t i = 0; i < dependencies.neededCount; ++i) {
+        if (const int needed = FindModule(dependencies.needed[i]); needed >= 0) StartModule(needed, 0, nullptr);
+    }
+}
+
+void FinishStart(int index, ModuleStart state) {
+    auto& starts = Starts();
+    {
+        const std::lock_guard lock(starts.lock);
+        starts.state[index] = state;
+        starts.owner[index] = {};
+    }
+    starts.changed.notify_all();
+}
+
+int StartModule(int index, std::size_t bytes, const void* argument) {
+    using Entry = int (*)(std::size_t, const void*, void*);
+    auto& starts = Starts();
+    {
+        std::unique_lock lock(starts.lock);
+        while (starts.state[index] == ModuleStart::Running) {
+            if (starts.owner[index] == std::this_thread::get_id()) return 0;
+            starts.changed.wait(lock);
+        }
+        if (starts.state[index] == ModuleStart::Done) return 0;
+        if (starts.state[index] == ModuleStart::Failed) Fail("an earlier start failed for the guest module at", reinterpret_cast<std::uint64_t>(aps5_guest_modules[index]->image));
+        starts.state[index] = ModuleStart::Running;
+        starts.owner[index] = std::this_thread::get_id();
+    }
+    const auto* module = aps5_guest_modules[index];
+    const auto& dependencies = *aps5_guest_module_dependencies[index];
+    int result = 0;
+    try {
+        StartNeeded(dependencies);
+        for (std::uint64_t k = 0; k < module->initializerCount; ++k) {
+            const auto entry = reinterpret_cast<Entry>(module->image + module->initializers[k]);
+            if (k == 0 && dependencies.hasEntry != 0) result = entry(bytes, argument, nullptr);
+            else entry(0, nullptr, nullptr);
+        }
+    } catch (...) {
+        FinishStart(index, ModuleStart::Failed);
+        throw;
+    }
+    FinishStart(index, ModuleStart::Done);
+    return result;
+}
+
 void InitializeModules() {
     using Register = void (*)(void*);
-    using Initializer = int (*)(std::size_t, const void*, void*);
     for (std::uint64_t i = 0; i < ModuleCount(); ++i) {
         const auto* module = aps5_guest_modules[i];
         if (module->tls != nullptr) {
@@ -1311,8 +1393,26 @@ void InitializeModules() {
             if (registerTls == nullptr) Fail("no Aps5GuestTlsRegister for the guest module at", reinterpret_cast<std::uint64_t>(module->image));
             registerTls(module->tls);
         }
-        for (std::uint64_t k = 0; k < module->initializerCount; ++k) reinterpret_cast<Initializer>(module->image + module->initializers[k])(0, nullptr, nullptr);
     }
+    if (aps5_guest_program_dependencies != nullptr) StartNeeded(*aps5_guest_program_dependencies);
+}
+
+extern "C" {
+
+int aps5_guest_module_find(const char* fileName) {
+    return FindModule(fileName);
+}
+
+bool aps5_guest_module_started(int index) {
+    auto& starts = Starts();
+    const std::lock_guard lock(starts.lock);
+    return starts.state[index] == ModuleStart::Running || starts.state[index] == ModuleStart::Done;
+}
+
+int aps5_guest_module_start(int index, std::size_t bytes, const void* argument) {
+    return StartModule(index, bytes, argument);
+}
+
 }
 
 int main(int argc, char** argv, char** envp) {

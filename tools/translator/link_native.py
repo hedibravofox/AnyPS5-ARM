@@ -133,8 +133,11 @@ def main():
     subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", str(work / "resolver.c"), "-o", str(work / "resolver.o")], check=True)
     records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
     with (work / "modules.c").open("w") as out:
-        out.write("".join(f"extern const char {name}[];\n" for name in records))
+        dependencies = [f"aps5_module_{name[len('aps5_record_'):]}_dependencies" for name in records]
+        out.write("".join(f"extern const char {name}[];\n" for name in [*records, *dependencies]))
         if records:
+            out.write("extern const char aps5_guest_dependencies[];\nconst void* const aps5_guest_program_dependencies = aps5_guest_dependencies;\n")
+            out.write("const void* const aps5_guest_module_dependencies[] = {" + ", ".join(dependencies) + "};\n")
             out.write("const void* const aps5_guest_modules[] = {" + ", ".join(records) + "};\n")
         out.write(f"const unsigned long long aps5_guest_module_count = {len(records)};\n")
     subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "modules.c"), "-o", str(work / "modules.o")], check=True)

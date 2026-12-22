@@ -161,6 +161,7 @@ struct Lifter::Impl {
     void EmitTables();
     void EmitImageMetadata();
     void EmitModule();
+    void EmitDependencies();
     std::string GlobalName(const std::string& name) const;
     void SetMxcsr(llvm::Value* value) {
         builder.CreateStore(value, Field(StateLayout::Mxcsr));

@@ -93,6 +93,7 @@ constexpr std::uint32_t InitialMxcsr = 0x1f80;
 constexpr std::size_t FxsaveMxcsr = 24;
 constexpr std::size_t FxsaveMxcsrMask = 28;
 constexpr std::uint32_t DefaultMxcsrMask = 0xffbf;
+constexpr std::uint32_t DefinedMxcsrBits = 0xffff;
 constexpr int GuestFunctionEntry = 1;
 constexpr int GuestInsideFunction = 2;
 constexpr std::size_t HostStackBytes = 8u << 20;
@@ -270,6 +271,24 @@ Coroutine* StartCoroutine(const GuestContext& target, const UserUcontext& contex
     return coroutine;
 }
 
+[[noreturn]] void Transfer(const GuestContext& target, const UserUcontext& context);
+
+void JumpToContext(const GuestContext* target) {
+    const auto* current = Current();
+    {
+        std::lock_guard<std::mutex> guard(coroutinesLock);
+        const auto* owner = Innermost(target->gpr[Rsp]);
+        if (owner == nullptr || owner == current) return;
+    }
+    Transfer(*target, UserUcontext {});
+}
+
+void HandleJumps() {
+    using Handle = void (*)(void (*)(const GuestContext*));
+    static const auto handle = reinterpret_cast<Handle>(dlsym(RTLD_DEFAULT, "aps5_guest_context_jump_handler"));
+    if (handle != nullptr) handle(&JumpToContext);
+}
+
 [[noreturn]] void Transfer(const GuestContext& target, const UserUcontext& context) {
     const auto* runtime = Runtime();
     auto* current = Current();
@@ -279,6 +298,7 @@ Coroutine* StartCoroutine(const GuestContext& target, const UserUcontext& contex
         next = Owner(target.gpr[Rsp]);
         next->pending = target;
     } else {
+        HandleJumps();
         next = StartCoroutine(target, context);
     }
     if (next == current) runtime->resume(&next->pending);
@@ -310,6 +330,10 @@ void ToGuest(const UserMcontext& machine, GuestContext& target) {
     target.rip = machine.rip;
     target.rflags = machine.rflags;
     std::memcpy(target.fxsave, machine.fpstate, sizeof(target.fxsave));
+    std::uint32_t mxcsr = 0;
+    std::memcpy(&mxcsr, target.fxsave + FxsaveMxcsr, sizeof(mxcsr));
+    mxcsr &= DefinedMxcsrBits;
+    std::memcpy(target.fxsave + FxsaveMxcsr, &mxcsr, sizeof(mxcsr));
 }
 
 int Capture(UserUcontext* context) {

@@ -113,7 +113,8 @@ public enum SystemMinimum {
         return (files + listed).compactMap(minimum(of:)).max()
     }
 
-    /// What a toolkit's code needs at least: its relinker, libraries, Vulkan loader and MoltenVK.
+    /// What a toolkit's code needs at least: its relinker, libraries and, in a toolkit from before
+    /// the Metal driver, its Vulkan loader and MoltenVK.
     public static func required(by toolkit: Toolkit) -> Version? {
         newest(files: [toolkit.relinker], folders: [toolkit.libraries, toolkit.vulkan])
     }

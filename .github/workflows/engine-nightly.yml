@@ -184,7 +184,6 @@ jobs:
     env:
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPILERCHECK: content
-      VULKAN_SDK_VERSION: 1.4.363.0
     # No phone app: flutter builds it on the runner (AnyTogether CI does), but the APK is signed with
     # the machine's debug key, which a runner makes anew each time, so Android would refuse it over
     # the APK the release Mac signed. It needs that key as a secret first.
@@ -209,26 +208,6 @@ jobs:
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license
           brew install ninja
-      - id: vulkan
-        uses: actions/cache@v6.1.0
-        with:
-          path: ~/VulkanSDK/${{ env.VULKAN_SDK_VERSION }}
-          key: vulkan-sdk-macos-${{ env.VULKAN_SDK_VERSION }}
-      - name: Install the Vulkan SDK
-        if: steps.vulkan.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -sSfL --retry 3 -o "$RUNNER_TEMP/vulkan.zip" "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/mac/vulkansdk-macos-$VULKAN_SDK_VERSION.zip"
-          unzip -q "$RUNNER_TEMP/vulkan.zip" -d "$RUNNER_TEMP/vulkan"
-          ls "$RUNNER_TEMP/vulkan"
-          installer="$(find "$RUNNER_TEMP/vulkan" -type f -perm -u+x -path '*.app/Contents/MacOS/*' | head -n 1)"
-          echo "installer: $installer"
-          "$installer" --root "$HOME/VulkanSDK/$VULKAN_SDK_VERSION" --accept-licenses --default-answer --confirm-command install
-      - name: Check the Vulkan SDK
-        run: |
-          set -euo pipefail
-          sdk="$HOME/VulkanSDK/$VULKAN_SDK_VERSION/macOS"
-          ls -l "$sdk/lib/libvulkan.1.dylib" "$sdk/lib/libMoltenVK.dylib" "$sdk/share/vulkan/icd.d/MoltenVK_icd.json" "$sdk/../Licenses/LICENSE.txt"
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: engine-nightly-macos
@@ -259,14 +238,13 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          vulkan="$HOME/VulkanSDK/$VULKAN_SDK_VERSION/macOS"
           out="$GITHUB_WORKSPACE/dist"
-          tools/macos/build_launcher_app.sh build-mac "$vulkan" "$out"
+          tools/macos/build_launcher_app.sh build-mac "$out"
           built="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$out/AnyPS5.app/Contents/Info.plist")"
           [ "$built" = "$version" ] || { echo "::error::the app says $built, not $version"; exit 1; }
           ditto -c -k --keepParent "$out/AnyPS5.app" "$out/AnyPS5-macOS.zip"
           rm -rf "$out/AnyPS5.app"
-          tools/macos/package_toolkit.sh build-mac "$vulkan" "$out"
+          tools/macos/package_toolkit.sh build-mac "$out"
           [ -s "$out/AnyPS5-toolkit-macos-$version.zip" ] || { echo "::error::package_toolkit.sh made no AnyPS5-toolkit-macos-$version.zip"; exit 1; }
           ls -l "$out"
       # package_toolkit.sh refuses a toolkit built for a newer macOS than the launcher's oldest; the

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/StagedMerge.hpp"
@@ -119,9 +120,9 @@ public:
         const auto y = static_cast<std::uint32_t>(area.offset.y);
         const MergePush push{{x, y}, {x + area.extent.width, y + area.extent.height}, mask, samples};
         context.BindComputePipeline(commands, pipeline);
-        context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &set, 0, nullptr);
-        context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        context.Resolved(&DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, (area.extent.width + 7u) / 8u, (area.extent.height + 7u) / 8u, 1);
+        RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &set, 0, nullptr);
+        RecordPushConstants(context, commands, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        RecordDispatch(context, commands, (area.extent.width + 7u) / 8u, (area.extent.height + 7u) / 8u, 1);
     }
 
     Context context;

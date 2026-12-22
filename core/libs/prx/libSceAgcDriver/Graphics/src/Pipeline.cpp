@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
@@ -1424,7 +1425,7 @@ void Pipeline::Abandon() noexcept {
 void Pipeline::DispatchMesh(VkCommandBuffer commands, std::uint32_t groups, std::uint32_t instances) const {
     Require(computePipeline != VK_NULL_HANDLE, "the pipeline does not emulate a mesh stage");
     context.BindComputePipeline(commands, computePipeline);
-    context.Resolved(&DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, groups, instances, 1);
+    RecordDispatch(context, commands, groups, instances, 1);
 }
 
 void Framebuffer::Abandon() noexcept {
@@ -1639,11 +1640,11 @@ void Pipeline::ContinueBackFaces(CommandState& recording, const State& state, co
 void Pipeline::PushConstants(VkCommandBuffer commands, VkShaderStageFlags stages, std::span<const std::byte, PipelinePushConstantBytes> bytes) const {
     if (stages == 0) return;
     if (dynamicRendering) {
-        context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, layout, pushStagesOf(context), 0, PipelinePushSlotBytes, bytes.data());
-        context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, PipelinePushSlotBytes, PipelinePushSlotBytes, bytes.data() + PipelinePushSlotBytes);
+        RecordPushConstants(context, commands, layout, pushStagesOf(context), 0, PipelinePushSlotBytes, bytes.data());
+        RecordPushConstants(context, commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, PipelinePushSlotBytes, PipelinePushSlotBytes, bytes.data() + PipelinePushSlotBytes);
         return;
     }
-    context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, layout, stages, 0, PipelinePushSlotBytes, bytes.data());
+    RecordPushConstants(context, commands, layout, stages, 0, PipelinePushSlotBytes, bytes.data());
 }
 
 namespace {

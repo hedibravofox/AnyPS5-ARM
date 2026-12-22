@@ -8,6 +8,9 @@
 #include <vulkan/vulkan.h>
 #include "prx/libc/include/PrimedSharedMutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
+#endif
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -404,7 +407,11 @@ struct Context {
     class ComputeBinder {
     public:
         void operator()(VkCommandBuffer commands, VkPipeline pipeline) const {
+#ifdef __APPLE__
+            Metal::BindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+#else
             bind(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+#endif
         }
 
     private:

@@ -404,6 +404,43 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             MockCommand<PFN_vkCmdUpdateBuffer>(Proc, "vkCmdUpdateBuffer")(commands, destination, offset, bytes.size(), bytes.data());
             return true;
         },
+        .bindPipeline = +[](VkCommandBuffer commands, VkPipelineBindPoint point, VkPipeline pipeline) {
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
+            MockCommand<PFN_vkCmdBindPipeline>(Proc, "vkCmdBindPipeline")(commands, point, pipeline);
+            return true;
+        },
+        .bindDescriptorSets = +[](VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t first, std::span<const VkDescriptorSet> sets) {
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
+            MockCommand<PFN_vkCmdBindDescriptorSets>(Proc, "vkCmdBindDescriptorSets")(commands, point, VK_NULL_HANDLE, first, static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
+            return true;
+        },
+        .pushDescriptorSet = +[](VkCommandBuffer commands, VkPipelineBindPoint point, VkPipelineLayout layout, std::uint32_t set, std::span<const VkWriteDescriptorSet> writes) {
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
+            MockCommand<PFN_vkCmdPushDescriptorSetKHR>(Proc, "vkCmdPushDescriptorSetKHR")(commands, point, layout, set, static_cast<std::uint32_t>(writes.size()), writes.data());
+            return true;
+        },
+        .pushConstants = +[](VkCommandBuffer commands, std::uint32_t offset, std::span<const std::byte> bytes) {
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
+            MockCommand<PFN_vkCmdPushConstants>(Proc, "vkCmdPushConstants")(commands, VK_NULL_HANDLE, VK_SHADER_STAGE_ALL, offset, static_cast<std::uint32_t>(bytes.size()), bytes.data());
+            return true;
+        },
+        .dispatch = +[](VkCommandBuffer commands, std::uint32_t baseX, std::uint32_t baseY, std::uint32_t baseZ, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
+            if (baseX == 0 && baseY == 0 && baseZ == 0) MockCommand<PFN_vkCmdDispatch>(Proc, "vkCmdDispatch")(commands, x, y, z);
+            else MockCommand<PFN_vkCmdDispatchBase>(Proc, "vkCmdDispatchBase")(commands, baseX, baseY, baseZ, x, y, z);
+            return true;
+        },
+        .dispatchIndirect = +[](VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset) {
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
+            MockCommand<PFN_vkCmdDispatchIndirect>(Proc, "vkCmdDispatchIndirect")(commands, arguments, offset);
+            return true;
+        },
     };
     return &hooks;
 }

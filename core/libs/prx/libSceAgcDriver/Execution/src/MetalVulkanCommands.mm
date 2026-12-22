@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
@@ -1405,100 +1406,32 @@ void CheckBindPoint(VkPipelineBindPoint point) {
 }
 
 void VKAPI_CALL CmdBindPipeline(VkCommandBuffer buffer, VkPipelineBindPoint point, VkPipeline pipeline) {
-    CheckBindPoint(point);
-    auto* bound = As<Pipeline>(pipeline);
-    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
-        auto& recording = *As<CommandBuffer>(buffer);
-        recording.graphicsPipeline = bound;
-    }
-    Record(buffer, PipelineRecord{bound, point});
+    BindPipeline(buffer, point, pipeline);
 }
 
 void VKAPI_CALL CmdBindDescriptorSets(VkCommandBuffer buffer, VkPipelineBindPoint point, VkPipelineLayout, std::uint32_t first, std::uint32_t count, const VkDescriptorSet* sets, std::uint32_t dynamicCount, const std::uint32_t*) {
-    CheckBindPoint(point);
     if (dynamicCount != 0) throw MetalUnsupported("Metal backend: dynamic descriptor offsets are not implemented");
-    if (first + count > MaxDescriptorSets) throw std::runtime_error("Metal backend: too many descriptor sets bound");
-    std::array<std::pair<id<MTLBuffer>, NSUInteger>, MaxDescriptorSets> bound{};
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto* set = As<DescriptorSet>(sets[i]);
-        bound[i] = set == nullptr ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : std::pair<id<MTLBuffer>, NSUInteger>{set->pool->storage, set->offset};
-    }
-    if (count <= InlineSets) {
-        SetsRecord record{point, first, count};
-        for (std::uint32_t i = 0; i < count; ++i) record.bound[i] = bound[i];
-        Record(buffer, std::move(record));
-        return;
-    }
-    Record(buffer, [point, first, count, bound](Encoding& encoding) {
-        auto& bindings = BindingsOf(encoding, point);
-        for (std::uint32_t i = 0; i < count; ++i) {
-            bindings.sets[first + i] = bound[i].first;
-            bindings.offsets[first + i] = bound[i].second;
-            bindings.pushed[first + i].clear();
-            bindings.pushedSizes[first + i] = nil;
-        }
-        bindings.dirty = true;
-    });
+    BindDescriptorSets(buffer, point, first, std::span(sets, count));
 }
 
 void VKAPI_CALL CmdPushDescriptorSet(VkCommandBuffer buffer, VkPipelineBindPoint point, VkPipelineLayout layout, std::uint32_t set, std::uint32_t count, const VkWriteDescriptorSet* writes) {
-    CheckBindPoint(point);
-    const auto& setLayout = As<PipelineLayout>(layout)->sets.at(set);
-    std::vector<std::uint64_t> slots(std::max<std::uint32_t>(setLayout.slots, 1u));
-    setLayout.WriteImmutable(slots.data());
-    std::vector<std::uint32_t> sizes(setLayout.buffers ? slots.size() : 0);
-    for (std::uint32_t i = 0; i < count; ++i) WriteDescriptors(setLayout, slots.data(), setLayout.buffers ? sizes.data() : nullptr, writes[i]);
-    id<MTLBuffer> sizeBuffer = nil;
-    if (setLayout.buffers) {
-        const auto [scratch, offset] = Scratch(*As<CommandBuffer>(buffer), sizes.size() * sizeof(std::uint32_t));
-        std::memcpy(static_cast<std::byte*>(scratch.contents) + offset, sizes.data(), sizes.size() * sizeof(std::uint32_t));
-        slots[setLayout.sizesSlot] = scratch.gpuAddress + offset;
-        sizeBuffer = scratch;
-    }
-    Record(buffer, [point, set, slots = std::move(slots), sizeBuffer](Encoding& encoding) {
-        auto& bindings = BindingsOf(encoding, point);
-        bindings.pushed[set] = slots;
-        bindings.pushedSizes[set] = sizeBuffer;
-        bindings.dirty = true;
-    });
+    PushDescriptorSet(buffer, point, layout, set, std::span(writes, count));
 }
 
 void VKAPI_CALL CmdPushConstants(VkCommandBuffer buffer, VkPipelineLayout, VkShaderStageFlags, std::uint32_t offset, std::uint32_t size, const void* values) {
-    if (offset + size > 4096) throw std::runtime_error("Metal backend: push constants exceed 4096 bytes");
-    if (size <= InlinePush) {
-        PushRecord record{offset, size};
-        std::memcpy(record.bytes.data(), values, size);
-        Record(buffer, std::move(record));
-        return;
-    }
-    Record(buffer, LargePushRecord{offset, std::vector<std::byte>(static_cast<const std::byte*>(values), static_cast<const std::byte*>(values) + size)});
+    PushConstants(buffer, offset, std::span(static_cast<const std::byte*>(values), size));
 }
 
 void VKAPI_CALL CmdDispatch(VkCommandBuffer buffer, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
-    if (x == 0 || y == 0 || z == 0) return;
-    Record(buffer, [x, y, z](Encoding& encoding) {
-        encoding.PrepareDispatch();
-        encoding.DispatchBase(0, 0, 0, x, y, z);
-        [encoding.compute dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:encoding.computePipeline->workgroup];
-    });
+    Dispatch(buffer, 0, 0, 0, x, y, z);
 }
 
 void VKAPI_CALL CmdDispatchBase(VkCommandBuffer buffer, std::uint32_t baseX, std::uint32_t baseY, std::uint32_t baseZ, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
-    if (x == 0 || y == 0 || z == 0) return;
-    Record(buffer, [=](Encoding& encoding) {
-        encoding.PrepareDispatch();
-        encoding.DispatchBase(baseX, baseY, baseZ, x, y, z);
-        [encoding.compute dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:encoding.computePipeline->workgroup];
-    });
+    Dispatch(buffer, baseX, baseY, baseZ, x, y, z);
 }
 
 void VKAPI_CALL CmdDispatchIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset) {
-    const auto located = Located(arguments, offset);
-    Record(buffer, [located](Encoding& encoding) {
-        encoding.PrepareDispatch();
-        encoding.DispatchBase(0, 0, 0, 1, 1, 1);
-        [encoding.compute dispatchThreadgroupsWithIndirectBuffer:located.first indirectBufferOffset:located.second threadsPerThreadgroup:encoding.computePipeline->workgroup];
-    });
+    DispatchIndirect(buffer, arguments, offset);
 }
 
 void Barrier(VkCommandBuffer buffer) {
@@ -2906,6 +2839,100 @@ void ClearColorImage(VkCommandBuffer commands, VkImage image, const VkClearColor
 void ClearDepthStencilImage(VkCommandBuffer commands, VkImage image, const VkClearDepthStencilValue& value, std::span<const VkImageSubresourceRange> ranges) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->clearDepthStencilImage != nullptr && hooks->clearDepthStencilImage(commands, image, value, ranges)) return;
     CmdClearDepthStencilImage(commands, image, VK_IMAGE_LAYOUT_GENERAL, &value, static_cast<std::uint32_t>(ranges.size()), ranges.data());
+}
+
+void BindPipeline(VkCommandBuffer commands, VkPipelineBindPoint point, VkPipeline pipeline) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bindPipeline != nullptr && hooks->bindPipeline(commands, point, pipeline)) return;
+    CheckBindPoint(point);
+    auto* bound = As<Pipeline>(pipeline);
+    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+        auto& recording = *As<CommandBuffer>(commands);
+        recording.graphicsPipeline = bound;
+    }
+    Record(commands, PipelineRecord{bound, point});
+}
+
+void BindDescriptorSets(VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t first, std::span<const VkDescriptorSet> sets) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bindDescriptorSets != nullptr && hooks->bindDescriptorSets(commands, point, first, sets)) return;
+    const auto count = static_cast<std::uint32_t>(sets.size());
+    CheckBindPoint(point);
+    if (first + count > MaxDescriptorSets) throw std::runtime_error("Metal backend: too many descriptor sets bound");
+    std::array<std::pair<id<MTLBuffer>, NSUInteger>, MaxDescriptorSets> bound{};
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto* set = As<DescriptorSet>(sets[i]);
+        bound[i] = set == nullptr ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : std::pair<id<MTLBuffer>, NSUInteger>{set->pool->storage, set->offset};
+    }
+    if (count <= InlineSets) {
+        SetsRecord record{point, first, count};
+        for (std::uint32_t i = 0; i < count; ++i) record.bound[i] = bound[i];
+        Record(commands, std::move(record));
+        return;
+    }
+    Record(commands, [point, first, count, bound](Encoding& encoding) {
+        auto& bindings = BindingsOf(encoding, point);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            bindings.sets[first + i] = bound[i].first;
+            bindings.offsets[first + i] = bound[i].second;
+            bindings.pushed[first + i].clear();
+            bindings.pushedSizes[first + i] = nil;
+        }
+        bindings.dirty = true;
+    });
+}
+
+void PushDescriptorSet(VkCommandBuffer commands, VkPipelineBindPoint point, VkPipelineLayout layout, std::uint32_t set, std::span<const VkWriteDescriptorSet> writes) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->pushDescriptorSet != nullptr && hooks->pushDescriptorSet(commands, point, layout, set, writes)) return;
+    CheckBindPoint(point);
+    const auto& setLayout = As<PipelineLayout>(layout)->sets.at(set);
+    std::vector<std::uint64_t> slots(std::max<std::uint32_t>(setLayout.slots, 1u));
+    setLayout.WriteImmutable(slots.data());
+    std::vector<std::uint32_t> sizes(setLayout.buffers ? slots.size() : 0);
+    for (const auto& write : writes) WriteDescriptors(setLayout, slots.data(), setLayout.buffers ? sizes.data() : nullptr, write);
+    id<MTLBuffer> sizeBuffer = nil;
+    if (setLayout.buffers) {
+        const auto [scratch, offset] = Scratch(*As<CommandBuffer>(commands), sizes.size() * sizeof(std::uint32_t));
+        std::memcpy(static_cast<std::byte*>(scratch.contents) + offset, sizes.data(), sizes.size() * sizeof(std::uint32_t));
+        slots[setLayout.sizesSlot] = scratch.gpuAddress + offset;
+        sizeBuffer = scratch;
+    }
+    Record(commands, [point, set, slots = std::move(slots), sizeBuffer](Encoding& encoding) {
+        auto& bindings = BindingsOf(encoding, point);
+        bindings.pushed[set] = slots;
+        bindings.pushedSizes[set] = sizeBuffer;
+        bindings.dirty = true;
+    });
+}
+
+void PushConstants(VkCommandBuffer commands, std::uint32_t offset, std::span<const std::byte> bytes) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->pushConstants != nullptr && hooks->pushConstants(commands, offset, bytes)) return;
+    if (offset + bytes.size() > 4096) throw std::runtime_error("Metal backend: push constants exceed 4096 bytes");
+    if (bytes.size() <= InlinePush) {
+        PushRecord record{offset, static_cast<std::uint32_t>(bytes.size())};
+        std::memcpy(record.bytes.data(), bytes.data(), bytes.size());
+        Record(commands, std::move(record));
+        return;
+    }
+    Record(commands, LargePushRecord{offset, std::vector<std::byte>(bytes.begin(), bytes.end())});
+}
+
+void Dispatch(VkCommandBuffer commands, std::uint32_t baseX, std::uint32_t baseY, std::uint32_t baseZ, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->dispatch != nullptr && hooks->dispatch(commands, baseX, baseY, baseZ, x, y, z)) return;
+    if (x == 0 || y == 0 || z == 0) return;
+    Record(commands, [=](Encoding& encoding) {
+        encoding.PrepareDispatch();
+        encoding.DispatchBase(baseX, baseY, baseZ, x, y, z);
+        [encoding.compute dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:encoding.computePipeline->workgroup];
+    });
+}
+
+void DispatchIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->dispatchIndirect != nullptr && hooks->dispatchIndirect(commands, arguments, offset)) return;
+    const auto located = Located(arguments, offset);
+    Record(commands, [located](Encoding& encoding) {
+        encoding.PrepareDispatch();
+        encoding.DispatchBase(0, 0, 0, 1, 1, 1);
+        [encoding.compute dispatchThreadgroupsWithIndirectBuffer:located.first indirectBufferOffset:located.second threadsPerThreadgroup:encoding.computePipeline->workgroup];
+    });
 }
 
 void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -205,8 +206,8 @@ std::shared_ptr<void> RecordMultisampleColorUpload(const Context& context, VkCom
             const VkRect2D rect{{0, static_cast<std::int32_t>(row)}, {extent.width, static_cast<std::uint32_t>(lastRow - row)}};
             const std::array<std::uint32_t, 4> push{extent.width, samples, static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(count)};
             recording.SetScissor(context, rect);
-            context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, upload->layout, 0, 1, &sets[i], 0, nullptr);
-            context.Resolved(&DeviceFunctions::cmdPushConstants, "vkCmdPushConstants")(commands, upload->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push.data());
+            RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_GRAPHICS, upload->layout, 0, 1, &sets[i], 0, nullptr);
+            RecordPushConstants(context, commands, upload->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push.data());
             context.Resolved(&DeviceFunctions::cmdDraw, "vkCmdDraw")(commands, 3, 1, 0, 0);
         }
         context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
@@ -269,10 +270,10 @@ void TextureDetiler::DispatchMultisampleImage(VkCommandBuffer commands, std::uin
     const std::array<VkWriteDescriptorSet, 2> writes{{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0u, 0u, 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffer, nullptr}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1u, 0u, 1u, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &image, nullptr, nullptr}}};
     context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 2u, writes.data(), 0u, nullptr);
     context.BindComputePipeline(commands, target);
-    context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, imagePipelineLayout, 0u, 1u, &set, 0u, nullptr);
+    RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_COMPUTE, imagePipelineLayout, 0u, 1u, &set, 0u, nullptr);
     const std::array<std::uint32_t, 7> push{width, height, layers, fragments, firstElement, elements, static_cast<std::uint32_t>(groupsX * 64u)};
-    context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, imagePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(push), push.data());
-    context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(commands, static_cast<std::uint32_t>(groupsX), static_cast<std::uint32_t>(groupsY), 1u);
+    RecordPushConstants(context, commands, imagePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(push), push.data());
+    RecordDispatch(context, commands, static_cast<std::uint32_t>(groupsX), static_cast<std::uint32_t>(groupsY), 1u);
 }
 
 }

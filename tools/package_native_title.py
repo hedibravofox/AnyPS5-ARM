@@ -2,7 +2,7 @@
 
     python3 tools/package_native_title.py prepare --dump <dump> --work <dir>
     python3 tools/package_native_title.py translate --work <dir> --translator <dir> [--jobs 4] [--shards 24]
-    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir>
+    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir> [--build <dir>]
     python3 tools/package_native_title.py bundle --work <dir> --libs <arm64 prx dir> --dump <dump> [--copy-game] <Title.app>
     python3 tools/package_native_title.py check <Title.app>
     python3 tools/package_native_title.py stage-translator --translator <build dir> <output dir>
@@ -21,9 +21,12 @@ continues where an earlier run stopped.
 link binds every object into one arm64 program, <work>/link/eboot. A module's exports win over the
 engine libraries'; a name several modules export stays with the module whose library an importer names,
 else with the first, and inside the others. Each imported NID binds to the library the guest names for it; an NID no library
-exports is linked to a stub that names it and aborts, and <work>/link/stubbed.txt lists them. A missing
-shard stops the step; --incomplete links what is there for a check of the link alone, and the bundle
-made from it refuses to start.
+exports is linked to a stub that names it and aborts, and <work>/link/stubbed.txt lists them.
+tools/translator/host_abi.py reads the engine build the libraries come from (--build, by default the build
+folder that holds --libs) and writes how to call the exports whose arm64 calling convention differs from
+the console's; without these tables such a call passes its arguments wrongly. A missing shard stops the
+step; --incomplete links what is there for a check of the link alone, and the bundle made from it refuses
+to start.
 
 bundle makes the application: the program, the engine libraries, a launch script that names the macOS it needs on an older one (CMakeLists.txt's ANYPS5_MACOS_MINIMUM), and the game data as a link to the dump or, with --copy-game, a copy. Every file is signed ad hoc.
 
@@ -446,6 +449,17 @@ def compile_source(source, *options):
     return target
 
 
+def engine_build(libs, build):
+    """The configured engine build whose sources describe the exports of `libs`."""
+    if build is None:
+        parents = libs.resolve().parents
+        build = parents[2] if len(parents) > 2 else libs
+    build = build.resolve()
+    if not (build / "CMakeCache.txt").is_file() or not (build / "build.ninja").is_file():
+        raise Failure(f"{build} is no engine build made with Ninja; pass the build that made {libs} as --build")
+    return build
+
+
 def link(arguments):
     work, translator = arguments.work.resolve(), arguments.translator.resolve()
     objects, missing = shard_state(work)
@@ -453,6 +467,7 @@ def link(arguments):
         raise Failure(f"no objects in {work / 'objects'}")
     if missing and not arguments.incomplete:
         raise Failure(f"shards missing: {' '.join(map(str, missing))}; run translate again, or pass --incomplete to check the link alone")
+    build = engine_build(arguments.libs, arguments.build)
     out = work / "link"
     out.mkdir(exist_ok=True)
     title = json.loads((work / "title.json").read_text())
@@ -492,9 +507,10 @@ def link(arguments):
             source.write("const void* const aps5_guest_modules[] = {" + ", ".join(records) + "};\n")
         source.write(f"const unsigned long long aps5_guest_module_count = {len(records)};\n")
     print(f"{len(records)} guest modules beside the program: {' '.join(name[len('aps5_record_'):] for name in records) or 'none'}")
+    run(sys.executable, TOOLS / "translator" / "host_abi.py", out / "host_abi.c", "--build", build, "--report", out / "host_abi.txt")
     start, size = GUEST_WINDOW
     (out / "window.s").write_text(f"\t.zerofill __APS5WIN,__window,_aps5_guest_window,{size:#x},14\n")
-    parts = [compile_source(out / "stubs.c"), compile_source(out / "thunks.s"), compile_source(out / "resolver.c", "-O2"), compile_source(out / "modules.c"), compile_source(out / "window.s")]
+    parts = [compile_source(out / "stubs.c"), compile_source(out / "thunks.s"), compile_source(out / "resolver.c", "-O2"), compile_source(out / "modules.c"), compile_source(out / "host_abi.c", "-O1"), compile_source(out / "window.s")]
     response = out / "objects.txt"
     response.write_text("".join(f"{path}\n" for path in [*objects, *parts]))
     lenient = ["-Wl,-undefined,dynamic_lookup"] if missing else []
@@ -673,6 +689,7 @@ def main():
     step.add_argument("--work", required=True, type=Path)
     step.add_argument("--libs", required=True, type=Path)
     step.add_argument("--translator", required=True, type=Path)
+    step.add_argument("--build", type=Path, help="the engine build that made --libs, when --libs is not inside it")
     step.add_argument("--incomplete", action="store_true", help="link although shards are missing; the result does not run")
     step.set_defaults(action=link)
     step = steps.add_parser("bundle")

@@ -146,6 +146,33 @@ class Work(unittest.TestCase):
         self.assertEqual(tool.shard_state(self.work)[1], [1, 3])
 
 
+class EngineBuild(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.build = Path(self.scratch.name).resolve() / "build"
+        self.libs = self.build / "core/libs/libs"
+        self.libs.mkdir(parents=True)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def configure(self):
+        for name in ("CMakeCache.txt", "build.ninja"):
+            (self.build / name).write_text("")
+
+    def test_is_the_folder_that_holds_the_libraries(self):
+        self.configure()
+        self.assertEqual(tool.engine_build(self.libs, None), self.build)
+
+    def test_is_the_named_folder_for_copied_libraries(self):
+        self.configure()
+        self.assertEqual(tool.engine_build(Path(self.scratch.name), self.build), self.build)
+
+    def test_refuses_libraries_without_their_build(self):
+        with self.assertRaises(tool.Failure):
+            tool.engine_build(self.libs, None)
+
+
 class Names(unittest.TestCase):
     def test_reports_a_name_its_source_lacks(self):
         exports = {"eboot": set(), "libA.prx": {"_a", "_passed"}, "libB.prx": {"_b"}}

@@ -39,8 +39,8 @@ extension Toolkit {
     }
 
     /// What keeps `root` from being a toolkit the launcher can unlock games with, nil when
-    /// nothing does: the relinker (executable), at least one library, the Vulkan loader with
-    /// MoltenVK and its manifest, and the patches folder.
+    /// nothing does: the relinker (executable), at least one library and the patches folder. A
+    /// toolkit that has a vulkan folder needs the Vulkan loader with MoltenVK and its manifest in it.
     public static func layoutProblem(at root: URL) -> String? {
         let fileManager = FileManager.default
         var folder: ObjCBool = false
@@ -50,7 +50,7 @@ extension Toolkit {
         guard fileManager.isExecutableFile(atPath: relinker.path) else { return "the relinker is not executable" }
         let libraries = (try? fileManager.contentsOfDirectory(atPath: root.appendingPathComponent("libs").path)) ?? []
         guard libraries.contains(where: { $0.hasSuffix(".prx") }) else { return "no libs/*.prx" }
-        for name in ["libvulkan.1.dylib", "libMoltenVK.dylib", "MoltenVK_icd.json"] where !fileManager.fileExists(atPath: root.appendingPathComponent("vulkan/" + name).path) {
+        for name in Toolkit.vulkanFiles where Toolkit(root: root).carriesVulkanLoader && !fileManager.fileExists(atPath: root.appendingPathComponent("vulkan/" + name).path) {
             return "no vulkan/" + name
         }
         guard fileManager.fileExists(atPath: root.appendingPathComponent("patches").path, isDirectory: &folder), folder.boolValue else { return "no patches folder" }

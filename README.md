@@ -55,23 +55,30 @@ flowchart TB
 **System libraries.** The PS5's system modules are reimplemented as ordinary shared libraries under [core/libs/prx](core/libs/prx), which the relinked program links against. A function that is not implemented yet stops the game with an error naming it; it never pretends to succeed. Known gaps are listed per library in [docs/dev/debt](docs/dev/debt) ([how they are kept](docs/dev/TechnicalDebt.md)).
 
 **Graphics.** The game's GPU command buffers go to the AGC driver ([libSceAgcDriver](core/libs/prx/libSceAgcDriver)), which records them as Vulkan work. The [shader recompiler](core/shader/recompiler) turns the PS5's shaders into SPIR-V.
-- **Default: MoltenVK.** The Vulkan work runs through the Vulkan loader and MoltenVK, which turns it, and the SPIR-V shaders, into Metal.
-- **Opt-in: this fork's Metal driver (experimental).** With `ANYPS5_GPU_BACKEND=metal`, the AGC driver's Vulkan calls go to an in-tree Vulkan subset written on Metal ([source](core/libs/prx/libSceAgcDriver/Execution/src)), with no Vulkan loader and no MoltenVK; it translates the SPIR-V shaders into Metal's shading language with SPIRV-Cross. It needs macOS 15 or later.
-- **Planned:** a driver that speaks Metal directly instead of Vulkan, and a shader path from the recompiler straight to Metal's shading language. When the Metal driver becomes the default, MoltenVK is removed and this fork requires macOS 15.
+- **Metal.** The AGC driver's Vulkan calls go to an in-tree Vulkan subset written on Metal ([source](core/libs/prx/libSceAgcDriver/Execution/src)), with no Vulkan loader and no MoltenVK; it translates the SPIR-V shaders into Metal's shading language with SPIRV-Cross. It needs macOS 15 or later.
+- **Planned:** a driver that speaks Metal directly instead of Vulkan, and a shader path from the recompiler straight to Metal's shading language.
 
 ## State today
 
 What main builds and runs:
 - The engine is x86-64 and runs under Rosetta 2. The full build refuses any other architecture on macOS.
-- Graphics go through MoltenVK unless `ANYPS5_GPU_BACKEND=metal` is set.
+- Graphics go through the in-tree Metal driver; MoltenVK is no longer used.
 - The build targets macOS 14 or later; the Metal driver needs macOS 15.
-- On every pull request that changes the engine, automatic checks build it and run its tests on GitHub's Mac runners under Rosetta, and on Linux. The Linux checks stay until the Mac checks replace them.
+- On every pull request that changes the engine, automatic checks build it and run its tests on GitHub's Mac runners under Rosetta. The graphics tests run there too, on the runner's Metal device. Nothing is built or tested on Linux any more.
 
 In development, not on main:
-- Native arm64 translation of the game's code (`native-arm64` branch and open pull requests).
+- Native arm64 translation of the game's code: the [translator](tools/translator) is on main, and titles are not yet packaged with it.
 - The Metal driver as the default, and the direct Metal driver and shader path described above.
 
-Tested titles on this fork: GTA V (PPSA04263) runs its opening on the Metal driver with the game's code translated to native arm64, in local testing on an Apple silicon Mac with branches that are not yet on main. It is not playable from a build of main today. The game pages in [docs/games](docs/games) and the list in [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md) come from AnyTogether's builds and have not been repeated on this fork.
+### Tested games
+
+Run with the game's code translated to native arm64 and graphics on the Metal driver; shaders still go through SPIR-V. This is a local test with branches that are not all on main yet, so a build of main does not reproduce them today.
+
+| Game | Title ID | State | As of |
+|---|---|---|---|
+| Hollow Knight: Voidheart Edition | PPSA34971 | Reaches gameplay and plays smoothly at about 120 FPS on an M5 Pro, as observed by this fork's owner while playing | 2026-12-22 |
+
+The full list, and how to add a result: [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md).
 
 ## Build from source on macOS
 
@@ -82,7 +89,6 @@ Requirements:
 - Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
 - Xcode command-line tools: `xcode-select --install`
 - CMake 3.24 or later and Ninja: `brew install cmake ninja`
-- To package a game with MoltenVK: the [Vulkan SDK for macOS](https://vulkan.lunarg.com/sdk/home#mac), which provides the Vulkan loader and MoltenVK
 - A decrypted dump of a game you own, with a plain ELF executable (a signed SELF does not work)
 
 Build the relinker and the system libraries (on macOS the build is x86-64 by default):
@@ -102,7 +108,7 @@ Convert a game and package it as an app:
 ```sh
 build-mac/core/relinker/relinker --macos --to-rosetta MyGame/eboot.bin out/eboot
 python3 tools/package_macos_app.py --relinked out --game MyGame \
-    --libs build-mac/core/libs/libs --vulkan ~/VulkanSDK/<version>/macOS "My Game.app"
+    --libs build-mac/core/libs/libs "My Game.app"
 ```
 
 `--to-rosetta` rewrites the instructions Rosetta lacks. The steps, the dump's layout, the controls and the logs are in the [guide](docs/user/GUIDE.md#building-from-source); [docs/dev/MACOS_PORT.md](docs/dev/MACOS_PORT.md) lists what the macOS port changes.

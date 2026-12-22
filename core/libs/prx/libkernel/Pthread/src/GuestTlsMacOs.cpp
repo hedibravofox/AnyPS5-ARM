@@ -46,6 +46,9 @@ extern "C" bool Aps5GuestTlsComputeLayout_nid_no_patch(
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(__aarch64__)
+#include "prx/libc/include/General.hpp"
+#endif
 
 namespace {
 
@@ -78,10 +81,16 @@ void Release(void* threadPointer) {
 
 extern "C" {
 
+#if defined(__aarch64__)
+std::uint8_t Aps5GuestTlsAvx_nid_no_patch = 0;
+
+void* Aps5GuestTlsAllocate_nid_no_patch() { NotImplemented_nid_no_patch(__func__); }
+#else
 std::uint8_t Aps5GuestTlsAvx_nid_no_patch = [] {
     __builtin_cpu_init();
     return __builtin_cpu_supports("avx") ? 1 : 0;
 }();
+#endif
 
 void Aps5GuestTlsRegister_nid_no_patch(GuestTlsDescriptor* descriptor) {
     if (descriptor == nullptr || descriptor->version != 1) Fail("unknown TLS descriptor");
@@ -141,6 +150,7 @@ void* Aps5GuestTlsGetAddr_nid_no_patch(const TlsIndex* index) {
 
 }
 
+#if !defined(__aarch64__)
 asm(R"(
     .text
     .globl _Aps5GuestTlsAllocate_nid_no_patch
@@ -241,5 +251,6 @@ _Aps5GuestTlsAllocate_nid_no_patch:
     pop %rbp
     ret
 )");
+#endif
 
 #endif

@@ -2,6 +2,7 @@
 #include "prx/libc/include/FileStream.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "tests/TemporaryFile.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
@@ -15,8 +16,8 @@ extern FileStream* __stdinp_nid_postfix;
 
 }
 
-#define APS5_VA_BEGIN(last) std::va_list args; va_start(args, last)
-#define APS5_VA_END() va_end(args)
+#define HOST_VA_BEGIN(last) std::va_list args; va_start(args, last)
+#define HOST_VA_END() va_end(args)
 
 static void Require(bool value, const char* what) {
     if (value) return;
@@ -25,58 +26,58 @@ static void Require(bool value, const char* what) {
 }
 
 static int APS5_VABI ScanStream(FileStream* stream, const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfscanf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfscanf_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanInput(const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vscanf_nid_postfix(format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vscanf_nid_postfix(format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI PrintSecure(FileStream* stream, const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfprintf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfprintf_s_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI PrintSecureOutput(const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vprintf_s_nid_postfix(format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vprintf_s_nid_postfix(format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanSecureStream(FileStream* stream, const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfscanf_s_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanSecureInput(const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vscanf_s_nid_postfix(format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vscanf_s_nid_postfix(format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI PrintWideSecure(FileStream* stream, const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfwprintf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfwprintf_s_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI PrintWideSecureOutput(const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vwprintf_s_nid_postfix(format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vwprintf_s_nid_postfix(format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
@@ -92,28 +93,29 @@ static int NextByte(FileStream* stream) {
 }
 
 static int APS5_VABI PrintWide(FileStream* stream, const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfwprintf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfwprintf_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanWide(const char16_t* input, const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vswscanf_nid_postfix(input, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vswscanf_nid_postfix(input, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanWideSized(const char16_t* input, const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vswscanf_s_nid_postfix(input, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vswscanf_s_nid_postfix(input, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
+#if !defined(__aarch64__)
 static long APS5_VABI SumThroughCopy(int count, ...) {
-    APS5_VA_BEGIN(count);
+    HOST_VA_BEGIN(count);
     unsigned char before[24];
     std::memcpy(before, &args, sizeof(before));
     std::va_list copy;
@@ -124,14 +126,19 @@ static long APS5_VABI SumThroughCopy(int count, ...) {
     for (int index = 0; index < count; ++index) sum += __builtin_va_arg(copy, long) * (index + 1);
     Require(std::memcmp(&args, before, sizeof(before)) == 0, "_Vacopy leaves the source untouched");
     for (int index = 0; index < count; ++index) sum -= __builtin_va_arg(args, long);
-    APS5_VA_END();
+    HOST_VA_END();
     return sum;
 }
+#endif
 
 static void CheckVacopy() {
     long expected = 0;
     for (long index = 1; index <= 9; ++index) expected += index * 100 * index - index * 100;
+#if !defined(__aarch64__)
     Require(SumThroughCopy(9, 100L, 200L, 300L, 400L, 500L, 600L, 700L, 800L, 900L) == expected, "_Vacopy copy reads every argument");
+#else
+    static_cast<void>(expected);
+#endif
     unsigned char overlap[32];
     for (int index = 0; index < 32; ++index) overlap[index] = static_cast<unsigned char>(index);
     _Vacopy_nid_postfix(overlap + 8, overlap);

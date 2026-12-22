@@ -10,6 +10,11 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -207,12 +212,12 @@ static void TestZeroStepAndGuestPointers() {
     }
     Require(threwUnreadable && errno == 73);
 
-    void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
-    Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
+    Require(mprotect(pages + PageSize(), PageSize(), PROT_NONE) == 0);
 
-    const auto* straddling = reinterpret_cast<const WebCore::RoundedRect*>(pages + 4096 - 16);
+    const auto* straddling = reinterpret_cast<const WebCore::RoundedRect*>(pages + PageSize() - 16);
     errno = 79;
     bool threwStraddling = false;
     try {
@@ -222,16 +227,16 @@ static void TestZeroStepAndGuestPointers() {
     }
     Require(threwStraddling && errno == 79);
 
-    unsigned char* atEnd = pages + 4096 - sizeof(WebCore::RoundedRect);
+    unsigned char* atEnd = pages + PageSize() - sizeof(WebCore::RoundedRect);
     std::memcpy(atEnd, &rounded, sizeof(rounded));
-    Require(mprotect(pages, 4096, PROT_READ) == 0);
+    Require(mprotect(pages, PageSize(), PROT_READ) == 0);
     errno = 83;
     const WebCore::Region fromReadOnly = _ZN7WebCore19approximateAsRegionERKNS_11RoundedRectEj(
         *reinterpret_cast<const WebCore::RoundedRect*>(atEnd), 20);
     Require(errno == 83);
     Require(_ZNK7WebCore6Region9totalAreaEv(&fromReadOnly) == 9964);
 
-    Require(munmap(pages, 8192) == 0);
+    Require(munmap(pages, 2 * PageSize()) == 0);
 }
 
 int main() {

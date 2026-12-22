@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -51,7 +52,7 @@ GuestLocale::OutputIterator APS5_VABI sceLibcInternalNumPutDouble_nid_no_patch(c
 }
 APS5_EXPORT("w9NzCYAjEpQ", sceLibcInternalNumPutDouble_nid_no_patch);
 
-GuestLocale::OutputIterator APS5_VABI sceLibcInternalNumPutLongDouble_nid_no_patch(const GuestLocale::Facet* self, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, long double value) {
+GuestLocale::OutputIterator APS5_VABI sceLibcInternalNumPutLongDouble_nid_no_patch(const GuestLocale::Facet* self, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, X87LongDouble value) {
     return NumPut(self).putLongDouble(self, out, stream, fill, value);
 }
 APS5_EXPORT("VPcTGA-LwSo", sceLibcInternalNumPutLongDouble_nid_no_patch);

@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalShaderCache.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
@@ -161,7 +162,7 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
 }
 
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
-    const auto translation = CachedTranslation(request);
+    const auto translation = IsMslModule(request.spirv) ? MslModuleTranslation(request) : CachedTranslation(request);
     if (sourceBytes != nullptr) *sourceBytes = translation.source.size();
     id<MTLLibrary> library = CompileLibrary(device, translation.source);
     NSError* error = nil;
@@ -188,7 +189,7 @@ VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std
         NSError* error = nil;
         auto pipeline = std::make_unique<Pipeline>();
         pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
-        pipeline->compute = BuildWithRetry(owner.compileBudget, sourceBytes, error, [&] { return [owner.metal newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&error]; });
+        pipeline->compute = BuildWithRetry(owner.compileBudget, sourceBytes, error, [&] { return ArchivedComputePipeline(owner.pipelines, owner.metal, descriptor, MTLPipelineOptionNone, nil, &error); });
         if (pipeline->compute == nil) throw std::runtime_error("Metal backend: compute pipeline creation from " + std::to_string(sourceBytes) + " source bytes failed: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
         const auto threads = workgroup.width * workgroup.height * workgroup.depth;
         if (threads == 0 || pipeline->compute.maxTotalThreadsPerThreadgroup < threads) throw std::runtime_error("Metal backend: a compute pipeline runs " + std::to_string(pipeline->compute.maxTotalThreadsPerThreadgroup) + " threads per threadgroup, not its workgroup of " + std::to_string(threads));

@@ -23,6 +23,7 @@ env:
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
   # The tests of the GPU libraries (AGC driver, VideoOut): only the Metal step of the Mac job runs them.
   GPU_TESTS: '^(agc_|video_out|guest_video)'
+  GPU_PATHS: '^core/(shader|Decoder)/|^core/libs/prx/libSce(Agc|Gnm|VideoOut)'
   WINDOW_TESTS: '^(video_out_|guest_video_|guest_hevc_metadata$|agc_driver_gcn_display_present)'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
   CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
@@ -54,12 +55,12 @@ jobs:
             printf 'engine=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git diff --name-only HEAD^1 HEAD > changed.txt
+          git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
           echo "$(wc -l < changed.txt) changed files"
           ci='^\.github/(workflows/anytogether-ci\.yml|anytogether-ci/)'
           match() { grep -Eq "$1|$ci" changed.txt && echo true || echo false; }
           {
-            echo "engine=$(match '^(core|cmake|3rdparty)/|(^|/)CMakeLists\.txt$|\.cmake$|^\.gitmodules$|^tools/check_skips\.py$')"
+            echo "engine=$(match '^(core|cmake|3rdparty)/|(^|/)CMakeLists\.txt$|\.cmake$|^\.gitmodules$|^tools/(check_skips|select_tests)\.py$')"
           } | tee -a "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------- engine
@@ -111,6 +112,7 @@ jobs:
           -DCMAKE_OSX_ARCHITECTURES=x86_64
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
+        id: build
         run: cmake --build build
       - name: Build the patched libraries
         run: cmake --build build --target libs
@@ -144,16 +146,37 @@ jobs:
       - name: Select the tests the change reaches
         if: github.event_name == 'pull_request'
         run: |
-          git diff --name-only HEAD^1 HEAD > changed.txt
-          python3 tools/select_tests.py select build test-graph.json changed.txt
-          if [ -f build/select.tests ]; then echo "$(tr ',' '\n' < build/select.tests | grep -c .) tests selected"; fi
+          git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
+          python3 tools/select_tests.py select build test-graph.json changed.txt --only-reached "$GPU_TESTS" > selection.txt
+          gpu=all why="full run"
+          if [ -f build/select.tests ]; then
+            if path=$(grep -Em1 "$GPU_PATHS" changed.txt); then
+              why="$path is GPU code"
+            else
+              listing=$(python3 tools/select_tests.py ctest build -N -R "$GPU_TESTS" -E "$METAL_EXCLUDE" 2>&1 || true)
+              gpu=selected why="the ones the change reaches"
+              if grep -qx 'Total Tests: 0' <<< "$listing"; then gpu=none why="the change reaches none"; fi
+            fi
+          fi
+          echo "GPU_SET=$gpu" >> "$GITHUB_ENV"
+          {
+            echo "### Tests for this pull request"
+            echo "- Tests: $(tail -1 selection.txt)"
+            [ ! -f build/select.tests ] || echo "- Core set: all of it"
+            echo "- GPU tests: $gpu ($why)"
+            echo "- Changed files: $(wc -l < changed.txt | tr -d ' ')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Note the full run
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "Full run: every ordinary and GPU test ($GITHUB_EVENT_NAME)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run the tests
         run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
       - name: Run the core set
         if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
         run: ctest --test-dir build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
       - name: Take the Mac's run lock
-        if: ${{ !cancelled() && runner.environment != 'github-hosted' && hashFiles('build/CTestTestfile.cmake') != '' }}
+        if: ${{ !cancelled() && runner.environment != 'github-hosted' && env.GPU_SET != 'none' && hashFiles('build/CTestTestfile.cmake') != '' }}
         run: |
           [ -n "${RUN_LOCK:-}" ] || { echo "::error::RUN_LOCK is not set on this runner"; exit 1; }
           waiting="$RUN_LOCK.ci-waiting.$RUNNER_NAME"
@@ -173,15 +196,15 @@ jobs:
           done
           echo "::error::The run lock stayed taken for 90 minutes: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
           exit 1
-      # Every engine change runs every GPU test on the runner's Metal device (a paravirtual one) with
-      # the driver's in-tree Metal subset.
       - name: Run the GPU tests on Metal
-        if: ${{ !cancelled() && hashFiles('build/CTestTestfile.cmake') != '' && (runner.environment == 'github-hosted' || env.RUN_LOCK_HELD == '1') }}
+        if: ${{ !cancelled() && env.GPU_SET != 'none' && hashFiles('build/CTestTestfile.cmake') != '' && (runner.environment == 'github-hosted' || env.RUN_LOCK_HELD == '1') }}
         timeout-minutes: 60
         run: |
           set -o pipefail
           system_profiler SPDisplaysDataType | sed -n 1,12p
-          ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
+          run=(ctest --test-dir build)
+          if [ "${GPU_SET:-all}" = selected ]; then run=(python3 tools/select_tests.py ctest build); fi
+          "${run[@]}" --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
         env:
           ANYPS5_REQUIRE_VULKAN: 1
       - name: Release the Mac's run lock
@@ -206,9 +229,10 @@ jobs:
               print(f"{count:5d}  {reason}")
           P
       - name: Write main's test graph
-        if: github.event_name != 'pull_request' && success()
+        id: graph
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.build.outcome == 'success' }}
         run: python3 tools/select_tests.py dump build test-graph.json
-      - if: github.event_name != 'pull_request' && success()
+      - if: ${{ !cancelled() && steps.graph.outcome == 'success' }}
         uses: actions/cache/save@v6.1.0
         with:
           path: test-graph.json

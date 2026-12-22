@@ -216,6 +216,27 @@ static inline uint aps5_f16_rtz_narrow(float value)
     return magnitude > 0x7f800000u ? aps5_f16_rte_narrow(value) : aps5_f16_rtz(value);
 }
 
+static inline uint aps5_d16_float(float value, bool towardZero)
+{
+    const uint rounded = (towardZero ? aps5_f16_rtz(value) : aps5_f16_rte(value)) & 0xffffu;
+    if (!isnan(value)) return rounded;
+    const uint bits = as_type<uint>(value);
+    const uint mantissa = (bits >> 13u) & 0x3ffu;
+    return ((bits >> 16u) & 0x8000u) | 0x7c00u | (mantissa == 0u ? 1u : mantissa);
+}
+
+static inline uint aps5_f16_exact(uint bits16)
+{
+    const uint sign = (bits16 & 0x8000u) << 16u;
+    const uint exponent = (bits16 >> 10u) & 0x1fu;
+    const uint mantissa = bits16 & 0x3ffu;
+    const uint normal = ((exponent + 112u) << 23u) | (mantissa << 13u);
+    const uint special = 0x7f800000u | (mantissa << 13u);
+    const uint msb = 31u - clz(mantissa == 0u ? 1u : mantissa);
+    const uint subnormal = mantissa == 0u ? 0u : (((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu));
+    return sign | (exponent == 31u ? special : (exponent == 0u ? subnormal : normal));
+}
+
 static inline float aps5_f16_decoded(uint bits)
 {
     const uint sign = (bits & 0x8000u) << 16u;
@@ -2203,7 +2224,7 @@ private:
         if (base.table != NoTable) throw MslNotYet("image table");
         if (memory.imageByElements != 0u) throw MslNotYet("image read by elements");
         if (memory.imagePacked) throw MslNotYet("packed image read");
-        if (memory.dataBits != 32u) throw MslNotYet("16-bit image read");
+        if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image read is neither 16-bit nor 32-bit");
         const IrValue* address = instruction.Argument(1)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
         const auto modes = ResourceMaterializer::RuntimeImageModes(base);
@@ -2299,6 +2320,7 @@ private:
         }
         const auto texture = Texture(image, memory.resource);
         auto condition = Arg(instruction, 2);
+        if (memory.imageHasMip) condition = "(" + condition + " && " + lod + " < " + texture + ".get_num_mip_levels())";
         if (memory.imageDimension == RdnaImageDimension::Dim3D && (image.dimension == RdnaImageDimension::Dim2D || image.dimension == RdnaImageDimension::Dim1D)) condition = "(" + condition + " && " + component(2u) + " == 0u)";
         const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
         if (layered && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || image.dimension == RdnaImageDimension::Dim1D)) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
@@ -2320,7 +2342,7 @@ private:
         Line("if (" + condition + ") {");
         ++indent;
         Line("const " + VectorTypeOf(image.numericClass) + " " + texel + " = " + read + ";");
-        const auto loaded = LoadedTexel(memory, image, texel);
+        const auto loaded = memory.dataBits == 16u ? D16Texel(memory, image, texel) : LoadedTexel(memory, image, texel);
         Line(name + " = " + loaded + ";");
         --indent;
         Line("}");
@@ -2355,6 +2377,49 @@ private:
             unpacked = texel + "_unpacked";
         }
         return unpacked;
+    }
+
+    std::string D16Texel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
+        if (image.depthBits) throw std::runtime_error("MSL emitter: reads the bits of a depth plane as 16-bit results");
+        if (memory.dataDwords > 4u) throw std::runtime_error("MSL emitter: more than four packed image result dwords");
+        auto vector = UnpackedTexel(memory, image, texel);
+        auto valueClass = image.srgbDecode ? IrTextureNumericClass::Float : image.numericClass;
+        if (!image.srgbDecode && image.conversionFormat != FmaskExpansion && image.conversionFormat != IrBufferFormat::Invalid) {
+            const auto info = GetImageFormatInfo(image.conversionFormat);
+            if (info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float) {
+                vector = "as_type<float4>(" + vector + ")";
+                valueClass = IrTextureNumericClass::Float;
+            }
+        }
+        const auto dmask = memory.dmask != 0u ? memory.dmask : 1u;
+        const auto scalar = [&](std::uint32_t index) -> std::string {
+            if (index >= memory.componentCount) return valueClass == IrTextureNumericClass::Float ? "0.0f" : valueClass == IrTextureNumericClass::Sint ? "0" : "0u";
+            std::uint32_t component = 0;
+            for (std::uint32_t seen = 0; component < 4u; ++component) {
+                if (((dmask >> component) & 1u) != 0u && seen++ == index) break;
+            }
+            if (component == 4u) throw std::runtime_error("MSL emitter: image dmask has fewer components than requested");
+            return vector + "[" + Decimal(component) + "]";
+        };
+        std::string towardZero = "false";
+        if (valueClass == IrTextureNumericClass::Float && image.table == NoTable) {
+            const auto id = PipelineSpecialization::D16TowardZeroBase + memory.resource;
+            dispatchSpecs.emplace(id, 0u);
+            towardZero = "(" + Spec(id) + " != 0u)";
+        }
+        const auto half = [&](const std::string& value) -> std::string {
+            switch (valueClass) {
+            case IrTextureNumericClass::Uint: return "min(" + value + ", 0xffffu)";
+            case IrTextureNumericClass::Sint: return "(as_type<uint>(clamp(" + value + ", -32768, 32767)) & 0xffffu)";
+            case IrTextureNumericClass::Float: return "aps5_d16_float(" + value + ", " + towardZero + ")";
+            default: throw std::runtime_error("MSL emitter: an image has no numeric class");
+            }
+        };
+        std::string words[4] = {"0u", "0u", "0u", "0u"};
+        for (std::uint32_t word = 0; word < memory.dataDwords; ++word) {
+            words[word] = "(" + half(scalar(word * 2u)) + " | (" + half(scalar(word * 2u + 1u)) + " << 16u))";
+        }
+        return "uint4(" + words[0] + ", " + words[1] + ", " + words[2] + ", " + words[3] + ")";
     }
 
     std::string LoadedTexel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
@@ -2547,7 +2612,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto& base = images[memory.resource];
         if (base.table != NoTable) throw MslNotYet("image table");
         if (memory.imagePacked) throw MslNotYet("packed image store");
-        if (memory.dataBits != 32u) throw MslNotYet("16-bit image store");
+        if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image store is neither 16-bit nor 32-bit");
         const IrValue* address = instruction.Argument(1)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
         const auto modes = ResourceMaterializer::RuntimeImageModes(base);
@@ -2613,12 +2678,19 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line("uint " + raw + " = 0u;");
             for (std::uint32_t reverse = 4u; reverse != 0u; --reverse) {
                 const auto source = reverse - 1u;
-                const auto candidate = ((dmask >> source) & 1u) != 0u ? data + "[" + Decimal(DmaskIndex(dmask, source)) + "]" : std::string("0u");
+                std::string candidate = "0u";
+                if (((dmask >> source) & 1u) != 0u) {
+                    const auto packedIndex = DmaskIndex(dmask, source);
+                    if (memory.dataBits == 16u) candidate = "((" + data + "[" + Decimal(packedIndex / 2u) + "]" + ((packedIndex & 1u) != 0u ? " >> 16u" : "") + ") & 0xffffu)";
+                    else candidate = data + "[" + Decimal(packedIndex) + "]";
+                }
                 Line(raw + " = " + ImageSwizzle(memory.resource, source) + " == " + Hex(target + 4u) + " ? " + candidate + " : " + raw + ";");
             }
             auto value = raw;
-            if (float16 && target < storageFormat.componentCount) value = FormatStoreComponent(storageFormat, target, value);
-            if (target < sint.componentCount && sint.componentBits[target] < 32u) value = FormatStoreComponent(sint, target, value);
+            const bool d16 = memory.dataBits == 16u;
+            if (d16 && !uintImage) value = HalfBitsToFloatBits(value);
+            if (float16 && target < storageFormat.componentCount && !d16) value = FormatStoreComponent(storageFormat, target, value);
+            if (target < sint.componentCount && (d16 || sint.componentBits[target] < 32u)) value = d16 ? D16StoreComponent(sint, target, value) : FormatStoreComponent(sint, target, value);
             values[target] = value;
         }
         const bool rawUintStorage = sint.format != IrBufferFormat::Invalid || float16;
@@ -2627,7 +2699,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         else texel = "float4(as_type<float>(" + values[0] + "), as_type<float>(" + values[1] + "), as_type<float>(" + values[2] + "), as_type<float>(" + values[3] + "))";
         Line("const " + std::string(uintImage || rawUintStorage ? "uint4 " : "float4 ") + name + "_texel = " + texel + ";");
         texel = name + "_texel";
-        if (!rawUintStorage && image.conversionFormat != IrBufferFormat::Invalid) texel = PackedStoreTexel(image, texel);
+        if (!rawUintStorage && image.conversionFormat != IrBufferFormat::Invalid) texel = PackedStoreTexel(image, texel, memory.dataBits == 16u);
         if (!uintImage && image.conversionFormat == IrBufferFormat::Invalid) {
             const auto first = PipelineSpecialization::StoreQuantizeBase + memory.resource * PipelineSpecialization::StoreQuantizeWords;
             for (std::uint32_t word = 0; word < PipelineSpecialization::StoreQuantizeWords; ++word) dispatchSpecs.emplace(first + word, 0u);
@@ -2668,7 +2740,19 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
-    std::string PackedStoreTexel(const ImageResource& image, const std::string& texel) {
+    std::string D16StoreComponent(const SpirvBufferFormatInfo& info, std::uint32_t component, const std::string& half) const {
+        switch (info.type) {
+        case SpirvFormatComponentType::Uint: return FormatStoreComponent(info, component, half);
+        case SpirvFormatComponentType::Sint: return FormatStoreComponent(info, component, "as_type<uint>(as_type<int>(" + half + " << 16u) >> 16)");
+        case SpirvFormatComponentType::Float:
+            if (info.componentBits[component] == 16u) return half;
+            break;
+        default: break;
+        }
+        return FormatStoreComponent(info, component, "aps5_f16_exact(" + half + ")");
+    }
+
+    std::string PackedStoreTexel(const ImageResource& image, const std::string& texel, bool d16) {
         const auto info = GetImageFormatInfo(image.conversionFormat);
         const auto remapped = RemapStorageTextureFormat(image.conversionFormat);
         if (image.numericClass != IrTextureNumericClass::Uint) throw std::runtime_error("MSL emitter: a converted image store goes through a float view");
@@ -2686,7 +2770,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto value = texel + "[" + Decimal(component) + "]";
             std::string clamped;
             if (unorm) {
-                clamped = FormatStoreComponent(info, component, value);
+                clamped = FormatStoreComponent(info, component, d16 ? HalfBitsToFloatBits(value) : value);
             } else {
                 const auto maximum = Hex(info.componentBits[component] == 32u ? 0xffffffffu : (1u << info.componentBits[component]) - 1u);
                 clamped = "(" + value + " < " + maximum + " ? " + value + " : " + maximum + ")";

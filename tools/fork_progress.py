@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -16,6 +17,7 @@ STATES = {
     "original": ("Original engine", "\u25cb"),
     "direct": ("Direct engine", "\u2714"),
     "progress": ("In progress", "\u25d0"),
+    "waiting": ("Done, waiting to merge", "\u25d1"),
     "removed": ("Removed", "\u2715"),
 }
 VULKAN_CALL = re.compile(r"\bPFN_vk[A-Z][A-Za-z0-9]*")
@@ -55,6 +57,7 @@ def workflow_list(root, name):
 
 
 PORT_LABEL = "arm64-port:"
+NATIVE_BRANCH = "native-arm64"
 ARM64_JOB = "Engine (macOS arm64, native)"
 CTEST_SUMMARY = re.compile(r"(\d+)% tests passed, (\d+) tests? failed out of (\d+)")
 
@@ -63,24 +66,114 @@ def gh(*args):
     return subprocess.run(["gh", *args], capture_output=True, text=True, check=True, timeout=60).stdout
 
 
-def open_pr_targets(repository):
+def open_heads(repository):
     if not repository:
         return None
     try:
-        targets = {}
-        for pr in json.loads(gh("pr", "list", "-R", repository, "--state", "open", "--json", "number,headRefOid,labels")):
-            for label in pr.get("labels", []):
-                if label["name"].startswith(PORT_LABEL):
-                    targets.setdefault(label["name"][len(PORT_LABEL):], []).append(pr["number"])
-            content = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw",
-                                      "repos/" + repository + "/contents/" + WORKFLOW.as_posix() + "?ref=" + pr["headRefOid"]],
-                                     capture_output=True, text=True, timeout=60)
-            if content.returncode == 0:
-                for target in workflow_targets(content.stdout, "ARM64_TARGETS"):
-                    targets.setdefault(target, []).append(pr["number"])
-        return targets
+        heads = [{"label": pr["number"], "sha": pr["headRefOid"], "labels": [label["name"] for label in pr.get("labels", [])]}
+                 for pr in json.loads(gh("pr", "list", "-R", repository, "--state", "open", "--limit", "500", "--json", "number,headRefOid,labels"))]
+        branch = gh("api", "repos/" + repository + "/branches/" + NATIVE_BRANCH, "--jq", ".commit.sha").strip()
+        if branch:
+            heads.append({"label": NATIVE_BRANCH, "sha": branch, "labels": []})
+        return heads
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         return None
+
+
+def port_labels(heads):
+    if heads is None:
+        return None
+    targets = {}
+    for head in heads:
+        for name in head["labels"]:
+            if name.startswith(PORT_LABEL) and isinstance(head["label"], int):
+                targets.setdefault(name[len(PORT_LABEL):], []).append(head["label"])
+    return targets
+
+
+def git(root, *args):
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=600)
+    return result.stdout if result.returncode == 0 else None
+
+
+def counted_file(path):
+    parts = path.parts
+    return path.suffix in SOURCE_SUFFIXES and parts[:1] == ("core",) and "tests" not in parts
+
+
+def pending_changes(root, heads, remote="origin"):
+    if heads is None:
+        return None
+    shas = [head["sha"] for head in heads]
+    if shas:
+        git(root, "fetch", "--quiet", "--no-tags", "--filter=blob:none", remote, *shas)
+    changes = []
+    for head in heads:
+        base = git(root, "merge-base", "HEAD", head["sha"])
+        if not base:
+            continue
+        base = base.strip()
+        listing = git(root, "diff", "--name-only", "--no-renames", base, head["sha"]) or ""
+        names = [name for name in listing.splitlines() if counted_file(Path(name))]
+        if names:
+            git(root, "diff", "--no-renames", "--output=" + os.devnull, base, head["sha"], "--", *names)
+        files = {}
+        for name in names:
+            path = Path(name)
+            if counted_file(path):
+                files[path] = (git(root, "show", base + ":" + name) or "", git(root, "show", head["sha"] + ":" + name) or "")
+        added = set(workflow_targets(git(root, "show", head["sha"] + ":" + WORKFLOW.as_posix()) or "", "ARM64_TARGETS"))
+        added -= set(workflow_targets(git(root, "show", base + ":" + WORKFLOW.as_posix()) or "", "ARM64_TARGETS"))
+        changes.append({"label": head["label"], "sha": head["sha"], "targets": added, "files": files})
+    return changes
+
+
+def lowest(root, changes):
+    lowest_changes = []
+    for change in changes:
+        below = [other for other in changes if other is not change and other.get("sha") and change.get("sha") and other["sha"] != change["sha"]
+                 and subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", other["sha"], change["sha"]], capture_output=True, timeout=60).returncode == 0]
+        if not below:
+            lowest_changes.append(change)
+    return lowest_changes
+
+
+def waiting_units(root, changes, select, measure):
+    by_file = {}
+    for change in changes or []:
+        for path, (before, after) in change["files"].items():
+            if not select(path):
+                continue
+            removed = measure(path, before) - measure(path, after)
+            if removed <= 0:
+                continue
+            current = root / path
+            left = measure(path, read(current)) if current.is_file() else 0
+            removed = min(removed, left)
+            if removed <= 0:
+                continue
+            units, found = by_file.get(path, (0, []))
+            by_file[path] = (max(units, removed), found + [change])
+    return {path: (units, [change["label"] for change in lowest(root, found)]) for path, (units, found) in by_file.items()}
+
+
+def labels_text(labels):
+    return " ".join("#" + str(label) if isinstance(label, int) else str(label) for label in sorted(set(labels), key=lambda label: (isinstance(label, str), str(label).zfill(8))))
+
+
+def waiting_fields(by_file):
+    labels = [label for _, names in by_file.values() for label in names]
+    return {"waiting": sum(units for units, _ in by_file.values()), "waiting_from": labels_text(labels)}
+
+
+def mark_waiting(row, units, left, labels, unit):
+    if units <= 0:
+        return row
+    row["prs"] = sorted(set(row["prs"]) | set(labels), key=lambda label: (isinstance(label, str), str(label).zfill(8)))
+    row["detail"] += "; open work removes " + str(units) + " " + unit
+    if units >= left:
+        row["state"] = "waiting"
+    return row
 
 
 def latest_steps(repository, count=10):
@@ -119,22 +212,37 @@ def arm64_test_run(repository):
         return None
 
 
-def native(root, prs):
+def native(root, prs, changes=None):
     targets = set(workflow_list(root, "ARM64_TARGETS"))
     tests = workflow_list(root, "ARM64_TESTS")
+    found = {}
+    for change in changes or []:
+        for target in change["targets"] - targets:
+            found.setdefault(target, []).append(change)
+    added = {target: [change["label"] for change in lowest(root, found_changes)] for target, found_changes in found.items()}
     rows = []
     base = root / LIBRARIES
     for library in sorted(p for p in base.iterdir() if (p / "CMakeLists.txt").is_file()) if base.is_dir() else []:
-        numbers = [] if library.name in targets else sorted(set((prs or {}).get(library.name, [])))
-        state = "direct" if library.name in targets else "progress" if numbers else "original"
-        rows.append({"name": library.name, "state": state, "detail": "built and tested for arm64 in CI" if state == "direct" else "x86-64 under Rosetta; an open pull request ports it" if numbers else "x86-64 under Rosetta", "prs": numbers})
+        done = [] if library.name in targets else added.get(library.name, [])
+        numbers = [] if library.name in targets or done else sorted(set((prs or {}).get(library.name, [])))
+        if library.name in targets:
+            state, detail, labels = "direct", "built and tested for arm64 in CI", []
+        elif done:
+            state, detail, labels = "waiting", "x86-64 under Rosetta on main; open work adds it to the arm64 build", sorted(set(done), key=lambda label: (isinstance(label, str), str(label).zfill(8)))
+        elif numbers:
+            state, detail, labels = "progress", "x86-64 under Rosetta; an open pull request ports it", numbers
+        else:
+            state, detail, labels = "original", "x86-64 under Rosetta", []
+        rows.append({"name": library.name, "state": state, "detail": detail, "prs": labels})
     converted = sum(r["state"] == "direct" for r in rows)
+    waiting = [r for r in rows if r["state"] == "waiting"]
     return {
         "title": "Native arm64",
         "what": "Host libraries that build and run as native arm64 code, without Rosetta.",
         "command": "grep -E '^ *ARM64_TARGETS:' .github/workflows/anytogether-ci.yml   # a library is converted when its target is in this list; libraries: core/libs/prx/*/CMakeLists.txt",
         "note": "Main is merged only when CI is green, so a library in the list builds and passes its arm64 tests. Arm64 test pattern: " + (" ".join(tests) if tests else "none yet") + ".",
         "converted": converted, "total": len(rows), "unit": "libraries", "rows": rows,
+        "waiting": len(waiting), "waiting_from": labels_text([label for r in waiting for label in r["prs"]]),
     }
 
 
@@ -206,7 +314,16 @@ def tools(root, tests):
     }
 
 
-def graphics(root, prs):
+def vulkan_calls(path, text):
+    return len(VULKAN_CALL.findall(text))
+
+
+def graphics_file(path):
+    return path.parts[:len(AGC.parts)] == AGC.parts and not path.name.startswith("Metal")
+
+
+def graphics(root, prs, changes=None):
+    waiting = waiting_units(root, changes, graphics_file, vulkan_calls)
     rows = []
     vulkan_sites = 0
     direct_sites = 0
@@ -223,7 +340,8 @@ def graphics(root, prs):
         vulkan_sites += vulkan
         direct_sites += metal
         if vulkan:
-            rows.append({"name": str(relative), "state": "original", "detail": str(vulkan) + " Vulkan calls", "prs": []})
+            units, labels = waiting.get(relative, (0, []))
+            rows.append(mark_waiting({"name": str(relative), "state": "original", "detail": str(vulkan) + " Vulkan calls", "prs": []}, units, vulkan, labels, "Vulkan calls"))
         elif metal:
             rows.append({"name": str(relative), "state": "direct", "detail": str(metal) + " direct Metal calls", "prs": []})
     moltenvk = any("moltenvk" in read(p).lower() for p in [root / "CMakeLists.txt", *sorted((root / "cmake").glob("*.cmake"))] if p.is_file())
@@ -234,10 +352,22 @@ def graphics(root, prs):
         "command": "git grep -c 'PFN_vk[A-Z]' -- core/libs/prx/libSceAgcDriver ':!*tests*' ':!*/Metal*'   # Vulkan calls; direct: MTL* outside the Metal* layer files",
         "note": str(vulkan_sites) + " Vulkan calls and " + str(direct_sites) + " direct Metal calls in the driver; the Vulkan-on-Metal layer has " + str(layer_lines) + " lines.",
         "converted": direct_sites, "total": direct_sites + vulkan_sites, "unit": "call sites", "rows": rows,
+        **waiting_fields(waiting),
     }
 
 
-def shaders(root, prs):
+def spirv_file(path):
+    parts = path.parts
+    return parts[:len(RECOMPILER.parts)] == RECOMPILER.parts and len(parts) > len(RECOMPILER.parts) + 1 \
+        and parts[len(RECOMPILER.parts)].endswith("Backend") and "spirv" in parts[len(RECOMPILER.parts)].lower()
+
+
+def lines_of(path, text):
+    return text.count("\n")
+
+
+def shaders(root, prs, changes=None):
+    waiting = waiting_units(root, changes, spirv_file, lines_of)
     rows = []
     base = root / RECOMPILER
     backends = sorted(p for p in base.iterdir() if p.is_dir() and p.name.endswith("Backend")) if base.is_dir() else []
@@ -245,7 +375,11 @@ def shaders(root, prs):
     for backend in backends:
         lines = line_count(sources(root, backend.relative_to(root)))
         direct = "spirv" not in backend.name.lower()
-        rows.append({"name": str(backend.relative_to(root)), "state": "direct" if direct else "original", "detail": str(lines) + " lines, " + ("to Metal's shading language" if direct else "to SPIR-V, then SPIRV-Cross to Metal's shading language"), "prs": []})
+        row = {"name": str(backend.relative_to(root)), "state": "direct" if direct else "original", "detail": str(lines) + " lines, " + ("to Metal's shading language" if direct else "to SPIR-V, then SPIRV-Cross to Metal's shading language"), "prs": []}
+        if not direct:
+            inside = [(units, labels) for path, (units, labels) in waiting.items() if path.parts[:len(backend.relative_to(root).parts)] == backend.relative_to(root).parts]
+            row = mark_waiting(row, sum(units for units, _ in inside), lines, [label for _, labels in inside for label in labels], "lines")
+        rows.append(row)
         total += lines
         converted += lines if direct else 0
     return {
@@ -254,6 +388,7 @@ def shaders(root, prs):
         "command": "find core/shader/recompiler -maxdepth 1 -type d -name '*Backend' | xargs -I{} sh -c 'find {} -type f | xargs cat | wc -l'",
         "note": "In use today: " + ("the direct Metal route" if converted and converted == total else "the SPIR-V route") + ".",
         "converted": converted, "total": total, "unit": "backend lines", "rows": rows,
+        **waiting_fields(waiting),
     }
 
 
@@ -280,21 +415,34 @@ def conditioned_lines(text):
     return counts
 
 
-def platform(root, prs):
+def legacy_lines(path, text):
+    counts = conditioned_lines(text)
+    return counts["linux"] + counts["x86_64"]
+
+
+def platform_group(path):
+    parts = path.parts
+    return Path(*parts[:4]) if parts[:3] == ("core", "libs", "prx") else Path(*parts[:2])
+
+
+def platform(root, prs, changes=None):
+    waiting = waiting_units(root, changes, counted_file, legacy_lines)
     rows = []
     totals = dict.fromkeys(PLATFORMS, 0)
     groups = {}
     for path in sources(root, Path("core")):
         counts = conditioned_lines(read(path))
         parts = path.relative_to(root).parts
-        group = Path(*parts[:4]) if parts[:3] == ("core", "libs", "prx") else Path(*parts[:2])
+        group = platform_group(path.relative_to(root))
         for name, value in counts.items():
             totals[name] += value
             groups.setdefault(group, dict.fromkeys(PLATFORMS, 0))[name] += value
     for group, counts in sorted(groups.items()):
         legacy = counts["linux"] + counts["x86_64"]
         if legacy:
-            rows.append({"name": str(group), "state": "original", "detail": str(counts["linux"]) + " Linux lines, " + str(counts["x86_64"]) + " x86-64 lines", "prs": []})
+            inside = [(units, labels) for path, (units, labels) in waiting.items() if platform_group(path) == group]
+            rows.append(mark_waiting({"name": str(group), "state": "original", "detail": str(counts["linux"]) + " Linux lines, " + str(counts["x86_64"]) + " x86-64 lines", "prs": []},
+                                     sum(units for units, _ in inside), legacy, [label for _, labels in inside for label in labels], "Linux and x86-64 lines"))
     rows.insert(0, {"name": "Windows code", "state": "removed" if totals["windows"] == 0 else "original", "detail": str(totals["windows"]) + " lines under Windows conditions", "prs": []})
     legacy = totals["linux"] + totals["x86_64"]
     return {
@@ -303,19 +451,20 @@ def platform(root, prs):
         "command": "lines inside #if/#ifdef blocks naming __linux__ or __x86_64__ (and _WIN32, __aarch64__) under core/, tests excluded",
         "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines remain; " + str(totals["arm64"]) + " lines are arm64-only.",
         "converted": totals["arm64"], "total": totals["arm64"] + legacy, "unit": "platform lines", "rows": rows,
+        **waiting_fields(waiting),
     }
 
 
 STYLE = """
-:root { --fg:#1f2328; --bg:#ffffff; --muted:#59636e; --line:#d1d9e0; --original:#b35900; --direct:#0a7d55; --progress:#1f6feb; --removed:#6e7781; }
-@media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --bg:#0d1117; --muted:#9198a1; --line:#3d444d; --original:#f0a95a; --direct:#3fc28f; --progress:#6cb6ff; --removed:#9198a1; } }
+:root { --fg:#1f2328; --bg:#ffffff; --muted:#59636e; --line:#d1d9e0; --original:#b35900; --direct:#0a7d55; --progress:#1f6feb; --waiting:#8250df; --removed:#6e7781; }
+@media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --bg:#0d1117; --muted:#9198a1; --line:#3d444d; --original:#f0a95a; --direct:#3fc28f; --progress:#6cb6ff; --waiting:#c297ff; --removed:#9198a1; } }
 body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); max-width:980px; margin:0 auto; padding:24px 16px; }
 h1, h2 { margin:1.2em 0 .4em; } p, li { color:var(--fg); } .muted { color:var(--muted); }
 code { font-size:12px; word-break:break-all; }
 .legend { display:flex; flex-wrap:wrap; gap:8px 20px; padding:8px 12px; border:1px solid var(--line); border-radius:6px; }
-.state { font-weight:600; white-space:nowrap; } .s-original { color:var(--original); } .s-direct { color:var(--direct); } .s-progress { color:var(--progress); } .s-removed { color:var(--removed); text-decoration:line-through; }
+.state { font-weight:600; white-space:nowrap; } .s-original { color:var(--original); } .s-direct { color:var(--direct); } .s-progress { color:var(--progress); } .s-waiting { color:var(--waiting); } .s-removed { color:var(--removed); text-decoration:line-through; }
 .bar { display:flex; height:18px; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:4px 0 2px; }
-.bar span { display:block; height:100%; } .b-direct { background:var(--direct); } .b-original { background:repeating-linear-gradient(45deg, var(--original) 0 6px, transparent 6px 9px); }
+.bar span { display:block; height:100%; } .b-direct { background:var(--direct); } .b-waiting { background:var(--waiting); } .b-original { background:repeating-linear-gradient(45deg, var(--original) 0 6px, transparent 6px 9px); }
 table { border-collapse:collapse; width:100%; font-size:13px; } th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
 details { margin:6px 0 18px; }
 """
@@ -326,7 +475,8 @@ def state_cell(state):
     return '<span class="state s-' + state + '">' + symbol + " " + escape(label) + "</span>"
 
 
-def render(areas, prs_known, steps=None):
+def render(areas, prs_known, steps=None, waiting_known=None):
+    waiting_known = prs_known if waiting_known is None else waiting_known
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
            "<title>Fork progress: from the original engine to the direct engine</title><style>" + STYLE + "</style></head><body>",
            "<h1>Fork progress</h1>",
@@ -335,7 +485,8 @@ def render(areas, prs_known, steps=None):
            '<div class="legend">' + "".join(state_cell(s) for s in STATES) + "</div>",
            '<p class="muted">' + escape(STATES["original"][0]) + ": the layered path of the original engine (x86-64 under Rosetta, Vulkan and MoltenVK, SPIR-V, Linux code). "
            + escape(STATES["direct"][0]) + ": native arm64, Metal directly, shaders to Metal's shading language. "
-           + (escape(STATES["progress"][0]) + ": an open pull request on this fork adds the library to the arm64 CI build or carries the label arm64-port:<library>; graphics, shaders and platform have no in-progress state yet. " if prs_known else "In progress is not shown: this build had no list of open pull requests. ")
+           + (escape(STATES["progress"][0]) + ": an open pull request on this fork carries the label arm64-port:<library>; graphics, shaders and platform have no in-progress state yet. " if prs_known else "In progress is not shown: this build had no list of open pull requests. ")
+           + (escape(STATES["waiting"][0]) + ": an open pull request on this fork, or the " + NATIVE_BRANCH + " branch, already makes the change, counted against the tree it starts from and only where main does not have it yet. It is never counted as " + escape(STATES["direct"][0].lower()) + ": every percentage below is main's alone. " if waiting_known else escape(STATES["waiting"][0]) + " is not shown: this build could not read the open pull requests and the " + NATIVE_BRANCH + " branch. ")
            + escape(STATES["removed"][0]) + ": no longer in the tree.</p>",
            ]
     if steps:
@@ -349,8 +500,13 @@ def render(areas, prs_known, steps=None):
             out.append("<div><strong>" + escape(area["title"]) + "</strong> " + state_cell(area.get("state", "direct")) + ' <span class="muted">(' + escape(area["note"]) + ")</span></div>")
             continue
         share = area["converted"] / area["total"] if area["total"] else 0.0
-        out.append("<div><strong>" + escape(area["title"]) + "</strong> " + "{:.1%}".format(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " " + escape(STATES["direct"][0].lower()) + ")</span>")
-        out.append('<div class="bar" role="img" aria-label="' + escape(area["title"]) + " {:.1%} converted".format(share) + '"><span class="b-direct" style="width:' + "{:.2f}".format(share * 100) + '%"></span><span class="b-original" style="width:' + "{:.2f}".format(100 - share * 100) + '%"></span></div></div>')
+        waiting = min(area.get("waiting", 0), area["total"] - area["converted"]) if area["total"] else 0
+        waiting_share = waiting / area["total"] if area["total"] else 0.0
+        out.append("<div><strong>" + escape(area["title"]) + "</strong> " + "{:.1%}".format(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " " + escape(STATES["direct"][0].lower()) + " on main)</span>"
+                   + (" " + state_cell("waiting") + " +" + "{:.1%}".format(waiting_share) + ' <span class="muted">(' + str(waiting) + " " + escape(area["unit"]) + ", " + escape(area.get("waiting_from", "")) + ")</span>" if waiting else ""))
+        out.append('<div class="bar" role="img" aria-label="' + escape(area["title"]) + " {:.1%} converted".format(share) + (", {:.1%} waiting to merge".format(waiting_share) if waiting else "") + '"><span class="b-direct" style="width:' + "{:.2f}".format(share * 100) + '%"></span>'
+                   + ('<span class="b-waiting" style="width:' + "{:.2f}".format(waiting_share * 100) + '%"></span>' if waiting else "")
+                   + '<span class="b-original" style="width:' + "{:.2f}".format(100 - share * 100 - waiting_share * 100) + '%"></span></div></div>')
     for area in areas:
         out.append("<h2>" + escape(area["title"]) + "</h2><p>" + escape(area["what"]) + " " + escape(area["note"]) + "</p>")
         out.append('<p class="muted">Counted by: <code>' + escape(area["command"]) + "</code></p>")
@@ -358,31 +514,35 @@ def render(areas, prs_known, steps=None):
         out.append("<p>" + " &nbsp; ".join(state_cell(s) + " " + str(counts[s]) for s in STATES if counts[s]) + "</p>")
         out.append("<details" + (" open" if len(area["rows"]) <= 40 else "") + "><summary>" + str(len(area["rows"])) + " rows</summary><table><tr><th>State</th><th>Item</th><th>Detail</th></tr>")
         for row in area["rows"]:
-            prs = " ".join("#" + str(n) for n in row["prs"])
+            prs = labels_text(row["prs"])
             out.append("<tr><td>" + state_cell(row["state"]) + "</td><td><code>" + escape(row["name"]) + "</code></td><td>" + escape(row["detail"]) + (" (" + prs + ")" if prs else "") + "</td></tr>")
         out.append("</table></details>")
     out.append('<p><a href="progress.html">Library and shader progress of the engine</a> (upstream\'s table).</p></body></html>')
     return "\n".join(out)
 
 
-def measure(root, prs, tests=None, fex=None):
-    return [native(root, prs), tools(root, tests), translator(fex), graphics(root, prs), shaders(root, prs), platform(root, prs)]
+def measure(root, prs, tests=None, fex=None, changes=None):
+    return [native(root, prs, changes), tools(root, tests), translator(fex), graphics(root, prs, changes), shaders(root, prs, changes), platform(root, prs, changes)]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Count this fork's progress from the original engine to the direct engine.")
     parser.add_argument("output", type=Path)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="mark libraries that an open pull request adds to ARM64_TARGETS or labels arm64-port:<library> as in progress, list the latest merged pull requests and read main's arm64 test count (uses gh)")
+    parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="mark libraries labelled arm64-port:<library> as in progress, count what open pull requests and the " + NATIVE_BRANCH + " branch already do as waiting to merge, list the latest merged pull requests and read main's arm64 test count (uses gh and git)")
+    parser.add_argument("--remote", default="origin", help="git remote to fetch the open pull requests' heads and the " + NATIVE_BRANCH + " branch from")
     args = parser.parse_args(argv)
-    prs = open_pr_targets(args.open_prs_of)
+    heads = open_heads(args.open_prs_of)
+    prs = port_labels(heads)
+    changes = pending_changes(args.root, heads, args.remote)
     steps = latest_steps(args.open_prs_of)
-    areas = measure(args.root, prs, arm64_test_run(args.open_prs_of), fex_run(args.open_prs_of))
+    areas = measure(args.root, prs, arm64_test_run(args.open_prs_of), fex_run(args.open_prs_of), changes)
     args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "fork-progress.html").write_text(render(areas, prs is not None, steps), encoding="utf-8")
+    (args.output / "fork-progress.html").write_text(render(areas, prs is not None, steps, changes is not None), encoding="utf-8")
     (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas, "latest_steps": steps or []}, indent=1, sort_keys=True), encoding="utf-8")
     for area in areas:
-        print(area["title"] + ": " + str(area["converted"]) + ("" if area["total"] is None else "/" + str(area["total"])) + " " + area["unit"] + " converted")
+        print(area["title"] + ": " + str(area["converted"]) + ("" if area["total"] is None else "/" + str(area["total"])) + " " + area["unit"] + " converted"
+              + (", " + str(area["waiting"]) + " waiting to merge" if area.get("waiting") else ""))
     return 0
 
 

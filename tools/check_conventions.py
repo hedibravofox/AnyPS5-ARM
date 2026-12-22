@@ -330,7 +330,9 @@ class Check:
                 if not listed(debt, name, path):
                     self.report("silent-stub", path, start + 1, name)
 
-    def stub_debt(self):
+    def folded_debt(self):
+        if hasattr(self, "_folded_debt"):
+            return self._folded_debt
         texts = {path: self.show(path) for path in sorted(self.tree) if is_debt(path)}
         fragments = [path for path in sorted(self.tree) if is_debt_fragment(path)]
         if fragments:
@@ -345,7 +347,11 @@ class Check:
                 except debt_fold.FoldError:
                     folded = {}
             texts.update({debt_fold.debt_file(library): text for library, text in folded.items()})
-        return [entry for path, text in texts.items() for entry in silent_stub_debt(text, path)]
+        self._folded_debt = texts
+        return texts
+
+    def stub_debt(self):
+        return [entry for path, text in self.folded_debt().items() for entry in silent_stub_debt(text, path)]
 
     def duplicates(self, exports):
         if not exports:
@@ -500,7 +506,7 @@ class Check:
                 if path.startswith("3rdparty/") or PurePosixPath(path).suffix != ".md" or path in deleted:
                     continue
                 checked = {number for number, _ in files.get(path, [])}
-                source = self.show(path)
+                source = self.folded_debt().get(path, "") if is_debt(path) and path not in files else self.show(path)
                 fenced = fenced_lines(source)
                 bases = link_bases(path, source)
                 for number, text in enumerate(source.split("\n"), 1):

@@ -33,6 +33,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'hendrikmuhs/ccache-action@v1.2.24'
+    '.github/workflows/fork-pages-refresh.yml': []
     '.github/workflows/fork-pages.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/deploy-pages@v5.0.1'

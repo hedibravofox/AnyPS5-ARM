@@ -505,7 +505,7 @@ std::uint32_t QueryDimensions(SpirvValueEmitContext& ctx, const ImageEmitAccess&
     const auto size = state.module.AllocateId();
     std::uint32_t levels = 0u;
     std::uint32_t inRange = 0u;
-    if (info.multisampled != 0u && state.singleSampleImages) {
+    if (info.multisampled != 0u && SingleSampleImage(state, access.image)) {
         state.module.AddFunction(spv::OpImageQuerySizeLod, ImageViewSizeType(state, dimension), size, image, ConstantU32(state, 0u));
     } else if (info.multisampled != 0u) {
         state.module.AddFunction(spv::OpImageQuerySize, ImageViewSizeType(state, dimension), size, image);
@@ -1547,7 +1547,7 @@ void EmitReadOp(SpirvValueEmitContext& ctx, const ImageEmitAccess& access) {
             if (addressInfo.multisampled == 0u || access.mem.imageAddressComponents <= addressInfo.coordinateComponents) {
                 ctx.Fail(access.inst, "has no sample index in the image address");
             }
-            if (state.singleSampleImages) state.module.AddFunction(spv::OpImageFetch, ImageVectorType(state, numericClass, 4), color, descriptor, coord, spv::ImageOperandsLodMask, ConstantU32(state, 0u));
+            if (SingleSampleImage(state, access.image)) state.module.AddFunction(spv::OpImageFetch, ImageVectorType(state, numericClass, 4), color, descriptor, coord, spv::ImageOperandsLodMask, ConstantU32(state, 0u));
             else state.module.AddFunction(spv::OpImageFetch, ImageVectorType(state, numericClass, 4), color, descriptor, coord, spv::ImageOperandsSampleMask, AddressU32(ctx, access, addressInfo.coordinateComponents));
         } else {
             state.module.AddFunction(spv::OpImageFetch, ImageVectorType(state, numericClass, 4), color, descriptor, coord, spv::ImageOperandsLodMask, LodU32(ctx, access));
@@ -1570,7 +1570,7 @@ void EmitReadOp(SpirvValueEmitContext& ctx, const ImageEmitAccess& access) {
 }
 
 std::uint32_t ImageSampleIndex(SpirvValueEmitContext& ctx, const ImageEmitAccess& access) {
-    if (RdnaImageDimensionInfoFor(access.image.dimension).multisampled == 0u || ctx.state.singleSampleImages) return ConstantU32(ctx.state, 0u);
+    if (RdnaImageDimensionInfoFor(access.image.dimension).multisampled == 0u || SingleSampleImage(ctx.state, access.image)) return ConstantU32(ctx.state, 0u);
     const auto& addressInfo = AddressDimension(access);
     if (addressInfo.multisampled == 0u || access.mem.imageAddressComponents <= addressInfo.coordinateComponents) ctx.Fail(access.inst, "has no sample index in the image address");
     return AddressU32(ctx, access, addressInfo.coordinateComponents);

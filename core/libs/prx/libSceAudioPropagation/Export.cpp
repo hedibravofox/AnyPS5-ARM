@@ -1,4 +1,5 @@
 #include "prx/libSceAudioPropagation/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libSceAudioPropagation/AudioPropagation.hpp"
 #include "AudioPropagation.hpp"
 #include "prx/libc/include/General.hpp"
@@ -1185,8 +1186,7 @@ std::int32_t APS5_VABI sceAudioPropagationSourceRender(AudioPropagationHandle sy
 int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagationHandle handle, std::int32_t result, std::int32_t operation, const char* function, const char* format, ...) {
     require(category < 2, __func__);
 
-    std::va_list arguments;
-    va_start(arguments, format);
+    APS5_VA_BEGIN(format);
 
     ReportInfo info{};
     info.size = sizeof(info);
@@ -1196,8 +1196,8 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
     info.operation = operation;
     info.function = function;
     info.format = format;
-    static_assert(sizeof(arguments) == sizeof(info.arguments));
-    std::memcpy(&info.arguments, &arguments, sizeof(info.arguments));
+    static_assert(sizeof(VaList) == sizeof(info.arguments));
+    std::memcpy(&info.arguments, APS5_VA_GUEST(), sizeof(info.arguments));
 
     struct Invocation {
         ReportRegistration* registration;
@@ -1224,7 +1224,7 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
         ReportInfo handlerInfo = info;
         invocation.handler(&handlerInfo, invocation.userData);
     }
-    va_end(arguments);
+    APS5_VA_END();
     return 0;
 }
 

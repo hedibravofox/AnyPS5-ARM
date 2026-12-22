@@ -1499,6 +1499,8 @@ private:
     std::map<std::uint32_t, std::uint32_t> colorOutputs;
     bool usesPosition = false;
     bool usesFrontFacing = false;
+    bool usesBarycentric = false;
+    bool usesLinearBarycentric = false;
     bool readsHelper = false;
     bool pixelValidMask = false;
     bool usesVertexId = false;
@@ -2278,6 +2280,16 @@ private:
             return "(aps5_front_facing ? 0x3f800000u : 0xbf800000u)";
         case StageInputKind::HelperInvocation:
             return "(simd_is_helper_thread() ? 1u : 0u)";
+        case StageInputKind::BaryCoordSmooth:
+        case StageInputKind::BaryCoordNoPerspective: {
+            if (component > 1u) throw std::runtime_error("MSL emitter: barycentric component out of range");
+            const bool linear = static_cast<StageInputKind>(kind) == StageInputKind::BaryCoordNoPerspective;
+            (linear ? usesLinearBarycentric : usesBarycentric) = true;
+            const auto weight = std::string(linear ? "aps5_linear_barycentric" : "aps5_barycentric") + "." + "yz"[component];
+            if (linear || !program.Metadata().barycentricBuiltinsUnnormalized) return "as_type<uint>(" + weight + ")";
+            usesPosition = true;
+            return "as_type<uint>(aps5_position.w > 0.0f ? " + weight + " : 0.0f)";
+        }
         default: throw MslNotYet("builtin " + Decimal(kind) + " in a pixel function");
         }
     }
@@ -5890,6 +5902,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             return Define(instruction, Zero(instruction.Type()));
         case IrOpcode::GetUserData: return Define(instruction, UserData(instruction));
         case IrOpcode::GetAttribute: return Define(instruction, Attribute(instruction));
+        case IrOpcode::GetInterpolationParameter: return Define(instruction, InterpolationParameter(instruction));
         case IrOpcode::SetAttribute: return Export(instruction);
         case IrOpcode::GetBuiltin: return Define(instruction, Builtin(instruction.Argument(0)->Resolve()->ImmediateU32(), instruction.Argument(1)->Resolve()->ImmediateU32()));
         case IrOpcode::LaneId: return Define(instruction, SubgroupLane());
@@ -6204,6 +6217,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "as_type<uint>(aps5_in.p" + Decimal(slot->second) + "." + "xyzw"[channel & 3u] + ")";
     }
 
+    std::string InterpolationParameter(const IrValue& instruction) const {
+        if (!pixelStage) throw std::runtime_error("MSL emitter: an interpolation parameter outside a pixel function");
+        const auto attribute = instruction.Argument(0)->Resolve()->ImmediateU32();
+        const auto channel = instruction.Argument(1)->Resolve()->ImmediateU32();
+        const auto mode = instruction.Argument(2)->Resolve()->ImmediateU32();
+        const auto& pixel = *inputInfo.pixel;
+        const auto missing = mode == 2u ? Hex(pixel.InputDefaultBits(attribute, channel & 3u)) : std::string("0u");
+        if (attribute >= pixel.inputNum || pixel.InputIsDefault(attribute)) return missing;
+        if (!parameterSlots.contains(attribute)) return missing;
+        return PixelAttribute(attribute, channel);
+    }
+
     std::string Attribute(const IrValue& instruction) {
         if (pixelStage) {
             if (instruction.Flags<std::uint32_t>() == 1u) throw std::runtime_error("MSL emitter: a prepared vertex attribute in a pixel function");
@@ -6470,6 +6495,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
             case StageInputKind::FragCoord: usesPosition = true; break;
             case StageInputKind::FrontFacing: usesFrontFacing = true; break;
             case StageInputKind::HelperInvocation: readsHelper = true; break;
+            case StageInputKind::BaryCoordSmooth:
+            case StageInputKind::BaryCoordNoPerspective:
+                if (metadata.barycentricEmulation) throw MslNotYet("emulated barycentrics");
+                if (input.kind == StageInputKind::BaryCoordNoPerspective) {
+                    usesLinearBarycentric = true;
+                } else {
+                    usesBarycentric = true;
+                    usesPosition |= metadata.barycentricBuiltinsUnnormalized;
+                }
+                break;
             default: throw MslNotYet("pixel input " + Decimal(static_cast<std::uint32_t>(input.kind)));
             }
         }
@@ -6620,6 +6655,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (pixelStage && !pixelInputs.empty()) parameters.push_back("aps5_pixel_in aps5_in [[stage_in]]");
         if (usesPosition) parameters.push_back("float4 aps5_position [[position]]");
         if (usesFrontFacing) parameters.push_back("bool aps5_front_facing [[front_facing]]");
+        if (usesBarycentric) parameters.push_back("float3 aps5_barycentric [[barycentric_coord, center_perspective]]");
+        if (usesLinearBarycentric) parameters.push_back("float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]");
         if (usesVertexId) parameters.push_back("uint aps5_vertex_id [[vertex_id]]");
         if (usesInstanceId) parameters.push_back("uint aps5_instance_id [[instance_id]]");
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");

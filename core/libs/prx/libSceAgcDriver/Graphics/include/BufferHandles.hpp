@@ -35,6 +35,7 @@ inline void DestroyBuffer(const Context& context, VkBuffer buffer) {
 inline void ReleaseBuffer(VkDevice device, PFN_vkDestroyBuffer destroyBuffer, VkBuffer buffer) {
 #ifdef __APPLE__
     static_cast<void>(destroyBuffer);
+    if (TestHookDestroysBuffer(device, buffer) || DeferBufferDestruction(device, buffer)) return;
     Metal::DestroyBuffer(device, buffer);
 #else
     destroyBuffer(device, buffer, nullptr);
@@ -44,6 +45,11 @@ inline void ReleaseBuffer(VkDevice device, PFN_vkDestroyBuffer destroyBuffer, Vk
 inline void ReleaseMemory(VkDevice device, PFN_vkFreeMemory freeMemory, VkDeviceMemory memory) {
 #ifdef __APPLE__
     static_cast<void>(freeMemory);
+    if (TestHookFreesMemory(device, memory)) {
+        MemoryAccounting::Forget(device, memory);
+        return;
+    }
+    if (DeferMemoryFree(device, memory)) return;
     MemoryAccounting::Forget(device, memory);
     Metal::FreeMemory(device, memory);
 #else

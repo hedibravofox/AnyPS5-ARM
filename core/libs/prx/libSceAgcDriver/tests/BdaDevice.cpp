@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <unistd.h>
 
 namespace AgcDriver::Graphics {
 Recorder* Recorder::Active() { return nullptr; }
@@ -333,10 +334,34 @@ void RunMetalDeferredFreeTests(const AgcDriver::Graphics::Context& context) {
     VkDeviceMemory destroyedMemory = VK_NULL_HANDLE;
     fixture.Allocate(destroyed, destroyedMemory);
     FillBuffer(context, fixture.commands, destroyed, 0, 4096, 0x5a5a5a5au);
+    VkBuffer released = VK_NULL_HANDLE;
+    VkDeviceMemory releasedMemory = VK_NULL_HANDLE;
+    fixture.Allocate(released, releasedMemory);
+    FillBuffer(context, fixture.commands, released, 0, 4096, 0x3c3c3c3cu);
+    const auto page = static_cast<std::size_t>(getpagesize());
+    std::vector<std::byte> host(page * 2);
+    auto* hostPage = reinterpret_cast<std::byte*>((reinterpret_cast<std::uintptr_t>(host.data()) + page - 1) & ~(static_cast<std::uintptr_t>(page) - 1));
+    std::uint32_t hostType = context.memory.memoryTypeCount;
+    for (std::uint32_t type = 0; type < context.memory.memoryTypeCount; ++type) {
+        if ((context.memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
+            hostType = type;
+            break;
+        }
+    }
+    Require(hostType < context.memory.memoryTypeCount, "the Metal device has no host-visible memory type");
+    AgcDriver::Metal::MadeBuffer import;
+    DeferredFreeFixture::Check(AgcDriver::Metal::ImportHostBuffer(context.device, hostPage, page, VK_BUFFER_USAGE_TRANSFER_DST_BIT, hostType, import), "Metal::ImportHostBuffer");
+    MemoryAccounting::Record(context.device, import.memory, VkMemoryAllocateInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, page, hostType}, context.memory, "deferred free test import");
+    FillBuffer(context, fixture.commands, import.buffer, 0, page, 0xc3c3c3c3u);
     fixture.Submit();
     DestroyBuffer(context, destroyed);
     MemoryAccounting::Free(fixture.deferring, destroyedMemory);
-    fixture.ExpectHeldInFlight(2, "a Metal buffer destroyed while a command buffer using it was in flight was not deferred");
+    ReleaseBuffer(context.device, nullptr, released);
+    ReleaseMemory(context, releasedMemory);
+    ReleaseBuffer(context.device, nullptr, import.buffer);
+    ReleaseMemory(context.device, nullptr, import.memory);
+    fixture.ExpectHeldInFlight(6, "a Metal buffer, its memory or a host import released while a command buffer using it was in flight was not deferred");
+    for (std::size_t index = 0; index < page; ++index) Require(hostPage[index] == std::byte{0xc3}, "the in-flight fill into a released host import did not land");
     std::cout << "Metal deferred frees passed\n";
 }
 #endif

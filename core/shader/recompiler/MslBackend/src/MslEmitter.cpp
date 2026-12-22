@@ -39,6 +39,92 @@ constexpr std::string_view Prelude = R"(#include <metal_stdlib>
 using namespace metal;
 #pragma clang diagnostic ignored "-Wunused-variable"
 
+static inline uint aps5_round_even(uint mantissa, uint shift)
+{
+    const uint truncated = mantissa >> shift;
+    const uint remainder = mantissa & ((1u << shift) - 1u);
+    const uint halfway = 1u << (shift - 1u);
+    return truncated + ((remainder > halfway || (remainder == halfway && (truncated & 1u) != 0u)) ? 1u : 0u);
+}
+
+static inline uint aps5_f16_rte(float value)
+{
+    const uint bits = as_type<uint>(value);
+    const uint sign = (bits >> 16u) & 0x8000u;
+    const uint magnitude = bits & 0x7fffffffu;
+    const uint exponent = magnitude >> 23u;
+    const uint normal = aps5_round_even(magnitude, 13u) - (112u << 10u);
+    const uint mantissa = (magnitude & 0x7fffffu) | 0x800000u;
+    const uint shift = exponent < 102u ? 31u : 126u - exponent;
+    const uint subnormal = exponent < 102u ? 0u : aps5_round_even(mantissa, shift);
+    uint result = magnitude < 0x38800000u ? subnormal : normal;
+    result = magnitude >= 0x477ff000u ? 0x7c00u : result;
+    result = magnitude > 0x7f800000u ? (0x7e00u | ((magnitude & 0x7fffffu) >> 13u)) : result;
+    return sign | result;
+}
+
+static inline uint aps5_f16_rtz(float value)
+{
+    const uint bits = as_type<uint>(value);
+    const uint sign = (bits >> 16u) & 0x8000u;
+    const uint exponent = (bits >> 23u) & 0xffu;
+    const uint mantissa = bits & 0x7fffffu;
+    const uint normal = sign | (((exponent - 112u) << 10u) | (mantissa >> 13u));
+    const uint shift = exponent > 112u ? 14u : (exponent < 103u ? 31u : 126u - exponent);
+    const uint subnormal = sign | ((mantissa | 0x800000u) >> shift);
+    const uint special = mantissa == 0u ? (sign | 0x7c00u) : (sign | 0x7c00u | (mantissa >> 13u) | 0x200u);
+    uint finite = exponent <= 112u ? subnormal : normal;
+    finite = exponent < 103u ? sign : finite;
+    finite = exponent >= 143u ? (sign | 0x7bffu) : finite;
+    return (exponent == 255u ? special : finite) & 0xffffu;
+}
+
+static inline uint aps5_f16_rte_narrow(float value)
+{
+    return ((as_type<uint>(value) >> 16u) & 0x8000u) | (uint(as_type<ushort>(half(value))) & 0x7fffu);
+}
+
+static inline uint aps5_f16_rtz_narrow(float value)
+{
+    const uint magnitude = as_type<uint>(value) & 0x7fffffffu;
+    return magnitude > 0x7f800000u ? aps5_f16_rte_narrow(value) : aps5_f16_rtz(value);
+}
+
+static inline float aps5_f16_decoded(uint bits)
+{
+    const uint sign = (bits & 0x8000u) << 16u;
+    const uint exponent = (bits >> 10u) & 0x1fu;
+    const uint mantissa = bits & 0x3ffu;
+    const uint normal = ((exponent + 112u) << 23u) | (mantissa << 13u);
+    const uint special = 0x7f800000u | (mantissa << 13u);
+    const uint subnormal = as_type<uint>(float(mantissa) * 0x1p-24f);
+    const uint finite = exponent == 0u ? subnormal : normal;
+    return as_type<float>(sign | (exponent == 0x1fu ? special : finite));
+}
+
+static inline uint aps5_med3_pick(uint l, uint r, bool maxValue)
+{
+    const uint either = l | r;
+    const bool bothZero = (either & 0x7fffffffu) == 0u;
+    const uint zeroBits = maxValue ? (l & r) : either;
+    const bool first = maxValue ? (as_type<float>(l) >= as_type<float>(r)) : (as_type<float>(l) < as_type<float>(r));
+    return bothZero ? zeroBits : (first ? l : r);
+}
+
+static inline float aps5_med3(float x, float y, float z)
+{
+    const uint a = as_type<uint>(x);
+    const uint b = as_type<uint>(y);
+    const uint c = as_type<uint>(z);
+    const bool nanA = (a & 0x7fffffffu) > 0x7f800000u;
+    const bool nanB = (b & 0x7fffffffu) > 0x7f800000u;
+    const bool nanC = (c & 0x7fffffffu) > 0x7f800000u;
+    const uint minAb = nanB ? a : aps5_med3_pick(a, b, false);
+    const uint min3 = nanC ? minAb : aps5_med3_pick(minAb, c, false);
+    const uint median = aps5_med3_pick(minAb, aps5_med3_pick(aps5_med3_pick(a, b, true), c, false), true);
+    return as_type<float>((nanA || nanB || nanC) ? min3 : median);
+}
+
 template<typename T>
 T spvFAdd(T l, T r)
 {
@@ -670,6 +756,7 @@ std::string TypeName(IrType type) {
     case IrType::U1: return "bool";
     case IrType::U8:
     case IrType::U16:
+    case IrType::F16:
     case IrType::U32:
     case IrType::S32: return "uint";
     case IrType::F32: return "float";
@@ -871,6 +958,7 @@ private:
         case IrType::U1: return value.ImmediateBool() ? "true" : "false";
         case IrType::U8: return Hex(value.ImmediateU8());
         case IrType::U16: return Hex(value.ImmediateU16());
+        case IrType::F16: return Hex(value.ImmediateF16Bits());
         case IrType::U32:
         case IrType::S32: return Hex(value.ImmediateU32());
         case IrType::F32: return "as_type<float>(" + Hex(std::bit_cast<std::uint32_t>(value.ImmediateF32())) + ")";
@@ -1583,9 +1671,9 @@ private:
         }
     }
 
-    std::string LoadedTexel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
+    std::string UnpackedTexel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
         auto unpacked = texel;
-        auto numericClass = image.numericClass;
+        const auto numericClass = image.numericClass;
         if (image.srgbDecode) {
             if (numericClass != IrTextureNumericClass::Float) throw std::runtime_error("MSL emitter: an sRGB-decoded image is not float");
             unpacked = "aps5_srgb_decode(" + texel + ")";
@@ -1602,6 +1690,12 @@ private:
             Line("const " + std::string(image.srgbDecode ? "float4 " : "uint4 ") + texel + "_unpacked = " + unpacked + ";");
             unpacked = texel + "_unpacked";
         }
+        return unpacked;
+    }
+
+    std::string LoadedTexel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
+        const auto unpacked = UnpackedTexel(memory, image, texel);
+        const auto numericClass = image.numericClass;
         std::string components[4];
         for (std::uint32_t index = 0u; index < 4u; ++index) {
             const auto scalar = unpacked + "[" + Decimal(index) + "]";
@@ -2075,7 +2169,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         if (image.srgbDecode) throw MslNotYet("sample of an sRGB image");
         if (image.layerRows) throw MslNotYet("sample of a 1D array laid out as rows");
-        if (image.conversionFormat != IrBufferFormat::Invalid) throw MslNotYet("sample of a converted image");
         if (image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: samples a non-sampled image");
         const auto layout = SampleLayout(memory);
         if (layout.dref != NoImageComponent) throw MslNotYet("depth-compare sample");
@@ -2115,9 +2208,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (image.remappedDepth1D && info.spatialComponents >= 2u) values[1] = "0";
             offset = info.spatialComponents == 1u ? "int2(" + values[0] + ", 0)" : info.spatialComponents == 2u ? "int2(" + values[0] + ", " + values[1] + ")" : "int3(" + values[0] + ", " + values[1] + ", " + values[2] + ")";
         }
+        if (IsConvertedUnormTextureFormat(image.conversionFormat) && !gather) return EmulatedSample(instruction, memory, image, texture, name, offset);
         Line(scalar + "4 " + name + "_s;");
         const auto sampled = name + "_s";
+        const bool unpacks = image.srgbDecode || image.conversionFormat != IrBufferFormat::Invalid;
         if (gather) {
+            if (unpacks) throw MslNotYet("gather of a converted image");
             if (layout.clamp != NoImageComponent) throw std::runtime_error("MSL emitter: a gather has an LOD clamp");
             if (image.dimension != RdnaImageDimension::Dim2D && image.dimension != RdnaImageDimension::Dim2DArray) throw MslNotYet("1D or 3D gather");
             if (image.remappedDepth1D) throw MslNotYet("gather of a remapped 1D depth image");
@@ -2234,7 +2330,74 @@ static inline float aps5_quantize(float texel, uint4 words) {
         } else {
             biased(name + "_c");
         }
-        Line(Name(instruction) + " = " + SampleResult(memory, image, sampled, false) + ";");
+        Line(Name(instruction) + " = " + SampleResult(memory, image, unpacks ? UnpackedTexel(memory, image, sampled) : sampled, false) + ";");
+    }
+
+    void EmulatedSample(const IrValue& instruction, const MemoryInfo& memory, const ImageResource& image, const std::string& texture, const std::string& name, const std::string& offset) {
+        const bool arrayed = image.dimension == RdnaImageDimension::Dim2DArray;
+        if (image.dimension != RdnaImageDimension::Dim2D && !arrayed) throw MslNotYet("sample of a converted image that is not 2D");
+        if (image.cube) throw MslNotYet("sample of a converted cube image");
+        const auto parameter = [&](std::uint32_t word) {
+            const auto id = PipelineSpecialization::CompareBase + memory.resource * PipelineSpecialization::CompareWords + word;
+            dispatchSpecs.emplace(id, 0u);
+            return Spec(id);
+        };
+        Line("const int " + name + "_w = int(" + texture + ".get_width(0));");
+        Line("const int " + name + "_h = int(" + texture + ".get_height(0));");
+        if (arrayed) Line("const uint " + name + "_l = uint(clamp(int(rint(" + name + "_c.z)), 0, int(" + texture + ".get_array_size()) - 1));");
+        const auto address = [&](const std::string& index, const std::string& extent, const std::string& mode) {
+            return "(" + mode + " == " + Hex(EmulatedCompare::AddressWrap) + " ? (" + index + " % " + extent + " + (" + index + " % " + extent + " < 0 ? " + extent + " : 0)) : clamp(" + index + ", 0, " + extent + " - 1))";
+        };
+        const auto modeX = parameter(2u);
+        const auto modeY = parameter(3u);
+        const auto texel = [&](const std::string& x, const std::string& y) {
+            const auto coord = "uint2(uint(" + address(x, name + "_w", modeX) + "), uint(" + address(y, name + "_h", modeY) + "))";
+            return texture + ".read(" + coord + (arrayed ? ", " + name + "_l" : std::string()) + ", 0)";
+        };
+        std::string offsetX = "0";
+        std::string offsetY = "0";
+        if (!offset.empty()) {
+            offsetX = offset + ".x";
+            offsetY = offset + ".y";
+        }
+        Line("const float " + name + "_u = " + name + "_c.x * float(" + name + "_w);");
+        Line("const float " + name + "_v = " + name + "_c.y * float(" + name + "_h);");
+        Line("float4 " + name + "_f;");
+        const auto fetched = [&](const std::string& suffix, const std::string& x, const std::string& y) {
+            Line("const uint4 " + name + suffix + " = " + texel(x, y) + ";");
+            return "as_type<float4>(" + UnpackedTexel(memory, image, name + suffix) + ")";
+        };
+        Line("if (" + parameter(1u) + " == 0u) {");
+        ++indent;
+        Line(name + "_f = " + fetched("_p", "(int(floor(" + name + "_u)) + " + offsetX + ")", "(int(floor(" + name + "_v)) + " + offsetY + ")") + ";");
+        --indent;
+        Line("} else {");
+        ++indent;
+        Line("const float " + name + "_cu = " + name + "_u - 0.5f;");
+        Line("const float " + name + "_cv = " + name + "_v - 0.5f;");
+        Line("const float " + name + "_fu = floor(" + name + "_cu);");
+        Line("const float " + name + "_fv = floor(" + name + "_cv);");
+        Line("const float " + name + "_wu = rint((" + name + "_cu - " + name + "_fu) * 256.0f) * 0.00390625f;");
+        Line("const float " + name + "_wv = rint((" + name + "_cv - " + name + "_fv) * 256.0f) * 0.00390625f;");
+        Line("const int " + name + "_x0 = int(" + name + "_fu) + " + offsetX + ";");
+        Line("const int " + name + "_y0 = int(" + name + "_fv) + " + offsetY + ";");
+        const auto x0 = name + "_x0";
+        const auto y0 = name + "_y0";
+        const auto x1 = "(" + x0 + " + 1)";
+        const auto y1 = "(" + y0 + " + 1)";
+        const auto topLeft = fetched("_tl", x0, y0);
+        const auto topRight = fetched("_tr", x1, y0);
+        Line("const float4 " + name + "_top = mix(" + topLeft + ", " + topRight + ", float4(" + name + "_wu));");
+        const auto bottomLeft = fetched("_bl", x0, y1);
+        const auto bottomRight = fetched("_br", x1, y1);
+        Line("const float4 " + name + "_bottom = mix(" + bottomLeft + ", " + bottomRight + ", float4(" + name + "_wu));");
+        Line(name + "_f = mix(" + name + "_top, " + name + "_bottom, float4(" + name + "_wv));");
+        --indent;
+        Line("}");
+        auto floatImage = image;
+        floatImage.numericClass = IrTextureNumericClass::Float;
+        floatImage.conversionFormat = IrBufferFormat::Invalid;
+        Line(Name(instruction) + " = " + SampleResult(memory, floatImage, name + "_f", false) + ";");
     }
 
     std::string SampleResult(const MemoryInfo& memory, const ImageResource& image, const std::string& value, bool gather) {
@@ -2313,6 +2476,91 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         --indent;
         Line("}");
+    }
+
+    bool NativeHalf() const {
+        const auto supported = [&](spv::Capability capability) { return std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end(); };
+        return supported(spv::CapabilityFloat16) && supported(spv::CapabilityRoundingModeRTE) && (supported(spv::CapabilityDenormPreserve) || target.fusedExactArithmetic);
+    }
+
+    bool NarrowHalfNans() const {
+        return NativeHalf() && target.float16NarrowNans;
+    }
+
+    static bool NarrowHalfField(const IrValue& half) {
+        const IrValue* value = half.Resolve();
+        while (value->Opcode() == IrOpcode::BitCastF16U16 || value->Opcode() == IrOpcode::ConvertU16U32) value = value->Argument(0)->Resolve();
+        if (value->Opcode() != IrOpcode::BitFieldUExtract && value->Opcode() != IrOpcode::BitFieldSExtract) return false;
+        const IrValue* count = value->Argument(2)->Resolve();
+        return !count->HasImmediate() || count->ImmediateU32() < 16u;
+    }
+
+    static bool OnlyCompared(const IrValue& value) {
+        return std::ranges::all_of(value.Uses(), [](const IrValue* user) {
+            switch (user->Opcode()) {
+            case IrOpcode::FPOrdEqual32:
+            case IrOpcode::FPUnordEqual32:
+            case IrOpcode::FPOrdNotEqual32:
+            case IrOpcode::FPUnordNotEqual32:
+            case IrOpcode::FPOrdLessThan32:
+            case IrOpcode::FPUnordLessThan32:
+            case IrOpcode::FPOrdGreaterThan32:
+            case IrOpcode::FPUnordGreaterThan32:
+            case IrOpcode::FPOrdLessThanEqual32:
+            case IrOpcode::FPUnordLessThanEqual32:
+            case IrOpcode::FPOrdGreaterThanEqual32:
+            case IrOpcode::FPUnordGreaterThanEqual32:
+            case IrOpcode::FPIsNan32: return true;
+            case IrOpcode::FPAbs32:
+            case IrOpcode::FPNeg32:
+            case IrOpcode::Identity: return OnlyCompared(*user);
+            default: return false;
+            }
+        });
+    }
+
+    std::string WidenHalf(const IrValue& instruction, const std::string& bits) const {
+        if (NarrowHalfField(*instruction.Argument(0)) || !target.float16DenormPreserve) return "aps5_f16_decoded(" + bits + ")";
+        const auto hardware = "float(as_type<half2>(" + bits + ").x)";
+        if (instruction.Flags<FloatConvertFlags>().nanPayloadUnused || OnlyCompared(instruction) || target.float16WidenNans) return hardware;
+        return "(isnan(" + hardware + ") ? as_type<float>((as_type<uint>(as_type<int>(" + bits + " << 16u) >> 3)) | 0x7f800000u) : " + hardware + ")";
+    }
+
+    void NanPropagate(const IrValue& instruction) {
+        const auto flags = instruction.Argument(1)->Resolve()->ImmediateU32();
+        const bool quiet = (flags & 1u) != 0u;
+        const auto count = flags >> 1u;
+        if (count > 3u) throw std::runtime_error("MSL emitter: NaN propagation with more than three sources");
+        const auto name = Name(instruction);
+        const auto isNan = [](const std::string& bits) { return "((" + bits + " & 0x7fffffffu) > 0x7f800000u)"; };
+        const auto mayBeNan = [&](std::uint32_t index) {
+            const IrValue* source = instruction.Argument(3u + index)->Resolve();
+            return !source->HasImmediate() || (source->ImmediateU32() & 0x7fffffffu) > 0x7f800000u;
+        };
+        Line("const uint " + name + "_b = as_type<uint>(" + Arg(instruction, 0) + ");");
+        bool anySource = false;
+        for (std::uint32_t index = 0; index < count; ++index) anySource = anySource || mayBeNan(index);
+        if (!anySource) return Define(instruction, "as_type<float>(" + isNan(name + "_b") + " ? 0xffc00000u : " + name + "_b)");
+        const IrValue* addendGuard = instruction.Argument(2)->Resolve();
+        const bool guardedAddend = count == 3u && !(addendGuard->HasImmediate() && !addendGuard->ImmediateBool());
+        const auto resolved = [&](std::uint32_t index) { return instruction.Argument(3u + index)->Resolve(); };
+        const auto repeatsEarlier = [&](std::uint32_t index) {
+            for (std::uint32_t earlier = 0; earlier < index; ++earlier) {
+                if (resolved(earlier) == resolved(index) || (resolved(earlier)->HasImmediate() && resolved(index)->HasImmediate() && resolved(earlier)->ImmediateU32() == resolved(index)->ImmediateU32())) return true;
+            }
+            return false;
+        };
+        std::string propagated = "0xffc00000u";
+        for (auto index = count; index-- > 0u;) {
+            if (!mayBeNan(index) || repeatsEarlier(index)) continue;
+            const IrValue* source = resolved(index);
+            const auto sourceBits = source->HasImmediate() ? Hex(source->ImmediateU32()) : "as_type<uint>(" + Arg(instruction, 3u + index) + ")";
+            auto selected = isNan(sourceBits);
+            if (guardedAddend && index == 2u) selected = "(" + selected + " && !" + Arg(instruction, 2) + ")";
+            propagated = "(" + selected + " ? " + sourceBits + " : " + propagated + ")";
+        }
+        if (quiet) propagated = "(" + propagated + " | 0x00400000u)";
+        Define(instruction, "as_type<float>(" + isNan(name + "_b") + " ? " + propagated + " : " + name + "_b)");
     }
 
     void LdsSubwordStore(const IrValue& instruction, std::uint32_t bits) {
@@ -2834,6 +3082,23 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::FPAdd32: return Define(instruction, FAdd(a(0), a(1)));
         case IrOpcode::FPSub32: return Define(instruction, FSub(a(0), a(1)));
         case IrOpcode::FPMul32: return Define(instruction, FMul(a(0), a(1)));
+        case IrOpcode::ConvertF16F32: return Define(instruction, NarrowHalfNans() ? "aps5_f16_rte_narrow(" + a(0) + ")" : "aps5_f16_rte(" + a(0) + ")");
+        case IrOpcode::ConvertF32F16: return Define(instruction, WidenHalf(instruction, a(0)));
+        case IrOpcode::FPMul16x2:
+            if (target.fusedExactArithmetic) return Define(instruction, "as_type<uint>(fma(as_type<half2>(" + a(0) + "), as_type<half2>(" + a(1) + "), as_type<half2>(0x80008000u)))");
+            return Define(instruction, "as_type<uint>(" + Exact("spvFMul", "as_type<half2>(" + a(0) + ")", "as_type<half2>(" + a(1) + ")", "*") + ")");
+        case IrOpcode::FPFma16x2:
+            if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityFMAKHR)) == target.supportedCapabilities.end()) throw MslNotYet("packed f16 fma without FMAKHR");
+            return Define(instruction, "as_type<uint>(fma(as_type<half2>(" + a(0) + "), as_type<half2>(" + a(1) + "), as_type<half2>(" + a(2) + ")))");
+        case IrOpcode::FPMedTri32: return Define(instruction, "aps5_med3(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
+        case IrOpcode::BitCastF16U16:
+        case IrOpcode::BitCastU16F16: return Define(instruction, a(0));
+        case IrOpcode::PackFloat2x16Rtz: {
+            const char* convert = NarrowHalfNans() ? "aps5_f16_rtz_narrow(" : "aps5_f16_rtz(";
+            return Define(instruction, "(" + std::string(convert) + a(0) + ") | (" + convert + a(1) + ") << 16u))");
+        }
+        case IrOpcode::FPAdd16x2: return Define(instruction, "as_type<uint>(" + Exact("spvFAdd", "as_type<half2>(" + a(0) + ")", "as_type<half2>(" + a(1) + ")", "+") + ")");
+        case IrOpcode::NanPropagateF32: return NanPropagate(instruction);
         case IrOpcode::FPRecip32:
         case IrOpcode::FPRecipIFlag32:
             if (std::getenv("APS5_EXACT_RCP") != nullptr) throw MslNotYet("exact reciprocal");

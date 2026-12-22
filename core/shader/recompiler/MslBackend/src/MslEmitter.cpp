@@ -5220,6 +5220,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const char* convert = NarrowHalfNans() ? "aps5_f16_rtz_narrow(" : "aps5_f16_rtz(";
             return Define(instruction, "(" + std::string(convert) + a(0) + ") | (" + convert + a(1) + ") << 16u))");
         }
+        case IrOpcode::SplatLowU16x2: return Define(instruction, "((" + a(0) + " & 0xffffu) * 0x10001u)");
+        case IrOpcode::IAdd16x2: return Define(instruction, "as_type<uint>(ushort2(as_type<ushort2>(" + a(0) + ") + as_type<ushort2>(" + a(1) + ")))");
+        case IrOpcode::ISub16x2: return Define(instruction, "as_type<uint>(ushort2(as_type<ushort2>(" + a(0) + ") - as_type<ushort2>(" + a(1) + ")))");
+        case IrOpcode::IMul16x2: return Define(instruction, "as_type<uint>(ushort2(as_type<ushort2>(" + a(0) + ") * as_type<ushort2>(" + a(1) + ")))");
+        case IrOpcode::ShiftLeftLogical16x2: return Define(instruction, "as_type<uint>(ushort2(as_type<ushort2>(" + a(0) + ") << (as_type<ushort2>(" + a(1) + ") & ushort2(15))))");
+        case IrOpcode::ShiftRightLogical16x2: return Define(instruction, "as_type<uint>(ushort2(as_type<ushort2>(" + a(0) + ") >> (as_type<ushort2>(" + a(1) + ") & ushort2(15))))");
+        case IrOpcode::ShiftRightArithmetic16x2: return Define(instruction, "as_type<uint>(short2(as_type<short2>(" + a(0) + ") >> short2(as_type<ushort2>(" + a(1) + ") & ushort2(15))))");
+        case IrOpcode::SMin16x2: return Define(instruction, "as_type<uint>(min(as_type<short2>(" + a(0) + "), as_type<short2>(" + a(1) + ")))");
+        case IrOpcode::SMax16x2: return Define(instruction, "as_type<uint>(max(as_type<short2>(" + a(0) + "), as_type<short2>(" + a(1) + ")))");
+        case IrOpcode::UMin16x2: return Define(instruction, "as_type<uint>(min(as_type<ushort2>(" + a(0) + "), as_type<ushort2>(" + a(1) + ")))");
+        case IrOpcode::UMax16x2: return Define(instruction, "as_type<uint>(max(as_type<ushort2>(" + a(0) + "), as_type<ushort2>(" + a(1) + ")))");
         case IrOpcode::FPAdd16x2: return Define(instruction, "as_type<uint>(" + Exact("spvFAdd", "as_type<half2>(" + a(0) + ")", "as_type<half2>(" + a(1) + ")", "+") + ")");
         case IrOpcode::NanPropagateF32: return NanPropagate(instruction);
         case IrOpcode::FPRecip32:

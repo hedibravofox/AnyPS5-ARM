@@ -1,4 +1,5 @@
 #include "VulkanTestDevice.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
@@ -81,6 +82,13 @@ void Scenario(Graphics::Context context, bool fail) {
     std::unique_ptr<std::byte, decltype(unregister)> registered(block.get(), unregister);
     context.functions = nullptr;
     context.deviceProc = &Resolve;
+#ifdef __APPLE__
+    std::uint32_t hostVisibleTypes = 0;
+    for (std::uint32_t type = 0; type < context.memory.memoryTypeCount; ++type) {
+        if ((context.memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) hostVisibleTypes |= 1u << type;
+    }
+    const MockNativeBufferScope buffers(&Resolve, hostVisibleTypes);
+#endif
     context.limits.minStorageBufferOffsetAlignment = 256;
     context.limits.nonCoherentAtomSize = blockBytes;
     context.bufferPool = std::make_shared<Graphics::BufferPool>(context);
@@ -133,6 +141,12 @@ void Scenario(Graphics::Context context, bool fail) {
 }
 
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main() {
     try {

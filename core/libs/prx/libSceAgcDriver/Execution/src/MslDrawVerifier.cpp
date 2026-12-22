@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 
@@ -159,30 +160,6 @@ const CompiledShader* MslStage(std::span<const CompiledShader> shaders, ShaderRe
     return nullptr;
 }
 
-bool AnyWritten(const ShaderRecompiler::ElementFlags& written, std::uint32_t count) {
-    for (std::uint32_t element = 0; element < count; ++element) {
-        if (element >= written.size() || written[element]) return true;
-    }
-    return false;
-}
-
-bool MayWriteMemory(const CompiledShader& shader) {
-    if (shader.program == nullptr) return false;
-    if (shader.program->bdaWrites) return true;
-    return std::ranges::any_of(shader.program->bindings, [](const ShaderRecompiler::DescriptorBinding& binding) {
-        if (binding.readOnly) return false;
-        switch (binding.kind) {
-        case ShaderRecompiler::DescriptorKind::StorageImage:
-            return AnyWritten(binding.imageWritten, binding.count);
-        case ShaderRecompiler::DescriptorKind::StorageBuffer:
-        case ShaderRecompiler::DescriptorKind::StorageTexelBuffer:
-            return AnyWritten(binding.bufferWritten, binding.count);
-        default:
-            return false;
-        }
-    });
-}
-
 VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders) {
     const std::array<std::pair<VkShaderStageFlagBits, const CompiledShader*>, 2> replaced{{{VK_SHADER_STAGE_VERTEX_BIT, MslStage(shaders, ShaderRecompiler::ShaderStage::Vertex)}, {VK_SHADER_STAGE_FRAGMENT_BIT, MslStage(shaders, ShaderRecompiler::ShaderStage::Fragment)}}};
     if (replaced[0].second == nullptr && replaced[1].second == nullptr) return VK_NULL_HANDLE;
@@ -191,7 +168,7 @@ VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsP
         RefuseTwin("tessellated");
         return VK_NULL_HANDLE;
     }
-    if (std::ranges::any_of(shaders, MayWriteMemory)) {
+    if (ShadersWriteMemory(shaders)) {
         RefuseTwin("a stage may write memory");
         return VK_NULL_HANDLE;
     }

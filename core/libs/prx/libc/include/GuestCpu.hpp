@@ -98,6 +98,7 @@ inline void RaiseInvalidForSignalingNan(const float value) {
 
 #include <bit>
 #include <cmath>
+#include <dlfcn.h>
 #include <type_traits>
 
 namespace GuestCpu {
@@ -182,13 +183,49 @@ inline std::uint32_t& MxcsrKeptBits() {
     return bits;
 }
 
+struct GuestFpWords {
+    std::uint32_t mxcsr = 0;
+    std::uint16_t control = 0;
+    std::uint16_t status = 0;
+};
+
+struct GuestFpRuntime {
+    void (*read)(std::uint32_t*, std::uint16_t*, std::uint16_t*);
+    void (*write)(std::uint32_t, std::uint16_t, std::uint16_t);
+
+    GuestFpWords Read() const {
+        GuestFpWords words;
+        read(&words.mxcsr, &words.control, &words.status);
+        return words;
+    }
+
+    void Write(const GuestFpWords& words) const { write(words.mxcsr, words.control, words.status); }
+};
+
+inline const GuestFpRuntime* FpRuntime() {
+    static const GuestFpRuntime runtime{
+        reinterpret_cast<void (*)(std::uint32_t*, std::uint16_t*, std::uint16_t*)>(dlsym(RTLD_DEFAULT, "aps5_guest_fp_state")),
+        reinterpret_cast<void (*)(std::uint32_t, std::uint16_t, std::uint16_t)>(dlsym(RTLD_DEFAULT, "aps5_guest_set_fp_state"))};
+    return runtime.read != nullptr && runtime.write != nullptr ? &runtime : nullptr;
+}
+
 inline std::uint32_t FlushBits(const std::uint64_t fpcr) {
     if ((fpcr & FpcrFlushToZero) == 0) return 0;
-    const auto bits = MxcsrKeptBits() & MxcsrFlushAndDenormalsAreZero;
+    const auto* runtime = FpRuntime();
+    const auto bits = (runtime != nullptr ? runtime->Read().mxcsr : MxcsrKeptBits()) & MxcsrFlushAndDenormalsAreZero;
     return bits != 0 ? bits : MxcsrFlushAndDenormalsAreZero;
 }
 
-inline void RaiseDenormalOperand() { MxcsrKeptBits() |= MxcsrDenormalOperand; }
+inline void RaiseDenormalOperand() {
+    const auto* runtime = FpRuntime();
+    if (runtime == nullptr) {
+        MxcsrKeptBits() |= MxcsrDenormalOperand;
+        return;
+    }
+    auto words = runtime->Read();
+    words.mxcsr |= MxcsrDenormalOperand;
+    runtime->Write(words);
+}
 
 inline bool DenormalsAreZero() { return (FlushBits(Fpcr()) & 0x0040u) != 0; }
 
@@ -237,6 +274,7 @@ inline auto SseArithmetic(const Operation operation, Operands... operands) {
 }
 
 inline std::uint32_t Mxcsr() {
+    if (const auto* runtime = FpRuntime()) return runtime->Read().mxcsr;
     const auto fpcr = Fpcr();
     const auto fpsr = Fpsr();
     std::uint32_t value = MxcsrExceptionMasks | (RoundingBetweenMxcsrAndFpcr[(fpcr >> FpcrRoundingShift) & 3] << 13);
@@ -251,6 +289,12 @@ inline std::uint32_t Mxcsr() {
 }
 
 inline void SetMxcsr(const std::uint32_t value) {
+    if (const auto* runtime = FpRuntime()) {
+        auto words = runtime->Read();
+        words.mxcsr = value;
+        runtime->Write(words);
+        return;
+    }
     auto fpcr = Fpcr() & ~((3ull << FpcrRoundingShift) | FpcrFlushToZero);
     fpcr |= static_cast<std::uint64_t>(RoundingBetweenMxcsrAndFpcr[(value >> 13) & 3]) << FpcrRoundingShift;
     if (value & MxcsrFlushAndDenormalsAreZero) fpcr |= FpcrFlushToZero;
@@ -275,11 +319,33 @@ inline X87Words& X87() {
     return words;
 }
 
-inline std::uint16_t X87Control() { return X87().control; }
-inline void SetX87Control(const std::uint16_t value) { X87().control = value; }
-inline std::uint16_t X87Status() { return X87().status; }
-inline void SetX87Status(const std::uint16_t value) { X87().status = value; }
-inline void X87ClearExceptions() { X87().status = static_cast<std::uint16_t>(X87().status & 0x7f00u); }
+inline X87Words ReadX87() {
+    const auto* runtime = FpRuntime();
+    if (runtime == nullptr) return X87();
+    const auto words = runtime->Read();
+    return {words.control, words.status};
+}
+
+inline void WriteX87(const X87Words& value) {
+    const auto* runtime = FpRuntime();
+    if (runtime == nullptr) {
+        X87() = value;
+        return;
+    }
+    auto words = runtime->Read();
+    words.control = value.control;
+    words.status = value.status;
+    runtime->Write(words);
+}
+
+inline std::uint16_t X87Control() { return ReadX87().control; }
+inline void SetX87Control(const std::uint16_t value) { WriteX87({value, ReadX87().status}); }
+inline std::uint16_t X87Status() { return ReadX87().status; }
+inline void SetX87Status(const std::uint16_t value) { WriteX87({ReadX87().control, value}); }
+inline void X87ClearExceptions() {
+    const auto words = ReadX87();
+    WriteX87({words.control, static_cast<std::uint16_t>(words.status & 0x7f00u)});
+}
 inline void X87Wait() {}
 
 template<typename T>
@@ -291,15 +357,15 @@ inline std::uint32_t MxcsrMask() { return 0xffffu; }
 
 inline std::array<std::uint32_t, 7> X87Environment() {
     std::array<std::uint32_t, 7> environment{};
-    environment[0] = 0xffff0000u | X87().control;
-    environment[1] = 0xffff0000u | X87().status;
+    const auto words = ReadX87();
+    environment[0] = 0xffff0000u | words.control;
+    environment[1] = 0xffff0000u | words.status;
     environment[2] = 0xffffffffu;
     return environment;
 }
 
 inline void SetX87Environment(const std::array<std::uint32_t, 7>& environment) {
-    X87().control = static_cast<std::uint16_t>(environment[0]);
-    X87().status = static_cast<std::uint16_t>(environment[1]);
+    WriteX87({static_cast<std::uint16_t>(environment[0]), static_cast<std::uint16_t>(environment[1])});
 }
 
 inline void RaiseInvalidForSignalingNan(const float value) {

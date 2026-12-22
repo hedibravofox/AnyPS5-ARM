@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <utility>
 
 inline bool MakeBufferThroughProcs(PFN_vkGetDeviceProcAddr proc, VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, std::uint32_t hostVisibleTypes, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
     const auto function = [&]<typename TFunction>(const char* name) { return reinterpret_cast<TFunction>(proc(device, name)); };
@@ -157,6 +158,47 @@ TFunction MockCommand(PFN_vkGetDeviceProcAddr fallback, const char* name) {
     return reinterpret_cast<TFunction>((chosen != nullptr ? chosen : fallback)(VK_NULL_HANDLE, name));
 }
 
+inline bool RoutedCommands(VkCommandBuffer commands) {
+    return IsMockHandle(commands) || MockCommandProc().load() != nullptr;
+}
+
+inline bool& InRoutedCommand() {
+    thread_local bool inside = false;
+    return inside;
+}
+
+struct RoutedCommandGuard {
+    RoutedCommandGuard() { InRoutedCommand() = true; }
+    ~RoutedCommandGuard() { InRoutedCommand() = false; }
+    RoutedCommandGuard(const RoutedCommandGuard&) = delete;
+    RoutedCommandGuard& operator=(const RoutedCommandGuard&) = delete;
+};
+
+struct NativeBufferRoute {
+    PFN_vkGetDeviceProcAddr proc = nullptr;
+    std::uint32_t hostVisibleTypes = 0;
+};
+
+inline NativeBufferRoute& RoutedNativeBuffers() {
+    static NativeBufferRoute route;
+    return route;
+}
+
+struct MockNativeBufferScope {
+    MockNativeBufferScope(PFN_vkGetDeviceProcAddr proc, std::uint32_t hostVisibleTypes) : previous(std::exchange(RoutedNativeBuffers(), {proc, hostVisibleTypes})) {}
+    ~MockNativeBufferScope() { RoutedNativeBuffers() = previous; }
+    MockNativeBufferScope(const MockNativeBufferScope&) = delete;
+    MockNativeBufferScope& operator=(const MockNativeBufferScope&) = delete;
+    NativeBufferRoute previous;
+};
+
+inline bool NativeBufferRouted(VkDevice device, MockBufferDevice& mock) {
+    const auto route = RoutedNativeBuffers();
+    if (route.proc == nullptr || reinterpret_cast<std::uintptr_t>(device) < (std::uintptr_t{1} << 32u)) return false;
+    mock = {route.proc, route.hostVisibleTypes};
+    return true;
+}
+
 template<typename TFunction>
 TFunction CachedMockFunction(PFN_vkGetDeviceProcAddr proc, VkDevice device, const char* name) {
     static std::mutex mutex;
@@ -168,6 +210,7 @@ TFunction CachedMockFunction(PFN_vkGetDeviceProcAddr proc, VkDevice device, cons
 
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
 MockBufferDevice MockDeviceOf(VkDevice device) {
+    if (MockBufferDevice route; NativeBufferRouted(device, route)) return route;
     MockBufferDevice mock{IsMockHandle(device) ? Proc : nullptr, HostVisibleTypes};
     {
         auto& devices = RegisteredMockBufferDevices();
@@ -245,17 +288,20 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             return true;
         },
         .copyBuffer = +[](VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
-            if (!IsMockHandle(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdCopyBuffer>(Proc, "vkCmdCopyBuffer")(commands, source, destination, static_cast<std::uint32_t>(copies.size()), copies.data());
             return true;
         },
         .fillBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) {
-            if (!IsMockHandle(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdFillBuffer>(Proc, "vkCmdFillBuffer")(commands, destination, offset, bytes, word);
             return true;
         },
         .updateBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) {
-            if (!IsMockHandle(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdUpdateBuffer>(Proc, "vkCmdUpdateBuffer")(commands, destination, offset, bytes.size(), bytes.data());
             return true;
         },

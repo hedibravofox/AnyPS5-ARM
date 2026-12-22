@@ -131,7 +131,7 @@ def main():
         expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
         if expected is not None:
             cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
-    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc"),
+    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc", "libSceLibcInternal"),
               abi_library: host_abi(work, "host_abi_fixture", "--sources", str(HERE / "abi_library.c"))}
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)

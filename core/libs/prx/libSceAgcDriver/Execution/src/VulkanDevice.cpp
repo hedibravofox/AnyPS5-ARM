@@ -6170,8 +6170,10 @@ void FinishMslVerify() {
         }
         Difference difference{&target, 0, 0, 0, 0};
         for (VkDeviceSize index = 0; index < words; ++index) {
-            const auto a = word(spirv, target.staged + index * 4u);
-            const auto b = word(msl, target.staged + index * 4u);
+            const auto copied = std::min<VkDeviceSize>(4u, target.bytes - index * 4u);
+            const auto mask = copied == 4u ? 0xffffffffu : (1u << (copied * 8u)) - 1u;
+            const auto a = word(spirv, target.staged + index * 4u) & mask;
+            const auto b = word(msl, target.staged + index * 4u) & mask;
             if (a == b) continue;
             if (difference.words == 0) {
                 difference.first = index * 4u;
@@ -6194,8 +6196,10 @@ void FinishMslVerify() {
         ImageDifference difference{&image, 0, 0, 0, 0};
         const auto words = (image.bytes + 3u) / 4u;
         for (VkDeviceSize index = 0; index < words; ++index) {
-            const auto a = word(spirv, image.staged + index * 4u);
-            const auto b = word(msl, image.staged + index * 4u);
+            const auto copied = std::min<VkDeviceSize>(4u, image.bytes - index * 4u);
+            const auto mask = copied == 4u ? 0xffffffffu : (1u << (copied * 8u)) - 1u;
+            const auto a = word(spirv, image.staged + index * 4u) & mask;
+            const auto b = word(msl, image.staged + index * 4u) & mask;
             if (a == b) continue;
             if (difference.words == 0) difference = {&image, index * 4u, 0, a, b};
             ++difference.words;

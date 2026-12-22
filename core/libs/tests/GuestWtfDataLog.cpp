@@ -6,6 +6,7 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 
 #include <array>
@@ -110,7 +111,7 @@ void FlushStream(PrintStream* stream) {
 void APS5_VABI Print(PrintStream* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    Entry<Vprintf>(stream, 2)(stream, format, reinterpret_cast<VaList*>(args));
+    Entry<Vprintf>(stream, 2)(stream, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
 }
 

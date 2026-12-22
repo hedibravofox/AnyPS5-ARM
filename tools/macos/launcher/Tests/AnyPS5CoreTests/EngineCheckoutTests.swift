@@ -66,15 +66,6 @@ final class EngineCheckoutTests: XCTestCase {
         try write("engine/build-mac/core/libs/libs/libc.prx", contents)
     }
 
-    /// A toolkit the launcher already has, for its Vulkan folder.
-    private func makeToolkit() throws -> Toolkit {
-        try write("kit/relinker", "r", executable: true)
-        try write("kit/libs/libc.prx", "p")
-        for name in ["libvulkan.1.dylib", "libMoltenVK.dylib", "MoltenVK_icd.json"] { try write("kit/vulkan/" + name, name) }
-        try write("kit/patches/x.json", "{}")
-        return Toolkit(root: root.appendingPathComponent("kit"))
-    }
-
     private let tools = DevTools(developer: URL(fileURLWithPath: "/dev"), git: URL(fileURLWithPath: "/tools/git"),
                                  cmake: URL(fileURLWithPath: "/tools/cmake"), ninja: URL(fileURLWithPath: "/tools/ninja"))
 
@@ -138,7 +129,7 @@ final class EngineCheckoutTests: XCTestCase {
         let git = EngineGit(checkout, tools: tools, runner: commands, environment: ["PATH": "/usr/bin"])
         var steps: [GitStep] = []
         let engines = root.appendingPathComponent("engines")
-        let result = try git.update(in: engines, vulkanFrom: try makeToolkit(), onStep: { steps.append($0) })
+        let result = try git.update(in: engines, onStep: { steps.append($0) })
         XCTAssertEqual(steps, [.checking, .pulling, .submodules, .building, .assembling])
         XCTAssertEqual(commands.calls.map { ([$0.tool] + $0.arguments).joined(separator: " ") }, [
             "git status --porcelain --untracked-files=no", "git rev-parse HEAD", "git pull --ff-only", "git submodule update --init --recursive",
@@ -173,7 +164,7 @@ final class EngineCheckoutTests: XCTestCase {
         }
         var steps: [GitStep] = []
         var lines: [String] = []
-        let result = try EngineGit(checkout, tools: tools, runner: commands).update(in: root.appendingPathComponent("engines"), vulkanFrom: try makeToolkit(),
+        let result = try EngineGit(checkout, tools: tools, runner: commands).update(in: root.appendingPathComponent("engines"),
                                                                                     onStep: { steps.append($0) }, onLine: { lines.append($0) })
         XCTAssertEqual(steps, [.checking, .pulling, .submodules, .configuring, .building, .assembling])
         let run = commands.calls.map { ([$0.tool] + $0.arguments).joined(separator: " ") }
@@ -195,7 +186,7 @@ final class EngineCheckoutTests: XCTestCase {
         commands.onRun = { call in
             if call.tool == "cmake" { try? self.write("engine/build-mac/CMakeCache.txt", "# cache\n") }
         }
-        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: commands).update(in: root.appendingPathComponent("e"), vulkanFrom: try makeToolkit())) { error in
+        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: commands).update(in: root.appendingPathComponent("e"))) { error in
             let failure = error as? GitUpdateFailure
             XCTAssertEqual(failure?.kind, .configure)
             XCTAssertEqual(failure?.tail, ["CMake Error: Could NOT find Python3"])
@@ -207,26 +198,24 @@ final class EngineCheckoutTests: XCTestCase {
 
     func testTheSameBuildMakesTheSameEngineAndOldOnesAreCleared() throws {
         let checkout = try makeCheckout()
-        let kit = try makeToolkit()
         let engines = root.appendingPathComponent("engines")
-        let first = try EngineGit.makeToolkit(from: checkout, vulkanFrom: kit, in: engines, release: "0.2.29-arm")
-        let again = try EngineGit.makeToolkit(from: checkout, vulkanFrom: kit, in: engines, release: "0.2.29-arm")
+        let first = try EngineGit.makeToolkit(from: checkout, in: engines, release: "0.2.29-arm")
+        let again = try EngineGit.makeToolkit(from: checkout, in: engines, release: "0.2.29-arm")
         XCTAssertEqual(first.root.path, again.root.path)
         try buildFiles("changed")
-        let next = try EngineGit.makeToolkit(from: checkout, vulkanFrom: kit, in: engines, release: "0.2.29-arm")
+        let next = try EngineGit.makeToolkit(from: checkout, in: engines, release: "0.2.29-arm")
         XCTAssertNotEqual(next.version, first.version, "another fingerprint: games made before offer to be unlocked again")
         XCTAssertTrue(FileManager.default.fileExists(atPath: first.root.path), "kept until cleared: an unlock may use it")
         EngineGit.removeOld(in: engines, keeping: next.root)
         XCTAssertFalse(FileManager.default.fileExists(atPath: first.root.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: next.root.path))
-        XCTAssertThrowsError(try EngineGit.makeToolkit(from: checkout, vulkanFrom: nil, in: engines, release: "x"), "no MoltenVK to take")
     }
 
     func testATreeWithChangesIsNotPulled() throws {
         let commands = FakeCommands()
         commands.answers["git status"] = (0, [" M core/relinker/main.cpp"])
         let git = EngineGit(try makeCheckout(), tools: tools, runner: commands)
-        XCTAssertThrowsError(try git.update(in: root.appendingPathComponent("engines"), vulkanFrom: try makeToolkit())) { error in
+        XCTAssertThrowsError(try git.update(in: root.appendingPathComponent("engines"))) { error in
             XCTAssertEqual((error as? GitUpdateFailure)?.kind, .dirty)
             XCTAssertEqual((error as? GitUpdateFailure)?.untouched, true)
         }
@@ -237,22 +226,22 @@ final class EngineCheckoutTests: XCTestCase {
         let checkout = try makeCheckout()
         let pull = FakeCommands()
         pull.answers["git pull"] = (1, ["fatal: Not possible to fast-forward, aborting."])
-        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: pull).update(in: root.appendingPathComponent("e"), vulkanFrom: try makeToolkit())) { error in
+        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: pull).update(in: root.appendingPathComponent("e"))) { error in
             XCTAssertEqual((error as? GitUpdateFailure)?.kind, .pull)
             XCTAssertEqual((error as? GitUpdateFailure)?.tail, ["fatal: Not possible to fast-forward, aborting."])
         }
         let build = FakeCommands()
         build.answers["ninja -C"] = (1, ["FAILED: core/relinker/relinker"])
-        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: build).update(in: root.appendingPathComponent("e"), vulkanFrom: try makeToolkit())) { error in
+        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: build).update(in: root.appendingPathComponent("e"))) { error in
             XCTAssertEqual((error as? GitUpdateFailure)?.kind, .build)
             XCTAssertEqual((error as? GitUpdateFailure)?.untouched, false)
         }
-        XCTAssertThrowsError(try EngineGit(checkout, tools: DevTools(git: tools.git), runner: FakeCommands()).update(in: root, vulkanFrom: nil)) { error in
+        XCTAssertThrowsError(try EngineGit(checkout, tools: DevTools(git: tools.git), runner: FakeCommands()).update(in: root)) { error in
             XCTAssertEqual((error as? GitUpdateFailure)?.kind, .missingTools(["Xcode Command Line Tools", "CMake", "Ninja"]))
         }
         let cancel = UnpackCancel()
         cancel.cancel()
-        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: FakeCommands()).update(in: root, vulkanFrom: nil, cancel: cancel)) { error in
+        XCTAssertThrowsError(try EngineGit(checkout, tools: tools, runner: FakeCommands()).update(in: root, cancel: cancel)) { error in
             XCTAssertEqual((error as? GitUpdateFailure)?.kind, .cancelled)
         }
     }
@@ -283,16 +272,16 @@ final class EngineCheckoutTests: XCTestCase {
     }
 
     /// An engine made from a real checkout's build, read only:
-    /// `ANYPS5_LIVE_CHECKOUT=<AnyPS5-ARM checkout> ANYPS5_LIVE_TOOLKIT=<a toolkit> swift test --filter EngineCheckoutTests`.
+    /// `ANYPS5_LIVE_CHECKOUT=<AnyPS5-ARM checkout> swift test --filter EngineCheckoutTests`.
     func testAnEngineFromARealCheckoutsBuild() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let path = environment["ANYPS5_LIVE_CHECKOUT"], let kit = environment["ANYPS5_LIVE_TOOLKIT"] else { throw XCTSkip("no live checkout given") }
+        guard let path = environment["ANYPS5_LIVE_CHECKOUT"] else { throw XCTSkip("no live checkout given") }
         let checkout = try XCTUnwrap(EngineCheckout.at(URL(fileURLWithPath: path)))
         XCTAssertTrue(checkout.isBuilt, "\(checkout.build.path)")
         let tools = DevTools.find(cache: checkout.cache)
         XCTAssertEqual(tools.missing, [])
         let release = EngineGit(checkout, tools: tools).describe()
-        let made = try EngineGit.makeToolkit(from: checkout, vulkanFrom: Toolkit(root: URL(fileURLWithPath: kit)), in: root.appendingPathComponent("engines"), release: release)
+        let made = try EngineGit.makeToolkit(from: checkout, in: root.appendingPathComponent("engines"), release: release)
         XCTAssertNil(Toolkit.layoutProblem(at: made.root))
         XCTAssertTrue(made.version.hasPrefix(release + "-"), made.version)
         print("live engine: \(checkout.build.lastPathComponent) \(made.version) \(Toolkit.shortVersion(made.version))")

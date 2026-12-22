@@ -1832,6 +1832,10 @@ std::optional<ProvokingRewrite> rewriteLastProvokingVertex(const Context& contex
     // The barycentric patch stages (upstream's LastVertexPatches) take the provoking vertex themselves.
     if (BarycentricPatches(state, shaders)) return std::nullopt;
     if (!ReadsProvokingVertex(shaders) || draw.indexCount == 0 || draw.instanceCount == 0) return std::nullopt;
+    for (const auto& shader : shaders) {
+        if (shader.stage != ShaderRecompiler::ShaderStage::Fragment || shader.program == nullptr) continue;
+        Require(std::none_of(shader.program->fragmentParameters.begin(), shader.program->fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& parameter) { return parameter.flat && parameter.custom; }), "last provoking vertex is unsupported for a pass-through input read only at P0, which takes the first vertex's value as a flat input");
+    }
     std::vector<std::uint32_t> source(draw.indexCount);
     std::optional<std::uint32_t> restart;
     if (draw.indexed) {

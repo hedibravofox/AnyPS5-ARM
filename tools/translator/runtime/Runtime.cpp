@@ -151,6 +151,8 @@ thread_local volatile std::uint64_t leavingTo = 0;
 thread_local volatile bool runningTranslated = false;
 thread_local void (*volatile pendingInterrupt)(GuestContext*) = nullptr;
 
+std::atomic<void (*)(const GuestContext*)> contextJump {nullptr};
+
 constexpr std::uint64_t VariadicCallMark = 0x4150533556415247ull;
 
 struct VariadicCall {
@@ -860,14 +862,22 @@ bool aps5_guest_unwind_host_frame(std::uint64_t* registers) {
     return registers[16] != 0;
 }
 
+static void JumpToContext(const GuestState& state, std::uint64_t target);
+
+void aps5_guest_context_jump_handler(void (*handler)(const GuestContext*)) {
+    contextJump.store(handler);
+}
+
 [[noreturn]] void aps5_guest_unwind_resume(const std::uint64_t* registers) {
     auto* state = bridgedState;
     if (state == nullptr) Fail("guest unwind resume with no guest call running, to", registers[16]);
     for (unsigned i = 0; i < 16; ++i) state->gpr[DwarfRegisters[i]] = registers[i];
+    JumpToContext(*state, registers[16]);
     throw GuestUnwind {registers[7], registers[16]};
 }
 
 void aps5_guest_leave(GuestState* state, std::uint64_t target) {
+    JumpToContext(*state, target);
     leavingTo = target;
     throw GuestUnwind {state->gpr[Rsp], target};
 }
@@ -1008,6 +1018,17 @@ void LoadFloatingPoint(GuestState& state, const std::uint8_t* area) {
     aps5_set_mxcsr(mxcsr);
     for (unsigned i = 0; i < 8; ++i) state.st[(state.x87Top + i) & 7] = aps5_x87_load80(area + 32 + 16 * i);
     for (unsigned i = 0; i < 16; ++i) std::memcpy(state.ymm[i], area + 160 + 16 * i, 16);
+}
+
+static void JumpToContext(const GuestState& state, std::uint64_t target) {
+    const auto handler = contextJump.load();
+    if (handler == nullptr) return;
+    GuestContext context {};
+    for (unsigned i = 0; i < 16; ++i) context.gpr[i] = state.gpr[i];
+    context.rip = target;
+    context.rflags = PackFlags(state);
+    SaveFloatingPoint(state, context.fxsave);
+    handler(&context);
 }
 
 void LoadContext(GuestState& state, const GuestContext& context) {

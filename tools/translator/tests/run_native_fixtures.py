@@ -119,7 +119,7 @@ def abi_library(directory):
 
 LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
 SIGNAL_FIXTURES = ["signal-sets", "underscore-jumps", "signal-context", "signal-handler-mask", "raise-exception", "raise-exception-posix", "raise-in-callback"]
-EXTRA_LIBRARIES = {"routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
+EXTRA_LIBRARIES = {**{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in ("signals", *(f"signals-reject-{kind}" for kind in range(3)))}, **{name: ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"] for name in ("user-context", "user-context-exit")}, "routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
                    "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "fenv": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
@@ -198,6 +198,10 @@ def main():
         cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
         cases.append(("module-unwind", module_unwind, 0, ""))
         cases.append(("routine-table", compiled("routine_table_smoke.cpp"), 0, ""))
+        cases.append(("signals", compiled("signals_smoke.cpp"), 0, ""))
+        cases += [(f"signals-reject-{kind}", compiled("signals_smoke.cpp", [f"-DREJECT={kind}"]), -6, "") for kind in range(3)]
+        cases.append(("user-context", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer"]), 0, ""))
+        cases.append(("user-context-exit", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer", "-DEXIT_ON_RETURN"]), 0, ""))
         cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
         cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
         cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))

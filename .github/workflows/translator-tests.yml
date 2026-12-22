@@ -22,7 +22,7 @@ concurrency:
 jobs:
   fex-asm:
     name: Translator (macOS arm64, FEX instruction tests)
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -31,7 +31,13 @@ jobs:
       - name: Fetch the FEX tests at their pinned commit
         run: git submodule update --init --depth 1 3rdparty/FEX
       - name: Install LLVM, Capstone, nasm and Ninja
+        if: runner.environment == 'github-hosted'
         run: brew install llvm capstone nasm ninja
+      - name: Check the self-hosted Mac's tools
+        if: runner.environment != 'github-hosted'
+        run: |
+          for tool in ninja cmake nasm; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
+          for formula in llvm capstone; do test -d "$(brew --prefix "$formula")" || { echo "::error::$formula is missing on this runner"; exit 1; }; done
       - name: Build the translator
         run: |
           cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"

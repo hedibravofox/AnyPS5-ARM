@@ -974,7 +974,7 @@ Texture::Texture(const Context& context, TextureDetiler& detiler, const GuestTex
         ChainMinLod(context, descriptor, viewInfo, minLod);
         viewComponents = viewInfo.components;
 
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView");
         viewRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
         createFirstLayerView(descriptor, viewInfo);
         prepareBaseLevelView(descriptor, viewInfo);
@@ -1098,7 +1098,7 @@ Texture::Texture(const Context& context, const std::shared_ptr<StorageTexture>& 
         VkImageViewMinLodCreateInfoEXT minLod{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
         ChainMinLod(context, descriptor, viewInfo, minLod);
         viewComponents = viewInfo.components;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView repacked copy");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView repacked copy");
         viewRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
         createFirstLayerView(descriptor, viewInfo);
         prepareBaseLevelView(descriptor, viewInfo);
@@ -1154,7 +1154,7 @@ Texture::Texture(const Context& context, const std::shared_ptr<StorageTexture>& 
         VkImageViewMinLodCreateInfoEXT minLod{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
         ChainMinLod(context, descriptor, viewInfo, minLod);
         viewComponents = viewInfo.components;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView block copy");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView block copy");
         viewRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
         createFirstLayerView(descriptor, viewInfo);
         prepareBaseLevelView(descriptor, viewInfo);
@@ -1214,7 +1214,7 @@ Texture::Texture(const Context& context, const std::shared_ptr<StorageTexture>& 
         VkImageViewMinLodCreateInfoEXT minLod{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
         ChainMinLod(context, descriptor, viewInfo, minLod);
         viewComponents = viewInfo.components;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView depth copy");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView depth copy");
         viewRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
         createFirstLayerView(descriptor, viewInfo);
         prepareBaseLevelView(descriptor, viewInfo);
@@ -1262,7 +1262,7 @@ Texture::Texture(const Context& context, const std::shared_ptr<StorageTexture>& 
         VkImageViewMinLodCreateInfoEXT minLod{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
         ChainMinLod(context, descriptor, viewInfo, minLod);
         viewComponents = viewInfo.components;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView sRGB copy");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView sRGB copy");
         viewRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
         createFirstLayerView(descriptor, viewInfo);
         prepareBaseLevelView(descriptor, viewInfo);
@@ -1499,7 +1499,7 @@ Texture::Texture(const Context& context, const std::shared_ptr<StorageTexture>& 
         VkImageViewMinLodCreateInfoEXT minLod{VK_STRUCTURE_TYPE_IMAGE_VIEW_MIN_LOD_CREATE_INFO_EXT};
         ChainMinLod(context, descriptor, viewInfo, minLod);
         viewComponents = viewInfo.components;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView storage view");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView storage view");
         viewRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
         createFirstLayerView(descriptor, viewInfo);
         prepareBaseLevelView(descriptor, viewInfo);
@@ -1530,12 +1530,12 @@ Texture::Texture(const Context& context, VkImage depthImage, VkFormat depthForma
     viewInfo.components = components;
     viewComponents = viewInfo.components;
     viewInfo.subresourceRange = {aspect, 0, 1, baseLayer, viewType == VK_IMAGE_VIEW_TYPE_2D ? 1u : layerCount};
-    Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView depth plane");
+    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView depth plane");
     viewRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
     if (viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY) return;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
     viewInfo.subresourceRange.layerCount = 1;
-    Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &firstLayerView), "vkCreateImageView depth plane first layer");
+    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &firstLayerView), "vkCreateImageView depth plane first layer");
     firstLayerRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
 }
 
@@ -1557,7 +1557,7 @@ void Texture::createFirstLayerView(const GuestTextureResource& descriptor, VkIma
     if (!line && descriptor.dimension != TextureDimension::k2DArray && (viewInfo.viewType != VK_IMAGE_VIEW_TYPE_2D_ARRAY || descriptor.dimension != TextureDimension::k1DArray)) return;
     viewInfo.viewType = line ? VK_IMAGE_VIEW_TYPE_1D : VK_IMAGE_VIEW_TYPE_2D;
     viewInfo.subresourceRange.layerCount = 1;
-    Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &firstLayerView), "vkCreateImageView first layer");
+    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &firstLayerView), "vkCreateImageView first layer");
     firstLayerRange = {viewInfo.viewType, viewInfo.subresourceRange.levelCount, viewInfo.subresourceRange.layerCount};
 }
 
@@ -1606,7 +1606,7 @@ VkImageView Texture::SrgbView(bool firstLayer, bool baseLevel) const {
             info.pNext = &minLod;
         }
     }
-    Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &slot), "vkCreateImageView sRGB");
+    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &slot), "vkCreateImageView sRGB");
     return slot;
 }
 
@@ -1624,7 +1624,7 @@ VkImageView Texture::ArrayView() const {
             minLod.pNext = info.pNext;
             info.pNext = &minLod;
         }
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &arrayView), "vkCreateImageView 2D array");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &arrayView), "vkCreateImageView 2D array");
     }
     return arrayView;
 }
@@ -1637,23 +1637,23 @@ VkImageView Texture::BaseLevelView() const {
         VkImageViewUsageCreateInfo usage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
         usage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
         info.pNext = &usage;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &baseLevelView), "vkCreateImageView base level");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &baseLevelView), "vkCreateImageView base level");
     }
     return baseLevelView;
 }
 
 void Texture::release() noexcept {
     upload.reset();
-    if (view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
+    if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
     view = VK_NULL_HANDLE;
-    if (firstLayerView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, firstLayerView, nullptr);
+    if (firstLayerView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, firstLayerView, nullptr);
     firstLayerView = VK_NULL_HANDLE;
-    if (baseLevelView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, baseLevelView, nullptr);
+    if (baseLevelView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, baseLevelView, nullptr);
     baseLevelView = VK_NULL_HANDLE;
-    if (arrayView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, arrayView, nullptr);
+    if (arrayView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, arrayView, nullptr);
     arrayView = VK_NULL_HANDLE;
     for (auto& srgbView : srgbViews) {
-        if (srgbView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, srgbView, nullptr);
+        if (srgbView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, srgbView, nullptr);
         srgbView = VK_NULL_HANDLE;
     }
     // The image and its memory go with the last holder: this texture, or the batch still uploading it.
@@ -2656,7 +2656,7 @@ VkImageView StorageTexture::createView(std::uint32_t mip, bool firstLayer, VkFor
     viewInfo.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1u, descriptor.baseArray, viewLayerCount};
     VkImageView created = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView storage");
+    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView storage");
     return created;
 }
 
@@ -2688,7 +2688,7 @@ VkImageView StorageTexture::elementLayerView(std::uint32_t level, std::uint32_t 
     viewInfo.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1u, geometry.CopyLayer(layer), 1u};
     VkImageView created = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView storage element");
+    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView storage element");
     elementLayerViews.emplace(key, created);
     return created;
 }
@@ -2713,7 +2713,7 @@ VkImageView StorageTexture::AttachmentView(VkFormat format, std::uint32_t mip, s
     viewInfo.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1u, volume ? depthSlice : descriptor.baseArray + layer, layers};
     VkImageView created = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView attachment");
+    Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView attachment");
     attachmentViews.emplace(std::tuple{format, mip, depthSlice, layers, layer}, created);
     return created;
 }
@@ -2743,7 +2743,7 @@ VkImageView StorageTexture::AttachmentProxyView() {
         viewInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
         viewInfo.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &proxyView), "vkCreateImageView attachment proxy");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &proxyView), "vkCreateImageView attachment proxy");
     } catch (...) {
         if (proxyImage) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, proxyImage, nullptr);
         proxyAllocation.Reset();
@@ -9544,28 +9544,28 @@ StorageTexture::~StorageTexture() {
 }
 
 void StorageTexture::release() noexcept {
-    for (const auto& [mip, extra] : extraViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, extra, nullptr);
+    for (const auto& [mip, extra] : extraViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, extra, nullptr);
     extraViews.clear();
-    for (const auto& [mip, extra] : firstLayerViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, extra, nullptr);
+    for (const auto& [mip, extra] : firstLayerViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, extra, nullptr);
     firstLayerViews.clear();
-    for (const auto& [mip, layered] : layeredViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, layered, nullptr);
+    for (const auto& [mip, layered] : layeredViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, layered, nullptr);
     layeredViews.clear();
-    for (const auto& [key, atomic] : atomicViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, atomic, nullptr);
+    for (const auto& [key, atomic] : atomicViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, atomic, nullptr);
     atomicViews.clear();
-    for (const auto& [key, uint] : uintViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, uint, nullptr);
+    for (const auto& [key, uint] : uintViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, uint, nullptr);
     uintViews.clear();
-    for (const auto& [key, typed] : typedViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, typed, nullptr);
+    for (const auto& [key, typed] : typedViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, typed, nullptr);
     typedViews.clear();
-    if (elementView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, elementView, nullptr);
+    if (elementView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, elementView, nullptr);
     elementView = VK_NULL_HANDLE;
-    for (const auto& [key, element] : elementLayerViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, element, nullptr);
+    for (const auto& [key, element] : elementLayerViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, element, nullptr);
     elementLayerViews.clear();
-    for (const auto& [format, attachment] : attachmentViews) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, attachment, nullptr);
+    for (const auto& [format, attachment] : attachmentViews) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, attachment, nullptr);
     attachmentViews.clear();
-    if (proxyView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, proxyView, nullptr);
+    if (proxyView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, proxyView, nullptr);
     if (proxyImage) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, proxyImage, nullptr);
     proxyAllocation.Reset();
-    if (view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
+    if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
     if (image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
     imageAllocation.Reset();
 }

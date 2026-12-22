@@ -1025,7 +1025,7 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         sourceViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         sourceViewInfo.format = format;
         sourceViewInfo.subresourceRange = aspects;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &sourceViewInfo, nullptr, &sourceView), "vkCreateImageView stencil shadow probe attachment");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &sourceViewInfo, nullptr, &sourceView), "vkCreateImageView stencil shadow probe attachment");
         const VkAttachmentDescription attachment{0u, format, static_cast<VkSampleCountFlagBits>(samples), VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         const VkAttachmentReference reference{0u, VK_IMAGE_LAYOUT_GENERAL};
         VkSubpassDescription subpass{};
@@ -1077,7 +1077,7 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         viewInfo.format = format;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView stencil shadow probe");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView stencil shadow probe");
         const std::uint32_t elements = extent.width * extent.height * samples;
         const auto bytes = (static_cast<std::size_t>(elements) + 3u) & ~std::size_t{3u};
         Buffer linear(context, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -1096,8 +1096,8 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
     } catch (...) {
         works = false;
     }
-    if (view != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
-    if (sourceView != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, sourceView, nullptr);
+    if (view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
+    if (sourceView != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, sourceView, nullptr);
     if (patternFb != VK_NULL_HANDLE) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, patternFb, nullptr);
     if (patternPass != VK_NULL_HANDLE) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, patternPass, nullptr);
     return works;
@@ -1189,7 +1189,7 @@ public:
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = hostFormat;
             viewInfo.subresourceRange = {aspects, 0, 1, 0, 1};
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView depth");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView depth");
             if (target.samples != 1u && sampleable && this->sampling.refusal.empty()) CheckCurrent();
             auto* recorder = RecorderFor(context);
             if (recorder != nullptr && owned != nullptr) recorder->Keep(owned);
@@ -2435,7 +2435,7 @@ private:
             info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
             info.format = hostFormat;
             info.subresourceRange = {static_cast<VkImageAspectFlags>(aspect), 0u, 1u, 0u, 1u};
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &arrayView), "vkCreateImageView depth publication");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &arrayView), "vkCreateImageView depth publication");
             CommandBatch batch(context);
             constexpr VkAccessFlags writes = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, writes, VK_ACCESS_SHADER_READ_BIT);
@@ -2443,10 +2443,10 @@ private:
             RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
             batch.SubmitAndWait();
         } catch (...) {
-            if (arrayView != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, arrayView, nullptr);
+            if (arrayView != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, arrayView, nullptr);
             throw;
         }
-        context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, arrayView, nullptr);
+        NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, arrayView, nullptr);
         linear->Invalidate();
         return linear;
     }
@@ -3018,7 +3018,7 @@ private:
         info.viewType = VK_IMAGE_VIEW_TYPE_2D;
         info.format = hostFormat;
         info.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &transferView), "vkCreateImageView depth to storage");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &transferView), "vkCreateImageView depth to storage");
         return transferView;
     }
 
@@ -3030,13 +3030,13 @@ private:
         mirrorPlane = {};
         stencilMirror = {};
         textures.clear();
-        if (transferView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, transferView, nullptr);
+        if (transferView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, transferView, nullptr);
         transferView = VK_NULL_HANDLE;
         if (stencilClearFb) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, stencilClearFb, nullptr);
         if (stencilClearPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, stencilClearPass, nullptr);
         stencilClearFb = VK_NULL_HANDLE;
         stencilClearPass = VK_NULL_HANDLE;
-        if (view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
+        if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
         if (owned != nullptr) owned.reset();
         else {
             if (image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);

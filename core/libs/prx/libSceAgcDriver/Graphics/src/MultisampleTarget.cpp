@@ -326,7 +326,7 @@ public:
                 info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
                 info.format = elementFormat;
                 info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &uploadView), "vkCreateImageView multisampled guest color upload");
+                Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &uploadView), "vkCreateImageView multisampled guest color upload");
             }
             std::shared_ptr<void> colorUpload;
             recordCommands(context, [&](VkCommandBuffer commands, Recorder* recorder) {
@@ -415,7 +415,7 @@ public:
             VkImageViewUsageCreateInfo viewUsage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
             viewUsage.usage = sampleFormat == VK_FORMAT_UNDEFINED ? imageUsage & ~VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT;
             if (sampleFormat != VK_FORMAT_UNDEFINED || (imageUsage & VK_IMAGE_USAGE_STORAGE_BIT) != 0) viewInfo.pNext = &viewUsage;
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &created.view), "vkCreateImageView multisampled target");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created.view), "vkCreateImageView multisampled target");
         } catch (...) {
             destroy(created);
             throw;
@@ -455,7 +455,7 @@ public:
     }
 
     void destroy(const Allocation& allocation) noexcept {
-        if (allocation.view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, allocation.view, nullptr);
+        if (allocation.view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, allocation.view, nullptr);
         if (allocation.image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, allocation.image, nullptr);
         if (allocation.memory) MemoryAccounting::Free(context, allocation.memory);
     }
@@ -603,7 +603,7 @@ public:
                 viewUsage.usage = VK_IMAGE_USAGE_STORAGE_BIT;
                 viewInfo.pNext = &viewUsage;
             }
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &selectedView), "vkCreateImageView multisampled target storage");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &selectedView), "vkCreateImageView multisampled target storage");
         }
         recordCommands(context, [&](VkCommandBuffer commands, Recorder* recorder) {
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -630,7 +630,7 @@ public:
         VkImageViewUsageCreateInfo viewUsage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
         viewUsage.usage = VK_IMAGE_USAGE_STORAGE_BIT;
         viewInfo.pNext = &viewUsage;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &orderView), "vkCreateImageView multisampled target storage");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &orderView), "vkCreateImageView multisampled target storage");
         return orderView;
     }
 
@@ -871,7 +871,7 @@ public:
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = format;
             viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &created.view), "vkCreateImageView multisampled resolve copy");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &created.view), "vkCreateImageView multisampled resolve copy");
             recordCommands(context, [&](VkCommandBuffer commands, Recorder*) { recordToGeneral(commands, created.image, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT); });
         } catch (...) {
             destroy(created);
@@ -893,7 +893,7 @@ public:
             VkImageViewUsageCreateInfo viewUsage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
             viewUsage.usage = twinViewUsage;
             viewInfo.pNext = &viewUsage;
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &twinView), "vkCreateImageView multisampled target twin");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &twinView), "vkCreateImageView multisampled target twin");
         }
         return twinView;
     }
@@ -1312,11 +1312,11 @@ private:
         for (const auto& [format, copy] : resolveCopies) destroy(copy);
         resolveCopies.clear();
         for (const auto& [format, resolvePass] : resolvePasses) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, resolvePass, nullptr);
-        if (uploadView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, uploadView, nullptr);
-        if (orderView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, orderView, nullptr);
-        if (twinView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, twinView, nullptr);
-        if (storageView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, storageView, nullptr);
-        if (uintStorageView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, uintStorageView, nullptr);
+        if (uploadView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, uploadView, nullptr);
+        if (orderView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, orderView, nullptr);
+        if (twinView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, twinView, nullptr);
+        if (storageView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, storageView, nullptr);
+        if (uintStorageView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, uintStorageView, nullptr);
         destroy({image, memory, view});
         for (const auto& allocation : retired) destroy(allocation);
     }
@@ -2392,7 +2392,7 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
             info.viewType = VK_IMAGE_VIEW_TYPE_2D;
             info.format = viewFormat;
             info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &created), "vkCreateImageView resolve view probe");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &created), "vkCreateImageView resolve view probe");
         };
         for (auto& source : sources) source = make(viewFormat, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0);
         resolved[0] = make(imageFormat, 1u, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT);
@@ -2477,10 +2477,10 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
     }
     if (pass != VK_NULL_HANDLE) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
     for (const auto created : resolveViews) {
-        if (created != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, created, nullptr);
+        if (created != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, created, nullptr);
     }
     for (const auto created : sourceViews) {
-        if (created != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, created, nullptr);
+        if (created != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, created, nullptr);
     }
     return follows;
 }

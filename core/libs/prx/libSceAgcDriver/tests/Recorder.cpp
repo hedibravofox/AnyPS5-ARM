@@ -15617,6 +15617,9 @@ struct SampledViewProbe {
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t views = 0;
     bool checking = false;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline SampledViewProbe* active = nullptr;
     explicit SampledViewProbe(Context& context) : context(context), resolver(context.deviceProc) {
         Require(active == nullptr, "sampled view probe is already active");

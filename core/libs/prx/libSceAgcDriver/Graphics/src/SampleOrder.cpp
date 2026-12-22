@@ -144,13 +144,13 @@ private:
         info.format = format;
         info.subresourceRange = {aspect, 0, 1, 0, 1};
         VkImageView view = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &view), "vkCreateImageView sample order copy");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &info, nullptr, &view), "vkCreateImageView sample order copy");
         return view;
     }
 
     void release() noexcept {
-        if (stencilView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, stencilView, nullptr);
-        if (depthView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, depthView, nullptr);
+        if (stencilView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, stencilView, nullptr);
+        if (depthView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, depthView, nullptr);
         if (image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
         if (memory) MemoryAccounting::Free(context, memory);
     }

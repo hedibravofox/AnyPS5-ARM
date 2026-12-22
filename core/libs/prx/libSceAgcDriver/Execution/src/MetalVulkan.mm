@@ -841,6 +841,10 @@ constexpr char MapMemoryName[] = "vkMapMemory";
 constexpr char UnmapMemoryName[] = "vkUnmapMemory";
 constexpr char FlushRangesName[] = "vkFlushMappedMemoryRanges";
 constexpr char InvalidateRangesName[] = "vkInvalidateMappedMemoryRanges";
+constexpr char CreateViewName[] = "vkCreateImageView";
+constexpr char DestroyViewName[] = "vkDestroyImageView";
+constexpr char CreateSamplerName[] = "vkCreateSampler";
+constexpr char DestroySamplerName[] = "vkDestroySampler";
 
 template<const char* Name, typename TFunction>
 std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
@@ -862,6 +866,10 @@ PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
         RoutedEntry<UnmapMemoryName, PFN_vkUnmapMemory>(),
         RoutedEntry<FlushRangesName, PFN_vkFlushMappedMemoryRanges>(),
         RoutedEntry<InvalidateRangesName, PFN_vkInvalidateMappedMemoryRanges>(),
+        RoutedEntry<CreateViewName, PFN_vkCreateImageView>(),
+        RoutedEntry<DestroyViewName, PFN_vkDestroyImageView>(),
+        RoutedEntry<CreateSamplerName, PFN_vkCreateSampler>(),
+        RoutedEntry<DestroySamplerName, PFN_vkDestroySampler>(),
     };
     const auto found = natives.find(name);
     if (found == natives.end()) throw std::logic_error(std::string("Metal backend: no native device function ") + name);

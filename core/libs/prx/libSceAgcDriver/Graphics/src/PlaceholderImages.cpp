@@ -51,7 +51,7 @@ PlaceholderImages::PlaceholderImages(const Context& context) : context(context) 
             viewInfo.viewType = shape->viewType;
             viewInfo.format = shape->format;
             viewInfo.subresourceRange = {shape->aspect, 0, 1, 0, 1};
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &image.view), "vkCreateImageView placeholder");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &image.view), "vkCreateImageView placeholder");
             VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
             barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -97,7 +97,7 @@ PlaceholderImages::~PlaceholderImages() {
 
 void PlaceholderImages::release() noexcept {
     for (auto& image : images) {
-        if (image.view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, image.view, nullptr);
+        if (image.view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, image.view, nullptr);
         if (image.image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image.image, nullptr);
         if (image.memory) MemoryAccounting::Free(context, image.memory);
         image = {};

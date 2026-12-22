@@ -35,7 +35,7 @@ PresentationPass::PresentationPass(const Graphics::Context& context, std::size_t
         samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        Graphics::Check(context.Function<PFN_vkCreateSampler>("vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler presentation pass");
+        Graphics::Check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler presentation pass");
         const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &sampler}, {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}}};
         VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         descriptorInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -102,7 +102,7 @@ void PresentationPass::release() noexcept {
     if (descriptorPool) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, descriptorPool, nullptr);
     if (pipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
     if (descriptorLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, descriptorLayout, nullptr);
-    if (sampler) context.Function<PFN_vkDestroySampler>("vkDestroySampler")(context.device, sampler, nullptr);
+    if (sampler) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
     pqNits.reset();
     fragment = vertex = VK_NULL_HANDLE;
     descriptorPool = VK_NULL_HANDLE;
@@ -137,10 +137,10 @@ void PresentationPass::Release(std::size_t index) noexcept {
     auto& slot = slots[index];
     for (const auto& [view, framebuffer] : slot.transient) {
         if (framebuffer) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-        if (view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
+        if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
     }
     slot.transient.clear();
-    if (slot.source) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, slot.source, nullptr);
+    if (slot.source) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, slot.source, nullptr);
     slot.source = VK_NULL_HANDLE;
 }
 
@@ -155,7 +155,7 @@ VkImageView PresentationPass::createView(VkImage image, VkFormat format, VkImage
     viewInfo.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
     VkImageView view = VK_NULL_HANDLE;
-    Graphics::Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView presentation pass");
+    Graphics::Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView presentation pass");
     return view;
 }
 
@@ -386,7 +386,7 @@ VkFramebuffer PresentationPass::destinationFramebuffer(Slot& slot, const Target&
     try {
         framebuffer = createFramebuffer(entry.renderPass, view, extent);
     } catch (...) {
-        context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
+        NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
         throw;
     }
     slot.transient.emplace_back(view, framebuffer);
@@ -432,7 +432,7 @@ void PresentationPass::RecordOverlay(VkCommandBuffer commands, std::size_t index
 
 void PresentationPass::releaseDumpTarget(Slot& slot) noexcept {
     if (slot.dumpFramebuffer) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, slot.dumpFramebuffer, nullptr);
-    if (slot.dumpView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, slot.dumpView, nullptr);
+    if (slot.dumpView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, slot.dumpView, nullptr);
     if (slot.dumpImage) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, slot.dumpImage, nullptr);
     if (slot.dumpMemory) Graphics::MemoryAccounting::Free(context, slot.dumpMemory);
     slot.dumpFramebuffer = VK_NULL_HANDLE;

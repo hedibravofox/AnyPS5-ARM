@@ -147,7 +147,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
-          python3 tools/select_tests.py select build test-graph.json changed.txt > selection.txt
+          python3 tools/select_tests.py select build test-graph.json changed.txt --only-reached "$GPU_TESTS" > selection.txt
           gpu=all why="full run"
           if [ -f build/select.tests ]; then
             if path=$(grep -Em1 "$GPU_PATHS" changed.txt); then

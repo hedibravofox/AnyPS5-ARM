@@ -1028,6 +1028,19 @@ class CTestIndexFileTests(unittest.TestCase):
             self.assertEqual(total, count + 1)
 
 
+class OnlyReachedTests(unittest.TestCase):
+    def test_scripts_that_match_need_a_changed_input(self):
+        script = {"target": None, "registered": ["core/gpu/CMakeLists.txt"], "arguments": ["core/gpu/tool.cpp"],
+                  "sets": [], "requires": [], "depends": []}
+        graph = {"tests": {"gpu_tool": script, "other_tool": {**script, "arguments": []}},
+                 "closures": {"tests/a": ["core/a/a.cpp"]}}
+        gpu = re.compile("^gpu_")
+        self.assertEqual(select_tests.select(graph, ["core/a/a.cpp"]), ({"gpu_tool", "other_tool"}, []))
+        self.assertEqual(select_tests.select(graph, ["core/a/a.cpp"], only_reached=gpu), ({"other_tool"}, []))
+        for changed in ("core/gpu/tool.cpp", "core/gpu/CMakeLists.txt"):
+            self.assertEqual(select_tests.select(graph, [changed], only_reached=gpu), ({"gpu_tool", "other_tool"}, []))
+
+
 class PlanTests(unittest.TestCase):
     def test_unresolved_selected_command_keeps_unselected_build_targets(self):
         build = mock.Mock()

@@ -317,7 +317,7 @@ def dump(build, out):
     print(f"{len(tests)} tests, {len(closures)} build targets, {len(deps)} objects with header deps")
 
 
-def select(graph, changed, reasons=None):
+def select(graph, changed, reasons=None, only_reached=None):
     full = [f for f in changed if FULL.search(f)]
     if full:
         return None, full
@@ -335,7 +335,8 @@ def select(graph, changed, reasons=None):
     picked = set()
     for name, test in tests.items():
         arguments, registered = set(test["arguments"]), set(test["registered"])
-        if (test["target"] is None or test["target"] in affected
+        unknown = test["target"] is None and not (only_reached and only_reached.search(name))
+        if (unknown or test["target"] in affected
                 or not files.isdisjoint(registered) or not files.isdisjoint(arguments)
                 or (dirs and any(path.startswith(dirs) for path in arguments | registered))):
             picked.add(name)
@@ -449,6 +450,8 @@ def main(argv=None):
     s.add_argument("build")
     s.add_argument("graph")
     s.add_argument("changed", help="file with newline-separated or Git -z NUL-separated changed paths")
+    s.add_argument("--only-reached", type=re.compile, metavar="REGEX",
+                   help="tests without a build executable whose name matches are selected only if the change touches their inputs")
     e = sub.add_parser("explain", help="explain saved-graph selections without a configured build; CTest may add fixtures")
     e.add_argument("graph", type=Path)
     e.add_argument("changed", type=Path, help="file with newline-separated or Git -z NUL-separated changed paths")
@@ -535,7 +538,7 @@ def main(argv=None):
         changed = changed_paths(args.changed)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    picked, full = select(graph, changed)
+    picked, full = select(graph, changed, only_reached=args.only_reached)
     if picked is None:
         print(f"full run: {', '.join(full[:5])}")
         return 0

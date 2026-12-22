@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -151,16 +152,16 @@ Fsr1Upscaler::Image Fsr1Upscaler::makeImage(VkExtent2D extent, VkImageUsageFlags
     info.usage = usage;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
+    check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
     try {
         VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
+        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         made.memory = Graphics::AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory FSR 1", &made.memoryType);
         made.bytes = allocation.allocationSize;
-        check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
+        check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = made.image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -176,7 +177,7 @@ Fsr1Upscaler::Image Fsr1Upscaler::makeImage(VkExtent2D extent, VkImageUsageFlags
 
 void Fsr1Upscaler::destroy(Image& image) noexcept {
     if (image.view != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, image.view, nullptr);
-    if (image.image != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image.image, nullptr);
+    if (image.image != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image.image, nullptr);
     if (image.memory != VK_NULL_HANDLE) Graphics::ReleaseImageMemory(context, image.memory, image.bytes, image.memoryType);
     image = Image{};
 }

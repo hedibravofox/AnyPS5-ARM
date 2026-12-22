@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
@@ -932,7 +933,7 @@ std::shared_ptr<ImportChunk> importChunk(const Context& context, int file, std::
         return nullptr;
     }
     chunk->device = context.device;
-    chunk->freeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
+    chunk->freeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
     chunk->memoryType = allocation.memoryTypeIndex;
     for (auto it = chunks.chunks.begin(); it != chunks.chunks.end();) it = it->second.expired() ? chunks.chunks.erase(it) : std::next(it);
     chunks.chunks[key] = chunk;
@@ -1175,7 +1176,7 @@ ImportSettle& settleFor(const Context& context, HostImports& state) {
     auto& settle = state.settles[context.device];
     settle.destroyFence = context.Function<PFN_vkDestroyFence>("vkDestroyFence");
     settle.settleDestroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
-    settle.settleFreeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
+    settle.settleFreeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
     return settle;
 }
 
@@ -1928,7 +1929,7 @@ std::uint64_t evictableBytes(const HostImports& state, std::uint64_t begin, std:
 
 struct ImportConstruction {
     ImportConstruction(const Context& context, std::uint64_t base, std::uint64_t bytes)
-        : device(context.device), destroyBuffer(context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")), freeMemory(context.Function<PFN_vkFreeMemory>("vkFreeMemory")), entry{base, bytes, VK_NULL_HANDLE, VK_NULL_HANDLE, 0} {}
+        : device(context.device), destroyBuffer(context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")), freeMemory(NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory")), entry{base, bytes, VK_NULL_HANDLE, VK_NULL_HANDLE, 0} {}
     ImportConstruction(const ImportConstruction&) = delete;
     ImportConstruction& operator=(const ImportConstruction&) = delete;
     ~ImportConstruction() {
@@ -2462,7 +2463,7 @@ void refreshImports(const Context& context, HostImports& state, const GuestAlloc
         state.importedAtMap.clear();
         state.device = context.device;
         state.destroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
-        state.freeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
+        state.freeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
         state.refreshedRanges.clear();
         state.refreshedWindow = 0;
         state.pendingImports.clear();
@@ -2475,7 +2476,7 @@ void refreshImports(const Context& context, HostImports& state, const GuestAlloc
         bumpEpoch(state);
     }
     if (state.destroyBuffer == nullptr) state.destroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
-    if (state.freeMemory == nullptr) state.freeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
+    if (state.freeMemory == nullptr) state.freeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
     const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
     if (generation == state.refreshedGeneration) return;
     state.refreshedGeneration = generation;
@@ -4991,7 +4992,7 @@ std::shared_ptr<HostImport> UnregisteredHostImport(const Context& context, std::
     auto& entry = made.emplace(base, HostImport{base, end - base, VK_NULL_HANDLE, VK_NULL_HANDLE, 0}).first->second;
     VkResult failure = VK_SUCCESS;
     if (createHostPointerImport(context, entry, failure) != nullptr) return nullptr;
-    auto holder = std::make_shared<RetiredImport>(context.device, context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer"), context.Function<PFN_vkFreeMemory>("vkFreeMemory"), made.extract(base));
+    auto holder = std::make_shared<RetiredImport>(context.device, context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer"), NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory"), made.extract(base));
     return std::shared_ptr<HostImport>(holder, &holder->node.mapped());
 }
 

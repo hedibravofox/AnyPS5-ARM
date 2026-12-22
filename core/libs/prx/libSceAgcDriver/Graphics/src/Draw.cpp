@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
@@ -179,7 +180,7 @@ void DestroyMeshWindow(MeshWindowPool& pool) {
 
 void DestroyPixelFunctionLds(PixelFunctionLdsPool& pool) {
 #ifndef __APPLE__
-    if (pool.header != nullptr) pool.context.Function<PFN_vkUnmapMemory>("vkUnmapMemory")(pool.context.device, pool.memory);
+    if (pool.header != nullptr) NativeFunction<PFN_vkUnmapMemory>(pool.context, "vkUnmapMemory")(pool.context.device, pool.memory);
 #endif
     if (pool.descriptorPool != VK_NULL_HANDLE) pool.context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(pool.context.device, pool.descriptorPool, nullptr);
     if (pool.buffer != VK_NULL_HANDLE) DestroyBuffer(pool.context, pool.buffer);
@@ -277,7 +278,7 @@ void PreparePixelFunctionLds(const Context& context, VkCommandBuffer commands, s
         pool.header = static_cast<std::uint32_t*>(contents);
 #else
         Check(context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, pool.buffer, pool.memory, 0), "vkBindBufferMemory pixel function LDS");
-        Check(context.Function<PFN_vkMapMemory>("vkMapMemory")(context.device, pool.memory, 0, 16, 0, reinterpret_cast<void**>(&pool.header)), "vkMapMemory pixel function LDS");
+        Check(NativeFunction<PFN_vkMapMemory>(context, "vkMapMemory")(context.device, pool.memory, 0, 16, 0, reinterpret_cast<void**>(&pool.header)), "vkMapMemory pixel function LDS");
 #endif
         pool.header[0] = 0u;
         pool.header[1] = 0u;

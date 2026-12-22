@@ -100,6 +100,18 @@ struct MockDeviceProcScope {
     MockDeviceProcScope& operator=(const MockDeviceProcScope&) = delete;
 };
 
+inline std::atomic<PFN_vkGetDeviceProcAddr>& MockNativeProc() {
+    static std::atomic<PFN_vkGetDeviceProcAddr> proc{nullptr};
+    return proc;
+}
+
+struct MockNativeProcScope {
+    explicit MockNativeProcScope(PFN_vkGetDeviceProcAddr proc) { MockNativeProc().store(proc); }
+    ~MockNativeProcScope() { MockNativeProc().store(nullptr); }
+    MockNativeProcScope(const MockNativeProcScope&) = delete;
+    MockNativeProcScope& operator=(const MockNativeProcScope&) = delete;
+};
+
 inline constexpr std::uintptr_t UndefinedImportHandle = 0xdeadbeef;
 
 struct ImportFailureInjection {
@@ -192,9 +204,22 @@ MockBufferDevice ObservedDeviceOf(VkDevice device) {
     return MockDeviceOf<Proc, HostVisibleTypes>(device);
 }
 
+template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
+PFN_vkVoidFunction RoutedDeviceFunction(VkDevice device, const char* name) {
+    if (const auto chosen = MockNativeProc().load(); chosen != nullptr) return chosen(device, name);
+    if (const auto chosen = MockDeviceProc().load(); chosen != nullptr) return chosen(device, name);
+    if (const auto chosen = MockCommandProc().load(); chosen != nullptr) return chosen(device, name);
+    const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
+    if (mock.proc == nullptr) return nullptr;
+    const auto found = mock.proc(device, name);
+    if (found == nullptr) throw std::logic_error(std::string("the mock device proc has no ") + name);
+    return found;
+}
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
 const AgcDriver::Metal::TestHooks* MockBufferHooks() {
     static const AgcDriver::Metal::TestHooks hooks{
+        .deviceFunction = &RoutedDeviceFunction<Proc, HostVisibleTypes>,
         .makeBuffer = +[](VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
             const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
             if (mock.proc == nullptr) return false;

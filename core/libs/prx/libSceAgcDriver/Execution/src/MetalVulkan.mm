@@ -813,6 +813,61 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice, const char* name) {
 
 }
 
+namespace {
+
+template<const char* Name, typename TFunction>
+struct Routed;
+
+template<const char* Name, typename TResult, typename... TArguments>
+struct Routed<Name, TResult (VKAPI_PTR*)(VkDevice, TArguments...)> {
+    using Function = TResult (VKAPI_PTR*)(VkDevice, TArguments...);
+    static TResult VKAPI_CALL Call(VkDevice device, TArguments... arguments) {
+        if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->deviceFunction != nullptr) {
+            if (const auto routed = reinterpret_cast<Function>(hooks->deviceFunction(device, Name))) return routed(device, arguments...);
+        }
+        static const auto layer = reinterpret_cast<Function>(Lookup(Name));
+        return layer(device, arguments...);
+    }
+};
+
+constexpr char CreateImageName[] = "vkCreateImage";
+constexpr char DestroyImageName[] = "vkDestroyImage";
+constexpr char ImageRequirementsName[] = "vkGetImageMemoryRequirements";
+constexpr char ImageRequirements2Name[] = "vkGetImageMemoryRequirements2";
+constexpr char BindImageName[] = "vkBindImageMemory";
+constexpr char AllocateMemoryName[] = "vkAllocateMemory";
+constexpr char FreeMemoryName[] = "vkFreeMemory";
+constexpr char MapMemoryName[] = "vkMapMemory";
+constexpr char UnmapMemoryName[] = "vkUnmapMemory";
+constexpr char FlushRangesName[] = "vkFlushMappedMemoryRanges";
+constexpr char InvalidateRangesName[] = "vkInvalidateMappedMemoryRanges";
+
+template<const char* Name, typename TFunction>
+std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
+    return {Name, reinterpret_cast<PFN_vkVoidFunction>(&Routed<Name, TFunction>::Call)};
+}
+
+}
+
+PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
+    static const std::unordered_map<std::string_view, PFN_vkVoidFunction> natives{
+        RoutedEntry<CreateImageName, PFN_vkCreateImage>(),
+        RoutedEntry<DestroyImageName, PFN_vkDestroyImage>(),
+        RoutedEntry<ImageRequirementsName, PFN_vkGetImageMemoryRequirements>(),
+        RoutedEntry<ImageRequirements2Name, PFN_vkGetImageMemoryRequirements2>(),
+        RoutedEntry<BindImageName, PFN_vkBindImageMemory>(),
+        RoutedEntry<AllocateMemoryName, PFN_vkAllocateMemory>(),
+        RoutedEntry<FreeMemoryName, PFN_vkFreeMemory>(),
+        RoutedEntry<MapMemoryName, PFN_vkMapMemory>(),
+        RoutedEntry<UnmapMemoryName, PFN_vkUnmapMemory>(),
+        RoutedEntry<FlushRangesName, PFN_vkFlushMappedMemoryRanges>(),
+        RoutedEntry<InvalidateRangesName, PFN_vkInvalidateMappedMemoryRanges>(),
+    };
+    const auto found = natives.find(name);
+    if (found == natives.end()) throw std::logic_error(std::string("Metal backend: no native device function ") + name);
+    return found->second;
+}
+
 MTLPixelFormat PixelFormatOf(VkFormat format) {
     const auto* found = FindFormat(format);
     return found == nullptr ? MTLPixelFormatInvalid : found->pixel;

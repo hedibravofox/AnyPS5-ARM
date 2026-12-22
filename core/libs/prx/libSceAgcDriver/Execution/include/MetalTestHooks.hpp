@@ -7,6 +7,7 @@ namespace AgcDriver::Metal {
 
 struct TestHooks {
     bool (*hideDevices)() = nullptr;
+    PFN_vkVoidFunction (*deviceFunction)(VkDevice device, const char* name) = nullptr;
     bool (*makeBuffer)(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made, VkResult& result) = nullptr;
     bool (*importHostBuffer)(VkDevice device, void* host, std::uint64_t bytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made, VkResult& result) = nullptr;
     bool (*bindBuffer)(VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer, VkResult& result) = nullptr;

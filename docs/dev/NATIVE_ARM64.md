@@ -1,8 +1,8 @@
 # Native arm64 (no Rosetta): design and plan
 
-The translator is in `tools/translator` on `main`; the Rosetta mode stays the default until titles are packaged natively. How to build and use it: [native mode](../user/NATIVE.md). The goal is to run converted titles as arm64 processes, with no Rosetta. The Rosetta mode is described in [MACOS_PORT.md](MACOS_PORT.md).
+The translator is in `tools/translator` on `main`. How to build and use it: [native mode](../user/NATIVE.md). The goal is to run converted titles as arm64 processes, with no Rosetta; the engine builds for arm64 only.
 
-## Where Rosetta sits today
+## Where Rosetta sits in the x86-64 build this fork dropped
 
 - **Guest code:** the relinked guest x86-64 code calls host prx functions directly. dyld writes host addresses into the guest's own GOT slots, and both sides use the SysV calling convention (`APS5_VABI` is empty off Windows).
 - **Host code:** host code calls guest code through plain function pointers:

@@ -5,7 +5,7 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: '17 5 * * *'
+    - cron: '17 * * * *'
 
 concurrency:
   group: pages
@@ -29,6 +29,8 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           ref: main
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Count the engine's and the fork's progress
         env:

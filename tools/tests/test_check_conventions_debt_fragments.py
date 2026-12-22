@@ -24,7 +24,7 @@ INDEX_BASE = ("# Project technical debt\n\n#### Fragments\n\n### Functional\n\n"
 
 
 class DebtFragmentTests(unittest.TestCase):
-    def check(self, fragment):
+    def check(self, fragment, delete=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
@@ -47,7 +47,9 @@ class DebtFragmentTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "docs: add base")
             write(FRAGMENT, fragment)
-            git("add", ".")
+            for name in delete:
+                (root / name).unlink()
+            git("add", "-A")
             git("commit", "-qm", "docs(debt): add a fragment")
             head = git("rev-parse", "HEAD").strip()
             base = git("rev-parse", "HEAD~1").strip()
@@ -90,6 +92,13 @@ class DebtFragmentTests(unittest.TestCase):
         findings = self.check("# libSceExample\n\n## add Silent stubs\n\n- [sceExampleD](../../../core/libs/prx/libSceExample/Gone.cpp) (libSceExample) - throws\n")
         self.assertEqual(findings, [("doc-link", FRAGMENT, 5, "../../../core/libs/prx/libSceExample/Gone.cpp")])
 
+
+    def test_a_file_deleted_with_the_fragment_that_removes_its_entry_passes(self):
+        self.assertEqual(self.check("# TechnicalDebt\n\n## remove [Example tool]\n", delete=["tools/example.py"]), [])
+
+    def test_a_file_deleted_while_its_entry_stays_is_reported(self):
+        findings = self.check(f"# libSceExample\n\n## remove [sceExampleA]\n", delete=["tools/example.py"])
+        self.assertEqual([(rule, path, target) for rule, path, _, target in findings], [("doc-link", INDEX, TOOL)])
 
     def test_a_technical_debt_fragment_resolves_links_from_the_index(self):
         self.assertEqual(self.check(f"# TechnicalDebt\n\n## change does not handle every input\n\n"

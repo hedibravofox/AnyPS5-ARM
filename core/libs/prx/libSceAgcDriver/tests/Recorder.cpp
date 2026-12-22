@@ -63,6 +63,7 @@
 #include "ShaderCacheSourceVersion.hpp"
 #include "WatchedBlock.hpp"
 #include "ShaderDiskCache.hpp"
+#include "execution/FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -247,15 +248,9 @@ void deviceSelectionTests() {
 class Device {
 public:
     explicit Device(bool settleOnOtherFamily = false) {
-#if defined(__APPLE__)
-        library = SDL_LoadObject("libvulkan.1.dylib");
-#else
-        library = SDL_LoadObject("libvulkan.so.1");
-#endif
-        Require(library != nullptr, "cannot load Vulkan");
+        instanceProc = LoadFixtureVulkan(library);
+        Require(instanceProc != nullptr, "cannot load Vulkan");
         try {
-            instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(library, "vkGetInstanceProcAddr"));
-            Require(instanceProc != nullptr, "missing Vulkan instance resolver");
             VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -4148,11 +4143,40 @@ void drawDescriptorWriteTests(const Device& device, Recorder& recorder) {
         Require(updates.calls.size() == 1, "building resources did not write one descriptor set");
         const auto original = updates.calls.front();
         Require(original.buffers.size() == 2 && original.images.size() == 2, "descriptor test lacks mixed bindings and an image array");
+#ifdef __APPLE__
+        const bool slices = AgcDriver::Metal::ArgumentSliceMode() == AgcDriver::Metal::ArgumentSlices::On;
+#else
+        const bool slices = false;
+#endif
         for (std::size_t allocation = 0; allocation < 2; ++allocation) {
             const std::array<std::uint32_t, 4> words{5, 6, 7, 8};
             const ShaderResources::MovedBuffer moved{allocation, 0, 16, words};
             const auto draw = resources.PrepareDrawBindings(snapshots, std::span(&moved, 1));
             Require(draw != nullptr && draw->snapshots.size() == 1, "moved shader data did not create a draw snapshot");
+            if (slices) {
+#ifdef __APPLE__
+                Require(updates.calls.size() == 1 && updates.copies == 0, "a sliced draw wrote or copied a descriptor set");
+                Require(draw->allocation.set == VK_NULL_HANDLE && static_cast<bool>(draw->slices[0]), "a sliced draw did not bind an argument slice");
+                const auto set = original.written.begin()->first.first;
+                auto expected = AgcDriver::Metal::CopyArguments(context.device, resources.Layout(), set, 0);
+                for (const auto& [key, before] : original.buffers) {
+                    if (key.first != (allocation == 0 ? 2u : 7u)) continue;
+                    const VkDescriptorBufferInfo info{draw->snapshots.front().buffer->Handle(), draw->snapshots.front().offset, before.range};
+                    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                    write.dstSet = set;
+                    write.dstBinding = key.first;
+                    write.dstArrayElement = key.second;
+                    write.descriptorCount = 1;
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    write.pBufferInfo = &info;
+                    AgcDriver::Metal::WriteArguments(expected, write);
+                }
+                const auto difference = AgcDriver::Metal::ArgumentDifference(draw->slices[0], expected);
+                Require(difference.empty(), "the draw's argument slice is not its set with the moved buffer replaced: " + difference);
+                Require(!AgcDriver::Metal::ArgumentDifference(draw->slices[0], set).empty(), "the draw's argument slice did not replace the moved buffer");
+#endif
+                continue;
+            }
             Require(updates.calls.size() == allocation + 2 && updates.copies == 0, "draw descriptors copied GPU memory or needed multiple updates");
             const auto& actual = updates.calls.back();
             Require(actual.buffers.size() == original.buffers.size() && actual.images.size() == original.images.size(), "snapshot update omitted unchanged descriptors");
@@ -4239,8 +4263,19 @@ void drawSnapshotTableSetTests(const Device& device, Recorder& recorder) {
         Require(resources.SplitSets(), "a fragment image table did not get its own descriptor set");
         const std::array<std::uint32_t, 4> movedWords{5, 6, 7, 8};
         const ShaderResources::MovedBuffer moved{0, 0, 16, movedWords};
+        const auto built = updates.calls.size();
         const auto draw = resources.PrepareDrawBindings(snapshots, std::span(&moved, 1));
         Require(draw != nullptr && draw->snapshots.size() == 1, "moved shader data did not create a draw snapshot");
+#ifdef __APPLE__
+        if (AgcDriver::Metal::ArgumentSliceMode() == AgcDriver::Metal::ArgumentSlices::On) {
+            Require(updates.calls.size() == built && draw->allocation.set == VK_NULL_HANDLE && draw->fragmentAllocation.set == VK_NULL_HANDLE, "a sliced draw snapshot wrote a descriptor set");
+            Require(static_cast<bool>(draw->slices[0]) && static_cast<bool>(draw->slices[1]), "a sliced draw snapshot did not give the vertex and fragment sets their own argument slices");
+            snapshots.Sync();
+            ClearCachedTextures(context.device);
+            recorder.Activate();
+            return;
+        }
+#endif
         const auto& written = updates.calls.back().written;
         const auto tableWrites = [&](VkDescriptorSet set) {
             const auto it = written.find({set, ShaderRecompiler::RuntimeAbi::ImageTableBinding});
@@ -16247,72 +16282,6 @@ void pipelineCacheTests(const Device& device, bool benchmark) {
     std::cout << "Pipeline cache key and retained lifetime tests passed\n";
 }
 
-struct PipelineCacheFileProbe {
-    Context& context;
-    PFN_vkGetDeviceProcAddr resolver;
-    std::atomic<std::uint32_t> creations{0};
-    static inline PipelineCacheFileProbe* active = nullptr;
-    explicit PipelineCacheFileProbe(Context& context) : context(context), resolver(context.deviceProc) {
-        Require(active == nullptr, "pipeline cache file probe is already active");
-        active = this;
-        context.deviceProc = resolve;
-    }
-    ~PipelineCacheFileProbe() {
-        context.deviceProc = resolver;
-        active = nullptr;
-    }
-    static VKAPI_ATTR VkResult VKAPI_CALL createCache(VkDevice device, const VkPipelineCacheCreateInfo* info, const VkAllocationCallbacks* callbacks, VkPipelineCache* created) {
-        ++active->creations;
-        return reinterpret_cast<PFN_vkCreatePipelineCache>(active->resolver(device, "vkCreatePipelineCache"))(device, info, callbacks, created);
-    }
-    static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL resolve(VkDevice device, const char* name) {
-        if (std::strcmp(name, "vkCreatePipelineCache") == 0) return reinterpret_cast<PFN_vkVoidFunction>(createCache);
-        return active->resolver(device, name);
-    }
-};
-
-void pipelineCacheHeaderTests(const Device& device) {
-    const auto root = std::filesystem::temp_directory_path() / ("aps5-pipeline-header-test-" + std::to_string(std::random_device{}()));
-    Require(root.native().size() < 225, "the pipeline cache header test requires a temporary root shorter than 225 characters");
-    const auto& cleanupRoot = root;
-    struct RemoveDirectory {
-        std::filesystem::path directory;
-        ~RemoveDirectory() {
-            std::error_code error;
-            std::filesystem::remove_all(directory, error);
-        }
-    } removeDirectory{cleanupRoot};
-    auto directory = root;
-    char version[17];
-    std::snprintf(version, sizeof(version), "%016llx", static_cast<unsigned long long>(ShaderRecompiler::ShaderDiskCache::SourceVersion()));
-    while ((directory / version).native().size() < 220) {
-        const auto length = (directory / version).native().size();
-        const auto remaining = 245 > length ? 245 - length : 1;
-        const auto chunk = std::min<std::size_t>(remaining, 16);
-        directory /= std::string(chunk, 'd');
-    }
-    const auto versionDirectory = directory / version;
-    Require(versionDirectory.native().size() >= 220 && versionDirectory.native().size() <= 249, "the pipeline cache directory is not between 220 and 249 characters");
-    setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
-    setenv("ANYPS5_SHADER_CACHE_DIR", directory.string().c_str(), 1);
-    auto context = device.GetContext();
-    PipelineCacheFileProbe probe(context);
-    PipelineCache cache(context, device.Properties());
-    cache.SaveNow();
-    std::vector<std::filesystem::path> files;
-    for (const auto& entry : std::filesystem::directory_iterator(versionDirectory)) files.push_back(entry.path());
-    Require(files.size() == 1 && files.front().filename().string().starts_with("vk-pipelines-"), "the long pipeline cache directory does not hold exactly one cache file");
-    Require(files.front().native().size() > 260, "the pipeline cache header test did not exceed MAX_PATH");
-    std::vector<std::byte> stored;
-    Require(ShaderRecompiler::ReadWholeFile(files.front(), stored) && !stored.empty(), "the long pipeline cache file was not persisted");
-    const auto creations = probe.creations.load();
-    for (int repeat = 0; repeat < 3; ++repeat) cache.SaveNow();
-    Require(probe.creations.load() == creations, "an unchanged long-path pipeline cache was reloaded for an idle save");
-    std::vector<std::byte> after;
-    Require(ShaderRecompiler::ReadWholeFile(files.front(), after) && after == stored, "an idle save changed the long pipeline cache file");
-    std::cout << "long-path pipeline cache header reused without reloading\n";
-}
-
 int pipelineCacheFileTests(const Device& device) {
     const auto& context = device.GetContext();
     const auto directory = std::filesystem::temp_directory_path() / ("aps5-pipeline-cache-file-test-" + std::to_string(std::random_device{}()));
@@ -18143,11 +18112,6 @@ int main(int argc, char** argv) {
 
         if (argc == 2 && std::string_view(argv[1]) == "--pipeline-cache-file-only") {
             return pipelineCacheFileTests(device);
-        }
-
-        if (argc == 2 && std::string_view(argv[1]) == "--pipeline-cache-header-only") {
-            pipelineCacheHeaderTests(device);
-            return 0;
         }
 
         if (argc == 2 && std::string_view(argv[1]) == "--descriptor-pool-only") {

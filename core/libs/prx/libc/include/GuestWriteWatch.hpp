@@ -27,7 +27,6 @@ void GuestWriteWatchEndHostWrite_nid_postfix(const void* pointer, std::size_t by
 void GuestWriteWatchOpenImport_nid_postfix(const void* pointer, std::size_t bytes);
 void GuestWriteWatchCloseImport_nid_postfix(const void* pointer, std::size_t bytes);
 // macOS: the host is about to store into the range without a guest store (see Watch::HostWrites).
-void GuestWriteWatchHostWrites_nid_postfix(const void* pointer, std::size_t bytes);
 // macOS: the watch owns SIGSEGV and SIGBUS; a guest disposition for them is chained behind it (true) instead
 // of replacing its handler.
 bool GuestWriteWatchChainSignal_nid_postfix(int signal, void (*handler)(int));
@@ -40,6 +39,7 @@ int GuestWriteWatchReadTrappedProtection_nid_no_patch(std::uintptr_t address, st
 bool GuestWriteWatchCollectArmed_nid_postfix(std::uintptr_t address, std::size_t bytes, void (*written)(void* context, std::uintptr_t begin, std::uintptr_t end), void* context);
 bool GuestWriteWatchCollectFresh_nid_postfix(std::uintptr_t address, std::size_t bytes, void (*written)(void* context, std::uintptr_t begin, std::uintptr_t end), void* context);
 bool GuestWriteWatchSetReadTrapResolver_nid_postfix(void (*resolve)(std::uintptr_t begin, std::uintptr_t end));
+void GuestWriteWatchStopReadTrapResolver_nid_postfix();
 void GuestWriteWatchSetReadTrapBypass_nid_postfix(bool (*bypass)());
 bool GuestWriteWatchTrapReads_nid_postfix(std::uintptr_t address, std::size_t bytes);
 void GuestWriteWatchReadTraps_nid_postfix(std::uintptr_t address, std::size_t bytes, void (*trapped)(void* context, std::uintptr_t begin, std::uintptr_t end), void* context);

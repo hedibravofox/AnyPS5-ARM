@@ -42,6 +42,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #ifdef __linux__
@@ -80,6 +81,7 @@ struct Options {
     std::vector<Dump> dumps;
     std::filesystem::path frames;
     bool pace = true;
+    bool journalWait = true;
     bool strict = false;
     bool verifyReset = false;
     ResetFault resetFault = ResetFault::None;
@@ -90,6 +92,7 @@ struct Options {
     bool release = true;
     bool synthesize = true;
     std::size_t repeat = 1;
+    std::uint64_t deltaCacheBytes = std::uint64_t{8} << 30;
     bool shaders = false;
     std::filesystem::path shaderCode;
     std::size_t submits = 0;
@@ -554,11 +557,28 @@ std::size_t parallelPieces(std::size_t count, Work work) {
     std::vector<std::future<void>> workers;
     for (std::size_t worker = 0; worker < width; ++worker) {
         workers.push_back(std::async(std::launch::async, [&, worker] {
-            std::vector<std::byte> desired;
-            Staged staged;
-            std::size_t done = 0;
-            for (auto index = worker; index < count; index = claimed++, ++done) work(index, desired, staged);
-            if (done != 0) busy.fetch_add(1, std::memory_order_relaxed);
+            const auto pieces = [&] {
+                std::vector<std::byte> desired;
+                Staged staged;
+                std::size_t done = 0;
+                for (auto index = worker; index < count; index = claimed++, ++done) work(index, desired, staged);
+                if (done != 0) busy.fetch_add(1, std::memory_order_relaxed);
+            };
+            struct Inside {
+                const decltype(pieces)* body;
+                std::exception_ptr failure;
+            } inside{&pieces, nullptr};
+            std::exception_ptr failure;
+            AgcDriverGuestMemoryTransactionWork_nid_no_patch([](void* context) {
+                auto& state = *static_cast<Inside*>(context);
+                try {
+                    (*state.body)();
+                } catch (...) {
+                    state.failure = std::current_exception();
+                }
+            }, &inside, &failure);
+            rethrowDriverFailure(inside.failure);
+            rethrowDriverFailure(failure);
         }));
     }
     for (auto& worker : workers) worker.get();
@@ -794,6 +814,8 @@ struct Replay {
     std::atomic<std::uint64_t> deltaBytes{0};
     std::atomic<std::uint64_t> keptWords{0};
     std::vector<std::byte> restoreBuffer;
+    std::unordered_map<const FrameMemoryChunk*, std::vector<std::byte>> decodedDeltas;
+    std::uint64_t decodedBytes = 0;
     std::atomic<std::uint64_t> parkRestores{0};
     std::atomic<std::int64_t> paceWaitedNs{0};
     std::atomic<bool> stalled{false};
@@ -1067,6 +1089,20 @@ struct Replay {
         }
     }
 
+    std::span<const std::byte> decoded(const FrameMemoryChunk& chunk) {
+        if (const auto found = decodedDeltas.find(&chunk); found != decodedDeltas.end()) return found->second;
+        if (decodedBytes + chunk.bytes <= options.deltaCacheBytes) {
+            auto& kept = decodedDeltas[&chunk];
+            kept = reader.Read(chunk);
+            decodedBytes += chunk.bytes;
+            return kept;
+        }
+        const auto size = static_cast<std::size_t>(chunk.bytes);
+        if (restoreBuffer.size() < size) restoreBuffer.resize(size);
+        reader.Read(chunk, std::span(restoreBuffer.data(), size));
+        return std::span<const std::byte>(restoreBuffer.data(), size);
+    }
+
     std::vector<StagedWord> restoreGroup(std::uint64_t group, bool again, const std::vector<AgcDriver::AwaitedWait>& held = {}) {
         std::vector<StagedWord> staged;
         const auto found = groups.find(group);
@@ -1085,9 +1121,13 @@ struct Replay {
         for (const auto* chunk : found->second) {
             if (skipped.Overlaps(*chunk)) continue;
             const auto size = static_cast<std::size_t>(chunk->bytes);
-            if (restoreBuffer.size() < size) restoreBuffer.resize(size);
-            const std::span bytes(restoreBuffer.data(), size);
-            reader.Read(*chunk, bytes);
+            auto source = decoded(*chunk);
+            if (std::ranges::any_of(held, [&](const auto& wait) { return wait.address >= chunk->address && wait.address + wait.bytes <= chunk->address + size; })) {
+                if (restoreBuffer.size() < size) restoreBuffer.resize(size);
+                if (source.data() != restoreBuffer.data()) std::memcpy(restoreBuffer.data(), source.data(), size);
+                source = std::span<const std::byte>(restoreBuffer.data(), size);
+            }
+            const auto bytes = source;
             auto* const target = reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(chunk->address));
             AgcDriverPrepareCommandWrite_nid_no_patch(chunk->address, size);
             const auto first = static_cast<std::size_t>((4 - chunk->address % 4) % 4);
@@ -1109,7 +1149,7 @@ struct Replay {
                 if (wait.address < chunk->address || wait.address + wait.bytes > chunk->address + size) continue;
                 const auto offset = static_cast<std::size_t>(wait.address - chunk->address);
                 staged.push_back({wait.address, {bytes.begin() + static_cast<std::ptrdiff_t>(offset), bytes.begin() + static_cast<std::ptrdiff_t>(offset + wait.bytes)}});
-                std::memcpy(bytes.data() + offset, target + offset, wait.bytes);
+                std::memcpy(restoreBuffer.data() + offset, target + offset, wait.bytes);
             }
             std::size_t from = 0;
             for (const auto at : candidates) {
@@ -1373,6 +1413,8 @@ int usage() {
                          "                      it compared or holds results only on the GPU\n"
                          "  --repeat <n>        replays the frames n times in this process, restoring the snapshot before each pass;\n"
                          "                      with n > 1 the frame times come from passes 2 to n, after the first warmed the caches\n"
+                         "  --delta-cache-mib <n> keeps up to n MiB of decoded memory deltas after their first use, so passes after\n"
+                         "                      the first do not decompress them again (8192; 0 decodes every delta each time)\n"
                          "  --cold-pipelines    starts with an empty Vulkan pipeline cache instead of the title's pipeline cache file\n"
                          "  --shaders           replays nothing and maps no guest memory; lists each shader registration with its code\n"
                          "                      address, size and code hash as the snapshot and the captured writes before it hold them,\n"
@@ -1384,6 +1426,7 @@ int usage() {
                          "  --submits <n>       replays nothing; lists the first n submissions and flips of the captured frames with\n"
                          "                      their queue and serials, the packets of each and the fields of its waits and releases\n"
                          "  --dump              writes guest memory to a file after the replay (hexadecimal or decimal)\n"
+                         "  --no-journal-wait   starts the first frame without waiting for the pipeline journal's prebuild\n"
                          "  --frames <dir>      writes each recorded and replayed display buffer as reference-<n>.bmp and replay-<n>.bmp,\n"
                          "                      as opaque previews; pixels_identical and max_channel_diff compare all four bytes\n"
                          "                      of each pixel, alpha included\n");
@@ -1733,7 +1776,7 @@ int run(const Options& options) {
     const auto frameStart = std::find_if(calls.begin(), calls.end(), [](const FrameCall& call) { return call.kind == FrameCallKind::FrameStart; });
     for (auto call = calls.begin(); call != frameStart; ++call) replay.execute(*call);
     const auto journalStart = Clock::now();
-    AgcDriverWaitForPipelineJournal_nid_postfix();
+    if (options.journalWait) AgcDriverWaitForPipelineJournal_nid_postfix();
     const auto journalSeconds = std::chrono::duration<double>(Clock::now() - journalStart).count();
     std::set<std::uint32_t> initialOutputs;
     for (const auto& [handle, output] : replay.outputs) initialOutputs.insert(handle);
@@ -1850,6 +1893,7 @@ int main(int argc, char** argv) {
         else if (argument == "--strict") options.strict = true;
         else if (argument == "--verify-reset") options.verifyReset = true;
         else if (argument == "--repeat" && index + 1 < count) options.repeat = std::max<std::size_t>(1, std::strtoull(arguments[++index].c_str(), nullptr, 10));
+        else if (argument == "--delta-cache-mib" && index + 1 < count) options.deltaCacheBytes = std::strtoull(arguments[++index].c_str(), nullptr, 10) << 20;
         else if (argument == "--shaders") options.shaders = true;
         else if (argument == "--shader-code" && index + 1 < count) {
             options.shaders = true;
@@ -1863,6 +1907,7 @@ int main(int argc, char** argv) {
         else if (argument == "--cold-pipelines") options.coldPipelines = true;
         else if (argument == "--dump" && index + 1 < count) options.dumps.push_back(parseDump(paths[++index]));
         else if (argument == "--frames" && index + 1 < count) options.frames = paths[++index];
+        else if (argument == "--no-journal-wait") options.journalWait = false;
         else if (!argument.starts_with("-") && options.directory.empty()) options.directory = paths[index];
         else return usage();
     }

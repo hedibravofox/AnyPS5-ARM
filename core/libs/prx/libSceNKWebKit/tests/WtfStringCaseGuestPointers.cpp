@@ -8,6 +8,12 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::WtfAbi::String;
 using NKWebKit::WtfAbi::StringView;
@@ -31,17 +37,17 @@ static bool Throws(Function function) {
 }
 
 static unsigned char* MapPages(std::size_t count) {
-    void* pages = mmap(nullptr, count * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* pages = mmap(nullptr, count * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(pages != MAP_FAILED);
     return static_cast<unsigned char*>(pages);
 }
 
 static void ProtectPage(unsigned char* page, bool readable) {
-    Require(mprotect(page, 4096, readable ? PROT_READ : PROT_NONE) == 0);
+    Require(mprotect(page, PageSize(), readable ? PROT_READ : PROT_NONE) == 0);
 }
 
 static void UnmapPages(unsigned char* pages, std::size_t count) {
-    Require(munmap(pages, count * 4096) == 0);
+    Require(munmap(pages, count * PageSize()) == 0);
 }
 
 static char16_t Source(std::size_t index) {
@@ -88,18 +94,18 @@ int main() {
     Require(out8[0] == 0x5a);
 
     unsigned char* pages = MapPages(2);
-    ProtectPage(pages + 4096, false);
+    ProtectPage(pages + PageSize(), false);
     StringView oversized{pages, 0x7fffffffU, true};
     Require(Throws([&] { case8(&oversized, 0, pages); return 0; }));
     Require(Throws([&] { case16(&oversized, 0, reinterpret_cast<char16_t*>(pages)); return 0; }));
-    std::memset(pages, 'q', 4096);
+    std::memset(pages, 'q', PageSize());
     ProtectPage(pages, true);
     StringView readOnlyView{pages, 16, true};
     Require(Throws([&] { case8(&readOnlyView, 0, pages); return 0; }));
     Require(pages[0] == 'q');
     case8(&readOnlyView, 0, out8);
     Require(out8[0] == 'Q' && out8[15] == 'Q' && out8[16] == 0x5a);
-    Require(Throws([&] { case8(reinterpret_cast<const StringView*>(pages + 4096 - 8), 0, out8); return 0; }));
+    Require(Throws([&] { case8(reinterpret_cast<const StringView*>(pages + PageSize() - 8), 0, out8); return 0; }));
 
     String impl16;
     _ZN3WTF6StringC1EPKDsj(&impl16, wide.data(), static_cast<unsigned>(length));
@@ -111,7 +117,7 @@ int main() {
     Require(!equalNullity(changed.data(), length, impl16.impl) && !equalNullity(changed.data(), length, impl8.impl));
     Require(!equalNullity(wide.data(), length - 1, impl16.impl));
     Require(Throws([&] { return equalNullity(reinterpret_cast<const char16_t*>(unreadable), length, impl16.impl); }));
-    Require(Throws([&] { return equalNullity(reinterpret_cast<const char16_t*>(pages + 4096 - 2), length, impl8.impl); }));
+    Require(Throws([&] { return equalNullity(reinterpret_cast<const char16_t*>(pages + PageSize() - 2), length, impl8.impl); }));
     Require(!equalNullity(reinterpret_cast<const char16_t*>(unreadable), 0x7fffffffU, impl16.impl));
 
     UnmapPages(pages, 2);

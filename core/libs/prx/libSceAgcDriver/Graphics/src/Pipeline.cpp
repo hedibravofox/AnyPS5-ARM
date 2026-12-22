@@ -313,7 +313,7 @@ bool ReadsProvokingVertex(std::span<const CompiledShader> shaders) {
 }
 
 bool BarycentricPatchStages(const ShaderRecompiler::SpirvTarget& target) {
-    return target.tessellation.has_value() && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityGeometry)) != target.supportedCapabilities.end();
+    return target.tessellation.has_value();
 }
 
 bool LastVertexPatches(const State& state, std::span<const CompiledShader> shaders, bool provokingVertexLast, bool tessellation, bool primitiveListRestart, bool indexed) {

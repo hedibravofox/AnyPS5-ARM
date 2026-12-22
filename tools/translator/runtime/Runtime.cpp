@@ -117,6 +117,7 @@ constexpr std::size_t TcbBytes = 0x100;
 constexpr std::uint64_t StackGuard = 0x5a17c0de2b6e4d91ull;
 
 thread_local GuestState* threadState = nullptr;
+thread_local GuestState* ownState = nullptr;
 // The state of the guest call into the host that is running on this thread, for variadic exports.
 thread_local GuestState* bridgedState = nullptr;
 thread_local std::uint64_t hostCallBoundary = 0;
@@ -206,8 +207,13 @@ GuestState* NewState() {
 }
 
 GuestState* ThreadState() {
-    if (threadState == nullptr) threadState = NewState();
+    if (threadState == nullptr) threadState = ownState = NewState();
     return threadState;
+}
+
+GuestState* OwnState() {
+    ThreadState();
+    return ownState;
 }
 
 // Host code calling a guest function pointer executes the guest image, which is not executable.
@@ -821,6 +827,41 @@ void aps5_guest_set_fp_control(std::uint32_t mxcsr, std::uint16_t fcw) {
     state->mxcsr = mxcsr;
     state->fcw = fcw;
     aps5_set_mxcsr(mxcsr);
+}
+
+void aps5_guest_fiber_start(void** handle, std::uint64_t stackTop) {
+    const auto* current = ThreadState();
+    const auto* own = OwnState();
+    auto* state = static_cast<GuestState*>(*handle);
+    if (state == nullptr) {
+        state = static_cast<GuestState*>(std::aligned_alloc(alignof(GuestState), sizeof(GuestState)));
+        if (state == nullptr) Fail("cannot allocate a guest fiber state of", sizeof(GuestState));
+        *handle = state;
+    }
+    const auto mxcsr = current->mxcsr;
+    const auto fcw = current->fcw;
+    std::memset(state, 0, sizeof(*state));
+    state->mxcsr = mxcsr;
+    state->fcw = fcw;
+    state->fsBase = own->fsBase;
+    state->gsBase = own->gsBase;
+    state->gpr[Rsp] = stackTop != 0 ? stackTop : ((own->gpr[Rsp] - 256) & ~std::uint64_t(15));
+    threadState = state;
+    bridgedState = nullptr;
+}
+
+void aps5_guest_fiber_resume(void* handle) {
+    auto* own = OwnState();
+    auto* state = handle != nullptr ? static_cast<GuestState*>(handle) : own;
+    state->fsBase = own->fsBase;
+    state->gsBase = own->gsBase;
+    threadState = state;
+    bridgedState = state;
+}
+
+void aps5_guest_fiber_destroy(void* handle) {
+    if (handle == threadState) Fail("destroying the running guest fiber state at", reinterpret_cast<std::uint64_t>(handle));
+    std::free(handle);
 }
 
 // For the host libraries' variadic exports: a System V va_list over the arguments of the guest call

@@ -1014,6 +1014,16 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
             NoteMslCoverage((std::string("not yet, ") + error.what()).c_str());
         }
     }
+    if (request.target.mslModules && request.shader.stage == ShaderStage::Vertex) {
+        try {
+            static_cast<void>(EmitMsl(program, inputInfo, bindings, targetOptions));
+            NoteMslCoverage("vertex shaders written as MSL, not dispatched");
+        } catch (const MslNotYet& error) {
+            NoteMslCoverage((std::string("vertex not yet, ") + error.what()).c_str());
+        } catch (const std::exception& error) {
+            NoteMslCoverage((std::string("vertex emitter error, ") + error.what()).c_str());
+        }
+    }
     if (!emitted.keptPastUnreachable.empty()) std::fprintf(stderr, "[spanned-wave] 0x%llx keeps spanned waves past an OpUnreachable (APS5_SPANNED_UNREACHABLE_STAYS%s); counting it as an exit would refuse: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), targetOptions.spannedUnreachableVerify ? ", verified as specialization-switch defaults" : "", emitted.keptPastUnreachable.c_str());
     result.registrationModule = registration;
     if (targetOptions.meshAsCompute) result.meshEmulation = MeshEmulationRole::Compute;

@@ -327,7 +327,7 @@ void FrameGenerator::transition(VkCommandBuffer commands, Image& image, VkImageL
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image.image;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, from, to, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    PipelineBarrierFunction(context)(commands, from, to, 0, 0, nullptr, 0, nullptr, 1, &barrier);
     image.layout = layout;
 }
 
@@ -351,7 +351,7 @@ void FrameGenerator::dispatch(VkCommandBuffer commands, Pass pass, VkDescriptorS
 }
 
 void FrameGenerator::RecordCapture(VkCommandBuffer commands, VkImage image) {
-    const auto barrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    const auto barrier = PipelineBarrierFunction(context);
     const std::uint32_t slot = newest ^ 1u;
     auto& frame = history[slot];
     VkImageMemoryBarrier source{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};

@@ -2398,6 +2398,11 @@ VkResult SettleQueue(Queue& queue) {
 }
 
 
+void PipelineBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, std::span<const VkMemoryBarrier> memory, std::span<const VkBufferMemoryBarrier> buffers, std::span<const VkImageMemoryBarrier> images) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->pipelineBarrier != nullptr && hooks->pipelineBarrier(commands, sourceStages, destinationStages, memory, buffers, images)) return;
+    Barrier(commands);
+}
+
 void CopyBufferToImage(VkCommandBuffer commands, VkBuffer source, VkImage destination, std::span<const VkBufferImageCopy> regions) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyBufferToImage != nullptr && hooks->copyBufferToImage(commands, source, destination, regions)) return;
     CmdCopyBufferToImage(commands, source, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());

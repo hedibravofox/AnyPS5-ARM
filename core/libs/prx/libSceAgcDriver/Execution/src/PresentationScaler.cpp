@@ -65,7 +65,7 @@ void PresentationScaler::EnsureSourceImage(std::uint32_t width, std::uint32_t he
 
 void PresentationScaler::RecordUpload(VkCommandBuffer commands, VkBuffer uploadBuffer) {
     Graphics::Require(sourceImage != VK_NULL_HANDLE, "presentation source image has not been created");
-    const auto pipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    const auto pipelineBarrier = PipelineBarrierFunction(context);
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -88,7 +88,7 @@ void PresentationScaler::RecordUpload(VkCommandBuffer commands, VkBuffer uploadB
 
 void PresentationScaler::RecordClear(VkCommandBuffer commands, const VkClearColorValue& color) {
     Graphics::Require(sourceImage != VK_NULL_HANDLE, "presentation source image has not been created");
-    const auto pipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    const auto pipelineBarrier = PipelineBarrierFunction(context);
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -113,7 +113,7 @@ void PresentationScaler::RecordBlitInto(VkCommandBuffer commands, VkImage image,
 void PresentationScaler::RecordBlitInto(VkCommandBuffer commands, VkImage image, VkImageLayout layout, VkFilter filter, std::uint32_t width, std::uint32_t height, std::uint32_t layer) {
     Graphics::Require(sourceImage != VK_NULL_HANDLE && image != VK_NULL_HANDLE, "presentation image is unavailable");
     Graphics::Require(width != 0 && height != 0, "presentation blit extent must be non-zero");
-    const auto pipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    const auto pipelineBarrier = PipelineBarrierFunction(context);
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -188,7 +188,7 @@ std::vector<AspectFitRect> PresentationScaler::LetterboxBands(std::uint32_t widt
 void PresentationScaler::RecordLetterbox(VkCommandBuffer commands, std::uint32_t width, std::uint32_t height, VkImage destinationImage, std::uint32_t destinationWidth, std::uint32_t destinationHeight) {
     const auto bands = LetterboxBands(width, height, destinationWidth, destinationHeight);
     if (bands.empty()) return;
-    const auto pipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    const auto pipelineBarrier = PipelineBarrierFunction(context);
     if (blackImage == VK_NULL_HANDLE) {
         VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         imageInfo.imageType = VK_IMAGE_TYPE_2D;

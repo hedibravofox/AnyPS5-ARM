@@ -10,6 +10,29 @@
 
 namespace AgcDriver::Graphics {
 
+struct PipelineBarrierCall {
+#ifdef __APPLE__
+    void operator()(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkDependencyFlags, std::uint32_t memoryCount, const VkMemoryBarrier* memory, std::uint32_t bufferCount, const VkBufferMemoryBarrier* buffers, std::uint32_t imageCount, const VkImageMemoryBarrier* images) const {
+        Metal::PipelineBarrier(commands, sourceStages, destinationStages, std::span(memory, memoryCount), std::span(buffers, bufferCount), std::span(images, imageCount));
+    }
+#else
+    void operator()(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkDependencyFlags dependencies, std::uint32_t memoryCount, const VkMemoryBarrier* memory, std::uint32_t bufferCount, const VkBufferMemoryBarrier* buffers, std::uint32_t imageCount, const VkImageMemoryBarrier* images) const {
+        function(commands, sourceStages, destinationStages, dependencies, memoryCount, memory, bufferCount, buffers, imageCount, images);
+    }
+    PFN_vkCmdPipelineBarrier function = nullptr;
+#endif
+};
+
+inline PipelineBarrierCall PipelineBarrierFunction(const Context& context, bool byName = true) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    static_cast<void>(byName);
+    return {};
+#else
+    return {byName ? context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier") : context.Resolved(&DeviceFunctions::cmdPipelineBarrier, "vkCmdPipelineBarrier")};
+#endif
+}
+
 inline void CopyBufferToImage(const Context& context, VkCommandBuffer commands, VkBuffer source, VkImage destination, VkImageLayout layout, std::uint32_t count, const VkBufferImageCopy* regions, bool byName = true) {
 #ifdef __APPLE__
     static_cast<void>(context);

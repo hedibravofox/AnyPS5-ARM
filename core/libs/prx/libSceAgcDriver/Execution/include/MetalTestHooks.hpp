@@ -16,6 +16,7 @@ struct TestHooks {
     bool (*memoryBarrier)(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) = nullptr;
     bool (*copyBuffer)(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) = nullptr;
     bool (*fillBuffer)(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) = nullptr;
+    bool (*pipelineBarrier)(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, std::span<const VkMemoryBarrier> memory, std::span<const VkBufferMemoryBarrier> buffers, std::span<const VkImageMemoryBarrier> images) = nullptr;
     bool (*copyBufferToImage)(VkCommandBuffer commands, VkBuffer source, VkImage destination, std::span<const VkBufferImageCopy> regions) = nullptr;
     bool (*copyImageToBuffer)(VkCommandBuffer commands, VkImage source, VkBuffer destination, std::span<const VkBufferImageCopy> regions) = nullptr;
     bool (*copyImage)(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageCopy> regions) = nullptr;

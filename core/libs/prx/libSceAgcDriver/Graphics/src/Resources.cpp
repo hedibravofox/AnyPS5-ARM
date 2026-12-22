@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
@@ -354,7 +355,7 @@ void RecordMemoryBarrier(const Context& context, VkCommandBuffer commands, VkPip
     Metal::MemoryBarrier(commands, sourceStage, destinationStage, sourceAccess, destinationAccess);
 #else
     const VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, sourceAccess, destinationAccess};
-    context.Resolved(&DeviceFunctions::cmdPipelineBarrier, "vkCmdPipelineBarrier")(commands, sourceStage, destinationStage, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    PipelineBarrierFunction(context, false)(commands, sourceStage, destinationStage, 0, 1, &barrier, 0, nullptr, 0, nullptr);
 #endif
 }
 

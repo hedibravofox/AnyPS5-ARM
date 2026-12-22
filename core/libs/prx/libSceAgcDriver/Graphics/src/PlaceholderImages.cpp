@@ -64,7 +64,7 @@ PlaceholderImages::PlaceholderImages(const Context& context) : context(context) 
         if (toClear.empty()) return;
         CommandBatch batch(context);
         const auto commands = batch.Handle();
-        const auto pipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+        const auto pipelineBarrier = PipelineBarrierFunction(context);
         pipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, static_cast<std::uint32_t>(toClear.size()), toClear.data());
         std::vector<VkImageMemoryBarrier> toGeneral;
         for (const auto& barrier : toClear) {

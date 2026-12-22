@@ -242,7 +242,7 @@ void Fsr1Upscaler::transition(VkCommandBuffer commands, VkImage image, VkImageLa
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, fromStage, toStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    PipelineBarrierFunction(context)(commands, fromStage, toStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
 void Fsr1Upscaler::dispatch(VkCommandBuffer commands, Pass pass, const void* constants, std::uint32_t bytes) const {

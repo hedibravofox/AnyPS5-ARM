@@ -755,6 +755,9 @@ if(BUILD_TESTING)
         add_test(NAME minimum_macos COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_minimum_macos.py)
         set_tests_properties(minimum_macos PROPERTIES TIMEOUT 30)
+        add_test(NAME native_title_packaging COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_native_title.py)
+        set_tests_properties(native_title_packaging PROPERTIES TIMEOUT 60)
         add_test(NAME package_headers COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_headers.py)
         add_test(NAME web_release COMMAND ${Python3_EXECUTABLE}

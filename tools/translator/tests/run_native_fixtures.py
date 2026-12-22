@@ -51,7 +51,8 @@ def host_abi(work, name, *selection):
 
 
 def abi_library(directory):
-    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix"]
+    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix", "ExtendedBits", "ExtendedHalf",
+             "ExtendedSwap", "ExtendedComplexBits"]
     aliases = [flag for name in names for flag in ("-Wl,-alias,_" + name + ",_" + nid(name),)]
     subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", str(HERE / "abi_library.c"), *aliases, "-install_name", "@rpath/libabi.prx", "-o", str(directory / "libs" / "libabi.prx")], check=True)
     return ["libabi.prx"]
@@ -136,7 +137,7 @@ def main():
         expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
         if expected is not None:
             cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
-    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc"),
+    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc", "libSceLibcInternal"),
               abi_library: host_abi(work, "host_abi_fixture", "--sources", str(HERE / "abi_library.c"))}
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)

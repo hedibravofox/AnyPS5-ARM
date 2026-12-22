@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -87,7 +88,7 @@ int main() {
     }
     for (const auto& entry : ExtendedCases) {
         errno = 0;
-        const long double result = _ZSt8_XLgammae_nid_postfix(static_cast<long double>(entry.x));
+        const X87LongDouble result = _ZSt8_XLgammae_nid_postfix(static_cast<X87LongDouble>(entry.x));
         std::uint64_t bits;
         std::uint16_t top;
         std::memcpy(&bits, &result, sizeof(bits));

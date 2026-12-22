@@ -1,10 +1,12 @@
 #include "prx/libfontconfig/include/Sets.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 
 #include <cstdarg>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 namespace {
 
@@ -51,20 +53,20 @@ void APS5_VABI FcFontSetDestroy(FcFontSet* set) {
 }
 
 FcObjectSet* APS5_VABI FcObjectSetBuild(const char* first, ...) {
-    std::size_t count = first ? 1 : 0;
-    va_list args;
-    va_start(args, first);
+    std::vector<const char*> objects;
     if (first) {
-        for (const char* object = va_arg(args, const char*); object;
-             object = va_arg(args, const char*)) {
-            if (count >= static_cast<std::size_t>(std::numeric_limits<int>::max() / 8)) {
-                va_end(args);
+        objects.push_back(first);
+        APS5_VA_BEGIN(first);
+        for (const char* object = APS5_VA_ARG(const char*); object; object = APS5_VA_ARG(const char*)) {
+            if (objects.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max() / 8)) {
+                APS5_VA_END();
                 return nullptr;
             }
-            ++count;
+            objects.push_back(object);
         }
+        APS5_VA_END();
     }
-    va_end(args);
+    const std::size_t count = objects.size();
     if (count > (std::numeric_limits<std::size_t>::max() - sizeof(FcObjectSet)) / sizeof(const char*))
         return nullptr;
     auto* set = static_cast<FcObjectSet*>(std::malloc(sizeof(FcObjectSet) + count * sizeof(const char*)));
@@ -72,22 +74,13 @@ FcObjectSet* APS5_VABI FcObjectSetBuild(const char* first, ...) {
     set->nobject = 0;
     set->sobject = static_cast<int>(count * sizeof(const char*));
     set->objects = reinterpret_cast<const char**>(set + 1);
-    if (!first) return set;
-
-    va_start(args, first);
-    bool ok = true;
-    for (const char* object = first; object; object = va_arg(args, const char*)) {
+    for (const char* object : objects) {
         char* copy = CopyObject(object);
         if (!copy) {
-            ok = false;
-            break;
+            FcObjectSetDestroy(set);
+            return nullptr;
         }
         set->objects[set->nobject++] = copy;
-    }
-    va_end(args);
-    if (!ok) {
-        FcObjectSetDestroy(set);
-        return nullptr;
     }
     return set;
 }

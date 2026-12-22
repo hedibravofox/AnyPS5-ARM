@@ -45,10 +45,11 @@ On macOS the full build is x86-64 unless told otherwise, and Apple silicon runs 
 
 ```sh
 cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES=arm64
-cmake --build build-arm64 --target relinker nid_patcher write_watch_tests write_watch_backing_tests
+cmake --build build-arm64
+cmake --build build-arm64 --target libs
 ```
 
-No prx library builds for arm64 yet: each links libc, and libc's guest CPU state, jump buffers and floating-point helpers are x86-64 only ([debt](TechnicalDebt.md#build)). The targets above are what the `Engine (macOS arm64, native)` job builds and tests; its `ARM64_TARGETS` and `ARM64_TESTS` lists in `.github/workflows/anytogether-ci.yml` grow as libraries are ported. An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
+CI builds and tests only the arm64 build, in the `Engine (macOS arm64, native)` job of `.github/workflows/anytogether-ci.yml`. Tests that fail because of it are the `arm64` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
 
 ### Self-hosted Linux checkout recovery
 
@@ -154,6 +155,8 @@ Project switches accept `ON` or `OFF`:
 | `-DANYPS5_LIBRESSL_ORACLE=ON`    | `OFF`   | With `BUILD_TESTING=ON`, download LibreSSL 2.5.4 from ftp.openbsd.org at build time, check its SHA-256 and register `guest_libressl_oracle`, which compares `libSceLibreSsl` and `libSceLibreSsl3` exports with it and prints the cases and differences per function. Without the flag nothing is downloaded. |
 
 GCC and Clang compile libc with `-ffp-contract=off` whatever the target CPU. Toolchains that default to x86-64-v3, such as GCC 15 on Ubuntu 26.04, would otherwise fuse `a * b + c` into FMA instructions, which changes the last bit of math results that must match the console.
+
+The macOS arm64 build compiles all C, C++ and Objective-C sources with `-ffp-contract=off`. Clang fuses `a * b + c` by default on arm64, which always has FMA, while the x86-64 build without `-mfma` never fuses, so without the option the two builds round the same expression differently. `libc_floating_point_contraction` checks libc's options on both.
 
 GCC compiles the project's own sources, but not those under `3rdparty/`, with `-fzero-init-padding-bits=all` when it accepts the option. Since GCC 15, `T value{}` no longer zeroes the padding of every structure, so copying such a structure into guest memory would expose host stack bytes to the guest.
 

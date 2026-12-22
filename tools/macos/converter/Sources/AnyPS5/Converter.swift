@@ -27,8 +27,7 @@ struct ConversionError: LocalizedError {
 }
 
 // The converter's own copy of the tools the command line uses: Contents/Resources/toolkit holds the
-// relinker, the prx libraries, and the Vulkan loader with MoltenVK and its driver manifest, whose
-// library path already points into a packaged title (Contents/MacOS/libs).
+// relinker and the prx libraries.
 struct Toolkit {
     let root: URL
 
@@ -40,7 +39,6 @@ struct Toolkit {
 
     var relinker: URL { root.appendingPathComponent("relinker") }
     var libraries: URL { root.appendingPathComponent("libs") }
-    var vulkan: URL { root.appendingPathComponent("vulkan") }
 }
 
 final class Converter {
@@ -110,12 +108,6 @@ final class Converter {
         for library in try fileManager.contentsOfDirectory(at: toolkit.libraries, includingPropertiesForKeys: nil) where library.pathExtension == "prx" || library.lastPathComponent == "libmimalloc.dylib" {
             try fileManager.copyItem(at: library, to: macOS.appendingPathComponent("libs").appendingPathComponent(library.lastPathComponent))
         }
-        for name in ["libvulkan.1.dylib", "libMoltenVK.dylib"] {
-            try fileManager.copyItem(at: toolkit.vulkan.appendingPathComponent(name), to: macOS.appendingPathComponent("libs").appendingPathComponent(name))
-        }
-        let icd = resources.appendingPathComponent("vulkan/icd.d")
-        try fileManager.createDirectory(at: icd, withIntermediateDirectories: true)
-        try fileManager.copyItem(at: toolkit.vulkan.appendingPathComponent("MoltenVK_icd.json"), to: icd.appendingPathComponent("MoltenVK_icd.json"))
         let launcher = macOS.appendingPathComponent("launch")
         try launchScript.write(to: launcher, atomically: true, encoding: .utf8)
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
@@ -148,7 +140,6 @@ final class Converter {
         #!/bin/sh
         # Starts the title from its game folder: AnyPS5 maps /app0 under the working directory.
         here="$(cd "$(dirname "$0")" && pwd)"
-        export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$here/../Resources/vulkan/icd.d/MoltenVK_icd.json}"
         export ANYPS5_SHADER_CACHE_DIR="${ANYPS5_SHADER_CACHE_DIR:-$HOME/Library/Caches/\(game.bundleIdentifier)/shader_cache}"
         mkdir -p "$ANYPS5_SHADER_CACHE_DIR" "$HOME/Library/Logs/AnyPS5"
         cd "$here/../Resources/game" || exit 1

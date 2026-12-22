@@ -21,22 +21,29 @@ constexpr int kErrArgNull = static_cast<int>(0x81340003);
 constexpr int kResultUserCanceled = 1;
 constexpr int kRaceRounds = 200000;
 
+void AwaitRound(std::atomic<int>& value, const int expected) {
+    for (int spin = 0; spin < 4096 && value.load() != expected; ++spin) {}
+    for (int seen = value.load(); seen != expected; seen = value.load()) value.wait(seen);
+}
+
 template <typename Finish>
 void RequireTerminateWins(Finish finish) {
     std::atomic<int> round{0};
     std::atomic<int> done{0};
     std::thread terminator([&] {
         for (int i = 1; i <= kRaceRounds; ++i) {
-            while (round.load() != i) std::this_thread::yield();
+            AwaitRound(round, i);
             sceLoginDialogTerminate();
             done.fetch_add(1);
+            done.notify_one();
         }
     });
     for (int i = 1; i <= kRaceRounds; ++i) {
         Require(sceLoginDialogInitialize() == 0);
         round.store(i);
+        round.notify_one();
         finish();
-        while (done.load() != i) std::this_thread::yield();
+        AwaitRound(done, i);
         Require(sceLoginDialogGetStatus() == kStatusNone);
     }
     terminator.join();

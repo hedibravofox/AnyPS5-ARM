@@ -45,9 +45,6 @@ final class SavesSurviveModelTests: XCTestCase {
         try write("#!/bin/sh\nfor argument; do last=\"$argument\"; done\nmkdir -p \"$(dirname \"$last\")\"\necho relinked > \"$last\"\n", to: folder.appendingPathComponent("relinker"))
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.appendingPathComponent("relinker").path)
         try write("libSceAgc", to: folder.appendingPathComponent("libs/libSceAgc.prx"))
-        try write("loader", to: folder.appendingPathComponent("vulkan/libvulkan.1.dylib"))
-        try write("moltenvk", to: folder.appendingPathComponent("vulkan/libMoltenVK.dylib"))
-        try write("{}", to: folder.appendingPathComponent("vulkan/MoltenVK_icd.json"))
         try fm.createDirectory(at: folder.appendingPathComponent("patches"), withIntermediateDirectories: true)
         try write(version + "\n", to: folder.appendingPathComponent("version.txt"))
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }

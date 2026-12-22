@@ -16,11 +16,6 @@ extern "C" [[noreturn]] void NotImplemented_nid_no_patch(const char* funcName);
 extern "C" void SetNotImplementedObserver_nid_no_patch(void (*observer)(const char* funcName));
 extern "C" [[noreturn]] void NotImplementedAt_nid_no_patch(const char* funcName, const char* file, int line);
 #define NotImplemented_nid_no_patch(name) NotImplementedAt_nid_no_patch(name, __FILE__, __LINE__)
-#if defined(__aarch64__)
-#define APS5_X87_LONG_DOUBLE_EXPORT NotImplemented_nid_no_patch(__func__);
-#else
-#define APS5_X87_LONG_DOUBLE_EXPORT
-#endif
 extern "C" std::uint64_t NotImplementedCalls_nid_no_patch();
 extern "C" [[noreturn]] void APS5_VABI UnresolvedImport_nid_no_patch(const char* name, const char* library);
 extern "C" [[noreturn]] void GuestFault_nid_no_patch(const char* funcName);
@@ -48,7 +43,6 @@ extern "C" bool GuestReadable_nid_no_patch(const void* source, std::size_t bytes
 extern "C" bool GuestWritable_nid_no_patch(void* destination, std::size_t bytes);
 extern "C" bool GuestExecutableAddress_nid_no_patch(std::uintptr_t address);
 extern "C" bool GuestCopyOut_nid_no_patch(void* destination, const void* source, std::size_t bytes);
-extern "C" long double PowerScaled_nid_no_patch(long double base, long double exp, short* scale);
 extern "C" bool GuestCopyOutRows_nid_no_patch(void* destination, std::size_t destinationPitch, const void* source, std::size_t sourcePitch, std::size_t rowBytes, std::size_t rows);
 extern "C" bool GuestCopyIn_nid_no_patch(void* destination, const void* source, std::size_t bytes);
 extern "C" void GuestFaultCopyReinstall_nid_no_patch();

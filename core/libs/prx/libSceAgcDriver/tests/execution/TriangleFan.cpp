@@ -186,7 +186,7 @@ void Run(AgcDriver::VulkanDevice& device) {
     const auto indirectDifferences = Differences(fan, list);
     Require(indirectDifferences == 0, "an indirect fan drawn by vertex count differs from the same triangles drawn as a list in " + std::to_string(indirectDifferences) + " pixels");
 #ifdef __APPLE__
-    if (AgcDriver::Metal::VulkanOnMetalSelected()) {
+    {
         const auto draws = AgcDriver::Metal::VulkanOnMetalFanDraws();
         std::printf("fan draws on the Metal backend: %llu by vertex count, %llu indexed, %llu indirect\n", static_cast<unsigned long long>(draws.byCount), static_cast<unsigned long long>(draws.indexed), static_cast<unsigned long long>(draws.indirect));
         Require(draws.byCount >= 3 && draws.indexed >= 3, "the direct fan draws did not reach the backend as fans");

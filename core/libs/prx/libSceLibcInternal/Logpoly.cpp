@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -19,17 +20,17 @@ extern "C" {
 
 double APS5_VABI _Logpoly_nid_postfix(double w) {
     double result = DoubleCoefficients[0];
-    for (std::size_t index = 1; index < std::size(DoubleCoefficients); ++index) result = std::fma(result, w, DoubleCoefficients[index]);
+    for (std::size_t index = 1; index < std::size(DoubleCoefficients); ++index) result = X87Math::fma(result, w, DoubleCoefficients[index]);
     return result;
 }
 
 float APS5_VABI _FLogpoly_nid_postfix(float w) {
     float result = FloatCoefficients[0];
-    for (std::size_t index = 1; index < std::size(FloatCoefficients); ++index) result = std::fma(result, w, FloatCoefficients[index]);
+    for (std::size_t index = 1; index < std::size(FloatCoefficients); ++index) result = X87Math::fma(result, w, FloatCoefficients[index]);
     return result;
 }
 
-long double APS5_VABI _LLogpoly_nid_postfix(long double w) {
+X87LongDouble APS5_VABI _LLogpoly_nid_postfix(X87LongDouble w) {
     return _LPoly_nid_postfix(w, LibcDetail::LogPolynomial, static_cast<int>(std::size(LibcDetail::LogPolynomial)) - 1);
 }
 

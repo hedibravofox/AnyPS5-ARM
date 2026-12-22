@@ -91,7 +91,7 @@ final class SystemMinimumTests: XCTestCase {
     }
 
     func testAToolkitNeedsTheNewestOfItsCode() throws {
-        let root = try FakeToolkit.make(in: scratch)
+        let root = try FakeToolkit.make(in: scratch, vulkan: true)
         XCTAssertNil(SystemMinimum.required(by: Toolkit(root: root)), "the made-up files are no Mach-O")
         try FakeMachO.thin(FakeMachO.buildVersion(14, 0)).write(to: root.appendingPathComponent("relinker"))
         try FakeMachO.thin(FakeMachO.buildVersion(14, 0)).write(to: root.appendingPathComponent("libs/libSceAgc.prx"))

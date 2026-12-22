@@ -1,4 +1,5 @@
 #include "VulkanTestDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -8,6 +9,14 @@
 namespace {
 
 enum class Outcome { Device, Skipped, Unavailable, Failed };
+
+bool HideDevices = false;
+
+bool HiddenDevices() {
+    return HideDevices;
+}
+
+const AgcDriver::Metal::TestHooks Hooks{&HiddenDevices};
 
 void SetVariable(const char* name, const char* value) {
     if ((*value == '\0' ? unsetenv(name) : setenv(name, value, 1)) != 0) throw std::runtime_error(std::string("cannot set ") + name);
@@ -54,19 +63,24 @@ int DevicePresentTests() {
 }
 
 int NoDriverTests() {
+    HideDevices = true;
     SetVariable("ANYPS5_REQUIRE_VULKAN", "");
     SetVariable("ANYPS5_GPU", "");
     std::string message;
     const auto optional = Open(message);
-    Require(optional == Outcome::Skipped, "without a Vulkan driver the optional device was not skipped: " + message);
+    Require(optional == Outcome::Skipped, "without a Metal device the optional device was not skipped: " + message);
 
     SetVariable("ANYPS5_REQUIRE_VULKAN", "1");
     const auto required = Open(message);
-    Require(required != Outcome::Skipped, "without a Vulkan driver ANYPS5_REQUIRE_VULKAN=1 was reported as a skip");
-    Require(required == Outcome::Unavailable, "without a Vulkan driver ANYPS5_REQUIRE_VULKAN=1 failed with an unexpected error: " + message);
+    Require(required != Outcome::Skipped, "without a Metal device ANYPS5_REQUIRE_VULKAN=1 was reported as a skip");
+    Require(required == Outcome::Unavailable, "without a Metal device ANYPS5_REQUIRE_VULKAN=1 failed with an unexpected error: " + message);
     return 0;
 }
 
+}
+
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return &Hooks;
 }
 
 int main(int argc, char** argv) {

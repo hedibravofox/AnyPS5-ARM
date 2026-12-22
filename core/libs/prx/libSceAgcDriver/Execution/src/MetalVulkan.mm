@@ -818,15 +818,27 @@ namespace {
 template<const char* Name, typename TFunction>
 struct Routed;
 
-template<const char* Name, typename TResult, typename... TArguments>
-struct Routed<Name, TResult (VKAPI_PTR*)(VkDevice, TArguments...)> {
-    using Function = TResult (VKAPI_PTR*)(VkDevice, TArguments...);
-    static TResult VKAPI_CALL Call(VkDevice device, TArguments... arguments) {
-        if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->deviceFunction != nullptr) {
-            if (const auto routed = reinterpret_cast<Function>(hooks->deviceFunction(device, Name))) return routed(device, arguments...);
+PFN_vkVoidFunction HookedFunction(const TestHooks& hooks, VkDevice device, const char* name) {
+    return hooks.deviceFunction != nullptr ? hooks.deviceFunction(device, name) : nullptr;
+}
+
+PFN_vkVoidFunction HookedFunction(const TestHooks& hooks, VkCommandBuffer commands, const char* name) {
+    return hooks.commandFunction != nullptr ? hooks.commandFunction(commands, name) : nullptr;
+}
+
+PFN_vkVoidFunction HookedFunction(const TestHooks& hooks, VkQueue queue, const char* name) {
+    return hooks.queueFunction != nullptr ? hooks.queueFunction(queue, name) : nullptr;
+}
+
+template<const char* Name, typename TResult, typename THandle, typename... TArguments>
+struct Routed<Name, TResult (VKAPI_PTR*)(THandle, TArguments...)> {
+    using Function = TResult (VKAPI_PTR*)(THandle, TArguments...);
+    static TResult VKAPI_CALL Call(THandle handle, TArguments... arguments) {
+        if (const auto* hooks = ActiveTestHooks(); hooks != nullptr) {
+            if (const auto routed = reinterpret_cast<Function>(HookedFunction(*hooks, handle, Name))) return routed(handle, arguments...);
         }
         static const auto layer = reinterpret_cast<Function>(Lookup(Name));
-        return layer(device, arguments...);
+        return layer(handle, arguments...);
     }
 };
 
@@ -845,6 +857,28 @@ constexpr char CreateViewName[] = "vkCreateImageView";
 constexpr char DestroyViewName[] = "vkDestroyImageView";
 constexpr char CreateSamplerName[] = "vkCreateSampler";
 constexpr char DestroySamplerName[] = "vkDestroySampler";
+constexpr char CreateCommandPoolName[] = "vkCreateCommandPool";
+constexpr char DestroyCommandPoolName[] = "vkDestroyCommandPool";
+constexpr char AllocateCommandBuffersName[] = "vkAllocateCommandBuffers";
+constexpr char FreeCommandBuffersName[] = "vkFreeCommandBuffers";
+constexpr char BeginCommandBufferName[] = "vkBeginCommandBuffer";
+constexpr char EndCommandBufferName[] = "vkEndCommandBuffer";
+constexpr char ResetCommandBufferName[] = "vkResetCommandBuffer";
+constexpr char QueueSubmitName[] = "vkQueueSubmit";
+constexpr char QueueWaitIdleName[] = "vkQueueWaitIdle";
+constexpr char DeviceWaitIdleName[] = "vkDeviceWaitIdle";
+constexpr char CreateFenceName[] = "vkCreateFence";
+constexpr char DestroyFenceName[] = "vkDestroyFence";
+constexpr char WaitForFencesName[] = "vkWaitForFences";
+constexpr char ResetFencesName[] = "vkResetFences";
+constexpr char GetFenceStatusName[] = "vkGetFenceStatus";
+constexpr char CreateSemaphoreName[] = "vkCreateSemaphore";
+constexpr char DestroySemaphoreName[] = "vkDestroySemaphore";
+constexpr char CmdWriteTimestampName[] = "vkCmdWriteTimestamp";
+constexpr char CreateQueryPoolName[] = "vkCreateQueryPool";
+constexpr char DestroyQueryPoolName[] = "vkDestroyQueryPool";
+constexpr char GetQueryPoolResultsName[] = "vkGetQueryPoolResults";
+constexpr char CmdResetQueryPoolName[] = "vkCmdResetQueryPool";
 
 template<const char* Name, typename TFunction>
 std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
@@ -870,6 +904,28 @@ PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
         RoutedEntry<DestroyViewName, PFN_vkDestroyImageView>(),
         RoutedEntry<CreateSamplerName, PFN_vkCreateSampler>(),
         RoutedEntry<DestroySamplerName, PFN_vkDestroySampler>(),
+        RoutedEntry<CreateCommandPoolName, PFN_vkCreateCommandPool>(),
+        RoutedEntry<DestroyCommandPoolName, PFN_vkDestroyCommandPool>(),
+        RoutedEntry<AllocateCommandBuffersName, PFN_vkAllocateCommandBuffers>(),
+        RoutedEntry<FreeCommandBuffersName, PFN_vkFreeCommandBuffers>(),
+        RoutedEntry<BeginCommandBufferName, PFN_vkBeginCommandBuffer>(),
+        RoutedEntry<EndCommandBufferName, PFN_vkEndCommandBuffer>(),
+        RoutedEntry<ResetCommandBufferName, PFN_vkResetCommandBuffer>(),
+        RoutedEntry<QueueSubmitName, PFN_vkQueueSubmit>(),
+        RoutedEntry<QueueWaitIdleName, PFN_vkQueueWaitIdle>(),
+        RoutedEntry<DeviceWaitIdleName, PFN_vkDeviceWaitIdle>(),
+        RoutedEntry<CreateFenceName, PFN_vkCreateFence>(),
+        RoutedEntry<DestroyFenceName, PFN_vkDestroyFence>(),
+        RoutedEntry<WaitForFencesName, PFN_vkWaitForFences>(),
+        RoutedEntry<ResetFencesName, PFN_vkResetFences>(),
+        RoutedEntry<GetFenceStatusName, PFN_vkGetFenceStatus>(),
+        RoutedEntry<CreateSemaphoreName, PFN_vkCreateSemaphore>(),
+        RoutedEntry<DestroySemaphoreName, PFN_vkDestroySemaphore>(),
+        RoutedEntry<CmdWriteTimestampName, PFN_vkCmdWriteTimestamp>(),
+        RoutedEntry<CreateQueryPoolName, PFN_vkCreateQueryPool>(),
+        RoutedEntry<DestroyQueryPoolName, PFN_vkDestroyQueryPool>(),
+        RoutedEntry<GetQueryPoolResultsName, PFN_vkGetQueryPoolResults>(),
+        RoutedEntry<CmdResetQueryPoolName, PFN_vkCmdResetQueryPool>(),
     };
     const auto found = natives.find(name);
     if (found == natives.end()) throw std::logic_error(std::string("Metal backend: no native device function ") + name);

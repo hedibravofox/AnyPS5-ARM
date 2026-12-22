@@ -10513,6 +10513,9 @@ private:
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t allocated = 0;
     std::uint32_t freed = 0;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline CommandBufferProbe* active = nullptr;
 };
 
@@ -13166,6 +13169,9 @@ private:
     VkCommandPool pool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> retained;
     std::uint32_t reused = 0;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline CommandBufferReuse* active = nullptr;
 };
 

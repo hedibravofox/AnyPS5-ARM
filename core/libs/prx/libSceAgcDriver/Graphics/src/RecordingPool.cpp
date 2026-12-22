@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RecordingPool.hpp"
 
 #include <atomic>
@@ -47,12 +48,12 @@ struct RecordingPool::Release {
 RecordingPool::RecordingPool(const Context& context)
     : device(context.device),
       queueFamily(context.queueFamily),
-      createPool(context.Function<PFN_vkCreateCommandPool>("vkCreateCommandPool")),
-      destroyPool(context.Function<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")),
-      allocateBuffers(context.Function<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")),
-      resetBuffer(context.Function<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")),
-      beginBuffer(context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")),
-      endBuffer(context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")) {}
+      createPool(NativeFunction<PFN_vkCreateCommandPool>(context, "vkCreateCommandPool")),
+      destroyPool(NativeFunction<PFN_vkDestroyCommandPool>(context, "vkDestroyCommandPool")),
+      allocateBuffers(NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")),
+      resetBuffer(NativeFunction<PFN_vkResetCommandBuffer>(context, "vkResetCommandBuffer")),
+      beginBuffer(NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")),
+      endBuffer(NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")) {}
 
 void RecordingPool::Start(std::uint32_t threads) {
     std::lock_guard lock(mutex);

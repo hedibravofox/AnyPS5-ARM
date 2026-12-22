@@ -490,14 +490,14 @@ CommandBatch::CommandBatch(const Context& context) : context(context) {
         allocation.commandPool = context.pool;
         allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocation.commandBufferCount = 1;
-        Check(context.Function<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(context.device, &allocation, &commands), "vkAllocateCommandBuffers");
+        Check(NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &allocation, &commands), "vkAllocateCommandBuffers");
         VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         VkFence created = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &info, nullptr, &created), "vkCreateFence");
+        Check(NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &info, nullptr, &created), "vkCreateFence");
         fence = created;
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        Check(context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
+        Check(NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
         WriteCheckpointSentinel(context, commands);
         // Work recorded so far goes first in queue order, so this batch sees its results.
         if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit();
@@ -518,12 +518,12 @@ CommandBatch::~CommandBatch() {
 void CommandBatch::release() noexcept {
     GuestWorkMark::Forget(commands);
     if (pending) {
-        auto result = context.Resolved(&DeviceFunctions::getFenceStatus, "vkGetFenceStatus")(context.device, fence);
-        if (result == VK_NOT_READY) result = context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue);
+        auto result = NativeResolved(context, &DeviceFunctions::getFenceStatus, "vkGetFenceStatus")(context.device, fence);
+        if (result == VK_NOT_READY) result = NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle")(context.queue);
         if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) std::terminate();
     }
-    if (commands) context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 1, &commands);
-    if (fence) context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
+    if (commands) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 1, &commands);
+    if (fence) NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
     ReleaseStandalone();
 }
 
@@ -554,13 +554,13 @@ void CommandBatch::ReleaseStandalone() noexcept {
 void CommandBatch::Submit() {
     PerformanceTimer timing("Graphics.Submit");
     Require(!submitted, "command batch has already been submitted");
-    Check(context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
+    Check(NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
     VkSubmitInfo submission{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submission.commandBufferCount = 1;
     submission.pCommandBuffers = &commands;
     timing.Mark("command_end");
     DestroyDeferredAtIdle(context);
-    Check(context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(context.queue, 1, &submission, fence), "vkQueueSubmit graphics");
+    Check(NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(context.queue, 1, &submission, fence), "vkQueueSubmit graphics");
     pending = true;
     submitted = true;
     timing.Mark("queue_submit");
@@ -574,7 +574,7 @@ void CommandBatch::Wait() {
         return;
     }
     PerformanceTimer timing("Graphics.Wait");
-    const auto waitFences = context.Function<PFN_vkWaitForFences>("vkWaitForFences");
+    const auto waitFences = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences");
     auto result = waitFences(context.device, 1, &fence, VK_TRUE, 5'000'000'000ULL);
     if (result == VK_TIMEOUT) stalledWaits.fetch_add(1, std::memory_order_relaxed);
     for (int waited = 5; result == VK_TIMEOUT; waited += 5) {

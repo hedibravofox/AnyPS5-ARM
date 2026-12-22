@@ -532,7 +532,7 @@ static VkDeviceSize BindSparseLevels(const Context& context, OwnedImage& owned, 
     const bool ownQueue = context.sparseQueue != VK_NULL_HANDLE && context.sparseQueueMutex != nullptr;
     const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &fenceInfo, nullptr, &fence), "vkCreateFence sparse texture levels");
+    Check(NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &fence), "vkCreateFence sparse texture levels");
     VkResult submitted = VK_SUCCESS;
     VkResult waited = VK_SUCCESS;
     {
@@ -541,9 +541,9 @@ static VkDeviceSize BindSparseLevels(const Context& context, OwnedImage& owned, 
         if (ownQueue) queueLock = std::unique_lock(*context.sparseQueueMutex);
         else gpuLock = std::unique_lock(GuestMemory::GpuMutex());
         submitted = context.Function<PFN_vkQueueBindSparse>("vkQueueBindSparse")(ownQueue ? context.sparseQueue : context.queue, 1, &bind, fence);
-        if (submitted == VK_SUCCESS) waited = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (submitted == VK_SUCCESS) waited = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &fence, VK_TRUE, UINT64_MAX);
     }
-    context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
+    NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
     Check(submitted, "vkQueueBindSparse sparse texture levels");
     Check(waited, "vkWaitForFences sparse texture levels");
     return bytes;
@@ -6571,7 +6571,7 @@ void StorageTexture::FlushDumpSelected(const char* reason) {
             if (auto* recorder = Recorder::Active(); recorder != nullptr && recorder->Recording()) recorder->Submit();
             for (const auto& texture : selected) {
                 const auto& context = texture->context;
-                Check(context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device), "private image readback wait");
+                Check(NativeFunction<PFN_vkDeviceWaitIdle>(context, "vkDeviceWaitIdle")(context.device), "private image readback wait");
                 Buffer host(context, static_cast<std::size_t>(texture->sliceLinearBytes * texture->arrayLayers), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
                 CommandBatch batch(context);
                 const auto commands = batch.Handle();

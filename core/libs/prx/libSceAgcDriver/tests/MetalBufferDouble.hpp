@@ -216,10 +216,24 @@ PFN_vkVoidFunction RoutedDeviceFunction(VkDevice device, const char* name) {
     return found;
 }
 
+template<PFN_vkGetDeviceProcAddr Proc>
+PFN_vkVoidFunction RoutedHandleFunction(const void* handle, const char* name) {
+    auto chosen = MockNativeProc().load();
+    if (chosen == nullptr) chosen = MockCommandProc().load();
+    if (chosen == nullptr) chosen = MockDeviceProc().load();
+    if (chosen == nullptr && IsMockHandle(handle)) chosen = Proc;
+    if (chosen == nullptr) return nullptr;
+    const auto found = chosen(VK_NULL_HANDLE, name);
+    if (found == nullptr) throw std::logic_error(std::string("the mock command proc has no ") + name);
+    return found;
+}
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
 const AgcDriver::Metal::TestHooks* MockBufferHooks() {
     static const AgcDriver::Metal::TestHooks hooks{
         .deviceFunction = &RoutedDeviceFunction<Proc, HostVisibleTypes>,
+        .commandFunction = +[](VkCommandBuffer commands, const char* name) { return RoutedHandleFunction<Proc>(commands, name); },
+        .queueFunction = +[](VkQueue queue, const char* name) { return RoutedHandleFunction<Proc>(queue, name); },
         .makeBuffer = +[](VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
             const auto mock = MockDeviceOf<Proc, HostVisibleTypes>(device);
             if (mock.proc == nullptr) return false;

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #ifdef __APPLE__
@@ -39,6 +40,7 @@ struct Registry {
     PFN_vkDestroyFence destroyFence = nullptr;
     std::unordered_map<VkQueue, Submitted> queues;
     std::size_t submitting = 0;
+    bool untracked = false;
 };
 
 Registry& registry() {
@@ -92,34 +94,75 @@ VKAPI_ATTR void VKAPI_CALL deferringNativeFreeMemory(VkDevice device, VkDeviceMe
 }
 #endif
 
-VKAPI_ATTR VkResult VKAPI_CALL trackedQueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+VkResult trackSubmit(PFN_vkQueueSubmit submit, VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     auto& state = registry();
-    PFN_vkQueueSubmit submit = nullptr;
+    Submitted* entry = nullptr;
     {
         std::lock_guard lock(state.mutex);
-        submit = state.queueSubmit;
         ++state.submitting;
+        try {
+            entry = &state.queues[queue];
+        } catch (...) {
+            state.untracked = true;
+        }
     }
     const auto result = submit(queue, count, submits, fence);
     std::lock_guard lock(state.mutex);
     --state.submitting;
-    if (result == VK_SUCCESS) state.queues[queue] = {fence, fence != VK_NULL_HANDLE};
-    else state.queues[queue].known = false;
+    if (entry == nullptr) return result;
+    if (result == VK_SUCCESS) *entry = {fence, fence != VK_NULL_HANDLE};
+    else entry->known = false;
     return result;
 }
 
-VKAPI_ATTR void VKAPI_CALL trackedDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
+void forgetFence(VkFence fence) {
     auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    for (auto& [queue, submitted] : state.queues) {
+        if (fence != VK_NULL_HANDLE && submitted.fence == fence) submitted = {};
+    }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL trackedQueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    PFN_vkQueueSubmit submit = nullptr;
+    {
+        auto& state = registry();
+        std::lock_guard lock(state.mutex);
+        submit = state.queueSubmit;
+    }
+    return trackSubmit(submit, queue, count, submits, fence);
+}
+
+VKAPI_ATTR void VKAPI_CALL trackedDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
     PFN_vkDestroyFence destroy = nullptr;
     {
+        auto& state = registry();
         std::lock_guard lock(state.mutex);
         destroy = state.destroyFence;
-        for (auto& [queue, submitted] : state.queues) {
-            if (fence != VK_NULL_HANDLE && submitted.fence == fence) submitted = {};
-        }
     }
+    forgetFence(fence);
     destroy(device, fence, allocator);
 }
+
+#ifdef __APPLE__
+bool deferring() {
+    auto& state = registry();
+    std::lock_guard lock(state.mutex);
+    return !state.devices.empty();
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL trackedNativeQueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    static const auto submit = reinterpret_cast<PFN_vkQueueSubmit>(Metal::NativeDeviceFunction("vkQueueSubmit"));
+    if (!deferring()) return submit(queue, count, submits, fence);
+    return trackSubmit(submit, queue, count, submits, fence);
+}
+
+VKAPI_ATTR void VKAPI_CALL trackedNativeDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
+    static const auto destroy = reinterpret_cast<PFN_vkDestroyFence>(Metal::NativeDeviceFunction("vkDestroyFence"));
+    forgetFence(fence);
+    destroy(device, fence, allocator);
+}
+#endif
 
 PFN_vkVoidFunction trackedSubmissionProc(VkDevice device, const char* name) {
     const bool submit = std::strcmp(name, "vkQueueSubmit") == 0;
@@ -152,7 +195,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL deferringDeviceProc(VkDevice device, co
 }
 
 bool queuesIdle(VkDevice device, PFN_vkGetFenceStatus fenceStatus, const Registry& state) {
-    if (state.submitting != 0 || state.devices.size() != 1) return false;
+    if (state.submitting != 0 || state.untracked || state.devices.size() != 1) return false;
     for (const auto& [queue, submitted] : state.queues) {
         if (!submitted.known || fenceStatus(device, submitted.fence) != VK_SUCCESS) return false;
     }
@@ -183,8 +226,8 @@ void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::ti
         const auto found = state.devices.find(context.device);
         if (found == state.devices.end() || (found->second.buffers.empty() && found->second.memory.empty())) return;
     }
-    const auto fenceStatus = context.Function<PFN_vkGetFenceStatus>("vkGetFenceStatus");
-    const auto waitIdle = context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle");
+    const auto fenceStatus = NativeFunction<PFN_vkGetFenceStatus>(context, "vkGetFenceStatus");
+    const auto waitIdle = NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle");
     const auto take = [&](Deferred& deferred) {
         Deferred taken;
         taken.destroyBuffer = deferred.destroyBuffer;
@@ -248,6 +291,14 @@ bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory) {
 #ifdef __APPLE__
 PFN_vkFreeMemory DeferringNativeFreeMemory() {
     return &deferringNativeFreeMemory;
+}
+
+PFN_vkQueueSubmit TrackedNativeQueueSubmit() {
+    return &trackedNativeQueueSubmit;
+}
+
+PFN_vkDestroyFence TrackedNativeDestroyFence() {
+    return &trackedNativeDestroyFence;
 }
 #endif
 

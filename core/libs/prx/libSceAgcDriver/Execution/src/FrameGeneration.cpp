@@ -221,15 +221,15 @@ FrameGenerator::FrameGenerator(const Graphics::Context& context, VkFormat format
         VkCommandPoolCreateInfo commandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         commandPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         commandPoolInfo.queueFamilyIndex = context.queueFamily;
-        check(context.Function<PFN_vkCreateCommandPool>("vkCreateCommandPool")(context.device, &commandPoolInfo, nullptr, &commandPool), "vkCreateCommandPool");
+        check(NativeFunction<PFN_vkCreateCommandPool>(context, "vkCreateCommandPool")(context.device, &commandPoolInfo, nullptr, &commandPool), "vkCreateCommandPool");
         VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         commandInfo.commandPool = commandPool;
         commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         commandInfo.commandBufferCount = Ring;
-        check(context.Function<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(context.device, &commandInfo, commandBuffers.data()), "vkAllocateCommandBuffers");
+        check(NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &commandInfo, commandBuffers.data()), "vkAllocateCommandBuffers");
         for (auto& fence : fences) {
             VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            check(context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &fenceInfo, nullptr, &fence), "vkCreateFence");
+            check(NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &fence), "vkCreateFence");
         }
     } catch (...) {
         release();
@@ -286,16 +286,16 @@ void FrameGenerator::destroy(Image& image) noexcept {
 }
 
 void FrameGenerator::release() noexcept {
-    const auto wait = context.Function<PFN_vkWaitForFences>("vkWaitForFences");
+    const auto wait = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences");
     for (std::size_t slot = 0; slot < Ring; ++slot) {
         if (submitted[slot] && fences[slot] != VK_NULL_HANDLE) wait(context.device, 1, &fences[slot], VK_TRUE, std::numeric_limits<std::uint64_t>::max());
         submitted[slot] = false;
     }
     for (auto& fence : fences) {
-        if (fence != VK_NULL_HANDLE) context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
+        if (fence != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
         fence = VK_NULL_HANDLE;
     }
-    if (commandPool != VK_NULL_HANDLE) context.Function<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(context.device, commandPool, nullptr);
+    if (commandPool != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyCommandPool>(context, "vkDestroyCommandPool")(context.device, commandPool, nullptr);
     commandPool = VK_NULL_HANDLE;
     commandBuffers = {};
     for (auto& pipeline : pipelines) {
@@ -453,23 +453,23 @@ void FrameGenerator::SubmitNewest(VkQueue queue, VkImage target, VkSemaphore don
     const auto slot = cursor;
     cursor = (cursor + 1) % Ring;
     if (submitted[slot]) {
-        check(context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &fences[slot], VK_TRUE, std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences");
+        check(NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &fences[slot], VK_TRUE, std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences");
         submitted[slot] = false;
     }
-    check(context.Function<PFN_vkResetFences>("vkResetFences")(context.device, 1, &fences[slot]), "vkResetFences");
+    check(NativeFunction<PFN_vkResetFences>(context, "vkResetFences")(context.device, 1, &fences[slot]), "vkResetFences");
     auto commands = commandBuffers[slot];
-    check(context.Function<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")(commands, 0), "vkResetCommandBuffer");
+    check(NativeFunction<PFN_vkResetCommandBuffer>(context, "vkResetCommandBuffer")(commands, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    check(context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
+    check(NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
     recordNewest(commands, target);
-    check(context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
+    check(NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &commands;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &done;
-    check(context.Function<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, 1, &submit, fences[slot]), "vkQueueSubmit");
+    check(NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(queue, 1, &submit, fences[slot]), "vkQueueSubmit");
     submitted[slot] = true;
 }
 

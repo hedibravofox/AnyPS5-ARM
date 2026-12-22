@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "MetalBufferDouble.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -297,7 +298,16 @@ void AccountingUntilFree() {
 
 }
 
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef __APPLE__
+    const MockNativeProcScope natives(mockProc);
+#endif
     try {
         if (argc == 2 && std::strcmp(argv[1], "--memory-accounting") == 0) {
             AccountingUntilFree();

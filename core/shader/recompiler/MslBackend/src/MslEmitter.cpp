@@ -4004,16 +4004,19 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line(Name(instruction) + " = " + Sampled(memory, image, sampled, true) + ";");
             return;
         }
-        if (!ImageSampleExplicitLod(memory.imageSampleFlags, program.Resources().stage)) throw MslNotYet("implicit-LOD sample");
+        const bool implicitLod = !ImageSampleExplicitLod(memory.imageSampleFlags, program.Resources().stage);
         const auto spatial = info.spatialComponents;
         std::string gradX;
         std::string gradY;
         std::string lod;
+        std::string lodBias;
         if (has(RdnaImageSampleFlagDerivative)) {
             gradX = SampleCoord(address, memory, layout.gradX, spatial, addressed.spatialComponents);
             gradY = SampleCoord(address, memory, layout.gradY, spatial, addressed.spatialComponents);
-        } else {
+        } else if (!implicitLod) {
             lod = has(RdnaImageSampleFlagLod) ? ImageAddressF32(address, memory, layout.lod) : std::string("0.0f");
+        } else if (layout.bias != NoImageComponent) {
+            lodBias = ImageAddressF32(address, memory, layout.bias);
         }
         const auto unclampedLod = lod;
         std::string lodClamp;
@@ -4039,11 +4042,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         } else if (!lodClamp.empty() || !viewClamp.empty()) {
             minLod = lodClamp.empty() ? viewClamp : viewClamp.empty() ? lodClamp : "fast::max(" + lodClamp + ", " + viewClamp + ")";
         }
-        const auto gradient = [&](const std::string& x, const std::string& y) { return std::string(image.dimension == RdnaImageDimension::Dim3D ? "gradient3d(" : "gradient2d(") + x + ", " + y + ")"; };
+        const auto gradient = [&](const std::string& x, const std::string& y) {
+            if (spatial == 1u) return "gradient2d(float2(" + x + ", 0.0f), float2(" + y + ", 0.0f))";
+            return std::string(image.dimension == RdnaImageDimension::Dim3D ? "gradient3d(" : "gradient2d(") + x + ", " + y + ")";
+        };
         const auto sample = [&](const std::string& coord, const std::string& level, const std::string& gx, const std::string& gy, bool clamps, bool offsets) {
             std::string call = texture + (dref ? ".sample_compare(" : ".sample(") + samplerExpression + ", " + coordinates(coord) + (dref ? ", " + reference : std::string());
             if (!level.empty()) call += ", level(" + level + ")";
             if (!gx.empty()) call += ", " + gradient(gx, gy);
+            if (level.empty() && gx.empty() && !lodBias.empty()) call += ", bias(" + lodBias + ")";
             if (clamps && !minLod.empty()) call += ", min_lod_clamp(" + minLod + ")";
             if (offsets && !offset.empty()) call += ", " + offset;
             Line(sampled + " = " + (dref ? "float4(" + call + "))" : call + ")") + ";");
@@ -4081,8 +4088,20 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 mirrored(clampLod("(" + unclampedLod + " + " + bias + ")"), "", "", true, offsets, coord);
             } else {
                 const auto scale = name + "_bias";
-                Line("const float " + scale + " = precise::powr(2.0f, " + bias + ");");
-                mirrored("", "(" + gradX + " * " + scale + ")", "(" + gradY + " * " + scale + ")", true, offsets, coord);
+                Line("const float " + scale + " = precise::powr(2.0f, " + (lodBias.empty() ? bias : "(" + bias + " + " + lodBias + ")") + ");");
+                auto gx = gradX;
+                auto gy = gradY;
+                if (gx.empty()) {
+                    const auto vector = spatial == 1u ? std::string("float") : "float" + Decimal(spatial);
+                    const auto spatialCoord = name + "_dc" + Decimal(mirrorCount++);
+                    Line("const " + vector + " " + spatialCoord + " = " + SampleCoord(address, memory, layout.coord, spatial, addressed.spatialComponents) + ";");
+                    gx = "dfdx(" + spatialCoord + ")";
+                    gy = "dfdy(" + spatialCoord + ")";
+                }
+                const auto saved = lodBias;
+                lodBias.clear();
+                mirrored("", "(" + gx + " * " + scale + ")", "(" + gy + " * " + scale + ")", true, offsets, coord);
+                lodBias = saved;
             }
             --indent;
             Line("} else {");
@@ -4091,7 +4110,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             --indent;
             Line("}");
         };
-        const bool alreadyBaseLevel = !hasOffset && gradX.empty() && !has(RdnaImageSampleFlagLod) && layout.clamp == NoImageComponent;
+        const bool alreadyBaseLevel = !implicitLod && !hasOffset && gradX.empty() && !has(RdnaImageSampleFlagLod) && layout.clamp == NoImageComponent;
         if (!dref && !alreadyBaseLevel && SamplesBaseLevelIfUnnormalized(sampler)) {
             const auto id = PipelineSpecialization::UnnormalizedBaseLevelBase + memory.sampler;
             dispatchSpecs.emplace(id, 0u);

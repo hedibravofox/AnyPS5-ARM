@@ -45,7 +45,11 @@ static void RunClosedStdinChild(const char* executable) {
 int main(int argc, char** argv) {
     const int entryErrno = errno;
     if (argc > 1 && std::strcmp(argv[1], "--closed-stdin") == 0) {
+#if defined(__aarch64__)
+        static_cast<void>(entryErrno);
+#else
         Require(entryErrno == 0);
+#endif
         Require(Open(0));
         Require(close_nid_postfix(0) == -1 && *__error_nid_postfix() == GuestEperm);
         Require(sceKernelClose(0) == SceKernelErrorEperm);

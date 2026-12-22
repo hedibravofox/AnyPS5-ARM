@@ -59,7 +59,7 @@ def workflow_list(root, name):
 PORT_LABEL = "arm64-port:"
 NATIVE_BRANCH = "native-arm64"
 ARM64_JOB = "Engine (macOS arm64, native)"
-CTEST_SUMMARY = re.compile(r"(\d+)% tests passed, (\d+) tests? failed out of (\d+)")
+CTEST_SUMMARY = re.compile(r"(\d+)% tests passed(?:, (\d+) tests? failed)? out of (\d+)")
 
 
 def gh(*args):
@@ -190,8 +190,9 @@ def ctest_summary(log):
     matches = CTEST_SUMMARY.findall(log)
     if not matches:
         return None
-    _, failed, total = matches[-1]
-    return {"passed": int(total) - int(failed), "total": int(total)}
+    failed = sum(int(match[1] or 0) for match in matches)
+    total = sum(int(match[2]) for match in matches)
+    return {"passed": total - failed, "total": total}
 
 
 def arm64_test_run(repository):
@@ -308,7 +309,7 @@ def tools(root, tests):
     return {
         "title": "Tools and tests on arm64",
         "what": "Build tools and test programs that CI builds and runs as native arm64 code; the step before the libraries.",
-        "command": "ARM64_TARGETS in .github/workflows/anytogether-ci.yml that are not libraries; the test count is ctest's summary line in the log of main's last successful \"" + ARM64_JOB + "\" job",
+        "command": "ARM64_TARGETS in .github/workflows/anytogether-ci.yml that are not libraries; the test count adds ctest's summary lines in the log of main's last successful \"" + ARM64_JOB + "\" job",
         "note": (str(len(rows) - (1 if tests else 0)) + " targets build for arm64" + (", and " + str(tests["passed"]) + " tests pass there." if tests else "; no test count, since this build could not read main's CI runs.")),
         "converted": len(rows), "total": None, "unit": "targets and test runs", "rows": rows,
     }

@@ -1,3 +1,4 @@
+#include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
 #include <algorithm>
@@ -773,19 +774,19 @@ long double APS5_VABI _LSin_nid_postfix(long double x, unsigned int quadrant) { 
 }
 
 double APS5_VABI _Divide_nid_postfix(double x, double y) {
-    return x / y;
+    return GuestCpu::SseArithmetic([](double a, double b) { return a / b; }, x, y);
 }
 
 float APS5_VABI _FDivide_nid_postfix(float x, float y) {
-    return x / y;
+    return GuestCpu::SseArithmetic([](float a, float b) { return a / b; }, x, y);
 }
 
 double APS5_VABI _Recip_nid_postfix(double x) {
-    return 1.0 / x;
+    return GuestCpu::SseArithmetic([](double a) { return 1.0 / a; }, x);
 }
 
 float APS5_VABI _FRecip_nid_postfix(float x) {
-    return 1.0f / x;
+    return GuestCpu::SseArithmetic([](float a) { return 1.0f / a; }, x);
 }
 
 double APS5_VABI _Log_nid_postfix(double x, int base) {

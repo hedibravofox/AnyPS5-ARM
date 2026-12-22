@@ -3,6 +3,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "tests/TemporaryFile.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -37,21 +38,21 @@ static void Require(bool value) { if (!value) std::abort(); }
 static int APS5_VABI WriteFormatted(FileStream* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vfprintf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
+    const int result = vfprintf_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }
 static int APS5_VABI PrintStandard(const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vprintf_nid_postfix(format, reinterpret_cast<VaList*>(args));
+    const int result = vprintf_nid_postfix(format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }
 static int APS5_VABI FormatString(char* buffer, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vsprintf_nid_postfix(buffer, format, reinterpret_cast<VaList*>(args));
+    const int result = vsprintf_nid_postfix(buffer, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }

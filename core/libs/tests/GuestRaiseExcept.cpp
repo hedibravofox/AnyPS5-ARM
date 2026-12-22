@@ -9,7 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <thread>
-#include <xmmintrin.h>
+#include "prx/libc/include/GuestCpu.hpp"
 #include <csignal>
 #include <dlfcn.h>
 
@@ -23,19 +23,19 @@ void Require(bool condition, const char* message) {
 struct Environment { std::array<std::uint32_t,7> x87; std::uint32_t sse; };
 Environment Read() {
     Environment state;
-    asm volatile("fnstenv %0\n\tfldenv %0" : "=m"(state.x87));
-    state.sse=_mm_getcsr();
+    state.x87=GuestCpu::X87Environment();
+    state.sse=GuestCpu::Mxcsr();
     return state;
 }
 void Write(const Environment& state) {
-    asm volatile("fldenv %0" : : "m"(state.x87));
-    _mm_setcsr(state.sse);
+    GuestCpu::SetX87Environment(state.x87);
+    GuestCpu::SetMxcsr(state.sse);
 }
 bool HostKeepsSseTraps() {
-    const unsigned saved=_mm_getcsr();
-    _mm_setcsr(saved&~(0x01u<<7));
-    const bool kept=(_mm_getcsr()&(0x01u<<7))==0;
-    _mm_setcsr(saved);
+    const unsigned saved=GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(saved&~(0x01u<<7));
+    const bool kept=(GuestCpu::Mxcsr()&(0x01u<<7))==0;
+    GuestCpu::SetMxcsr(saved);
     return kept;
 }
 

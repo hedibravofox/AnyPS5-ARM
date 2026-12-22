@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
@@ -1528,7 +1529,7 @@ void Pipeline::Begin(CommandState& recording, const Framebuffer& framebuffer, Vk
     begin.renderPass = renderPass;
     begin.framebuffer = framebuffer.Handle();
     begin.renderArea = {{0, 0}, extent};
-    context.Resolved(&DeviceFunctions::cmdBeginRenderPass, "vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
     Continue(recording, state, masked);
 }
 

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
@@ -2452,8 +2453,8 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
             begin.renderArea = {{0, 0}, {extent.width, extent.height}};
             begin.clearValueCount = static_cast<std::uint32_t>(clears.size());
             begin.pClearValues = clears.data();
-            context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
-            context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+            RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+            RecordEndRenderPass(context, commands);
             RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             VkBufferImageCopy region{};
             region.bufferOffset = texels * index;
@@ -2532,8 +2533,8 @@ void ResolveMultisampleTarget(const Context& context, const ColorTarget& source,
                 begin.renderPass = target.ResolvePass(source.format);
                 begin.framebuffer = framebuffer->Handle();
                 begin.renderArea = {{0, 0}, source.extent};
-                context.Resolved(&DeviceFunctions::cmdBeginRenderPass, "vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
-                context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+                RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+                RecordEndRenderPass(context, commands);
             }
             if (staged != nullptr) {
                 RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);

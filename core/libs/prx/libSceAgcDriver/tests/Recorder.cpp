@@ -13181,6 +13181,9 @@ void graphicsStateTests(const Device& device) {
     auto context = device.GetContext();
     const auto hooks = stateFunctions();
     context.functions = &hooks;
+#ifdef __APPLE__
+    const ObservedFunctionsScope observing(&hooks);
+#endif
     statePipelines.clear();
     stateLog.clear();
     const auto drawn = [&](Recorder& recorder, VkPipeline pipeline) {

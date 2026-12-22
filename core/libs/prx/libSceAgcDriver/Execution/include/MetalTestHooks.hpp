@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 
 namespace AgcDriver::Metal {
 
@@ -35,6 +36,23 @@ struct TestHooks {
     bool (*pushConstants)(VkCommandBuffer commands, std::uint32_t offset, std::span<const std::byte> bytes) = nullptr;
     bool (*dispatch)(VkCommandBuffer commands, std::uint32_t baseX, std::uint32_t baseY, std::uint32_t baseZ, std::uint32_t x, std::uint32_t y, std::uint32_t z) = nullptr;
     bool (*dispatchIndirect)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset) = nullptr;
+    bool (*beginRenderPass)(VkCommandBuffer commands, const VkRenderPassBeginInfo& begin, VkSubpassContents contents) = nullptr;
+    bool (*endRenderPass)(VkCommandBuffer commands) = nullptr;
+    bool (*bindVertexBuffers)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets) = nullptr;
+    bool (*bindIndexBuffer)(VkCommandBuffer commands, VkBuffer indices, std::uint64_t offset, VkIndexType type) = nullptr;
+    bool (*draw)(VkCommandBuffer commands, std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) = nullptr;
+    bool (*drawIndexed)(VkCommandBuffer commands, std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) = nullptr;
+    bool (*drawIndirect)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) = nullptr;
+    bool (*drawIndexedIndirect)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) = nullptr;
+    bool (*setViewports)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkViewport> viewports) = nullptr;
+    bool (*setScissors)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkRect2D> scissors) = nullptr;
+    bool (*setStencilReference)(VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t reference) = nullptr;
+    bool (*setStencilCompareMask)(VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask) = nullptr;
+    bool (*setStencilWriteMask)(VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask) = nullptr;
+    bool (*setDepthBias)(VkCommandBuffer commands, float constant, float clamp, float slope) = nullptr;
+    bool (*setDepthBounds)(VkCommandBuffer commands, float minimum, float maximum) = nullptr;
+    bool (*clearAttachments)(VkCommandBuffer commands, std::span<const VkClearAttachment> attachments, std::span<const VkClearRect> rects) = nullptr;
+    bool (*executeCommands)(VkCommandBuffer commands, std::span<const VkCommandBuffer> secondaries) = nullptr;
 };
 
 inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";

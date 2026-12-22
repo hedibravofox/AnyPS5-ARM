@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
@@ -1747,88 +1748,11 @@ bool SignedFormat(VkFormat format) {
 }
 
 void VKAPI_CALL CmdBeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo* begin, VkSubpassContents contents) {
-    const AutoreleaseScope released;
-    const auto& pass = *As<RenderPass>(begin->renderPass);
-    const auto& framebuffer = *As<Framebuffer>(begin->framebuffer);
-    const bool fullArea = begin->renderArea.offset.x == 0 && begin->renderArea.offset.y == 0 && begin->renderArea.extent.width >= framebuffer.width && begin->renderArea.extent.height >= framebuffer.height;
-    MTLRenderPassDescriptor* descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
-    descriptor.renderTargetWidth = framebuffer.width;
-    descriptor.renderTargetHeight = framebuffer.height;
-    if (framebuffer.layers > 1) descriptor.renderTargetArrayLength = framebuffer.layers;
-    descriptor.defaultRasterSampleCount = pass.attachments.empty() ? 1 : static_cast<NSUInteger>(pass.attachments.front().samples);
-    const auto attach = [&](MTLRenderPassAttachmentDescriptor* target, std::uint32_t index, VkAttachmentLoadOp load) {
-        const auto* view = As<ImageView>(framebuffer.views.at(index));
-        target.texture = view->attachment != nil ? view->attachment : view->texture;
-        target.level = 0;
-        target.slice = 0;
-        if (view->image->type == VK_IMAGE_TYPE_3D) {
-            target.depthPlane = view->range.baseArrayLayer;
-        }
-        target.loadAction = LoadOf(load);
-        if (target.loadAction == MTLLoadActionClear && !fullArea) throw MetalUnsupported("Metal backend: clearing a partial render area is not implemented");
-        target.storeAction = StoreOf(pass.attachments[index].storeOp);
-    };
-    for (std::size_t i = 0; i < pass.colors.size(); ++i) {
-        const auto index = pass.colors[i];
-        if (index == VK_ATTACHMENT_UNUSED) continue;
-        auto* color = descriptor.colorAttachments[i];
-        attach(color, index, pass.attachments[index].loadOp);
-        if (pass.resolves[i] != VK_ATTACHMENT_UNUSED) {
-            if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
-            color.resolveTexture = As<ImageView>(framebuffer.views.at(pass.resolves[i]))->texture;
-            color.resolveLevel = 0;
-            color.resolveSlice = 0;
-            color.storeAction = color.storeAction == MTLStoreActionStore ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
-        }
-        if (pass.attachments[index].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
-            const auto& value = begin->pClearValues[index].color;
-            const auto format = pass.attachments[index].format;
-            if (IntegerFormat(format) && SignedFormat(format)) {
-                color.clearColor = MTLClearColorMake(value.int32[0], value.int32[1], value.int32[2], value.int32[3]);
-            } else if (IntegerFormat(format)) {
-                color.clearColor = MTLClearColorMake(value.uint32[0], value.uint32[1], value.uint32[2], value.uint32[3]);
-            } else {
-                color.clearColor = MTLClearColorMake(value.float32[0], value.float32[1], value.float32[2], value.float32[3]);
-            }
-        }
-    }
-    if (pass.depth != VK_ATTACHMENT_UNUSED) {
-        const auto& attachment = pass.attachments[pass.depth];
-        const auto pixel = PixelFormatOf(attachment.format);
-        if (pixel != MTLPixelFormatStencil8) {
-            attach(descriptor.depthAttachment, pass.depth, attachment.loadOp);
-            if (attachment.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.depthAttachment.clearDepth = begin->pClearValues[pass.depth].depthStencil.depth;
-        }
-        if (pixel == MTLPixelFormatStencil8 || pixel == MTLPixelFormatDepth32Float_Stencil8) {
-            attach(descriptor.stencilAttachment, pass.depth, attachment.stencilLoadOp);
-            descriptor.stencilAttachment.storeAction = StoreOf(attachment.stencilStoreOp);
-            if (attachment.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.stencilAttachment.clearStencil = begin->pClearValues[pass.depth].depthStencil.stencil;
-        }
-    }
-    if (contents != VK_SUBPASS_CONTENTS_INLINE) throw MetalUnsupported("Metal backend: render pass contents in secondary command buffers are not implemented");
-    PassInfo info;
-    info.width = framebuffer.width;
-    info.height = framebuffer.height;
-    info.colorCount = static_cast<std::uint32_t>(std::min<std::size_t>(pass.colors.size(), info.colors.size()));
-    for (std::uint32_t i = 0; i < info.colorCount; ++i) {
-        info.colors[i] = pass.colors[i] == VK_ATTACHMENT_UNUSED ? VK_FORMAT_UNDEFINED : pass.attachments[pass.colors[i]].format;
-        if (pass.colors[i] != VK_ATTACHMENT_UNUSED) info.samples = pass.attachments[pass.colors[i]].samples;
-    }
-    if (pass.depth != VK_ATTACHMENT_UNUSED) {
-        info.depth = pass.attachments[pass.depth].format;
-        info.samples = pass.attachments[pass.depth].samples;
-    }
-    auto& recording = *As<CommandBuffer>(buffer);
-    if (recording.activeQuery != nullptr) AttachVisibility(descriptor, *recording.activeQuery);
-    recording.openPass = descriptor;
-    recording.openPassBare = pass.depth == VK_ATTACHMENT_UNUSED && std::ranges::all_of(pass.colors, [](std::uint32_t index) { return index == VK_ATTACHMENT_UNUSED; });
-    recording.barePassSamples = 0;
-    Record(buffer, PassBeginRecord{descriptor, info});
+    BeginRenderPass(buffer, *begin, contents);
 }
 
 void VKAPI_CALL CmdEndRenderPass(VkCommandBuffer buffer) {
-    As<CommandBuffer>(buffer)->openPass = nil;
-    Record(buffer, PassEndRecord{});
+    EndRenderPass(buffer);
 }
 
 VkResult VKAPI_CALL CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo* info, const VkAllocationCallbacks*, VkQueryPool* result) {
@@ -1974,100 +1898,55 @@ VkResult VKAPI_CALL GetQueryPoolResults(VkDevice device, VkQueryPool pool, std::
 }
 
 void VKAPI_CALL CmdBindVertexBuffers(VkCommandBuffer buffer, std::uint32_t first, std::uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
-    if (first + count > MaxVertexBindings) throw MetalUnsupported("Metal backend: vertex binding out of range");
-    if (count <= InlineVertexBuffers) {
-        VertexBuffersRecord record{first, count};
-        for (std::uint32_t i = 0; i < count; ++i) record.bound[i] = buffers[i] == VK_NULL_HANDLE ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : Located(buffers[i], offsets[i]);
-        Record(buffer, std::move(record));
-        return;
-    }
-    std::vector<std::pair<id<MTLBuffer>, NSUInteger>> bound;
-    for (std::uint32_t i = 0; i < count; ++i) bound.push_back(buffers[i] == VK_NULL_HANDLE ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : Located(buffers[i], offsets[i]));
-    Record(buffer, [first, bound = std::move(bound)](Encoding& encoding) {
-        for (std::size_t i = 0; i < bound.size(); ++i) {
-            encoding.vertexBuffers[first + i] = bound[i];
-            encoding.vertexDirty |= 1u << (first + i);
-        }
-    });
+    BindVertexBuffers(buffer, first, std::span(buffers, count), std::span(offsets, count));
 }
 
 void VKAPI_CALL CmdBindIndexBuffer(VkCommandBuffer buffer, VkBuffer indices, VkDeviceSize offset, VkIndexType type) {
-    if (type != VK_INDEX_TYPE_UINT16 && type != VK_INDEX_TYPE_UINT32) throw MetalUnsupported("Metal backend: index type " + std::to_string(static_cast<int>(type)) + " is not implemented");
-    const auto located = Located(indices, offset);
-    const auto metalType = type == VK_INDEX_TYPE_UINT16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
-    Record(buffer, IndexBufferRecord{located.first, located.second, metalType});
+    BindIndexBuffer(buffer, indices, offset, type);
 }
 
 void VKAPI_CALL CmdDraw(VkCommandBuffer buffer, std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
-    if (vertices == 0 || instances == 0) return;
-    MatchBarePassSamples(buffer);
-    Record(buffer, DrawRecord{vertices, instances, firstVertex, firstInstance});
+    Draw(buffer, vertices, instances, firstVertex, firstInstance);
 }
 
 void VKAPI_CALL CmdDrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
-    if (indices == 0 || instances == 0) return;
-    MatchBarePassSamples(buffer);
-    Record(buffer, DrawIndexedRecord{indices, instances, firstIndex, vertexOffset, firstInstance});
+    DrawIndexed(buffer, indices, instances, firstIndex, vertexOffset, firstInstance);
 }
 
 void VKAPI_CALL CmdDrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
-    MatchBarePassSamples(buffer);
-    const auto located = Located(arguments, offset);
-    Record(buffer, [=](Encoding& encoding) {
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) {
-            for (std::uint32_t i = 0; i < count; ++i) encoding.DrawTessellatedIndirect(located.first, located.second + i * stride);
-            return;
-        }
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) {
-            for (std::uint32_t i = 0; i < count; ++i) encoding.DrawFanIndirect(located.first, located.second + i * stride);
-            return;
-        }
-        if (!encoding.PrepareDraw()) return;
-        for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
-    });
+    DrawIndirect(buffer, arguments, offset, count, stride);
 }
 
 void VKAPI_CALL CmdDrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
-    MatchBarePassSamples(buffer);
-    const auto located = Located(arguments, offset);
-    Record(buffer, [=](Encoding& encoding) {
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) throw MetalUnsupported("Metal backend: indexed indirect tessellated draws are not implemented");
-        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) throw MetalUnsupported("Metal backend: indexed indirect triangle fans are not implemented");
-        if (!encoding.PrepareDraw()) return;
-        for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
-    });
+    DrawIndexedIndirect(buffer, arguments, offset, count, stride);
 }
 
 void VKAPI_CALL CmdSetViewport(VkCommandBuffer buffer, std::uint32_t first, std::uint32_t count, const VkViewport* viewports) {
-    if (first != 0 || count != 1) throw MetalUnsupported("Metal backend: several viewports are not implemented");
-    const auto viewport = viewports[0];
-    Record(buffer, ViewportRecord{viewport});
+    SetViewports(buffer, first, std::span(viewports, count));
 }
 
 void VKAPI_CALL CmdSetScissor(VkCommandBuffer buffer, std::uint32_t first, std::uint32_t count, const VkRect2D* scissors) {
-    if (first != 0 || count != 1) throw MetalUnsupported("Metal backend: several scissors are not implemented");
-    const auto scissor = scissors[0];
-    Record(buffer, ScissorRecord{scissor});
+    SetScissors(buffer, first, std::span(scissors, count));
 }
 
 void VKAPI_CALL CmdSetStencilReference(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t reference) {
-    Record(buffer, StencilRecord{StencilRecord::Reference, faces, reference});
+    SetStencilReference(buffer, faces, reference);
 }
 
 void VKAPI_CALL CmdSetStencilCompareMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    Record(buffer, StencilRecord{StencilRecord::Compare, faces, mask});
+    SetStencilCompareMask(buffer, faces, mask);
 }
 
 void VKAPI_CALL CmdSetStencilWriteMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
-    Record(buffer, StencilRecord{StencilRecord::Write, faces, mask});
+    SetStencilWriteMask(buffer, faces, mask);
 }
 
 void VKAPI_CALL CmdSetDepthBias(VkCommandBuffer buffer, float constant, float clamp, float slope) {
-    Record(buffer, DepthBiasRecord{constant, clamp, slope});
+    SetDepthBias(buffer, constant, clamp, slope);
 }
 
 void VKAPI_CALL CmdSetDepthBounds(VkCommandBuffer buffer, float minimum, float maximum) {
-    Record(buffer, DepthBoundsRecord{minimum, maximum});
+    SetDepthBounds(buffer, minimum, maximum);
 }
 
 void VKAPI_CALL CmdSetBlendConstants(VkCommandBuffer buffer, const float constants[4]) {
@@ -2159,66 +2038,7 @@ id<MTLDepthStencilState> ClearDepthStencil(Device& device, bool depth, bool sten
 }
 
 void VKAPI_CALL CmdClearAttachments(VkCommandBuffer buffer, std::uint32_t count, const VkClearAttachment* attachments, std::uint32_t rectCount, const VkClearRect* rects) {
-    ClearRequest request;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto& attachment = attachments[i];
-        if ((attachment.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0 && attachment.colorAttachment < request.colors.size()) {
-            request.colorMask |= 1u << attachment.colorAttachment;
-            request.colors[attachment.colorAttachment] = attachment.clearValue;
-        }
-        if ((attachment.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0) {
-            request.depth = true;
-            request.depthStencil.depth = attachment.clearValue.depthStencil.depth;
-        }
-        if ((attachment.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
-            request.stencil = true;
-            request.depthStencil.stencil = attachment.clearValue.depthStencil.stencil;
-        }
-    }
-    std::vector<VkClearRect> regions(rects, rects + rectCount);
-    for (const auto& region : regions) {
-        if (region.baseArrayLayer != 0 || region.layerCount != 1) throw MetalUnsupported("Metal backend: clearing attachment layers is not implemented");
-    }
-    Record(buffer, [request, regions = std::move(regions)](Encoding& encoding) {
-        if (encoding.render == nil) throw std::runtime_error("Metal backend: vkCmdClearAttachments outside a render pass");
-        auto& pass = encoding.pass;
-        ClearRequest effective = request;
-        if (pass.depth == VK_FORMAT_UNDEFINED) {
-            effective.depth = false;
-            effective.stencil = false;
-        } else {
-            const auto pixel = PixelFormatOf(pass.depth);
-            if (pixel == MTLPixelFormatStencil8) effective.depth = false;
-            if (pixel != MTLPixelFormatStencil8 && pixel != MTLPixelFormatDepth32Float_Stencil8) effective.stencil = false;
-        }
-        std::array<std::array<std::uint32_t, 4>, 9> values{};
-        for (std::uint32_t i = 0; i < 8; ++i) std::memcpy(values[i].data(), &effective.colors[i].color, sizeof(values[i]));
-        std::memcpy(values[8].data(), &effective.depthStencil.depth, sizeof(float));
-        [encoding.render setRenderPipelineState:ClearPipeline(*encoding.device, pass, effective)];
-        [encoding.render setDepthStencilState:ClearDepthStencil(*encoding.device, effective.depth, effective.stencil)];
-        [encoding.render setStencilReferenceValue:effective.depthStencil.stencil];
-        [encoding.render setCullMode:MTLCullModeNone];
-        [encoding.render setTriangleFillMode:MTLTriangleFillModeFill];
-        [encoding.render setDepthBias:0 slopeScale:0 clamp:0];
-        if (@available(macOS 26.0, *)) [encoding.render setDepthTestMinBound:0.0f maxBound:1.0f];
-        [encoding.render setViewport:MTLViewport{0, 0, static_cast<double>(pass.width), static_cast<double>(pass.height), 0, 1}];
-        [encoding.render setFragmentBytes:values.data() length:sizeof(values) atIndex:0];
-        for (const auto& region : regions) {
-            const auto x0 = std::clamp<std::int64_t>(region.rect.offset.x, 0, pass.width);
-            const auto y0 = std::clamp<std::int64_t>(region.rect.offset.y, 0, pass.height);
-            const auto x1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(region.rect.offset.x) + region.rect.extent.width, 0, pass.width);
-            const auto y1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(region.rect.offset.y) + region.rect.extent.height, 0, pass.height);
-            if (x1 <= x0 || y1 <= y0) continue;
-            [encoding.render setScissorRect:MTLScissorRect{static_cast<NSUInteger>(x0), static_cast<NSUInteger>(y0), static_cast<NSUInteger>(x1 - x0), static_cast<NSUInteger>(y1 - y0)}];
-            const std::array<float, 8> rect{-1.0f, -1.0f, 1.0f, 1.0f, effective.depthStencil.depth, 0.0f, 0.0f, 0.0f};
-            [encoding.render setVertexBytes:rect.data() length:sizeof(rect) atIndex:0];
-            [encoding.render drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-        }
-        encoding.graphicsDirty = true;
-        encoding.stateDirty = true;
-        encoding.graphicsBindings.dirty = true;
-        encoding.vertexDirty = ~0u;
-    });
+    ClearAttachments(buffer, std::span(attachments, count), std::span(rects, rectCount));
 }
 
 id<MTLRenderPipelineState> BlitPipeline(Device& device, MTLPixelFormat target, bool linear) {
@@ -2348,10 +2168,7 @@ void VKAPI_CALL CmdResolveImage(VkCommandBuffer buffer, VkImage source, VkImageL
 }
 
 void VKAPI_CALL CmdExecuteCommands(VkCommandBuffer buffer, std::uint32_t count, const VkCommandBuffer* secondaries) {
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const std::shared_ptr<const std::vector<Command>> secondary = As<CommandBuffer>(secondaries[i])->commands;
-        Record(buffer, [secondary](Encoding& encoding) { EncodeCommands(encoding, *secondary); });
-    }
+    ExecuteCommands(buffer, std::span(secondaries, count));
 }
 
 void WaitFor(id<MTLCommandBuffer> commands, const Semaphore& semaphore, std::uint64_t value) {
@@ -2933,6 +2750,281 @@ void DispatchIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_
         encoding.DispatchBase(0, 0, 0, 1, 1, 1);
         [encoding.compute dispatchThreadgroupsWithIndirectBuffer:located.first indirectBufferOffset:located.second threadsPerThreadgroup:encoding.computePipeline->workgroup];
     });
+}
+
+void BeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo& beginInfo, VkSubpassContents contents) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginRenderPass != nullptr && hooks->beginRenderPass(buffer, beginInfo, contents)) return;
+    const auto* begin = &beginInfo;
+    const AutoreleaseScope released;
+    const auto& pass = *As<RenderPass>(begin->renderPass);
+    const auto& framebuffer = *As<Framebuffer>(begin->framebuffer);
+    const bool fullArea = begin->renderArea.offset.x == 0 && begin->renderArea.offset.y == 0 && begin->renderArea.extent.width >= framebuffer.width && begin->renderArea.extent.height >= framebuffer.height;
+    MTLRenderPassDescriptor* descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+    descriptor.renderTargetWidth = framebuffer.width;
+    descriptor.renderTargetHeight = framebuffer.height;
+    if (framebuffer.layers > 1) descriptor.renderTargetArrayLength = framebuffer.layers;
+    descriptor.defaultRasterSampleCount = pass.attachments.empty() ? 1 : static_cast<NSUInteger>(pass.attachments.front().samples);
+    const auto attach = [&](MTLRenderPassAttachmentDescriptor* target, std::uint32_t index, VkAttachmentLoadOp load) {
+        const auto* view = As<ImageView>(framebuffer.views.at(index));
+        target.texture = view->attachment != nil ? view->attachment : view->texture;
+        target.level = 0;
+        target.slice = 0;
+        if (view->image->type == VK_IMAGE_TYPE_3D) {
+            target.depthPlane = view->range.baseArrayLayer;
+        }
+        target.loadAction = LoadOf(load);
+        if (target.loadAction == MTLLoadActionClear && !fullArea) throw MetalUnsupported("Metal backend: clearing a partial render area is not implemented");
+        target.storeAction = StoreOf(pass.attachments[index].storeOp);
+    };
+    for (std::size_t i = 0; i < pass.colors.size(); ++i) {
+        const auto index = pass.colors[i];
+        if (index == VK_ATTACHMENT_UNUSED) continue;
+        auto* color = descriptor.colorAttachments[i];
+        attach(color, index, pass.attachments[index].loadOp);
+        if (pass.resolves[i] != VK_ATTACHMENT_UNUSED) {
+            if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
+            color.resolveTexture = As<ImageView>(framebuffer.views.at(pass.resolves[i]))->texture;
+            color.resolveLevel = 0;
+            color.resolveSlice = 0;
+            color.storeAction = color.storeAction == MTLStoreActionStore ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
+        }
+        if (pass.attachments[index].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+            const auto& value = begin->pClearValues[index].color;
+            const auto format = pass.attachments[index].format;
+            if (IntegerFormat(format) && SignedFormat(format)) {
+                color.clearColor = MTLClearColorMake(value.int32[0], value.int32[1], value.int32[2], value.int32[3]);
+            } else if (IntegerFormat(format)) {
+                color.clearColor = MTLClearColorMake(value.uint32[0], value.uint32[1], value.uint32[2], value.uint32[3]);
+            } else {
+                color.clearColor = MTLClearColorMake(value.float32[0], value.float32[1], value.float32[2], value.float32[3]);
+            }
+        }
+    }
+    if (pass.depth != VK_ATTACHMENT_UNUSED) {
+        const auto& attachment = pass.attachments[pass.depth];
+        const auto pixel = PixelFormatOf(attachment.format);
+        if (pixel != MTLPixelFormatStencil8) {
+            attach(descriptor.depthAttachment, pass.depth, attachment.loadOp);
+            if (attachment.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.depthAttachment.clearDepth = begin->pClearValues[pass.depth].depthStencil.depth;
+        }
+        if (pixel == MTLPixelFormatStencil8 || pixel == MTLPixelFormatDepth32Float_Stencil8) {
+            attach(descriptor.stencilAttachment, pass.depth, attachment.stencilLoadOp);
+            descriptor.stencilAttachment.storeAction = StoreOf(attachment.stencilStoreOp);
+            if (attachment.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) descriptor.stencilAttachment.clearStencil = begin->pClearValues[pass.depth].depthStencil.stencil;
+        }
+    }
+    if (contents != VK_SUBPASS_CONTENTS_INLINE) throw MetalUnsupported("Metal backend: render pass contents in secondary command buffers are not implemented");
+    PassInfo info;
+    info.width = framebuffer.width;
+    info.height = framebuffer.height;
+    info.colorCount = static_cast<std::uint32_t>(std::min<std::size_t>(pass.colors.size(), info.colors.size()));
+    for (std::uint32_t i = 0; i < info.colorCount; ++i) {
+        info.colors[i] = pass.colors[i] == VK_ATTACHMENT_UNUSED ? VK_FORMAT_UNDEFINED : pass.attachments[pass.colors[i]].format;
+        if (pass.colors[i] != VK_ATTACHMENT_UNUSED) info.samples = pass.attachments[pass.colors[i]].samples;
+    }
+    if (pass.depth != VK_ATTACHMENT_UNUSED) {
+        info.depth = pass.attachments[pass.depth].format;
+        info.samples = pass.attachments[pass.depth].samples;
+    }
+    auto& recording = *As<CommandBuffer>(buffer);
+    if (recording.activeQuery != nullptr) AttachVisibility(descriptor, *recording.activeQuery);
+    recording.openPass = descriptor;
+    recording.openPassBare = pass.depth == VK_ATTACHMENT_UNUSED && std::ranges::all_of(pass.colors, [](std::uint32_t index) { return index == VK_ATTACHMENT_UNUSED; });
+    recording.barePassSamples = 0;
+    Record(buffer, PassBeginRecord{descriptor, info});
+}
+
+void EndRenderPass(VkCommandBuffer buffer) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->endRenderPass != nullptr && hooks->endRenderPass(buffer)) return;
+    As<CommandBuffer>(buffer)->openPass = nil;
+    Record(buffer, PassEndRecord{});
+}
+
+void BindVertexBuffers(VkCommandBuffer buffer, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bindVertexBuffers != nullptr && hooks->bindVertexBuffers(buffer, first, buffers, offsets)) return;
+    const auto count = static_cast<std::uint32_t>(buffers.size());
+    if (first + count > MaxVertexBindings) throw MetalUnsupported("Metal backend: vertex binding out of range");
+    if (count <= InlineVertexBuffers) {
+        VertexBuffersRecord record{first, count};
+        for (std::uint32_t i = 0; i < count; ++i) record.bound[i] = buffers[i] == VK_NULL_HANDLE ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : Located(buffers[i], offsets[i]);
+        Record(buffer, std::move(record));
+        return;
+    }
+    std::vector<std::pair<id<MTLBuffer>, NSUInteger>> bound;
+    for (std::uint32_t i = 0; i < count; ++i) bound.push_back(buffers[i] == VK_NULL_HANDLE ? std::pair<id<MTLBuffer>, NSUInteger>{nil, 0} : Located(buffers[i], offsets[i]));
+    Record(buffer, [first, bound = std::move(bound)](Encoding& encoding) {
+        for (std::size_t i = 0; i < bound.size(); ++i) {
+            encoding.vertexBuffers[first + i] = bound[i];
+            encoding.vertexDirty |= 1u << (first + i);
+        }
+    });
+}
+
+void BindIndexBuffer(VkCommandBuffer buffer, VkBuffer indices, std::uint64_t offset, VkIndexType type) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->bindIndexBuffer != nullptr && hooks->bindIndexBuffer(buffer, indices, offset, type)) return;
+    if (type != VK_INDEX_TYPE_UINT16 && type != VK_INDEX_TYPE_UINT32) throw MetalUnsupported("Metal backend: index type " + std::to_string(static_cast<int>(type)) + " is not implemented");
+    const auto located = Located(indices, offset);
+    const auto metalType = type == VK_INDEX_TYPE_UINT16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+    Record(buffer, IndexBufferRecord{located.first, located.second, metalType});
+}
+
+void Draw(VkCommandBuffer buffer, std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->draw != nullptr && hooks->draw(buffer, vertices, instances, firstVertex, firstInstance)) return;
+    if (vertices == 0 || instances == 0) return;
+    MatchBarePassSamples(buffer);
+    Record(buffer, DrawRecord{vertices, instances, firstVertex, firstInstance});
+}
+
+void DrawIndexed(VkCommandBuffer buffer, std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndexed != nullptr && hooks->drawIndexed(buffer, indices, instances, firstIndex, vertexOffset, firstInstance)) return;
+    if (indices == 0 || instances == 0) return;
+    MatchBarePassSamples(buffer);
+    Record(buffer, DrawIndexedRecord{indices, instances, firstIndex, vertexOffset, firstInstance});
+}
+
+void DrawIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndirect != nullptr && hooks->drawIndirect(buffer, arguments, offset, count, stride)) return;
+    MatchBarePassSamples(buffer);
+    const auto located = Located(arguments, offset);
+    Record(buffer, [=](Encoding& encoding) {
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) {
+            for (std::uint32_t i = 0; i < count; ++i) encoding.DrawTessellatedIndirect(located.first, located.second + i * stride);
+            return;
+        }
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) {
+            for (std::uint32_t i = 0; i < count; ++i) encoding.DrawFanIndirect(located.first, located.second + i * stride);
+            return;
+        }
+        if (!encoding.PrepareDraw()) return;
+        for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawPrimitives:encoding.graphicsPipeline->primitive indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
+    });
+}
+
+void DrawIndexedIndirect(VkCommandBuffer buffer, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndexedIndirect != nullptr && hooks->drawIndexedIndirect(buffer, arguments, offset, count, stride)) return;
+    MatchBarePassSamples(buffer);
+    const auto located = Located(arguments, offset);
+    Record(buffer, [=](Encoding& encoding) {
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->tessellation) throw MetalUnsupported("Metal backend: indexed indirect tessellated draws are not implemented");
+        if (encoding.graphicsPipeline != nullptr && encoding.graphicsPipeline->fan) throw MetalUnsupported("Metal backend: indexed indirect triangle fans are not implemented");
+        if (!encoding.PrepareDraw()) return;
+        for (std::uint32_t i = 0; i < count; ++i) [encoding.render drawIndexedPrimitives:encoding.graphicsPipeline->primitive indexType:encoding.indexType indexBuffer:encoding.indexBuffer indexBufferOffset:encoding.indexOffset indirectBuffer:located.first indirectBufferOffset:located.second + i * stride];
+    });
+}
+
+void SetViewports(VkCommandBuffer buffer, std::uint32_t first, std::span<const VkViewport> viewports) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setViewports != nullptr && hooks->setViewports(buffer, first, viewports)) return;
+    const auto count = static_cast<std::uint32_t>(viewports.size());
+    if (first != 0 || count != 1) throw MetalUnsupported("Metal backend: several viewports are not implemented");
+    const auto viewport = viewports[0];
+    Record(buffer, ViewportRecord{viewport});
+}
+
+void SetScissors(VkCommandBuffer buffer, std::uint32_t first, std::span<const VkRect2D> scissors) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setScissors != nullptr && hooks->setScissors(buffer, first, scissors)) return;
+    const auto count = static_cast<std::uint32_t>(scissors.size());
+    if (first != 0 || count != 1) throw MetalUnsupported("Metal backend: several scissors are not implemented");
+    const auto scissor = scissors[0];
+    Record(buffer, ScissorRecord{scissor});
+}
+
+void SetStencilReference(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t reference) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilReference != nullptr && hooks->setStencilReference(buffer, faces, reference)) return;
+    Record(buffer, StencilRecord{StencilRecord::Reference, faces, reference});
+}
+
+void SetStencilCompareMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilCompareMask != nullptr && hooks->setStencilCompareMask(buffer, faces, mask)) return;
+    Record(buffer, StencilRecord{StencilRecord::Compare, faces, mask});
+}
+
+void SetStencilWriteMask(VkCommandBuffer buffer, VkStencilFaceFlags faces, std::uint32_t mask) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilWriteMask != nullptr && hooks->setStencilWriteMask(buffer, faces, mask)) return;
+    Record(buffer, StencilRecord{StencilRecord::Write, faces, mask});
+}
+
+void SetDepthBias(VkCommandBuffer buffer, float constant, float clamp, float slope) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthBias != nullptr && hooks->setDepthBias(buffer, constant, clamp, slope)) return;
+    Record(buffer, DepthBiasRecord{constant, clamp, slope});
+}
+
+void SetDepthBounds(VkCommandBuffer buffer, float minimum, float maximum) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthBounds != nullptr && hooks->setDepthBounds(buffer, minimum, maximum)) return;
+    Record(buffer, DepthBoundsRecord{minimum, maximum});
+}
+
+void ClearAttachments(VkCommandBuffer buffer, std::span<const VkClearAttachment> attachments, std::span<const VkClearRect> rects) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->clearAttachments != nullptr && hooks->clearAttachments(buffer, attachments, rects)) return;
+    const auto count = static_cast<std::uint32_t>(attachments.size());
+    ClearRequest request;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& attachment = attachments[i];
+        if ((attachment.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0 && attachment.colorAttachment < request.colors.size()) {
+            request.colorMask |= 1u << attachment.colorAttachment;
+            request.colors[attachment.colorAttachment] = attachment.clearValue;
+        }
+        if ((attachment.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0) {
+            request.depth = true;
+            request.depthStencil.depth = attachment.clearValue.depthStencil.depth;
+        }
+        if ((attachment.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+            request.stencil = true;
+            request.depthStencil.stencil = attachment.clearValue.depthStencil.stencil;
+        }
+    }
+    std::vector<VkClearRect> regions(rects.begin(), rects.end());
+    for (const auto& region : regions) {
+        if (region.baseArrayLayer != 0 || region.layerCount != 1) throw MetalUnsupported("Metal backend: clearing attachment layers is not implemented");
+    }
+    Record(buffer, [request, regions = std::move(regions)](Encoding& encoding) {
+        if (encoding.render == nil) throw std::runtime_error("Metal backend: vkCmdClearAttachments outside a render pass");
+        auto& pass = encoding.pass;
+        ClearRequest effective = request;
+        if (pass.depth == VK_FORMAT_UNDEFINED) {
+            effective.depth = false;
+            effective.stencil = false;
+        } else {
+            const auto pixel = PixelFormatOf(pass.depth);
+            if (pixel == MTLPixelFormatStencil8) effective.depth = false;
+            if (pixel != MTLPixelFormatStencil8 && pixel != MTLPixelFormatDepth32Float_Stencil8) effective.stencil = false;
+        }
+        std::array<std::array<std::uint32_t, 4>, 9> values{};
+        for (std::uint32_t i = 0; i < 8; ++i) std::memcpy(values[i].data(), &effective.colors[i].color, sizeof(values[i]));
+        std::memcpy(values[8].data(), &effective.depthStencil.depth, sizeof(float));
+        [encoding.render setRenderPipelineState:ClearPipeline(*encoding.device, pass, effective)];
+        [encoding.render setDepthStencilState:ClearDepthStencil(*encoding.device, effective.depth, effective.stencil)];
+        [encoding.render setStencilReferenceValue:effective.depthStencil.stencil];
+        [encoding.render setCullMode:MTLCullModeNone];
+        [encoding.render setTriangleFillMode:MTLTriangleFillModeFill];
+        [encoding.render setDepthBias:0 slopeScale:0 clamp:0];
+        if (@available(macOS 26.0, *)) [encoding.render setDepthTestMinBound:0.0f maxBound:1.0f];
+        [encoding.render setViewport:MTLViewport{0, 0, static_cast<double>(pass.width), static_cast<double>(pass.height), 0, 1}];
+        [encoding.render setFragmentBytes:values.data() length:sizeof(values) atIndex:0];
+        for (const auto& region : regions) {
+            const auto x0 = std::clamp<std::int64_t>(region.rect.offset.x, 0, pass.width);
+            const auto y0 = std::clamp<std::int64_t>(region.rect.offset.y, 0, pass.height);
+            const auto x1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(region.rect.offset.x) + region.rect.extent.width, 0, pass.width);
+            const auto y1 = std::clamp<std::int64_t>(static_cast<std::int64_t>(region.rect.offset.y) + region.rect.extent.height, 0, pass.height);
+            if (x1 <= x0 || y1 <= y0) continue;
+            [encoding.render setScissorRect:MTLScissorRect{static_cast<NSUInteger>(x0), static_cast<NSUInteger>(y0), static_cast<NSUInteger>(x1 - x0), static_cast<NSUInteger>(y1 - y0)}];
+            const std::array<float, 8> rect{-1.0f, -1.0f, 1.0f, 1.0f, effective.depthStencil.depth, 0.0f, 0.0f, 0.0f};
+            [encoding.render setVertexBytes:rect.data() length:sizeof(rect) atIndex:0];
+            [encoding.render drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        }
+        encoding.graphicsDirty = true;
+        encoding.stateDirty = true;
+        encoding.graphicsBindings.dirty = true;
+        encoding.vertexDirty = ~0u;
+    });
+}
+
+void ExecuteCommands(VkCommandBuffer buffer, std::span<const VkCommandBuffer> secondaries) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->executeCommands != nullptr && hooks->executeCommands(buffer, secondaries)) return;
+    const auto count = static_cast<std::uint32_t>(secondaries.size());
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::shared_ptr<const std::vector<Command>> secondary = As<CommandBuffer>(secondaries[i])->commands;
+        Record(buffer, [secondary](Encoding& encoding) { EncodeCommands(encoding, *secondary); });
+    }
 }
 
 void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {

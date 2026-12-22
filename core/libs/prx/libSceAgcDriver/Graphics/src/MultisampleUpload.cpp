@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
@@ -196,7 +197,7 @@ std::shared_ptr<void> RecordMultisampleColorUpload(const Context& context, VkCom
         begin.renderPass = upload->renderPass;
         begin.framebuffer = upload->framebuffer;
         begin.renderArea = {{0, 0}, extent};
-        context.Resolved(&DeviceFunctions::cmdBeginRenderPass, "vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         recording.BindPipeline(context, upload->pipeline, CommandState::Mask(CommandState::Scissor));
         for (std::size_t i = 0; i < sets.size(); ++i) {
             const auto first = i * stride / elementBytes;
@@ -208,9 +209,9 @@ std::shared_ptr<void> RecordMultisampleColorUpload(const Context& context, VkCom
             recording.SetScissor(context, rect);
             RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_GRAPHICS, upload->layout, 0, 1, &sets[i], 0, nullptr);
             RecordPushConstants(context, commands, upload->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push.data());
-            context.Resolved(&DeviceFunctions::cmdDraw, "vkCmdDraw")(commands, 3, 1, 0, 0);
+            RecordDraw(context, commands, 3, 1, 0, 0);
         }
-        context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+        RecordEndRenderPass(context, commands);
     };
     if (recorder != nullptr) {
         recorder->Keep(upload);

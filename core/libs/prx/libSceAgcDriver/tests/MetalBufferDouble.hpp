@@ -3,6 +3,7 @@
 
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -196,6 +197,47 @@ struct RoutedCommandGuard {
     RoutedCommandGuard(const RoutedCommandGuard&) = delete;
     RoutedCommandGuard& operator=(const RoutedCommandGuard&) = delete;
 };
+
+inline std::atomic<const AgcDriver::Graphics::DeviceFunctions*>& ObservedFunctions() {
+    static std::atomic<const AgcDriver::Graphics::DeviceFunctions*> functions{nullptr};
+    return functions;
+}
+
+struct ObservedFunctionsScope {
+    explicit ObservedFunctionsScope(const AgcDriver::Graphics::DeviceFunctions* functions) { ObservedFunctions().store(functions); }
+    ~ObservedFunctionsScope() { ObservedFunctions().store(nullptr); }
+    ObservedFunctionsScope(const ObservedFunctionsScope&) = delete;
+    ObservedFunctionsScope& operator=(const ObservedFunctionsScope&) = delete;
+};
+
+template<typename TMember>
+auto ObservedFunction(const TMember& member) {
+    if constexpr (requires { member.Bound(); }) return member.Bound();
+    else return member;
+}
+
+template<typename TFunction, typename TMember, typename... TArguments>
+bool RouteCommand(PFN_vkGetDeviceProcAddr fallback, const char* name, TMember AgcDriver::Graphics::DeviceFunctions::*member, VkCommandBuffer commands, TArguments... arguments) {
+    if (InRoutedCommand()) return false;
+    if (const auto* observed = ObservedFunctions().load(); observed != nullptr) {
+        if (const TFunction found = ObservedFunction(observed->*member); found != nullptr) {
+            const RoutedCommandGuard routing;
+            found(commands, arguments...);
+            return true;
+        }
+    }
+    if (!RoutedCommands(commands)) return false;
+    const auto chosen = MockCommandProc().load();
+    const auto proc = chosen != nullptr ? chosen : fallback;
+    const auto found = proc == nullptr ? nullptr : reinterpret_cast<TFunction>(proc(VK_NULL_HANDLE, name));
+    if (found == nullptr) {
+        if (IsMockHandle(commands)) throw std::logic_error(std::string("the mock command proc has no ") + name);
+        return false;
+    }
+    const RoutedCommandGuard routing;
+    found(commands, arguments...);
+    return true;
+}
 
 struct NativeBufferRoute {
     PFN_vkGetDeviceProcAddr proc = nullptr;
@@ -440,6 +482,67 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdDispatchIndirect>(Proc, "vkCmdDispatchIndirect")(commands, arguments, offset);
             return true;
+        },
+        .beginRenderPass = +[](VkCommandBuffer commands, const VkRenderPassBeginInfo& begin, VkSubpassContents contents) {
+            return RouteCommand<PFN_vkCmdBeginRenderPass>(Proc, "vkCmdBeginRenderPass", &AgcDriver::Graphics::DeviceFunctions::cmdBeginRenderPass, commands, &begin, contents);
+        },
+        .endRenderPass = +[](VkCommandBuffer commands) {
+            return RouteCommand<PFN_vkCmdEndRenderPass>(Proc, "vkCmdEndRenderPass", &AgcDriver::Graphics::DeviceFunctions::cmdEndRenderPass, commands);
+        },
+        .bindVertexBuffers = +[](VkCommandBuffer commands, std::uint32_t first, std::span<const VkBuffer> buffers, std::span<const VkDeviceSize> offsets) {
+            return RouteCommand<PFN_vkCmdBindVertexBuffers>(Proc, "vkCmdBindVertexBuffers", &AgcDriver::Graphics::DeviceFunctions::cmdBindVertexBuffers, commands, first, static_cast<std::uint32_t>(buffers.size()), buffers.data(), offsets.data());
+        },
+        .bindIndexBuffer = +[](VkCommandBuffer commands, VkBuffer indices, std::uint64_t offset, VkIndexType type) {
+            return RouteCommand<PFN_vkCmdBindIndexBuffer>(Proc, "vkCmdBindIndexBuffer", &AgcDriver::Graphics::DeviceFunctions::cmdBindIndexBuffer, commands, indices, static_cast<VkDeviceSize>(offset), type);
+        },
+        .draw = +[](VkCommandBuffer commands, std::uint32_t vertices, std::uint32_t instances, std::uint32_t firstVertex, std::uint32_t firstInstance) {
+            return RouteCommand<PFN_vkCmdDraw>(Proc, "vkCmdDraw", &AgcDriver::Graphics::DeviceFunctions::cmdDraw, commands, vertices, instances, firstVertex, firstInstance);
+        },
+        .drawIndexed = +[](VkCommandBuffer commands, std::uint32_t indices, std::uint32_t instances, std::uint32_t firstIndex, std::int32_t vertexOffset, std::uint32_t firstInstance) {
+            return RouteCommand<PFN_vkCmdDrawIndexed>(Proc, "vkCmdDrawIndexed", &AgcDriver::Graphics::DeviceFunctions::cmdDrawIndexed, commands, indices, instances, firstIndex, vertexOffset, firstInstance);
+        },
+        .drawIndirect = +[](VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
+            return RouteCommand<PFN_vkCmdDrawIndirect>(Proc, "vkCmdDrawIndirect", &AgcDriver::Graphics::DeviceFunctions::cmdDrawIndirect, commands, arguments, static_cast<VkDeviceSize>(offset), count, stride);
+        },
+        .drawIndexedIndirect = +[](VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
+            return RouteCommand<PFN_vkCmdDrawIndexedIndirect>(Proc, "vkCmdDrawIndexedIndirect", &AgcDriver::Graphics::DeviceFunctions::cmdDrawIndexedIndirect, commands, arguments, static_cast<VkDeviceSize>(offset), count, stride);
+        },
+        .setViewports = +[](VkCommandBuffer commands, std::uint32_t first, std::span<const VkViewport> viewports) {
+            return RouteCommand<PFN_vkCmdSetViewport>(Proc, "vkCmdSetViewport", &AgcDriver::Graphics::DeviceFunctions::cmdSetViewport, commands, first, static_cast<std::uint32_t>(viewports.size()), viewports.data());
+        },
+        .setScissors = +[](VkCommandBuffer commands, std::uint32_t first, std::span<const VkRect2D> scissors) {
+            return RouteCommand<PFN_vkCmdSetScissor>(Proc, "vkCmdSetScissor", &AgcDriver::Graphics::DeviceFunctions::cmdSetScissor, commands, first, static_cast<std::uint32_t>(scissors.size()), scissors.data());
+        },
+        .setStencilReference = +[](VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t reference) {
+            return RouteCommand<PFN_vkCmdSetStencilReference>(Proc, "vkCmdSetStencilReference", &AgcDriver::Graphics::DeviceFunctions::cmdSetStencilReference, commands, faces, reference);
+        },
+        .setStencilCompareMask = +[](VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask) {
+            return RouteCommand<PFN_vkCmdSetStencilCompareMask>(Proc, "vkCmdSetStencilCompareMask", &AgcDriver::Graphics::DeviceFunctions::cmdSetStencilCompareMask, commands, faces, mask);
+        },
+        .setStencilWriteMask = +[](VkCommandBuffer commands, VkStencilFaceFlags faces, std::uint32_t mask) {
+            return RouteCommand<PFN_vkCmdSetStencilWriteMask>(Proc, "vkCmdSetStencilWriteMask", &AgcDriver::Graphics::DeviceFunctions::cmdSetStencilWriteMask, commands, faces, mask);
+        },
+        .setDepthBias = +[](VkCommandBuffer commands, float constant, float clamp, float slope) {
+            return RouteCommand<PFN_vkCmdSetDepthBias>(Proc, "vkCmdSetDepthBias", &AgcDriver::Graphics::DeviceFunctions::cmdSetDepthBias, commands, constant, clamp, slope);
+        },
+        .setDepthBounds = +[](VkCommandBuffer commands, float minimum, float maximum) {
+            return RouteCommand<PFN_vkCmdSetDepthBounds>(Proc, "vkCmdSetDepthBounds", &AgcDriver::Graphics::DeviceFunctions::cmdSetDepthBounds, commands, minimum, maximum);
+        },
+        .clearAttachments = +[](VkCommandBuffer commands, std::span<const VkClearAttachment> attachments, std::span<const VkClearRect> rects) {
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const auto chosen = MockCommandProc().load();
+            const auto proc = chosen != nullptr ? chosen : Proc;
+            const auto found = proc == nullptr ? nullptr : reinterpret_cast<PFN_vkCmdClearAttachments>(proc(VK_NULL_HANDLE, "vkCmdClearAttachments"));
+            if (found == nullptr) {
+                if (IsMockHandle(commands)) throw std::logic_error("the mock command proc has no vkCmdClearAttachments");
+                return false;
+            }
+            const RoutedCommandGuard routing;
+            found(commands, static_cast<std::uint32_t>(attachments.size()), attachments.data(), static_cast<std::uint32_t>(rects.size()), rects.data());
+            return true;
+        },
+        .executeCommands = +[](VkCommandBuffer commands, std::span<const VkCommandBuffer> secondaries) {
+            return RouteCommand<PFN_vkCmdExecuteCommands>(Proc, "vkCmdExecuteCommands", &AgcDriver::Graphics::DeviceFunctions::cmdExecuteCommands, commands, static_cast<std::uint32_t>(secondaries.size()), secondaries.data());
         },
     };
     return &hooks;

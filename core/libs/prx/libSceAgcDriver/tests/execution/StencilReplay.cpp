@@ -1,3 +1,4 @@
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
@@ -14,6 +15,12 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 namespace AgcDriver {
 
@@ -62,8 +69,14 @@ struct BindTrace {
         functions->cmdBindPipeline = CountBind;
         functions->cmdDraw = CountDraw;
         functions->cmdDrawIndexed = CountDrawIndexed;
+#ifdef __APPLE__
+        ObservedFunctions().store(functions);
+#endif
     }
     ~BindTrace() {
+#ifdef __APPLE__
+        ObservedFunctions().store(nullptr);
+#endif
         functions->cmdBindPipeline = NativeBind;
         functions->cmdDraw = NativeDraw;
         functions->cmdDrawIndexed = NativeDrawIndexed;

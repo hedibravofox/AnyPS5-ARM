@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
@@ -1051,7 +1052,7 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         begin.renderArea = {{0, 0}, {extent.width, extent.height}};
         begin.clearValueCount = 1u;
         begin.pClearValues = &passClear;
-        context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         constexpr std::uint32_t tile = 16u;
         for (std::uint32_t cy = 0; cy * tile < extent.height; ++cy) {
             for (std::uint32_t cx = 0; cx * tile < extent.width; ++cx) {
@@ -1059,10 +1060,10 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
                 pattern.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
                 pattern.clearValue.depthStencil.stencil = (cx * 37u + cy * 53u + 0x5au) & 0xffu;
                 const VkClearRect rect{{{static_cast<std::int32_t>(cx * tile), static_cast<std::int32_t>(cy * tile)}, {std::min(tile, extent.width - cx * tile), std::min(tile, extent.height - cy * tile)}}, 0u, 1u};
-                context.Function<PFN_vkCmdClearAttachments>("vkCmdClearAttachments")(commands, 1u, &pattern, 1u, &rect);
+                RecordClearAttachments(context, commands, 1u, &pattern, 1u, &rect);
             }
         }
-        context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+        RecordEndRenderPass(context, commands);
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
         VkImageCopy region{};
         region.srcSubresource = {aspects.aspectMask, 0, 0, 1};
@@ -1455,8 +1456,8 @@ public:
         begin.renderArea = {{0, 0}, target.extent};
         begin.clearValueCount = 1u;
         begin.pClearValues = &value;
-        context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
-        context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordEndRenderPass(context, commands);
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, access);
     }
 
@@ -1478,26 +1479,25 @@ public:
         begin.renderPass = pass.renderPass;
         begin.framebuffer = framebuffer->Handle();
         begin.renderArea = {{0, 0}, target.extent};
-        context.Resolved(&DeviceFunctions::cmdBeginRenderPass, "vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         auto& recording = recorder->GraphicsState();
         const VkViewport viewport{0.0f, 0.0f, static_cast<float>(target.extent.width), static_cast<float>(target.extent.height), 0.0f, 1.0f};
         const VkRect2D scissor{{0, 0}, target.extent};
         recording.SetViewport(context, viewport);
         recording.SetScissor(context, scissor);
         const auto slots = CommandState::DynamicSlots(htileClearDynamicStates);
-        const auto drawIndirect = context.Function<PFN_vkCmdDrawIndirect>("vkCmdDrawIndirect");
         recording.BindPipeline(context, pass.depth, slots);
         recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
         const float depth = quantizeDepth(target.format, hostFormat, clearDepth);
         RecordPushConstants(context, commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
-        drawIndirect(commands, check->Handle(), TextureDetiler::HtileCheckDepthDraw, 1, 16);
+        RecordDrawIndirect(context, commands, check->Handle(), TextureDetiler::HtileCheckDepthDraw, 1, 16);
         if (pass.stencil != VK_NULL_HANDLE && htileStencil) {
             recording.BindPipeline(context, pass.stencil, slots);
             recording.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, clearStencil);
             RecordPushConstants(context, commands, clearPass.Layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(depth), &depth);
-            drawIndirect(commands, check->Handle(), TextureDetiler::HtileCheckStencilDraw, 1, 16);
+            RecordDrawIndirect(context, commands, check->Handle(), TextureDetiler::HtileCheckStencilDraw, 1, 16);
         }
-        context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+        RecordEndRenderPass(context, commands);
         RecordMemoryBarrier(context, commands, tests, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, access);
         Recorder::CountBarriers(Recorder::CommandClass::Draw, 2);
         written = ++depthWrites;

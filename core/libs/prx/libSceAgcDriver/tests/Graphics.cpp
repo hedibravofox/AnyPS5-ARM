@@ -10541,6 +10541,9 @@ void sampleOrderTests() {
         auto context = capable();
         const auto stateHooks = CommandStateLog::stateFunctions();
         context.functions = &stateHooks;
+#ifdef __APPLE__
+        const ObservedFunctionsScope observing(&stateHooks);
+#endif
         context.deviceProc = depthOrderProc;
 #ifdef __APPLE__
         const MockCommandProcScope commandsThrough10519(depthOrderProc);
@@ -10695,6 +10698,9 @@ void staticDiscardPipelineTests() {
     context.depthBounds = true;
     const auto functions = CommandStateLog::stateFunctions();
     context.functions = &functions;
+#ifdef __APPLE__
+    const ObservedFunctionsScope observing(&functions);
+#endif
     context.limits.maxColorAttachments = 1;
     context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
     context.limits.framebufferDepthSampleCounts = VK_SAMPLE_COUNT_1_BIT;
@@ -16200,6 +16206,9 @@ void commandStateTests() {
     const auto functions = stateFunctions();
     auto context = mockContext();
     context.functions = &functions;
+#ifdef __APPLE__
+    const ObservedFunctionsScope observing(&functions);
+#endif
     stateLog.clear();
     statePipelines.clear();
     const auto commands = makeHandle<VkCommandBuffer>();

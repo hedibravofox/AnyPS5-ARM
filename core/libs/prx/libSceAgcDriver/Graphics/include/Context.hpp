@@ -10,6 +10,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 #endif
 #include <array>
 #include <atomic>
@@ -154,6 +155,8 @@ public:
         function = bound;
         return *this;
     }
+
+    TFunction Bound() const { return function; }
 
 private:
     friend struct Context;
@@ -563,7 +566,13 @@ inline VkShaderModule CreateShaderModule(const Context& context, const std::uint
 
 inline void EndRenderPass(const Context& context, VkCommandBuffer commands) {
     if (context.graphicsPipelineLibrary) context.Resolved(&DeviceFunctions::cmdEndRendering, "vkCmdEndRenderingKHR")(commands);
-    else context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+    else {
+#ifdef __APPLE__
+        Metal::EndRenderPass(commands);
+#else
+        context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+#endif
+    }
 }
 
 std::uint32_t ImageTableCapacity(const Context& context);

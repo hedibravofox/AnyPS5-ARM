@@ -1110,6 +1110,102 @@ void Lifter::Impl::VectorLogic(const Instruction& instruction) {
     Write(instruction, 0, result, vex);
 }
 
+bool Lifter::Impl::CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const {
+    std::vector<const Instruction*> body;
+    std::set<std::uint64_t> targets;
+    for (auto address = head;;) {
+        const auto& instruction = Decode(address);
+        if (instruction.size == 0 || addresses.count(address) == 0 || address > jump) return false;
+        body.push_back(&instruction);
+        if (address == jump) break;
+        if (instruction.id == X86_INS_CALL || instruction.id == X86_INS_PAUSE || instruction.id == X86_INS_SYSCALL) return false;
+        if (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) {
+            const auto target = instruction.DirectTarget();
+            if (!target || *target <= address) return false;
+            targets.insert(*target);
+        }
+        address = instruction.Next();
+    }
+    auto branches = [](const Instruction& instruction) { return EndsPath(instruction.id) || IsConditionalJump(instruction.id); };
+    const std::size_t last = body.size() - 1;
+    std::size_t opening = 0;
+    while (opening < last && !branches(*body[opening]) && (opening == 0 || targets.count(body[opening]->address) == 0)) ++opening;
+    std::size_t closing = last;
+    while (closing > 0 && targets.count(body[closing]->address) == 0 && !branches(*body[closing - 1])) --closing;
+    constexpr std::uint64_t Flags = X86_EFLAGS_MODIFY_ZF | X86_EFLAGS_MODIFY_CF | X86_EFLAGS_MODIFY_SF | X86_EFLAGS_MODIFY_OF;
+    const Instruction* setter = nullptr;
+    for (std::size_t at = last; at > closing && setter == nullptr; --at) {
+        if ((body[at - 1]->x86.eflags & Flags) != 0) setter = body[at - 1];
+    }
+    if (setter == nullptr) return false;
+    auto constantStep = [](const Instruction& instruction, unsigned index) {
+        if (instruction.Op(0).type != X86_OP_REG || RegisterOf(instruction.Op(0).reg).index != index || instruction.Bits(0) < 32) return false;
+        if (instruction.id == X86_INS_INC || instruction.id == X86_INS_DEC) return true;
+        if (instruction.id == X86_INS_ADD || instruction.id == X86_INS_SUB) return instruction.Op(1).type == X86_OP_IMM && instruction.Op(1).imm != 0;
+        if (instruction.id != X86_INS_LEA || instruction.Op(1).mem.index != X86_REG_INVALID || instruction.Op(1).mem.disp == 0) return false;
+        const auto base = RegisterOf(instruction.Op(1).mem.base);
+        return base.kind == Register::Gpr && base.index == index;
+    };
+    auto writers = [&](unsigned index) {
+        std::vector<std::size_t> found;
+        for (std::size_t at = 0; at < last; ++at) {
+            if ((WrittenRegisters(*body[at]) >> index & 1) != 0) found.push_back(at);
+        }
+        return found;
+    };
+    auto counts = [&](const cs_x86_op& operand) {
+        if (operand.type != X86_OP_REG || RegisterOf(operand.reg).kind != Register::Gpr) return false;
+        const auto index = RegisterOf(operand.reg).index;
+        const auto found = writers(index);
+        return found.size() == 1 && (found[0] < opening || found[0] >= closing) && constantStep(*body[found[0]], index);
+    };
+    auto fixed = [&](const cs_x86_op& operand) {
+        if (operand.type == X86_OP_IMM) return true;
+        return operand.type == X86_OP_REG && RegisterOf(operand.reg).kind == Register::Gpr && writers(RegisterOf(operand.reg).index).empty();
+    };
+    switch (setter->id) {
+    case X86_INS_CMP: return (counts(setter->Op(0)) && fixed(setter->Op(1))) || (counts(setter->Op(1)) && fixed(setter->Op(0)));
+    case X86_INS_TEST: return setter->Op(0).type == X86_OP_REG && setter->Op(1).type == X86_OP_REG && setter->Op(0).reg == setter->Op(1).reg && counts(setter->Op(0));
+    case X86_INS_ADD: case X86_INS_SUB: return counts(setter->Op(0));
+    case X86_INS_INC: case X86_INS_DEC: {
+        const auto condition = ConditionOf(body[last]->id);
+        return condition != Condition::B && condition != Condition::Ae && condition != Condition::Be && condition != Condition::A && counts(setter->Op(0));
+    }
+    default: return false;
+    }
+}
+
+std::set<std::uint64_t> Lifter::Impl::PollAddresses(const std::set<std::uint64_t>& addresses) const {
+    std::set<std::uint64_t> polls;
+    for (const auto address : addresses) {
+        const auto& instruction = Decode(address);
+        const bool jump = instruction.id == X86_INS_JMP;
+        if (instruction.size == 0 || (!jump && !IsConditionalJump(instruction.id))) continue;
+        if (const auto target = instruction.DirectTarget()) {
+            if (*target > address || (!jump && CountedLoop(*target, address, addresses))) continue;
+            const bool otherFunction = *target != currentEntry && lifted.count(*target) != 0;
+            polls.insert(blocks.count(*target) != 0 && !otherFunction ? *target : address);
+            continue;
+        }
+        const auto proven = provenSwitches.find(address);
+        if (proven == provenSwitches.end() || std::any_of(proven->second.begin(), proven->second.end(), [&](std::uint64_t target) { return target <= address; })) polls.insert(address);
+    }
+    return polls;
+}
+
+void Lifter::Impl::EmitPoll(std::uint64_t address) {
+    auto* request = builder.CreateAlignedLoad(builder.getInt32Ty(), Field(StateLayout::Interrupt), llvm::Align(4));
+    request->setAtomic(llvm::AtomicOrdering::Monotonic);
+    auto* interrupted = NewBlock("interrupted");
+    auto* resumed = NewBlock("resumed");
+    builder.CreateCondBr(builder.CreateICmpNE(request, builder.getInt32(0)), interrupted, resumed, llvm::MDBuilder(context).createUnlikelyBranchWeights());
+    builder.SetInsertPoint(interrupted);
+    auto poll = module->getOrInsertFunction("aps5_guest_poll", llvm::FunctionType::get(builder.getVoidTy(), {builder.getPtrTy(), builder.getInt64Ty()}, false));
+    builder.CreateCall(poll, {state, Host(address)})->addFnAttr(llvm::Attribute::Cold);
+    builder.CreateBr(resumed);
+    builder.SetInsertPoint(resumed);
+}
+
 void Lifter::Impl::Emit(const Instruction& instruction) {
     const auto id = instruction.id;
     const auto& x86 = instruction.x86;
@@ -1443,6 +1539,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         builder.CreateCall(probe, {state, builder.getInt64(entry - imageBegin)});
     }
     builder.CreateBr(blocks.at(entry));
+    const auto polls = PollAddresses(addresses);
     for (const auto address : addresses) {
         const auto& instruction = Decode(address);
         auto* block = blocks.at(address);
@@ -1451,6 +1548,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         try {
             if (instruction.size == 0) throw Unsupported{"(undecodable)"};
             currentAddress = address;
+            if (polls.count(address) != 0) EmitPoll(address);
             Emit(instruction);
             ++stats.instructions;
             if (!builder.GetInsertBlock()->hasTerminator()) {

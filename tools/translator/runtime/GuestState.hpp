@@ -19,7 +19,8 @@ struct alignas(16) GuestState {
     std::uint32_t x87Top;
     std::uint16_t fcw;
     std::uint16_t fsw;
-    std::uint64_t reserved3;
+    std::uint32_t interrupt;
+    std::uint32_t reserved3;
 };
 
 namespace GuestStateLayout {
@@ -34,6 +35,7 @@ constexpr std::size_t St = 688;
 constexpr std::size_t X87Top = 752;
 constexpr std::size_t Fcw = 756;
 constexpr std::size_t Fsw = 758;
+constexpr std::size_t Interrupt = 760;
 constexpr std::size_t Size = 768;
 }
 
@@ -47,6 +49,7 @@ static_assert(offsetof(GuestState, st) == GuestStateLayout::St);
 static_assert(offsetof(GuestState, x87Top) == GuestStateLayout::X87Top);
 static_assert(offsetof(GuestState, fcw) == GuestStateLayout::Fcw);
 static_assert(offsetof(GuestState, fsw) == GuestStateLayout::Fsw);
+static_assert(offsetof(GuestState, interrupt) == GuestStateLayout::Interrupt);
 static_assert(sizeof(GuestState) == GuestStateLayout::Size);
 
 enum GuestRegister { Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15 };

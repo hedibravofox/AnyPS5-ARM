@@ -71,8 +71,42 @@ int mprotect(void* address, size_t length, int protection);
 int munmap(void* address, size_t length);
 int scePthreadCreate(void** thread, void* const* attributes, void* (*entry)(void*), void* argument, const char* name);
 int scePthreadJoin(void* thread, void** result);
+void* scePthreadSelf();
+void scePthreadYield();
+int sceKernelUsleep(uint32_t microseconds);
+uint64_t sceKernelGetProcessTime();
+int sceKernelInstallExceptionHandler(int signal, void (*handler)(int, void*));
+int sceKernelRemoveExceptionHandler(int signal);
+int sceKernelRaiseException(void* thread, int signal);
+int sceKernelCreateSema(void** semaphore, const char* name, uint32_t attributes, int initial, int maximum, void* options);
+int sceKernelDeleteSema(void* semaphore);
+int sceKernelSignalSema(void* semaphore, int count);
+int sceKernelWaitSema(void* semaphore, int count, uint32_t* microseconds);
+int sceKernelSyncOnAddressWait(uint32_t* address, uint32_t expected, uint32_t* microseconds, const char* name);
+int sceKernelSyncOnAddressWake(uint32_t* address, uint32_t count);
+int scePthreadMutexInit(void** mutex, void* const* attributes, const char* name);
+int scePthreadMutexDestroy(void** mutex);
+int scePthreadMutexLock(void** mutex);
+int scePthreadMutexTimedlock(void** mutex, uint32_t microseconds);
+int scePthreadMutexUnlock(void** mutex);
+int scePthreadRwlockInit(void** lock, void* const* attributes, const char* name);
+int scePthreadRwlockDestroy(void** lock);
+int scePthreadRwlockWrlock(void** lock);
+int scePthreadRwlockUnlock(void** lock);
 
 }
+
+template<typename Value>
+class Atomic {
+public:
+    constexpr Atomic(Value initial = {}) : value(initial) {}
+    Value load() const { return __atomic_load_n(&value, __ATOMIC_SEQ_CST); }
+    void store(Value next) { __atomic_store_n(&value, next, __ATOMIC_SEQ_CST); }
+    Value fetch_add(Value amount) { return __atomic_fetch_add(&value, amount, __ATOMIC_SEQ_CST); }
+
+private:
+    Value value;
+};
 
 [[noreturn]] inline void Failed(int line) {
     char text[] = "line 0000";

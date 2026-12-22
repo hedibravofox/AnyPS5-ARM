@@ -2753,6 +2753,21 @@ FanDraws VulkanOnMetalFanDraws() {
     return {FanDrawsByCount.load(std::memory_order_relaxed), FanDrawsIndexed.load(std::memory_order_relaxed), FanDrawsIndirect.load(std::memory_order_relaxed)};
 }
 
+bool VulkanOnMetalImageShape(VkImage image, ImageShape& shape) {
+    if (image == VK_NULL_HANDLE) return false;
+    const auto* object = As<Image>(image);
+    if (object->texture == nil) return false;
+    Block block;
+    try {
+        block = BlockOf(object->format, VK_IMAGE_ASPECT_COLOR_BIT);
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (block.width != 1 || block.height != 1 || block.bytes == 0) return false;
+    shape = {object->format, object->type, object->extent, object->levels, object->layers, block.bytes};
+    return true;
+}
+
 
 void RegisterCommandFunctions(const Register& use) {
     use("vkDestroyCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&DestroyCommandPool));

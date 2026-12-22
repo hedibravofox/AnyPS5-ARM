@@ -30,6 +30,17 @@ struct FanDraws {
 
 FanDraws VulkanOnMetalFanDraws();
 
+struct ImageShape {
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageType type = VK_IMAGE_TYPE_2D;
+    VkExtent3D extent{};
+    std::uint32_t levels = 1;
+    std::uint32_t layers = 1;
+    std::uint32_t texelBytes = 0;
+};
+
+bool VulkanOnMetalImageShape(VkImage image, ImageShape& shape);
+
 }
 
 #endif

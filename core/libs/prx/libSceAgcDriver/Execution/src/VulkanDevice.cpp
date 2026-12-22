@@ -5948,10 +5948,20 @@ struct MslVerifyTarget {
     VkDeviceSize staged = 0;
 };
 
+struct MslVerifyImage {
+    VkImage image = VK_NULL_HANDLE;
+    std::uint32_t level = 0;
+    VkExtent3D extent{};
+    std::uint32_t layers = 1;
+    VkDeviceSize bytes = 0;
+    VkDeviceSize staged = 0;
+};
+
 struct MslVerifyPending {
     std::uint64_t program = 0;
     std::uint64_t variant = 0;
     std::vector<MslVerifyTarget> targets;
+    std::vector<MslVerifyImage> images;
     std::shared_ptr<Graphics::Buffer> spirv;
     std::shared_ptr<Graphics::Buffer> msl;
 };
@@ -6022,7 +6032,7 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
         SkipMslVerify("image mirror");
         return false;
     }
-    MslVerifyPending pending{program, variant, {}, nullptr, nullptr};
+    MslVerifyPending pending{program, variant, {}, {}, nullptr, nullptr};
     VkDeviceSize total = 0;
     for (const auto& target : guest) {
         pending.targets.push_back({target.buffer, target.offset, target.bytes, target.guest, false, total});
@@ -6031,6 +6041,22 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     if (const auto fault = resources.FaultTarget()) {
         pending.targets.push_back({fault->buffer, fault->offset, fault->range, 0, true, total});
         total += (fault->range + 3u) & ~VkDeviceSize{3u};
+    }
+    std::set<VkImage> seen;
+    for (const auto& [image, written] : resources.StorageImages()) {
+        if (!written || !seen.insert(image).second) continue;
+        Metal::ImageShape shape;
+        if (!Metal::VulkanOnMetalSelected() || !Metal::VulkanOnMetalImageShape(image, shape)) {
+            SkipMslVerify("storage image without a known shape");
+            return false;
+        }
+        for (std::uint32_t level = 0; level < shape.levels; ++level) {
+            const VkExtent3D extent{std::max(1u, shape.extent.width >> level), std::max(1u, shape.extent.height >> level), shape.type == VK_IMAGE_TYPE_3D ? std::max(1u, shape.extent.depth >> level) : 1u};
+            const auto layers = shape.type == VK_IMAGE_TYPE_3D ? 1u : shape.layers;
+            const auto bytes = VkDeviceSize{extent.width} * extent.height * extent.depth * layers * shape.texelBytes;
+            pending.images.push_back({image, level, extent, layers, bytes, total});
+            total += (bytes + 3u) & ~VkDeviceSize{3u};
+        }
     }
     if (total == 0) {
         SkipMslVerify("no writes");
@@ -6046,16 +6072,29 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     pending.spirv = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
     pending.msl = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
     const auto copy = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+    const auto copyOut = pending.images.empty() ? nullptr : context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
+    const auto copyIn = pending.images.empty() ? nullptr : context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage");
+    const auto imageRegion = [](const MslVerifyImage& image) {
+        return VkBufferImageCopy{image.staged, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, image.level, 0, image.layers}, {0, 0, 0}, image.extent};
+    };
     const auto save = [&](VkBuffer into) {
         for (const auto& target : pending.targets) {
             const VkBufferCopy region{target.offset, target.staged, target.bytes};
             copy(commands, target.buffer, into, 1, &region);
+        }
+        for (const auto& image : pending.images) {
+            const auto region = imageRegion(image);
+            copyOut(commands, image.image, VK_IMAGE_LAYOUT_GENERAL, into, 1, &region);
         }
     };
     const auto restore = [&](VkBuffer from) {
         for (const auto& target : pending.targets) {
             const VkBufferCopy region{target.staged, target.offset, target.bytes};
             copy(commands, from, target.buffer, 1, &region);
+        }
+        for (const auto& image : pending.images) {
+            const auto region = imageRegion(image);
+            copyIn(commands, from, image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
         }
     };
     constexpr VkAccessFlags shaderAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -6143,11 +6182,31 @@ void FinishMslVerify() {
         }
         if (difference.words != 0) differences.push_back(difference);
     }
+    struct ImageDifference {
+        const MslVerifyImage* image;
+        VkDeviceSize first;
+        std::uint64_t words;
+        std::uint32_t spirv;
+        std::uint32_t msl;
+    };
+    std::vector<ImageDifference> imageDifferences;
+    for (const auto& image : pending.images) {
+        ImageDifference difference{&image, 0, 0, 0, 0};
+        const auto words = (image.bytes + 3u) / 4u;
+        for (VkDeviceSize index = 0; index < words; ++index) {
+            const auto a = word(spirv, image.staged + index * 4u);
+            const auto b = word(msl, image.staged + index * 4u);
+            if (a == b) continue;
+            if (difference.words == 0) difference = {&image, index * 4u, 0, a, b};
+            ++difference.words;
+        }
+        if (difference.words != 0) imageDifferences.push_back(difference);
+    }
     auto& counts = MslVerify();
     std::lock_guard lock(counts.mutex);
     ++counts.verified;
     counts.programs.insert(pending.program != 0 ? pending.program : pending.variant);
-    if (differences.empty()) {
+    if (differences.empty() && imageDifferences.empty()) {
         ++counts.equal;
     } else {
         ++counts.differing;
@@ -6157,6 +6216,12 @@ void FinishMslVerify() {
             ++counts.printed;
             if (difference.target->fault) std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: fault buffer differs (%llu words; first at byte 0x%llx: SPIR-V 0x%08x, MSL 0x%08x)\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.first), difference.spirv, difference.msl);
             else std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: guest 0x%llx+0x%llx differs in %llu dwords; first at 0x%llx: SPIR-V 0x%08x, MSL 0x%08x\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<unsigned long long>(difference.target->guest), static_cast<unsigned long long>(difference.target->bytes), static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.target->guest + difference.first), difference.spirv, difference.msl);
+        }
+        for (const auto& difference : imageDifferences) {
+            if (counts.printed >= 20) break;
+            ++counts.printed;
+            const auto& image = *difference.image;
+            std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: storage image %p level %u (%ux%ux%u, %u layers) differs in %llu dwords; first at byte 0x%llx: SPIR-V 0x%08x, MSL 0x%08x\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<void*>(image.image), image.level, image.extent.width, image.extent.height, image.extent.depth, image.layers, static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.first), difference.spirv, difference.msl);
         }
     }
     ReportMslVerify(counts);

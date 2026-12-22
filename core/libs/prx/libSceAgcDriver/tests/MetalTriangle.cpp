@@ -333,7 +333,6 @@ std::string DriverOnMetal() {
         AgcDriver::Metal::MetalDevice metal;
         reference = DrawOnMetal(metal, Programs{}, IndexedDraw());
     }
-    setenv("ANYPS5_GPU_BACKEND", "metal", 1);
     std::string reached;
     try {
         AgcDriver::VulkanDevice device;
@@ -351,7 +350,6 @@ std::string DriverOnMetal() {
     } catch (const AgcDriver::Metal::MetalUnsupported& error) {
         reached += std::string(reached.empty() ? "the driver's device constructor stopped: " : "; then stopped: ") + error.what();
     }
-    unsetenv("ANYPS5_GPU_BACKEND");
     return reached;
 }
 

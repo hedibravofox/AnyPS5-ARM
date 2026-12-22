@@ -1,23 +1,21 @@
 #!/bin/sh
 # Builds AnyPS5.app, the PS5-style launcher that finds game dumps, unlocks (converts) them and starts them.
 #
-#     tools/macos/build_launcher_app.sh <build dir> <Vulkan SDK macOS dir> <output dir>
+#     tools/macos/build_launcher_app.sh <build dir> <output dir>
 #
-# The build dir is a finished `ninja all libs` build (relinker and prx libraries); the Vulkan SDK
-# provides the loader and MoltenVK that every unlocked title carries. MoltenVK is patched here
-# (tools/macos/moltenvk_patches.py), so the launcher needs neither Python nor the developer tools.
+# The build dir is a finished `ninja all libs` build (relinker and prx libraries), which every
+# unlocked title carries; the launcher needs neither Python nor the developer tools.
 set -eu
 . "$(dirname "$0")/toolkit_layout.sh"
 
-if [ $# -ne 3 ]; then
-    echo "usage: $0 <build dir> <Vulkan SDK macOS dir> <output dir>" >&2
+if [ $# -ne 2 ]; then
+    echo "usage: $0 <build dir> <output dir>" >&2
     exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 build="$(cd "$1" && pwd)"
-vulkan="$(cd "$2" && pwd)"
-mkdir -p "$3"
-output="$(cd "$3" && pwd)"
+mkdir -p "$2"
+output="$(cd "$2" && pwd)"
 source="$root/tools/macos/launcher"
 app="$output/AnyPS5.app"
 version="$(toolkit_release_version "$root")"
@@ -51,9 +49,8 @@ done
 otool -l "$app/Contents/MacOS/AnyPS5" | grep -q "@executable_path/../Frameworks" ||
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$app/Contents/MacOS/AnyPS5"
 webrtc_license="$(find "$source/.build/artifacts" -path '*WebRTC.xcframework/LICENSE' | head -n 1)"
-make_toolkit "$root" "$build" "$vulkan" "$toolkit" "$version"
+make_toolkit "$root" "$build" "$toolkit" "$version"
 cp "$root/LICENSE" "$app/Contents/Resources/licenses/AnyPS5-LICENSE.txt"
-cp "$vulkan/../Licenses/LICENSE.txt" "$app/Contents/Resources/licenses/VulkanSDK-LICENSE.txt"
 [ -z "$webrtc_license" ] || cp "$webrtc_license" "$app/Contents/Resources/licenses/WebRTC-LICENSE.txt"
 livekit_license="$source/.build/checkouts/client-sdk-swift/LICENSE"
 [ ! -f "$livekit_license" ] || cp "$livekit_license" "$app/Contents/Resources/licenses/LiveKit-LICENSE.txt"

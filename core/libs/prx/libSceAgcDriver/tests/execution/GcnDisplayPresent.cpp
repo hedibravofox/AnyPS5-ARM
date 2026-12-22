@@ -175,7 +175,7 @@ void CheckScreenshot(const std::filesystem::path& path, const std::vector<std::b
 
 bool MetalBackend() {
 #ifdef __APPLE__
-    return AgcDriver::Metal::VulkanOnMetalSelected();
+    return true;
 #else
     return false;
 #endif

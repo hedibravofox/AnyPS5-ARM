@@ -1,3 +1,4 @@
+#include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libSceLibcInternal/include/MathInternals.hpp"
 
 #include <bit>
@@ -5,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -31,14 +33,14 @@ struct ExtendedCase {
     std::uint16_t expectedExponent;
 };
 
-long double Extended(std::uint64_t mantissa, std::uint16_t exponent) {
-    long double value = 0;
+X87LongDouble Extended(std::uint64_t mantissa, std::uint16_t exponent) {
+    X87LongDouble value = 0;
     std::memcpy(&value, &mantissa, sizeof(mantissa));
     std::memcpy(reinterpret_cast<unsigned char*>(&value) + sizeof(mantissa), &exponent, sizeof(exponent));
     return value;
 }
 
-bool SameExtended(long double value, std::uint64_t mantissa, std::uint16_t exponent) {
+bool SameExtended(X87LongDouble value, std::uint64_t mantissa, std::uint16_t exponent) {
     std::uint64_t actualMantissa = 0;
     std::uint16_t actualExponent = 0;
     std::memcpy(&actualMantissa, &value, sizeof(actualMantissa));
@@ -95,23 +97,21 @@ void TestExtended() {
 
 template <typename Call>
 auto AtMxcsrRounding(std::uint32_t rounding, Call call) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %0" : "=m"(saved));
+    const std::uint32_t saved = GuestCpu::Mxcsr();
     const std::uint32_t control = (saved & ~0x6000u) | (rounding << 13);
-    asm volatile("ldmxcsr %0" : : "m"(control));
+    GuestCpu::SetMxcsr(control);
     const auto result = call();
-    asm volatile("ldmxcsr %0" : : "m"(saved));
+    GuestCpu::SetMxcsr(saved);
     return result;
 }
 
 template <typename Call>
-long double AtX87Control(std::uint16_t precision, std::uint16_t rounding, Call call) {
-    std::uint16_t saved = 0;
-    asm volatile("fnstcw %0" : "=m"(saved));
+X87LongDouble AtX87Control(std::uint16_t precision, std::uint16_t rounding, Call call) {
+    const std::uint16_t saved = GuestCpu::X87Control();
     const std::uint16_t control = static_cast<std::uint16_t>((saved & ~0x0f00) | precision | (rounding << 10));
-    asm volatile("fldcw %0" : : "m"(control));
-    const long double result = call();
-    asm volatile("fldcw %0" : : "m"(saved));
+    GuestCpu::SetX87Control(control);
+    const X87LongDouble result = call();
+    GuestCpu::SetX87Control(saved);
     return result;
 }
 
@@ -150,8 +150,8 @@ void TestRoundingAndPrecision() {
         Require(std::bit_cast<std::uint32_t>(result) == mode.item.expected, "_FLogpoly result bits in a directed rounding mode");
     }
     for (const auto& mode : ExtendedModes) {
-        const long double input = Extended(mode.item.inputMantissa, mode.item.inputExponent);
-        const long double result = AtX87Control(mode.precision, mode.rounding, [&] { return _LLogpoly_nid_postfix(input); });
+        const X87LongDouble input = Extended(mode.item.inputMantissa, mode.item.inputExponent);
+        const X87LongDouble result = AtX87Control(mode.precision, mode.rounding, [&] { return _LLogpoly_nid_postfix(input); });
         Require(SameExtended(result, mode.item.expectedMantissa, mode.item.expectedExponent), "_LLogpoly result bits under an x87 control word");
     }
 }

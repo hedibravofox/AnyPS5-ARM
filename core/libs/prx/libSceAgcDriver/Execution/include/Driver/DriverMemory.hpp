@@ -8,7 +8,7 @@
 namespace AgcDriver::DriverDetail {
 
 constexpr std::uint64_t Ps5DriverMemoryBase = 0xfe0000000ull;
-constexpr std::uint64_t MacOsDriverMemoryBase = 0xee0000000ull;
+constexpr std::uint64_t MacOsDriverMemoryBase = 0x10ee0000000ull;
 constexpr std::uint64_t DriverMemorySpan = 2u << 20u;
 
 bool DriverMemoryMapped();

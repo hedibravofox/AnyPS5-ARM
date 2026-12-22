@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <utility>
 
 inline bool MakeBufferThroughProcs(PFN_vkGetDeviceProcAddr proc, VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, std::uint32_t hostVisibleTypes, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
     const auto function = [&]<typename TFunction>(const char* name) { return reinterpret_cast<TFunction>(proc(device, name)); };
@@ -69,10 +70,36 @@ inline void RegisterMockBufferDevice(VkDevice device, PFN_vkGetDeviceProcAddr pr
     devices.procs[device] = {proc, hostVisibleTypes};
 }
 
+struct NativeBufferRoute {
+    PFN_vkGetDeviceProcAddr proc = nullptr;
+    std::uint32_t hostVisibleTypes = 0;
+};
+
+inline NativeBufferRoute& RoutedNativeBuffers() {
+    static NativeBufferRoute route;
+    return route;
+}
+
+struct MockNativeBufferScope {
+    MockNativeBufferScope(PFN_vkGetDeviceProcAddr proc, std::uint32_t hostVisibleTypes) : previous(std::exchange(RoutedNativeBuffers(), {proc, hostVisibleTypes})) {}
+    ~MockNativeBufferScope() { RoutedNativeBuffers() = previous; }
+    MockNativeBufferScope(const MockNativeBufferScope&) = delete;
+    MockNativeBufferScope& operator=(const MockNativeBufferScope&) = delete;
+    NativeBufferRoute previous;
+};
+
+inline bool NativeBufferRouted(VkDevice device, MockBufferDevice& mock) {
+    const auto route = RoutedNativeBuffers();
+    if (route.proc == nullptr || reinterpret_cast<std::uintptr_t>(device) < (std::uintptr_t{1} << 32u)) return false;
+    mock = {route.proc, route.hostVisibleTypes};
+    return true;
+}
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
 const AgcDriver::Metal::TestHooks* MockBufferHooks() {
     static const AgcDriver::Metal::TestHooks hooks{nullptr, +[](VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
         MockBufferDevice mock{reinterpret_cast<std::uintptr_t>(device) < (std::uintptr_t{1} << 32u) ? Proc : nullptr, HostVisibleTypes};
+        if (NativeBufferRouted(device, mock)) return MakeBufferThroughProcs(mock.proc, device, memoryBytes, bufferBytes, usage, memoryType, mock.hostVisibleTypes, made, result);
         {
             auto& devices = RegisteredMockBufferDevices();
             std::lock_guard lock(devices.mutex);

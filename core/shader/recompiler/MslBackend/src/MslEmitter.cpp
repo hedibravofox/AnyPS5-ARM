@@ -2796,7 +2796,6 @@ private:
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
         if (info.multisampled != 0u) throw MslNotYet("multisampled image read");
-        if (image.table == NoTable && !memory.imageHasMip && memory.imageDimension == image.dimension && ResourceMaterializer::StorageReadImage(program.Info(), memory.resource) != NoTable) throw MslNotYet("image read through a storage alias");
         const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
         std::string lod = "0u";
         if (memory.imageHasMip) {
@@ -2824,13 +2823,77 @@ private:
         }
         const auto name = Name(instruction);
         const auto texel = name + "_texel";
+        const auto& shaderInfo = program.Info();
+        std::uint32_t aliasImage = NoTable;
+        std::vector<std::uint32_t> aliasModes;
+        if (image.table == NoTable && !memory.imageHasMip && memory.imageDimension == image.dimension && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageImageReadWithoutFormat)) != target.supportedCapabilities.end()) {
+            aliasImage = ResourceMaterializer::StorageReadImage(shaderInfo, memory.resource);
+            if (aliasImage != NoTable && aliasImage < shaderInfo.runtimeImageModes.size()) {
+                const auto& aliasRuntime = shaderInfo.runtimeImageModes[aliasImage];
+                for (std::uint32_t index = 0u; index < aliasRuntime.size(); ++index) {
+                    if (ResourceMaterializer::StorageReadCandidate(aliasRuntime[index], image)) aliasModes.push_back(index);
+                }
+            }
+        }
         Line("if (" + condition + ") {");
         ++indent;
-        Line("const " + VectorTypeOf(image.numericClass) + " " + texel + " = " + read + ";");
+        Line(std::string(aliasModes.empty() ? "const " : "") + VectorTypeOf(image.numericClass) + " " + texel + " = " + read + ";");
+        if (!aliasModes.empty()) {
+            const auto selector = PipelineSpecialization::StorageReadBase + memory.resource;
+            dispatchSpecs.emplace(selector, 0u);
+            const auto& aliasRuntime = shaderInfo.runtimeImageModes[aliasImage];
+            for (const auto mode : aliasModes) {
+                Line("if (" + Spec(selector) + " == " + Hex(mode + 1u) + ") {");
+                ++indent;
+                StorageAliasTexel(aliasRuntime[mode], aliasImage, image.numericClass, texel, name + "_alias" + Decimal(mode), coordinate);
+                --indent;
+                Line("}");
+            }
+        }
         const auto loaded = memory.dataBits == 16u ? D16Texel(memory, image, texel) : LoadedTexel(memory, image, texel);
         Line(name + " = " + loaded + ";");
         --indent;
         Line("}");
+    }
+
+    template <typename Coordinate>
+    void StorageAliasTexel(const ImageResource& mode, std::uint32_t resource, IrTextureNumericClass numericClass, const std::string& texel, const std::string& name, Coordinate coordinate) {
+        const auto texture = Texture(mode, resource);
+        std::string read;
+        switch (mode.dimension) {
+        case RdnaImageDimension::Dim1D: read = texture + ".read(uint2(" + coordinate(0u) + ", 0u))"; break;
+        case RdnaImageDimension::Dim1DArray: read = texture + ".read(uint2(" + coordinate(0u) + ", 0u), " + coordinate(1u) + ")"; break;
+        case RdnaImageDimension::Dim2D: read = texture + ".read(uint2(" + coordinate(0u) + ", " + coordinate(1u) + "))"; break;
+        case RdnaImageDimension::Dim2DArray: read = texture + ".read(uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + coordinate(2u) + ")"; break;
+        case RdnaImageDimension::Dim3D: read = texture + ".read(uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "))"; break;
+        default: throw std::runtime_error("MSL emitter: a storage alias read has no plain dimension");
+        }
+        if (mode.conversionFormat == IrBufferFormat::Invalid || GetImageFormatInfo(mode.conversionFormat).packedBitfield) {
+            if (mode.numericClass != numericClass) throw std::runtime_error("MSL emitter: a raw storage alias read changes the numeric class");
+            Line(texel + " = " + read + ";");
+            return;
+        }
+        if (mode.numericClass != IrTextureNumericClass::Uint) throw std::runtime_error("MSL emitter: a converted storage alias is not uint");
+        const auto format = GetFormatInfo(mode.conversionFormat);
+        const bool sint = numericClass == IrTextureNumericClass::Sint;
+        if (!sint && numericClass != IrTextureNumericClass::Float) throw std::runtime_error("MSL emitter: a converted storage alias read is neither sint nor float");
+        Line("const uint4 " + name + " = " + read + ";");
+        static constexpr const char* channels = "xyzw";
+        std::string components[4];
+        for (std::uint32_t component = 0u; component < 4u; ++component) {
+            if (component >= format.componentCount) {
+                components[component] = sint ? (component == 3u ? "1" : "0") : (component == 3u ? "1.0f" : "0.0f");
+                continue;
+            }
+            const auto word = name + "." + channels[component];
+            if (sint) {
+                const auto bits = format.componentBits[component];
+                components[component] = bits >= 32u ? "as_type<int>(" + word + ")" : "((as_type<int>(" + word + ") << " + Decimal(32u - bits) + ") >> " + Decimal(32u - bits) + ")";
+                continue;
+            }
+            components[component] = "((" + word + " & 0x7c00u) == 0x7c00u ? as_type<float>(((" + word + " & 0x8000u) << 16u) | 0x7f800000u | ((" + word + " & 0x3ffu) << 13u)) : float(as_type<half>(ushort(" + word + "))))";
+        }
+        Line(texel + " = " + VectorTypeOf(numericClass) + "(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ");");
     }
 
     static std::string VectorTypeOf(IrTextureNumericClass numericClass) {

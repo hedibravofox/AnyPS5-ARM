@@ -1,4 +1,5 @@
 #include "prx/libkernel/include/Api.hpp"
+#include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libkernel/Pthread/include/ThreadLifecycle.hpp"
 #include "prx/libkernel/Pthread/include/Pthread.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
@@ -14,7 +15,7 @@ struct WorkerTlsHook {
     ~WorkerTlsHook() {
         if (!active) return;
         std::uint32_t mxcsr = 0;
-        asm volatile("stmxcsr %0" : "=m"(mxcsr));
+        mxcsr = GuestCpu::Mxcsr();
         workerMxcsrAfterReturn.store(mxcsr, std::memory_order_relaxed);
     }
 };
@@ -23,7 +24,7 @@ static WorkerTlsHook& workerTlsHook() { return HostThreadLocal<WorkerTlsHook, Wo
 
 static void APS5_VABI WorkerThreadDtor() {
     std::uint32_t mxcsr = 0;
-    asm volatile("stmxcsr %0" : "=m"(mxcsr));
+    mxcsr = GuestCpu::Mxcsr();
     workerMxcsrInDtor.store(mxcsr, std::memory_order_relaxed);
 }
 struct ThreadContext {
@@ -46,7 +47,7 @@ static void* APS5_VABI CheckThread(void* arg) {
     auto& context = *static_cast<ThreadContext*>(arg);
     if (!context.thread) throw std::runtime_error("Thread handle was not published");
     std::uint32_t threadMxcsr = 0;
-    asm volatile("stmxcsr %0" : "=m"(threadMxcsr));
+    threadMxcsr = GuestCpu::Mxcsr();
     if ((threadMxcsr & 0x9fc0) != 0x9fc0) throw std::runtime_error("Guest thread MXCSR does not have FTZ and DAZ bits set");
     workerTlsHook().active = true;
     context.incomingHostMxcsr = context.thread->hostMxcsr;
@@ -64,7 +65,7 @@ static void* APS5_VABI CheckThread(void* arg) {
 
 int main() {
     std::uint32_t hostMxcsrBefore = 0;
-    asm volatile("stmxcsr %0" : "=m"(hostMxcsrBefore));
+    hostMxcsrBefore = GuestCpu::Mxcsr();
     sceKernelSetThreadDtors(WorkerThreadDtor);
     for (int iteration = 0; iteration < 10000; ++iteration) {
         ThreadContext context;
@@ -91,7 +92,7 @@ int main() {
     }
     {
         const std::uint32_t guestMxcsr = 0x9fc0;
-        asm volatile("ldmxcsr %0" : : "m"(guestMxcsr));
+        GuestCpu::SetMxcsr(guestMxcsr);
         ThreadContext context;
         context.stackSize = 1u << 20;
         if (scePthreadCreate(&context.thread, nullptr, CheckThread, &context, nullptr) != 0)
@@ -99,7 +100,7 @@ int main() {
         context.checked.get_future().get();
         void* result = nullptr;
         if (scePthreadJoin(context.thread, &result) != 0) throw std::runtime_error("Thread join failed");
-        asm volatile("ldmxcsr %0" : : "m"(hostMxcsrBefore));
+        GuestCpu::SetMxcsr(hostMxcsrBefore);
 #if !defined(__APPLE__)
         if (context.incomingHostMxcsr != guestMxcsr)
             throw std::runtime_error("Worker incoming MXCSR did not match creator MXCSR on POSIX");
@@ -109,7 +110,7 @@ int main() {
     }
     {
         const std::uint32_t guestMxcsr = 0x9fc0;
-        asm volatile("ldmxcsr %0" : : "m"(guestMxcsr));
+        GuestCpu::SetMxcsr(guestMxcsr);
         ThreadContext context;
         context.stackSize = 1u << 20;
         context.exitExplicitly = true;
@@ -118,7 +119,7 @@ int main() {
         context.checked.get_future().get();
         void* result = nullptr;
         if (scePthreadJoin(context.thread, &result) != 0) throw std::runtime_error("Thread join failed");
-        asm volatile("ldmxcsr %0" : : "m"(hostMxcsrBefore));
+        GuestCpu::SetMxcsr(hostMxcsrBefore);
 #if !defined(__APPLE__)
         if (context.incomingHostMxcsr != guestMxcsr)
             throw std::runtime_error("Worker incoming MXCSR did not match creator MXCSR on POSIX");
@@ -127,14 +128,14 @@ int main() {
             throw std::runtime_error("Worker host MXCSR was not preserved from captured incoming state upon explicit exit");
     }
     std::uint32_t hostMxcsrAfter = 0;
-    asm volatile("stmxcsr %0" : "=m"(hostMxcsrAfter));
+    hostMxcsrAfter = GuestCpu::Mxcsr();
     if (hostMxcsrAfter != hostMxcsrBefore)
         throw std::runtime_error("Host MXCSR was modified by guest execution");
     std::atomic<bool> adoptedCompleted{false};
     std::thread nativeWorker([&] {
         workerTlsHook().active = true;
         const std::uint32_t adoptedMxcsr = 0x1fc0;
-        asm volatile("ldmxcsr %0" : : "m"(adoptedMxcsr));
+        GuestCpu::SetMxcsr(adoptedMxcsr);
         Pthread adoptedSelf = scePthreadSelf();
         if (!adoptedSelf) throw std::runtime_error("Thread adoption failed");
         adoptedCompleted.store(true);

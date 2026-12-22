@@ -1,4 +1,4 @@
-if(BUILD_TESTING)
+if(BUILD_TESTING AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
     add_test_executable(guest_siginfo_fault_tests ${LIBS_INCLUDE_DIR}/tests/GuestSiginfoFault.cpp)
     target_include_directories(guest_siginfo_fault_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_siginfo_fault_tests PRIVATE libkernel libc)

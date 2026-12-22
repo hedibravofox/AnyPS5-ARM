@@ -177,8 +177,9 @@ String CookieRequestHeaderFieldValue(const LegacyCookieJar* cookieJar, const Leg
     const LegacySameSiteInfo sameSiteInfo = SameSiteInfoOf(request);
     const LegacyOptionalIdentifier frame{};
     const LegacyOptionalIdentifier page{};
-    LegacyCookieRequestHeaderFieldValue result = cookieJar->vptr->cookieRequestHeaderFieldValue(
-        cookieJar, &request.firstPartyForCookies, &sameSiteInfo, &request.url, &frame, &page, _ZNK3WTF3URL10protocolIsEPKc(&request.url, "https"));
+    LegacyCookieRequestHeaderFieldValue result{};
+    cookieJar->vptr->cookieRequestHeaderFieldValue(
+        &result, cookieJar, &request.firstPartyForCookies, &sameSiteInfo, &request.url, &frame, &page, _ZNK3WTF3URL10protocolIsEPKc(&request.url, "https"));
     return std::move(result.value);
 }
 

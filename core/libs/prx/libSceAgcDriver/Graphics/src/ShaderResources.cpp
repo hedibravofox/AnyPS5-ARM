@@ -8437,6 +8437,44 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
     return result;
 }
 
+namespace {
+
+Metal::ArgumentSlices ArgumentSliceMode() {
+#ifdef __APPLE__
+    return Metal::ArgumentSliceMode();
+#else
+    return Metal::ArgumentSlices::Off;
+#endif
+}
+
+Metal::ArgumentSlice CopyArgumentSlice(VkDevice device, VkDescriptorSetLayout layout, VkDescriptorSet source, std::uint32_t variableCount) {
+#ifdef __APPLE__
+    return Metal::CopyArguments(device, layout, source, variableCount);
+#else
+    throw std::logic_error("argument slices exist only on the Metal backend");
+#endif
+}
+
+void WriteArgumentSlice(Metal::ArgumentSlice& slice, const VkWriteDescriptorSet& write) {
+#ifdef __APPLE__
+    Metal::WriteArguments(slice, write);
+#else
+    throw std::logic_error("argument slices exist only on the Metal backend");
+#endif
+}
+
+void VerifyArgumentSlice(const Metal::ArgumentSlice& slice, VkDescriptorSet set) {
+#ifdef __APPLE__
+    if (!slice && set == VK_NULL_HANDLE) return;
+    const auto difference = slice ? Metal::ArgumentDifference(slice, set) : std::string("the slice path made no slice");
+    if (difference.empty()) return;
+    static std::atomic<std::uint32_t> reported{0};
+    if (reported.fetch_add(1, std::memory_order_relaxed) < 32) std::fprintf(stderr, "[metal] argument slice differs from the descriptor set it replaces: %s\n", difference.c_str());
+#endif
+}
+
+}
+
 std::size_t ShaderResources::writeDrawSets(DrawBindings& result, const BdaResources* faultRecord, std::array<double, 2>* timings) const {
     const auto started = timings != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     Require(context.descriptorCache != nullptr, "draw snapshots require a descriptor cache");
@@ -8468,12 +8506,15 @@ std::size_t ShaderResources::writeDrawSets(DrawBindings& result, const BdaResour
         if (!result.cache->TakeRewritten(setLayout, variable, slot)) slot = result.cache->Allocate(setLayout, sizesOf(set), updateAfterBind, variable);
         Require(slot.set != VK_NULL_HANDLE, "draw snapshot descriptor allocation failed");
     };
+    const auto sliceMode = ArgumentSliceMode();
+    const bool sliced = sliceMode != Metal::ArgumentSlices::Off;
+    const bool oldSets = sliceMode != Metal::ArgumentSlices::On;
     if (described[0] || splitSets) {
-        take(_layout, 0, result.allocation);
+        if (oldSets) take(_layout, 0, result.allocation);
         result.layout = _layout;
     }
     if (described[1] || splitSets) {
-        take(fragment.layout, 1, result.fragmentAllocation);
+        if (oldSets) take(fragment.layout, 1, result.fragmentAllocation);
         result.fragmentLayout = fragment.layout;
     }
     const auto allocated = timings != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -8490,6 +8531,52 @@ std::size_t ShaderResources::writeDrawSets(DrawBindings& result, const BdaResour
     auto& snapshotIndices = ShaderRecompiler::ThreadOwned(indicesSlot);
     snapshotIndices.assign(allocations.size(), result.snapshots.size());
     for (std::size_t index = 0; index < result.snapshots.size(); ++index) snapshotIndices[result.snapshots[index].allocation] = index;
+    std::size_t sliceWrites = 0;
+    if (sliced) {
+        const auto sliceOf = [&](VkDescriptorSet set) -> Metal::ArgumentSlice& { return result.slices[set == _set ? 0 : 1]; };
+        const auto writeOne = [&](const VkWriteDescriptorSet& write, std::uint32_t element, const VkDescriptorBufferInfo& info) {
+            auto one = write;
+            one.dstArrayElement = write.dstArrayElement + element;
+            one.descriptorCount = 1;
+            one.pBufferInfo = &info;
+            one.pImageInfo = nullptr;
+            WriteArgumentSlice(sliceOf(write.dstSet), one);
+            ++sliceWrites;
+        };
+        if (described[0] || splitSets) result.slices[0] = CopyArgumentSlice(context.device, _layout, _set, variableOf(0).value_or(0));
+        if (described[1] || splitSets) result.slices[1] = CopyArgumentSlice(context.device, fragment.layout, fragment.set, variableOf(1).value_or(0));
+        if (rebound) {
+            for (const auto& write : descriptorWrites) {
+                if (write.pImageInfo == nullptr) continue;
+                WriteArgumentSlice(sliceOf(write.dstSet), write);
+                ++sliceWrites;
+            }
+        }
+        if (faultRecord != nullptr) {
+            for (const auto& fault : faultDescriptors) writeOne(descriptorWrites[fault.write], fault.element - descriptorWrites[fault.write].dstArrayElement, faultRecord->Fault());
+        }
+        auto nextSliceWrite = descriptorWrites.begin();
+        for (const auto& binding : bindings) {
+            const auto original = setOf(binding) == 0 ? _set : fragment.set;
+            while (nextSliceWrite != descriptorWrites.end() && nextSliceWrite->dstBinding == binding.layout.binding && nextSliceWrite->dstSet == original) {
+                const auto& write = *nextSliceWrite++;
+                for (std::size_t element = 0; element < binding.allocations.size(); ++element) {
+                    const auto snapshotIndex = snapshotIndices[binding.allocations[element]];
+                    if (snapshotIndex == result.snapshots.size()) continue;
+                    const auto& snapshot = result.snapshots[snapshotIndex];
+                    writeOne(write, static_cast<std::uint32_t>(element), wholeDwordRange({snapshot.buffer != nullptr ? snapshot.buffer->Handle() : snapshot.handle, snapshot.offset, snapshot.bytes}));
+                }
+            }
+        }
+        Require(nextSliceWrite == descriptorWrites.end(), "draw snapshot writes disagree with their descriptor bindings");
+        if (!oldSets) {
+            if (timings != nullptr) {
+                (*timings)[0] = std::chrono::duration<double, std::micro>(allocated - started).count();
+                (*timings)[1] = MicrosSince(allocated);
+            }
+            return sliceWrites;
+        }
+    }
     auto nextWrite = writes.begin();
     for (const auto& binding : bindings) {
         const auto original = setOf(binding) == 0 ? _set : fragment.set;
@@ -8509,6 +8596,11 @@ std::size_t ShaderResources::writeDrawSets(DrawBindings& result, const BdaResour
     }
     Require(nextWrite == writes.end(), "draw snapshot writes disagree with their descriptor bindings");
     context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    if (sliced) {
+        VerifyArgumentSlice(result.slices[0], result.allocation.set);
+        VerifyArgumentSlice(result.slices[1], result.fragmentAllocation.set);
+        result.slices = {};
+    }
     if (timings != nullptr) {
         (*timings)[0] = std::chrono::duration<double, std::micro>(allocated - started).count();
         (*timings)[1] = MicrosSince(allocated);
@@ -8545,10 +8637,21 @@ void ShaderResources::BindDrawUse(VkCommandBuffer commands, VkPipelineLayout lay
         return;
     }
     requireGuestBuffers();
-    const auto set = use->bindings->allocation.set;
-    const auto fragmentSet = use->bindings->fragmentAllocation.set;
-    if (set != VK_NULL_HANDLE) context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-    if (fragmentSet != VK_NULL_HANDLE) context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet, 1, &fragmentSet, 0, nullptr);
+    BindDrawBindings(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, *use->bindings);
+}
+
+void ShaderResources::BindDrawBindings(VkCommandBuffer commands, VkPipelineBindPoint bindPoint, VkPipelineLayout layout, const DrawBindings& bindings) const {
+    const std::array<std::uint32_t, 2> indices{0, ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet};
+    const std::array<VkDescriptorSet, 2> sets{bindings.allocation.set, bindings.fragmentAllocation.set};
+    for (std::size_t index = 0; index < indices.size(); ++index) {
+#ifdef __APPLE__
+        if (bindings.slices[index]) {
+            Metal::BindArguments(commands, bindPoint, indices[index], bindings.slices[index]);
+            continue;
+        }
+#endif
+        if (sets[index] != VK_NULL_HANDLE) context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, indices[index], 1, &sets[index], 0, nullptr);
+    }
 }
 
 void ShaderResources::prepareFaultSlot() const {

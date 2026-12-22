@@ -6085,8 +6085,9 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     std::set<VkImage> seen;
     for (const auto& [image, written] : resources.StorageImages()) {
         if (!written || !seen.insert(image).second) continue;
+#ifdef __APPLE__
         Metal::ImageShape shape;
-        if (!Metal::VulkanOnMetalSelected() || !Metal::VulkanOnMetalImageShape(image, shape)) {
+        if (!Metal::VulkanOnMetalImageShape(image, shape)) {
             SkipMslVerify("storage image without a known shape");
             return false;
         }
@@ -6097,6 +6098,10 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
             pending.images.push_back({image, level, extent, layers, bytes, total});
             total += (bytes + 3u) & ~VkDeviceSize{3u};
         }
+#else
+        SkipMslVerify("storage image without a known shape");
+        return false;
+#endif
     }
     if (total == 0) {
         SkipMslVerify("no writes");

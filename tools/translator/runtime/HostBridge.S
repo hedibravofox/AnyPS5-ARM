@@ -109,6 +109,91 @@ _aps5_host_bridge_stack:
     ret
     .cfi_endproc
 
+    .p2align 2
+    .globl _aps5_host_bridge_result
+_aps5_host_bridge_result:
+    .cfi_startproc
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    .cfi_def_cfa w29, 32
+    .cfi_offset w30, -24
+    .cfi_offset w29, -32
+    stp x19, x20, [sp, #16]
+    .cfi_offset w20, -8
+    .cfi_offset w19, -16
+    mov x19, x0
+    mov x16, x1
+    add x9, x19, #160
+    ldr q0, [x9, #0]
+    ldr q1, [x9, #32]
+    ldr q2, [x9, #64]
+    ldr q3, [x9, #96]
+    ldr q4, [x9, #128]
+    ldr q5, [x9, #160]
+    ldr q6, [x9, #192]
+    ldr q7, [x9, #224]
+    ldr x10, [x19, #32]
+    ldr x5, [x10, #8]
+    ldr x6, [x10, #16]
+    ldr x7, [x10, #24]
+    ldr x20, [x19, #56]
+    mov x8, x20
+    ldr x0, [x19, #48]
+    ldr x1, [x19, #16]
+    ldr x2, [x19, #8]
+    ldr x3, [x19, #64]
+    ldr x4, [x19, #72]
+    blr x16
+    str x20, [x19, #0]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+    .cfi_endproc
+
+    .p2align 2
+    .globl _aps5_host_call_frame
+_aps5_host_call_frame:
+    .cfi_startproc
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    .cfi_def_cfa w29, 32
+    .cfi_offset w30, -24
+    .cfi_offset w29, -32
+    stp x19, x20, [sp, #16]
+    .cfi_offset w20, -8
+    .cfi_offset w19, -16
+    mov x19, x0
+    mov x16, x1
+    ldr x9, [x19, #208]
+    sub sp, sp, x9
+    add x10, x19, #224
+    mov x11, sp
+1:
+    cbz x9, 2f
+    ldr x12, [x10], #8
+    str x12, [x11], #8
+    sub x9, x9, #8
+    b 1b
+2:
+    ldp q0, q1, [x19, #80]
+    ldp q2, q3, [x19, #112]
+    ldp q4, q5, [x19, #144]
+    ldp q6, q7, [x19, #176]
+    ldp x0, x1, [x19, #0]
+    ldp x2, x3, [x19, #16]
+    ldp x4, x5, [x19, #32]
+    ldp x6, x7, [x19, #48]
+    ldr x8, [x19, #64]
+    blr x16
+    stp x0, x1, [x19, #0]
+    stp q0, q1, [x19, #80]
+    stp q2, q3, [x19, #112]
+    mov sp, x29
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+    .cfi_endproc
+
 // aps5_enter: a host (AAPCS64) call of a guest function, reached through the fault redirect with the
 // translated function in x16. Saves x0-x7 and q0-q7, runs aps5_enter_guest(frame, x16) and returns
 // its x0/x1 and q0/q1 to the host caller, whose return address is still in x30.

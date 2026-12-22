@@ -3648,6 +3648,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     static bool BufferAtomicOpcode(IrOpcode opcode) {
         switch (opcode) {
+        case IrOpcode::BufferAtomicCmpSwap32:
         case IrOpcode::BufferAtomicSwap32:
         case IrOpcode::BufferAtomicIAdd32:
         case IrOpcode::BufferAtomicISub32:
@@ -3756,6 +3757,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     bool WritesGuestMemory(IrOpcode opcode) const {
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
+        case IrOpcode::BufferAtomicCmpSwap32:
         case IrOpcode::BufferAtomicSwap32:
         case IrOpcode::BufferAtomicIAdd32:
         case IrOpcode::BufferAtomicISub32:
@@ -4379,6 +4381,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         std::string operation;
         switch (instruction.Opcode()) {
         case IrOpcode::BufferAtomicSwap32: operation = "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::BufferAtomicCmpSwap32: operation = "aps5_cas(" + pointer + ", " + value + ", " + Arg(instruction, instruction.ArgumentCount() - 3u) + ")"; break;
         case IrOpcode::BufferAtomicIAdd32: operation = "atomic_fetch_add_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
         case IrOpcode::BufferAtomicISub32: operation = "atomic_fetch_sub_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
         case IrOpcode::BufferAtomicUMin32: operation = "atomic_fetch_min_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
@@ -4714,7 +4717,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicOr32:
         case IrOpcode::BufferAtomicXor32:
         case IrOpcode::BufferAtomicFMin32:
-        case IrOpcode::BufferAtomicFMax32: return BufferAtomic(instruction);
+        case IrOpcode::BufferAtomicFMax32:
+        case IrOpcode::BufferAtomicCmpSwap32: return BufferAtomic(instruction);
         case IrOpcode::StoreBufferU32x2: return BufferStore(instruction, 2u);
         case IrOpcode::StoreBufferU32x3: return BufferStore(instruction, 3u);
         case IrOpcode::StoreBufferU32x4: return BufferStore(instruction, 4u);

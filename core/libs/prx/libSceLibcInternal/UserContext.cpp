@@ -8,10 +8,6 @@
 #include "prx/libc/include/Shutdown.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libkernel/System/include/UserContext.hpp"
-#include <cstdarg>
-#if defined(__aarch64__)
-#include <dlfcn.h>
-#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -33,40 +29,6 @@ constexpr std::uint64_t FloatingPointFormatNone = 0x10000;
 constexpr std::uint64_t FloatingPointOwnedNone = 0x20000;
 constexpr int GuestEfault = 14;
 constexpr int GuestEinval = 22;
-
-#if defined(__aarch64__)
-class GuestIntegerArguments {
-public:
-    explicit GuestIntegerArguments(unsigned named) {
-        using Start = int (*)(List*, void*, unsigned, unsigned);
-        static const auto start = reinterpret_cast<Start>(dlsym(RTLD_DEFAULT, "aps5_guest_va_start"));
-        if (start == nullptr || start(&list, area, named, 0) != 0) NotImplemented_nid_no_patch("makecontext: a caller that is not translated guest code");
-    }
-
-    std::uint64_t Next() {
-        std::uint64_t value = 0;
-        if (list.gpOffset < GeneralRegisterBytes) {
-            std::memcpy(&value, static_cast<const std::uint8_t*>(list.registerSaveArea) + list.gpOffset, sizeof(value));
-            list.gpOffset += sizeof(value);
-        } else {
-            std::memcpy(&value, list.overflowArea, sizeof(value));
-            list.overflowArea = static_cast<std::uint8_t*>(list.overflowArea) + sizeof(value);
-        }
-        return value;
-    }
-
-private:
-    struct List {
-        std::uint32_t gpOffset;
-        std::uint32_t fpOffset;
-        void* overflowArea;
-        void* registerSaveArea;
-    };
-    static constexpr std::uint32_t GeneralRegisterBytes = 48;
-    List list {};
-    alignas(16) std::uint8_t area[176] {};
-};
-#endif
 
 int Fail(int error) {
     *__error_nid_postfix() = error;

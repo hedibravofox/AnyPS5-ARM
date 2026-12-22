@@ -28,6 +28,7 @@
 #include "prx/libc/include/GuestLocale.hpp"
 #include "prx/libc/GuestStringStorage.hpp"
 #include "SceTypes.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 extern std::uint64_t _ZNSt5ctypeIcE2idE_nid_postfix;
@@ -556,10 +557,10 @@ template<typename Value> GuestLocale::OutputIterator PutFormattedFloating(GuestL
     const std::int32_t field = flags & IosHexFloat;
     const std::int32_t precision = field == IosHexFloat ? 6 : stream->precision;
     std::int64_t size = precision;
-    if (field == IosFixed && std::fabs(value) > Value(1e10)) {
+    if (field == IosFixed && X87Math::fabs(value) > Value(1e10)) {
         int exponent = 0;
-        std::frexp(value, &exponent);
-        size += static_cast<std::int64_t>(std::abs(exponent)) * 30103 / 100000;
+        X87Math::frexp(value, &exponent);
+        size += static_cast<std::int64_t>(X87Math::abs(exponent)) * 30103 / 100000;
     }
     size += 50;
     const char conversion = field == IosFixed ? 'f' : field == IosHexFloat ? 'a' : field == IosScientific ? 'e' : 'g';
@@ -567,7 +568,8 @@ template<typename Value> GuestLocale::OutputIterator PutFormattedFloating(GuestL
     const std::string format = std::string("%") + ((flags & IosShowPos) != 0 ? "+" : "") + ((flags & IosShowPoint) != 0 ? "#" : "") + (field != IosHexFloat ? ".*" : "") + qualifier + static_cast<char>(upper ? conversion - 'a' + 'A' : conversion);
     if (size <= 0) throw std::invalid_argument("num_put::do_put: the precision leaves no room for the converted value");
     std::string digits(static_cast<std::size_t>(size), '\0');
-    const int count = snprintf_nid_postfix(digits.data(), digits.size(), format.c_str(), precision, value);
+    const int count = field == IosHexFloat ? snprintf_nid_postfix(digits.data(), digits.size(), format.c_str(), value)
+                                             : snprintf_nid_postfix(digits.data(), digits.size(), format.c_str(), precision, value);
     if (count < 0 || count >= size) throw std::invalid_argument("num_put::do_put: the precision leaves no room for the converted value");
     return PutFloating(out, stream, fill, digits.c_str(), static_cast<std::size_t>(count));
 }
@@ -599,7 +601,7 @@ GuestLocale::OutputIterator APS5_VABI NumPutDouble(const GuestLocale::Facet*, Gu
     return PutFormattedFloating(out, stream, fill, "", value);
 }
 
-GuestLocale::OutputIterator APS5_VABI NumPutLongDouble(const GuestLocale::Facet*, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, long double value) {
+GuestLocale::OutputIterator APS5_VABI NumPutLongDouble(const GuestLocale::Facet*, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, X87LongDouble value) {
     return PutFormattedFloating(out, stream, fill, "L", value);
 }
 

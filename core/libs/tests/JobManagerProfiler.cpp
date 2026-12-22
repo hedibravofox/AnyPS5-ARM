@@ -11,7 +11,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(__x86_64__)
 #include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_acle.h>
+#endif
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -70,7 +74,11 @@ struct Fixture {
         _ZN3sce3Job10JobManagerC1Ev(object.data());
         Require(_ZN3sce3Job10JobManager10initializeEPvmjjjmPKNS1_12ConfigParamsE(object.data(), memory.data(), memory.size(), workers, 2, 2, 0x122, nullptr) == 0);
         factory = _ZN3sce3Job10JobManager34getUnifiedSequenceFactoryInterfaceENS1_8PriorityE(object.data(), 0);
+#if defined(__x86_64__)
         id = static_cast<std::uint16_t>(_mm_crc32_u64(0, reinterpret_cast<std::uintptr_t>(memory.data())) >> 16);
+#elif defined(__aarch64__)
+        id = static_cast<std::uint16_t>(__crc32cd(0, reinterpret_cast<std::uintptr_t>(memory.data())) >> 16);
+#endif
         Clear();
     }
 

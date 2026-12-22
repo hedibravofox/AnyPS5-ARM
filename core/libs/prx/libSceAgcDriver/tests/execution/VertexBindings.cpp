@@ -176,7 +176,7 @@ void Run(AgcDriver::VulkanDevice& device) {
         std::printf("22 vertex buffers: refused, %s\n", refusal.c_str());
     }
 #ifdef __APPLE__
-    if (AgcDriver::Metal::VulkanOnMetalSelected()) Require(!refusal.empty(), "the Metal backend drew with 22 vertex buffers, one more than the limit it reports");
+    Require(!refusal.empty(), "the Metal backend drew with 22 vertex buffers, one more than the limit it reports");
 #endif
 }
 

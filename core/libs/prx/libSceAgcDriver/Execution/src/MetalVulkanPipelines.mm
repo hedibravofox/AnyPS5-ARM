@@ -1,5 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalShaderCache.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <algorithm>
@@ -160,7 +162,7 @@ ShaderRequest RequestFor(const VkPipelineShaderStageCreateInfo& stage, const Pip
 }
 
 id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request, MTLSize* workgroup, std::size_t* sourceBytes) {
-    const auto translation = TranslateVulkanShader(request);
+    const auto translation = IsMslModule(request.spirv) ? MslModuleTranslation(request) : CachedTranslation(request);
     if (sourceBytes != nullptr) *sourceBytes = translation.source.size();
     id<MTLLibrary> library = CompileLibrary(device, translation.source);
     NSError* error = nil;
@@ -173,6 +175,7 @@ id<MTLFunction> TranslatedFunction(Device& device, const ShaderRequest& request,
 namespace {
 
 VkResult VKAPI_CALL CreateComputePipelines(VkDevice device, VkPipelineCache, std::uint32_t count, const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines) {
+    const AutoreleaseScope released;
     auto& owner = *As<Device>(device);
     std::fill_n(pipelines, count, VK_NULL_HANDLE);
     for (std::uint32_t i = 0; i < count; ++i) {

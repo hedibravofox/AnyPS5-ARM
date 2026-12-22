@@ -1,31 +1,32 @@
-# AnyTogether's own CI for AnyPS5-ARM. Upstream's workflows (build.yml, release.yml, labels, pages,
-# ...) stay in the tree untouched so upstream merges do not conflict; they are disabled in the repo's
-# Actions settings instead. The one required check is `ci-ok`, which sums up every job below.
+# This fork's CI: the native arm64 engine on macOS. The GPU tests
+# run in their own step, on the runner's Metal device. Upstream's workflows that tools/tests
+# still read stay in the tree, disabled in the repo's Actions settings. The one required check is
+# `ci-ok`, which sums up every job below.
 name: AnyTogether CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '41 3 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: anytogether-ci-${{ github.event.pull_request.number || github.ref }}
+  group: anytogether-ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  FLUTTER_VERSION: 3.47.1
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
-  # The emulator host's fixture sessions and fake host, which the Mac launcher's
-  # Tests/AnyPS5CoreTests/RetroHost plays against its client (anyps5-retro-host docs/protocol.md
-  # "Fixtures"), as AnyPS5 Desktop's CI does. The commit is AnyTogether/anyps5-retro-host main with
-  # the PS2 resolution limits (#25) merged, whose messages show a PS2 status at a limited
-  # resolution; it holds save states (#24) and PS2 (#18) too. Desktop pins the same commit.
-  RETRO_HOST_REPOSITORY: https://github.com/AnyTogether/anyps5-retro-host.git
-  RETRO_HOST_COMMIT: 44060c080daa514049df228f1827f1dced925f6a
+  # The tests of the GPU libraries (AGC driver, VideoOut): only the Metal step of the Mac job runs them.
+  GPU_TESTS: '^(agc_|video_out|guest_video)'
+  GPU_PATHS: '^core/(shader|Decoder)/|^core/libs/prx/libSce(Agc|Gnm|VideoOut)'
+  WINDOW_TESTS: '^(video_out_|guest_video_|guest_hevc_metadata$|agc_driver_gcn_display_present)'
+  # Run on every pull request the Mac job tests, next to the tests the change reaches.
+  CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
 
 jobs:
   # Named eligibility for upstream's ci-gate convention (tools/check_conventions.py, run by ctest):
@@ -36,8 +37,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
-      launcher: ${{ steps.filter.outputs.launcher }}
-      mobile: ${{ steps.filter.outputs.mobile }}
+      own: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       # The pull request's merge commit (or the pushed commit) and its first parent are enough to list
       # what changed; no file contents are needed.
@@ -50,48 +50,50 @@ jobs:
       - id: filter
         shell: bash
         run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_EVENT_NAME" = schedule ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
             echo "Running every part"
-            printf 'engine=true\nlauncher=true\nmobile=true\n' >> "$GITHUB_OUTPUT"
+            printf 'engine=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git diff --name-only HEAD^1 HEAD > changed.txt
+          git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
           echo "$(wc -l < changed.txt) changed files"
           ci='^\.github/(workflows/anytogether-ci\.yml|anytogether-ci/)'
           match() { grep -Eq "$1|$ci" changed.txt && echo true || echo false; }
           {
-            echo "engine=$(match '^(core|cmake|3rdparty)/|(^|/)CMakeLists\.txt$|\.cmake$|^\.gitmodules$|^tools/check_skips\.py$')"
-            echo "launcher=$(match '^tools/macos/launcher/')"
-            echo "mobile=$(match '^mobile/')"
+            echo "engine=$(match '^(core|cmake|3rdparty)/|(^|/)CMakeLists\.txt$|\.cmake$|^\.gitmodules$|^tools/(check_skips|select_tests)\.py$')"
           } | tee -a "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------- engine
 
-  # The Linux engine that ships: built on Ubuntu 22.04 with GCC 12, so it asks for glibc 2.35 and
-  # GCC 12's libstdc++ at most (docs/dev/LINUX_ENGINE.md).
-  engine-linux:
-    name: Engine (Linux build, Ubuntu 22.04, GCC 12)
+  engine-macos:
+    name: Engine (macOS arm64, native)
     needs: eligibility
     if: needs.eligibility.outputs.engine == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-latest' }}
+    timeout-minutes: 150
     env:
-      CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 2
           submodules: recursive
           persist-credentials: false
-      - name: Install GCC 12, Ninja and the audio/display development files
+      - name: Install Ninja
+        if: runner.environment == 'github-hosted'
+        run: brew install ninja
+      - name: Check the self-hosted Mac's tools
+        if: runner.environment != 'github-hosted'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-12 ninja-build pkg-config \
-            libpipewire-0.3-dev libdecor-0-dev libvulkan-dev libx11-dev libxext-dev libxrandr-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libpulse-dev libasound2-dev
+          for tool in ninja ccache cmake; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
+          mkdir -p "$HOME/ccache-anyps5"
+          echo "CCACHE_DIR=$HOME/ccache-anyps5" >> "$GITHUB_ENV"
+          CCACHE_DIR="$HOME/ccache-anyps5" ccache --max-size 5G
+          echo "TEST_PARALLEL=6" >> "$GITHUB_ENV"
       - uses: hendrikmuhs/ccache-action@v1.2.24
+        if: runner.environment == 'github-hosted'
         with:
-          key: engine-build-linux
+          key: engine-macos-arm64
           max-size: 1G
           save: ${{ github.ref == 'refs/heads/main' }}
       - id: ffmpeg
@@ -99,104 +101,182 @@ jobs:
       - uses: actions/cache@v6.1.0
         with:
           path: build/externals
-          key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
+          key: ffmpeg-macos-arm64-${{ steps.ffmpeg.outputs.commit }}
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Build the relinker and the patched libraries
-        run: cmake --build build --target relinker libs
-      - name: Check the glibc and libstdc++ floor (2.35, GCC 12)
-        run: |
-          glibc=$(objdump -T build/core/libs/libs/*.prx build/core/relinker/relinker | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
-          glibcxx=$(objdump -T build/core/libs/libs/*.prx build/core/relinker/relinker | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1)
-          echo "highest symbol versions: $glibc $glibcxx"
-          printf '%s\n' "$glibc" GLIBC_2.35 | sort -CV || { echo "::error::The engine needs $glibc, newer than Ubuntu 22.04's glibc 2.35"; exit 1; }
-          printf '%s\n' "$glibcxx" GLIBCXX_3.4.30 | sort -CV || { echo "::error::The engine needs $glibcxx, newer than GCC 12's libstdc++"; exit 1; }
-
-  # The whole build and ctest on Ubuntu 24.04 (still GCC 12): its Mesa has a lavapipe new enough for
-  # the AGC execution tests (22.04's Mesa 23.2 fails dozens of them), its kernel has the userfaultfd
-  # write protection the guest write watch needs, and Python is 3.12. SPIRV-Tools stays off, as in
-  # the fork's own builds and releases.
-  engine-linux-tests:
-    name: Engine (Linux tests, Ubuntu 24.04, lavapipe)
-    needs: eligibility
-    if: needs.eligibility.outputs.engine == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      CCACHE_MAXSIZE: 1G
-      CCACHE_COMPILERCHECK: content
-    steps:
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - name: Install GCC 12, Ninja, the audio/display development files and lavapipe
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-12 ninja-build pkg-config \
-            libpipewire-0.3-dev libdecor-0-dev libvulkan-dev libx11-dev libxext-dev libxrandr-dev \
-            libwayland-dev libxkbcommon-dev libegl-dev libpulse-dev libasound2-dev \
-            libvulkan1 mesa-vulkan-drivers vulkan-tools
-      - uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: engine-linux-tests
-          max-size: 1G
-          save: ${{ github.ref == 'refs/heads/main' }}
-      - id: ffmpeg
-        run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6.1.0
-        with:
-          path: build/externals
-          key: ffmpeg-linux-${{ steps.ffmpeg.outputs.commit }}
-      - name: Configure
-        run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12
+          -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
+        id: build
         run: cmake --build build
+      - name: Check the relinker's architecture
+        run: test "$(lipo -archs build/core/relinker/relinker)" = arm64
       - name: Build the patched libraries
         run: cmake --build build --target libs
+      # What the toolkit takes from the build must load on the launcher's oldest macOS (CMakeLists.txt).
+      - name: Check the oldest macOS the relinker and the libraries load on
+        run: python3 tools/macos/minimum_macos.py build/core/relinker/relinker build/core/libs/libs
       - name: Leave out the known failures
         run: |
-          pattern=$(awk -v p=linux '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "CTEST_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
-          echo "Left out: ^($pattern)\$"
-      # The guest write watch uses userfaultfd write protection, which Ubuntu keeps for root unless
-      # this is on.
-      - name: Allow userfaultfd for the guest write watch
-        run: sudo sysctl -w vm.unprivileged_userfaultfd=1
-      # A failing test gets two more tries, as on macOS: lavapipe on a shared runner finishes GPU
-      # work late now and then (agc_driver_queued_index_read_order).
-      - name: Run the tests
+          known=",all,macos,arm64,"
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then known="${known}vm,"; fi
+          left_out() {
+            awk -v known="$1" '!/^#/ && NF >= 2 {
+              count = split($1, platforms, ",")
+              for (i = 1; i <= count; i++) if (index(known, "," platforms[i] ",")) { printf "%s%s", sep, $2; sep = "|"; break }
+            }' "$KNOWN_FAILURES"
+          }
+          exclude="^($(left_out "$known"))\$|$GPU_TESTS"
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$WINDOW_TESTS"; fi
+          echo "CTEST_EXCLUDE=$exclude" >> "$GITHUB_ENV"
+          echo "Left out: $exclude"
+          exclude="^($(left_out "${known}metal,"))\$"
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$WINDOW_TESTS"; fi
+          echo "METAL_EXCLUDE=$exclude" >> "$GITHUB_ENV"
+          echo "Left out on Metal: $exclude"
+      # A test that fails gets two more tries (on every platform): on shared runners, timing
+      # tests miss their marks now and then. One that keeps failing still fails.
+      # Pull requests run the tests the change reaches, by main's test graph (tools/select_tests.py),
+      # and the core set. A push to main only builds and writes the graph; the daily and manual runs
+      # take every test and write the graph too.
+      - name: Restore main's test graph
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: test-graph.json
+          key: test-graph-arm64-${{ github.event.pull_request.base.sha }}
+          restore-keys: test-graph-arm64-
+      - name: Select the tests the change reaches
+        if: github.event_name == 'pull_request'
         run: |
-          uname -r
-          vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverInfo|apiVersion' || true
-          ctest --test-dir build --output-on-failure --timeout 120 --parallel 4 --no-tests=error --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+          git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
+          python3 tools/select_tests.py select build test-graph.json changed.txt --only-reached "$GPU_TESTS" > selection.txt
+          gpu=all why="full run"
+          if [ -f build/select.tests ]; then
+            if path=$(grep -Em1 "$GPU_PATHS" changed.txt); then
+              why="$path is GPU code"
+            else
+              listing=$(python3 tools/select_tests.py ctest build -N -R "$GPU_TESTS" -E "$METAL_EXCLUDE" 2>&1 || true)
+              gpu=selected why="the ones the change reaches"
+              if grep -qx 'Total Tests: 0' <<< "$listing"; then gpu=none why="the change reaches none"; fi
+            fi
+          fi
+          echo "GPU_SET=$gpu" >> "$GITHUB_ENV"
+          {
+            echo "### Tests for this pull request"
+            echo "- Tests: $(tail -1 selection.txt)"
+            [ ! -f build/select.tests ] || echo "- Core set: all of it"
+            echo "- GPU tests: $gpu ($why)"
+            echo "- Changed files: $(wc -l < changed.txt | tr -d ' ')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Note what this run covers
+        if: github.event_name != 'pull_request'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "Push to main: build and test graph only; the daily run takes every test" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Full run: every ordinary and GPU test ($GITHUB_EVENT_NAME)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Run the tests
+        if: github.event_name != 'push'
+        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+      - name: Run the core set
+        if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
+        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
+      - name: Take the Mac's run lock
+        if: ${{ !cancelled() && github.event_name != 'push' && runner.environment != 'github-hosted' && env.GPU_SET != 'none' && hashFiles('build/CTestTestfile.cmake') != '' }}
+        run: |
+          [ -n "${RUN_LOCK:-}" ] || { echo "::error::RUN_LOCK is not set on this runner"; exit 1; }
+          waiting="$RUN_LOCK.ci-waiting.$RUNNER_NAME"
+          trap 'rm -f "$waiting"' EXIT
+          trap 'exit 1' INT TERM
+          for attempt in $(seq 1 1080); do
+            if mkdir "$RUN_LOCK" 2>/dev/null; then
+              echo "ci-runner $(date '+%Y-%m-%d %H:%M:%S') run $GITHUB_RUN_ID GPU tests on $RUNNER_NAME" > "$RUN_LOCK/owner"
+              echo "RUN_LOCK_HELD=1" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            if [ "$attempt" = 1 ]; then
+              echo "Waiting for: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
+              echo "$RUNNER_NAME run $GITHUB_RUN_ID $(date '+%Y-%m-%dT%H:%M:%S')" > "$waiting"
+            fi
+            sleep 5
+          done
+          echo "::error::The run lock stayed taken for 90 minutes: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
+          exit 1
+      - name: Run the GPU tests on Metal
+        if: ${{ !cancelled() && github.event_name != 'push' && env.GPU_SET != 'none' && hashFiles('build/CTestTestfile.cmake') != '' && (runner.environment == 'github-hosted' || env.RUN_LOCK_HELD == '1') }}
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          system_profiler SPDisplaysDataType | sed -n 1,12p
+          run=(ctest --test-dir build)
+          if [ "${GPU_SET:-all}" = selected ]; then run=(python3 tools/select_tests.py ctest build); fi
+          "${run[@]}" --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
         env:
           ANYPS5_REQUIRE_VULKAN: 1
-          GALLIUM_OVERRIDE_CPU_CAPS: avx
-      - name: Check that every skip is a device limitation
-        if: ${{ !cancelled() && hashFiles('build/ctest.xml') != '' }}
-        run: python3 tools/check_skips.py build/ctest.xml
+      - name: Release the Mac's run lock
+        if: always() && env.RUN_LOCK_HELD == '1'
+        run: |
+          if grep -q "run $GITHUB_RUN_ID " "$RUN_LOCK/owner" 2>/dev/null; then rm -f "$RUN_LOCK/owner" && rmdir "$RUN_LOCK"; fi
+      - name: Count the Metal results
+        if: ${{ !cancelled() && hashFiles('build/ctest-metal.xml') != '' }}
+        run: |
+          python3 - build/ctest-metal.xml <<'P'
+          import collections, re, sys, xml.etree.ElementTree as ET
+          states, reasons = collections.Counter(), collections.Counter()
+          for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              state = case.get("status") or "run"
+              states[state] += 1
+              if state != "run":
+                  text = (case.findtext("system-out") or "") + "".join(child.get("message") or "" for child in case)
+                  last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "no output")
+                  reasons[state + ": " + re.sub(r"0x[0-9a-fA-F]+|[0-9]+", "N", last)[:160]] += 1
+          print(dict(states))
+          for reason, count in reasons.most_common(60):
+              print(f"{count:5d}  {reason}")
+          P
+      - name: List the failed tests
+        if: ${{ failure() && github.event_name != 'push' }}
+        run: |
+          python3 - build/ctest.xml build/ctest-core.xml build/ctest-metal.xml <<'P' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os, sys, xml.etree.ElementTree as ET
+          names, found = set(), False
+          for path in sys.argv[1:]:
+              if not os.path.exists(path): continue
+              found = True
+              names |= {case.get("name") for case in ET.parse(path).getroot().iter("testcase") if case.get("status") == "fail"}
+          if names:
+              print(f"### {len(names)} failed tests")
+              print("\n".join(f"- `{name}`" for name in sorted(names)))
+          elif found: print("### No test failed; another step did")
+          else: print("### No test ran: the build or an earlier step failed")
+          P
+      - name: Write main's test graph
+        id: graph
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.build.outcome == 'success' }}
+        run: python3 tools/select_tests.py dump build test-graph.json
+      - if: ${{ !cancelled() && steps.graph.outcome == 'success' }}
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: test-graph.json
+          key: test-graph-arm64-${{ github.sha }}
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
-          name: ctest-linux
+          name: ctest-macos-arm64
           path: |
             build/ctest.xml
+            build/ctest-core.xml
+            build/ctest-metal.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
-  engine-macos:
-    name: Engine (macOS arm64, x86-64 under Rosetta)
+  window-tests-macos:
+    name: Window tests (macOS, hosted)
     needs: eligibility
-    if: needs.eligibility.outputs.engine == 'true'
+    if: needs.eligibility.outputs.engine == 'true' && github.event_name != 'pull_request' && github.event_name != 'push'
     runs-on: macos-latest
     timeout-minutes: 150
     env:
@@ -205,16 +285,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 2
           submodules: recursive
           persist-credentials: false
-      # Guest code and the prx libraries are x86-64 and run under Rosetta (docs/dev/MACOS_PORT.md).
-      - name: Install Rosetta and Ninja
-        run: |
-          sudo softwareupdate --install-rosetta --agree-to-license
-          brew install ninja
+      - name: Install Ninja
+        run: brew install ninja
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
-          key: engine-macos
+          key: window-tests-macos-arm64
           max-size: 1G
           save: ${{ github.ref == 'refs/heads/main' }}
       - id: ffmpeg
@@ -222,181 +300,28 @@ jobs:
       - uses: actions/cache@v6.1.0
         with:
           path: build/externals
-          key: ffmpeg-macos-${{ steps.ffmpeg.outputs.commit }}
+          key: ffmpeg-macos-arm64-${{ steps.ffmpeg.outputs.commit }}
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_OSX_ARCHITECTURES=x86_64
+          -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
         run: cmake --build build
       - name: Build the patched libraries
         run: cmake --build build --target libs
-      # What the toolkit takes from the build must load on the launcher's oldest macOS (CMakeLists.txt).
-      - name: Check the oldest macOS the relinker and the libraries load on
-        run: python3 tools/macos/minimum_macos.py build/core/relinker/relinker build/core/libs/libs
-      - name: Leave out the known failures
+      - name: Run the window tests
         run: |
           pattern=$(awk -v p=macos '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "CTEST_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
-          echo "Left out: ^($pattern)\$"
-      # A test that fails gets two more tries (on every platform): on shared runners, and under
-      # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
-      # keeps failing still fails.
-      - name: Run the tests
-        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -E "$CTEST_EXCLUDE" --output-junit ctest.xml
+          ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$WINDOW_TESTS" -E "^($pattern)\$" --output-junit ctest-window.xml
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
-          name: ctest-macos
+          name: ctest-window-macos
           path: |
-            build/ctest.xml
+            build/ctest-window.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
-
-  # ---------------------------------------------------------------- Mac launcher
-
-  launcher:
-    name: Mac launcher (swift test)
-    needs: eligibility
-    if: needs.eligibility.outputs.launcher == 'true'
-    # Liquid Glass (glassEffect) needs the macOS 26 SDK.
-    runs-on: macos-26
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: tools/macos/launcher
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      # The newest Xcode on the runner (its SDK has Liquid Glass; the launcher must also build with Xcode 26's Swift 6.3).
-      - name: Select the newest Xcode
-        run: |
-          ls -d /Applications/Xcode*.app
-          xcode=$(ls -d /Applications/Xcode_*.app | grep -iv beta | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
-          swift --version
-      - uses: actions/cache@v6.1.0
-        with:
-          path: tools/macos/launcher/.build
-          key: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-${{ github.sha }}
-          restore-keys: launcher-spm-${{ runner.os }}-${{ hashFiles('tools/macos/launcher/Package.resolved') }}-
-      # The emulator host client's conformance test plays every launcher session of the pinned commit
-      # against its fake host (tests/fake_host.py, run with this runner's python3).
-      - name: Fetch the emulator host's fixtures and fake host
-        run: |
-          git init -q "$RUNNER_TEMP/retro-host"
-          git -C "$RUNNER_TEMP/retro-host" fetch -q --depth 1 "$RETRO_HOST_REPOSITORY" "$RETRO_HOST_COMMIT"
-          git -C "$RUNNER_TEMP/retro-host" checkout -q FETCH_HEAD
-          echo "ANYPS5_RETRO_HOST_CHECKOUT=$RUNNER_TEMP/retro-host" >> "$GITHUB_ENV"
-          python3 --version
-      - name: swift test (without the runner-dependent tests in .github/anytogether-ci/swift-test-skips.txt)
-        run: |
-          skips=()
-          while read -r pattern _; do skips+=(--skip "$pattern"); done < <(grep -Ev '^(#|[[:space:]]*$)' "$GITHUB_WORKSPACE/.github/anytogether-ci/swift-test-skips.txt")
-          echo "swift test ${skips[*]}"
-          swift test "${skips[@]}"
-        env:
-          # Where the tests keep the screens they draw (FirstStartTests).
-          ANYPS5_TEST_SHOTS: ${{ runner.temp }}/launcher-shots
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: launcher-test-screens
-          path: ${{ runner.temp }}/launcher-shots
-          if-no-files-found: ignore
-          retention-days: 14
-
-  # ---------------------------------------------------------------- phone app
-
-  mobile-test:
-    name: Phone app (analyze, test)
-    needs: eligibility
-    if: needs.eligibility.outputs.mobile == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@v2.23.0
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter analyze
-      # The language files in mobile/assets/l10n (TRANSLATING.md in AnyPS5-Desktop): flat JSON
-      # for Weblate, no unknown keys, English's placeholders, and no texts left in lib.
-      - name: Check the language files in assets/l10n and the texts in lib
-        run: dart run tool/check_translations.dart
-      - run: flutter test
-
-  mobile-android:
-    name: Phone app (Android APK)
-    needs: eligibility
-    if: needs.eligibility.outputs.mobile == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v5.7.0
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: subosito/flutter-action@v2.23.0
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - uses: actions/cache@v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('mobile/android/**/*.gradle.kts', 'mobile/android/gradle.properties', 'mobile/pubspec.lock') }}
-          restore-keys: gradle-${{ runner.os }}-
-      # The release build type, signed with the generated debug key (no secrets on pull requests).
-      # Once more if it fails: the first build downloads the NDK, and a broken download fails it.
-      - run: flutter build apk --release || flutter build apk --release
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: anyps5-remote-apk
-          path: mobile/build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 7
-
-  mobile-ios:
-    name: Phone app (iOS, no code signing)
-    needs: eligibility
-    if: needs.eligibility.outputs.mobile == 'true'
-    runs-on: macos-26
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@v2.23.0
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - uses: actions/cache@v6.1.0
-        with:
-          path: mobile/ios/Pods
-          key: pods-${{ runner.os }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/pubspec.lock') }}
-      - run: flutter build ios --release --no-codesign
 
   # ---------------------------------------------------------------- summary
 
@@ -405,7 +330,7 @@ jobs:
     # Runs every time: a failed or cancelled job must fail this check, never skip it. The outputs
     # are named only so upstream's ci-gate convention sees the gate.
     if: always() || needs.eligibility.outputs.engine
-    needs: [eligibility, engine-linux, engine-linux-tests, engine-macos, launcher, mobile-test, mobile-android, mobile-ios]
+    needs: [eligibility, engine-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

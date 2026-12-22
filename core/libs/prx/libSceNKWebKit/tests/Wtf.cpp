@@ -34,6 +34,10 @@
 #include <source_location>
 #include <type_traits>
 
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
+
 namespace {
 
 void Require(bool condition) {
@@ -61,13 +65,13 @@ static std::filesystem::path UniqueTestDirectory(const char* prefix) {
 
 template <typename Function, typename... Args>
 void* TryResult(Function function, Args... args) {
-    auto* result = static_cast<WTF::TryMallocReturnValue*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    auto* result = static_cast<WTF::TryMallocReturnValue*>(mmap(nullptr, PageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(result != MAP_FAILED);
     result->data = reinterpret_cast<void*>(std::uintptr_t{0xDEADBEEF});
     WTF::TryMallocReturnValue* returned = function(result, args...);
     Require(returned == result);
     void* data = result->data;
-    Require(munmap(result, 4096) == 0);
+    Require(munmap(result, PageSize()) == 0);
     return data;
 }
 

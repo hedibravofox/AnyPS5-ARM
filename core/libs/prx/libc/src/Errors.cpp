@@ -10,6 +10,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include "prx/libc/include/HostArguments.hpp"
 
 // Guest FreeBSD errno numbering, not the host CRT's numbering.
 extern "C" const char* const sys_errlist_nid_postfix[] = {
@@ -119,10 +120,9 @@ void APS5_VABI perror_nid_postfix(const char* prefix) {
 }
 
 [[noreturn]] void APS5_VABI _ZNSt3__122__libcpp_verbose_abortEPKcz_nid_postfix(const char* format, ...) {
-    std::va_list args;
-    va_start(args, format);
+    APS5_VA_BEGIN(format);
     vfprintf_nid_postfix(&_Stderr_nid_postfix, format, reinterpret_cast<VaList*>(args));
-    va_end(args);
+    APS5_VA_END();
     fflush_nid_postfix(&_Stderr_nid_postfix);
     std::abort();
 }

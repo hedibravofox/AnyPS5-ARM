@@ -15,6 +15,7 @@
 //   Corporation and others.  All Rights Reserved.
 
 #include "prx/libSceIcu/libSceIcu.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libSceIcu/Status.hpp"
 #include "prx/libc/include/General.hpp"
 #include "ucmndata.h"
@@ -387,10 +388,9 @@ std::int32_t APS5_VABI udata_swapInvStringBlock_nid_postfix(const Icu::DataSwapp
 void APS5_VABI udata_printError_nid_postfix(const Icu::DataSwapper* swapper, const char* format, ...) {
     if (!swapper) APS5_INVALID_ARG_EX;
     if (!swapper->printError) return;
-    std::va_list args;
-    va_start(args, format);
-    swapper->printError(swapper->printErrorContext, format, args);
-    va_end(args);
+    APS5_VA_BEGIN(format);
+    swapper->printError(swapper->printErrorContext, format, APS5_VA_GUEST());
+    APS5_VA_END();
 }
 
 std::int32_t APS5_VABI udata_swapDataHeader_nid_postfix(const Icu::DataSwapper* swapper, const void* inData,

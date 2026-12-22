@@ -2,7 +2,7 @@
 
 # Yol haritası
 
-AnyPS5-ARM'ın Apple Silicon Mac'lerde nereye gittiği, sırasıyla. Bugün oyunlar Rosetta 2 altında çalışıyor (oyun ve sistem kodu x86-64), PS5 grafik sürücüsü de MoltenVK üzerinden Metal'de. Oyun oyun durum [oyun durum defterinde](../games/tr/README.md), Rosetta port'unun kendisi [MACOS_PORT.md](../dev/MACOS_PORT.md)'de.
+AnyPS5-ARM'ın Apple Silicon Mac'lerde nereye gittiği, sırasıyla. Bugün oyunlar Rosetta 2 altında çalışıyor (oyun ve sistem kodu x86-64), PS5 grafik sürücüsü de MoltenVK üzerinden Metal'de. Oyun oyun durum [uyumluluk listesinde](../user/COMPATIBILITY.md#türkçe), Rosetta port'unun kendisi [MACOS_PORT.md](../dev/MACOS_PORT.md)'de.
 
 Son güncelleme: 15 Ekim 2026.
 
@@ -38,7 +38,7 @@ Sürücü kodu da oyun gibi Rosetta ile çevrilerek çalışıyor. Kütüphanele
 | 🟡 | **Quake II / Quake III** | Quake II oyun içinde; Quake III veri dosyalarını istiyor. |
 | 🟡 | **Minecraft** (`PPSA17221`) | Menüler 60 FPS, dünyaya giriyor. Sırada: ~20 sn sonra çökerten açık dosya sınırı, sonra dünyadaki FPS (~7-8). |
 | 🔴 | **GTA III – Definitive Edition** (`PPSA03527`) | Güncel main ile yeniden denemek. |
-| ⏭️ | **Yeni oyunlar** | Her yeni oyun [defterde](../games/tr/README.md) kendi sayfasını alıyor. |
+| ⏭️ | **Yeni oyunlar** | Her yeni oyun [uyumluluk listesinde](../user/COMPATIBILITY.md#türkçe) bir satır alıyor. |
 
 ## 4. AnyPS5 uygulaması ve sürümler ⏭️
 

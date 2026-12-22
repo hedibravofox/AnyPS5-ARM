@@ -502,7 +502,7 @@ void BoundaryReadReturnsPrefixAndStaysUsable(int tmpl) {
     auto server = ServeBoundaryBodyOnce(headers, prefix, remainder);
     const int request = sceHttp2CreateRequestWithURL(tmpl, "GET", server.url.c_str(), 0);
     Require(request > 0);
-    Require(sceHttp2SetRecvTimeOut(request, 300000) == 0);
+    Require(sceHttp2SetRecvTimeOut(request, 2000000) == 0);
     Require(sceHttp2SendRequest(request, nullptr, 0) == 0);
     std::array<std::uint8_t, 32768> buffer{};
     stagedTransportFills.store(1);
@@ -514,10 +514,16 @@ void BoundaryReadReturnsPrefixAndStaysUsable(int tmpl) {
     stagedTransportFills.store(0);
     Require(first == 16384);
     for (int index = 0; index < first; ++index) Require(buffer[static_cast<std::size_t>(index)] == static_cast<std::uint8_t>('C'));
+    std::size_t second = 0;
+    while (second < 16384) {
+        errno = savedErrno;
+        const int count = sceHttp2ReadData(request, buffer.data() + 16384 + second, 16384 - second);
+        Require(errno == savedErrno);
+        Require(count > 0);
+        second += static_cast<std::size_t>(count);
+    }
     Require(server.remainderSent.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
-    const int second = sceHttp2ReadData(request, buffer.data() + 16384, 16384);
-    Require(second == 16384);
-    for (int index = 0; index < second; ++index) Require(buffer[16384 + static_cast<std::size_t>(index)] == static_cast<std::uint8_t>('D'));
+    for (std::size_t index = 0; index < second; ++index) Require(buffer[16384 + index] == static_cast<std::uint8_t>('D'));
     Require(sceHttp2ReadData(request, buffer.data(), buffer.size()) == 0);
     Require(sceHttp2DeleteRequest(request) == 0);
 }

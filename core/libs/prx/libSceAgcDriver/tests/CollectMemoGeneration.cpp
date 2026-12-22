@@ -600,6 +600,57 @@ void CheckSharedWalks() {
     ShareCollectWalks(true);
 }
 
+void CheckRaiseBehindSharedWalk() {
+    const auto range = Base + 96 * Block;
+    const auto probe = range + Page;
+    const auto firstSubmitted = SteadyNanoseconds();
+    while (SteadyNanoseconds() == firstSubmitted) {}
+    OnThread([&] {
+        BumpCollectEpoch();
+        Require(Walked(range, Block, probe), "another thread's collect of the block did not reach the write watch");
+    });
+    std::uint64_t afterWalk = SteadyNanoseconds();
+    while (SteadyNanoseconds() == afterWalk) {}
+    Store(probe);
+    const auto secondSubmitted = SteadyNanoseconds();
+    OnThread([&] {
+        BumpCollectEpochSince(firstSubmitted);
+        const auto epoch = CollectEpoch();
+        Require(!Walked(range, Block, probe), "the first submission's collect walked again although another thread walked after its ordering point");
+        Require(!RaiseCollectSince(firstSubmitted), "an ordering point that did not move began a new epoch");
+        Require(CollectEpoch() == epoch, "an ordering point that did not move changed the epoch");
+        RaiseCollectSince(secondSubmitted);
+        Require(CollectEpoch() != epoch, "a raised ordering point kept the epoch although a collect of this epoch was served by a walk that began before it: a proof stamped in this epoch would hide the store");
+        Require(CollectSince() >= secondSubmitted, "the bump in place of the raise lost the ordering point");
+        Require(Walked(range, Block, probe), "the second submission's collect did not walk the block the game stored to before it");
+    });
+    const auto other = Base + 97 * Block;
+    const auto otherProbe = other + Page;
+    const auto early = SteadyNanoseconds();
+    while (SteadyNanoseconds() == early) {}
+    const auto later = SteadyNanoseconds();
+    while (SteadyNanoseconds() == later) {}
+    OnThread([&] {
+        BumpCollectEpoch();
+        Require(Walked(other, Block, otherProbe), "another thread's collect of the second block did not reach the write watch");
+    });
+    OnThread([&] {
+        BumpCollectEpochSince(early);
+        const auto epoch = CollectEpoch();
+        Require(!Walked(other, Block, otherProbe), "a collect ordered before another thread's walk walked again");
+        Require(!RaiseCollectSince(later), "a raised ordering point below the walk that served this epoch's collect began a new epoch");
+        Require(CollectEpoch() == epoch && CollectSince() >= later, "the raise below the serving walk did not stay a raise");
+        Require(!Walked(other, Block, otherProbe), "a walk that began after the raised ordering point no longer served the collect");
+    });
+    OnThread([&] {
+        BumpCollectEpoch();
+        const auto epoch = CollectEpoch();
+        Require(Walked(other, Block, otherProbe), "a new epoch reused a walk made before it");
+        Require(!RaiseCollectSince(SteadyNanoseconds()), "a raise began a new epoch although every collect of the epoch was this thread's own walk");
+        Require(CollectEpoch() == epoch, "a raise over own walks changed the epoch");
+    });
+}
+
 void CheckStoreAfterSubmit() {
     const auto range = Base + 91 * Block;
     const auto probe = range + 3 * Page;
@@ -721,6 +772,7 @@ int main(int argc, char** argv) {
         CheckMappingChangeForcesWalk();
         CheckFailedRequestPublishesNothing();
         CheckSharedWalks();
+        CheckRaiseBehindSharedWalk();
         CheckStoreAfterSubmit();
         CheckPrefetchAnswersNextPeriod();
     } catch (const std::exception& error) {

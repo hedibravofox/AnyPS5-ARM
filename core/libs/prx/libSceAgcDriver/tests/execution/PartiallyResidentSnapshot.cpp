@@ -17,8 +17,10 @@
 #include "Recompiler.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
 #include "VulkanTestDevice.hpp"
+#include "FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -105,15 +107,9 @@ alignas(256) constexpr std::array<std::uint32_t, 36> ArraySampleCode{
 class Device {
 public:
     Device() {
-#if defined(__APPLE__)
-        library = SDL_LoadObject("libvulkan.1.dylib");
-#else
-        library = SDL_LoadObject("libvulkan.so.1");
-#endif
-        Require(library != nullptr, "cannot load Vulkan");
+        instanceProc = LoadFixtureVulkan(library);
+        Require(instanceProc != nullptr, "cannot load Vulkan");
         try {
-            instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(library, "vkGetInstanceProcAddr"));
-            Require(instanceProc != nullptr, "missing Vulkan instance resolver");
             VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -218,12 +214,16 @@ public:
     explicit ReservedSurface(std::size_t bytes) : size(bytes) {
         block = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocate_nid_postfix(size, BlockBytes));
         Require(block != nullptr, "partially resident snapshot: cannot reserve the guest surface");
+#ifdef __APPLE__
+        GuestAllocations::Mutation().Add(block, size, false, false, false);
+#else
         GuestAllocations::Mutation().Add(block, size, true, true, true);
+#endif
     }
 
     ~ReservedSurface() {
         GuestAllocations::Mutation().Remove(block);
-        Decommit(0, size);
+        Decommit(0, size, false);
         GuestArena::GuestArenaRelease_nid_postfix(block, size);
     }
 
@@ -231,15 +231,26 @@ public:
     ReservedSurface& operator=(const ReservedSurface&) = delete;
 
     void Commit(std::size_t offset, std::size_t bytes) {
-        Require(mmap(block + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot commit a page");
+        const auto map = [&] { Require(mmap(block + offset, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot commit a page"); };
+#ifdef __APPLE__
+        GuestAllocations::Mutation().Protect(block + offset, bytes, true, true, true, map);
+#else
+        map();
+#endif
         GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block + offset, bytes);
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
         for (std::size_t page = 0; page < bytes; page += 4096) static_cast<void>(static_cast<volatile const std::uint8_t*>(block)[offset + page]);
     }
 
-    void Decommit(std::size_t offset, std::size_t bytes) {
+    void Decommit(std::size_t offset, std::size_t bytes, [[maybe_unused]] bool registered = true) {
         GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(block + offset, bytes);
-        Require(mmap(block + offset, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot decommit a page");
+        const auto unmap = [&] { Require(mmap(block + offset, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != MAP_FAILED, "partially resident snapshot: cannot decommit a page"); };
+#ifdef __APPLE__
+        if (registered) GuestAllocations::Mutation().Protect(block + offset, bytes, false, false, false, unmap);
+        else unmap();
+#else
+        unmap();
+#endif
         GuestAllocations::GuestAllocationsInvalidate_nid_postfix(reinterpret_cast<std::uintptr_t>(block + offset), bytes);
     }
 
@@ -732,6 +743,10 @@ std::vector<std::vector<std::uint32_t>> ReferenceSamples(AgcDriver::VulkanDevice
 }
 
 int SampleDecommittedPage() {
+    if (sysconf(_SC_PAGESIZE) > 4096) {
+        std::puts("skipped, a 4 KiB page inside a committed slab cannot be decommitted on a host whose page is larger than 4 KiB");
+        return Skipped;
+    }
     const auto device = OpenVulkanTestDevice();
     if (!device) return Skipped;
     const CommittedCase layout{"the volume with a page decommitted in a committed slab"};

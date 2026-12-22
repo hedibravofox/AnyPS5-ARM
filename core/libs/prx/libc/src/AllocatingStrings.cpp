@@ -13,6 +13,7 @@
 #include <new>
 #include <string>
 #include <unistd.h>
+#include "prx/libc/include/HostArguments.hpp"
 
 namespace {
 std::atomic<GuestWriteHook_nid_no_patch> g_guestWriteHook{nullptr};
@@ -66,10 +67,9 @@ char* APS5_VABI strdup_nid_postfix(const char* source) {
 }
 
 int APS5_VABI asprintf_nid_postfix(char** destination, const char* format, ...) {
-    std::va_list args;
-    va_start(args, format);
+    APS5_VA_BEGIN(format);
     const int result = vasprintf_nid_postfix(destination, format, reinterpret_cast<VaList*>(args));
-    va_end(args);
+    APS5_VA_END();
     return result;
 }
 
@@ -119,10 +119,9 @@ int APS5_VABI vdprintf_nid_postfix(int descriptor, const char* format, VaList* a
 }
 
 int APS5_VABI dprintf_nid_postfix(int descriptor, const char* format, ...) {
-    std::va_list args;
-    va_start(args, format);
+    APS5_VA_BEGIN(format);
     const int result = vdprintf_nid_postfix(descriptor, format, reinterpret_cast<VaList*>(args));
-    va_end(args);
+    APS5_VA_END();
     return result;
 }
 

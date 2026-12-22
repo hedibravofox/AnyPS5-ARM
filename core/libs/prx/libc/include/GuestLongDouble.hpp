@@ -1,20 +1,36 @@
 #ifndef CORE_LIBS_PRX_LIBC_INCLUDE_GUESTLONGDOUBLE_HPP
 #define CORE_LIBS_PRX_LIBC_INCLUDE_GUESTLONGDOUBLE_HPP
 
+#include <cstdarg>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+
+#include "prx/libc/include/X87LongDouble.hpp"
 
 namespace LibcDetail {
 
 inline constexpr std::size_t GuestLongDoubleBytes = 16;
 
-static_assert(std::numeric_limits<long double>::digits == 64 || std::numeric_limits<long double>::digits == 113);
+static_assert(std::numeric_limits<X87LongDouble>::digits == 64 || std::numeric_limits<X87LongDouble>::digits == 113);
 
-inline long double GuestLongDoubleLoad(const void* source) {
-    long double value;
+template<typename TList>
+X87LongDouble NextLongDouble(TList& args) {
+#if defined(__aarch64__)
+    struct alignas(16) Storage {
+        unsigned char bytes[GuestLongDoubleBytes];
+    };
+    return std::bit_cast<X87LongDouble>(va_arg(args, Storage));
+#else
+    return va_arg(args, X87LongDouble);
+#endif
+}
+
+inline X87LongDouble GuestLongDoubleLoad(const void* source) {
+    X87LongDouble value;
     static_assert(sizeof(value) == GuestLongDoubleBytes);
-    if constexpr (std::numeric_limits<long double>::digits == 64) {
+    if constexpr (std::numeric_limits<X87LongDouble>::digits == 64) {
         std::memcpy(&value, source, sizeof(value));
     } else {
         std::uint64_t mantissa;
@@ -30,8 +46,8 @@ inline long double GuestLongDoubleLoad(const void* source) {
     return value;
 }
 
-inline void GuestLongDoubleStore(void* target, long double value) {
-    if constexpr (std::numeric_limits<long double>::digits == 64) {
+inline void GuestLongDoubleStore(void* target, X87LongDouble value) {
+    if constexpr (std::numeric_limits<X87LongDouble>::digits == 64) {
         std::memcpy(target, &value, sizeof(value));
     } else {
         std::uint64_t low;

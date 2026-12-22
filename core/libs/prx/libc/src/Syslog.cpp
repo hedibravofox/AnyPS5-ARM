@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <unistd.h>
+#include "prx/libc/include/HostArguments.hpp"
 
 namespace {
 constexpr int priorityMask = 0x07;
@@ -122,10 +123,9 @@ void APS5_VABI vsyslog_nid_postfix(int priority, const char* format, VaList* arg
 }
 
 void APS5_VABI syslog_nid_postfix(int priority, const char* format, ...) {
-    std::va_list args;
-    va_start(args, format);
+    APS5_VA_BEGIN(format);
     vsyslog_nid_postfix(priority, format, reinterpret_cast<VaList*>(args));
 
-    va_end(args);
+    APS5_VA_END();
 }
 }

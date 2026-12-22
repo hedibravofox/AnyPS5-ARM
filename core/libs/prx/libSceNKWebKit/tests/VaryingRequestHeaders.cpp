@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -144,15 +145,14 @@ static JarCall lastCall;
 static const LegacyCookieJar* lastJar = nullptr;
 static StringImpl* jarAnswer = nullptr;
 
-static LegacyCookieRequestHeaderFieldValue APS5_VABI JarCookieRequestHeaderFieldValue(
+static void APS5_VABI JarCookieRequestHeaderFieldValue(LegacyCookieRequestHeaderFieldValue* answer,
     const LegacyCookieJar* jar, const URL* firstParty, const LegacySameSiteInfo* sameSiteInfo, const URL* url, const LegacyOptionalIdentifier* frame,
     const LegacyOptionalIdentifier* page, bool includeSecureCookies) {
     ++jarCalls;
     lastJar = jar;
     lastCall = {Contents(firstParty->impl), Contents(url->impl), *sameSiteInfo, frame->engaged, page->engaged, frame != page, includeSecureCookies};
-    LegacyCookieRequestHeaderFieldValue result{String(jarAnswer), true};
+    new (answer) LegacyCookieRequestHeaderFieldValue{String(jarAnswer), true};
     if (jarAnswer) jarAnswer->refCount += 2;
-    return result;
 }
 
 static const LegacyCookieJarVtable jarVtable{nullptr, nullptr, nullptr, &JarCookieRequestHeaderFieldValue, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};

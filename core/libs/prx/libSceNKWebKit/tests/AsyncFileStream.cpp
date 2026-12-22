@@ -128,10 +128,10 @@ static void APS5_VABI OperationDeletingDestructor(FileStreamOperationCallable* s
     --liveOperations;
     delete reinterpret_cast<Operation*>(self);
 }
-static FileStreamClientFunction APS5_VABI OperationCall(FileStreamOperationCallable* self, StreamState* stream) {
+static void APS5_VABI OperationCall(FileStreamClientFunction* result, FileStreamOperationCallable* self, StreamState* stream) {
     Require(!_ZN3WTF12isMainThreadEv());
     Work* work = reinterpret_cast<Operation*>(self)->body(stream);
-    return FileStreamClientFunction(work ? &work->base : nullptr);
+    result->callable = work ? &work->base : nullptr;
 }
 static const FileStreamOperationCallableVtable operationVtable = {OperationCompleteDestructor, OperationDeletingDestructor, OperationCall};
 

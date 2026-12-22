@@ -51,7 +51,8 @@ def host_abi(work, name, *selection):
 
 
 def abi_library(directory):
-    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix"]
+    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix", "ExtendedBits", "ExtendedHalf",
+             "ExtendedSwap", "ExtendedComplexBits"]
     aliases = [flag for name in names for flag in ("-Wl,-alias,_" + name + ",_" + nid(name),)]
     subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", str(HERE / "abi_library.c"), *aliases, "-install_name", "@rpath/libabi.prx", "-o", str(directory / "libs" / "libabi.prx")], check=True)
     return ["libabi.prx"]

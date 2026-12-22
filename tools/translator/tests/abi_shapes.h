@@ -16,6 +16,21 @@ struct Tagged {
     long double value;
 };
 
+#if defined(__aarch64__)
+typedef struct {
+    _Alignas(16) unsigned long long mantissa;
+    unsigned short signExponent;
+} Extended;
+
+typedef struct {
+    Extended real;
+    Extended imaginary;
+} ExtendedComplex;
+#else
+typedef long double Extended;
+typedef long double _Complex ExtendedComplex;
+#endif
+
 struct Rect {
     double x, y, w, h;
 };
@@ -32,3 +47,7 @@ long double LongHalf(long double x, long n);
 long double TaggedValue(struct Tagged tagged, long double scale);
 long double _Complex LongTwice(long double _Complex z);
 double VariadicMix(const char* kinds, ...);
+long ExtendedBits(Extended x, long n);
+Extended ExtendedHalf(Extended x);
+ExtendedComplex ExtendedSwap(ExtendedComplex z);
+long ExtendedComplexBits(int k, ExtendedComplex z);

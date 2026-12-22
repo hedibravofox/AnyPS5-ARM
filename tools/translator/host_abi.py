@@ -18,8 +18,11 @@ argument and each side is laid out in registers and stack slots.
   function that writes the arm64 result back where the guest expects it. aps5_abi_exports lists
   them by NID.
 - An 80-bit long double, which the console passes in stack memory and returns in st0 and st1, is
-  a double on arm64: the plan converts each one in an argument, alone or inside a structure, and
-  pushes a returned one onto the guest's x87 stack.
+  either a double on arm64 or a 16-byte structure holding the same 80 bits (libc's X87LongDouble).
+  The plan converts a double one in an argument, alone or inside a structure; it copies the 80 bits
+  of the other into a register pair, or into a copy passed by pointer for a structure made only of
+  long doubles. A returned one is read in either form and pushed onto the guest's x87 stack, where
+  the translator keeps doubles.
 - A variadic export reads its unnamed arguments with a System V va_list over the guest call, since
   Apple arm64 passes them on the stack in a layout that depends on their types. aps5_variadic_exports
   lists each one by NID with the number of integer and vector registers its named arguments take,
@@ -334,8 +337,14 @@ def arm64_groups(types, function, x86):
         kind = types.of(" ".join(item["type"]))
         if guest["kind"] == "memory" and kind == ("scalar", "ptr"):
             if guest.get("convert"):
-                raise Unsupported("an 80-bit long double aggregate that arm64 passes as a pointer to a copy")
+                if len(guest["convert"]) > 4 or any(piece not in EXTENDED for _, piece in guest["convert"]):
+                    raise Unsupported("an 80-bit long double aggregate that arm64 passes as a pointer to a copy")
+                guest["raw"] = True
             groups.append({"kind": "indirect"})
+            continue
+        if guest.get("convert") and len(guest["convert"]) == 1 and guest["size"] == 16 and kind == ("scalar", "i128"):
+            guest["raw"] = True
+            groups.append({"kind": "general", "size": 16, "align": 16, "aggregate": True})
             continue
         if guest.get("convert") and types.layout(kind)[0] != guest["host_size"]:
             raise Unsupported("an 80-bit long double argument whose arm64 size differs from its members as doubles")
@@ -454,7 +463,7 @@ def plan(types_x86, guest, types_arm64, host):
     aggregate = any(group.get("aggregate") or group["kind"] in ("memory", "indirect") for group in x86 + arm64)
     if x86_sret and not arm64_sret and arm64_result_place[0] == "none":
         raise Unsupported("hidden result on x86-64 only, with no arm64 result")
-    if arm64_sret and not x86_sret:
+    if arm64_sret and not x86_sret and x86_result_place[0] != "x87":
         raise Unsupported("hidden result on arm64 only")
     result_differs = x86_result_place != ("memory", None) and arm64_result_place != ("memory", None) and \
         [(o, s, l[0]) for o, s, l in x86_result_place[1] or []] != [(o, s, {"x": "gpr", "v": "xmm"}[l[0]]) for o, s, l in arm64_result_place[1] or []]
@@ -541,9 +550,21 @@ def emit(out, key, entry):
         lines.append(f"    memcpy(&f->guestResult, s + {GPR_OFFSETS['rdi']}, 8);")
         if entry["arm64_sret"]:
             lines.append("    f->x[8] = f->guestResult;")
-    elif entry["arm64_sret"]:
+    elif entry["arm64_sret"] and entry["x86_result"][0] != "x87":
         raise Unsupported("hidden result on arm64 only")
     for guest, host in zip(entry["x86"], entry["arm64"]):
+        if guest.get("raw"):
+            base = scratch
+            scratch += 16 * len(guest["convert"])
+            lines.append(f"    memset(t + {base}, 0, {16 * len(guest['convert'])});")
+            for offset, _ in guest["convert"]:
+                lines.append(f"    memcpy(t + {base + offset}, a + {guest['at'][1] + offset}, 10);")
+            if host["kind"] == "indirect":
+                lines.append(f"    {{ unsigned long long p = (unsigned long long)(t + {base}); memcpy({destination(host['at'][0][2])}, &p, 8); }}")
+            else:
+                for offset, size, location in host["at"]:
+                    lines.append(f"    memcpy({destination(location)}, t + {base + offset}, {size});")
+            continue
         if guest["kind"] == "memory" and host["kind"] == "indirect":
             lines.append(f"    {{ unsigned long long p = (unsigned long long)(a + {guest['at'][1]}); memcpy({destination(host['at'][0][2])}, &p, 8); }}")
             continue
@@ -568,6 +589,11 @@ def emit(out, key, entry):
         for offset, size, location in host["at"]:
             width = 8 if location[0] == "x" and not host.get("aggregate") else size
             lines.append(f"    memcpy({destination(location)}, t + {base + offset}, {width});")
+    returned = None
+    if entry["arm64_sret"] and not entry["x86_sret"]:
+        returned = scratch
+        scratch += 16 * len(entry["x86_result"][1])
+        lines.append(f"    f->x[8] = (unsigned long long)(f->scratch + {returned});")
     if scratch > 1024:
         raise Unsupported("more than 1024 bytes of aggregate arguments")
     if entry["stack"] > 512:
@@ -588,13 +614,19 @@ def emit(out, key, entry):
     elif guest_kind == "memory":
         lines.append("    memcpy(s, &f->guestResult, 8);")
     elif guest_kind == "x87":
-        if host_kind != "registers" or len(host_places) != len(guest_places) or any(location[0] != "v" or size != 8 for _, size, location in host_places):
-            raise Unsupported("an 80-bit long double result that arm64 does not return as doubles")
+        if returned is not None:
+            sources = [f"aps5_x87_load80(f->scratch + {returned + 16 * index})" for index in range(len(guest_places))]
+        elif host_kind == "registers" and len(guest_places) == 1 and [location for _, _, location in host_places] == [("x", 0), ("x", 1)]:
+            sources = ["aps5_x87_load80((const unsigned char*)&f->x[0])"]
+        elif host_kind == "registers" and len(host_places) == len(guest_places) and all(location[0] == "v" and size == 8 for _, size, location in host_places):
+            sources = [f"aps5_x87_double(f->v[{location[1]}])" for _, _, location in host_places]
+        else:
+            raise Unsupported("an 80-bit long double result that arm64 returns neither as doubles nor as 80 bits")
         lines.append(f"    unsigned top = 0;")
         lines.append(f"    memcpy(&top, s + {X87_TOP_OFFSET}, 4);")
-        for _, _, location in reversed(host_places):
+        for source in reversed(sources):
             lines.append("    top = (top - 1) & 7;")
-            lines.append(f"    memcpy(s + {ST_OFFSET} + 8 * top, f->v[{location[1]}], 8);")
+            lines.append(f"    {{ double d = {source}; memcpy(s + {ST_OFFSET} + 8 * top, &d, 8); }}")
         lines.append(f"    memcpy(s + {X87_TOP_OFFSET}, &top, 4);")
     elif guest_kind == "registers":
         lines.append("    unsigned char t[32] = {0};")
@@ -658,6 +690,12 @@ struct Aps5HostFrame {
 };
 
 double aps5_x87_load80(const unsigned char* memory);
+
+static inline double aps5_x87_double(const unsigned char* memory) {
+    double value;
+    memcpy(&value, memory, 8);
+    return value;
+}
 
 struct Aps5AbiExport {
     const char* nid;

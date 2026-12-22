@@ -1,4 +1,5 @@
 #include "prx/libc/libc.hpp"
+#include "prx/libc/include/GuestCpu.hpp"
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -63,12 +64,14 @@ static void AtX87Control(std::uint16_t control, Checks checks) {
     std::uint16_t saved = 0;
     std::uint16_t status = 0;
     std::uint16_t after = 0;
-    asm volatile("fnstcw %0" : "=m"(saved));
-    asm volatile("fnclex\n\tfldcw %0" : : "m"(control));
+    saved = GuestCpu::X87Control();
+    GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(control);
     checks();
-    asm volatile("fnstsw %0" : "=m"(status));
-    asm volatile("fnstcw %0" : "=m"(after));
-    asm volatile("fnclex\n\tfldcw %0" : : "m"(saved));
+    status = GuestCpu::X87Status();
+    after = GuestCpu::X87Control();
+    GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(saved);
     Require((status & 0x3f) == 0 && after == control);
 }
 

@@ -17,7 +17,18 @@
 #include <source_location>
 #include <span>
 #include <stdexcept>
-#include <xmmintrin.h>
+#include <array>
+
+static void LoadX87Environment(const void* source) {
+    std::array<std::uint32_t, 7> environment{};
+    std::memcpy(environment.data(), source, sizeof(environment));
+    GuestCpu::SetX87Environment(environment);
+}
+
+static void StoreX87Environment(void* destination) {
+    const auto environment = GuestCpu::X87Environment();
+    std::memcpy(destination, environment.data(), sizeof(environment));
+}
 
 static_assert(sizeof(GuestFloatingPointEnvironment) == 32);
 extern "C" {
@@ -216,15 +227,15 @@ static void CheckNearbyint() {
     }
     std::feclearexcept(FE_ALL_EXCEPT);
     std::uint16_t savedControl;
-    asm volatile("fnstcw %0" : "=m"(savedControl));
-    const unsigned savedMxcsr = _mm_getcsr();
+    savedControl = GuestCpu::X87Control();
+    const unsigned savedMxcsr = GuestCpu::Mxcsr();
     Require(std::fesetround(FE_UPWARD) == 0);
-    _mm_setcsr((_mm_getcsr() & ~0x6000u) | 0x0000u);
+    GuestCpu::SetMxcsr((GuestCpu::Mxcsr() & ~0x6000u) | 0x0000u);
     std::feclearexcept(FE_ALL_EXCEPT);
     Require(nearbyintf_nid_postfix(2.5f) == 2.0f);
     Require(std::fetestexcept(FE_INEXACT) != 0);
     Require(std::fesetround(FE_TONEAREST) == 0);
-    _mm_setcsr((_mm_getcsr() & ~0x6000u) | 0x4000u);
+    GuestCpu::SetMxcsr((GuestCpu::Mxcsr() & ~0x6000u) | 0x4000u);
     std::feclearexcept(FE_ALL_EXCEPT);
     Require(nearbyintf_nid_postfix(2.5f) == 3.0f);
     Require(std::fetestexcept(FE_INEXACT) != 0);
@@ -244,7 +255,7 @@ static void CheckNearbyint() {
                              RoundingCase{0x4000u, 0x3f800000u, 0x80000000u, 0x40400000u, 0xc0000000u},
                              RoundingCase{0x6000u, 0x00000000u, 0x80000000u, 0x40000000u, 0xc0000000u}}) {
         Require(std::fesetround(FE_TONEAREST) == 0);
-        _mm_setcsr((_mm_getcsr() & ~0x6000u) | test.mode);
+        GuestCpu::SetMxcsr((GuestCpu::Mxcsr() & ~0x6000u) | test.mode);
         for (const auto& value : {RoundingValue{0.5f, test.positiveHalf}, RoundingValue{-0.5f, test.negativeHalf},
                                   RoundingValue{2.5f, test.positiveTwoHalf}, RoundingValue{-2.5f, test.negativeTwoHalf}}) {
             std::feclearexcept(FE_ALL_EXCEPT);
@@ -256,8 +267,8 @@ static void CheckNearbyint() {
             Require(std::bit_cast<std::uint32_t>(nearbyintf_nid_postfix(zeroValue)) == std::bit_cast<std::uint32_t>(zeroValue));
         }
     }
-    asm volatile("fldcw %0" :: "m"(savedControl));
-    _mm_setcsr(savedMxcsr);
+    GuestCpu::SetX87Control(savedControl);
+    GuestCpu::SetMxcsr(savedMxcsr);
     for (const auto& [input, expected] : {std::pair{0xff800001u, 0xffc00001u}, std::pair{0x7f800001u, 0x7fc00001u}}) {
         std::feclearexcept(FE_ALL_EXCEPT);
         Require(std::bit_cast<std::uint32_t>(nearbyintf_nid_postfix(std::bit_cast<float>(input))) == expected);
@@ -270,24 +281,24 @@ static void CheckNearbyint() {
 
 static std::uint16_t X87ControlWord() {
     std::uint16_t control;
-    asm volatile("fnstcw %0" : "=m"(control));
+    control = GuestCpu::X87Control();
     return control;
 }
 
 static std::uint16_t X87StatusWord() {
     std::uint16_t status;
-    asm volatile("fnstsw %0" : "=m"(status));
+    status = GuestCpu::X87Status();
     return status;
 }
 
 static void CheckFegetenv() {
     const std::uint16_t savedControl = X87ControlWord();
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const std::uint16_t control = 0x0f7e;
     const unsigned csr = 0x7fa0;
-    asm volatile("fnclex");
-    asm volatile("fldcw %0" : : "m"(control));
-    _mm_setcsr(csr);
+    GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(control);
+    GuestCpu::SetMxcsr(csr);
     volatile long double zero = 0.0L;
     volatile long double quotient = 1.0L / zero;
     (void)quotient;
@@ -298,11 +309,11 @@ static void CheckFegetenv() {
     std::memset(&environment, 0xcc, sizeof(environment));
     Require(fegetenv_nid_postfix(&environment) == 0);
     const std::uint16_t controlAfter = X87ControlWord();
-    const unsigned csrAfter = _mm_getcsr();
+    const unsigned csrAfter = GuestCpu::Mxcsr();
 
-    asm volatile("fnclex");
-    asm volatile("fldcw %0" : : "m"(savedControl));
-    _mm_setcsr(savedCsr);
+    GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(savedControl);
+    GuestCpu::SetMxcsr(savedCsr);
 
     Require((environment.control & 0xffff) == control);
     Require((environment.status & 0xffff) == status);
@@ -314,20 +325,20 @@ static void CheckFegetenv() {
     Require(threw);
 
     auto* const unmapped = reinterpret_cast<GuestFloatingPointEnvironment*>(0x10);
-    const unsigned csrBefore = _mm_getcsr();
+    const unsigned csrBefore = GuestCpu::Mxcsr();
     const std::uint16_t controlBefore = X87ControlWord();
     threw = false;
     try { fegetenv_nid_postfix(unmapped); } catch (const std::invalid_argument&) { threw = true; }
     Require(threw);
     threw = false;
     try { feholdexcept_nid_postfix(unmapped); } catch (const std::invalid_argument&) { threw = true; }
-    Require(threw && _mm_getcsr() == csrBefore && X87ControlWord() == controlBefore);
+    Require(threw && GuestCpu::Mxcsr() == csrBefore && X87ControlWord() == controlBefore);
     threw = false;
     try { fesetenv_nid_postfix(unmapped); } catch (const std::invalid_argument&) { threw = true; }
-    Require(threw && _mm_getcsr() == csrBefore && X87ControlWord() == controlBefore);
+    Require(threw && GuestCpu::Mxcsr() == csrBefore && X87ControlWord() == controlBefore);
     threw = false;
     try { feupdateenv_nid_postfix(unmapped); } catch (const std::invalid_argument&) { threw = true; }
-    Require(threw && _mm_getcsr() == csrBefore && X87ControlWord() == controlBefore);
+    Require(threw && GuestCpu::Mxcsr() == csrBefore && X87ControlWord() == controlBefore);
 }
 
 static void CheckRemquoGuestPointers() {
@@ -372,7 +383,7 @@ template<typename Float, typename Bits, std::size_t Count, typename Call>
 static void CheckModfCases(const ModfCase<Bits> (&cases)[Count], Call call) {
     std::fenv_t saved;
     std::fegetenv(&saved);
-    const auto savedCsr = _mm_getcsr();
+    const auto savedCsr = GuestCpu::Mxcsr();
     int* error = __error_nid_postfix();
     const int savedError = *error;
     const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
@@ -384,16 +395,16 @@ static void CheckModfCases(const ModfCase<Bits> (&cases)[Count], Call call) {
                     std::fesetenv(FE_DFL_ENV);
                     std::fesetround(rounding[mode]);
                     std::uint32_t environment[7];
-                    asm volatile("fnstenv %0" : "=m"(environment));
+                    StoreX87Environment(&environment);
                     environment[1] = (environment[1] & ~63u) | sticky;
-                    asm volatile("fldenv %0" : : "m"(environment));
-                    _mm_setcsr(control | sticky);
+                    LoadX87Environment(&environment);
+                    GuestCpu::SetMxcsr(control | sticky);
                     const auto beforeControl = X87ControlWord();
                     *error = 97;
                     Float integral = 77;
                     const auto fraction = std::bit_cast<Bits>(call(std::bit_cast<Float>(item.input), &integral));
                     const auto integralBits = std::bit_cast<Bits>(integral);
-                    const auto csr = _mm_getcsr();
+                    const auto csr = GuestCpu::Mxcsr();
                     const auto x87Status = X87StatusWord();
                     const auto x87Control = X87ControlWord();
                     if (fraction != item.fraction || integralBits != item.integral || csr != (control | sticky | item.flags) || (x87Status & 63u) != sticky || x87Control != beforeControl || *error != 97) {
@@ -405,7 +416,7 @@ static void CheckModfCases(const ModfCase<Bits> (&cases)[Count], Call call) {
         }
     }
     std::fesetenv(&saved);
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
     *error = savedError;
 }
 
@@ -1734,7 +1745,7 @@ static void CheckNextafterConsoleBits() {
 
 static void CheckLog1pReductionRounding() {
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const struct {
         std::uint64_t input;
         std::uint64_t result[4];
@@ -1750,7 +1761,7 @@ static void CheckLog1pReductionRounding() {
                 for (const auto& item : cases) {
                     Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                     Require(fesetexceptflag_nid_postfix(&sticky, 0x3f) == 0);
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     GuestFloatingPointEnvironment before;
                     Require(fegetenv_nid_postfix(&before) == 0 && (before.status & 0x3fu) == sticky);
                     errno = 1234;
@@ -1766,7 +1777,7 @@ static void CheckLog1pReductionRounding() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 }
 
 static void CheckLog1pConsoleBits() {
@@ -2067,7 +2078,7 @@ static void CheckAcoshNaNInputs() {
 template<typename T, typename UInt>
 static void CheckNextafterEnvironment(T (APS5_VABI *next)(T, T), UInt sign, UInt one, UInt minimum, UInt maximum, UInt infinity) {
     const RestoreFloatingPointState saved;
-    const auto savedControl = _mm_getcsr();
+    const auto savedControl = GuestCpu::Mxcsr();
     const struct {
         UInt x, y, normalResult, dazResult;
         unsigned normalFlags, dazFlags;
@@ -2090,9 +2101,9 @@ static void CheckNextafterEnvironment(T (APS5_VABI *next)(T, T), UInt sign, UInt
             Require(std::fesetround(FE_TONEAREST) == 0);
             Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
             errno = 97;
-            _mm_setcsr(control);
+            GuestCpu::SetMxcsr(control);
             const auto result = std::bit_cast<UInt>(next(std::bit_cast<T>(item.x), std::bit_cast<T>(item.y)));
-            const auto flags = _mm_getcsr() & 0x3fu;
+            const auto flags = GuestCpu::Mxcsr() & 0x3fu;
             const int exceptions = std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT);
             const int error = errno;
             const auto expectedFlags = daz ? item.dazFlags : item.normalFlags;
@@ -2110,26 +2121,26 @@ static void CheckNextafterEnvironment(T (APS5_VABI *next)(T, T), UInt sign, UInt
     constexpr int rounding[] = {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
     for (const int mode : rounding) {
         Require(std::fesetround(mode) == 0);
-        const unsigned control = (_mm_getcsr() & 0x6000u) | 0x1f80u;
+        const unsigned control = (GuestCpu::Mxcsr() & 0x6000u) | 0x1f80u;
         errno = 97;
         Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
-        _mm_setcsr(control);
+        GuestCpu::SetMxcsr(control);
         Require(std::bit_cast<UInt>(next(std::bit_cast<T>(maximum), std::bit_cast<T>(infinity))) == (mode == FE_UPWARD ? infinity : maximum));
-        Require((_mm_getcsr() & 0x3fu) == 0x28u);
+        Require((GuestCpu::Mxcsr() & 0x3fu) == 0x28u);
         Require(errno == ERANGE);
         errno = 97;
         Require(std::feclearexcept(FE_ALL_EXCEPT) == 0);
-        _mm_setcsr(control);
+        GuestCpu::SetMxcsr(control);
         Require(std::bit_cast<UInt>(next(std::bit_cast<T>(UInt{1}), std::bit_cast<T>(one))) == 2);
-        Require((_mm_getcsr() & 0x3fu) == 0x32u);
+        Require((GuestCpu::Mxcsr() & 0x3fu) == 0x32u);
         Require(errno == (mode == FE_UPWARD ? 97 : ERANGE));
     }
-    _mm_setcsr(savedControl);
+    GuestCpu::SetMxcsr(savedControl);
 }
 
 static void CheckExpm1ScalingRounding() {
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const struct {
         std::uint64_t input;
         std::uint64_t result[4];
@@ -2146,7 +2157,7 @@ static void CheckExpm1ScalingRounding() {
                 for (const auto& item : cases) {
                     Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                     Require(fesetexceptflag_nid_postfix(&sticky, 0x3f) == 0);
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     GuestFloatingPointEnvironment before;
                     Require(fegetenv_nid_postfix(&before) == 0 && (before.status & 0x3fu) == sticky);
                     errno = 1234;
@@ -2162,11 +2173,11 @@ static void CheckExpm1ScalingRounding() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 }
 static void CheckTanhSaturationEnvironment() {
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const std::uint64_t inputs[] = {0x4036000000000000ull, 0x4036000000000001ull, 0x403c000000000000ull, 0x7fefffffffffffffull, 0x7ff0000000000000ull};
     const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
     double (APS5_VABI * volatile call)(double) = tanh_nid_postfix;
@@ -2178,9 +2189,9 @@ static void CheckTanhSaturationEnvironment() {
                     for (std::uint64_t magnitude : inputs) {
                         Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                         errno = 1234;
-                        _mm_setcsr(control | sticky);
+                        GuestCpu::SetMxcsr(control | sticky);
                         const auto result = std::bit_cast<std::uint64_t>(call(std::bit_cast<double>(magnitude | sign)));
-                        const unsigned csr = _mm_getcsr();
+                        const unsigned csr = GuestCpu::Mxcsr();
                         const int flags = std::fetestexcept(FE_ALL_EXCEPT);
                         const int error = errno;
                         const int expectedFlags = ((sticky & 1u) ? FE_INVALID : 0) | ((sticky & 4u) ? FE_DIVBYZERO : 0) | ((sticky & 32u) ? FE_INEXACT : 0);
@@ -2193,11 +2204,11 @@ static void CheckTanhSaturationEnvironment() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 }
 static void CheckAtanhDomainEnvironment() {
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const struct {
         std::uint64_t input;
         std::uint64_t result;
@@ -2226,7 +2237,7 @@ static void CheckAtanhDomainEnvironment() {
                 for (const auto& item : cases) {
                     Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                     Require(fesetexceptflag_nid_postfix(&sticky, 0x3f) == 0);
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     GuestFloatingPointEnvironment before;
                     Require(fegetenv_nid_postfix(&before) == 0 && (before.status & 0x3fu) == sticky);
                     errno = 1234;
@@ -2242,7 +2253,7 @@ static void CheckAtanhDomainEnvironment() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 }
 
 static void CheckAtanhConsoleBits() {
@@ -2550,10 +2561,10 @@ static bool ExtendedBitsAt53Bits(long double (APS5_VABI* function)(long double),
     const long double input = MakeExtended(inputMantissa, inputSignExponent);
     const std::uint16_t saved = X87ControlWord();
     const auto control = static_cast<std::uint16_t>((saved & ~0x0300u) | 0x0200u);
-    asm volatile("fldcw %0" : : "m"(control) : "memory");
+    GuestCpu::SetX87Control(control);
     const long double result = function(input);
     const std::uint16_t after = X87ControlWord();
-    asm volatile("fldcw %0" : : "m"(saved) : "memory");
+    GuestCpu::SetX87Control(saved);
     return after == control && ExtendedBits(result, outputMantissa, outputSignExponent);
 }
 
@@ -2655,10 +2666,10 @@ static void CheckAtanl() {
 static bool Atan2lBitsAt53Bits(long double y, long double x, std::uint64_t mantissa, std::uint16_t signExponent) {
     const std::uint16_t saved = X87ControlWord();
     const auto control = static_cast<std::uint16_t>((saved & ~0x0300u) | 0x0200u);
-    asm volatile("fldcw %0" : : "m"(control) : "memory");
+    GuestCpu::SetX87Control(control);
     const long double result = atan2l_nid_postfix(y, x);
     const std::uint16_t after = X87ControlWord();
-    asm volatile("fldcw %0" : : "m"(saved) : "memory");
+    GuestCpu::SetX87Control(saved);
     return after == control && ExtendedBits(result, mantissa, signExponent);
 }
 
@@ -2780,15 +2791,15 @@ struct X87Call { long double result; std::uint16_t control; std::uint16_t x87Fla
 template<typename Call>
 static X87Call CallAtControlWord(std::uint16_t control, Call call) {
     const std::uint16_t savedControl = X87ControlWord();
-    const unsigned savedCsr = _mm_getcsr();
-    asm volatile("fnclex");
-    asm volatile("fldcw %0" : : "m"(control));
-    _mm_setcsr(0x1f80);
+    const unsigned savedCsr = GuestCpu::Mxcsr();
+    GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(control);
+    GuestCpu::SetMxcsr(0x1f80);
     const long double result = call();
-    const X87Call outcome{result, X87ControlWord(), static_cast<std::uint16_t>(X87StatusWord() & 0x3f), _mm_getcsr() & 0x3f};
-    asm volatile("fnclex");
-    asm volatile("fldcw %0" : : "m"(savedControl));
-    _mm_setcsr(savedCsr);
+    const X87Call outcome{result, X87ControlWord(), static_cast<std::uint16_t>(X87StatusWord() & 0x3f), GuestCpu::Mxcsr() & 0x3f};
+    GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(savedControl);
+    GuestCpu::SetMxcsr(savedCsr);
     return outcome;
 }
 
@@ -3310,7 +3321,7 @@ static void CheckAsinhfMsunBoundaries() {
 
 static void CheckAcoshfDomainEnvironment() {
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const struct {
         std::uint32_t input;
         std::uint32_t result;
@@ -3340,7 +3351,7 @@ static void CheckAcoshfDomainEnvironment() {
                 for (const auto& item : cases) {
                     Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                     Require(fesetexceptflag_nid_postfix(&sticky, 0x3f) == 0);
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     GuestFloatingPointEnvironment before;
                     Require(fegetenv_nid_postfix(&before) == 0 && (before.status & 0x3fu) == sticky);
                     errno = 1234;
@@ -3356,7 +3367,7 @@ static void CheckAcoshfDomainEnvironment() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 }
 
 static void CheckAcoshfMsunBoundaries() {
@@ -3373,7 +3384,7 @@ static void CheckAcoshfMsunBoundaries() {
     Require(std::isnan(acoshf_nid_postfix(-INFINITY)));
     Require(std::isnan(acoshf_nid_postfix(std::numeric_limits<float>::quiet_NaN())));
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const struct {
         std::uint32_t input;
         std::uint32_t result[4];
@@ -3401,7 +3412,7 @@ static void CheckAcoshfMsunBoundaries() {
                 for (const auto& item : cases) {
                     Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                     Require(fesetexceptflag_nid_postfix(&sticky, 0x3f) == 0);
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     GuestFloatingPointEnvironment before;
                     Require(fegetenv_nid_postfix(&before) == 0 && (before.status & 0x3fu) == sticky);
                     errno = 1234;
@@ -3417,7 +3428,7 @@ static void CheckAcoshfMsunBoundaries() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 
 }
 
@@ -3451,21 +3462,21 @@ static void CheckCoshfMsunBoundaries() {
     Require(std::bit_cast<std::uint32_t>(coshf_nid_postfix(-INFINITY)) == 0x7f800000u);
     Require(std::bit_cast<std::uint32_t>(coshf_nid_postfix(std::bit_cast<float>(0x7fc12345u))) == 0x7fc12345u);
     const auto clearFlags = [] {
-        asm volatile("fnclex");
-        _mm_setcsr(_mm_getcsr() & ~0x3fu);
+        GuestCpu::X87ClearExceptions();
+        GuestCpu::SetMxcsr(GuestCpu::Mxcsr() & ~0x3fu);
     };
     for (const std::uint32_t bits : {0x42b2d4fdu, 0x42b30000u, 0xc2b30000u, 0x42b40000u, 0x7f7fffffu}) {
         clearFlags();
         *__error_nid_postfix() = 0;
         Require(std::bit_cast<std::uint32_t>(coshf_nid_postfix(std::bit_cast<float>(bits))) == 0x7f800000u);
         Require(*__error_nid_postfix() == 34);
-        Require((X87StatusWord() & 0x3f) == 0x28 && (_mm_getcsr() & 0x3f) == 0x28);
+        Require((X87StatusWord() & 0x3f) == 0x28 && (GuestCpu::Mxcsr() & 0x3f) == 0x28);
     }
     for (const std::uint32_t bits : {0x42b2d4fcu, 0x7f800000u, 0xff800000u, 0x7fc00000u}) {
         clearFlags();
         *__error_nid_postfix() = 0;
         static_cast<void>(coshf_nid_postfix(std::bit_cast<float>(bits)));
-        Require(*__error_nid_postfix() == 0 && (X87StatusWord() & 0x08) == 0 && (_mm_getcsr() & 0x08) == 0);
+        Require(*__error_nid_postfix() == 0 && (X87StatusWord() & 0x08) == 0 && (GuestCpu::Mxcsr() & 0x08) == 0);
     }
     clearFlags();
 }
@@ -3836,7 +3847,7 @@ static void CheckFrexpfEnvironment() {
     };
     std::fenv_t saved;
     Require(std::fegetenv(&saved) == 0);
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     constexpr int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
     const int savedError = *__error_nid_postfix();
     for (unsigned mode = 0; mode != 4; ++mode) {
@@ -3847,10 +3858,10 @@ static void CheckFrexpfEnvironment() {
                     Require(std::fesetenv(FE_DFL_ENV) == 0);
                     Require(std::fesetround(rounding[mode]) == 0);
                     *__error_nid_postfix() = 97;
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     int exponent = 77;
                     const auto fraction = std::bit_cast<std::uint32_t>(frexpf_nid_postfix(std::bit_cast<float>(item.input), &exponent));
-                    const unsigned after = _mm_getcsr();
+                    const unsigned after = GuestCpu::Mxcsr();
                     const bool subnormal = (item.input & 0x7fffffffu) != 0 && (item.input & 0x7fffffffu) < 0x00800000u;
                     const bool flushed = subnormal && (denorm & 1u) != 0;
                     const unsigned flags = sticky | (subnormal && !flushed ? 2u : 0u);
@@ -3865,7 +3876,7 @@ static void CheckFrexpfEnvironment() {
         }
     }
     Require(std::fesetenv(&saved) == 0);
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
     *__error_nid_postfix() = savedError;
 }
 
@@ -3971,7 +3982,7 @@ static void CheckFrexpEnvironment() {
     };
     std::fenv_t saved;
     Require(std::fegetenv(&saved) == 0);
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     constexpr int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
     const int savedError = *__error_nid_postfix();
     for (unsigned mode = 0; mode != 4; ++mode) {
@@ -3982,10 +3993,10 @@ static void CheckFrexpEnvironment() {
                     Require(std::fesetenv(FE_DFL_ENV) == 0);
                     Require(std::fesetround(rounding[mode]) == 0);
                     *__error_nid_postfix() = 97;
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     int exponent = 77;
                     const auto fraction = std::bit_cast<std::uint64_t>(frexp_nid_postfix(std::bit_cast<double>(item.input), &exponent));
-                    const unsigned after = _mm_getcsr();
+                    const unsigned after = GuestCpu::Mxcsr();
                     const bool subnormal = (item.input & 0x7fffffffffffffffull) != 0 && (item.input & 0x7fffffffffffffffull) < 0x0010000000000000ull;
                     const bool flushed = subnormal && (denorm & 1u) != 0;
                     const unsigned flags = sticky | (subnormal && !flushed ? 2u : 0u);
@@ -4000,7 +4011,7 @@ static void CheckFrexpEnvironment() {
         }
     }
     Require(std::fesetenv(&saved) == 0);
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
     *__error_nid_postfix() = savedError;
 }
 
@@ -4498,15 +4509,15 @@ static void CheckTrueGammaRounding() {
         {0xc065700000000000ull, {0x0000238ee05c87a0ull, 0x0000238ee05c87a0ull, 0x0000238ee05c8797ull, 0x0000238ee05c87a0ull}, {0x20, 0x20, 0x20, 0x20}},
         {0xc065f00000000000ull, {0x000000000000a6a0ull, 0x000000000000a6a0ull, 0x000000000000a6a0ull, 0x000000000000a6a0ull}, {0x20, 0x20, 0x20, 0x20}},
     };
-    const unsigned saved = _mm_getcsr();
+    const unsigned saved = GuestCpu::Mxcsr();
     const int savedErrno = errno;
     for (const auto& sample : cases) {
         for (unsigned mode = 0; mode < 4; ++mode) {
             errno = 37;
-            _mm_setcsr(0x1f80u | (mode << 13));
+            GuestCpu::SetMxcsr(0x1f80u | (mode << 13));
             const double result = tgamma_nid_postfix(std::bit_cast<double>(sample.argument));
-            const unsigned status = _mm_getcsr();
-            _mm_setcsr(saved);
+            const unsigned status = GuestCpu::Mxcsr();
+            GuestCpu::SetMxcsr(saved);
             Require(std::bit_cast<std::uint64_t>(result) == sample.results[mode]);
             Require((status & 0x3fu) == sample.flags[mode]);
             Require(errno == 37);
@@ -4534,9 +4545,9 @@ static void CheckDoubleClassification() {
 }
 
 static void CheckFloorAndCeilWithDenormalsAreZero() {
-    const auto saved = _mm_getcsr();
+    const auto saved = GuestCpu::Mxcsr();
     for (const bool denormalsAreZero : {false, true}) {
-        _mm_setcsr(0x1f80u | (denormalsAreZero ? 0x40u : 0u));
+        GuestCpu::SetMxcsr(0x1f80u | (denormalsAreZero ? 0x40u : 0u));
         const std::uint64_t up = std::bit_cast<std::uint64_t>(ceil_nid_postfix(std::bit_cast<double>(std::uint64_t{1})));
         const std::uint64_t upNegative = std::bit_cast<std::uint64_t>(ceil_nid_postfix(std::bit_cast<double>(0x8000000000000001ull)));
         const std::uint64_t down = std::bit_cast<std::uint64_t>(floor_nid_postfix(std::bit_cast<double>(0x800fffffffffffffull)));
@@ -4545,8 +4556,8 @@ static void CheckFloorAndCeilWithDenormalsAreZero() {
         const std::uint32_t upSingleNegative = std::bit_cast<std::uint32_t>(ceilf_nid_postfix(std::bit_cast<float>(0x80000001u)));
         const std::uint32_t downSingle = std::bit_cast<std::uint32_t>(floorf_nid_postfix(std::bit_cast<float>(0x80000001u)));
         const std::uint32_t downSinglePositive = std::bit_cast<std::uint32_t>(floorf_nid_postfix(std::bit_cast<float>(0x00000001u)));
-        const bool inexact = (_mm_getcsr() & 0x20u) != 0;
-        _mm_setcsr(saved);
+        const bool inexact = (GuestCpu::Mxcsr() & 0x20u) != 0;
+        GuestCpu::SetMxcsr(saved);
         Require(up == 0x3ff0000000000000ull && upNegative == 0x8000000000000000ull && down == 0xbff0000000000000ull && downPositive == 0);
         Require(upSingle == 0x3f800000u && upSingleNegative == 0x80000000u && downSingle == 0xbf800000u && downSinglePositive == 0);
         Require(inexact == !denormalsAreZero);
@@ -4565,9 +4576,9 @@ static void CheckDoubleRounding(double value, std::int64_t expected, bool invali
 }
 
 static void CheckIlogbReadsTheBits() {
-    const auto saved = _mm_getcsr();
+    const auto saved = GuestCpu::Mxcsr();
     for (const bool denormalsAreZero : {false, true}) {
-        _mm_setcsr(0x1f80u | (denormalsAreZero ? 0x40u : 0u));
+        GuestCpu::SetMxcsr(0x1f80u | (denormalsAreZero ? 0x40u : 0u));
         const int smallest = ilogb_nid_postfix(std::bit_cast<double>(std::uint64_t{1}));
         const int largestSubnormal = ilogb_nid_postfix(std::bit_cast<double>(0x800fffffffffffffull));
         const int smallestSingle = ilogbf_nid_postfix(std::bit_cast<float>(0x80000001u));
@@ -4575,8 +4586,8 @@ static void CheckIlogbReadsTheBits() {
         const int signaling = ilogb_nid_postfix(std::bit_cast<double>(0x7ff0000000000001ull));
         const int signalingSingle = ilogbf_nid_postfix(std::bit_cast<float>(0x7f800001u));
         const int zero = ilogb_nid_postfix(-0.0);
-        const unsigned flags = _mm_getcsr() & 0x3fu;
-        _mm_setcsr(saved);
+        const unsigned flags = GuestCpu::Mxcsr() & 0x3fu;
+        GuestCpu::SetMxcsr(saved);
         Require(smallest == -1074 && largestSubnormal == -1023 && smallestSingle == -149 && largestSubnormalSingle == -127);
         Require(signaling == INT_MAX && signalingSingle == INT_MAX && zero == INT_MIN && flags == 0);
     }
@@ -4929,9 +4940,9 @@ static void CheckTanhfConsoleBits() {
 }
 
 static void CheckTanhfEnvironment() {
-    const unsigned saved = _mm_getcsr();
-    constexpr unsigned inexact = _MM_EXCEPT_INEXACT;
-    constexpr unsigned denormal = _MM_EXCEPT_DENORM;
+    const unsigned saved = GuestCpu::Mxcsr();
+    constexpr unsigned inexact = 0x20u;
+    constexpr unsigned denormal = 0x02u;
     constexpr struct {
         unsigned magnitude;
         unsigned result;
@@ -4946,25 +4957,25 @@ static void CheckTanhfEnvironment() {
         for (unsigned sign : {0u, 0x80000000u}) {
             for (unsigned rounding : {0u, 0x2000u, 0x4000u, 0x6000u}) {
                 for (unsigned mode : {0u, 0x40u, 0x8000u, 0x8040u}) {
-                    const unsigned control = 0x1f80u | _MM_EXCEPT_DIV_ZERO | rounding | mode;
+                    const unsigned control = 0x1f80u | 0x04u | rounding | mode;
                     const unsigned raised = (mode & 0x40u) && (item.flags & denormal) ? 0u : item.flags;
                     *__error_nid_postfix() = 1234;
-                    _mm_setcsr(control);
+                    GuestCpu::SetMxcsr(control);
                     const float result = tanhf_nid_postfix(std::bit_cast<float>(item.magnitude | sign));
-                    const unsigned status = _mm_getcsr();
+                    const unsigned status = GuestCpu::Mxcsr();
                     Require(std::bit_cast<std::uint32_t>(result) == (item.result | sign));
                     Require(status == (control | raised) && *__error_nid_postfix() == 1234);
                 }
             }
         }
     }
-    _mm_setcsr(saved);
+    GuestCpu::SetMxcsr(saved);
 }
 
 static void CheckAsinfAtanfEnvironment() {
-    const unsigned saved = _mm_getcsr();
-    constexpr unsigned inexact = _MM_EXCEPT_INEXACT;
-    constexpr unsigned denormal = _MM_EXCEPT_DENORM;
+    const unsigned saved = GuestCpu::Mxcsr();
+    constexpr unsigned inexact = 0x20u;
+    constexpr unsigned denormal = 0x02u;
     constexpr struct {
         unsigned magnitude;
         unsigned result;
@@ -4980,26 +4991,26 @@ static void CheckAsinfAtanfEnvironment() {
         for (unsigned sign : {0u, 0x80000000u}) {
             for (unsigned rounding : {0u, 0x2000u, 0x4000u, 0x6000u}) {
                 for (unsigned mode : {0u, 0x40u, 0x8000u, 0x8040u}) {
-                    const unsigned control = 0x1f80u | _MM_EXCEPT_DIV_ZERO | rounding | mode;
+                    const unsigned control = 0x1f80u | 0x04u | rounding | mode;
                     const unsigned raised = (mode & 0x40u) && (item.flags & denormal) ? 0u : item.flags;
                     *__error_nid_postfix() = 1234;
-                    _mm_setcsr(control);
+                    GuestCpu::SetMxcsr(control);
                     const float asinfResult = asinf_nid_postfix(std::bit_cast<float>(item.magnitude | sign));
-                    const unsigned asinfStatus = _mm_getcsr();
+                    const unsigned asinfStatus = GuestCpu::Mxcsr();
                     Require(std::bit_cast<std::uint32_t>(asinfResult) == (item.result | sign));
                     Require(asinfStatus == (control | raised) && *__error_nid_postfix() == 1234);
 
                     *__error_nid_postfix() = 1234;
-                    _mm_setcsr(control);
+                    GuestCpu::SetMxcsr(control);
                     const float atanfResult = atanf_nid_postfix(std::bit_cast<float>(item.magnitude | sign));
-                    const unsigned atanfStatus = _mm_getcsr();
+                    const unsigned atanfStatus = GuestCpu::Mxcsr();
                     Require(std::bit_cast<std::uint32_t>(atanfResult) == (item.result | sign));
                     Require(atanfStatus == (control | raised) && *__error_nid_postfix() == 1234);
                 }
             }
         }
     }
-    _mm_setcsr(saved);
+    GuestCpu::SetMxcsr(saved);
 }
 
 static void CheckExpm1fConsoleBits() {
@@ -5262,7 +5273,7 @@ static void CheckFdimFlags() {
 
 static void CheckExpm1OverflowEnvironment() {
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const std::uint64_t inputs[] = {0x40862e42fefa39f0ull, 0x40862e42fefa39f1ull, 0x408f400000000000ull, 0x7fefffffffffffffull, 0x7ff0000000000000ull};
     const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
     double (APS5_VABI * volatile call)(double) = expm1_nid_postfix;
@@ -5274,7 +5285,7 @@ static void CheckExpm1OverflowEnvironment() {
                     Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                     const int seedFlags = ((sticky & 1u) ? FE_INVALID : 0) | ((sticky & 4u) ? FE_DIVBYZERO : 0) | ((sticky & 32u) ? FE_INEXACT : 0);
                     Require(std::feraiseexcept(seedFlags) == 0);
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     GuestFloatingPointEnvironment before;
                     Require(fegetenv_nid_postfix(&before) == 0);
                     errno = 1234;
@@ -5292,12 +5303,12 @@ static void CheckExpm1OverflowEnvironment() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 }
 
 static void CheckLog1pDomainEnvironment() {
     const RestoreFloatingPointState saved;
-    const unsigned savedCsr = _mm_getcsr();
+    const unsigned savedCsr = GuestCpu::Mxcsr();
     const struct {
         std::uint64_t input;
         std::uint64_t result;
@@ -5325,7 +5336,7 @@ static void CheckLog1pDomainEnvironment() {
                     Require(std::fesetenv(FE_DFL_ENV) == 0 && std::fesetround(rounding[mode]) == 0);
                     const int seedFlags = ((sticky & 1u) ? FE_INVALID : 0) | ((sticky & 4u) ? FE_DIVBYZERO : 0) | ((sticky & 32u) ? FE_INEXACT : 0);
                     Require(std::feraiseexcept(seedFlags) == 0);
-                    _mm_setcsr(control | sticky);
+                    GuestCpu::SetMxcsr(control | sticky);
                     GuestFloatingPointEnvironment before;
                     Require(fegetenv_nid_postfix(&before) == 0);
                     errno = 1234;
@@ -5341,7 +5352,7 @@ static void CheckLog1pDomainEnvironment() {
             }
         }
     }
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
 }
 
 template<typename Call>
@@ -5367,11 +5378,11 @@ static void CheckFrexpModfGuestPointers() {
     Require(RejectsKeepingErrno([&] { modf_nid_postfix(0.5, const_cast<double*>(&readOnlyDouble)); }));
     Require(RejectsKeepingErrno([&] { modff_nid_postfix(2.5f, reinterpret_cast<float*>(std::uintptr_t{0x10})); }));
     Require(RejectsKeepingErrno([&] { modff_nid_postfix(0x1p30f, const_cast<float*>(&readOnlyFloat)); }));
-    const unsigned savedCsr = _mm_getcsr();
-    _mm_setcsr(savedCsr & ~63u);
+    const unsigned savedCsr = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(savedCsr & ~63u);
     Require(RejectsKeepingErrno([&] { modff_nid_postfix(std::bit_cast<float>(0x7fa00000u), reinterpret_cast<float*>(std::uintptr_t{0x10})); }));
-    const unsigned rejectedCsr = _mm_getcsr();
-    _mm_setcsr(savedCsr);
+    const unsigned rejectedCsr = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(savedCsr);
     Require((rejectedCsr & 63u) == 0);
     Require(*static_cast<const volatile int*>(&readOnlyExponent) == 7);
     Require(*static_cast<const volatile double*>(&readOnlyDouble) == 7.0);
@@ -5568,12 +5579,12 @@ int main() {
                 }
             }
         }
-        const unsigned previous = _mm_getcsr();
-        _mm_setcsr(0x9fc0);
+        const unsigned previous = GuestCpu::Mxcsr();
+        GuestCpu::SetMxcsr(0x9fc0);
         int sign = 0;
         const float tiny = lgammaf_r_nid_postfix(std::bit_cast<float>(0x80000001u), &sign);
-        const unsigned flags = _mm_getcsr();
-        _mm_setcsr(previous);
+        const unsigned flags = GuestCpu::Mxcsr();
+        GuestCpu::SetMxcsr(previous);
         Require(std::bit_cast<std::uint32_t>(tiny) == 0x42d2b77cu && sign == -1 && flags == 0x9fe0);
         Require(std::fesetenv(&savedEnvironment) == 0);
     }

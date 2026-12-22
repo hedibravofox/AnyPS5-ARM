@@ -6,6 +6,7 @@
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "RuntimeAbi.hpp"
 #include "BdaAbi.hpp"
+#include "ImageTableAbi.hpp"
 #include "PipelineSpecialization.hpp"
 #include "SpirvBackend/SpirvAnalysis.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvDescriptors.hpp"
@@ -541,6 +542,72 @@ std::string Decimal(std::uint32_t value) {
 
 std::string Spec(std::uint32_t id) {
     return "APS5_SPEC_" + Decimal(id);
+}
+
+std::string TablePrelude() {
+    namespace Abi = ImageTableAbi;
+    const auto field = [](std::uint32_t index) { return "m[header + " + Hex(index) + "]"; };
+    const auto outside = Hex(Abi::PoisonCode(Abi::OutsideSnapshotPoison));
+    std::string text;
+    text += "struct aps5_table_word\n{\n    uint code;\n    uint lo;\n    uint hi;\n};\n\n";
+    text += "static inline bool aps5_table_poisoned(uint code)\n{\n    return (code & " + Hex(Abi::PoisonFlag) + ") != 0u;\n}\n\n";
+    text += "static inline aps5_table_word aps5_table_column(device const uint* m, uint header, uint offset, uint addend, uint stride, uint immediate, bool address)\n{\n";
+    text += "    const uint mapStart = " + field(Abi::TableMapStart) + ";\n";
+    text += "    const uint keys = " + field(Abi::TableKeyCount) + ";\n";
+    text += "    const uint sizeLow = " + field(Abi::TableSizeLow) + ";\n";
+    text += "    const uint sizeHigh = " + field(Abi::TableSizeHigh) + ";\n";
+    text += "    const uint baseLow = " + field(Abi::TableBaseLow) + ";\n";
+    text += "    const uint baseHigh = " + field(Abi::TableBaseHigh) + ";\n";
+    text += "    const uint outsideCode = " + field(Abi::TableOutsideCode) + ";\n";
+    text += "    const uint tableFault = " + field(Abi::TableFault) + ";\n";
+    text += "    const uint relative = offset - addend;\n";
+    text += "    const uint record = relative / stride;\n";
+    text += "    const bool inMap = relative - record * stride == 0u && record < keys;\n";
+    text += "    const uint mapped = m[inMap ? mapStart + record : 0u];\n";
+    text += "    aps5_table_word word;\n";
+    text += "    if (address) {\n";
+    text += "        word.code = tableFault != 0u ? tableFault : (inMap ? mapped : " + outside + ");\n";
+    text += "        const uint firstLow = baseLow + (offset & ~3u);\n";
+    text += "        const uint firstCarry = firstLow < baseLow ? 1u : 0u;\n";
+    text += "        const uint aligned = immediate & ~3u;\n";
+    text += "        word.lo = firstLow + aligned;\n";
+    text += "        const uint secondCarry = word.lo < firstLow ? 1u : 0u;\n";
+    text += "        word.hi = baseHigh + ((aligned & 0x80000000u) != 0u ? 0xffffffffu : 0u) + firstCarry + secondCarry;\n";
+    text += "        return word;\n";
+    text += "    }\n";
+    text += "    const uint sum = offset + immediate;\n";
+    text += "    const uint byte = sum & ~3u;\n";
+    text += "    const bool inRange = sum >= offset && (sizeHigh != 0u || byte < (sizeLow & ~3u));\n";
+    text += "    word.code = tableFault != 0u ? tableFault : (inMap ? mapped : (inRange ? " + outside + " : outsideCode));\n";
+    text += "    word.lo = baseLow + byte;\n";
+    text += "    word.hi = baseHigh + (word.lo < baseLow ? 1u : 0u);\n";
+    text += "    return word;\n}\n\n";
+    text += "static inline aps5_table_word aps5_table_pointer(device const uint* m, uint header, uint pointerLow, uint pointerHigh)\n{\n";
+    text += "    const uint mapStart = " + field(Abi::TableMapStart) + ";\n";
+    text += "    const uint storedCount = " + field(Abi::TableKeyCount) + ";\n";
+    text += "    const uint fault = " + field(Abi::TableFault) + ";\n";
+    text += "    const uint count = storedCount <= " + Hex(Abi::MaxParentKeys) + " && fault == 0u ? storedCount : 0u;\n";
+    text += "    uint lower = 0u;\n";
+    text += "    uint upper = count;\n";
+    text += "    while (lower < upper) {\n";
+    text += "        const uint middle = lower + ((upper - lower) >> 1u);\n";
+    text += "        const uint record = mapStart + middle * " + Hex(Abi::PointerRecordWords) + ";\n";
+    text += "        const uint low = m[record];\n";
+    text += "        const uint high = m[record + 1u];\n";
+    text += "        const bool less = high < pointerHigh || (high == pointerHigh && low < pointerLow);\n";
+    text += "        lower = less ? middle + 1u : lower;\n";
+    text += "        upper = less ? upper : middle;\n";
+    text += "    }\n";
+    text += "    const bool inBounds = lower < count;\n";
+    text += "    const uint selected = inBounds ? mapStart + lower * " + Hex(Abi::PointerRecordWords) + " : header;\n";
+    text += "    const bool same = m[selected] == pointerLow && m[selected + 1u] == pointerHigh;\n";
+    text += "    const uint missing = pointerLow == 0u && pointerHigh == 0u ? " + field(Abi::TableOutsideCode) + " : " + outside + ";\n";
+    text += "    aps5_table_word word;\n";
+    text += "    word.code = fault != 0u ? fault : (inBounds && same ? m[selected + 2u] : missing);\n";
+    text += "    word.lo = pointerLow;\n";
+    text += "    word.hi = pointerHigh;\n";
+    text += "    return word;\n}\n\n";
+    return text;
 }
 
 std::string ImagePrelude() {
@@ -1104,6 +1171,7 @@ public:
         if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
         if (!imageKinds.empty() || formatsBuffers) result.source += ImagePrelude();
         if (storesImages) result.source += StorePrelude();
+        if (tables) result.source += TablePrelude();
         if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
         if (scratch) result.source += PrivatePrelude;
         result.source += Definitions();
@@ -1171,6 +1239,12 @@ private:
     std::uint32_t ldsDwords = 0;
     bool usesWindow = false;
     bool formatsBuffers = false;
+    bool tables = false;
+    struct TableState {
+        bool active = false;
+        std::string element;
+        std::string dword3;
+    } table;
     std::uint32_t sampleModes = 0;
     std::uint32_t mirrorCount = 0;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
@@ -2336,6 +2410,16 @@ private:
     std::string Texture(const ImageResource& image, std::uint32_t resource, std::uint32_t offset = 0u) {
         const auto type = TextureType(image);
         const auto kind = DescriptorBindingForImage(image);
+        if (program.Info().images.at(resource).table != NoTable) {
+            if (!table.active || offset != 0u) throw std::runtime_error("MSL emitter: an image table entry is used outside its table access");
+            const auto binding = ImageBindingResourceClass(kind) == ImageResourceClass::Storage ? RuntimeAbi::Binding::ImageStorageTable : RuntimeAbi::Binding::ImageTable;
+            if (!HasDescriptor(binding)) throw std::runtime_error("MSL emitter: an image table array was not allocated");
+            const auto number = RuntimeAbi::BindingNumber(RuntimeAbi::Stage::Main, binding);
+            usesSet = true;
+            usedBindings.emplace(number, 0u);
+            imageKinds[static_cast<std::uint32_t>(kind)] = type;
+            return "APS5_TABLE_0_" + Decimal(number) + "(aps5_image_0_" + Decimal(static_cast<std::uint32_t>(kind)) + ", " + table.element + ")";
+        }
         const auto& descriptors = program.Metadata().bindings.descriptors;
         const auto group = std::find_if(descriptors.begin(), descriptors.end(), [&](const auto& descriptor) { return descriptor.kind == kind; });
         if (group == descriptors.end()) throw std::runtime_error("MSL emitter: an image's descriptor group was not allocated");
@@ -2362,9 +2446,88 @@ private:
     }
 
     std::string ImageSwizzle(std::uint32_t resource, std::uint32_t component) {
+        if (program.Info().images.at(resource).table != NoTable) {
+            if (!table.active) throw std::runtime_error("MSL emitter: an image table swizzle is used outside its table access");
+            return "extract_bits(" + table.dword3 + ", " + Decimal(component * 3u) + "u, 3u)";
+        }
         const auto id = PipelineSpecialization::ImageBase + resource * PipelineSpecialization::ImageWords + 1u + component;
         dispatchSpecs.emplace(id, component + 4u);
         return Spec(id);
+    }
+
+    std::string TableWord(const IrValue& instruction, std::uint32_t source, std::uint32_t index, std::size_t argument, const std::string& map, const std::string& name) {
+        const IrValue& handle = *instruction.Argument(argument)->Resolve();
+        const auto& sources = program.Resources().descriptorSources;
+        if (handle.ArgumentCount() == 0u || source >= sources.size() || !sources[source].tableColumn.has_value()) throw std::runtime_error("MSL emitter: an image table handle has no column");
+        const auto& column = *sources[source].tableColumn;
+        const auto header = Hex(ImageTableAbi::TableHeader(index));
+        const auto& parent = sources.at(column.heapSource).tableColumn;
+        const auto lookup = [&](const std::string& at) {
+            return "aps5_table_column(" + map + ", " + at + ", " + Arg(handle, 0) + ", " + Hex(column.addend) + ", " + Hex(column.stride) + ", " + Hex(column.offset) + ", " + (column.address ? "true" : "false") + ")";
+        };
+        if (!parent.has_value() && column.pointerKeyed) {
+            if (!column.indirect || handle.ArgumentCount() < 3u) throw std::runtime_error("MSL emitter: a pointer-keyed image table has no pointer");
+            Line("const aps5_table_word " + name + " = aps5_table_pointer(" + map + ", " + header + ", " + Arg(handle, 1) + ", " + Arg(handle, 2) + ");");
+            return name;
+        }
+        if (!parent.has_value()) {
+            Line("const aps5_table_word " + name + " = " + lookup(header) + ";");
+            return name;
+        }
+        if (!parent->buffer || !parent->indirect || handle.ArgumentCount() < 3u) throw std::runtime_error("MSL emitter: a nested image table has no buffer pointer");
+        Line("const aps5_table_word " + name + "_root = aps5_table_pointer(" + map + ", " + header + ", " + Arg(handle, 1) + ", " + Arg(handle, 2) + ");");
+        Line("const bool " + name + "_rp = aps5_table_poisoned(" + name + "_root.code);");
+        Line("aps5_table_word " + name + " = " + lookup("(" + name + "_rp ? " + header + " : " + name + "_root.code)") + ";");
+        Line("if (" + name + "_rp) " + name + " = " + name + "_root;");
+        return name;
+    }
+
+    template <typename Emit>
+    void TableModes(const IrValue& instruction, const ImageResource& base, const std::vector<ImageResource>& modes, bool runtimeKind, Emit emit) {
+        namespace Abi = ImageTableAbi;
+        if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: an image table access without a fault buffer");
+        if (!HasDescriptor(RuntimeAbi::Binding::ImageTableMap)) throw std::runtime_error("MSL emitter: an image table access without its map");
+        tables = true;
+        const auto map = "APS5_BUFFER_0_" + UseBinding(RuntimeAbi::Binding::ImageTableMap, 0u) + "(0)";
+        const auto name = Name(instruction) + "_t";
+        const auto exec = Arg(instruction, instruction.ArgumentCount() - 1u);
+        const auto state = dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
+        const auto word = TableWord(instruction, base.source, base.table, 0u, map, name + "w");
+        const auto fault = [&](const std::string& poison, const std::string& condition) {
+            Line("if (" + condition + ") aps5_bda_fault(" + state + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::ImageTable)) + "u, (ulong(" + word + ".hi) << 32u) | ulong(" + word + ".lo), (" + poison + ") & " + Hex(~Abi::PoisonFlag) + ", " + Pc(instruction) + ");");
+        };
+        const auto at = [&](const std::string& index) { return map + "[" + index + "]"; };
+        fault(word + ".code", exec + " && aps5_table_poisoned(" + word + ".code)");
+        if (base.tableOperation == TableOperation::Unsupported || modes.empty()) return;
+        Line("const bool " + name + "_sel = " + word + ".code != " + Hex(Abi::NullCode) + " && !aps5_table_poisoned(" + word + ".code);");
+        Line("const uint " + name + "_rec = " + name + "_sel ? " + word + ".code : 0u;");
+        Line("const uint " + name + "_flags = " + at(name + "_rec + " + Hex(Abi::ImageRecordFlags)) + ";");
+        Line("const uint " + name + "_dword3 = " + at(name + "_rec + " + Hex(Abi::ImageRecordDword3)) + ";");
+        Line("const uint " + name + "_entry = " + at(name + "_rec + " + Hex(Abi::ImageRecordElement)) + ";");
+        Line("const bool " + name + "_rejected = " + name + "_sel && aps5_table_poisoned(" + name + "_flags);");
+        fault(name + "_flags", exec + " && " + name + "_rejected");
+        Line("const bool " + name + "_in = " + name + "_entry < " + at(Hex(Abi::HeaderElementCount)) + ";");
+        fault(Hex(Abi::OutsideSnapshotPoison), exec + " && " + name + "_sel && !" + name + "_rejected && !" + name + "_in");
+        Line("const bool " + name + "_checked = " + name + "_sel && !" + name + "_rejected && " + name + "_in;");
+        Line("const uint " + name + "_driver = " + at(name + "_checked ? " + at(Hex(Abi::HeaderElementFaults)) + " + " + name + "_entry : 0u") + ";");
+        Line("const bool " + name + "_driver_rejected = " + name + "_checked && aps5_table_poisoned(" + name + "_driver);");
+        fault(name + "_driver", exec + " && " + name + "_driver_rejected");
+        Line("const uint " + name + "_element = " + at(Hex(Abi::HeaderElementBase)) + " + " + name + "_entry;");
+        table = {true, name + "_element", name + "_dword3"};
+        Line("switch (" + name + "_checked && !" + name + "_driver_rejected ? ((" + name + "_flags >> " + Decimal(Abi::ModeShift) + "u) & " + Hex(Abi::ModeMask) + ") : 0xffffffffu) {");
+        for (std::uint32_t index = 0u; index < modes.size(); ++index) {
+            if (RdnaImageDimensionInfoFor(modes[index].dimension).multisampled != 0u) continue;
+            if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
+            Line("case " + Hex(index) + ": {");
+            ++indent;
+            emit(modes[index]);
+            Line("break;");
+            --indent;
+            Line("}");
+        }
+        Line("default: break;");
+        Line("}");
+        table = {};
     }
 
     void ImageRead(const IrValue& instruction) {
@@ -2373,16 +2536,17 @@ private:
         const auto& images = program.Info().images;
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image read names no image");
         const auto& base = images[memory.resource];
-        if (base.table != NoTable) throw MslNotYet("image table");
+        const bool tabled = base.table != NoTable;
         if (memory.imageByElements != 0u) throw MslNotYet("image read by elements");
         if (memory.imagePacked) throw MslNotYet("packed image read");
         if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image read is neither 16-bit nor 32-bit");
         const IrValue* address = instruction.Argument(1)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
-        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
-        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
         Line(Declare(instruction) + " = uint4(0);");
+        if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { ReadImageMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return ReadImageMode(instruction, memory, *address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
@@ -2406,13 +2570,14 @@ private:
         const auto& images = program.Info().images;
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image query names no image");
         const auto& base = images[memory.resource];
-        if (base.table != NoTable) throw MslNotYet("image table");
+        const bool tabled = base.table != NoTable;
         const IrValue* address = instruction.Argument(1)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
-        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
-        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
         Line(Declare(instruction) + " = uint4(0);");
+        if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { QueryImageMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return QueryImageMode(instruction, memory, *address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
@@ -2463,7 +2628,7 @@ private:
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
         if (info.multisampled != 0u) throw MslNotYet("multisampled image read");
-        if (!memory.imageHasMip && memory.imageDimension == image.dimension && ResourceMaterializer::StorageReadImage(program.Info(), memory.resource) != NoTable) throw MslNotYet("image read through a storage alias");
+        if (image.table == NoTable && !memory.imageHasMip && memory.imageDimension == image.dimension && ResourceMaterializer::StorageReadImage(program.Info(), memory.resource) != NoTable) throw MslNotYet("image read through a storage alias");
         const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
         std::string lod = "0u";
         if (memory.imageHasMip) {
@@ -2763,15 +2928,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto& images = program.Info().images;
         if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image store names no image");
         const auto& base = images[memory.resource];
-        if (base.table != NoTable) throw MslNotYet("image table");
+        const bool tabled = base.table != NoTable;
         if (memory.imagePacked) throw MslNotYet("packed image store");
         if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image store is neither 16-bit nor 32-bit");
         const IrValue* address = instruction.Argument(1)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
-        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
-        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         storesImages = true;
         const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
+        if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { WriteImageMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return WriteImageMode(instruction, memory, *address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
@@ -2797,6 +2963,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (image.atomic) throw MslNotYet("store to an atomic image view");
         const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
         const bool dynamicMips = image.mipMode == ImageMipMode::DynamicStorage;
+        if (dynamicMips && image.table != NoTable) throw MslNotYet("image table store through dynamic mips");
         auto condition = Arg(instruction, 3);
         if ((memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim1D) || (memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2D)) condition = "(" + condition + " && " + component(2u) + " == 0u)";
         const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
@@ -2853,7 +3020,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("const " + std::string(uintImage || rawUintStorage ? "uint4 " : "float4 ") + name + "_texel = " + texel + ";");
         texel = name + "_texel";
         if (!rawUintStorage && image.conversionFormat != IrBufferFormat::Invalid) texel = PackedStoreTexel(image, texel, memory.dataBits == 16u);
-        if (!uintImage && image.conversionFormat == IrBufferFormat::Invalid) {
+        if (!uintImage && image.table == NoTable && image.conversionFormat == IrBufferFormat::Invalid) {
             const auto first = PipelineSpecialization::StoreQuantizeBase + memory.resource * PipelineSpecialization::StoreQuantizeWords;
             for (std::uint32_t word = 0; word < PipelineSpecialization::StoreQuantizeWords; ++word) dispatchSpecs.emplace(first + word, 0u);
             const auto words = "uint4(" + Spec(first) + ", " + Spec(first + 1u) + ", " + Spec(first + 2u) + ", " + Spec(first + 3u) + ")";
@@ -3016,18 +3183,20 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto& samplers = program.Info().samplers;
         if (memory.resource >= images.size() || memory.sampler >= samplers.size()) throw std::runtime_error("MSL emitter: an image sample names no image or sampler");
         const auto& base = images[memory.resource];
-        if (base.table != NoTable || samplers[memory.sampler].table != NoTable) throw MslNotYet("image table");
+        const bool tabled = base.table != NoTable;
+        if (samplers[memory.sampler].table != NoTable) throw MslNotYet("sampler table");
         if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image sample is neither 16-bit nor 32-bit");
         if (memory.imagePacked) throw MslNotYet("packed horizontal gather");
         const IrValue* address = instruction.Argument(2)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
-        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
-        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
         for (std::uint32_t index = 0u; runtimeKind && index < modes.size(); ++index) {
             if (ResourceMaterializer::FlatImageMode(modes, index) != index) throw MslNotYet("sample of an image with a runtime cube kind");
         }
         Line(Declare(instruction) + " = uint4(0);");
+        if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { SampleImageMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return SampleImageMode(instruction, memory, *address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
@@ -3335,7 +3504,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto unclampedLod = lod;
         std::string lodClamp;
         std::string viewClamp;
-        const bool descriptorClamp = target.shaderImageMinLod;
+        const bool descriptorClamp = target.shaderImageMinLod && image.table == NoTable;
         if (layout.clamp != NoImageComponent || descriptorClamp) {
             if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityMinLod)) == target.supportedCapabilities.end()) throw std::runtime_error("MSL emitter: clamps an LOD without the device's shaderResourceMinLod");
             if (layout.clamp != NoImageComponent) lodClamp = ImageAddressF32(address, memory, layout.clamp);
@@ -5494,7 +5663,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "#define APS5_BUFFER_" + suffix + "(element) (aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) (aps5_set0.slot[APS5_SIZE_SLOT_0][APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(&aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])->t)\n";
+            text += "#define APS5_TABLE_" + suffix + "(type, element) (reinterpret_cast<constant type*>(&aps5_set0.slot[APS5_SLOT_" + suffix + "])[(element)].t)\n";
             text += "#else\n";
+            text += "#define APS5_TABLE_" + suffix + "(type, element) (reinterpret_cast<constant type*>(&aps5_set0.slot[0])->t)\n";
             text += "#define APS5_END_" + suffix + " 0u\n";
             text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(&aps5_set0.slot[0])->t)\n";
             text += "#define APS5_BUFFER_" + suffix + "(element) (static_cast<device uint*>(nullptr))\n";

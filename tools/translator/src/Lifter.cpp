@@ -654,7 +654,7 @@ void Lifter::Impl::JumpIndirect(llvm::Value* target) {
         auto* dispatch = builder.CreateSwitch(offset, outside, static_cast<unsigned>(branchTargets.size()));
         for (const auto address : branchTargets) dispatch->addCase(builder.getInt64(address - imageBegin), blocks.at(address));
         builder.SetInsertPoint(outside);
-        builder.CreateCall(callRuntime, {state, dispatchTarget})->setTailCall();
+        builder.CreateCall(jumpRuntime, {state, dispatchTarget})->setTailCall();
         builder.CreateRetVoid();
     }
     dispatchTarget->addIncoming(target, builder.GetInsertBlock());
@@ -1110,6 +1110,37 @@ void Lifter::Impl::VectorLogic(const Instruction& instruction) {
     Write(instruction, 0, result, vex);
 }
 
+bool Lifter::Impl::ReplacesStack(const std::set<std::uint64_t>& addresses) const {
+    for (const auto address : addresses) {
+        const auto& instruction = Decode(address);
+        if (instruction.size == 0 || instruction.x86.op_count == 0 || instruction.Op(0).type != X86_OP_REG || instruction.Op(0).reg != X86_REG_RSP) continue;
+        if (instruction.id == X86_INS_POP || instruction.id == X86_INS_XCHG) return true;
+        if (instruction.id != X86_INS_MOV && instruction.id != X86_INS_LEA) continue;
+        const auto base = instruction.Memory(1) ? instruction.Op(1).mem.base : instruction.Op(1).reg;
+        if (instruction.id == X86_INS_MOV && instruction.Memory(1)) return true;
+        if (base != X86_REG_RBP && base != X86_REG_RSP) return true;
+    }
+    return false;
+}
+
+void Lifter::Impl::EmitReturn(std::uint64_t release) {
+    auto* rsp = Gpr64(Rsp);
+    if (entryRsp != nullptr) {
+        auto* target = builder.CreateLoad(builder.getInt64Ty(), Pointer(rsp));
+        auto* leaves = builder.CreateOr(builder.CreateICmpNE(rsp, entryRsp), builder.CreateICmpNE(target, entryReturn));
+        auto* elsewhere = NewBlock("elsewhere");
+        auto* returned = NewBlock("return");
+        builder.CreateCondBr(leaves, elsewhere, returned);
+        builder.SetInsertPoint(elsewhere);
+        SetGpr64(Rsp, builder.CreateAdd(rsp, builder.getInt64(release)));
+        builder.CreateCall(returnRuntime, {state, target})->setTailCall();
+        builder.CreateRetVoid();
+        builder.SetInsertPoint(returned);
+    }
+    SetGpr64(Rsp, builder.CreateAdd(rsp, builder.getInt64(release)));
+    builder.CreateRetVoid();
+}
+
 bool Lifter::Impl::CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const {
     std::vector<const Instruction*> body;
     std::set<std::uint64_t> targets;
@@ -1356,8 +1387,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         return;
     case X86_INS_RET: {
         const std::uint64_t release = 8 + (x86.op_count == 1 ? static_cast<std::uint64_t>(x86.operands[0].imm) : 0);
-        SetGpr64(Rsp, builder.CreateAdd(Gpr64(Rsp), builder.getInt64(release)));
-        builder.CreateRetVoid();
+        EmitReturn(release);
         return;
     }
     case X86_INS_XLATB: {
@@ -1515,6 +1545,12 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     if (ordering == Ordering::Branch) FindBranchLoads(addresses);
     builder.SetInsertPoint(prologue);
     frameTop = unwinds ? builder.CreateAdd(Gpr64(Rsp), builder.getInt64(8)) : nullptr;
+    entryRsp = nullptr;
+    entryReturn = nullptr;
+    if (ReplacesStack(addresses)) {
+        entryRsp = Gpr64(Rsp);
+        entryReturn = builder.CreateLoad(builder.getInt64Ty(), Pointer(entryRsp));
+    }
     localFlags = nullptr;
     if (localFlagsEnabled) {
         localFlags = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 8), nullptr, "flags");
@@ -1791,6 +1827,22 @@ void Lifter::Impl::EmitImageMetadata() {
     meta->setSection("__APS5DATA,__meta");
     meta->setAlignment(llvm::Align(8));
     llvm::appendToUsed(*module, {meta});
+}
+
+void Lifter::Impl::EmitLinkedModule() {
+    auto* i64 = builder.getInt64Ty();
+    auto* ptr = builder.getPtrTy();
+    const auto& headers = elf.ProgramHeaders();
+    auto* bytes = llvm::ConstantDataArray::get(context, llvm::ArrayRef<std::uint8_t>(headers));
+    auto* table = new llvm::GlobalVariable(*module, bytes->getType(), true, llvm::GlobalValue::InternalLinkage, bytes, "aps5_module_headers");
+    table->setAlignment(llvm::Align(8));
+    auto* loadBias = llvm::ConstantExpr::getGetElementPtr(builder.getInt8Ty(), image, builder.getInt64(0 - imageBegin));
+    auto* type = llvm::StructType::get(context, {ptr, ptr, ptr, i64});
+    auto* value = llvm::ConstantStruct::get(type, {loadBias, builder.CreateGlobalString(elf.FileName() + ".guest.prx", "", 0, module), table, builder.getInt64(headers.size() / 56)});
+    auto* linked = new llvm::GlobalVariable(*module, type, false, llvm::GlobalValue::InternalLinkage, value, "aps5_linked_module");
+    linked->setSection("__APS5DATA,__modules");
+    linked->setAlignment(llvm::Align(8));
+    llvm::appendToUsed(*module, {linked});
 }
 
 std::string Lifter::Impl::GlobalName(const std::string& name) const {
@@ -2259,6 +2311,9 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& builder = lifter.builder;
     auto* ptr = builder.getPtrTy();
     lifter.callRuntime = module->getOrInsertFunction("aps5_call", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    for (auto* callee : {&lifter.jumpRuntime, &lifter.returnRuntime}) {
+        *callee = module->getOrInsertFunction(callee == &lifter.jumpRuntime ? "aps5_guest_jump" : "aps5_guest_return", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    }
     lifter.unwindCatchRuntime = module->getOrInsertFunction("aps5_guest_unwind_catch", llvm::FunctionType::get(builder.getInt64Ty(), {ptr, builder.getInt64Ty(), builder.getInt64Ty()}, false));
     lifter.personality = llvm::cast<llvm::Function>(module->getOrInsertFunction("__gxx_personality_v0", llvm::FunctionType::get(builder.getInt32Ty(), true)).getCallee());
     lifter.cpuidRuntime = module->getOrInsertFunction("aps5_cpuid", llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false));
@@ -2334,7 +2389,10 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
         lifter.EmitTables();
         lifter.EmitDependencies();
         if (lifter.moduleName.empty()) lifter.EmitImageMetadata();
-        else lifter.EmitModule();
+        else {
+            lifter.EmitLinkedModule();
+            lifter.EmitModule();
+        }
     }
     lifter.module = nullptr;
     return module;

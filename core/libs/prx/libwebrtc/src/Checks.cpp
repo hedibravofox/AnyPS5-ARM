@@ -46,6 +46,7 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/FileStream.hpp"
 #include "prx/libc/include/GuestErrno.hpp"
+#include "prx/libc/include/GuestLongDouble.hpp"
 
 #include <cstdarg>
 #include <cstddef>
@@ -63,10 +64,6 @@ struct GuestStringView {
     const char* data;
     std::size_t size;
 };
-
-template<typename TList> long double ReadLongDouble(TList& args) {
-    return va_arg(args, long double);
-}
 
 template<typename... TValues> void AppendFormat(std::string& output, const char* format, TValues... values) {
     const int length = snprintf_nid_postfix(nullptr, 0, format, values...);
@@ -104,7 +101,7 @@ template<typename TList> bool ParseArg(TList& args, const WebRtcCheckArgType*& f
         AppendFormat(output, "%g", va_arg(args, double));
         break;
     case WebRtcCheckArgType::LongDouble:
-        AppendFormat(output, "%Lg", ReadLongDouble(args));
+        AppendFormat(output, "%Lg", LibcDetail::NextLongDouble(args));
         break;
     case WebRtcCheckArgType::CharP:
         output.append(va_arg(args, const char*));

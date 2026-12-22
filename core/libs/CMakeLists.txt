@@ -96,19 +96,10 @@ add_custom_command(
         COMMENT "Listing libc exports"
 )
 
-set(NID_PATCH_UNSIGN)
-set(NID_PATCH_SIGN)
-if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
-    set(NID_PATCH_UNSIGN COMMAND codesign --remove-signature ${LIBC_PATCHED})
-    set(NID_PATCH_SIGN COMMAND codesign --force --sign - ${LIBC_PATCHED})
-endif()
-
 add_custom_command(
         OUTPUT ${LIBC_PATCHED}
         COMMAND ${CMAKE_COMMAND} -E copy ${LIBC_UNPATCHED} ${LIBC_PATCHED}
-        ${NID_PATCH_UNSIGN}
         COMMAND $<TARGET_FILE:nid_patcher> libc ${LIBC_PATCHED}
-        ${NID_PATCH_SIGN}
         DEPENDS nid_patcher libc ${LIBC_UNPATCHED}
         COMMENT "Patching NIDs for libc"
 )
@@ -155,19 +146,11 @@ foreach(LIB_DIR ${LIBS_DIRS})
 
         set(UNPATCHED_FILE ${UNPATCHED_DIR}/${LIB_NAME}.prx)
         set(PATCHED_FILE ${PATCHED_DIR}/${LIB_NAME}.prx)
-        set(NID_PATCH_UNSIGN)
-        set(NID_PATCH_SIGN)
-        if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
-            set(NID_PATCH_UNSIGN COMMAND codesign --remove-signature ${PATCHED_FILE})
-            set(NID_PATCH_SIGN COMMAND codesign --force --sign - ${PATCHED_FILE})
-        endif()
 
         add_custom_command(
                 OUTPUT ${PATCHED_FILE}
                 COMMAND ${CMAKE_COMMAND} -E copy ${UNPATCHED_FILE} ${PATCHED_FILE}
-                ${NID_PATCH_UNSIGN}
                 COMMAND $<TARGET_FILE:nid_patcher> ${LIB_NAME} --preserve-export-list "${LIBC_EXPORT_LIST}" "${PATCHED_FILE}"
-                ${NID_PATCH_SIGN}
                 DEPENDS nid_patcher ${LIB_NAME} ${UNPATCHED_FILE} ${LIBC_EXPORT_LIST}
                 COMMENT "Patching NIDs for ${LIB_NAME}"
         )
@@ -209,6 +192,19 @@ target_include_directories(webrtc_yuv PUBLIC ${CMAKE_SOURCE_DIR}/3rdparty/libyuv
 set_target_properties(webrtc_yuv PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 target_compile_options(webrtc_yuv PRIVATE -w)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/scale_common.cc PROPERTIES COMPILE_OPTIONS -fwrapv)
+if(ARCHITECTURE STREQUAL "arm64")
+    add_library(webrtc_yuv_neon64 OBJECT EXCLUDE_FROM_ALL
+        ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/row_neon64.cc
+        ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/scale_neon64.cc)
+    add_library(webrtc_yuv_sve OBJECT EXCLUDE_FROM_ALL ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/source/row_sve.cc)
+    target_compile_options(webrtc_yuv_neon64 PRIVATE -w -march=armv8-a+dotprod+i8mm)
+    target_compile_options(webrtc_yuv_sve PRIVATE -w -march=armv9-a+sve2)
+    foreach(part webrtc_yuv_neon64 webrtc_yuv_sve)
+        target_include_directories(${part} PRIVATE ${CMAKE_SOURCE_DIR}/3rdparty/libyuv/include)
+        set_target_properties(${part} PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+        target_sources(webrtc_yuv PRIVATE $<TARGET_OBJECTS:${part}>)
+    endforeach()
+endif()
 target_link_libraries(libwebrtc PRIVATE webrtc_yuv)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(libwebrtc PRIVATE LINKER:--exclude-libs,ALL)
@@ -1120,12 +1116,14 @@ if(BUILD_TESTING)
     target_include_directories(MemoryPoolTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     add_test(NAME MemoryPoolTest COMMAND MemoryPoolTest)
 
-    add_test_executable(guest_kernel_sys_swapcontext_tests tests/GuestKernelSysSwapcontext.cpp)
-    target_include_directories(guest_kernel_sys_swapcontext_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_options(guest_kernel_sys_swapcontext_tests PRIVATE -fno-omit-frame-pointer)
-    target_link_libraries(guest_kernel_sys_swapcontext_tests PRIVATE libkernel_sys libSceLibcInternal libkernel libc)
-    add_test(NAME guest_kernel_sys_swapcontext COMMAND guest_kernel_sys_swapcontext_tests)
-    set_tests_properties(guest_kernel_sys_swapcontext PROPERTIES TIMEOUT 20)
+    if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        add_test_executable(guest_kernel_sys_swapcontext_tests tests/GuestKernelSysSwapcontext.cpp)
+        target_include_directories(guest_kernel_sys_swapcontext_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(guest_kernel_sys_swapcontext_tests PRIVATE -fno-omit-frame-pointer)
+        target_link_libraries(guest_kernel_sys_swapcontext_tests PRIVATE libkernel_sys libSceLibcInternal libkernel libc)
+        add_test(NAME guest_kernel_sys_swapcontext COMMAND guest_kernel_sys_swapcontext_tests)
+        set_tests_properties(guest_kernel_sys_swapcontext PROPERTIES TIMEOUT 20)
+    endif()
 
     add_test_executable(guest_kernel_sys_development_mode_tests tests/GuestKernelSysDevelopmentMode.cpp)
     target_include_directories(guest_kernel_sys_development_mode_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

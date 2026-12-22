@@ -207,6 +207,22 @@ IrF32 TranslationContext::flushTinyProduct(IrValue* lhs, IrValue* rhs, IrValue* 
     return IrF32(ir.Emit(IrOpcode::SelectF32, IrType::F32, {tiny, &ir.BitCastF32(*rounded), product}));
 }
 
+IrF32 TranslationContext::roundTinyFmaSum(IrValue* lhs, IrValue* rhs, IrValue* addend, IrValue* result) {
+    const std::uint32_t roundMode = floatMode.has_value() ? floatMode->floatMode & 3u : 0u;
+    if ((f32DenormalFlush & 2u) == 0u || relaxedFloat || roundMode != 0u) return IrF32(*result);
+    const auto f32 = [&](IrOpcode opcode, std::initializer_list<IrValue*> arguments) -> IrValue& { return ir.Emit(opcode, IrType::F32, arguments); };
+    IrValue& scaledLhs = f32(IrOpcode::FPMul32, {lhs, &ir.ConstantF32(0x1p32f)});
+    IrValue& scaledRhs = f32(IrOpcode::FPMul32, {rhs, &ir.ConstantF32(0x1p32f)});
+    IrValue& scaledAddend = f32(IrOpcode::FPMul32, {addend, &ir.ConstantF32(0x1p64f)});
+    IrValue& sumBits = ir.BitCastU32(f32(IrOpcode::FPFma32, {&scaledLhs, &scaledRhs, &scaledAddend}));
+    IrValue& sign = ir.BitwiseAnd(sumBits, ir.Constant(0x80000000u));
+    IrValue& magnitude = ir.BitwiseAnd(sumBits, ir.Constant(0x7fffffffu));
+    IrValue& roundsAboveTiny = ir.LogicalAnd(ir.UGreaterThan(magnitude, ir.Constant(0x207fffffu)), ir.ULessThan(magnitude, ir.Constant(0x7f800000u)));
+    IrValue& flushedToZero = ir.IEqual(ir.BitwiseAnd(ir.BitCastU32(*result), ir.Constant(0x7fffffffu)), ir.Constant(0u));
+    IrValue& roundsToSmallestNormal = ir.LogicalAnd(flushedToZero, roundsAboveTiny);
+    return IrF32(ir.Emit(IrOpcode::SelectF32, IrType::F32, {&roundsToSmallestNormal, &ir.BitCastF32(ir.BitwiseOr(sign, ir.Constant(0x00800000u))), result}));
+}
+
 IrValue* TranslationContext::readOperand(const RdnaOperand& operand, IrType type) {
     if (type == IrType::U16) {
         return &ir.Emit(IrOpcode::ConvertU16U32, IrType::U16, {&applyBitSourceModifiers(operand, readRawU32(operand)).Value()});

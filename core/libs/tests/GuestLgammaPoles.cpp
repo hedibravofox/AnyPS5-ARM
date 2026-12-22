@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <limits>
 #include <source_location>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" int signgam_nid_postfix;
 
@@ -27,7 +28,7 @@ int main() {
     const auto savedMxcsr = GuestCpu::Mxcsr();
     const int savedErrno = *__error_nid_postfix();
     const int savedSign = signgam_nid_postfix;
-    const std::array poles{0.0L, -0.0L, -1.0L, -2.0L, -3.0L, -64.0L, -4096.0L, -0x1p63L, -0x1p100L, -std::numeric_limits<long double>::max()};
+    const std::array poles{0.0_x87, -0.0_x87, -1.0_x87, -2.0_x87, -3.0_x87, -64.0_x87, -4096.0_x87, -0x1p63_x87, -0x1p100_x87, -std::numeric_limits<X87LongDouble>::max()};
     unsigned checked = 0;
     for (const unsigned precision : {0u, 0x200u, 0x300u}) {
         for (const int rounding : {GuestToNearest, GuestDownward, GuestUpward, GuestTowardZero}) {
@@ -37,14 +38,14 @@ int main() {
             GuestCpu::SetMxcsr(GuestCpu::Mxcsr() | 0x1f80u);
             const auto mxcsr = GuestCpu::Mxcsr() & ~0x3fu;
             for (const int pending : {0, GuestInvalid}) {
-                for (const long double input : poles) {
+                for (const X87LongDouble input : poles) {
                     Require(feclearexcept_nid_postfix(0x3f) == 0);
                     Require(feraiseexcept_nid_postfix(pending) == 0);
                     *__error_nid_postfix() = 91;
                     signgam_nid_postfix = 7;
-                    const long double result = lgammal_nid_postfix(input);
+                    const X87LongDouble result = lgammal_nid_postfix(input);
                     const int flags = fetestexcept_nid_postfix(0x3f);
-                    Require(std::isinf(result) && !std::signbit(result));
+                    Require(X87Math::isinf(result) && !X87Math::signbit(result));
                     if (flags != (pending | GuestDivideByZero)) {
                         std::fprintf(stderr, "lgammal(%La): flags 0x%x, expected 0x%x (x87 status 0x%x, MXCSR 0x%x, precision 0x%x, rounding 0x%x)\n", input, static_cast<unsigned>(flags), static_cast<unsigned>(pending | GuestDivideByZero), static_cast<unsigned>(GuestCpu::X87Status()), static_cast<unsigned>(GuestCpu::Mxcsr()), precision, static_cast<unsigned>(rounding));
                         Require(false);
@@ -61,14 +62,14 @@ int main() {
     GuestCpu::SetX87Control(static_cast<std::uint16_t>((savedControl & ~0xf00u) | 0x300u | 0x3fu));
     GuestCpu::SetMxcsr(savedMxcsr | 0x1f80u);
     Require(fesetround_nid_postfix(GuestToNearest) == 0);
-    for (const long double input : {-2.5L, -0.5L, 0.5L, 1.0L, 2.0L, 3.5L}) {
-        const long double expected = std::lgamma(input);
-        const long double actual = lgammal_nid_postfix(input);
+    for (const X87LongDouble input : {-2.5_x87, -0.5_x87, 0.5_x87, 1.0_x87, 2.0_x87, 3.5_x87}) {
+        const X87LongDouble expected = X87Math::lgamma(input);
+        const X87LongDouble actual = lgammal_nid_postfix(input);
         Require(actual == expected);
     }
-    Require(std::isinf(lgammal_nid_postfix(std::numeric_limits<long double>::infinity())));
-    Require(std::isinf(lgammal_nid_postfix(-std::numeric_limits<long double>::infinity())));
-    Require(std::isnan(lgammal_nid_postfix(std::numeric_limits<long double>::quiet_NaN())));
+    Require(X87Math::isinf(lgammal_nid_postfix(std::numeric_limits<X87LongDouble>::infinity())));
+    Require(X87Math::isinf(lgammal_nid_postfix(-std::numeric_limits<X87LongDouble>::infinity())));
+    Require(X87Math::isnan(lgammal_nid_postfix(std::numeric_limits<X87LongDouble>::quiet_NaN())));
     Require(feclearexcept_nid_postfix(0x3f) == 0);
     GuestCpu::SetX87Control(savedControl);
     GuestCpu::SetMxcsr(savedMxcsr);

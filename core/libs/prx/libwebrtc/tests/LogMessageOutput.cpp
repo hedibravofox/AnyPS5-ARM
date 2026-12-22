@@ -1,6 +1,7 @@
 #include "prx/libwebrtc/libwebrtc.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/ApplicationHeap.hpp"
+#include "prx/libc/include/X87LongDouble.hpp"
 
 #include <array>
 #include <climits>
@@ -166,7 +167,7 @@ void TestLogFormatsEveryArgument() {
     const Type format[] = {Type::LogMetadata, Type::Int, Type::Long, Type::UInt, Type::ULong, Type::LongLong, Type::ULongLong, Type::Double, Type::LongDouble,
                            Type::CharP, Type::CharP, Type::StdString, Type::StringView, Type::VoidP, Type::End};
     _ZN3rtc19webrtc_logging_impl3LogEPKNS0_10LogArgTypeEz_nid_postfix(format, Metadata("x/y.cc", 7, WebRtcLsInfo), -1, std::int64_t {-5000000000}, 7u,
-                                                                      std::uint64_t {1} << 63, std::int64_t {-2}, std::uint64_t {3}, 1.5, 2.25L,
+                                                                      std::uint64_t {1} << 63, std::int64_t {-2}, std::uint64_t {3}, 1.5, 2.25_x87,
                                                                       static_cast<const char*>(nullptr), " ", &string, &view,
                                                                       reinterpret_cast<const void*>(std::uintptr_t {0x1234abcd5678}));
     Require(lineSink.lines.size() == 1);

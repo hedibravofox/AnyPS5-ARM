@@ -1,3 +1,4 @@
+#include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libSceLibcInternal/include/MathInternals.hpp"
 
 #include <bit>
@@ -96,23 +97,21 @@ void TestExtended() {
 
 template <typename Call>
 auto AtMxcsrRounding(std::uint32_t rounding, Call call) {
-    std::uint32_t saved = 0;
-    asm volatile("stmxcsr %0" : "=m"(saved));
+    const std::uint32_t saved = GuestCpu::Mxcsr();
     const std::uint32_t control = (saved & ~0x6000u) | (rounding << 13);
-    asm volatile("ldmxcsr %0" : : "m"(control));
+    GuestCpu::SetMxcsr(control);
     const auto result = call();
-    asm volatile("ldmxcsr %0" : : "m"(saved));
+    GuestCpu::SetMxcsr(saved);
     return result;
 }
 
 template <typename Call>
 X87LongDouble AtX87Control(std::uint16_t precision, std::uint16_t rounding, Call call) {
-    std::uint16_t saved = 0;
-    asm volatile("fnstcw %0" : "=m"(saved));
+    const std::uint16_t saved = GuestCpu::X87Control();
     const std::uint16_t control = static_cast<std::uint16_t>((saved & ~0x0f00) | precision | (rounding << 10));
-    asm volatile("fldcw %0" : : "m"(control));
+    GuestCpu::SetX87Control(control);
     const X87LongDouble result = call();
-    asm volatile("fldcw %0" : : "m"(saved));
+    GuestCpu::SetX87Control(saved);
     return result;
 }
 

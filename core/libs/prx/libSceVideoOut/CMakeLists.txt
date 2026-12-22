@@ -175,6 +175,8 @@ if(BUILD_TESTING)
         endif()
         set_tests_properties(video_out_flip_${flipMode} PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 RESOURCE_LOCK videoout_app0 ENVIRONMENT "APS5_NO_WGI=1;SDL_VIDEODRIVER=${ANYPS5_VIDEO_OUT_TEST_DRIVER}")
     endforeach()
+    set_tests_properties(video_out_flip_overlay video_out_flip_padstatus video_out_flip_window PROPERTIES
+            ENVIRONMENT "APS5_NO_WGI=1;APS5_PRESENT_OCCLUDED=1;SDL_VIDEODRIVER=${ANYPS5_VIDEO_OUT_TEST_DRIVER}")
     foreach(flipMode IN ITEMS eop eop_main eop_aftergpu cpuflip)
         add_test(NAME video_out_flip_${flipMode} COMMAND video_out_flip_tests ${flipMode})
         set_tests_properties(video_out_flip_${flipMode} PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77 RESOURCE_LOCK videoout_app0 ENVIRONMENT "APS5_NO_WGI=1;SDL_VIDEODRIVER=${ANYPS5_VIDEO_OUT_TEST_DRIVER}")

@@ -38,6 +38,7 @@ using FreeType::GuestOutline;
 using FreeType::GuestOutlineFuncs;
 using FreeType::GuestVector;
 
+#if defined(__x86_64__)
 extern "C" {
 
 int (APS5_VABI *FreeTypeOtValidatorSetjmpTarget)(std::uint64_t*) = nullptr;
@@ -49,6 +50,7 @@ asm(".text\n"
     APS5_ASM_FUNCTION("FreeTypeOtValidatorSetjmp")
     "    jmp *" APS5_ASM_SYMBOL("FreeTypeOtValidatorSetjmpTarget") "(%rip)\n"
     APS5_ASM_FUNCTION_END("FreeTypeOtValidatorSetjmp"));
+#endif
 
 namespace {
 
@@ -132,6 +134,7 @@ struct ValidatorFixture {
 
 static_assert(offsetof(ValidatorFixture, error) == 20 && offsetof(ValidatorFixture, jumpBuffer) == 24);
 
+#if defined(__x86_64__)
 void JumpWithValidatorError(decltype(&ft_validator_error_nid_postfix) report, ValidatorFixture& validator,
                             std::int32_t error) {
     const int result = FreeTypeOtValidatorSetjmp(validator.jumpBuffer);
@@ -142,8 +145,10 @@ void JumpWithValidatorError(decltype(&ft_validator_error_nid_postfix) report, Va
     Require(result == 1, "validator error resumes with value 1");
     Require(validator.error == error, "validator error stores the supplied error");
 }
+#endif
 
 void ValidatorErrors(decltype(&ft_validator_error_nid_postfix) report) {
+#if defined(__x86_64__)
     const std::array<std::uint8_t, 4> table{};
     const auto* const end = table.data() + table.size();
     constexpr std::uint64_t canary = 0xa5a5a5a5a5a5a5a5ull;
@@ -160,6 +165,7 @@ void ValidatorErrors(decltype(&ft_validator_error_nid_postfix) report) {
                 fixture.validator.level == 2, "validator error preserves the table bounds and level");
         Require(fixture.before == canary && fixture.after == canary, "validator error preserves surrounding storage");
     }
+#endif
     for (auto* bad : {static_cast<void*>(nullptr), reinterpret_cast<void*>(1)}) {
         try {
             report(bad, 3);
@@ -892,7 +898,9 @@ int main(int argc, char** argv) {
             "reject a missing library");
     void* guestLibc = library;
     Require(guestLibc != nullptr, "locate the guest libc");
+#if defined(__x86_64__)
     Resolve(FreeTypeOtValidatorSetjmpTarget, guestLibc, patched, "gNQ1V2vfXDE", "setjmp_nid_postfix");
+#endif
     decltype(&ft_validator_error_nid_postfix) validatorError = nullptr;
     Resolve(validatorError, library, patched, "CfkNVHnT78w", "ft_validator_error_nid_postfix");
     ValidatorErrors(validatorError);

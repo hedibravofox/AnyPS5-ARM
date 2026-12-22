@@ -27,7 +27,7 @@ void RequireTerminateWins(Finish finish) {
     std::atomic<int> done{0};
     std::thread terminator([&] {
         for (int i = 1; i <= kRaceRounds; ++i) {
-            while (round.load() != i) std::this_thread::yield();
+            while (round.load() != i) {}
             sceLoginDialogTerminate();
             done.fetch_add(1);
         }
@@ -36,7 +36,7 @@ void RequireTerminateWins(Finish finish) {
         Require(sceLoginDialogInitialize() == 0);
         round.store(i);
         finish();
-        while (done.load() != i) std::this_thread::yield();
+        while (done.load() != i) {}
         Require(sceLoginDialogGetStatus() == kStatusNone);
     }
     terminator.join();

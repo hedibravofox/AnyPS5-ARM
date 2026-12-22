@@ -28,7 +28,7 @@ void RequireTerminateWins(Finish finish) {
     std::atomic<int> done{0};
     std::thread terminator([&] {
         for (int i = 1; i <= kRaceRounds; ++i) {
-            while (round.load() != i) std::this_thread::yield();
+            while (round.load() != i) {}
             sceConnectAccountDialogTerminate();
             done.fetch_add(1);
         }
@@ -37,7 +37,7 @@ void RequireTerminateWins(Finish finish) {
         Require(sceConnectAccountDialogInitialize() == 0);
         round.store(i);
         finish();
-        while (done.load() != i) std::this_thread::yield();
+        while (done.load() != i) {}
         Require(sceConnectAccountDialogGetStatus() == kStatusNone);
     }
     terminator.join();

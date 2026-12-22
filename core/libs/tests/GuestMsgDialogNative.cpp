@@ -219,7 +219,7 @@ void TerminateWinsOverOpen() {
     std::atomic<int> done{0};
     std::thread terminator([&] {
         for (int i = 1; i <= kRaceRounds; ++i) {
-            while (round.load() != i) std::this_thread::yield();
+            while (round.load() != i) {}
             sceMsgDialogTerminate();
             done.fetch_add(1);
         }
@@ -228,7 +228,7 @@ void TerminateWinsOverOpen() {
         Require(sceMsgDialogInitialize() == 0);
         round.store(i);
         sceMsgDialogOpen(&param);
-        while (done.load() != i) std::this_thread::yield();
+        while (done.load() != i) {}
         Require(sceMsgDialogGetStatus() == 0);
         Require(Session() == ModalDialogState::Idle);
     }

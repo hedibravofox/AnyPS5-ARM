@@ -946,7 +946,7 @@ public:
         info.pAttachments = attachments.data();
         info.subpassCount = 1;
         info.pSubpasses = &subpass;
-        Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &info, nullptr, &resolvePass), "vkCreateRenderPass resolve");
+        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &info, nullptr, &resolvePass), "vkCreateRenderPass resolve");
         return resolvePass;
     }
 
@@ -1312,7 +1312,7 @@ private:
         reinterpretCopies.clear();
         for (const auto& [format, copy] : resolveCopies) destroy(copy);
         resolveCopies.clear();
-        for (const auto& [format, resolvePass] : resolvePasses) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, resolvePass, nullptr);
+        for (const auto& [format, resolvePass] : resolvePasses) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, resolvePass, nullptr);
         if (uploadView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, uploadView, nullptr);
         if (orderView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, orderView, nullptr);
         if (twinView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, twinView, nullptr);
@@ -2429,7 +2429,7 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
         passInfo.pAttachments = attachments.data();
         passInfo.subpassCount = 1;
         passInfo.pSubpasses = &subpass;
-        Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass resolve view probe");
+        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass resolve view probe");
         const auto texels = static_cast<std::size_t>(extent.width) * extent.height * elementBytes;
         Buffer linear(context, texels * resolved.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         CommandBatch batch(context);
@@ -2443,7 +2443,7 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
             framebufferInfo.width = extent.width;
             framebufferInfo.height = extent.height;
             framebufferInfo.layers = 1;
-            Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffers[index]), "vkCreateFramebuffer resolve view probe");
+            Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffers[index]), "vkCreateFramebuffer resolve view probe");
             std::array<VkClearValue, 2> clears{};
             clears[0].color.float32[0] = 1.0f;
             clears[0].color.float32[3] = 1.0f;
@@ -2474,9 +2474,9 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
     }
     if (!failure.empty()) follows = false;
     for (const auto framebuffer : framebuffers) {
-        if (framebuffer != VK_NULL_HANDLE) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
+        if (framebuffer != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
     }
-    if (pass != VK_NULL_HANDLE) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
+    if (pass != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, pass, nullptr);
     for (const auto created : resolveViews) {
         if (created != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, created, nullptr);
     }

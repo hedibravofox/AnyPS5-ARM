@@ -10,6 +10,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
 #endif
 #include <array>
@@ -561,7 +562,12 @@ inline Context WithBorderColorTable(const Context& context, std::optional<std::u
 }
 
 inline VkShaderModule CreateShaderModule(const Context& context, const std::uint32_t* code, std::size_t bytes, const char* operation) {
-    return CreateShaderModule(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule"), context.device, context.graphicsPipelineLibrary, code, bytes, operation);
+#ifdef __APPLE__
+    const auto create = reinterpret_cast<PFN_vkCreateShaderModule>(Metal::NativeDeviceFunction("vkCreateShaderModule"));
+#else
+    const auto create = context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule");
+#endif
+    return CreateShaderModule(create, context.device, context.graphicsPipelineLibrary, code, bytes, operation);
 }
 
 inline void EndRenderPass(const Context& context, VkCommandBuffer commands) {

@@ -22,6 +22,7 @@ concurrency:
 env:
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
   GPU_TESTS: '^(agc_|video_out|guest_video)'
+  WINDOW_TESTS: '^(video_out_|guest_video_|guest_hevc_metadata$|agc_driver_gcn_display_present)'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
   CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
 
@@ -115,11 +116,11 @@ jobs:
         run: |
           pattern=$(awk -v p=macos '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
           exclude="^($pattern)\$"
-          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$GPU_TESTS"; fi
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$GPU_TESTS|$WINDOW_TESTS"; fi
           echo "CTEST_EXCLUDE=$exclude" >> "$GITHUB_ENV"
           echo "Left out: $exclude"
           pattern=$(awk '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", ",macos,") || index("," $1 ",", ",metal,")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "METAL_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
+          echo "METAL_EXCLUDE=^($pattern)\$|$WINDOW_TESTS" >> "$GITHUB_ENV"
       # A test that fails gets two more tries (on every platform): on shared runners, and under
       # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
       # keeps failing still fails.

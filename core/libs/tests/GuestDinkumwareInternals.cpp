@@ -1,4 +1,5 @@
 #include "prx/libc/include/Api.hpp"
+#include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <bit>
 #include <cerrno>
@@ -13,10 +14,21 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <xmmintrin.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <array>
 #include "prx/libc/include/X87Math.hpp"
+
+static void LoadX87Environment(const void* source) {
+    std::array<std::uint32_t, 7> environment{};
+    std::memcpy(environment.data(), source, sizeof(environment));
+    GuestCpu::SetX87Environment(environment);
+}
+
+static void StoreX87Environment(void* destination) {
+    const auto environment = GuestCpu::X87Environment();
+    std::memcpy(destination, environment.data(), sizeof(environment));
+}
 
 namespace {
 
@@ -88,7 +100,7 @@ void CheckHexRange(TFloat (APS5_VABI *parse)(const char*, char**, std::int64_t, 
 }
 
 void TestDecimalFloat() {
-    const auto saved = _mm_getcsr();
+    const auto saved = GuestCpu::Mxcsr();
     struct Example {
         const char* text;
         int consumed;
@@ -105,12 +117,12 @@ void TestDecimalFloat() {
     };
     for (const auto& example : examples) {
         for (unsigned mode = 0; mode < 4; ++mode) {
-            _mm_setcsr(0x1f80 | (mode << 13));
+            GuestCpu::SetMxcsr(0x1f80 | (mode << 13));
             char* end = nullptr;
             int error = -1;
             *__error_nid_postfix() = 97;
             const auto bits = std::bit_cast<std::uint32_t>(_Stofx_nid_postfix(example.text, &end, 0, &error));
-            const auto flags = _mm_getcsr() & 0x3f;
+            const auto flags = GuestCpu::Mxcsr() & 0x3f;
             const bool rangeLost = bits == 0 || bits == 0x7f800000;
             Require(bits == example.bits[mode], "decimal _Stofx follows the selected rounding mode");
             Require(flags == example.flags, "decimal _Stofx status flags");
@@ -118,10 +130,10 @@ void TestDecimalFloat() {
             Require(error == (rangeLost ? 1 : 0) && *__error_nid_postfix() == (rangeLost ? RangeError : 97), "decimal _Stofx range reporting");
         }
     }
-    _mm_setcsr(0x1f80);
+    GuestCpu::SetMxcsr(0x1f80);
     Require(std::bit_cast<std::uint32_t>(_Stof_nid_postfix("1e-34", nullptr, -6)) == 0x116c3, "_Stof applies the external decimal scale");
     Require(std::bit_cast<std::uint32_t>(_WStof_nid_postfix(u"1e-34", nullptr, -6)) == 0x116c3, "_WStof applies the external decimal scale");
-    _mm_setcsr(saved);
+    GuestCpu::SetMxcsr(saved);
 }
 
 void TestDecimalScaleLimits() {
@@ -139,20 +151,20 @@ void TestDecimalScaleLimits() {
         {"1e1", INT64_MAX, 0, 0x32},
         {"1e-1", INT64_MIN, 0x7f800000, 0x28}
     };
-    const auto saved = _mm_getcsr();
+    const auto saved = GuestCpu::Mxcsr();
     for (const auto& item : cases) {
-        _mm_setcsr(0x1f80);
+        GuestCpu::SetMxcsr(0x1f80);
         char* end = nullptr;
         int error = -1;
         *__error_nid_postfix() = 97;
         const auto actual = std::bit_cast<std::uint32_t>(_Stofx_nid_postfix(item.text, &end, item.scale, &error));
-        const auto flags = _mm_getcsr() & 0x3f;
+        const auto flags = GuestCpu::Mxcsr() & 0x3f;
         Require(actual == item.bits && flags == item.flags, "_Stofx decimal scale limits");
         Require(end == item.text + std::strlen(item.text), "_Stofx consumes the complete exponent");
         const bool range = item.flags != 0;
         Require(error == (range ? 1 : 0) && *__error_nid_postfix() == (range ? RangeError : 97), "_Stofx scale limit range reporting");
     }
-    _mm_setcsr(saved);
+    GuestCpu::SetMxcsr(saved);
 }
 
 void TestHexRange() {
@@ -169,20 +181,20 @@ void CheckUnscaledHexadecimal(TFloat (APS5_VABI *parse)(const char*, char**, std
     *__error_nid_postfix() = 7;
     X87Math::feclearexcept(FE_ALL_EXCEPT);
     X87Math::feraiseexcept(FE_DIVBYZERO);
-    const unsigned control = _mm_getcsr() & ~0x3fu;
+    const unsigned control = GuestCpu::Mxcsr() & ~0x3fu;
     unsigned short rounding;
-    asm volatile("fnstcw %0" : "=m"(rounding));
+    rounding = GuestCpu::X87Control();
     int error = 123;
     char* end = nullptr;
     const auto value = parse(text, &end, 0, &error);
     const int flags = X87Math::fetestexcept(FloatingExceptions);
     unsigned short after;
-    asm volatile("fnstcw %0" : "=m"(after));
+    after = GuestCpu::X87Control();
     constexpr std::size_t Bytes = std::numeric_limits<TFloat>::digits == 64 ? 10 : sizeof(TFloat);
     Require(std::memcmp(&value, &expected, Bytes) == 0, "unscaled hexadecimal value bits");
     Require(end == text + std::strlen(text) - 4 && error == 0 && *__error_nid_postfix() == 7, "unscaled hexadecimal end and errors");
     Require(flags == (FE_DIVBYZERO | expectedFlags), "unscaled hexadecimal floating flags");
-    Require((_mm_getcsr() & ~0x3fu) == control && after == rounding, "unscaled hexadecimal preserves floating controls");
+    Require((GuestCpu::Mxcsr() & ~0x3fu) == control && after == rounding, "unscaled hexadecimal preserves floating controls");
 }
 
 void TestUnscaledHexadecimal() {
@@ -192,8 +204,9 @@ void TestUnscaledHexadecimal() {
         for (unsigned rounding = 0; rounding < 4u; ++rounding) {
             for (unsigned sse = 0; sse < 4u; ++sse) {
                 const auto x87 = static_cast<unsigned short>(0x37fu | (rounding << 10u));
-                asm volatile("fnclex\n\tfldcw %0" : : "m"(x87));
-                _mm_setcsr(0x1f80u | (sse << 13u) | flushing);
+                GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(x87);
+                GuestCpu::SetMxcsr(0x1f80u | (sse << 13u) | flushing);
                 CheckUnscaledHexadecimal(_Stofx_nid_postfix, "0x1.0000011p0tail", sse == 2u ? 0x1.000002p0f : 1.0f, FE_INEXACT);
                 CheckUnscaledHexadecimal(_Stofx_nid_postfix, "0x1.0000018p0tail", 0x1.000002p0f, 0);
                 CheckUnscaledHexadecimal(_Stodx_nid_postfix, "0x1.00000000000008p0tail", 0x1.0000000000001p0, 0);
@@ -213,8 +226,8 @@ void TestUnscaledHexadecimal() {
             }
         }
     }
-    asm volatile("fldenv %0" : : "m"(saved) : "st", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)");
-    _mm_setcsr(saved.mxcsr);
+    LoadX87Environment(&saved);
+    GuestCpu::SetMxcsr(saved.mxcsr);
 }
 
 void TestLongDoubleHexadecimalPrecision() {
@@ -248,8 +261,9 @@ void TestLongDoubleHexadecimalPrecision() {
             for (unsigned sse = 0; sse != 4; ++sse) {
                 for (const unsigned flushing : {0u, 0x40u, 0x8000u, 0x8040u}) {
                     const auto control = static_cast<unsigned short>(0x7fu | precision | (rounding << 10u));
-                    asm volatile("fnclex\n\tfldcw %0" : : "m"(control));
-                    _mm_setcsr(0x1f80u | (sse << 13u) | flushing);
+                    GuestCpu::X87ClearExceptions();
+    GuestCpu::SetX87Control(control);
+                    GuestCpu::SetMxcsr(0x1f80u | (sse << 13u) | flushing);
                     CheckUnscaledHexadecimal(_Stoldx_nid_postfix, "0x1.000001p0tail", 0x1.000001p0_x87, 0);
                     CheckUnscaledHexadecimal(_Stoldx_nid_postfix, "0x123456789abcdef123456p0tail", Expected[index][rounding], FE_INEXACT);
                     for (const auto& item : limbCases) CheckUnscaledHexadecimal(_Stoldx_nid_postfix, item.text, item.expected[index][rounding], item.flags[index]);
@@ -258,8 +272,8 @@ void TestLongDoubleHexadecimalPrecision() {
         }
         ++index;
     }
-    asm volatile("fldenv %0" : : "m"(saved) : "st", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)");
-    _mm_setcsr(saved.mxcsr);
+    LoadX87Environment(&saved);
+    GuestCpu::SetMxcsr(saved.mxcsr);
 }
 
 void CheckExp(double x, double y, short offset, double expected, short expectedKind, int expectedErrno, int expectedFlags, const char* message) {
@@ -566,8 +580,8 @@ void TestFloatingRounds() {
                     input.control = (input.control & 0xffff0000u) | 0x7fu | precision | (x87 << 10u);
                     input.status = (input.status & ~0x3fu) | 0x25u;
                     input.mxcsr = 0x1fa5u | (sse << 13u) | flush;
-                    asm volatile("fldenv %0" : : "m"(input));
-                    asm volatile("ldmxcsr %0" : : "m"(input.mxcsr));
+                    LoadX87Environment(&input);
+                    GuestCpu::SetMxcsr(input.mxcsr);
                     *__error_nid_postfix() = 97;
                     Require(_Fltrounds_nid_postfix() == Expected[x87], "_Fltrounds follows x87 independently of SSE");
                     GuestFloatingPointEnvironment after;
@@ -578,8 +592,8 @@ void TestFloatingRounds() {
             }
         }
     }
-    asm volatile("fldenv %0" : : "m"(saved));
-    asm volatile("ldmxcsr %0" : : "m"(saved.mxcsr));
+    LoadX87Environment(&saved);
+    GuestCpu::SetMxcsr(saved.mxcsr);
     *__error_nid_postfix() = savedErrno;
 }
 
@@ -863,7 +877,7 @@ void TestLongLog() {
 
 std::uint16_t X87ControlWord() {
     std::uint16_t control;
-    asm volatile("fnstcw %0" : "=m"(control));
+    control = GuestCpu::X87Control();
     return control;
 }
 
@@ -878,10 +892,10 @@ void TestLongLogAt53Bits() {
     const auto control = static_cast<std::uint16_t>((saved & ~0x0300u) | 0x0200u);
     for (const auto& test : cases) {
         const X87LongDouble input = Extended(test.inputMantissa, test.inputSignExponent);
-        asm volatile("fldcw %0" : : "m"(control) : "memory");
+        GuestCpu::SetX87Control(control);
         const X87LongDouble result = _LLog_nid_postfix(input, test.base);
         const std::uint16_t after = X87ControlWord();
-        asm volatile("fldcw %0" : : "m"(saved) : "memory");
+        GuestCpu::SetX87Control(saved);
         if (!SameBits(result, test.outputMantissa, test.outputSignExponent) || after != control) {
             std::fprintf(stderr, "Dinkumware internals: _LLog at 53 bits failed for %016llx:%04x base %d\n", static_cast<unsigned long long>(test.inputMantissa), test.inputSignExponent, test.base);
             std::exit(1);
@@ -906,10 +920,10 @@ void CheckInverseHyperbolic(const char* name, X87LongDouble (APS5_VABI *function
         const X87LongDouble input = Extended(test.inputMantissa, test.inputSignExponent);
         X87Math::feclearexcept(FE_ALL_EXCEPT);
         *__error_nid_postfix() = 0;
-        asm volatile("fldcw %0" : : "m"(control) : "memory");
+        GuestCpu::SetX87Control(control);
         const X87LongDouble result = function(input);
         const std::uint16_t after = X87ControlWord();
-        asm volatile("fldcw %0" : : "m"(saved) : "memory");
+        GuestCpu::SetX87Control(saved);
         const int flags = X87Math::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
         if (!SameBits(result, test.outputMantissa, test.outputSignExponent) || *__error_nid_postfix() != test.error || flags != test.flags || after != control) {
             std::fprintf(stderr, "Dinkumware internals: %s failed for %016llx:%04x at control %04x\n", name, static_cast<unsigned long long>(test.inputMantissa), test.inputSignExponent, control);

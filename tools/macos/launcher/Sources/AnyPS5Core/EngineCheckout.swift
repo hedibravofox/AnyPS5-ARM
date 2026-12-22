@@ -9,9 +9,8 @@ import Foundation
 ///             core/relinker/relinker
 ///             core/libs/libs/*.prx
 ///
-/// The launcher's engine is a toolkit folder (Toolkit): the build's relinker and libraries, the
-/// checkout's patches, and the Vulkan loader with MoltenVK (patched) taken from a toolkit the
-/// launcher already has. AnyLauncher Port's engine_checkout.dart, on the Mac.
+/// The launcher's engine is a toolkit folder (Toolkit): the build's relinker and libraries and the
+/// checkout's patches. AnyLauncher Port's engine_checkout.dart, on the Mac.
 public struct EngineCheckout: Sendable {
     public let root: URL
     /// The configured build folder, nil before CMake set one up.
@@ -314,7 +313,7 @@ public enum GitFailureKind: Equatable, Sendable {
     case submodules
     /// The build failed.
     case build
-    /// The build's files could not be made into an engine (no toolkit to take MoltenVK from).
+    /// The build's files could not be made into an engine.
     case toolkit
     /// Stopped by the user.
     case cancelled
@@ -452,9 +451,9 @@ public final class EngineGit: @unchecked Sendable {
         }
     }
 
-    /// Pulls, builds and makes the engine in `folder` (its Vulkan folder copied from `vulkanFrom`, a
-    /// toolkit the launcher has); `onStep` and `onLine` say how far it is. Throws GitUpdateFailure.
-    public func update(in folder: URL, vulkanFrom: Toolkit?, cancel: UnpackCancel? = nil, onStep: ((GitStep) -> Void)? = nil, onLine: ((String) -> Void)? = nil) throws -> GitUpdateResult {
+    /// Pulls, builds and makes the engine in `folder`; `onStep` and `onLine` say how far it is.
+    /// Throws GitUpdateFailure.
+    public func update(in folder: URL, cancel: UnpackCancel? = nil, onStep: ((GitStep) -> Void)? = nil, onLine: ((String) -> Void)? = nil) throws -> GitUpdateResult {
         output.removeAll()
         onStep?(.checking)
         if !tools.missing.isEmpty { throw GitUpdateFailure(.missingTools(tools.missing)) }
@@ -501,7 +500,7 @@ public final class EngineGit: @unchecked Sendable {
         let after = try head(cancel)
         let toolkit: Toolkit
         do {
-            toolkit = try EngineGit.makeToolkit(from: configured, vulkanFrom: vulkanFrom, in: folder, release: describe(cancel))
+            toolkit = try EngineGit.makeToolkit(from: configured, in: folder, release: describe(cancel))
         } catch {
             keep(error.localizedDescription)
             throw GitUpdateFailure(.toolkit, [error.localizedDescription])
@@ -511,16 +510,13 @@ public final class EngineGit: @unchecked Sendable {
 
     /// The engine (a toolkit folder, as tools/macos/toolkit_layout.sh lays one out) made from the
     /// checkout's build in a folder of its own in `folder`, named by its version: the build's
-    /// relinker and libraries, the checkout's patches, and the Vulkan folder of `vulkanFrom`.
+    /// relinker and libraries and the checkout's patches.
     /// version.txt is "<release>-<fingerprint>" as the build script writes it, so games made with
     /// an earlier build offer to be unlocked again. An engine made before stays where it is (a game
     /// being unlocked with it keeps its files) until `removeOld` clears it.
-    public static func makeToolkit(from checkout: EngineCheckout, vulkanFrom: Toolkit?, in folder: URL, release: String) throws -> Toolkit {
+    public static func makeToolkit(from checkout: EngineCheckout, in folder: URL, release: String) throws -> Toolkit {
         let fileManager = FileManager.default
         guard checkout.isBuilt else { throw InstallError("the build has no relinker and libraries yet") }
-        guard let vulkanFrom, fileManager.fileExists(atPath: vulkanFrom.vulkan.appendingPathComponent("libMoltenVK.dylib").path) else {
-            throw InstallError("no engine to take the Vulkan loader and MoltenVK from")
-        }
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
         let fresh = folder.appendingPathComponent(".new-\(UUID().uuidString)")
         do {
@@ -529,7 +525,6 @@ public final class EngineGit: @unchecked Sendable {
             for library in try Toolkit.bundledLibraries(in: checkout.libraries) {
                 try fileManager.copyItem(at: library, to: fresh.appendingPathComponent("libs/" + library.lastPathComponent))
             }
-            try fileManager.copyItem(at: vulkanFrom.vulkan, to: fresh.appendingPathComponent("vulkan"))
             try fileManager.createDirectory(at: fresh.appendingPathComponent("patches"), withIntermediateDirectories: true)
             for name in try fileManager.contentsOfDirectory(atPath: checkout.patches.path).sorted() where name.hasSuffix(".json") {
                 try fileManager.copyItem(at: checkout.patches.appendingPathComponent(name), to: fresh.appendingPathComponent("patches/" + name))

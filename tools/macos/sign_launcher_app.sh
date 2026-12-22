@@ -8,7 +8,7 @@
 # The profile is made once with `xcrun notarytool store-credentials <profile> ...`.
 #
 # Everything with code in it is signed from the inside out: the toolkit's relinker, its prx
-# libraries and the Vulkan loader with MoltenVK (games copy these unchanged), then the app.
+# libraries (games copy these unchanged), then the app.
 # Executables get the hardened runtime that notarization asks for. Games the launcher unlocks
 # later are not signed here or anywhere: their relinked executables stay unsigned.
 set -eu

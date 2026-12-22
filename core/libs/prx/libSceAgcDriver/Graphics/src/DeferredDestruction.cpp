@@ -223,6 +223,14 @@ bool IsDeferredMemoryFree(PFN_vkFreeMemory freeMemory) {
     return freeMemory == &deferredFreeMemory;
 }
 
+bool DeferBufferDestruction(VkDevice device, VkBuffer buffer) {
+    return buffer != VK_NULL_HANDLE && defer(device, buffer, &Deferred::buffers);
+}
+
+bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory) {
+    return memory != VK_NULL_HANDLE && defer(device, memory, &Deferred::memory);
+}
+
 std::size_t DeferredObjects(VkDevice device) {
     auto& state = registry();
     std::lock_guard lock(state.mutex);

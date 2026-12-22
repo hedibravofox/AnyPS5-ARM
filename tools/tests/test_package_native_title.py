@@ -1,0 +1,158 @@
+from pathlib import Path
+import json
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import package_native_title as tool
+
+
+def elf(body, dynamic=b""):
+    count = 2 if dynamic else 1
+    start = 64 + 56 * count
+    data = bytearray(start) + dynamic + body
+    data[:4] = tool.ELF_MAGIC
+    struct.pack_into("<Q", data, 32, 64)
+    struct.pack_into("<H", data, 56, count)
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, 5, 0, 0x1000, 0x1000, len(data), len(data), 0x1000)
+    if dynamic:
+        struct.pack_into("<IIQQQQQQ", data, 120, 2, 6, start, 0x1000 + start, 0x1000 + start, len(dynamic), len(dynamic), 8)
+    return data, 0x1000 + start + len(dynamic)
+
+
+class FindModules(unittest.TestCase):
+    def test_takes_every_module_outside_fakelib_and_sce_sys(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            dump = Path(scratch)
+            for name in ("eboot.bin", "libfmod.prx", "sce_module/libc.prx", "Media/Modules/Game.prx", "Media/Plugins/Share.SPRX", "fakelib/libSceAgc.prx",
+                         "Media/FakeLib/libSceAmpr.prx", "sce_sys/about/right.sprx", "data/readme.txt"):
+                (dump / name).parent.mkdir(parents=True, exist_ok=True)
+                (dump / name).write_bytes(b"")
+            found = [(str(path.relative_to(dump)), eboot) for path, eboot in tool.find_modules(dump)]
+        self.assertEqual(found, [("eboot.bin", True), ("libfmod.prx", False), ("Media/Modules/Game.prx", False), ("Media/Plugins/Share.SPRX", False), ("sce_module/libc.prx", False)])
+
+    def test_refuses_a_dump_without_an_eboot(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with self.assertRaises(tool.Failure):
+                tool.find_modules(Path(scratch))
+
+    def test_names_fit_symbols_and_differ(self):
+        paths = [Path("libcohtml.Prospero.prx"), Path("a/libc.prx"), Path("b/libc.prx"), Path("3d.prx"), Path("eboot.prx")]
+        self.assertEqual(tool.module_names(paths), ["libcohtml_Prospero", "libc", "libc_2", "m3d", "eboot_2"])
+
+
+class PatchElf(unittest.TestCase):
+    def title(self, original):
+        return {"imageBase": "0x400000", "patches": [{"name": "p", "edits": [{"address": hex(0x400000 + self.address), "original": original, "replacement": "9090"}]}]}
+
+    def setUp(self):
+        self.data, self.address = elf(bytes.fromhex("0f84aabb"))
+
+    def test_applies_once_and_then_reports_it(self):
+        self.assertEqual(tool.patch_elf(self.data, self.title("0f84")), [("p", "applied")])
+        self.assertEqual(bytes(self.data[-4:]), bytes.fromhex("9090aabb"))
+        self.assertEqual(tool.patch_elf(self.data, self.title("0f84")), [("p", "already applied")])
+
+    def test_leaves_another_build_alone(self):
+        before = bytes(self.data)
+        state = tool.patch_elf(self.data, self.title("ffff"))[0][1]
+        self.assertTrue(state.startswith("skipped"))
+        self.assertEqual(bytes(self.data), before)
+
+    def test_no_patches_for_an_unknown_title(self):
+        self.assertEqual(tool.patch_elf(self.data, {}), [])
+
+
+class Imports(unittest.TestCase):
+    def test_reads_the_library_each_nid_is_imported_from(self):
+        strings = b"\0libkernel\0libScePad\0"
+        probe, address = elf(b"", bytes(48))
+        dynamic = struct.pack("<qQqQqQ", 5, address, 0x61000049, 1 << 48 | 1, 0x61000049, 2 << 48 | 11)
+        data, _ = elf(strings + b"AAAAAAAAAAA#B#C\0BBBBBBBBBBB#C#D\0CCCCCCCCCCC#Z#D\0", dynamic)
+        self.assertEqual(dict(tool.import_libraries(data)), {"AAAAAAAAAAA": {"libkernel"}, "BBBBBBBBBBB": {"libScePad"}})
+
+    def test_reads_the_libraries_a_module_exports(self):
+        probe, address = elf(b"", bytes(48))
+        dynamic = struct.pack("<qQqQqQ", 5, address, 0x61000047, 3 << 48 | 1, 0x61000049, 1 << 48 | 6)
+        self.assertEqual(tool.exported_libraries(elf(b"\0libc\0libkernel\0", dynamic)[0]), {"libc"})
+
+    def test_a_file_without_a_dynamic_segment_imports_nothing(self):
+        self.assertEqual(tool.import_libraries(elf(b"x")[0]), {})
+
+
+class Providers(unittest.TestCase):
+    def test_binds_to_the_named_library_through_a_thunk_when_an_earlier_one_exports_the_name(self):
+        first, second, unused = Path("libA.prx"), Path("libB.prx"), Path("libC.prx")
+        exported = {first: {"_AAAAAAAAAAA", "_BBBBBBBBBBB"}, second: {"_BBBBBBBBBBB"}, unused: set()}
+        expected = {"AAAAAAAAAAA": {"libA"}, "BBBBBBBBBBB": {"libB"}}
+        providers, remaining, thunks = tool.choose_providers({"_AAAAAAAAAAA", "_BBBBBBBBBBB", "_CCCCCCCCCCC"}, exported, expected)
+        self.assertEqual(providers, [first, second])
+        self.assertEqual(remaining, {"_CCCCCCCCCCC"})
+        self.assertEqual(thunks, {"_BBBBBBBBBBB": "libB"})
+
+    def test_a_name_under_a_library_the_host_lacks_binds_to_whoever_exports_it(self):
+        providers, remaining, thunks = tool.choose_providers({"_AAAAAAAAAAA"}, {Path("libkernel.prx"): {"_AAAAAAAAAAA"}}, {"AAAAAAAAAAA": {"libScePosix"}})
+        self.assertEqual((providers, remaining, thunks), ([Path("libkernel.prx")], set(), {}))
+
+
+class Duplicates(unittest.TestCase):
+    def test_the_first_module_keeps_a_name_nobody_imports(self):
+        hidden = tool.duplicate_exports({"b": {"_AAAAAAAAAAA", "_BBBBBBBBBBB"}, "a": {"_AAAAAAAAAAA"}, "c": {"_AAAAAAAAAAA"}}, {}, {})
+        self.assertEqual(dict(hidden), {"b": {"_AAAAAAAAAAA"}, "c": {"_AAAAAAAAAAA"}})
+
+    def test_the_module_an_importer_names_keeps_the_name(self):
+        hidden = tool.duplicate_exports({"a": {"_AAAAAAAAAAA"}, "b": {"_AAAAAAAAAAA"}}, {"a": {"libA"}, "b": {"libB"}}, {"AAAAAAAAAAA": {"libB"}})
+        self.assertEqual(dict(hidden), {"a": {"_AAAAAAAAAAA"}})
+
+    def test_refuses_importers_that_name_two_modules(self):
+        with self.assertRaises(tool.Failure):
+            tool.duplicate_exports({"a": {"_AAAAAAAAAAA"}, "b": {"_AAAAAAAAAAA"}}, {"a": {"libA"}, "b": {"libB"}}, {"AAAAAAAAAAA": {"libA", "libB"}})
+
+
+class Work(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.work = Path(self.scratch.name)
+        (self.work / "objects").mkdir()
+        (self.work / "title.json").write_text(json.dumps({"titleId": "X", "modules": [{"name": "eboot", "elf": "eboot.elf"}, {"name": "libc", "elf": "libc.elf"}, {"name": "Game", "elf": "Game.elf"}]}))
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def test_one_job_per_module_and_shard_after_the_discovery(self):
+        jobs = tool.translation_jobs(self.work, 3)
+        self.assertEqual(list(jobs), ["discovery", "libc", "Game", "shard0", "shard1", "shard2"])
+        self.assertEqual(jobs["Game"][1], {"APS5_TRANSLATOR_MODULE": "Game"})
+        self.assertEqual(jobs["shard1"][1]["APS5_TRANSLATOR_SHARD"], "1/3")
+
+    def test_continues_after_what_is_done(self):
+        for name in ("discovery.bin", "libc.o", "shard1.o", "shard2.partial"):
+            (self.work / "objects" / name).write_bytes(b"")
+        self.assertEqual(tool.pending_jobs(tool.translation_jobs(self.work, 3), self.work / "objects"), ["Game", "shard0", "shard2"])
+
+    def test_missing_shards_from_the_recorded_split(self):
+        (self.work / "translation.json").write_text(json.dumps({"shards": 4}))
+        for name in ("shard0.o", "shard2.o", "libc.o"):
+            (self.work / "objects" / name).write_bytes(b"")
+        objects, missing = tool.shard_state(self.work)
+        self.assertEqual([path.name for path in objects], ["libc.o", "shard0.o", "shard2.o"])
+        self.assertEqual(missing, [1, 3])
+
+    def test_missing_shards_without_a_record(self):
+        for name in ("shard0.o", "shard2.o", "shard1.partial", "shard3.partial"):
+            (self.work / "objects" / name).write_bytes(b"")
+        self.assertEqual(tool.shard_state(self.work)[1], [1, 3])
+
+
+class Names(unittest.TestCase):
+    def test_reports_a_name_its_source_lacks(self):
+        exports = {"eboot": set(), "libA.prx": {"_a", "_passed"}, "libB.prx": {"_b"}}
+        forwards = {"eboot": set(), "libA.prx": {("_passed", "libB")}, "libB.prx": set()}
+        imports = {"eboot": {("_a", "libA"), ("_b", "libA.prx"), ("_passed", "libA"), ("_printf", "libSystem.B.dylib")}, "libA.prx": set(), "libB.prx": set()}
+        self.assertEqual(tool.missing_names(imports, exports, forwards), [("eboot", "_b", "libA.prx"), ("eboot", "_passed", "libA")])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
+#include <unordered_map>
 #include <spirv/unified1/spirv.hpp>
 
 #include <algorithm>
@@ -233,6 +234,75 @@ id<MTLComputePipelineState> TessellationKernel(Device& device, MTLComputePipelin
     return state;
 }
 
+struct StageUse {
+    bool images = false;
+    bool stores = false;
+};
+
+StageUse UseOf(const std::vector<std::uint32_t>& words) {
+    StageUse use;
+    std::unordered_map<std::uint32_t, std::uint32_t> pointerClass;
+    std::unordered_map<std::uint32_t, std::uint32_t> typeOf;
+    for (std::size_t at = 5; at < words.size();) {
+        const std::uint32_t length = words[at] >> 16u;
+        const std::uint32_t op = words[at] & 0xffffu;
+        if (length == 0 || at + length > words.size()) return {true, true};
+        const std::uint32_t* w = &words[at];
+        switch (op) {
+            case spv::OpTypeImage:
+            case spv::OpTypeSampledImage:
+            case spv::OpTypeSampler:
+                use.images = true;
+                break;
+            case spv::OpTypePointer:
+                if (length >= 3) pointerClass[w[1]] = w[2];
+                break;
+            case spv::OpVariable:
+            case spv::OpAccessChain:
+            case spv::OpInBoundsAccessChain:
+            case spv::OpPtrAccessChain:
+            case spv::OpInBoundsPtrAccessChain:
+            case spv::OpFunctionParameter:
+            case spv::OpCopyObject:
+                if (length >= 3) typeOf[w[2]] = w[1];
+                break;
+            case spv::OpStore: {
+                const auto type = length >= 2 ? typeOf.find(w[1]) : typeOf.end();
+                const auto found = type == typeOf.end() ? pointerClass.end() : pointerClass.find(type->second);
+                if (found == pointerClass.end() || (found->second != spv::StorageClassFunction && found->second != spv::StorageClassPrivate && found->second != spv::StorageClassOutput)) use.stores = true;
+                break;
+            }
+            case spv::OpCopyMemory:
+            case spv::OpCopyMemorySized:
+            case spv::OpImageWrite:
+            case spv::OpImageTexelPointer:
+            case spv::OpAtomicStore:
+            case spv::OpAtomicExchange:
+            case spv::OpAtomicCompareExchange:
+            case spv::OpAtomicCompareExchangeWeak:
+            case spv::OpAtomicIIncrement:
+            case spv::OpAtomicIDecrement:
+            case spv::OpAtomicIAdd:
+            case spv::OpAtomicISub:
+            case spv::OpAtomicSMin:
+            case spv::OpAtomicUMin:
+            case spv::OpAtomicSMax:
+            case spv::OpAtomicUMax:
+            case spv::OpAtomicAnd:
+            case spv::OpAtomicOr:
+            case spv::OpAtomicXor:
+            case spv::OpAtomicFlagTestAndSet:
+            case spv::OpAtomicFlagClear:
+                use.stores = true;
+                break;
+            default:
+                break;
+        }
+        at += length;
+    }
+    return use;
+}
+
 TessellationModes MergedModes(const TessellationModes& control, const TessellationModes& evaluation) {
     const auto pick = [](std::uint32_t first, std::uint32_t second, const char* what) {
         if (first != 0 && second != 0 && first != second) throw std::runtime_error(std::string("Metal backend: the tessellation stages declare different ") + what);
@@ -415,6 +485,13 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         descriptor.vertexDescriptor = vertex;
     }
     pipeline->fan = !tessellated && info.pInputAssemblyState != nullptr && info.pInputAssemblyState->topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    pipeline->drawStores = false;
+    pipeline->tessellationStores = false;
+    for (std::uint32_t i = 0; i < info.stageCount; ++i) {
+        if (!UseOf(As<ShaderModule>(info.pStages[i].module)->words).stores) continue;
+        pipeline->drawStores = true;
+        if (tessellated && info.pStages[i].stage != VK_SHADER_STAGE_FRAGMENT_BIT) pipeline->tessellationStores = true;
+    }
     if (pipeline->fan && info.pInputAssemblyState->primitiveRestartEnable) throw MetalUnsupported("Metal backend: triangle fans with primitive restart are not implemented");
     pipeline->primitive = tessellated || pipeline->fan ? MTLPrimitiveTypeTriangle : info.pInputAssemblyState != nullptr ? PrimitiveOf(info.pInputAssemblyState->topology) : MTLPrimitiveTypeTriangle;
     descriptor.inputPrimitiveTopology = TopologyClassOf(pipeline->primitive);

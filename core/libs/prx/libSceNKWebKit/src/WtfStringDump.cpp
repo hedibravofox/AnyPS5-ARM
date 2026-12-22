@@ -135,7 +135,7 @@ String CopyGuestString(const StringImpl* guestImpl, const char* function) {
 
 void APS5_VABI StringDumpPrintf_nid_no_patch(PrintStream* out, VprintfFunction vprintfFn, const char* format, ...) {
     APS5_VA_BEGIN(format);
-    vprintfFn(out, format, reinterpret_cast<VaList*>(args));
+    vprintfFn(out, format, APS5_VA_GUEST());
     APS5_VA_END();
 }
 

@@ -1,4 +1,5 @@
 #include "prx/libkernel/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/Api.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -952,10 +953,9 @@ int APS5_VABI creat_nid_postfix(const char* path, int mode) {
 int APS5_VABI _open_nid_postfix(const char* path, int flags, ...) {
     int mode = 0;
     if (flags & SCE_KERNEL_O_CREAT) {
-        std::va_list arguments;
-        va_start(arguments, flags);
-        mode = va_arg(arguments, int);
-        va_end(arguments);
+        APS5_VA_BEGIN(flags);
+        mode = APS5_VA_ARG(int);
+        APS5_VA_END();
     }
     return open_nid_postfix(path, flags, mode);
 }

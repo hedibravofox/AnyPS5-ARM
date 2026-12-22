@@ -91,7 +91,7 @@ TFunction Slot(PrintStream& out, std::size_t slot) {
 
 void APS5_VABI Printf_nid_no_patch(PrintStream& out, const char* format, ...) {
     APS5_VA_BEGIN(format);
-    Slot<VprintfFunction>(out, NKWebKit::WtfDumpAbi::PrintStreamVprintf)(&out, format, reinterpret_cast<VaList*>(args));
+    Slot<VprintfFunction>(out, NKWebKit::WtfDumpAbi::PrintStreamVprintf)(&out, format, APS5_VA_GUEST());
     APS5_VA_END();
 }
 

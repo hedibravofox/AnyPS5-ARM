@@ -1,9 +1,9 @@
 #include "prx/libSceAudioPropagation/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libSceAudioPropagation/AudioPropagation.hpp"
 #include "AudioPropagation.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
-#include "prx/libc/include/HostArguments.hpp"
 
 #include <cmath>
 #include <algorithm>
@@ -1196,8 +1196,8 @@ int APS5_VABI sceAudioPropagationReportApi(std::uint32_t category, AudioPropagat
     info.operation = operation;
     info.function = function;
     info.format = format;
-    static_assert(sizeof(args) == sizeof(info.arguments));
-    std::memcpy(&info.arguments, args, sizeof(info.arguments));
+    static_assert(sizeof(VaList) == sizeof(info.arguments));
+    std::memcpy(&info.arguments, APS5_VA_GUEST(), sizeof(info.arguments));
 
     struct Invocation {
         ReportRegistration* registration;

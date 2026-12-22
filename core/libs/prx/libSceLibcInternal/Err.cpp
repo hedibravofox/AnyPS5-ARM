@@ -93,7 +93,7 @@ void APS5_VABI vwarnx_nid_postfix(const char* format, VaList* args) {
 
 void APS5_VABI warnc_nid_postfix(int code, const char* format, ...) {
     APS5_VA_BEGIN(format);
-    vwarnc_nid_postfix(code, format, reinterpret_cast<VaList*>(args));
+    vwarnc_nid_postfix(code, format, APS5_VA_GUEST());
 
     APS5_VA_END();
 }
@@ -101,47 +101,47 @@ void APS5_VABI warnc_nid_postfix(int code, const char* format, ...) {
 void APS5_VABI warn_nid_postfix(const char* format, ...) {
     const int code = *__error_nid_postfix();
     APS5_VA_BEGIN(format);
-    vwarnc_nid_postfix(code, format, reinterpret_cast<VaList*>(args));
+    vwarnc_nid_postfix(code, format, APS5_VA_GUEST());
 
     APS5_VA_END();
 }
 
 void APS5_VABI _warn_nid_postfix(const char* format, ...) {
     APS5_VA_BEGIN(format);
-    vwarn_nid_postfix(format, reinterpret_cast<VaList*>(args));
+    vwarn_nid_postfix(format, APS5_VA_GUEST());
 
     APS5_VA_END();
 }
 
 void APS5_VABI warnx_nid_postfix(const char* format, ...) {
     APS5_VA_BEGIN(format);
-    vwarnx_nid_postfix(format, reinterpret_cast<VaList*>(args));
+    vwarnx_nid_postfix(format, APS5_VA_GUEST());
 
     APS5_VA_END();
 }
 
 [[noreturn]] void APS5_VABI errc_nid_postfix(int status, int code, const char* format, ...) {
     APS5_VA_BEGIN(format);
-    verrc_nid_postfix(status, code, format, reinterpret_cast<VaList*>(args));
+    verrc_nid_postfix(status, code, format, APS5_VA_GUEST());
 
 }
 
 [[noreturn]] void APS5_VABI err_nid_postfix(int status, const char* format, ...) {
     const int code = *__error_nid_postfix();
     APS5_VA_BEGIN(format);
-    verrc_nid_postfix(status, code, format, reinterpret_cast<VaList*>(args));
+    verrc_nid_postfix(status, code, format, APS5_VA_GUEST());
 
 }
 
 [[noreturn]] void APS5_VABI _err_nid_postfix(int status, const char* format, ...) {
     APS5_VA_BEGIN(format);
-    verr_nid_postfix(status, format, reinterpret_cast<VaList*>(args));
+    verr_nid_postfix(status, format, APS5_VA_GUEST());
 
 }
 
 [[noreturn]] void APS5_VABI errx_nid_postfix(int status, const char* format, ...) {
     APS5_VA_BEGIN(format);
-    verrx_nid_postfix(status, format, reinterpret_cast<VaList*>(args));
+    verrx_nid_postfix(status, format, APS5_VA_GUEST());
 
 }
 

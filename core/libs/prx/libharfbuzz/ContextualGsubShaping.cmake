@@ -13,16 +13,16 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libharfbuzz> ${harfbuzzContextualGsubModule}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${harfbuzzContextualGsubKernel}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${harfbuzzContextualGsubLibc}
-        COMMAND $<TARGET_FILE:nid_patcher> libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzContextualGsubModule}
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzContextualGsubKernel}
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${harfbuzzContextualGsubLibc}
+        COMMAND ${NID_PATCHER} libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzContextualGsubModule}
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzContextualGsubKernel}
+        COMMAND ${NID_PATCHER} libc ${harfbuzzContextualGsubLibc}
         DEPENDS nid_patcher libharfbuzz libkernel libc ${LIBC_EXPORT_LIST}
         VERBATIM)
     add_custom_target(guest_harfbuzz_contextual_gsub_libraries DEPENDS ${harfbuzzContextualGsubModule} ${harfbuzzContextualGsubKernel} ${harfbuzzContextualGsubLibc})
     add_dependencies(guest_harfbuzz_contextual_gsub_tests guest_harfbuzz_contextual_gsub_libraries)
     add_custom_command(TARGET guest_harfbuzz_contextual_gsub_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_harfbuzz_contextual_gsub_tests> ${harfbuzzContextualGsubExecutable}
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${harfbuzzContextualGsubExecutable}
+        COMMAND ${NID_PATCHER} --exec --only-sce ${harfbuzzContextualGsubExecutable}
         BYPRODUCTS ${harfbuzzContextualGsubExecutable}
         VERBATIM)
     add_test(NAME guest_harfbuzz_contextual_gsub COMMAND guest_harfbuzz_contextual_gsub_tests $<TARGET_FILE:libharfbuzz> unpatched)

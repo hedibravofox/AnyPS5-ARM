@@ -14,17 +14,17 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceFreeType> ${harfbuzzLifecycleFreeType}
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${harfbuzzLifecycleKernel}
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${harfbuzzLifecycleLibc}
-    COMMAND $<TARGET_FILE:nid_patcher> libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLifecycleModule}
-    COMMAND $<TARGET_FILE:nid_patcher> libSceFreeType --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLifecycleFreeType}
-    COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLifecycleKernel}
-    COMMAND $<TARGET_FILE:nid_patcher> libc ${harfbuzzLifecycleLibc}
+    COMMAND ${NID_PATCHER} libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLifecycleModule}
+    COMMAND ${NID_PATCHER} libSceFreeType --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLifecycleFreeType}
+    COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLifecycleKernel}
+    COMMAND ${NID_PATCHER} libc ${harfbuzzLifecycleLibc}
     DEPENDS nid_patcher libharfbuzz libSceFreeType libkernel libc ${LIBC_EXPORT_LIST}
     VERBATIM)
 add_custom_target(guest_harfbuzz_lifecycle_libraries DEPENDS ${harfbuzzLifecycleModule} ${harfbuzzLifecycleFreeType} ${harfbuzzLifecycleKernel} ${harfbuzzLifecycleLibc})
 add_dependencies(guest_harfbuzz_lifecycle_tests guest_harfbuzz_lifecycle_libraries)
 add_custom_command(TARGET guest_harfbuzz_lifecycle_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_harfbuzz_lifecycle_tests> ${harfbuzzLifecycleExecutable}
-    COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${harfbuzzLifecycleExecutable}
+    COMMAND ${NID_PATCHER} --exec --only-sce ${harfbuzzLifecycleExecutable}
     BYPRODUCTS ${harfbuzzLifecycleExecutable}
     VERBATIM)
 add_test(NAME guest_harfbuzz_lifecycle COMMAND guest_harfbuzz_lifecycle_tests $<TARGET_FILE:libharfbuzz> $<TARGET_FILE:libSceFreeType> unpatched)

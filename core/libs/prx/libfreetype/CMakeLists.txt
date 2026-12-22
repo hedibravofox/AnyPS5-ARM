@@ -74,7 +74,7 @@ if(BUILD_TESTING AND NOT ANYPS5_USE_SYSTEM_DEPS)
         add_custom_command(OUTPUT ${legacyFreeTypeLibraryLibraryOutput}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${legacyFreeTypeLibraryPatchedDir}
             COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${legacyFreeTypeLibraryLibrary}> ${legacyFreeTypeLibraryLibraryOutput}.tmp
-            COMMAND $<TARGET_FILE:nid_patcher> ${legacyFreeTypeLibraryPatchArguments} ${legacyFreeTypeLibraryLibraryOutput}.tmp
+            COMMAND ${NID_PATCHER} ${legacyFreeTypeLibraryPatchArguments} ${legacyFreeTypeLibraryLibraryOutput}.tmp
             COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeLibraryLibraryOutput}.tmp ${legacyFreeTypeLibraryLibraryOutput}
             DEPENDS nid_patcher ${legacyFreeTypeLibraryLibrary} ${LIBC_EXPORT_LIST}
             VERBATIM)
@@ -85,7 +85,7 @@ if(BUILD_TESTING AND NOT ANYPS5_USE_SYSTEM_DEPS)
     set(legacyFreeTypeLibraryPatchedExecutable ${legacyFreeTypeLibraryPatchedDir}/guest_legacy_freetype_library_tests${CMAKE_EXECUTABLE_SUFFIX})
     add_custom_command(OUTPUT ${legacyFreeTypeLibraryPatchedExecutable}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_legacy_freetype_library_tests> ${legacyFreeTypeLibraryPatchedExecutable}.tmp
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${legacyFreeTypeLibraryPatchedExecutable}.tmp
+        COMMAND ${NID_PATCHER} --exec --only-sce ${legacyFreeTypeLibraryPatchedExecutable}.tmp
         COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeLibraryPatchedExecutable}.tmp ${legacyFreeTypeLibraryPatchedExecutable}
         DEPENDS guest_legacy_freetype_library_tests nid_patcher
         VERBATIM)
@@ -117,7 +117,7 @@ if(BUILD_TESTING)
         add_custom_command(OUTPUT ${legacyFreeTypeBlendLibraryOutput}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${legacyFreeTypeBlendPatchedDir}
             COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${legacyFreeTypeBlendLibrary}> ${legacyFreeTypeBlendLibraryOutput}.tmp
-            COMMAND $<TARGET_FILE:nid_patcher> ${legacyFreeTypeBlendPatchArguments} ${legacyFreeTypeBlendLibraryOutput}.tmp
+            COMMAND ${NID_PATCHER} ${legacyFreeTypeBlendPatchArguments} ${legacyFreeTypeBlendLibraryOutput}.tmp
             COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeBlendLibraryOutput}.tmp ${legacyFreeTypeBlendLibraryOutput}
             DEPENDS nid_patcher ${legacyFreeTypeBlendLibrary} ${LIBC_EXPORT_LIST}
             VERBATIM)
@@ -128,7 +128,7 @@ if(BUILD_TESTING)
     set(legacyFreeTypeBlendPatchedExecutable ${legacyFreeTypeBlendPatchedDir}/guest_legacy_freetype_bitmap_blend_tests${CMAKE_EXECUTABLE_SUFFIX})
     add_custom_command(OUTPUT ${legacyFreeTypeBlendPatchedExecutable}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_legacy_freetype_bitmap_blend_tests> ${legacyFreeTypeBlendPatchedExecutable}.tmp
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${legacyFreeTypeBlendPatchedExecutable}.tmp
+        COMMAND ${NID_PATCHER} --exec --only-sce ${legacyFreeTypeBlendPatchedExecutable}.tmp
         COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeBlendPatchedExecutable}.tmp ${legacyFreeTypeBlendPatchedExecutable}
         DEPENDS guest_legacy_freetype_bitmap_blend_tests nid_patcher
         VERBATIM)
@@ -159,7 +159,7 @@ if(BUILD_TESTING)
         add_custom_command(OUTPUT ${legacyFreeTypeCacheLibraryOutput}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${legacyFreeTypeCachePatchedDir}
             COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${legacyFreeTypeCacheLibrary}> ${legacyFreeTypeCacheLibraryOutput}.tmp
-            COMMAND $<TARGET_FILE:nid_patcher> ${legacyFreeTypeCachePatchArguments} ${legacyFreeTypeCacheLibraryOutput}.tmp
+            COMMAND ${NID_PATCHER} ${legacyFreeTypeCachePatchArguments} ${legacyFreeTypeCacheLibraryOutput}.tmp
             COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeCacheLibraryOutput}.tmp ${legacyFreeTypeCacheLibraryOutput}
             DEPENDS nid_patcher ${legacyFreeTypeCacheLibrary} ${LIBC_EXPORT_LIST}
             VERBATIM)
@@ -172,7 +172,7 @@ if(BUILD_TESTING)
     add_custom_command(TARGET guest_legacy_freetype_cache_manager_tests POST_BUILD
         BYPRODUCTS ${legacyFreeTypeCachePatchedExecutable}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_legacy_freetype_cache_manager_tests> ${legacyFreeTypeCachePatchedExecutable}.tmp
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${legacyFreeTypeCachePatchedExecutable}.tmp
+        COMMAND ${NID_PATCHER} --exec --only-sce ${legacyFreeTypeCachePatchedExecutable}.tmp
         COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeCachePatchedExecutable}.tmp ${legacyFreeTypeCachePatchedExecutable}
         VERBATIM)
     add_test(NAME guest_legacy_freetype_cache_manager COMMAND guest_legacy_freetype_cache_manager_tests $<TARGET_FILE:libfreetype> $<TARGET_FILE:libSceFreeType> unpatched)

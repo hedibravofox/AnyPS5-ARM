@@ -15,17 +15,17 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceFreeType> ${harfbuzzFreeTypeShapingFreeType}
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${harfbuzzFreeTypeShapingKernel}
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${harfbuzzFreeTypeShapingLibc}
-    COMMAND $<TARGET_FILE:nid_patcher> libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFreeTypeShapingModule}
-    COMMAND $<TARGET_FILE:nid_patcher> libSceFreeType --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFreeTypeShapingFreeType}
-    COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFreeTypeShapingKernel}
-    COMMAND $<TARGET_FILE:nid_patcher> libc ${harfbuzzFreeTypeShapingLibc}
+    COMMAND ${NID_PATCHER} libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFreeTypeShapingModule}
+    COMMAND ${NID_PATCHER} libSceFreeType --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFreeTypeShapingFreeType}
+    COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFreeTypeShapingKernel}
+    COMMAND ${NID_PATCHER} libc ${harfbuzzFreeTypeShapingLibc}
     DEPENDS nid_patcher libharfbuzz libSceFreeType libkernel libc ${LIBC_EXPORT_LIST}
     VERBATIM)
 add_custom_target(guest_harfbuzz_freetype_shaping_libraries DEPENDS ${harfbuzzFreeTypeShapingModule} ${harfbuzzFreeTypeShapingFreeType} ${harfbuzzFreeTypeShapingKernel} ${harfbuzzFreeTypeShapingLibc})
 add_dependencies(guest_harfbuzz_freetype_shaping_tests guest_harfbuzz_freetype_shaping_libraries)
 add_custom_command(TARGET guest_harfbuzz_freetype_shaping_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_harfbuzz_freetype_shaping_tests> ${harfbuzzFreeTypeShapingExecutable}
-    COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${harfbuzzFreeTypeShapingExecutable}
+    COMMAND ${NID_PATCHER} --exec --only-sce ${harfbuzzFreeTypeShapingExecutable}
     BYPRODUCTS ${harfbuzzFreeTypeShapingExecutable}
     VERBATIM)
 add_test(NAME guest_harfbuzz_freetype_shaping COMMAND guest_harfbuzz_freetype_shaping_tests $<TARGET_FILE:libharfbuzz> $<TARGET_FILE:libSceFreeType> unpatched)

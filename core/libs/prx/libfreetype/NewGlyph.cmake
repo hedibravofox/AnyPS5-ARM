@@ -17,7 +17,7 @@ if(BUILD_TESTING)
         add_custom_command(OUTPUT ${legacyFreeTypeNewGlyphLibraryOutput}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${legacyFreeTypeNewGlyphPatchedDir}
             COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${legacyFreeTypeNewGlyphLibrary}> ${legacyFreeTypeNewGlyphLibraryOutput}.tmp
-            COMMAND $<TARGET_FILE:nid_patcher> ${legacyFreeTypeNewGlyphPatchArguments} ${legacyFreeTypeNewGlyphLibraryOutput}.tmp
+            COMMAND ${NID_PATCHER} ${legacyFreeTypeNewGlyphPatchArguments} ${legacyFreeTypeNewGlyphLibraryOutput}.tmp
             COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeNewGlyphLibraryOutput}.tmp ${legacyFreeTypeNewGlyphLibraryOutput}
             DEPENDS nid_patcher ${legacyFreeTypeNewGlyphLibrary} ${LIBC_EXPORT_LIST}
             VERBATIM)
@@ -28,7 +28,7 @@ if(BUILD_TESTING)
     set(legacyFreeTypeNewGlyphPatchedExecutable ${legacyFreeTypeNewGlyphPatchedDir}/guest_legacy_freetype_new_glyph_tests${CMAKE_EXECUTABLE_SUFFIX})
     add_custom_command(OUTPUT ${legacyFreeTypeNewGlyphPatchedExecutable}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_legacy_freetype_new_glyph_tests> ${legacyFreeTypeNewGlyphPatchedExecutable}.tmp
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${legacyFreeTypeNewGlyphPatchedExecutable}.tmp
+        COMMAND ${NID_PATCHER} --exec --only-sce ${legacyFreeTypeNewGlyphPatchedExecutable}.tmp
         COMMAND ${CMAKE_COMMAND} -E rename ${legacyFreeTypeNewGlyphPatchedExecutable}.tmp ${legacyFreeTypeNewGlyphPatchedExecutable}
         DEPENDS guest_legacy_freetype_new_glyph_tests nid_patcher
         VERBATIM)

@@ -17,9 +17,9 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceJpegDec> ${JPEG_DEC_DELETE_MODULE_DIR}/libSceJpegDec.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${JPEG_DEC_DELETE_MODULE_DIR}/libc.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${JPEG_DEC_DELETE_MODULE_DIR}/libkernel.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${JPEG_DEC_DELETE_MODULE_DIR}/libc.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${JPEG_DEC_DELETE_MODULE_DIR}/libkernel.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceJpegDec --preserve-export-list ${LIBC_EXPORT_LIST} ${JPEG_DEC_DELETE_MODULE_DIR}/libSceJpegDec.prx
+        COMMAND ${NID_PATCHER} libc ${JPEG_DEC_DELETE_MODULE_DIR}/libc.prx
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${JPEG_DEC_DELETE_MODULE_DIR}/libkernel.prx
+        COMMAND ${NID_PATCHER} libSceJpegDec --preserve-export-list ${LIBC_EXPORT_LIST} ${JPEG_DEC_DELETE_MODULE_DIR}/libSceJpegDec.prx
         DEPENDS libSceJpegDec libc libkernel nid_patcher ${LIBC_EXPORT_LIST}
         VERBATIM
     )

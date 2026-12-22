@@ -15,16 +15,16 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libharfbuzz> ${harfbuzzShapingModule}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${harfbuzzShapingKernel}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${harfbuzzShapingLibc}
-        COMMAND $<TARGET_FILE:nid_patcher> libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzShapingModule}
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzShapingKernel}
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${harfbuzzShapingLibc}
+        COMMAND ${NID_PATCHER} libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzShapingModule}
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzShapingKernel}
+        COMMAND ${NID_PATCHER} libc ${harfbuzzShapingLibc}
         DEPENDS nid_patcher libharfbuzz libkernel libc ${LIBC_EXPORT_LIST}
         VERBATIM)
     add_custom_target(guest_harfbuzz_shape_libraries DEPENDS ${harfbuzzShapingModule} ${harfbuzzShapingKernel} ${harfbuzzShapingLibc})
     add_dependencies(guest_harfbuzz_shape_tests guest_harfbuzz_shape_libraries)
     add_custom_command(TARGET guest_harfbuzz_shape_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_harfbuzz_shape_tests> ${harfbuzzShapingExecutable}
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${harfbuzzShapingExecutable}
+        COMMAND ${NID_PATCHER} --exec --only-sce ${harfbuzzShapingExecutable}
         BYPRODUCTS ${harfbuzzShapingExecutable}
         VERBATIM)
     add_test(NAME guest_harfbuzz_shape COMMAND guest_harfbuzz_shape_tests $<TARGET_FILE:libharfbuzz> unpatched)

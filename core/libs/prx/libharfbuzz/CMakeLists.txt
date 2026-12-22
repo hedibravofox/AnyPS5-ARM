@@ -55,16 +55,16 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libharfbuzz> ${harfbuzzFontModule}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${harfbuzzFontKernel}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${harfbuzzFontLibc}
-        COMMAND $<TARGET_FILE:nid_patcher> libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFontModule}
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFontKernel}
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${harfbuzzFontLibc}
+        COMMAND ${NID_PATCHER} libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFontModule}
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzFontKernel}
+        COMMAND ${NID_PATCHER} libc ${harfbuzzFontLibc}
         DEPENDS nid_patcher libharfbuzz libkernel libc ${LIBC_EXPORT_LIST}
         VERBATIM)
     add_custom_target(guest_harfbuzz_font_libraries DEPENDS ${harfbuzzFontModule} ${harfbuzzFontKernel} ${harfbuzzFontLibc})
     add_dependencies(guest_harfbuzz_font_tests guest_harfbuzz_font_libraries)
     add_custom_command(TARGET guest_harfbuzz_font_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_harfbuzz_font_tests> ${harfbuzzFontExecutable}
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${harfbuzzFontExecutable}
+        COMMAND ${NID_PATCHER} --exec --only-sce ${harfbuzzFontExecutable}
         BYPRODUCTS ${harfbuzzFontExecutable}
         VERBATIM)
     add_test(NAME guest_harfbuzz_font COMMAND guest_harfbuzz_font_tests $<TARGET_FILE:libharfbuzz> unpatched)

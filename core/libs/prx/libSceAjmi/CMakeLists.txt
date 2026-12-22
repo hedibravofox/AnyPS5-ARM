@@ -24,10 +24,10 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${ajmiAliasKernel}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${ajmiAliasLibc}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceAjm.native> ${ajmiAliasNative}
-        COMMAND $<TARGET_FILE:nid_patcher> libSceAjmi --preserve-export-list ${LIBC_EXPORT_LIST} ${ajmiAliasPatchedModule}
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${ajmiAliasKernel}
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${ajmiAliasLibc}
-        COMMAND $<TARGET_FILE:nid_patcher> libSceAjm.native --preserve-export-list ${LIBC_EXPORT_LIST} ${ajmiAliasNative}
+        COMMAND ${NID_PATCHER} libSceAjmi --preserve-export-list ${LIBC_EXPORT_LIST} ${ajmiAliasPatchedModule}
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${ajmiAliasKernel}
+        COMMAND ${NID_PATCHER} libc ${ajmiAliasLibc}
+        COMMAND ${NID_PATCHER} libSceAjm.native --preserve-export-list ${LIBC_EXPORT_LIST} ${ajmiAliasNative}
         DEPENDS nid_patcher libSceAjmi libSceAjm.native libkernel libc ${LIBC_EXPORT_LIST}
         VERBATIM)
     add_custom_target(guest_ajmi_batch_alias_libraries DEPENDS ${ajmiAliasPatchedModule} ${ajmiAliasKernel} ${ajmiAliasLibc} ${ajmiAliasNative})

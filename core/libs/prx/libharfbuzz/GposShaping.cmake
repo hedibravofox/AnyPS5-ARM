@@ -13,16 +13,16 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libharfbuzz> ${harfbuzzGposModule}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${harfbuzzGposKernel}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${harfbuzzGposLibc}
-        COMMAND $<TARGET_FILE:nid_patcher> libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzGposModule}
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzGposKernel}
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${harfbuzzGposLibc}
+        COMMAND ${NID_PATCHER} libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzGposModule}
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzGposKernel}
+        COMMAND ${NID_PATCHER} libc ${harfbuzzGposLibc}
         DEPENDS nid_patcher libharfbuzz libkernel libc ${LIBC_EXPORT_LIST}
         VERBATIM)
     add_custom_target(guest_harfbuzz_gpos_libraries DEPENDS ${harfbuzzGposModule} ${harfbuzzGposKernel} ${harfbuzzGposLibc})
     add_dependencies(guest_harfbuzz_gpos_tests guest_harfbuzz_gpos_libraries)
     add_custom_command(TARGET guest_harfbuzz_gpos_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_harfbuzz_gpos_tests> ${harfbuzzGposExecutable}
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${harfbuzzGposExecutable}
+        COMMAND ${NID_PATCHER} --exec --only-sce ${harfbuzzGposExecutable}
         BYPRODUCTS ${harfbuzzGposExecutable}
         VERBATIM)
     add_test(NAME guest_harfbuzz_gpos COMMAND guest_harfbuzz_gpos_tests $<TARGET_FILE:libharfbuzz> unpatched)

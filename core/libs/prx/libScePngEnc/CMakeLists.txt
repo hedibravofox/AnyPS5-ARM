@@ -50,9 +50,9 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libScePngEnc> ${PNG_ENC_WRITES_MODULE_DIR}/libScePngEnc.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${PNG_ENC_WRITES_MODULE_DIR}/libc.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${PNG_ENC_WRITES_MODULE_DIR}/libkernel.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${PNG_ENC_WRITES_MODULE_DIR}/libc.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${PNG_ENC_WRITES_MODULE_DIR}/libkernel.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libScePngEnc --preserve-export-list ${LIBC_EXPORT_LIST} ${PNG_ENC_WRITES_MODULE_DIR}/libScePngEnc.prx
+        COMMAND ${NID_PATCHER} libc ${PNG_ENC_WRITES_MODULE_DIR}/libc.prx
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${PNG_ENC_WRITES_MODULE_DIR}/libkernel.prx
+        COMMAND ${NID_PATCHER} libScePngEnc --preserve-export-list ${LIBC_EXPORT_LIST} ${PNG_ENC_WRITES_MODULE_DIR}/libScePngEnc.prx
         DEPENDS libScePngEnc libc libkernel nid_patcher ${LIBC_EXPORT_LIST}
         VERBATIM
     )

@@ -13,16 +13,16 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libharfbuzz> ${harfbuzzLayoutModule}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${harfbuzzLayoutKernel}
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${harfbuzzLayoutLibc}
-        COMMAND $<TARGET_FILE:nid_patcher> libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLayoutModule}
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLayoutKernel}
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${harfbuzzLayoutLibc}
+        COMMAND ${NID_PATCHER} libharfbuzz --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLayoutModule}
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${harfbuzzLayoutKernel}
+        COMMAND ${NID_PATCHER} libc ${harfbuzzLayoutLibc}
         DEPENDS nid_patcher libharfbuzz libkernel libc ${LIBC_EXPORT_LIST}
         VERBATIM)
     add_custom_target(guest_harfbuzz_layout_libraries DEPENDS ${harfbuzzLayoutModule} ${harfbuzzLayoutKernel} ${harfbuzzLayoutLibc})
     add_dependencies(guest_harfbuzz_layout_tests guest_harfbuzz_layout_libraries)
     add_custom_command(TARGET guest_harfbuzz_layout_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:guest_harfbuzz_layout_tests> ${harfbuzzLayoutExecutable}
-        COMMAND $<TARGET_FILE:nid_patcher> --exec --only-sce ${harfbuzzLayoutExecutable}
+        COMMAND ${NID_PATCHER} --exec --only-sce ${harfbuzzLayoutExecutable}
         BYPRODUCTS ${harfbuzzLayoutExecutable}
         VERBATIM)
     add_test(NAME guest_harfbuzz_layout COMMAND guest_harfbuzz_layout_tests $<TARGET_FILE:libharfbuzz> unpatched $<TARGET_FILE:libkernel>)

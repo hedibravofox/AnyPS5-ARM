@@ -562,17 +562,17 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND ${CMAKE_COMMAND} -E make_directory ${pkeyLifecycleDirectory}
         COMMAND $<TARGET_FILE:nid_patcher> --write-export-list $<TARGET_FILE:libc> ${pkeyLifecycleDirectory}/libc.exports
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${pkeyLifecycleDirectory}/libc.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libc ${pkeyLifecycleDirectory}/libc.prx
+        COMMAND ${NID_PATCHER} libc ${pkeyLifecycleDirectory}/libc.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${pkeyLifecycleDirectory}/libkernel.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libkernel.prx
+        COMMAND ${NID_PATCHER} libkernel --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libkernel.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceNetCtl> ${pkeyLifecycleDirectory}/libSceNetCtl.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceNetCtl --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceNetCtl.prx
+        COMMAND ${NID_PATCHER} libSceNetCtl --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceNetCtl.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceNet> ${pkeyLifecycleDirectory}/libSceNet.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceNet --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceNet.prx
+        COMMAND ${NID_PATCHER} libSceNet --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceNet.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceLibreSsl> ${pkeyLifecycleDirectory}/libSceLibreSsl.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceLibreSsl --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceLibreSsl.prx
+        COMMAND ${NID_PATCHER} libSceLibreSsl --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceLibreSsl.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libSceLibreSsl3> ${pkeyLifecycleDirectory}/libSceLibreSsl3.prx
-        COMMAND $<TARGET_FILE:nid_patcher> libSceLibreSsl3 --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceLibreSsl3.prx
+        COMMAND ${NID_PATCHER} libSceLibreSsl3 --preserve-export-list ${pkeyLifecycleDirectory}/libc.exports ${pkeyLifecycleDirectory}/libSceLibreSsl3.prx
         DEPENDS nid_patcher libc libkernel libSceNetCtl libSceNet libSceLibreSsl libSceLibreSsl3
         VERBATIM)
     add_test_executable(guest_libressl3_pkey_lifecycle_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/PkeyLifecycle.cpp)

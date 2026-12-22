@@ -107,10 +107,17 @@ inline std::atomic<PFN_vkGetDeviceProcAddr>& MockNativeProc() {
 }
 
 struct MockNativeProcScope {
-    explicit MockNativeProcScope(PFN_vkGetDeviceProcAddr proc) { MockNativeProc().store(proc); }
-    ~MockNativeProcScope() { MockNativeProc().store(nullptr); }
+    explicit MockNativeProcScope(PFN_vkGetDeviceProcAddr proc) : previous(MockNativeProc().exchange(proc)) {}
+    ~MockNativeProcScope() { MockNativeProc().store(previous); }
+    PFN_vkGetDeviceProcAddr previous;
     MockNativeProcScope(const MockNativeProcScope&) = delete;
     MockNativeProcScope& operator=(const MockNativeProcScope&) = delete;
+};
+
+struct MockProcScope {
+    explicit MockProcScope(PFN_vkGetDeviceProcAddr proc) : commands(proc), natives(proc) {}
+    MockCommandProcScope commands;
+    MockNativeProcScope natives;
 };
 
 inline constexpr std::uintptr_t UndefinedImportHandle = 0xdeadbeef;

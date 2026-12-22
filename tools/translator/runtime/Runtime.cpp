@@ -81,6 +81,7 @@ __attribute__((weak)) extern const std::uint64_t aps5_guest_module_count = 0;
 
 void aps5_host_bridge(GuestState* state, std::uint64_t target);
 void aps5_host_bridge_stack(GuestState* state, std::uint64_t target, const void* stack, std::uint64_t bytes);
+void aps5_host_bridge_result(GuestState* state, std::uint64_t target);
 void aps5_enter();
 }
 
@@ -557,16 +558,25 @@ constexpr WideExport WideExports[] = {
 #include "WideExports.inc"
 };
 
-const WideExport* WideLayout(std::uint64_t target) {
+struct HostLayout {
+    const WideExport* wide = nullptr;
+    bool hiddenResult = false;
+};
+
+const HostLayout* FindHostLayout(std::uint64_t target) {
     static const auto layouts = [] {
-        auto* map = new std::unordered_map<std::uint64_t, const WideExport*>();
+        auto* map = new std::unordered_map<std::uint64_t, HostLayout>();
         for (const auto& row : WideExports) {
-            if (void* address = dlsym(RTLD_DEFAULT, row.nid)) (*map)[reinterpret_cast<std::uint64_t>(address)] = &row;
+            if (void* address = dlsym(RTLD_DEFAULT, row.nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].wide = &row;
+        }
+        const auto* table = static_cast<const char* const*>(dlsym(RTLD_MAIN_ONLY, "aps5_hidden_result_exports"));
+        for (const char* const* nid = table; nid != nullptr && *nid != nullptr; ++nid) {
+            if (void* address = dlsym(RTLD_DEFAULT, *nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].hiddenResult = true;
         }
         return map;
     }();
     const auto found = layouts->find(target);
-    return found == layouts->end() ? nullptr : found->second;
+    return found == layouts->end() ? nullptr : &found->second;
 }
 
 void BridgeWide(GuestState* state, std::uint64_t target, const WideExport& layout) {
@@ -645,8 +655,11 @@ void aps5_call(GuestState* state, std::uint64_t target) {
         ~Bridged() { bridgedState = outer; }
     } bridged {bridgedState};
     bridgedState = state;
-    if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);
-    else aps5_host_bridge(state, target);
+    const auto* layout = FindHostLayout(target);
+    if (layout == nullptr) aps5_host_bridge(state, target);
+    else if (layout->hiddenResult && layout->wide != nullptr) Fail("hidden result with stack arguments past the eighth for", target);
+    else if (layout->hiddenResult) aps5_host_bridge_result(state, target);
+    else BridgeWide(state, target, *layout->wide);
     if (callLog != nullptr) LogCall(state, target, callReturn, callArguments);
     state->gpr[Rsp] += 8;
 }

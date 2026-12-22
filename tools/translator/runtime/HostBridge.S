@@ -109,6 +109,47 @@ _aps5_host_bridge_stack:
     ret
     .cfi_endproc
 
+    .p2align 2
+    .globl _aps5_host_bridge_result
+_aps5_host_bridge_result:
+    .cfi_startproc
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    .cfi_def_cfa w29, 32
+    .cfi_offset w30, -24
+    .cfi_offset w29, -32
+    stp x19, x20, [sp, #16]
+    .cfi_offset w20, -8
+    .cfi_offset w19, -16
+    mov x19, x0
+    mov x16, x1
+    add x9, x19, #160
+    ldr q0, [x9, #0]
+    ldr q1, [x9, #32]
+    ldr q2, [x9, #64]
+    ldr q3, [x9, #96]
+    ldr q4, [x9, #128]
+    ldr q5, [x9, #160]
+    ldr q6, [x9, #192]
+    ldr q7, [x9, #224]
+    ldr x10, [x19, #32]
+    ldr x5, [x10, #8]
+    ldr x6, [x10, #16]
+    ldr x7, [x10, #24]
+    ldr x20, [x19, #56]
+    mov x8, x20
+    ldr x0, [x19, #48]
+    ldr x1, [x19, #16]
+    ldr x2, [x19, #8]
+    ldr x3, [x19, #64]
+    ldr x4, [x19, #72]
+    blr x16
+    str x20, [x19, #0]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+    .cfi_endproc
+
 // aps5_enter: a host (AAPCS64) call of a guest function, reached through the fault redirect with the
 // translated function in x16. Saves x0-x7 and q0-q7, runs aps5_enter_guest(frame, x16) and returns
 // its x0/x1 and q0/q1 to the host caller, whose return address is still in x30.

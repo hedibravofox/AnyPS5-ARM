@@ -6,7 +6,8 @@
 --eboot is the title's executable, a decrypted SELF (unwrapped here) or a plain ELF. --game is the title's
 folder (sce_sys and its data), copied as app0. --libs is the arm64 prx directory and --vulkan the macOS
 directory of a Vulkan SDK. aps5-translator lifts the eboot to an arm64 object; imports that no arm64
-library exports are linked to stubs that name the missing NID and abort. The bundle has the same layout
+library exports are linked to stubs that name the missing NID and abort. hidden_results.py lists, from
+the engine build that holds --libs, the exports that return through a hidden result pointer. The bundle has the same layout
 as tools/package_macos_app.py makes for the Rosetta mode, without the x86 game and MoltenVK patches.
 
 Guest prx modules the title bundles (sce_module) are not translated yet."""
@@ -75,9 +76,11 @@ def build_executable(elf, libs, translator, work):
         print(f"{len(missing)} imports have no arm64 export and abort when called: {' '.join(name[1:] for name in missing)}")
     write_stubs(missing, work / "stubs.c")
     subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "stubs.c"), "-o", str(work / "stubs.o")], check=True)
+    subprocess.run([sys.executable, str(HERE / "hidden_results.py"), str(libs.resolve().parents[2]), str(work / "hidden_results.c")], check=True)
+    subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "hidden_results.c"), "-o", str(work / "hidden_results.o")], check=True)
     output = work / "relinked"
     output.mkdir()
-    subprocess.run(["clang++", "-arch", "arm64", str(guest), str(work / "stubs.o"), str(translator / "libaps5-translator-runtime.a"),
+    subprocess.run(["clang++", "-arch", "arm64", str(guest), str(work / "stubs.o"), str(work / "hidden_results.o"), str(translator / "libaps5-translator-runtime.a"),
                     *map(str, needed_libraries(elf, libs)), "-Wl,-rpath,@executable_path/libs", "-o", str(output / "eboot")], check=True)
     return output
 

@@ -3,13 +3,13 @@
 
 #include <cstdarg>
 
+#include "SceTypes.hpp"
+
 #if defined(__aarch64__)
 
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
-
-#include "SceTypes.hpp"
 
 namespace LibcDetail {
 
@@ -59,5 +59,26 @@ T NextHostArgument(VaList* list) {
 #define APS5_VA_LIST std::va_list
 
 #endif
+
+namespace LibcDetail {
+
+class GuestArgumentList {
+public:
+#if defined(__aarch64__)
+    explicit GuestArgumentList(std::va_list host) : list(HostArgumentList(host)) {}
+    operator VaList*() { return &list; }
+
+private:
+    VaList list;
+#else
+    explicit GuestArgumentList(std::va_list host) : list(reinterpret_cast<VaList*>(host)) {}
+    operator VaList*() const { return list; }
+
+private:
+    VaList* list;
+#endif
+};
+
+}
 
 #endif

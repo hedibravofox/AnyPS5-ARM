@@ -910,8 +910,7 @@ inline int PrintWindows(const char* format, const void* args) {
     if (!output) return -1;
     std::string buffer;
     const int size = FormatWindows(nullptr, 0, format, args, &buffer);
-    if (std::fwrite(buffer.data(), 1, static_cast<size_t>(size), output) != static_cast<size_t>(size))
-        throw std::runtime_error("Formatted output write failed");
+    if (std::fwrite(buffer.data(), 1, static_cast<size_t>(size), output) != static_cast<size_t>(size)) return -1;
     return size;
 }
 

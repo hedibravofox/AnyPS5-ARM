@@ -269,10 +269,6 @@ int main() {
     try {
         ModulesPackAndUnpack();
         RequestsReachTheSource();
-        if (!VulkanOnMetalSelected()) {
-            std::puts("metal msl module: packing passed; the device part did not run, the Metal backend is not selected");
-            return 0;
-        }
         AModuleRunsOnTheDevice();
         std::puts("metal msl module: passed");
         return 0;

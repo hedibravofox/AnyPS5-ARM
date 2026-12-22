@@ -10,6 +10,13 @@
 #include <system_error>
 #include <thread>
 #include <vector>
+#ifdef __APPLE__
+#include <cerrno>
+#include <spawn.h>
+#include <sys/wait.h>
+
+extern char** environ;
+#endif
 
 namespace {
 
@@ -55,6 +62,26 @@ void _writeFile(const std::string& path, const std::vector<std::uint8_t>& data) 
         throw std::runtime_error("cannot write: " + path + ": " + renamed.message());
     }
 }
+
+#ifdef __APPLE__
+constexpr bool kCanSign = true;
+
+void _signAdHoc(const std::string& path) {
+    const std::string native = Nid::Internal::NativePath(path).string();
+    char* arguments[] = {const_cast<char*>("codesign"), const_cast<char*>("--force"), const_cast<char*>("--sign"), const_cast<char*>("-"), const_cast<char*>(native.c_str()), nullptr};
+    pid_t child = 0;
+    if (posix_spawnp(&child, "codesign", nullptr, nullptr, arguments, environ) != 0) throw std::runtime_error("cannot run codesign");
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) throw std::runtime_error("cannot wait for codesign");
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) throw std::runtime_error("codesign could not sign the patched image");
+}
+#else
+constexpr bool kCanSign = false;
+
+void _signAdHoc(const std::string&) {}
+#endif
 
 }
 
@@ -112,8 +139,11 @@ int Run(int argc, char* argv[]) {
         try {
             auto binary = _readFile(path);
             const auto patcher = Nid::MakePatcher(binary);
+            const bool resign = patcher->RemoveSignature(binary);
+            if (resign && !kCanSign) throw std::runtime_error("re-signing a Mach-O image needs macOS's codesign");
             patcher->PatchNids(binary, libraryName, excludedExports, options);
             _writeFile(path, binary);
+            if (resign) _signAdHoc(path);
             std::cout << "OK: " << path << "\n";
         } catch (const std::exception& e) {
             std::cerr << "FAIL: " << path << ": " << e.what() << "\n";

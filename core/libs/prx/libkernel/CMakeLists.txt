@@ -289,6 +289,11 @@ if(BUILD_TESTING)
     add_custom_command(TARGET guest_module_fixture POST_BUILD
         COMMAND $<TARGET_FILE:nid_patcher> guest_module_fixture $<TARGET_FILE:guest_module_fixture>
         VERBATIM)
+    if(APPLE)
+        add_custom_command(TARGET guest_module_fixture POST_BUILD
+            COMMAND codesign --force --sign - $<TARGET_FILE:guest_module_fixture>
+            VERBATIM)
+    endif()
     add_dependencies(guest_module_fixture nid_patcher)
     set_target_properties(guest_module_fixture PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
     if(Python3_Interpreter_FOUND)

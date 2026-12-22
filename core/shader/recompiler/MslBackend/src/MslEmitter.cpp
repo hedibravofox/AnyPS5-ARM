@@ -4969,32 +4969,69 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
+    std::string BufferAtomicOperation(const IrValue& instruction, const MemoryInfo& memory, const std::string& pointer, const std::string& signedPointer, const std::string& words) {
+        const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
+        switch (instruction.Opcode()) {
+        case IrOpcode::BufferAtomicSwap32: return "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicCmpSwap32: return "aps5_cas(" + pointer + ", " + value + ", " + Arg(instruction, instruction.ArgumentCount() - 3u) + ")";
+        case IrOpcode::BufferAtomicIAdd32: return "atomic_fetch_add_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicISub32: return "atomic_fetch_sub_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicUMin32: return "atomic_fetch_min_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicUMax32: return "atomic_fetch_max_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicSMin32: return "as_type<uint>(atomic_fetch_min_explicit(" + signedPointer + ", as_type<int>(" + value + "), memory_order_relaxed))";
+        case IrOpcode::BufferAtomicSMax32: return "as_type<uint>(atomic_fetch_max_explicit(" + signedPointer + ", as_type<int>(" + value + "), memory_order_relaxed))";
+        case IrOpcode::BufferAtomicAnd32: return "atomic_fetch_and_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicOr32: return "atomic_fetch_or_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicXor32: return "atomic_fetch_xor_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+        case IrOpcode::BufferAtomicFMin32:
+        case IrOpcode::BufferAtomicFMax32:
+            return "aps5_device_fminmax(" + words + ", " + value + ", " + (instruction.Opcode() == IrOpcode::BufferAtomicFMax32 ? "true" : "false") + ", " + (memory.flushDenormals ? "true" : "false") + ")";
+        default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
+        }
+    }
+
+    void GpuBufferAtomic(const IrValue& instruction, const MemoryInfo& memory) {
+        if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
+        if (GcnGuestShaders()) throw MslNotYet("GCN buffer through a GPU descriptor");
+        if (memory.dataBits != 32u) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
+        if (!dma || !program.Info().bdaWrites) throw std::runtime_error("MSL emitter: a buffer atomic through a GPU descriptor in a program without BDA writes");
+        const IrValue& handle = *instruction.Argument(0)->Resolve();
+        if (handle.Opcode() != IrOpcode::GetBufferResource || handle.ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
+        const auto name = Name(instruction);
+        const auto prefix = "t" + name + "_";
+        const auto pc = Pc(instruction);
+        const auto operation = BufferAtomicOperation(instruction, memory, "aps5_device_word(" + prefix + "p)", "reinterpret_cast<device atomic_int*>(" + prefix + "p)", "reinterpret_cast<device uint*>(" + prefix + "p)");
+        const bool result = instruction.Type() != IrType::Void;
+        if (result) Line(Declare(instruction) + " = 0u;");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        GpuDescriptorSetup(instruction, handle, prefix, GpuBufferLane(), pc);
+        Line("const uint2 " + prefix + "a = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset) + ", " + Arg(instruction, 3) + ", 4u);");
+        Line("ulong " + prefix + "g = 0ul;");
+        Line("if (!aps5_stop) " + prefix + "g = aps5_bda_move(aps5_b, " + prefix + "base, ulong(" + prefix + "a.x), false, " + pc + ", aps5_stop) & ~3ul;");
+        Line("if (!aps5_stop && " + prefix + "a.y != 0u) {");
+        ++indent;
+        Line("const ulong " + prefix + "p = aps5_bda_lookup(aps5_b, " + prefix + "g, 4u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, true);");
+        Line("if (" + prefix + "p != 0ul) {");
+        Line("    " + std::string(result ? name + " = " : "") + operation + ";");
+        if (!AtomicBarrierDisabled()) Line(std::string("    atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);");
+        Line("    aps5_bda_note(aps5_b, " + prefix + "g);");
+        Line("}");
+        --indent;
+        Line("}");
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void BufferAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
+        if (memory.gpuDescriptor) return GpuBufferAtomic(instruction, memory);
         CheckBuffer(instruction, memory);
         const auto name = Name(instruction);
         const auto prefix = name + "_";
-        const auto pointer = "reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i)";
-        const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
-        std::string operation;
-        switch (instruction.Opcode()) {
-        case IrOpcode::BufferAtomicSwap32: operation = "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicCmpSwap32: operation = "aps5_cas(" + pointer + ", " + value + ", " + Arg(instruction, instruction.ArgumentCount() - 3u) + ")"; break;
-        case IrOpcode::BufferAtomicIAdd32: operation = "atomic_fetch_add_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicISub32: operation = "atomic_fetch_sub_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicUMin32: operation = "atomic_fetch_min_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicUMax32: operation = "atomic_fetch_max_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicSMin32: operation = "as_type<uint>(atomic_fetch_min_explicit(reinterpret_cast<device atomic_int*>(" + prefix + "b.data + " + prefix + "i), as_type<int>(" + value + "), memory_order_relaxed))"; break;
-        case IrOpcode::BufferAtomicSMax32: operation = "as_type<uint>(atomic_fetch_max_explicit(reinterpret_cast<device atomic_int*>(" + prefix + "b.data + " + prefix + "i), as_type<int>(" + value + "), memory_order_relaxed))"; break;
-        case IrOpcode::BufferAtomicAnd32: operation = "atomic_fetch_and_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicOr32: operation = "atomic_fetch_or_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicXor32: operation = "atomic_fetch_xor_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::BufferAtomicFMin32:
-        case IrOpcode::BufferAtomicFMax32:
-            operation = "aps5_device_fminmax(" + prefix + "b.data + " + prefix + "i, " + value + ", " + (instruction.Opcode() == IrOpcode::BufferAtomicFMax32 ? "true" : "false") + ", " + (memory.flushDenormals ? "true" : "false") + ")";
-            break;
-        default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
-        }
+        const auto operation = BufferAtomicOperation(instruction, memory, "reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i)", "reinterpret_cast<device atomic_int*>(" + prefix + "b.data + " + prefix + "i)", prefix + "b.data + " + prefix + "i");
         if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = 0u;");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         Line("    " + BufferSetup(instruction, memory, prefix));

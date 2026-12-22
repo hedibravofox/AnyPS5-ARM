@@ -11,6 +11,8 @@ constexpr std::uint64_t Ps5DriverMemoryBase = 0xfe0000000ull;
 constexpr std::uint64_t MacOsDriverMemoryBase = 0xee0000000ull;
 constexpr std::uint64_t DriverMemorySpan = 2u << 20u;
 
+bool DriverMemoryMapped();
+
 constexpr std::uint64_t RetargetPs5DriverMemory(std::uint64_t address) {
     return address >= Ps5DriverMemoryBase && address - Ps5DriverMemoryBase < DriverMemorySpan ? address - Ps5DriverMemoryBase + MacOsDriverMemoryBase : address;
 }

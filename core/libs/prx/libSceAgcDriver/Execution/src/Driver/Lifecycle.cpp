@@ -537,6 +537,16 @@ std::unique_lock<std::mutex> HoldAsyncLog() {
 
 }
 
+#ifdef __APPLE__
+namespace AgcDriver::DriverDetail {
+
+bool DriverMemoryMapped() {
+    return driverMemoryMapped.load(std::memory_order_acquire);
+}
+
+}
+#endif
+
 extern "C" void* AgcDriverStaticTable_nid_postfix() {
     static_cast<void>(AgcDriver::DriverDetail::Driver::Get());
     if (!AgcDriver::DriverDetail::driverMemoryMapped.load(std::memory_order_acquire))

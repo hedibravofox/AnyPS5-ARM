@@ -826,7 +826,14 @@ std::string ImagePrelude() {
     std::string text = "constant uint aps5_srgb[256] = {";
     for (std::size_t index = 0; index < SrgbToLinear.size(); ++index) text += (index % 8u == 0u ? "\n    " : " ") + Hex(SrgbToLinear[index]) + ",";
     text += "\n};\n";
-    text += R"(static inline uint aps5_swizzle(uint selector, uint4 components) {
+    text += R"(template <typename T>
+static inline T aps5_fenced(T image)
+{
+    image.fence();
+    return image;
+}
+
+static inline uint aps5_swizzle(uint selector, uint4 components) {
     uint result = selector == 1u ? 1u : 0u;
     result = selector == 4u ? components.x : result;
     result = selector == 5u ? components.y : result;
@@ -1501,6 +1508,7 @@ private:
     bool usesFrontFacing = false;
     bool readsHelper = false;
     bool pixelValidMask = false;
+    std::set<std::uint32_t> preparedAttributes;
     bool usesVertexId = false;
     bool usesInstanceId = false;
     bool usesBaseInstance = false;
@@ -3089,6 +3097,7 @@ private:
         case RdnaImageDimension::Dim3D: read = texture + ".read(uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "), " + lod + ")"; break;
         default: throw MslNotYet("image dimension");
         }
+        if (image.resourceClass == ImageResourceClass::Storage) read = "aps5_fenced(" + texture + ")" + read.substr(texture.size());
         const auto name = Name(instruction);
         const auto texel = name + "_texel";
         const auto& shaderInfo = program.Info();
@@ -3136,6 +3145,7 @@ private:
         case RdnaImageDimension::Dim3D: read = texture + ".read(uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "))"; break;
         default: throw std::runtime_error("MSL emitter: a storage alias read has no plain dimension");
         }
+        read = "aps5_fenced(" + texture + ")" + read.substr(texture.size());
         if (mode.conversionFormat == IrBufferFormat::Invalid || GetImageFormatInfo(mode.conversionFormat).packedBitfield) {
             if (mode.numericClass != numericClass) throw std::runtime_error("MSL emitter: a raw storage alias read changes the numeric class");
             Line(texel + " = " + read + ";");
@@ -6198,6 +6208,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto first = PipelineSpecialization::VertexBase + attribute * PipelineSpecialization::VertexWords;
         dispatchSpecs.emplace(first + component, component + 4u);
         dispatchSpecs.emplace(first + 4u, 0x3f800000u);
+        dispatchSpecs.emplace(first + 5u, 0u);
+        preparedAttributes.insert(attribute);
         const auto selector = Spec(first + component);
         auto value = "(" + selector + " == 1u ? " + Spec(first + 4u) + " : 0u)";
         for (std::uint32_t channel = 0; channel < 4u; ++channel) value = "(" + selector + " == " + Hex(channel + 4u) + " ? " + AttributeValue(attribute, channel) + " : " + value + ")";
@@ -6211,7 +6223,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (channel >= found->second.components) throw std::runtime_error("MSL emitter: a vertex attribute read lies beyond its input's components");
         auto value = "aps5_in.a" + Decimal(attribute);
         if (found->second.components > 1u) value += std::string(".") + "xyzw"[channel];
-        return found->second.numeric == IrTextureNumericClass::Uint ? value : "as_type<uint>(" + value + ")";
+        return "as_type<uint>(" + value + ")";
     }
 
     std::string ExportVector(const std::string& data, const ExportInfo& exp) {
@@ -6541,7 +6553,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "struct aps5_vertex_in {\n";
             for (const auto& [location, attribute] : vertexAttributes) {
                 const std::string scalar = attribute.numeric == IrTextureNumericClass::Uint ? "uint" : attribute.numeric == IrTextureNumericClass::Sint ? "int" : "float";
-                text += "    " + scalar + (attribute.components > 1u ? Decimal(attribute.components) : std::string()) + " a" + Decimal(location) + " [[attribute(" + Decimal(location) + ")]];\n";
+                const auto member = (attribute.components > 1u ? Decimal(attribute.components) : std::string()) + " a" + Decimal(location) + " [[attribute(" + Decimal(location) + ")]];\n";
+                if (!preparedAttributes.contains(location)) {
+                    text += "    " + scalar + member;
+                    continue;
+                }
+                const auto kind = Spec(PipelineSpecialization::VertexBase + location * PipelineSpecialization::VertexWords + 5u);
+                text += "#if " + kind + " == 1u\n    int" + member + "#elif " + kind + " == 2u\n    uint" + member + "#else\n    float" + member + "#endif\n";
             }
             text += "};\n";
         }

@@ -11,6 +11,9 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
+#include <unistd.h>
+
+static std::size_t PageSize() { return static_cast<std::size_t>(getpagesize()); }
 
 namespace {
 
@@ -194,21 +197,21 @@ void RequireRejected(TAction action, const char* message) {
 class FencedPages {
 public:
     FencedPages() {
-        void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
         Require(mapped != MAP_FAILED, "page allocation");
         data = static_cast<unsigned char*>(mapped);
-        Require(mprotect(data + 4096, 4096, PROT_NONE) == 0, "fence protection");
+        Require(mprotect(data + PageSize(), PageSize(), PROT_NONE) == 0, "fence protection");
     }
     ~FencedPages() {
-        munmap(data, 8192);
+        munmap(data, 2 * PageSize());
     }
     template<typename T>
     T* ReadOnly(const T& value) {
         std::memcpy(data, &value, sizeof(T));
-        Require(mprotect(data, 4096, PROT_READ) == 0, "read-only protection");
+        Require(mprotect(data, PageSize(), PROT_READ) == 0, "read-only protection");
         return reinterpret_cast<T*>(data);
     }
-    char** Tail(std::size_t count) { return reinterpret_cast<char**>(data + 4096) - count; }
+    char** Tail(std::size_t count) { return reinterpret_cast<char**>(data + PageSize()) - count; }
 
 private:
     unsigned char* data = nullptr;

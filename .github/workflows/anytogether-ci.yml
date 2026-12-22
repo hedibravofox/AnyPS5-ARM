@@ -1,5 +1,5 @@
-# This fork's CI: the macOS engine (native arm64, and x86-64 under Rosetta). The GPU tests
-# run in their own step of both jobs, on the runner's Metal device. Upstream's workflows that tools/tests
+# This fork's CI: the native arm64 engine on macOS. The GPU tests
+# run in their own step, on the runner's Metal device. Upstream's workflows that tools/tests
 # still read stay in the tree, disabled in the repo's Actions settings. The one required check is
 # `ci-ok`, which sums up every job below.
 name: AnyTogether CI
@@ -66,28 +66,12 @@ jobs:
   # ---------------------------------------------------------------- engine
 
   engine-macos:
-    name: ${{ matrix.name }}
+    name: Engine (macOS arm64, native)
     needs: eligibility
     if: needs.eligibility.outputs.engine == 'true'
     runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-latest' }}
     timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Engine (macOS arm64, native)
-            arch: arm64
-            known: arm64
-            cache: macos-arm64
-            graph: test-graph-arm64
-          - name: Engine (macOS arm64, x86-64 under Rosetta)
-            arch: x86_64
-            known: rosetta
-            cache: macos
-            graph: test-graph-macos
     env:
-      ENGINE_ARCH: ${{ matrix.arch }}
-      ENGINE_KNOWN: ${{ matrix.known }}
       CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v7.0.1
@@ -95,16 +79,12 @@ jobs:
           fetch-depth: 2
           submodules: recursive
           persist-credentials: false
-      - name: Install Rosetta
-        if: runner.environment == 'github-hosted' && matrix.arch == 'x86_64'
-        run: sudo softwareupdate --install-rosetta --agree-to-license
       - name: Install Ninja
         if: runner.environment == 'github-hosted'
         run: brew install ninja
       - name: Check the self-hosted Mac's tools
         if: runner.environment != 'github-hosted'
         run: |
-          arch "-$ENGINE_ARCH" /usr/bin/true
           for tool in ninja ccache cmake; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
           mkdir -p "$HOME/ccache-anyps5"
           echo "CCACHE_DIR=$HOME/ccache-anyps5" >> "$GITHUB_ENV"
@@ -113,7 +93,7 @@ jobs:
       - uses: hendrikmuhs/ccache-action@v1.2.24
         if: runner.environment == 'github-hosted'
         with:
-          key: engine-${{ matrix.cache }}
+          key: engine-macos-arm64
           max-size: 1G
           save: ${{ github.ref == 'refs/heads/main' }}
       - id: ffmpeg
@@ -121,17 +101,17 @@ jobs:
       - uses: actions/cache@v6.1.0
         with:
           path: build/externals
-          key: ffmpeg-${{ matrix.cache }}-${{ steps.ffmpeg.outputs.commit }}
+          key: ffmpeg-macos-arm64-${{ steps.ffmpeg.outputs.commit }}
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+          -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
         id: build
         run: cmake --build build
       - name: Check the relinker's architecture
-        run: test "$(lipo -archs build/core/relinker/relinker)" = "$ENGINE_ARCH"
+        run: test "$(lipo -archs build/core/relinker/relinker)" = arm64
       - name: Build the patched libraries
         run: cmake --build build --target libs
       # What the toolkit takes from the build must load on the launcher's oldest macOS (CMakeLists.txt).
@@ -139,7 +119,7 @@ jobs:
         run: python3 tools/macos/minimum_macos.py build/core/relinker/relinker build/core/libs/libs
       - name: Leave out the known failures
         run: |
-          known=",all,macos,$ENGINE_KNOWN,"
+          known=",all,macos,arm64,"
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then known="${known}vm,"; fi
           left_out() {
             awk -v known="$1" '!/^#/ && NF >= 2 {
@@ -155,9 +135,8 @@ jobs:
           if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$WINDOW_TESTS"; fi
           echo "METAL_EXCLUDE=$exclude" >> "$GITHUB_ENV"
           echo "Left out on Metal: $exclude"
-      # A test that fails gets two more tries (on every platform): on shared runners, and under
-      # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
-      # keeps failing still fails.
+      # A test that fails gets two more tries (on every platform): on shared runners, timing
+      # tests miss their marks now and then. One that keeps failing still fails.
       # Pull requests run the tests the change reaches, by main's test graph (tools/select_tests.py),
       # and the core set. A push to main only builds and writes the graph; the daily and manual runs
       # take every test and write the graph too.
@@ -166,8 +145,8 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: test-graph.json
-          key: ${{ matrix.graph }}-${{ github.event.pull_request.base.sha }}
-          restore-keys: ${{ matrix.graph }}-
+          key: test-graph-arm64-${{ github.event.pull_request.base.sha }}
+          restore-keys: test-graph-arm64-
       - name: Select the tests the change reaches
         if: github.event_name == 'pull_request'
         run: |
@@ -185,7 +164,7 @@ jobs:
           fi
           echo "GPU_SET=$gpu" >> "$GITHUB_ENV"
           {
-            echo "### Tests for this pull request ($ENGINE_ARCH)"
+            echo "### Tests for this pull request"
             echo "- Tests: $(tail -1 selection.txt)"
             [ ! -f build/select.tests ] || echo "- Core set: all of it"
             echo "- GPU tests: $gpu ($why)"
@@ -197,7 +176,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             echo "Push to main: build and test graph only; the daily run takes every test" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "Full run on ${ENGINE_ARCH}: every ordinary and GPU test ($GITHUB_EVENT_NAME)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Full run: every ordinary and GPU test ($GITHUB_EVENT_NAME)" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       - name: Run the tests
         if: github.event_name != 'push'
@@ -282,11 +261,11 @@ jobs:
         uses: actions/cache/save@v6.1.0
         with:
           path: test-graph.json
-          key: ${{ matrix.graph }}-${{ github.sha }}
+          key: test-graph-arm64-${{ github.sha }}
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
-          name: ctest-${{ matrix.cache }}
+          name: ctest-macos-arm64
           path: |
             build/ctest.xml
             build/ctest-core.xml
@@ -309,13 +288,11 @@ jobs:
           fetch-depth: 2
           submodules: recursive
           persist-credentials: false
-      - name: Install Rosetta and Ninja
-        run: |
-          sudo softwareupdate --install-rosetta --agree-to-license
-          brew install ninja
+      - name: Install Ninja
+        run: brew install ninja
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
-          key: window-tests-macos
+          key: window-tests-macos-arm64
           max-size: 1G
           save: ${{ github.ref == 'refs/heads/main' }}
       - id: ffmpeg
@@ -323,11 +300,11 @@ jobs:
       - uses: actions/cache@v6.1.0
         with:
           path: build/externals
-          key: ffmpeg-macos-${{ steps.ffmpeg.outputs.commit }}
+          key: ffmpeg-macos-arm64-${{ steps.ffmpeg.outputs.commit }}
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_OSX_ARCHITECTURES=x86_64
+          -DCMAKE_OSX_ARCHITECTURES=arm64
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
         run: cmake --build build

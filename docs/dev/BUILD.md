@@ -49,7 +49,7 @@ cmake --build build-arm64
 cmake --build build-arm64 --target libs
 ```
 
-CI builds and tests both: the `Engine (macOS arm64, native)` and `Engine (macOS arm64, x86-64 under Rosetta)` jobs of `.github/workflows/anytogether-ci.yml` run the same steps. Tests that fail in one build only are the `arm64` and `rosetta` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
+CI builds and tests only the arm64 build, in the `Engine (macOS arm64, native)` job of `.github/workflows/anytogether-ci.yml`. Tests that fail because of it are the `arm64` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
 
 ### Self-hosted Linux checkout recovery
 

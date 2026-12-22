@@ -1,4 +1,5 @@
 #include "prx/libSceNKWebKit/libSceNKWebKit.hpp"
+#include "prx/libSceNKWebKit/tests/HiddenResult.hpp"
 
 #include <array>
 #include <bit>
@@ -16,8 +17,9 @@ using NKWebKit::WtfAbi::String;
 using NKWebKit::WtfAbi::StringImpl;
 using WebCore::HEVCOptionalParameterSet;
 
-using RawParse = unsigned char* (APS5_VABI *)(unsigned char* result, const String&);
-const auto rawParse = std::bit_cast<RawParse>(&_ZN7WebCore24parseHEVCCodecParametersERKN3WTF6StringE);
+unsigned char* rawParse(unsigned char* result, const String& input) {
+    return reinterpret_cast<unsigned char*>(CallWithHiddenResult<HEVCOptionalParameterSet, const String&>(&_ZN7WebCore24parseHEVCCodecParametersERKN3WTF6StringE, result, input));
+}
 
 struct Case {
     std::u16string_view text;

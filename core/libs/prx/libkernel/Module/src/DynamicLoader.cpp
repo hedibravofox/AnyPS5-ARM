@@ -180,6 +180,33 @@ void* DefaultScopeSymbol(const char* symbolName) {
 }
 #endif
 
+struct TranslatedModules {
+    int (*find)(const char*);
+    bool (*started)(int);
+    int (*start)(int, std::size_t, const void*);
+};
+
+const TranslatedModules* TranslatedModulesRuntime() {
+#if defined(__APPLE__) && defined(__aarch64__)
+    static const TranslatedModules runtime{
+        reinterpret_cast<int (*)(const char*)>(::dlsym(RTLD_DEFAULT, "aps5_guest_module_find")),
+        reinterpret_cast<bool (*)(int)>(::dlsym(RTLD_DEFAULT, "aps5_guest_module_started")),
+        reinterpret_cast<int (*)(int, std::size_t, const void*)>(::dlsym(RTLD_DEFAULT, "aps5_guest_module_start"))};
+    return runtime.find != nullptr && runtime.started != nullptr && runtime.start != nullptr ? &runtime : nullptr;
+#else
+    return nullptr;
+#endif
+}
+
+int FindTranslatedModule(std::string_view path, const ModulePaths& paths) {
+    constexpr std::string_view hostLibraries = "libs/";
+    const auto* runtime = TranslatedModulesRuntime();
+    if (runtime == nullptr || path.starts_with(hostLibraries)) return -1;
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(paths.source, error) && !std::filesystem::is_regular_file(paths.resolved, error)) return -1;
+    return runtime->find(paths.source.filename().c_str());
+}
+
 void* FindSymbol(Module& module, const char* name) {
     if (auto* symbol = Symbol(module, name)) return symbol;
     const auto nid = Nid::ComputeNid(name, "");
@@ -256,26 +283,37 @@ void* APS5_VABI dlopen_nid_postfix(const char* path, int flags) {
     try {
         auto module = std::make_shared<Module>();
         module->global = (flags & 0x100) != 0 || !path;
-        const auto [source, resolved] = path ? ResolveModulePaths(path) : ModulePaths{};
+        const auto paths = path ? ResolveModulePaths(path) : ModulePaths{};
+        const auto& [source, resolved] = paths;
+        const int translated = path ? FindTranslatedModule(path, paths) : -1;
+        if (translated >= 0 && noLoad && !TranslatedModulesRuntime()->started(translated)) {
+            Error(("dlopen: " + source.string() + " is not loaded").c_str());
+            return nullptr;
+        }
+        const bool ownImage = path != nullptr && translated < 0;
         const int nativeFlags = ((flags & 3) == 1 ? RTLD_LAZY : RTLD_NOW) | (noDelete ? RTLD_NODELETE : 0) | (noLoad ? RTLD_NOLOAD : 0) |
 #ifdef __APPLE__
             RTLD_GLOBAL;
 #else
             ((flags & 0x100) ? RTLD_GLOBAL : RTLD_LOCAL);
 #endif
-        module->native = ::dlopen(path ? resolved.c_str() : nullptr, nativeFlags);
+        module->native = ::dlopen(ownImage ? resolved.c_str() : nullptr, nativeFlags);
         if (!module->native) {
             if (path && noLoad) NotLoaded(resolved);
             else if (path) LoadFailure(source, resolved, ::dlerror()); else Error(::dlerror());
             return nullptr;
         }
-        module->owned = path != nullptr;
+        module->owned = ownImage;
+        if (translated >= 0) {
+            const auto pending = *static_cast<const PendingModuleArgs*>(__aps5_get_pending_module_args_nid_no_patch());
+            __aps5_set_module_init_result_nid_no_patch(TranslatedModulesRuntime()->start(translated, pending.args, pending.argp));
+        }
 #ifdef __linux__
         if (path) InitializeLinuxGuestModule(module->native);
 #endif
 #ifdef __APPLE__
-        if (path && noDelete) static_cast<void>(::dlopen(resolved.c_str(), RTLD_NOLOAD | RTLD_NOW | RTLD_GLOBAL));
-        FindImage(*module, path == nullptr);
+        if (ownImage && noDelete) static_cast<void>(::dlopen(resolved.c_str(), RTLD_NOLOAD | RTLD_NOW | RTLD_GLOBAL));
+        FindImage(*module, !ownImage);
 #endif
         std::lock_guard lock(modulesMutex);
         const auto handle = nextHandle++;

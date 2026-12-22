@@ -330,6 +330,12 @@ GuestSignalSet ContextMask(const UserUcontext& context) {
     return GuestSignalSet{{context.sigmask[0], context.sigmask[1], context.sigmask[2], context.sigmask[3]}};
 }
 
+#if defined(__aarch64__)
+constexpr bool DeliversGuestRegisters = true;
+#else
+constexpr bool DeliversGuestRegisters = false;
+#endif
+
 enum class InfoReturn { Unchanged, Mask, Context, DeliveryFrame, Uncaptured };
 
 InfoReturn RunInfoHandler(int guest, GuestHandler handler, const QueuedSignal& entry, const GuestSignalSet& interrupted, UserUcontext& context) {
@@ -346,7 +352,7 @@ InfoReturn RunInfoHandler(int guest, GuestHandler handler, const QueuedSignal& e
     const UserMcontext delivered = context.mcontext;
     reinterpret_cast<GuestInfoHandler>(handler)(guest, &info, &context);
     if (std::memcmp(&context.mcontext, &delivered, sizeof(delivered)) != 0)
-        return context.mcontext.rip == delivered.rip || context.mcontext.rsp == delivered.rsp ? InfoReturn::DeliveryFrame : InfoReturn::Context;
+        return context.mcontext.rip == delivered.rip || (!DeliversGuestRegisters && context.mcontext.rsp == delivered.rsp) ? InfoReturn::DeliveryFrame : InfoReturn::Context;
     return std::memcmp(context.sigmask, interrupted.bits, sizeof(context.sigmask)) == 0 ? InfoReturn::Unchanged : InfoReturn::Mask;
 }
 

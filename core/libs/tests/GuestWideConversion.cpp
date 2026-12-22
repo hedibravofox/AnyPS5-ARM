@@ -12,6 +12,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include "prx/libc/include/X87Math.hpp"
 
 static int failures = 0;
 
@@ -99,7 +100,7 @@ static void CheckDinkumwareConversions() {
     CheckConversion<double>(_WStod_nid_postfix, u"1e400", 0, std::numeric_limits<double>::infinity(), 5, ERANGE, "_WStod overflow");
     CheckConversion<double>(_WStod_nid_postfix, u"\u30001", 0, 0.0, 0, 0, "_WStod does not skip a non-ASCII space");
     CheckConversion<float>(_WStof_nid_postfix, u" 1.5", 2, 150.0f, 4, 0, "_WStof scales by a power of ten");
-    CheckConversion<long double>(_WStold_nid_postfix, u"-2.5e1", 3, -25000.0L, 6, 0, "_WStold scales by a power of ten");
+    CheckConversion<X87LongDouble>(_WStold_nid_postfix, u"-2.5e1", 3, -25000.0_x87, 6, 0, "_WStold scales by a power of ten");
 }
 
 template<typename TFloat>
@@ -115,7 +116,7 @@ static void CheckDinkumwareNoConversion(TFloat (APS5_VABI *parse)(const char16_t
                 char16_t* end = nullptr;
                 *__error_nid_postfix() = saved;
                 const TFloat value = parse(test.text, nullEnd ? nullptr : &end, scale);
-                Require(value == 0 && std::signbit(value) == test.negative, "Dinkumware no-conversion zero sign");
+                Require(value == 0 && X87Math::signbit(value) == test.negative, "Dinkumware no-conversion zero sign");
                 Require((nullEnd || end == test.text) && *__error_nid_postfix() == saved, "Dinkumware no-conversion end and errno");
             }
         }
@@ -198,8 +199,8 @@ static void CheckScan() {
     double real = 0;
     Require(swscanf_s_nid_postfix(u"1.5e3", u"%lf", &real) == 1 && real == 1500.0, "%lf");
     Require(swscanf_s_nid_postfix(u"1e+", u"%lf", &real) == 1 && real == 1.0, "%lf converts the mantissa of an incomplete exponent");
-    long double extended = 0;
-    Require(swscanf_s_nid_postfix(u"2.25", u"%Lf", &extended) == 1 && extended == 2.25L, "%Lf");
+    X87LongDouble extended = 0;
+    Require(swscanf_s_nid_postfix(u"2.25", u"%Lf", &extended) == 1 && extended == 2.25_x87, "%Lf");
     float single = 0;
     Require(swscanf_s_nid_postfix(u"-inf", u"%f", &single) == 1 && single == -std::numeric_limits<float>::infinity(), "%f infinity");
     for (const char16_t* format : {u"%llf", u"%jf", u"%zf", u"%tf", u"%lla", u"%hf"}) {
@@ -234,7 +235,7 @@ static void CheckUnsizedScan() {
     Require(swscanf_nid_postfix(u"1 2", u"%*d%d", &first) == 1 && first == 2, "swscanf suppressed %d");
     float scannedFloat = 0;
     double scannedDouble = 0;
-    long double scannedLongDouble = 0;
+    X87LongDouble scannedLongDouble = 0;
     errno = 0;
     Require(swscanf_nid_postfix(u"1e39 1e400", u"%f%lf", &scannedFloat, &scannedDouble) == 2 && scannedFloat == std::numeric_limits<float>::infinity() &&
         scannedDouble == std::numeric_limits<double>::infinity() && errno == 0, "swscanf leaves errno alone for an overflowing float and double");
@@ -250,11 +251,11 @@ static void CheckUnsizedScan() {
         Require(swscanf_nid_postfix(input, u"%lf", &scannedDouble) == 1 && errno == ERANGE, "swscanf sets ERANGE for a double out of long double range");
     }
     errno = 0;
-    Require(swscanf_nid_postfix(u"1e4932", u"%lf", &scannedDouble) == 1 && std::isinf(scannedDouble) && errno == 0, "swscanf leaves errno alone inside long double range");
+    Require(swscanf_nid_postfix(u"1e4932", u"%lf", &scannedDouble) == 1 && X87Math::isinf(scannedDouble) && errno == 0, "swscanf leaves errno alone inside long double range");
     errno = 0;
     Require(swscanf_nid_postfix(u"3e-4951", u"%Lf", &scannedLongDouble) == 1 && scannedLongDouble > 0 && errno == 0, "swscanf leaves errno alone for a subnormal long double");
     errno = 0;
-    Require(swscanf_nid_postfix(u"0x1p16384", u"%Lf", &scannedLongDouble) == 1 && std::isinf(scannedLongDouble) && errno == 0, "swscanf leaves errno alone for a hexadecimal overflow");
+    Require(swscanf_nid_postfix(u"0x1p16384", u"%Lf", &scannedLongDouble) == 1 && X87Math::isinf(scannedLongDouble) && errno == 0, "swscanf leaves errno alone for a hexadecimal overflow");
     for (const char16_t* input : {u"-nan", u"-NaN(123)"}) {
         Require(swscanf_nid_postfix(input, u"%f", &scannedFloat) == 1 && std::bit_cast<std::uint32_t>(scannedFloat) == 0x7fc00000u, "swscanf stores the default float NaN");
         Require(swscanf_nid_postfix(input, u"%lf", &scannedDouble) == 1 && std::bit_cast<std::uint64_t>(scannedDouble) == 0x7ff8000000000000ull, "swscanf stores the default double NaN");
@@ -307,8 +308,8 @@ static void CheckUnsizedScan() {
     double real = 0;
     Require(swscanf_nid_postfix(u"1.5e3", u"%lf", &real) == 1 && real == 1500.0, "swscanf %lf");
     Require(swscanf_nid_postfix(u"1e+", u"%lf", &real) == 1 && real == 1.0, "swscanf %lf converts the mantissa of an incomplete exponent");
-    long double extended = 0;
-    Require(swscanf_nid_postfix(u"2.25", u"%Lf", &extended) == 1 && extended == 2.25L, "swscanf %Lf");
+    X87LongDouble extended = 0;
+    Require(swscanf_nid_postfix(u"2.25", u"%Lf", &extended) == 1 && extended == 2.25_x87, "swscanf %Lf");
     float single = 0;
     Require(swscanf_nid_postfix(u"-inf", u"%f", &single) == 1 && single == -std::numeric_limits<float>::infinity(), "swscanf %f infinity");
 

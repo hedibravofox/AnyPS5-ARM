@@ -25,6 +25,7 @@
 #include <immintrin.h>
 #endif
 #include <dlfcn.h>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" const char* __progname_nid_postfix;
 
@@ -32,8 +33,8 @@ namespace {
 
 template<typename T, typename Evaluate>
 T ErfcTail(T x, Evaluate evaluate, const char* caller) {
-    constexpr auto tailStart = static_cast<T>(1.523L);
-    if (!std::isfinite(x) || x < tailStart) NotImplemented_nid_no_patch(caller);
+    constexpr auto tailStart = static_cast<T>(1.523_x87);
+    if (!X87Math::isfinite(x) || x < tailStart) NotImplemented_nid_no_patch(caller);
     return evaluate(x);
 }
 
@@ -800,7 +801,7 @@ const char* APS5_VABI _Gentime_nid_postfix(const void* time, const void* info, c
         if (sceKernelConvertLocaltimeToUtc(GentimeSeconds(local), local.isdst, &utc, &zone, &daylight) < 0) return Empty;
         const std::int32_t offset = static_cast<std::int32_t>(zone.west_sec) + (local.isdst > 0 ? daylight : 0);
         const int hours = offset / 3600;
-        result.length = std::min(std::snprintf(text, 6, "%+03d%02d", hours, std::abs(offset / 60) % 60), 5);
+        result.length = std::min(std::snprintf(text, 6, "%+03d%02d", hours, X87Math::abs(offset / 60) % 60), 5);
         terminated = true;
         break;
     }
@@ -1054,7 +1055,7 @@ int APS5_VABI _Isdst_nid_postfix() {
     return -1;
 }
 
-long double APS5_VABI _LErfc_nid_postfix(long double x) {
+X87LongDouble APS5_VABI _LErfc_nid_postfix(X87LongDouble x) {
     return ErfcTail(x, erfcl_nid_postfix, __func__);
 }
 

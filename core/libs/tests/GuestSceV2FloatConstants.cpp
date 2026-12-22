@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 extern unsigned char _ZNSt8__sce_v24_EpsE_nid_postfix[16];
@@ -82,8 +83,8 @@ float Float(const unsigned char* bytes) {
     return value;
 }
 
-long double Extended(const unsigned char* bytes) {
-    long double value = 0;
+X87LongDouble Extended(const unsigned char* bytes) {
+    X87LongDouble value = 0;
     std::memcpy(&value, bytes, 10);
     return value;
 }
@@ -96,9 +97,9 @@ int main() {
     Require(Double(_ZNSt8__sce_v26_RtepsE_nid_postfix) == 0x1p-27, "_Rteps value");
     Require(Float(_ZNSt8__sce_v25_FEpsE_nid_postfix) == 0x1p-25f, "_FEps value");
     Require(Float(_ZNSt8__sce_v27_FRtepsE_nid_postfix) == 0x1p-12f, "_FRteps value");
-    Require(Extended(_ZNSt8__sce_v25_LEpsE_nid_postfix) == 0x1p-66L, "_LEps value");
-    Require(Extended(_ZNSt8__sce_v27_LRtepsE_nid_postfix) == 0x1p-33L, "_LRteps value");
-    Require(Extended(_ZNSt8__sce_v26_LXbigE_nid_postfix) == 22.0L, "_LXbig value");
+    Require(Extended(_ZNSt8__sce_v25_LEpsE_nid_postfix) == 0x1p-66_x87, "_LEps value");
+    Require(Extended(_ZNSt8__sce_v27_LRtepsE_nid_postfix) == 0x1p-33_x87, "_LRteps value");
+    Require(Extended(_ZNSt8__sce_v26_LXbigE_nid_postfix) == 22.0_x87, "_LXbig value");
     Require(Float(_ZNSt8__sce_v26_FXbigE_nid_postfix) > 8.67f && Float(_ZNSt8__sce_v26_FXbigE_nid_postfix) < 8.68f, "_FXbig value");
     Require(Double(_ZNSt8__sce_v25_XbigE_nid_postfix) > 18.73 && Double(_ZNSt8__sce_v25_XbigE_nid_postfix) < 18.74, "_Xbig value");
     return 0;

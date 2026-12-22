@@ -28,6 +28,7 @@
 #include "prx/libc/include/GuestLocale.hpp"
 #include "prx/libc/GuestStringStorage.hpp"
 #include "SceTypes.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 extern std::uint64_t _ZNSt5ctypeIcE2idE_nid_postfix;
@@ -556,10 +557,10 @@ template<typename Value> GuestLocale::OutputIterator PutFormattedFloating(GuestL
     const std::int32_t field = flags & IosHexFloat;
     const std::int32_t precision = field == IosHexFloat ? 6 : stream->precision;
     std::int64_t size = precision;
-    if (field == IosFixed && std::fabs(value) > Value(1e10)) {
+    if (field == IosFixed && X87Math::fabs(value) > Value(1e10)) {
         int exponent = 0;
-        std::frexp(value, &exponent);
-        size += static_cast<std::int64_t>(std::abs(exponent)) * 30103 / 100000;
+        X87Math::frexp(value, &exponent);
+        size += static_cast<std::int64_t>(X87Math::abs(exponent)) * 30103 / 100000;
     }
     size += 50;
     const char conversion = field == IosFixed ? 'f' : field == IosHexFloat ? 'a' : field == IosScientific ? 'e' : 'g';
@@ -599,7 +600,7 @@ GuestLocale::OutputIterator APS5_VABI NumPutDouble(const GuestLocale::Facet*, Gu
     return PutFormattedFloating(out, stream, fill, "", value);
 }
 
-GuestLocale::OutputIterator APS5_VABI NumPutLongDouble(const GuestLocale::Facet*, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, long double value) { APS5_X87_LONG_DOUBLE_EXPORT
+GuestLocale::OutputIterator APS5_VABI NumPutLongDouble(const GuestLocale::Facet*, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, X87LongDouble value) {
     return PutFormattedFloating(out, stream, fill, "L", value);
 }
 

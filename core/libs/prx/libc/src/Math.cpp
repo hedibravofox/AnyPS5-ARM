@@ -193,14 +193,15 @@
 #include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libc/include/SonyCrt.hpp"
 #include "prx/libc/include/general/RemPio2Table.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
 template<typename TFloat>
 std::int64_t RoundToInt64(TFloat value) {
-    const TFloat rounded = std::round(value);
+    const TFloat rounded = X87Math::round(value);
     if (!(rounded >= static_cast<TFloat>(INT64_MIN) && rounded < -static_cast<TFloat>(INT64_MIN))) {
-        std::feraiseexcept(FE_INVALID);
+        X87Math::feraiseexcept(FE_INVALID);
         return INT64_MIN;
     }
     return static_cast<std::int64_t>(rounded);
@@ -218,7 +219,7 @@ std::int64_t NudgedToInt64(TFloat x, TFloat nudge) {
     else if (exponent < Bias + FractionBits) bits &= ~((TBits{1} << (Bias + FractionBits - exponent)) - 1);
     const TFloat whole = std::bit_cast<TFloat>(bits);
     if (!(whole >= static_cast<TFloat>(INT64_MIN) && whole < -static_cast<TFloat>(INT64_MIN))) {
-        std::feraiseexcept(FE_INVALID);
+        X87Math::feraiseexcept(FE_INVALID);
         return INT64_MIN;
     }
     return static_cast<std::int64_t>(whole);
@@ -286,23 +287,23 @@ float SinhfExp(float x) {
 }
 
 float GuestTgammaf(float x) {
-    if (std::isgreater(static_cast<double>(x), 171.63)) {
+    if (X87Math::isgreater(static_cast<double>(x), 171.63)) {
         static volatile double zero = 0.0;
         return static_cast<float>(static_cast<double>(x) / zero);
     }
-    if (std::isfinite(x) && std::isless(static_cast<double>(x), -190.0) && std::trunc(x) != x) {
-        const double interval = std::floor(-static_cast<double>(x));
-        return std::fmod(interval, 2.0) == 0.0 ? -0.0f : 0.0f;
+    if (X87Math::isfinite(x) && X87Math::isless(static_cast<double>(x), -190.0) && X87Math::trunc(x) != x) {
+        const double interval = X87Math::floor(-static_cast<double>(x));
+        return X87Math::fmod(interval, 2.0) == 0.0 ? -0.0f : 0.0f;
     }
     const int savedErrno = errno;
-    const float result = static_cast<float>(std::tgamma(static_cast<double>(x)));
-    errno = std::isfinite(x) && x < 0.0f && std::trunc(x) == x ? EDOM : savedErrno;
-    if (std::isnan(result) && !std::isnan(x)) return std::bit_cast<float>(0xffc00000u);
-    if (result != 0.0f || !std::isfinite(x) || x >= 0.0f || std::trunc(x) == x) return result;
-    std::feraiseexcept(FE_UNDERFLOW | FE_INEXACT);
-    const double interval = std::floor(-static_cast<double>(x));
-    const bool negative = std::fmod(interval, 2.0) == 0.0;
-    return std::copysign(0.0f, negative ? -1.0f : 1.0f);
+    const float result = static_cast<float>(X87Math::tgamma(static_cast<double>(x)));
+    errno = X87Math::isfinite(x) && x < 0.0f && X87Math::trunc(x) == x ? EDOM : savedErrno;
+    if (X87Math::isnan(result) && !X87Math::isnan(x)) return std::bit_cast<float>(0xffc00000u);
+    if (result != 0.0f || !X87Math::isfinite(x) || x >= 0.0f || X87Math::trunc(x) == x) return result;
+    X87Math::feraiseexcept(FE_UNDERFLOW | FE_INEXACT);
+    const double interval = X87Math::floor(-static_cast<double>(x));
+    const bool negative = X87Math::fmod(interval, 2.0) == 0.0;
+    return X87Math::copysign(0.0f, negative ? -1.0f : 1.0f);
 }
 
 float AtanhfLog1p(float x) {
@@ -343,9 +344,7 @@ float AtanhfLog1p(float x) {
     return kFloat * Ln2High - ((halfSquare - (s * (halfSquare + r) + (kFloat * Ln2Low + c))) - f);
 }
 
-#if !defined(__aarch64__)
-static_assert(std::numeric_limits<long double>::digits == 64, "guest long double is the x87 80-bit format");
-#endif
+static_assert(std::numeric_limits<X87LongDouble>::digits == 64, "guest long double is the x87 80-bit format");
 
 struct ExtendedParts {
     std::uint64_t mantissa;
@@ -354,23 +353,23 @@ struct ExtendedParts {
 
 template <typename TValue, typename THypot>
 TValue Hypot3(TValue x, TValue y, TValue z, THypot hypot) {
-    if (std::isnan(x)) return x;
-    if (std::isnan(y)) return y;
-    if (std::isnan(z)) return z;
-    if (std::isinf(x) || std::isinf(y) || std::isinf(z)) return std::numeric_limits<TValue>::infinity();
+    if (X87Math::isnan(x)) return x;
+    if (X87Math::isnan(y)) return y;
+    if (X87Math::isnan(z)) return z;
+    if (X87Math::isinf(x) || X87Math::isinf(y) || X87Math::isinf(z)) return std::numeric_limits<TValue>::infinity();
     if (x == 0) return hypot(y, z);
     if (y == 0) return hypot(x, z);
     if (z == 0) return hypot(x, y);
-    x = std::fabs(x);
-    y = std::fabs(y);
-    z = std::fabs(z);
+    x = X87Math::fabs(x);
+    y = X87Math::fabs(y);
+    z = X87Math::fabs(z);
     if (z >= x && z >= y) return hypot(z, hypot(x, y));
     if (y >= x && y >= z) return hypot(y, hypot(x, z));
     return hypot(x, hypot(y, z));
 }
 
-ExtendedParts SplitExtended(long double value) {
-    unsigned char bytes[sizeof(long double)];
+ExtendedParts SplitExtended(X87LongDouble value) {
+    unsigned char bytes[sizeof(X87LongDouble)];
     std::memcpy(bytes, &value, sizeof(value));
     ExtendedParts parts;
     std::memcpy(&parts.mantissa, bytes, sizeof(parts.mantissa));
@@ -378,49 +377,49 @@ ExtendedParts SplitExtended(long double value) {
     return parts;
 }
 
-long double JoinExtended(std::uint64_t mantissa, std::uint16_t signExponent) {
-    unsigned char bytes[sizeof(long double)] = {};
+X87LongDouble JoinExtended(std::uint64_t mantissa, std::uint16_t signExponent) {
+    unsigned char bytes[sizeof(X87LongDouble)] = {};
     std::memcpy(bytes, &mantissa, sizeof(mantissa));
     std::memcpy(bytes + sizeof(mantissa), &signExponent, sizeof(signExponent));
-    long double value;
+    X87LongDouble value;
     std::memcpy(&value, bytes, sizeof(value));
     return value;
 }
 
-long double ClearLowMantissaWord(long double value) {
-    unsigned char bytes[sizeof(long double)];
+X87LongDouble ClearLowMantissaWord(X87LongDouble value) {
+    unsigned char bytes[sizeof(X87LongDouble)];
     std::memcpy(bytes, &value, sizeof(value));
     std::memset(bytes, 0, sizeof(std::uint32_t));
     std::memcpy(&value, bytes, sizeof(value));
     return value;
 }
 
-long double SumAtCallerPrecision(long double high, long double low) {
-    volatile long double sum = high;
+X87LongDouble SumAtCallerPrecision(X87LongDouble high, X87LongDouble low) {
+    APS5_X87_VOLATILE X87LongDouble sum = high;
     return sum + low;
 }
 
-constexpr long double AsinNumeratorCoefficients[] = {
-    1.66666666666666666631e-01L, -4.16313987993683104320e-01L, 3.69068046323246813704e-01L, -1.36213932016738603108e-01L,
-    1.78324189708471965733e-02L, -2.19216428382605211588e-04L, -7.10526623669075243183e-06L,
+constexpr X87LongDouble AsinNumeratorCoefficients[] = {
+    1.66666666666666666631e-01_x87, -4.16313987993683104320e-01_x87, 3.69068046323246813704e-01_x87, -1.36213932016738603108e-01_x87,
+    1.78324189708471965733e-02_x87, -2.19216428382605211588e-04_x87, -7.10526623669075243183e-06_x87,
 };
-constexpr long double AsinDenominatorCoefficients[] = {
-    -2.94788392796209867269e+00L, 3.27309890266528636716e+00L, -1.68285799854822427013e+00L, 3.90699412641738801874e-01L,
-    -3.14365703596053263322e-02L,
+constexpr X87LongDouble AsinDenominatorCoefficients[] = {
+    -2.94788392796209867269e+00_x87, 3.27309890266528636716e+00_x87, -1.68285799854822427013e+00_x87, 3.90699412641738801874e-01_x87,
+    -3.14365703596053263322e-02_x87,
 };
-constexpr long double HalfPiHigh = 1.57079632679489661926e+00L;
-constexpr long double HalfPiLow = -2.50827880633416601173e-20L;
-constexpr long double QuarterPiHigh = 7.85398163397448309628e-01L;
-const volatile long double Pi = 3.14159265358979323846264338327950280e+00L;
+constexpr X87LongDouble HalfPiHigh = 1.57079632679489661926e+00_x87;
+constexpr X87LongDouble HalfPiLow = -2.50827880633416601173e-20_x87;
+constexpr X87LongDouble QuarterPiHigh = 7.85398163397448309628e-01_x87;
+const APS5_X87_VOLATILE X87LongDouble Pi = 3.14159265358979323846264338327950280e+00_x87;
 
-long double AsinNumerator(long double t) {
+X87LongDouble AsinNumerator(X87LongDouble t) {
     const auto& p = AsinNumeratorCoefficients;
     return t * (p[0] + t * (p[1] + t * (p[2] + t * (p[3] + t * (p[4] + t * (p[5] + t * p[6]))))));
 }
 
-long double AsinDenominator(long double t) {
+X87LongDouble AsinDenominator(X87LongDouble t) {
     const auto& q = AsinDenominatorCoefficients;
-    return 1.0L + t * (q[0] + t * (q[1] + t * (q[2] + t * (q[3] + t * q[4]))));
+    return 1.0_x87 + t * (q[0] + t * (q[1] + t * (q[2] + t * (q[3] + t * q[4]))));
 }
 
 
@@ -450,8 +449,8 @@ T GuestFmin(T x, T y) {
         return y;
     if (NanWithoutException(y))
         return x;
-    if (std::signbit(x) != std::signbit(y))
-        return std::signbit(x) ? x : y;
+    if (X87Math::signbit(x) != X87Math::signbit(y))
+        return X87Math::signbit(x) ? x : y;
     return x < y ? x : y;
 }
 
@@ -461,8 +460,8 @@ T GuestFmax(T x, T y) {
         return y;
     if (NanWithoutException(y))
         return x;
-    if (std::signbit(x) != std::signbit(y))
-        return std::signbit(x) ? y : x;
+    if (X87Math::signbit(x) != X87Math::signbit(y))
+        return X87Math::signbit(x) ? y : x;
     return x < y ? y : x;
 }
 
@@ -471,7 +470,7 @@ float GuestBesselSecondKindZero() {
 }
 
 float ScaledSine(float x, float y) {
-    const float magnitude = std::fabs(x);
+    const float magnitude = X87Math::fabs(x);
     float result;
     if (magnitude < 0x1p-12f) {
         result = y == 1.0f ? magnitude : magnitude * y;
@@ -501,10 +500,10 @@ float ScaledHyperbolic(float x, float y, bool sine) {
     if (yMagnitude > infinity) return y;
     if ((xMagnitude == infinity && yMagnitude == 0) || (sine && xMagnitude == 0 && yMagnitude == infinity)) {
         errno = EDOM;
-        std::feraiseexcept(FE_INVALID);
+        X87Math::feraiseexcept(FE_INVALID);
         return std::numeric_limits<float>::quiet_NaN();
     }
-    if (xMagnitude == infinity) return sine ? x * y : std::copysign(std::numeric_limits<float>::infinity(), y);
+    if (xMagnitude == infinity) return sine ? x * y : X87Math::copysign(std::numeric_limits<float>::infinity(), y);
     if (xMagnitude == 0 || yMagnitude == 0 || yMagnitude == infinity) return sine ? x * y : y;
     if (sine) return ScaledSine(x, y);
     const float magnitude = std::bit_cast<float>(xMagnitude);
@@ -565,7 +564,7 @@ float APS5_VABI fmodf_nid_postfix(float x, float y) {
         return (x * y) / (x * y);
     }
     const int saved_errno = errno;
-    const float result = std::fmod(x, y);
+    const float result = X87Math::fmod(x, y);
     errno = saved_errno;
     return result;
 }
@@ -593,34 +592,34 @@ float APS5_VABI asinf_nid_postfix(float x) {
         }
         return x + x * AsinfRational(x * x);
     }
-    const float t = (1.0f - std::fabs(x)) * 0.5f;
-    const double s = std::sqrt(static_cast<double>(t));
+    const float t = (1.0f - X87Math::fabs(x)) * 0.5f;
+    const double s = X87Math::sqrt(static_cast<double>(t));
     const float result = static_cast<float>(pio2 - 2.0 * (s + s * AsinfRational(t)));
     return hx > 0 ? result : -result;
 }
 float APS5_VABI acosf_nid_postfix(float x) {
-    if (std::isnan(x)) {
+    if (X87Math::isnan(x)) {
         _Feraise_nid_postfix(0x01);
         return std::bit_cast<float>(std::bit_cast<std::uint32_t>(x) | 0x00400000u);
     }
-    if (std::fabs(x) > 1.0f) {
+    if (X87Math::fabs(x) > 1.0f) {
         _Feraise_nid_postfix(0x01);
         return std::bit_cast<float>(0xffc00000u);
     }
     constexpr float Pi = 3.1415925026e+00f, Pio2High = 1.5707962513e+00f;
     const std::uint32_t magnitude = std::bit_cast<std::uint32_t>(x) & 0x7fffffffu;
-    if (magnitude == 0x3f800000u) return std::signbit(x) ? Pi + 2.0f * AcosfPio2Low : 0.0f;
+    if (magnitude == 0x3f800000u) return X87Math::signbit(x) ? Pi + 2.0f * AcosfPio2Low : 0.0f;
     if (magnitude < 0x3f000000u) {
         if (magnitude <= 0x32800000u) return Pio2High + AcosfPio2Low;
         return Pio2High - (x - (AcosfPio2Low - x * AcosfRational(x * x)));
     }
-    if (std::signbit(x)) {
+    if (X87Math::signbit(x)) {
         const float z = (1.0f + x) * 0.5f;
-        const float s = std::sqrt(z);
+        const float s = X87Math::sqrt(z);
         return Pi - 2.0f * (s + (AcosfRational(z) * s - AcosfPio2Low));
     }
     const float z = (1.0f - x) * 0.5f;
-    const float s = std::sqrt(z);
+    const float s = X87Math::sqrt(z);
     const float high = std::bit_cast<float>(std::bit_cast<std::uint32_t>(s) & 0xfffff000u);
     const float correction = (z - high * high) / (s + high);
     return 2.0f * (high + (AcosfRational(z) * s + correction));
@@ -647,15 +646,15 @@ float APS5_VABI hypotf_nid_postfix(float x, float y) {
         std::swap(a, b);
         std::swap(ha, hb);
     }
-    a = std::fabs(a);
-    b = std::fabs(b);
+    a = X87Math::fabs(a);
+    b = X87Math::fabs(b);
     if (ha - hb > 0xf000000) {
         return a + b;
     }
     int k = 0;
     if (ha > 0x58800000) {
         if (ha >= 0x7f800000) {
-            float w = std::fabs(x + 0.0f) - std::fabs(y + 0.0f);
+            float w = X87Math::fabs(x + 0.0f) - X87Math::fabs(y + 0.0f);
             if (ha == 0x7f800000) {
                 w = a;
             }
@@ -690,14 +689,14 @@ float APS5_VABI hypotf_nid_postfix(float x, float y) {
     if (w > b) {
         const float t1 = fromWord(ha & static_cast<std::int32_t>(0xfffff000));
         const float t2 = a - t1;
-        w = std::sqrt(t1 * t1 - (b * (-b) - t2 * (a + t1)));
+        w = X87Math::sqrt(t1 * t1 - (b * (-b) - t2 * (a + t1)));
     } else {
         a = a + a;
         const float y1 = fromWord(hb & static_cast<std::int32_t>(0xfffff000));
         const float y2 = b - y1;
         const float t1 = fromWord((ha + 0x00800000) & static_cast<std::int32_t>(0xfffff000));
         const float t2 = a - t1;
-        w = std::sqrt(t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b)));
+        w = X87Math::sqrt(t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b)));
     }
     if (k != 0) {
         return fromWord((127 + k) << 23) * w;
@@ -729,15 +728,15 @@ double APS5_VABI hypot_nid_postfix(double x, double y) {
         std::swap(a, b);
         std::swap(ha, hb);
     }
-    a = std::fabs(a);
-    b = std::fabs(b);
+    a = X87Math::fabs(a);
+    b = X87Math::fabs(b);
     if (ha - hb > 0x3c00000) {
         return a + b;
     }
     int k = 0;
     if (ha > 0x5f300000) {
         if (ha >= 0x7ff00000) {
-            double w = std::fabs(x + 0.0) - std::fabs(y + 0.0);
+            double w = X87Math::fabs(x + 0.0) - X87Math::fabs(y + 0.0);
             if (((static_cast<std::uint32_t>(ha) & 0xfffff) | lowWord(a)) == 0) {
                 w = a;
             }
@@ -772,14 +771,14 @@ double APS5_VABI hypot_nid_postfix(double x, double y) {
     if (w > b) {
         const double t1 = withHighWord(0.0, ha);
         const double t2 = a - t1;
-        w = std::sqrt(t1 * t1 - (b * (-b) - t2 * (a + t1)));
+        w = X87Math::sqrt(t1 * t1 - (b * (-b) - t2 * (a + t1)));
     } else {
         a = a + a;
         const double y1 = withHighWord(0.0, hb);
         const double y2 = b - y1;
         const double t1 = withHighWord(0.0, ha + 0x00100000);
         const double t2 = a - t1;
-        w = std::sqrt(t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b)));
+        w = X87Math::sqrt(t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b)));
     }
     if (k != 0) {
         return withHighWord(0.0, (1023 + k) << 20) * w;
@@ -890,7 +889,7 @@ float APS5_VABI log10f_nid_postfix(float x) {
 float APS5_VABI logbf_nid_postfix(float x) {
     const std::uint32_t bits = std::bit_cast<std::uint32_t>(x) & 0x7fffffffu;
     if (bits == 0) {
-        return -1.0f / std::fabs(x);
+        return -1.0f / X87Math::fabs(x);
     }
     if (bits >= 0x7f800000u) {
         return x * x;
@@ -1166,14 +1165,14 @@ double APS5_VABI scalbn_nid_postfix(double x, int exponent) {
 float APS5_VABI scalbnf_nid_postfix(float x, int exponent) {
     return GuestCpu::X87Scale(x, exponent);
 }
-long double APS5_VABI scalbnl_nid_postfix(long double x, int exponent) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI scalbnl_nid_postfix(X87LongDouble x, int exponent) {
     const int saved_errno = errno;
-    const long double result = std::scalbn(x, exponent);
+    const X87LongDouble result = X87Math::scalbn(x, exponent);
     errno = saved_errno;
     return result;
 }
-float APS5_VABI significandf_nid_postfix(float x) { return x == 0.0f || !std::isfinite(x) ? x : std::scalbn(x, -std::ilogb(x)); }
-double APS5_VABI significand_nid_postfix(double x) { return x == 0.0 || !std::isfinite(x) ? x : std::scalbn(x, -std::ilogb(x)); }
+float APS5_VABI significandf_nid_postfix(float x) { return x == 0.0f || !X87Math::isfinite(x) ? x : X87Math::scalbn(x, -X87Math::ilogb(x)); }
+double APS5_VABI significand_nid_postfix(double x) { return x == 0.0 || !X87Math::isfinite(x) ? x : X87Math::scalbn(x, -X87Math::ilogb(x)); }
 double APS5_VABI frexp_nid_postfix(double x, int* exponent) {
     auto bits = std::bit_cast<std::uint64_t>(x);
     auto magnitude = bits & 0x7fffffffffffffffull;
@@ -1219,7 +1218,7 @@ std::int64_t APS5_VABI lround_nid_postfix(double x) { return NudgedToInt64<doubl
 std::int64_t APS5_VABI lroundf_nid_postfix(float x) { return NudgedToInt64<float, std::uint32_t, 23>(x, 0x1.fffffep-2f); }
 std::int64_t APS5_VABI llround_nid_postfix(double x) { return NudgedToInt64<double, std::uint64_t, 52>(x, 0x1.fffffffffffffp-2); }
 std::int64_t APS5_VABI llroundf_nid_postfix(float x) { return NudgedToInt64<float, std::uint32_t, 23>(x, 0x1.fffffep-2f); }
-std::int64_t APS5_VABI llroundl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return RoundToInt64(roundl_nid_postfix(x)); }
+std::int64_t APS5_VABI llroundl_nid_postfix(X87LongDouble x) { return RoundToInt64(roundl_nid_postfix(x)); }
 int APS5_VABI __isfinitef_nid_postfix(float x) {
     const auto exponent = std::bit_cast<std::uint32_t>(x) & 0x7f800000u;
     return exponent != 0x7f800000u ? 1 : 0;
@@ -1235,7 +1234,7 @@ int APS5_VABI __isnormalf_nid_postfix(float x) {
 int APS5_VABI __isinff_nid_postfix(float x) {
     return (std::bit_cast<std::uint32_t>(x) & 0x7fffffffu) == 0x7f800000u ? 1 : 0;
 }
-long double APS5_VABI nearbyintl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return std::nearbyint(x); }
+X87LongDouble APS5_VABI nearbyintl_nid_postfix(X87LongDouble x) { return X87Math::nearbyint(x); }
 
 double APS5_VABI cbrt_nid_postfix(double x) {
     const std::uint32_t B1 = 715094163;
@@ -1316,13 +1315,13 @@ double APS5_VABI asin_nid_postfix(double x) {
     }
     if (ix < 0x3fe00000) {
         if (ix < 0x3e500000) {
-            if ((bits << 1) != 0) std::feraiseexcept(FE_INEXACT);
+            if ((bits << 1) != 0) X87Math::feraiseexcept(FE_INEXACT);
             return x;
         }
         return x + x * AsinRational(x * x);
     }
-    const double t = (1.0 - std::fabs(x)) * 0.5;
-    const double s = std::sqrt(t);
+    const double t = (1.0 - X87Math::fabs(x)) * 0.5;
+    const double s = X87Math::sqrt(t);
     double result;
     if (ix >= 0x3fef3333) {
         result = pio2_hi - (2.0 * (s + s * AsinRational(t)) - pio2_lo);
@@ -1369,27 +1368,27 @@ double APS5_VABI acos_nid_postfix(double x) {
     }
     if (hx < 0) {
         const double z = (1.0 + x) * 0.5;
-        const double s = std::sqrt(z);
+        const double s = X87Math::sqrt(z);
         const double w = AsinRational(z) * s - pio2_lo;
         return pi - 2.0 * (s + w);
     }
     const double z = (1.0 - x) * 0.5;
-    const double s = std::sqrt(z);
+    const double s = X87Math::sqrt(z);
     const double df = std::bit_cast<double>(std::bit_cast<std::uint64_t>(s) & 0xffffffff00000000ull);
     const double c = (z - df * df) / (s + df);
     const double w = AsinRational(z) * s + c;
     return 2.0 * (df + w);
 }
-double APS5_VABI sqrt_nid_postfix(double x) { return std::sqrt(x); }
-float APS5_VABI sqrtf_nid_postfix(float x) { return std::sqrt(x); }
-double APS5_VABI fabs_nid_postfix(double x) { return std::fabs(x); }
-float APS5_VABI fabsf_nid_postfix(float x) { return std::fabs(x); }
-long double APS5_VABI fabsl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return std::fabs(x); }
+double APS5_VABI sqrt_nid_postfix(double x) { return X87Math::sqrt(x); }
+float APS5_VABI sqrtf_nid_postfix(float x) { return X87Math::sqrt(x); }
+double APS5_VABI fabs_nid_postfix(double x) { return X87Math::fabs(x); }
+float APS5_VABI fabsf_nid_postfix(float x) { return X87Math::fabs(x); }
+X87LongDouble APS5_VABI fabsl_nid_postfix(X87LongDouble x) { return X87Math::fabs(x); }
 double APS5_VABI copysign_nid_postfix(double x, double y) {
-    return std::copysign(x, y);
+    return X87Math::copysign(x, y);
 }
 float APS5_VABI copysignf_nid_postfix(float x, float y) {
-    return std::copysign(x, y);
+    return X87Math::copysign(x, y);
 }
 int APS5_VABI abs_nid_postfix(int x) { return x < 0 ? static_cast<int>(0u - static_cast<unsigned>(x)) : x; }
 extern "C++" {
@@ -1411,20 +1410,20 @@ static TFloat RoundToward(TFloat x, bool up, TFloat huge) {
     return std::bit_cast<TFloat>(bits & ~mask);
 }
 }
-double APS5_VABI trunc_nid_postfix(double x) { return std::isnan(x) ? x + x : std::trunc(x); }
-double APS5_VABI ceil_nid_postfix(double x) { return std::isnan(x) ? x + x : RoundToward<double, std::uint64_t, 52>(x, true, 1.0e300); }
-float APS5_VABI truncf_nid_postfix(float x) { return std::isnan(x) ? x + x : std::trunc(x); }
-float APS5_VABI ceilf_nid_postfix(float x) { return std::isnan(x) ? x + x : RoundToward<float, std::uint32_t, 23>(x, true, 1.0e30f); }
-double APS5_VABI floor_nid_postfix(double x) { return std::isnan(x) ? x + x : RoundToward<double, std::uint64_t, 52>(x, false, 1.0e300); }
-float APS5_VABI floorf_nid_postfix(float x) { return std::isnan(x) ? x + x : RoundToward<float, std::uint32_t, 23>(x, false, 1.0e30f); }
-double APS5_VABI fma_nid_postfix(double x, double y, double z) { return std::fma(x, y, z); }
-float APS5_VABI fmaf_nid_postfix(float x, float y, float z) { return std::fma(x, y, z); }
+double APS5_VABI trunc_nid_postfix(double x) { return X87Math::isnan(x) ? x + x : X87Math::trunc(x); }
+double APS5_VABI ceil_nid_postfix(double x) { return X87Math::isnan(x) ? x + x : RoundToward<double, std::uint64_t, 52>(x, true, 1.0e300); }
+float APS5_VABI truncf_nid_postfix(float x) { return X87Math::isnan(x) ? x + x : X87Math::trunc(x); }
+float APS5_VABI ceilf_nid_postfix(float x) { return X87Math::isnan(x) ? x + x : RoundToward<float, std::uint32_t, 23>(x, true, 1.0e30f); }
+double APS5_VABI floor_nid_postfix(double x) { return X87Math::isnan(x) ? x + x : RoundToward<double, std::uint64_t, 52>(x, false, 1.0e300); }
+float APS5_VABI floorf_nid_postfix(float x) { return X87Math::isnan(x) ? x + x : RoundToward<float, std::uint32_t, 23>(x, false, 1.0e30f); }
+double APS5_VABI fma_nid_postfix(double x, double y, double z) { return X87Math::fma(x, y, z); }
+float APS5_VABI fmaf_nid_postfix(float x, float y, float z) { return X87Math::fma(x, y, z); }
 double APS5_VABI fmin_nid_postfix(double x, double y) { return GuestFmin(x, y); }
 float APS5_VABI fminf_nid_postfix(float x, float y) { return GuestFmin(x, y); }
-long double APS5_VABI fminl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT return GuestFmin(x, y); }
+X87LongDouble APS5_VABI fminl_nid_postfix(X87LongDouble x, X87LongDouble y) { return GuestFmin(x, y); }
 double APS5_VABI fmax_nid_postfix(double x, double y) { return GuestFmax(x, y); }
 float APS5_VABI fmaxf_nid_postfix(float x, float y) { return GuestFmax(x, y); }
-long double APS5_VABI fmaxl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT return GuestFmax(x, y); }
+X87LongDouble APS5_VABI fmaxl_nid_postfix(X87LongDouble x, X87LongDouble y) { return GuestFmax(x, y); }
 double APS5_VABI fdim_nid_postfix(double x, double y) {
     if ((std::bit_cast<std::uint64_t>(x) << 1) > 0xffe0000000000000ull) return x;
     if ((std::bit_cast<std::uint64_t>(y) << 1) > 0xffe0000000000000ull) return y;
@@ -1448,81 +1447,81 @@ float APS5_VABI fdimf_nid_postfix(float x, float y) {
  * ====================================================
  */
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/e_acosl.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/e_acosl.c */
-long double APS5_VABI acosl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI acosl_nid_postfix(X87LongDouble x) {
     const ExtendedParts parts = SplitExtended(x);
     const int exponent = parts.signExponent & 0x7fff;
     const bool negative = (parts.signExponent & 0x8000) != 0;
     if (exponent >= 0x3fff) {
-        if (exponent == 0x3fff && (parts.mantissa & 0x7fffffffffffffffull) == 0) return negative ? SumAtCallerPrecision(Pi, 2.0L * HalfPiLow) : 0.0L;
-        std::feraiseexcept(FE_INVALID);
+        if (exponent == 0x3fff && (parts.mantissa & 0x7fffffffffffffffull) == 0) return negative ? SumAtCallerPrecision(Pi, 2.0_x87 * HalfPiLow) : 0.0_x87;
+        X87Math::feraiseexcept(FE_INVALID);
         errno = EDOM;
         return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (exponent < 0x3ffe) {
         if (exponent < 0x3fff - 65) return SumAtCallerPrecision(HalfPiHigh, HalfPiLow);
-        const long double z = x * x;
-        const long double r = AsinNumerator(z) / AsinDenominator(z);
+        const X87LongDouble z = x * x;
+        const X87LongDouble r = AsinNumerator(z) / AsinDenominator(z);
         return HalfPiHigh - (x - (HalfPiLow - x * r));
     }
     if (negative) {
-        const long double z = (1.0L + x) * 0.5L;
-        const long double s = std::sqrt(z);
-        const long double r = AsinNumerator(z) / AsinDenominator(z);
-        return Pi - 2.0L * (s + (r * s - HalfPiLow));
+        const X87LongDouble z = (1.0_x87 + x) * 0.5_x87;
+        const X87LongDouble s = X87Math::sqrt(z);
+        const X87LongDouble r = AsinNumerator(z) / AsinDenominator(z);
+        return Pi - 2.0_x87 * (s + (r * s - HalfPiLow));
     }
-    const long double z = (1.0L - x) * 0.5L;
-    const long double s = std::sqrt(z);
-    const long double high = ClearLowMantissaWord(s);
-    const long double correction = (z - high * high) / (s + high);
-    const long double r = AsinNumerator(z) / AsinDenominator(z);
-    return 2.0L * (high + (r * s + correction));
+    const X87LongDouble z = (1.0_x87 - x) * 0.5_x87;
+    const X87LongDouble s = X87Math::sqrt(z);
+    const X87LongDouble high = ClearLowMantissaWord(s);
+    const X87LongDouble correction = (z - high * high) / (s + high);
+    const X87LongDouble r = AsinNumerator(z) / AsinDenominator(z);
+    return 2.0_x87 * (high + (r * s + correction));
 }
-long double APS5_VABI acoshl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    constexpr long double Huge = 0x1p67L;
-    constexpr long double Ln2 = 0xb.17217f7d1cf79acp-4L;
+X87LongDouble APS5_VABI acoshl_nid_postfix(X87LongDouble x) {
+    constexpr X87LongDouble Huge = 0x1p67_x87;
+    constexpr X87LongDouble Ln2 = 0xb.17217f7d1cf79acp-4_x87;
     const short kind = _LDtest_nid_postfix(&x);
-    if (kind == 2 || (kind == 1 && !std::signbit(x))) return x;
-    if (x < 1.0L) {
+    if (kind == 2 || (kind == 1 && !X87Math::signbit(x))) return x;
+    if (x < 1.0_x87) {
         _Feraise_nid_postfix(0x01);
-        return std::numeric_limits<long double>::quiet_NaN();
+        return std::numeric_limits<X87LongDouble>::quiet_NaN();
     }
-    if (x == 1.0L) return 0.0L;
+    if (x == 1.0_x87) return 0.0_x87;
     if (!(x < Huge)) return _LLog_nid_postfix(x, 0) + Ln2;
-    const long double t = -1.0L + x;
+    const X87LongDouble t = -1.0_x87 + x;
     return log1pl_nid_postfix(sqrtl_nid_postfix(x * t + t) + t);
 }
-long double APS5_VABI asinhl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    constexpr long double Tiny = 0x1p-66L;
-    constexpr long double Huge = 0x1p67L;
-    constexpr long double Ln2 = 0xb.17217f7d1cf79acp-4L;
+X87LongDouble APS5_VABI asinhl_nid_postfix(X87LongDouble x) {
+    constexpr X87LongDouble Tiny = 0x1p-66_x87;
+    constexpr X87LongDouble Huge = 0x1p67_x87;
+    constexpr X87LongDouble Ln2 = 0xb.17217f7d1cf79acp-4_x87;
     const short kind = _LDtest_nid_postfix(&x);
     if (kind == 0 || kind == 1 || kind == 2) return x;
-    const long double a = x < 0.0L ? -x : x;
-    long double result;
+    const X87LongDouble a = x < 0.0_x87 ? -x : x;
+    X87LongDouble result;
     if (a < Tiny) result = a;
     else if (!(a < Huge)) result = _LLog_nid_postfix(a, 0) + Ln2;
-    else result = log1pl_nid_postfix(a / (sqrtl_nid_postfix(a * a + 1.0L) + 1.0L) * a + a);
-    return x < 0.0L ? -result : result;
+    else result = log1pl_nid_postfix(a / (sqrtl_nid_postfix(a * a + 1.0_x87) + 1.0_x87) * a + a);
+    return x < 0.0_x87 ? -result : result;
 }
-long double APS5_VABI atanhl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    constexpr long double Tiny = 0x1p-33L;
+X87LongDouble APS5_VABI atanhl_nid_postfix(X87LongDouble x) {
+    constexpr X87LongDouble Tiny = 0x1p-33_x87;
     const short kind = _LDtest_nid_postfix(&x);
     if (kind == 0 || kind == 2) return x;
-    const long double a = x < 0.0L ? -x : x;
-    if (a > 1.0L) {
+    const X87LongDouble a = x < 0.0_x87 ? -x : x;
+    if (a > 1.0_x87) {
         _Feraise_nid_postfix(0x01);
-        return std::numeric_limits<long double>::quiet_NaN();
+        return std::numeric_limits<X87LongDouble>::quiet_NaN();
     }
-    if (a == 1.0L) {
+    if (a == 1.0_x87) {
         _Feraise_nid_postfix(0x04);
-        return x < 0.0L ? -std::numeric_limits<long double>::infinity() : std::numeric_limits<long double>::infinity();
+        return x < 0.0_x87 ? -std::numeric_limits<X87LongDouble>::infinity() : std::numeric_limits<X87LongDouble>::infinity();
     }
     if (-Tiny < a && a < Tiny) return x;
-    const long double q = a / (1.0L - a);
-    const long double result = log1pl_nid_postfix(q + q) * 0.5L;
-    return x < 0.0L ? -result : result;
+    const X87LongDouble q = a / (1.0_x87 - a);
+    const X87LongDouble result = log1pl_nid_postfix(q + q) * 0.5_x87;
+    return x < 0.0_x87 ? -result : result;
 }
-long double APS5_VABI cbrtl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI cbrtl_nid_postfix(X87LongDouble x) {
     constexpr std::uint32_t B1 = 709958130;
     constexpr int Bias = 0x3fff;
     ExtendedParts parts = SplitExtended(x);
@@ -1531,12 +1530,12 @@ long double APS5_VABI cbrtl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EX
     if (k == 0x7fff) return x + x;
     if (k == 0) {
         if (parts.mantissa == 0) return x;
-        parts = SplitExtended(x * 0x1p514L);
+        parts = SplitExtended(x * 0x1p514_x87);
         k = (parts.signExponent & 0x7fff) - (Bias + 514);
     } else {
         k -= Bias;
     }
-    long double reduced = JoinExtended(parts.mantissa, Bias);
+    X87LongDouble reduced = JoinExtended(parts.mantissa, Bias);
     switch (k % 3) {
     case 1:
     case -2:
@@ -1549,7 +1548,7 @@ long double APS5_VABI cbrtl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EX
         k -= 2;
         break;
     }
-    const long double scale = JoinExtended(0x8000000000000000ull, static_cast<std::uint16_t>(sign | (Bias + k / 3)));
+    const X87LongDouble scale = JoinExtended(0x8000000000000000ull, static_cast<std::uint16_t>(sign | (Bias + k / 3)));
     const float estimate = std::bit_cast<float>((std::bit_cast<std::uint32_t>(static_cast<float>(reduced)) & 0x7fffffffu) / 3 + B1);
     const double dx = static_cast<double>(reduced);
     double dt = estimate;
@@ -1559,39 +1558,39 @@ long double APS5_VABI cbrtl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EX
     dt = dt * (dx + dx + dr) / (dx + dr + dr);
     const volatile double shift = 0x1p32;
     const volatile double away = 0x1p-31;
-    long double t = (static_cast<long double>(shift) + away + dt) - 0x1p32L;
-    long double r = reduced / (t * t);
+    X87LongDouble t = (static_cast<X87LongDouble>(shift) + away + dt) - 0x1p32_x87;
+    X87LongDouble r = reduced / (t * t);
     r = (r - t) / ((t + t) + r);
     t = t + t * r;
     return t * scale;
 }
-long double APS5_VABI log1pl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    constexpr long double Tiny = 0x1p-66L;
+X87LongDouble APS5_VABI log1pl_nid_postfix(X87LongDouble x) {
+    constexpr X87LongDouble Tiny = 0x1p-66_x87;
     const short kind = _LDtest_nid_postfix(&x);
-    if (kind == 0 || kind == 2 || (kind == 1 && !std::signbit(x))) return x;
-    if (x < -1.0L) {
+    if (kind == 0 || kind == 2 || (kind == 1 && !X87Math::signbit(x))) return x;
+    if (x < -1.0_x87) {
         _Feraise_nid_postfix(0x01);
-        return std::numeric_limits<long double>::quiet_NaN();
+        return std::numeric_limits<X87LongDouble>::quiet_NaN();
     }
-    if (x == -1.0L) {
+    if (x == -1.0_x87) {
         _Feraise_nid_postfix(0x04);
-        return -std::numeric_limits<long double>::infinity();
+        return -std::numeric_limits<X87LongDouble>::infinity();
     }
     if (-Tiny <= x && x < Tiny) return x;
-    const long double u = 1.0L + x;
-    const long double correction = ((u + -1.0L) - x) * (-1.0L / u);
+    const X87LongDouble u = 1.0_x87 + x;
+    const X87LongDouble correction = ((u + -1.0_x87) - x) * (-1.0_x87 / u);
     return _LLog_nid_postfix(u, 0) + correction;
 }
-long double APS5_VABI log2l_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return _LLog_nid_postfix(x, -1); }
-long double APS5_VABI tgammal_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return std::tgamma(x); }
+X87LongDouble APS5_VABI log2l_nid_postfix(X87LongDouble x) { return _LLog_nid_postfix(x, -1); }
+X87LongDouble APS5_VABI tgammal_nid_postfix(X87LongDouble x) { return X87Math::tgamma(x); }
 float APS5_VABI tgammaf_nid_postfix(float x) { return GuestTgammaf(x); }
-long double APS5_VABI hypotl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI hypotl_nid_postfix(X87LongDouble x, X87LongDouble y) {
     constexpr int Scale = 0x2058;
     constexpr std::uint64_t IntegerBit = 0x8000000000000000ull;
     int ha = SplitExtended(x).signExponent & 0x7fff;
     int hb = SplitExtended(y).signExponent & 0x7fff;
-    long double a = x;
-    long double b = y;
+    X87LongDouble a = x;
+    X87LongDouble b = y;
     if (hb > ha) {
         a = y;
         b = x;
@@ -1599,14 +1598,14 @@ long double APS5_VABI hypotl_nid_postfix(long double x, long double y) { APS5_X8
         ha = hb;
         hb = exponent;
     }
-    a = std::fabs(a);
-    b = std::fabs(b);
+    a = X87Math::fabs(a);
+    b = X87Math::fabs(b);
     if (ha - hb > 71) return a + b;
     int k = 0;
     if (ha > 0x5ff3) {
         if (ha == 0x7fff) {
-            const volatile long double difference = std::fabs(x + 0.0L) - std::fabs(y + 0.0L);
-            long double w = difference;
+            const APS5_X87_VOLATILE X87LongDouble difference = X87Math::fabs(x + 0.0_x87) - X87Math::fabs(y + 0.0_x87);
+            X87LongDouble w = difference;
             if (SplitExtended(a).mantissa == IntegerBit) w = a;
             if (hb == 0x7fff && SplitExtended(b).mantissa == IntegerBit) w = b;
             return w;
@@ -1621,7 +1620,7 @@ long double APS5_VABI hypotl_nid_postfix(long double x, long double y) { APS5_X8
         if (hb <= 0) {
             if (SplitExtended(b).mantissa == 0) return a;
             const volatile std::uint64_t scaleMantissa = 0x4000000000000000ull;
-            const long double t1 = JoinExtended(scaleMantissa, 0x7fff);
+            const X87LongDouble t1 = JoinExtended(scaleMantissa, 0x7fff);
             return t1 + t1;
         } else {
             ha += Scale;
@@ -1631,59 +1630,59 @@ long double APS5_VABI hypotl_nid_postfix(long double x, long double y) { APS5_X8
             b = JoinExtended(SplitExtended(b).mantissa, static_cast<std::uint16_t>(hb));
         }
     }
-    long double w = a - b;
+    X87LongDouble w = a - b;
     if (w > b) {
-        const long double t1 = ClearLowMantissaWord(a);
-        const long double t2 = a - t1;
-        w = std::sqrt(t1 * t1 - (b * (-b) - t2 * (a + t1)));
+        const X87LongDouble t1 = ClearLowMantissaWord(a);
+        const X87LongDouble t2 = a - t1;
+        w = X87Math::sqrt(t1 * t1 - (b * (-b) - t2 * (a + t1)));
     } else {
         a = a + a;
-        const long double y1 = ClearLowMantissaWord(b);
-        const long double y2 = b - y1;
-        const long double t1 = ClearLowMantissaWord(a);
-        const long double t2 = a - t1;
-        w = std::sqrt(t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b)));
+        const X87LongDouble y1 = ClearLowMantissaWord(b);
+        const X87LongDouble y2 = b - y1;
+        const X87LongDouble t1 = ClearLowMantissaWord(a);
+        const X87LongDouble t2 = a - t1;
+        w = X87Math::sqrt(t1 * y1 - (w * (-w) - (t1 * y2 + t2 * b)));
     }
     if (k == 0) return w;
     return JoinExtended(IntegerBit, static_cast<std::uint16_t>(0x3fff + k)) * w;
 }
 float APS5_VABI hypot3f_nid_postfix(float x, float y, float z) { return Hypot3(x, y, z, hypotf_nid_postfix); }
 double APS5_VABI hypot3_nid_postfix(double x, double y, double z) { return Hypot3(x, y, z, hypot_nid_postfix); }
-long double APS5_VABI hypot3l_nid_postfix(long double x, long double y, long double z) { APS5_X87_LONG_DOUBLE_EXPORT return Hypot3(x, y, z, hypotl_nid_postfix); }
+X87LongDouble APS5_VABI hypot3l_nid_postfix(X87LongDouble x, X87LongDouble y, X87LongDouble z) { return Hypot3(x, y, z, hypotl_nid_postfix); }
 
-long double APS5_VABI asinl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI asinl_nid_postfix(X87LongDouble x) {
     const ExtendedParts parts = SplitExtended(x);
     const int exponent = parts.signExponent & 0x7fff;
     if (exponent >= 0x3fff) {
         if (exponent == 0x3fff && (parts.mantissa & 0x7fffffffffffffffull) == 0) return x * HalfPiHigh + x * HalfPiLow;
-        std::feraiseexcept(FE_INVALID);
+        X87Math::feraiseexcept(FE_INVALID);
         errno = EDOM;
         return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (exponent < 0x3ffe) {
-        if (exponent < 0x3fff - 32 && 1.0e300L + x > 1.0L) return x;
-        const long double t = x * x;
+        if (exponent < 0x3fff - 32 && 1.0e300_x87 + x > 1.0_x87) return x;
+        const X87LongDouble t = x * x;
         return x + x * (AsinNumerator(t) / AsinDenominator(t));
     }
-    const long double t = (1.0L - std::fabs(x)) * 0.5L;
-    const long double p = AsinNumerator(t);
-    const long double q = AsinDenominator(t);
-    const long double s = std::sqrt(t);
-    long double result;
+    const X87LongDouble t = (1.0_x87 - X87Math::fabs(x)) * 0.5_x87;
+    const X87LongDouble p = AsinNumerator(t);
+    const X87LongDouble q = AsinDenominator(t);
+    const X87LongDouble s = X87Math::sqrt(t);
+    X87LongDouble result;
     if ((parts.mantissa >> 32) >= 0xf3333333u) {
-        result = HalfPiHigh - (2.0L * (s + s * (p / q)) - HalfPiLow);
+        result = HalfPiHigh - (2.0_x87 * (s + s * (p / q)) - HalfPiLow);
     } else {
-        const long double w = ClearLowMantissaWord(s);
-        const long double c = (t - w * w) / (s + w);
-        const long double r = p / q;
-        result = QuarterPiHigh - ((2.0L * s * r - (HalfPiLow - 2.0L * c)) - (QuarterPiHigh - 2.0L * w));
+        const X87LongDouble w = ClearLowMantissaWord(s);
+        const X87LongDouble c = (t - w * w) / (s + w);
+        const X87LongDouble r = p / q;
+        result = QuarterPiHigh - ((2.0_x87 * s * r - (HalfPiLow - 2.0_x87 * c)) - (QuarterPiHigh - 2.0_x87 * w));
     }
     return (parts.signExponent & 0x8000) != 0 ? -result : result;
 }
 
-long double APS5_VABI frexpl_nid_postfix(long double x, int* exponent) { APS5_X87_LONG_DOUBLE_EXPORT
-    if (!std::isfinite(x)) return x;
-    return std::frexp(x, exponent);
+X87LongDouble APS5_VABI frexpl_nid_postfix(X87LongDouble x, int* exponent) {
+    if (!X87Math::isfinite(x)) return x;
+    return X87Math::frexp(x, exponent);
 }
 /*
  * ====================================================
@@ -1786,12 +1785,12 @@ double APS5_VABI atan_nid_postfix(double x) {
     }
     if (ix < 0x3fdc0000) {
         if (ix < 0x3e400000) {
-            if ((bits << 1) != 0) std::feraiseexcept(FE_INEXACT);
+            if ((bits << 1) != 0) X87Math::feraiseexcept(FE_INEXACT);
             return x;
         }
         id = -1;
     } else {
-        x = std::fabs(x);
+        x = X87Math::fabs(x);
         if (ix < 0x3ff30000) {
             if (ix < 0x3fe60000) {
                 id = 0;
@@ -1993,7 +1992,7 @@ double APS5_VABI log1p_nid_postfix(double x) {
     }
     return k * ln2_hi - ((hfsq - (s * (hfsq + R) + (k * ln2_lo + c))) - f);
 }
-float APS5_VABI log1pf_nid_postfix(float x) { return std::log1p(x); }
+float APS5_VABI log1pf_nid_postfix(float x) { return X87Math::log1p(x); }
 static double Expm1(double x) {
     const double tiny = 1.0e-300;
     const double o_threshold = 7.09782712893383973096e+02;
@@ -2091,7 +2090,7 @@ static double Expm1(double x) {
 
 double APS5_VABI expm1_nid_postfix(double x) {
     const double result = Expm1(x);
-    if (std::isinf(result) && std::isfinite(x)) {
+    if (X87Math::isinf(result) && X87Math::isfinite(x)) {
         errno = ERANGE;
     }
     return result;
@@ -2169,12 +2168,12 @@ static float Expm1f(float x) {
 
 float APS5_VABI expm1f_nid_postfix(float x) {
     const float result = Expm1f(x);
-    if (std::isinf(result) && std::isfinite(x)) {
+    if (X87Math::isinf(result) && X87Math::isfinite(x)) {
         errno = ERANGE;
     }
     return result;
 }
-float APS5_VABI erff_nid_postfix(float x) { return std::erf(x); }
+float APS5_VABI erff_nid_postfix(float x) { return X87Math::erf(x); }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_erf.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_erf.c */
 /*
  * ====================================================
@@ -2255,13 +2254,13 @@ double APS5_VABI erf_nid_postfix(double x) {
         return x + x * ErfSmallRatio(x * x);
     }
     if (ix < 0x3ff40000) {
-        const double ratio = ErfNearOneRatio(std::fabs(x) - 1.0);
+        const double ratio = ErfNearOneRatio(X87Math::fabs(x) - 1.0);
         return hx >= 0 ? erx + ratio : -erx - ratio;
     }
     if (ix >= 0x40180000) {
         return hx >= 0 ? 1.0 : -1.0;
     }
-    const double magnitude = std::fabs(x);
+    const double magnitude = X87Math::fabs(x);
     const double r = ErfTail(magnitude, ix < 0x4006db6e);
     return hx >= 0 ? 1.0 - r / magnitude : r / magnitude - 1.0;
 }
@@ -2286,7 +2285,7 @@ double APS5_VABI erfc_nid_postfix(double x) {
         return 0.5 - r;
     }
     if (ix < 0x3ff40000) {
-        const double ratio = ErfNearOneRatio(std::fabs(x) - 1.0);
+        const double ratio = ErfNearOneRatio(X87Math::fabs(x) - 1.0);
         if (hx >= 0) {
             return (1.0 - erx) - ratio;
         }
@@ -2297,14 +2296,14 @@ double APS5_VABI erfc_nid_postfix(double x) {
         return 2.0;
     }
     if (hx < 0 && ix >= 0x40180000) {
-        std::feraiseexcept(FE_INEXACT);
+        X87Math::feraiseexcept(FE_INEXACT);
         return 2.0;
     }
-    const double magnitude = std::fabs(x);
+    const double magnitude = X87Math::fabs(x);
     const double r = ErfTail(magnitude, ix < 0x4006db6d);
     return hx > 0 ? r / magnitude : 2.0 - r / magnitude;
 }
-float APS5_VABI erfcf_nid_postfix(float x) { return std::erfc(x); }
+float APS5_VABI erfcf_nid_postfix(float x) { return X87Math::erfc(x); }
 int signgam_nid_postfix = 0;
 
 static double LgammaMsun(double x);
@@ -2313,14 +2312,14 @@ static float LogfMsun(float x, bool fused);
 
 double APS5_VABI lgamma_r_nid_postfix(double x, int* signgamp) {
     if (signgamp == nullptr) throw std::invalid_argument("lgamma_r: null signgamp");
-    const double whole = std::floor(x);
-    const int sign = x < 0 && whole != x && std::fmod(whole, 2.0) != 0 ? -1 : 1;
+    const double whole = X87Math::floor(x);
+    const int sign = x < 0 && whole != x && X87Math::fmod(whole, 2.0) != 0 ? -1 : 1;
     const int savedErrno = errno;
     const bool written = GuestCopyOut_nid_no_patch(signgamp, &sign, sizeof(sign));
     errno = savedErrno;
     if (!written) throw std::invalid_argument("lgamma_r: unwritable signgamp");
     const double result = LgammaMsun(x);
-    if (std::isinf(result) && std::isfinite(x) && x <= 0 && std::floor(x) == x) errno = ERANGE;
+    if (X87Math::isinf(result) && X87Math::isfinite(x) && x <= 0 && X87Math::floor(x) == x) errno = ERANGE;
     return result;
 }
 
@@ -2391,8 +2390,8 @@ recompute:
         iq[i] = static_cast<std::int32_t>(z - two24 * fw);
         z = q[j - 1] + fw;
     }
-    z = std::scalbn(z, q0);
-    z -= 8.0 * std::floor(z * 0.125);
+    z = X87Math::scalbn(z, q0);
+    z -= 8.0 * X87Math::floor(z * 0.125);
     n = static_cast<std::int32_t>(z);
     z -= static_cast<double>(n);
     ih = 0;
@@ -2428,7 +2427,7 @@ recompute:
         }
         if (ih == 2) {
             z = 1.0 - z;
-            if (carry != 0) z -= std::scalbn(1.0, q0);
+            if (carry != 0) z -= X87Math::scalbn(1.0, q0);
         }
     }
     if (z == 0.0) {
@@ -2454,7 +2453,7 @@ recompute:
             q0 -= 24;
         }
     } else {
-        z = std::scalbn(z, -q0);
+        z = X87Math::scalbn(z, -q0);
         if (z >= two24) {
             fw = static_cast<double>(static_cast<std::int32_t>(twon24 * z));
             iq[jz] = static_cast<std::int32_t>(z - two24 * fw);
@@ -2465,7 +2464,7 @@ recompute:
             iq[jz] = static_cast<std::int32_t>(z);
         }
     }
-    fw = std::scalbn(1.0, q0);
+    fw = X87Math::scalbn(1.0, q0);
     for (i = jz; i >= 0; i--) {
         q[i] = fw * static_cast<double>(iq[i]);
         fw *= twon24;
@@ -2523,8 +2522,8 @@ recompute:
         iq[i] = static_cast<std::int32_t>(z - two24 * fw);
         z = q[j - 1] + fw;
     }
-    z = std::scalbn(z, q0);
-    z -= 8.0 * std::floor(z * 0.125);
+    z = X87Math::scalbn(z, q0);
+    z -= 8.0 * X87Math::floor(z * 0.125);
     n = static_cast<std::int32_t>(z);
     z -= static_cast<double>(n);
     ih = 0;
@@ -2560,7 +2559,7 @@ recompute:
         }
         if (ih == 2) {
             z = 1.0 - z;
-            if (carry != 0) z -= std::scalbn(1.0, q0);
+            if (carry != 0) z -= X87Math::scalbn(1.0, q0);
         }
     }
     if (z == 0.0) {
@@ -2586,7 +2585,7 @@ recompute:
             q0 -= 24;
         }
     } else {
-        z = std::scalbn(z, -q0);
+        z = X87Math::scalbn(z, -q0);
         if (z >= two24) {
             fw = static_cast<double>(static_cast<std::int32_t>(twon24 * z));
             iq[jz] = static_cast<std::int32_t>(z - two24 * fw);
@@ -2597,7 +2596,7 @@ recompute:
             iq[jz] = static_cast<std::int32_t>(z);
         }
     }
-    fw = std::scalbn(1.0, q0);
+    fw = X87Math::scalbn(1.0, q0);
     for (i = jz; i >= 0; i--) {
         q[i] = fw * static_cast<double>(iq[i]);
         fw *= twon24;
@@ -2907,24 +2906,24 @@ static const volatile double TrigLongPio22tLo = 2.3183081793789774e-41;
 static const volatile double TrigLongPio23tHi = -2.7529965190440717e-37;
 static const volatile double TrigLongPio23tLo = -4.2006647512740502e-54;
 
-static int ExtendedExponent(long double value) {
+static int ExtendedExponent(X87LongDouble value) {
     return SplitExtended(value).signExponent & 0x7fff;
 }
 
-static int RemPio2lMedium(long double x, long double* y) {
-    const long double invpio2 = static_cast<long double>(TrigLongInvpio2Hi) + TrigLongInvpio2Lo;
-    const long double pio21t = static_cast<long double>(TrigLongPio21tHi) + TrigLongPio21tLo;
-    const long double pio22t = static_cast<long double>(TrigLongPio22tHi) + TrigLongPio22tLo;
-    const long double pio23t = static_cast<long double>(TrigLongPio23tHi) + TrigLongPio23tLo;
+static int RemPio2lMedium(X87LongDouble x, X87LongDouble* y) {
+    const X87LongDouble invpio2 = static_cast<X87LongDouble>(TrigLongInvpio2Hi) + TrigLongInvpio2Lo;
+    const X87LongDouble pio21t = static_cast<X87LongDouble>(TrigLongPio21tHi) + TrigLongPio21tLo;
+    const X87LongDouble pio22t = static_cast<X87LongDouble>(TrigLongPio22tHi) + TrigLongPio22tLo;
+    const X87LongDouble pio23t = static_cast<X87LongDouble>(TrigLongPio23tHi) + TrigLongPio23tLo;
     const int exponent = ExtendedExponent(x);
-    long double fn = x * invpio2 + 0x1.8p63L;
-    fn = fn - 0x1.8p63L;
+    X87LongDouble fn = x * invpio2 + 0x1.8p63_x87;
+    fn = fn - 0x1.8p63_x87;
     const int n = static_cast<int>(fn);
-    long double r = x - fn * TrigLongPio21;
-    long double w = fn * pio21t;
+    X87LongDouble r = x - fn * TrigLongPio21;
+    X87LongDouble w = fn * pio21t;
     y[0] = r - w;
     if (exponent - ExtendedExponent(y[0]) > 22) {
-        long double t = r;
+        X87LongDouble t = r;
         w = fn * TrigLongPio22;
         r = t - w;
         w = fn * pio22t - ((t - r) - w);
@@ -2941,11 +2940,11 @@ static int RemPio2lMedium(long double x, long double* y) {
     return n;
 }
 
-static int RemPio2lLarge(long double x, long double* y) {
+static int RemPio2lLarge(X87LongDouble x, X87LongDouble* y) {
     const ExtendedParts parts = SplitExtended(x);
     const int exponent = parts.signExponent & 0x7fff;
     const int e0 = exponent - 0x3fff - 23;
-    long double z = JoinExtended(parts.mantissa, static_cast<std::uint16_t>(exponent - e0));
+    X87LongDouble z = JoinExtended(parts.mantissa, static_cast<std::uint16_t>(exponent - e0));
     double tx[3];
     double ty[2];
     for (int i = 0; i < 2; i++) {
@@ -2956,8 +2955,8 @@ static int RemPio2lLarge(long double x, long double* y) {
     int nx = 3;
     while (tx[nx - 1] == 0.0) nx--;
     const int n = KernelRemPio2(tx, ty, e0, nx, 2);
-    const long double r = static_cast<long double>(ty[0]) + ty[1];
-    const long double w = ty[1] - (r - ty[0]);
+    const X87LongDouble r = static_cast<X87LongDouble>(ty[0]) + ty[1];
+    const X87LongDouble w = ty[1] - (r - ty[0]);
     if ((parts.signExponent & 0x8000) != 0) {
         y[0] = -r;
         y[1] = -w;
@@ -2968,7 +2967,7 @@ static int RemPio2lLarge(long double x, long double* y) {
     return n;
 }
 
-static int RemPio2l(long double x, long double* y) {
+static int RemPio2l(X87LongDouble x, X87LongDouble* y) {
     const ExtendedParts parts = SplitExtended(x);
     const int exponent = parts.signExponent & 0x7fff;
     if (exponent < 0x3fff + 25 || (exponent == 0x3fff + 25 && (parts.mantissa >> 32) < 0xc90fdaa2u)) return RemPio2lMedium(x, y);
@@ -2997,11 +2996,11 @@ static constexpr double TrigLongS6 = 1.6059006598854211e-10;
 static constexpr double TrigLongS7 = -7.6429779983024564e-13;
 static constexpr double TrigLongS8 = 2.6174587166648325e-15;
 
-static long double KernelSinl(long double x, long double y, int iy) {
-    const long double s1 = static_cast<long double>(TrigLongS1Hi) + TrigLongS1Lo;
-    const long double z = x * x;
-    const long double v = z * x;
-    const long double r = TrigLongS2 + z * (TrigLongS3 + z * (TrigLongS4 + z * (TrigLongS5 + z * (TrigLongS6 + z * (TrigLongS7 + z * TrigLongS8)))));
+static X87LongDouble KernelSinl(X87LongDouble x, X87LongDouble y, int iy) {
+    const X87LongDouble s1 = static_cast<X87LongDouble>(TrigLongS1Hi) + TrigLongS1Lo;
+    const X87LongDouble z = x * x;
+    const X87LongDouble v = z * x;
+    const X87LongDouble r = TrigLongS2 + z * (TrigLongS3 + z * (TrigLongS4 + z * (TrigLongS5 + z * (TrigLongS6 + z * (TrigLongS7 + z * TrigLongS8)))));
     if (iy == 0) return x + v * (s1 + z * r);
     return x - ((z * (0.5 * y - v * r) - y) - v * s1);
 }
@@ -3015,12 +3014,12 @@ static constexpr double TrigLongC5 = 0.0000000020876754400407278;
 static constexpr double TrigLongC6 = -1.1470297442401303e-11;
 static constexpr double TrigLongC7 = 4.7383039476436467e-14;
 
-static long double KernelCosl(long double x, long double y) {
-    const long double c1 = static_cast<long double>(TrigLongC1Hi) + TrigLongC1Lo;
-    const long double z = x * x;
-    const long double r = z * (c1 + z * (TrigLongC2 + z * (TrigLongC3 + z * (TrigLongC4 + z * (TrigLongC5 + z * (TrigLongC6 + z * TrigLongC7))))));
-    const long double hz = 0.5 * z;
-    const long double w = 1.0 - hz;
+static X87LongDouble KernelCosl(X87LongDouble x, X87LongDouble y) {
+    const X87LongDouble c1 = static_cast<X87LongDouble>(TrigLongC1Hi) + TrigLongC1Lo;
+    const X87LongDouble z = x * x;
+    const X87LongDouble r = z * (c1 + z * (TrigLongC2 + z * (TrigLongC3 + z * (TrigLongC4 + z * (TrigLongC5 + z * (TrigLongC6 + z * TrigLongC7))))));
+    const X87LongDouble hz = 0.5 * z;
+    const X87LongDouble w = 1.0 - hz;
     return w + (((1.0 - w) - hz) + (z * r - x * y));
 }
 
@@ -3059,43 +3058,43 @@ static constexpr double TrigLongT29 = 0.0000078293456938132840;
 static constexpr double TrigLongT31 = -0.0000032609076735050182;
 static constexpr double TrigLongT33 = 0.0000023261313142559411;
 
-static long double KernelTanl(long double x, long double y, int iy) {
-    const long double t3 = static_cast<long double>(TrigLongT3Hi) + TrigLongT3Lo;
-    const long double t5 = static_cast<long double>(TrigLongT5Hi) + TrigLongT5Lo;
-    const long double t7 = static_cast<long double>(TrigLongT7Hi) + TrigLongT7Lo;
-    const long double pio4 = static_cast<long double>(TrigLongPio4Hi) + TrigLongPio4Lo;
-    const long double pio4lo = static_cast<long double>(TrigLongPio4LoHi) + TrigLongPio4LoLo;
+static X87LongDouble KernelTanl(X87LongDouble x, X87LongDouble y, int iy) {
+    const X87LongDouble t3 = static_cast<X87LongDouble>(TrigLongT3Hi) + TrigLongT3Lo;
+    const X87LongDouble t5 = static_cast<X87LongDouble>(TrigLongT5Hi) + TrigLongT5Lo;
+    const X87LongDouble t7 = static_cast<X87LongDouble>(TrigLongT7Hi) + TrigLongT7Lo;
+    const X87LongDouble pio4 = static_cast<X87LongDouble>(TrigLongPio4Hi) + TrigLongPio4Lo;
+    const X87LongDouble pio4lo = static_cast<X87LongDouble>(TrigLongPio4LoHi) + TrigLongPio4LoLo;
     iy = iy == 1 ? -1 : 1;
-    const long double osign = x >= 0 ? 1.0 : -1.0;
-    const bool folded = std::fabs(x) >= 0.67434;
+    const X87LongDouble osign = x >= 0 ? 1.0 : -1.0;
+    const bool folded = X87Math::fabs(x) >= 0.67434;
     if (folded) {
         if (x < 0) {
             x = -x;
             y = -y;
         }
-        const long double high = pio4 - x;
-        const long double low = pio4lo - y;
+        const X87LongDouble high = pio4 - x;
+        const X87LongDouble low = pio4lo - y;
         x = high + low;
         y = 0.0;
     }
-    long double z = x * x;
-    long double w = z * z;
-    long double r = t5 + w * (TrigLongT9 + w * (TrigLongT13 + w * (TrigLongT17 + w * (TrigLongT21 + w * (TrigLongT25 + w * (TrigLongT29 + w * TrigLongT33))))));
-    long double v = z * (t7 + w * (TrigLongT11 + w * (TrigLongT15 + w * (TrigLongT19 + w * (TrigLongT23 + w * (TrigLongT27 + w * TrigLongT31))))));
-    long double s = z * x;
+    X87LongDouble z = x * x;
+    X87LongDouble w = z * z;
+    X87LongDouble r = t5 + w * (TrigLongT9 + w * (TrigLongT13 + w * (TrigLongT17 + w * (TrigLongT21 + w * (TrigLongT25 + w * (TrigLongT29 + w * TrigLongT33))))));
+    X87LongDouble v = z * (t7 + w * (TrigLongT11 + w * (TrigLongT15 + w * (TrigLongT19 + w * (TrigLongT23 + w * (TrigLongT27 + w * TrigLongT31))))));
+    X87LongDouble s = z * x;
     r = y + z * (s * (r + v) + y);
     r += t3 * s;
     w = x + r;
     if (folded) {
-        v = static_cast<long double>(iy);
+        v = static_cast<X87LongDouble>(iy);
         return osign * (v - 2.0 * (x - (w * w / (w + v) - r)));
     }
     if (iy == 1) return w;
     z = w;
     z = z + 0x1p32 - 0x1p32;
     v = r - (z - x);
-    long double t = -1.0 / w;
-    const long double a = t;
+    X87LongDouble t = -1.0 / w;
+    const X87LongDouble a = t;
     t = t + 0x1p32 - 0x1p32;
     s = 1.0 + t * z;
     return t + a * (s + t * v);
@@ -3129,16 +3128,16 @@ static long double KernelTanl(long double x, long double y, int iy) {
  */
 static constexpr double TrigLongPio4 = 0.78539816339744830962;
 
-static long double SinlMsun(long double x) {
+static X87LongDouble SinlMsun(X87LongDouble x) {
     const int exponent = ExtendedExponent(x);
     if (exponent == 0) return x;
     if (exponent == 0x7fff) return GuestCpu::GeneratedNan((x - x) / (x - x), x);
-    const long double magnitude = std::fabs(x);
+    const X87LongDouble magnitude = X87Math::fabs(x);
     if (magnitude < TrigLongPio4) {
-        const long double result = KernelSinl(magnitude, 0, 0);
-        return std::signbit(x) ? -result : result;
+        const X87LongDouble result = KernelSinl(magnitude, 0, 0);
+        return X87Math::signbit(x) ? -result : result;
     }
-    long double y[2];
+    X87LongDouble y[2];
     const int quadrant = RemPio2l(x, y) & 3;
     if (quadrant == 0) return KernelSinl(y[0], y[1], 1);
     if (quadrant == 1) return KernelCosl(y[0], y[1]);
@@ -3146,13 +3145,13 @@ static long double SinlMsun(long double x) {
     return -KernelCosl(y[0], y[1]);
 }
 
-static long double CoslMsun(long double x) {
+static X87LongDouble CoslMsun(X87LongDouble x) {
     const int exponent = ExtendedExponent(x);
     if (exponent == 0) return 1.0;
     if (exponent == 0x7fff) return GuestCpu::GeneratedNan((x - x) / (x - x), x);
-    const long double magnitude = std::fabs(x);
+    const X87LongDouble magnitude = X87Math::fabs(x);
     if (magnitude < TrigLongPio4) return KernelCosl(magnitude, 0);
-    long double y[2];
+    X87LongDouble y[2];
     const int quadrant = RemPio2l(x, y) & 3;
     if (quadrant == 0) return KernelCosl(y[0], y[1]);
     if (quadrant == 1) return -KernelSinl(y[0], y[1], 1);
@@ -3160,16 +3159,16 @@ static long double CoslMsun(long double x) {
     return KernelSinl(y[0], y[1], 1);
 }
 
-static long double TanlMsun(long double x) {
+static X87LongDouble TanlMsun(X87LongDouble x) {
     const int exponent = ExtendedExponent(x);
     if (exponent == 0) return x;
     if (exponent == 0x7fff) return GuestCpu::GeneratedNan((x - x) / (x - x), x);
-    const long double magnitude = std::fabs(x);
+    const X87LongDouble magnitude = X87Math::fabs(x);
     if (magnitude < TrigLongPio4) {
-        const long double result = KernelTanl(magnitude, 0, 0);
-        return std::signbit(x) ? -result : result;
+        const X87LongDouble result = KernelTanl(magnitude, 0, 0);
+        return X87Math::signbit(x) ? -result : result;
     }
-    long double y[2];
+    X87LongDouble y[2];
     const int quadrant = RemPio2l(x, y);
     return KernelTanl(y[0], y[1], quadrant & 1);
 }
@@ -3232,7 +3231,7 @@ static float LgammaSinPiFloat(float x) {
     constexpr float pi = 0x1.921fb6p+1f;
     if (x > -0.25f) return TrigfKernelSin(pi * x);
     const float half = -0.5f * x;
-    const float y = 2.0f * (half - std::floor(half));
+    const float y = 2.0f * (half - X87Math::floor(half));
     switch (static_cast<int>(y * 4.0f)) {
         case 0: return -TrigfKernelSin(pi * y);
         case 1:
@@ -3248,7 +3247,7 @@ static float LgammaSinPiFloat(float x) {
 static float LgammaPolynomial(float x, std::span<const float> coefficients) {
     float result = coefficients.back();
     for (std::size_t i = coefficients.size() - 1; i > 0; --i) {
-        result = std::fma(result, x, coefficients[i - 1]);
+        result = X87Math::fma(result, x, coefficients[i - 1]);
     }
     return result;
 }
@@ -3302,20 +3301,20 @@ static float LgammaMsunFloat(float x, int& sign) {
     const auto ix = bits & 0x7fffffff;
     sign = 1;
     if (ix >= 0x7f800000) return x * x;
-    if (ix == 0 || (bits < 0 && ix >= 0x3f800000 && std::floor(x) == x)) {
+    if (ix == 0 || (bits < 0 && ix >= 0x3f800000 && X87Math::floor(x) == x)) {
         errno = ERANGE;
         static const volatile float zero = 0.0f;
         return one / zero;
     }
     if (ix < 0x35000000) {
         if (bits < 0) sign = -1;
-        return -LogfMsun(std::fabs(x), true);
+        return -LogfMsun(X87Math::fabs(x), true);
     }
     float adjustment = 0.0f;
     if (bits < 0) {
         const float sine = LgammaSinPiFloat(x);
         if (sine < 0.0f) sign = -1;
-        adjustment = LogfMsun(pi / std::fabs(sine * x), true);
+        adjustment = LogfMsun(pi / X87Math::fabs(sine * x), true);
         x = -x;
     }
     float r;
@@ -3351,23 +3350,23 @@ static float LgammaMsunFloat(float x, int& sign) {
         }
         if (i == 0) {
             const float z = y * y;
-            const float p = std::fma(y, LgammaPolynomial(z, even), z * LgammaPolynomial(z, odd));
-            r += std::fma(-half, y, p);
+            const float p = X87Math::fma(y, LgammaPolynomial(z, even), z * LgammaPolynomial(z, odd));
+            r += X87Math::fma(-half, y, p);
         } else if (i == 1) {
             const float z = y * y;
             const float w = z * y;
-            const float p = std::fma(y, LgammaPolynomial(w, tertiary), LgammaPolynomial(w, secondary));
-            const float tail = std::fma(-w, p, tt);
-            r += tf + std::fma(z, LgammaPolynomial(w, primary), -tail);
+            const float p = X87Math::fma(y, LgammaPolynomial(w, tertiary), LgammaPolynomial(w, secondary));
+            const float tail = X87Math::fma(-w, p, tt);
+            r += tf + X87Math::fma(z, LgammaPolynomial(w, primary), -tail);
         } else {
             const float numerator = y * LgammaPolynomial(y, smallNumerator);
-            r += std::fma(-half, y, numerator / LgammaPolynomial(y, smallDenominator));
+            r += X87Math::fma(-half, y, numerator / LgammaPolynomial(y, smallDenominator));
         }
     } else if (ix < 0x41000000) {
         const int i = static_cast<int>(x);
         const float y = x - i;
         const float numerator = y * LgammaPolynomial(y, recurrenceNumerator);
-        r = std::fma(half, y, numerator / LgammaPolynomial(y, recurrenceDenominator));
+        r = X87Math::fma(half, y, numerator / LgammaPolynomial(y, recurrenceDenominator));
         float z = one;
         switch (i) {
             case 7: z *= (y + 6); [[fallthrough]];
@@ -3383,8 +3382,8 @@ static float LgammaMsunFloat(float x, int& sign) {
         const float t = LogfMsun(x, true);
         const float z = one / x;
         const float y = z * z;
-        const float w = std::fma(z, LgammaPolynomial(y, stirling), w0);
-        r = std::fma(x - half, t - one, w);
+        const float w = X87Math::fma(z, LgammaPolynomial(y, stirling), w0);
+        r = X87Math::fma(x - half, t - one, w);
     } else {
         r = x * (LogfMsun(x, true) - one);
     }
@@ -3464,14 +3463,14 @@ static double LgammaMsun(double x) {
     if (ix >= 0x7ff00000) return x * x;
     if (ix < 0x3c700000) {
         if ((ix | lx) == 0) return one / vzero;
-        return -log_nid_postfix(std::fabs(x));
+        return -log_nid_postfix(X87Math::fabs(x));
     }
     double nadj = 0.0;
     if (hx < 0) {
         if (ix >= 0x43300000) return one / vzero;
         const double t = LgammaSinPi(x);
         if (t == 0.0) return one / vzero;
-        nadj = log_nid_postfix(pi / std::fabs(t * x));
+        nadj = log_nid_postfix(pi / X87Math::fabs(t * x));
         x = -x;
     }
     double r;
@@ -3726,14 +3725,14 @@ double APS5_VABI sinh_nid_postfix(double x) {
     const double h = jx < 0 ? -0.5 : 0.5;
     if (ix < 0x40360000) {
         if (ix < 0x3e300000 && shuge + x > one) return x;
-        const double t = Expm1(std::fabs(x));
+        const double t = Expm1(X87Math::fabs(x));
         if (ix < 0x3ff00000) return h * (2.0 * t - t * t / (t + one));
         return h * (t + t / (t + one));
     }
-    if (ix < 0x40862e42) return h * exp_nid_postfix(std::fabs(x));
+    if (ix < 0x40862e42) return h * exp_nid_postfix(X87Math::fabs(x));
     const std::uint32_t lx = static_cast<std::uint32_t>(std::bit_cast<std::uint64_t>(x));
     if (ix < 0x408633ce || (ix == 0x408633ce && lx <= 0x8fb9f87du)) {
-        const double w = exp_nid_postfix(0.5 * std::fabs(x));
+        const double w = exp_nid_postfix(0.5 * X87Math::fabs(x));
         const double t = h * w;
         return t * w;
     }
@@ -3755,7 +3754,7 @@ double APS5_VABI cosh_nid_postfix(double x) {
     static volatile double huge = 1.0e+300;
     const std::uint32_t ix = static_cast<std::uint32_t>(std::bit_cast<std::uint64_t>(x) >> 32) & 0x7fffffffu;
     if (ix >= 0x7ff00000u) return x * x;
-    const double absolute = std::fabs(x);
+    const double absolute = X87Math::fabs(x);
     if (ix < 0x3fd62e43u) {
         const double t = expm1_nid_postfix(absolute);
         const double w = 1.0 + t;
@@ -3777,13 +3776,13 @@ double APS5_VABI cosh_nid_postfix(double x) {
         (void)overflow;
         result = std::numeric_limits<double>::infinity();
     }
-    if (std::isinf(result)) errno = ERANGE;
+    if (X87Math::isinf(result)) errno = ERANGE;
     return result;
 }
 float APS5_VABI coshf_nid_postfix(float x) {
     const std::uint32_t magnitude = std::bit_cast<std::uint32_t>(x) & 0x7fffffffu;
     if (magnitude >= 0x7f800000u) return x * x;
-    const float absolute = std::fabs(x);
+    const float absolute = X87Math::fabs(x);
     if (magnitude < 0x3eb17218u) {
         const float t = SinhfExpm1(absolute);
         const float w = 1.0f + t;
@@ -3808,8 +3807,8 @@ float APS5_VABI coshf_nid_postfix(float x) {
 float APS5_VABI sinhf_nid_postfix(float x) {
     const std::uint32_t magnitude = std::bit_cast<std::uint32_t>(x) & 0x7fffffffu;
     if (magnitude >= 0x7f800000u) return x + x;
-    const float half = std::signbit(x) ? -0.5f : 0.5f;
-    const float absolute = std::fabs(x);
+    const float half = X87Math::signbit(x) ? -0.5f : 0.5f;
+    const float absolute = X87Math::fabs(x);
     if (magnitude < 0x41100000u) {
         if (magnitude < 0x39800000u && 1.0e37f + x > 1.0f) return x;
         const float t = SinhfExpm1(absolute);
@@ -3846,13 +3845,13 @@ double APS5_VABI asinh_nid_postfix(double x) {
     if (ix < 0x3e300000 && huge + x > one) return x;
     double w;
     if (ix > 0x41b00000) {
-        w = log_nid_postfix(std::fabs(x)) + ln2;
+        w = log_nid_postfix(X87Math::fabs(x)) + ln2;
     } else if (ix > 0x40000000) {
-        const double t = std::fabs(x);
-        w = log_nid_postfix(2.0 * t + one / (std::sqrt(x * x + one) + t));
+        const double t = X87Math::fabs(x);
+        w = log_nid_postfix(2.0 * t + one / (X87Math::sqrt(x * x + one) + t));
     } else {
         const double t = x * x;
-        w = log1p_nid_postfix(std::fabs(x) + t / (one + std::sqrt(one + t)));
+        w = log1p_nid_postfix(X87Math::fabs(x) + t / (one + X87Math::sqrt(one + t)));
     }
     return hx > 0 ? w : -w;
 }
@@ -3865,17 +3864,17 @@ float APS5_VABI asinhf_nid_postfix(float x) {
         volatile float huge = 1.0e30f;
         if (huge + x > 1.0f) return x;
     }
-    const float absolute = std::fabs(x);
+    const float absolute = X87Math::fabs(x);
     float result;
     if (magnitude > 0x4d800000u) {
         result = logf_nid_postfix(absolute) + ln2;
     } else if (magnitude > 0x40000000u) {
-        result = logf_nid_postfix(2.0f * absolute + 1.0f / (std::sqrt(x * x + 1.0f) + absolute));
+        result = logf_nid_postfix(2.0f * absolute + 1.0f / (X87Math::sqrt(x * x + 1.0f) + absolute));
     } else {
         const float square = x * x;
-        result = AtanhfLog1p(absolute + square / (1.0f + std::sqrt(1.0f + square)));
+        result = AtanhfLog1p(absolute + square / (1.0f + X87Math::sqrt(1.0f + square)));
     }
-    return std::copysign(result, x);
+    return X87Math::copysign(result, x);
 }
 /*
  * ====================================================
@@ -3896,7 +3895,7 @@ double APS5_VABI acosh_nid_postfix(double x) {
     const std::int32_t hx = static_cast<std::int32_t>(bits >> 32);
     const std::uint32_t lx = static_cast<std::uint32_t>(bits);
     if (hx < 0x3ff00000) {
-        if (!std::isnan(x) || std::signbit(x)) _Feraise_nid_postfix(0x01);
+        if (!X87Math::isnan(x) || X87Math::signbit(x)) _Feraise_nid_postfix(0x01);
         return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (hx >= 0x41b00000) {
@@ -3906,10 +3905,10 @@ double APS5_VABI acosh_nid_postfix(double x) {
     if (((hx - 0x3ff00000) | lx) == 0) return 0.0;
     if (hx > 0x40000000) {
         const double t = x * x;
-        return log_nid_postfix(2.0 * x - one / (x + std::sqrt(t - one)));
+        return log_nid_postfix(2.0 * x - one / (x + X87Math::sqrt(t - one)));
     }
     const double t = x - one;
-    return log1p_nid_postfix(t + std::sqrt(2.0 * t + t * t));
+    return log1p_nid_postfix(t + X87Math::sqrt(2.0 * t + t * t));
 }
 float APS5_VABI acoshf_nid_postfix(float x) {
     constexpr float ln2 = 6.9314718246e-01f;
@@ -3925,10 +3924,10 @@ float APS5_VABI acoshf_nid_postfix(float x) {
     if (magnitude >= 0x4d800000u) return logf_nid_postfix(x) + ln2;
     if (magnitude > 0x40000000u) {
         const float square = x * x;
-        return logf_nid_postfix(2.0f * x + (-1.0f / (x + std::sqrt(square - 1.0f))));
+        return logf_nid_postfix(2.0f * x + (-1.0f / (x + X87Math::sqrt(square - 1.0f))));
     }
     const float t = x - 1.0f;
-    return AtanhfLog1p(t + std::sqrt(2.0f * t + t * t));
+    return AtanhfLog1p(t + X87Math::sqrt(2.0f * t + t * t));
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/e_atanh.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/e_atanh.c */
 /*
@@ -3976,7 +3975,7 @@ double APS5_VABI atanh_nid_postfix(double x) {
 float APS5_VABI atanhf_nid_postfix(float x) {
     const std::uint32_t magnitude = std::bit_cast<std::uint32_t>(x) & 0x7fffffffu;
     if (magnitude > 0x3f800000u) {
-        std::feraiseexcept(FE_INVALID);
+        X87Math::feraiseexcept(FE_INVALID);
         errno = EDOM;
         return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
@@ -3985,11 +3984,11 @@ float APS5_VABI atanhf_nid_postfix(float x) {
         return x / 0.0f;
     }
     if (magnitude < 0x31800000u && 1.0e30f + x > 0.0f) return x;
-    const float absolute = std::fabs(x);
+    const float absolute = X87Math::fabs(x);
     const float twice = absolute + absolute;
     const float t = magnitude < 0x3f000000u ? 0.5f * AtanhfLog1p(twice + twice * absolute / (1.0f - absolute))
                                             : 0.5f * AtanhfLog1p(twice / (1.0f - absolute));
-    return std::signbit(x) ? -t : t;
+    return X87Math::signbit(x) ? -t : t;
 }
 
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_sincos.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_sincos.c */
@@ -4066,7 +4065,7 @@ float APS5_VABI atanf_nid_postfix(float x) {
             return x;
         }
     } else {
-        x = std::fabs(x);
+        x = X87Math::fabs(x);
         if (ix < 0x3f300000) {
             id = 0;
             x = (2.0f * x - 1.0f) / (2.0f + x);
@@ -4148,7 +4147,7 @@ float APS5_VABI atan2f_nid_postfix(float y, float x) {
     } else if (k < -26 && hx < 0) {
         z = 0.0f;
     } else {
-        z = atanf_nid_postfix(std::fabs(y / x));
+        z = atanf_nid_postfix(X87Math::fabs(y / x));
     }
     switch (m) {
         case 0: return z;
@@ -4217,7 +4216,7 @@ double APS5_VABI atan2_nid_postfix(double y, double x) {
     } else if (hx < 0 && k < -60) {
         z = 0.0;
     } else {
-        z = atan_nid_postfix(std::fabs(y / x));
+        z = atan_nid_postfix(X87Math::fabs(y / x));
     }
     switch (m) {
         case 0: return z;
@@ -4250,7 +4249,7 @@ float APS5_VABI powf_nid_postfix(float x, float y) {
     if (iy == 0) return one;
     if (ix > 0x7f800000 || iy > 0x7f800000) {
         if ((ix > 0x7f800000 && (ix & 0x00400000) == 0) ||
-            (iy > 0x7f800000 && (iy & 0x00400000) == 0)) std::feraiseexcept(FE_INVALID);
+            (iy > 0x7f800000 && (iy & 0x00400000) == 0)) X87Math::feraiseexcept(FE_INVALID);
         return PowfFloat((ix > 0x7f800000 ? hx : hy) | 0x00400000);
     }
     yisint = 0;
@@ -4270,9 +4269,9 @@ float APS5_VABI powf_nid_postfix(float x, float y) {
     if (iy == 0x3f800000) return hy < 0 ? one / x : x;
     if (hy == 0x40000000) return x * x;
     if (hy == 0x3f000000) {
-        if (hx >= 0) return std::sqrt(x);
+        if (hx >= 0) return X87Math::sqrt(x);
     }
-    ax = std::fabs(x);
+    ax = X87Math::fabs(x);
     if (ix == 0x7f800000 || ix == 0 || ix == 0x3f800000) {
         z = ax;
         if (hy < 0) z = one / z;
@@ -4384,7 +4383,7 @@ float APS5_VABI powf_nid_postfix(float x, float y) {
     z = one - (r - z);
     j = PowfWord(z);
     j += static_cast<std::int32_t>(static_cast<std::uint32_t>(n) << 23);
-    if ((j >> 23) <= 0) z = std::scalbn(z, n);
+    if ((j >> 23) <= 0) z = X87Math::scalbn(z, n);
     else z = PowfFloat(j);
     return sn * z;
 }
@@ -4481,10 +4480,10 @@ double APS5_VABI pow_nid_postfix(double x, double y) {
             return x * x;
         }
         if (hy == 0x3fe00000 && hx >= 0) {
-            return std::sqrt(x);
+            return X87Math::sqrt(x);
         }
     }
-    double ax = std::fabs(x);
+    double ax = X87Math::fabs(x);
     if (lx == 0 && (ix == 0x7ff00000 || ix == 0 || ix == 0x3ff00000)) {
         double z = ax;
         if (hy < 0) z = 1.0 / z;
@@ -4606,7 +4605,7 @@ double APS5_VABI pow_nid_postfix(double x, double y) {
     j = static_cast<std::int32_t>(std::bit_cast<std::uint64_t>(z) >> 32);
     j += static_cast<std::int32_t>(static_cast<std::uint32_t>(n) << 20);
     if ((j >> 20) <= 0) {
-        z = std::scalbn(z, n);
+        z = X87Math::scalbn(z, n);
     } else {
         z = SetHighWord(z, static_cast<std::uint32_t>(j));
     }
@@ -4637,8 +4636,8 @@ double APS5_VABI __powidf2_nid_postfix(double base, int exponent) {
     return reciprocal ? 1.0 / result : result;
 }
 float APS5_VABI expf_nid_postfix(float x) {
-    const float result = std::exp(x);
-    if (std::isfinite(x) && (std::isinf(result) || result == 0.0f)) errno = ERANGE;
+    const float result = X87Math::exp(x);
+    if (X87Math::isfinite(x) && (X87Math::isinf(result) || result == 0.0f)) errno = ERANGE;
     return result;
 }
 static float LogfMsun(float x, bool fused) {
@@ -4677,12 +4676,12 @@ static float LogfMsun(float x, bool fused) {
     const float dk = static_cast<float>(k);
     if ((0x007fffff & (0x8000 + ix)) < 0xc000) {
         if (f == 0.0f) {
-            if (fused) return k == 0 ? 0.0f : std::fma(dk, ln2_hi, dk * ln2_lo);
+            if (fused) return k == 0 ? 0.0f : X87Math::fma(dk, ln2_hi, dk * ln2_lo);
             return k == 0 ? 0.0f : dk * ln2_hi + dk * ln2_lo;
         }
         if (fused) {
-            const float R = f * f * (std::fma(-1.0f / 3.0f, f, 0.5f));
-            return k == 0 ? f - R : std::fma(dk, ln2_hi, -(std::fma(dk, -ln2_lo, R) - f));
+            const float R = f * f * (X87Math::fma(-1.0f / 3.0f, f, 0.5f));
+            return k == 0 ? f - R : X87Math::fma(dk, ln2_hi, -(X87Math::fma(dk, -ln2_lo, R) - f));
         }
         const float R = f * f * (0.5f - static_cast<float>(0.33333333333333333) * f);
         return k == 0 ? f - R : dk * ln2_hi - ((R - dk * ln2_lo) - f);
@@ -4692,23 +4691,23 @@ static float LogfMsun(float x, bool fused) {
     i = ix - (0x6147a << 3);
     const float w = z * z;
     const std::int32_t j = (0x6b851 << 3) - ix;
-    const float t1 = w * (fused ? std::fma(w, Lg4, Lg2) : Lg2 + w * Lg4);
-    const float t2 = z * (fused ? std::fma(w, Lg3, Lg1) : Lg1 + w * Lg3);
+    const float t1 = w * (fused ? X87Math::fma(w, Lg4, Lg2) : Lg2 + w * Lg4);
+    const float t2 = z * (fused ? X87Math::fma(w, Lg3, Lg1) : Lg1 + w * Lg3);
     i |= j;
     const float R = t2 + t1;
     if (i > 0) {
         const float hfsq = 0.5f * f * f;
         if (fused) {
-            if (k == 0) return f - std::fma(-s, hfsq + R, hfsq);
-            const float correction = hfsq - std::fma(s, hfsq + R, dk * ln2_lo);
-            return std::fma(dk, ln2_hi, -(correction - f));
+            if (k == 0) return f - X87Math::fma(-s, hfsq + R, hfsq);
+            const float correction = hfsq - X87Math::fma(s, hfsq + R, dk * ln2_lo);
+            return X87Math::fma(dk, ln2_hi, -(correction - f));
         }
         return k == 0 ? f - (hfsq - s * (hfsq + R)) : dk * ln2_hi - ((hfsq - (s * (hfsq + R) + dk * ln2_lo)) - f);
     }
     if (fused) {
-        if (k == 0) return std::fma(-s, f - R, f);
-        const float correction = std::fma(s, f - R, dk * -ln2_lo);
-        return std::fma(dk, ln2_hi, -(correction - f));
+        if (k == 0) return X87Math::fma(-s, f - R, f);
+        const float correction = X87Math::fma(s, f - R, dk * -ln2_lo);
+        return X87Math::fma(dk, ln2_hi, -(correction - f));
     }
     return k == 0 ? f - s * (f - R) : dk * ln2_hi - ((s * (f - R) - dk * ln2_lo) - f);
 }
@@ -4901,12 +4900,12 @@ static constexpr double ExplA3 = 1.6666666666666119e-1;
 static constexpr double ExplA4 = 4.1666666666665887e-2;
 static constexpr double ExplA5 = 8.3333354987869413e-3;
 static constexpr double ExplA6 = 1.3888891738560272e-3;
-static constexpr long double ExplOverflowThreshold = 11356.5234062941439488L;
-static constexpr long double ExplUnderflowThreshold = -11399.4985314888605581L;
-static constexpr long double ExplTwoPowerMinus10000 = 0x1p-10000L;
+static constexpr X87LongDouble ExplOverflowThreshold = 11356.5234062941439488_x87;
+static constexpr X87LongDouble ExplUnderflowThreshold = -11399.4985314888605581_x87;
+static constexpr X87LongDouble ExplTwoPowerMinus10000 = 0x1p-10000_x87;
 static constexpr std::uint64_t ExplUnitMantissa = 0x8000000000000000ull;
-static const volatile long double ExplHuge = 0x1p10000L;
-static const volatile long double ExplTiny = 0x1p-10000L;
+static const APS5_X87_VOLATILE X87LongDouble ExplHuge = 0x1p10000_x87;
+static const APS5_X87_VOLATILE X87LongDouble ExplTiny = 0x1p-10000_x87;
 static constexpr struct {
     double hi;
     double lo;
@@ -5042,27 +5041,27 @@ static constexpr struct {
 };
 
 struct ExplReduced {
-    long double hi;
-    long double lo;
+    X87LongDouble hi;
+    X87LongDouble lo;
     int k;
 };
 
-static long double ExplPowerOfTwo(int exponent) { return JoinExtended(ExplUnitMantissa, static_cast<std::uint16_t>(ExplBias + exponent)); }
+static X87LongDouble ExplPowerOfTwo(int exponent) { return JoinExtended(ExplUnitMantissa, static_cast<std::uint16_t>(ExplBias + exponent)); }
 
-static ExplReduced ExplKernel(long double x) {
-    const long double fn = x * ExplInvL + 0x1.8p63 - 0x1.8p63;
-    const long double r = x - fn * ExplL1 - fn * ExplL2;
+static ExplReduced ExplKernel(X87LongDouble x) {
+    const X87LongDouble fn = x * ExplInvL + 0x1.8p63 - 0x1.8p63;
+    const X87LongDouble r = x - fn * ExplL1 - fn * ExplL2;
     const int n = static_cast<int>(fn);
     const int n2 = static_cast<int>(static_cast<unsigned>(n) % ExplIntervals);
-    const long double r1 = x - fn * ExplL1;
-    const long double r2 = fn * -ExplL2;
-    const long double z = r * r;
-    const long double q = r2 + z * ExplA2 + z * r * (ExplA3 + r * ExplA4 + z * (ExplA5 + r * ExplA6));
-    const long double t = static_cast<long double>(ExplTable[n2].lo) + ExplTable[n2].hi;
+    const X87LongDouble r1 = x - fn * ExplL1;
+    const X87LongDouble r2 = fn * -ExplL2;
+    const X87LongDouble z = r * r;
+    const X87LongDouble q = r2 + z * ExplA2 + z * r * (ExplA3 + r * ExplA4 + z * (ExplA5 + r * ExplA6));
+    const X87LongDouble t = static_cast<X87LongDouble>(ExplTable[n2].lo) + ExplTable[n2].hi;
     return {ExplTable[n2].hi, ExplTable[n2].lo + t * (q + r1), n >> ExplLog2Intervals};
 }
 
-static ExplReduced ExplHalfKernel(long double x) {
+static ExplReduced ExplHalfKernel(X87LongDouble x) {
     ExplReduced reduced = ExplKernel(x);
     const float scale = std::bit_cast<float>(static_cast<std::uint32_t>(0x3f800000 + ((reduced.k - 1) * 0x800000)));
     reduced.hi *= scale;
@@ -5070,12 +5069,12 @@ static ExplReduced ExplHalfKernel(long double x) {
     return reduced;
 }
 
-static long double ExplHalf(long double x) {
+static X87LongDouble ExplHalf(X87LongDouble x) {
     const ExplReduced reduced = ExplKernel(x);
     return (reduced.lo + reduced.hi) * 2 * ExplPowerOfTwo(reduced.k - 2);
 }
 
-static long double ExplMsun(long double x) {
+static X87LongDouble ExplMsun(X87LongDouble x) {
     const std::uint16_t signExponent = SplitExtended(x).signExponent;
     const int exponent = signExponent & 0x7fff;
     if (exponent >= ExplBias + 13) {
@@ -5086,15 +5085,15 @@ static long double ExplMsun(long double x) {
         return 1 + x;
     }
     const ExplReduced reduced = ExplKernel(x);
-    const long double t = reduced.hi + reduced.lo;
+    const X87LongDouble t = reduced.hi + reduced.lo;
     if (reduced.k >= -16381) {
-        if (reduced.k == 16384) return t * 2 * 0x1p16383L;
+        if (reduced.k == 16384) return t * 2 * 0x1p16383_x87;
         return t * ExplPowerOfTwo(reduced.k);
     }
     return t * ExplPowerOfTwo(reduced.k + 10000) * ExplTwoPowerMinus10000;
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/e_sinhl.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/e_sinhl.c */
-static constexpr long double SinhlS3 = 1.66666666666666666658e-1L;
+static constexpr X87LongDouble SinhlS3 = 1.66666666666666666658e-1_x87;
 static constexpr double SinhlS5 = 8.3333333333333332e-3;
 static constexpr double SinhlS7 = 1.9841269841270074e-4;
 static constexpr double SinhlS9 = 2.7557319223873889e-6;
@@ -5103,15 +5102,15 @@ static constexpr double SinhlS13 = 1.6059042748655297e-10;
 static constexpr double SinhlS15 = 7.6470006914396920e-13;
 static constexpr double SinhlS17 = 2.8346142308424267e-15;
 static constexpr float HyperbolicOverflowThreshold = 1.13572168e4F;
-static constexpr long double SinhlHuge = 0x1p16383L;
+static constexpr X87LongDouble SinhlHuge = 0x1p16383_x87;
 
-static long double SinhlSmall(long double x) {
-    const long double x2 = x * x;
-    const long double x4 = x2 * x2;
+static X87LongDouble SinhlSmall(X87LongDouble x) {
+    const X87LongDouble x2 = x * x;
+    const X87LongDouble x4 = x2 * x2;
     return ((SinhlS17 * x2 + SinhlS15) * x4 + (SinhlS13 * x2 + SinhlS11)) * (x2 * x * x4 * x4) + ((SinhlS9 * x2 + SinhlS7) * x2 + SinhlS5) * (x2 * x * x2) + SinhlS3 * (x2 * x) + x;
 }
 
-static long double SinhlMsun(long double x) {
+static X87LongDouble SinhlMsun(X87LongDouble x) {
     const std::int16_t signExponent = static_cast<std::int16_t>(SplitExtended(x).signExponent);
     const int exponent = signExponent & 0x7fff;
     if (exponent >= 0x7fff) return x + x;
@@ -5119,14 +5118,14 @@ static long double SinhlMsun(long double x) {
     if (exponent < 0x4005) {
         if (exponent < ExplBias - 32) return x;
         if (exponent < 0x3fff) return SinhlSmall(x);
-        const ExplReduced half = ExplHalfKernel(std::fabs(x));
+        const ExplReduced half = ExplHalfKernel(X87Math::fabs(x));
         return sign * (half.lo - 0.25 / (half.hi + half.lo) + half.hi);
     }
-    if (std::fabs(x) <= HyperbolicOverflowThreshold) return sign * ExplHalf(std::fabs(x));
+    if (X87Math::fabs(x) <= HyperbolicOverflowThreshold) return sign * ExplHalf(X87Math::fabs(x));
     return x * SinhlHuge;
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/e_coshl.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/e_coshl.c */
-static constexpr long double CoshlC4 = 4.16666666666666682297e-2L;
+static constexpr X87LongDouble CoshlC4 = 4.16666666666666682297e-2_x87;
 static constexpr double CoshlC2 = 0.5;
 static constexpr double CoshlC6 = 1.3888888888888616e-3;
 static constexpr double CoshlC8 = 2.4801587301767953e-5;
@@ -5135,13 +5134,13 @@ static constexpr double CoshlC12 = 2.0876768371393075e-9;
 static constexpr double CoshlC14 = 1.1469537039374480e-11;
 static constexpr double CoshlC16 = 4.8473490896852041e-14;
 
-static long double CoshlSmall(long double x) {
-    const long double x2 = x * x;
-    const long double x4 = x2 * x2;
+static X87LongDouble CoshlSmall(X87LongDouble x) {
+    const X87LongDouble x2 = x * x;
+    const X87LongDouble x4 = x2 * x2;
     return ((CoshlC16 * x2 + CoshlC14) * x4 + (CoshlC12 * x2 + CoshlC10)) * (x4 * x4 * x2) + ((CoshlC8 * x2 + CoshlC6) * x2 + CoshlC4) * x4 + CoshlC2 * x2 + 1;
 }
 
-static long double CoshlMsun(long double x) {
+static X87LongDouble CoshlMsun(X87LongDouble x) {
     const int exponent = SplitExtended(x).signExponent & 0x7fff;
     if (exponent >= 0x7fff) return x * x;
     if (exponent < 0x3fff) {
@@ -5149,16 +5148,16 @@ static long double CoshlMsun(long double x) {
         return CoshlSmall(x);
     }
     if (exponent < 0x4005) {
-        const ExplReduced half = ExplHalfKernel(std::fabs(x));
+        const ExplReduced half = ExplHalfKernel(X87Math::fabs(x));
         return half.lo + 0.25 / (half.hi + half.lo) + half.hi;
     }
-    if (std::fabs(x) <= HyperbolicOverflowThreshold) return ExplHalf(std::fabs(x));
+    if (X87Math::fabs(x) <= HyperbolicOverflowThreshold) return ExplHalf(X87Math::fabs(x));
     return ExplHuge * ExplHuge;
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_tanhl.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_tanhl.c */
 static const volatile double TanhlTiny = 1.0e-300;
 static constexpr double TanhlOne = 1.0;
-static constexpr long double TanhlT3 = -3.33333333333333333017e-1L;
+static constexpr X87LongDouble TanhlT3 = -3.33333333333333333017e-1_x87;
 static constexpr double TanhlT5 = 1.3333333333333314e-1;
 static constexpr double TanhlT7 = -5.3968253968210485e-2;
 static constexpr double TanhlT9 = 2.1869488531393817e-2;
@@ -5168,8 +5167,8 @@ static constexpr double TanhlT15 = -1.4555786415756001e-3;
 static constexpr double TanhlT17 = 5.8645267876296793e-4;
 static constexpr double TanhlT19 = -2.1121033571392224e-4;
 
-static long double TanhlDivide(long double a, long double b, long double c, long double d, long double e, long double f) {
-    long double w = a + c;
+static X87LongDouble TanhlDivide(X87LongDouble a, X87LongDouble b, X87LongDouble c, X87LongDouble d, X87LongDouble e, X87LongDouble f) {
+    X87LongDouble w = a + c;
     c = (a - w) + c;
     a = w;
     b = b + c;
@@ -5177,8 +5176,8 @@ static long double TanhlDivide(long double a, long double b, long double c, long
     f = (d - w) + f;
     d = w;
     e = e + f;
-    const long double inverse = 1 / (d + e);
-    long double r = (a + b) * inverse;
+    const X87LongDouble inverse = 1 / (d + e);
+    X87LongDouble r = (a + b) * inverse;
     const float rounded = static_cast<float>(r);
     r = rounded;
     const float high = static_cast<float>(d + e);
@@ -5187,20 +5186,20 @@ static long double TanhlDivide(long double a, long double b, long double c, long
     return r + (a - d * r + b - e * r) * inverse;
 }
 
-static long double TanhlSmall(long double x) {
-    const long double x2 = x * x;
-    const long double x4 = x2 * x2;
+static X87LongDouble TanhlSmall(X87LongDouble x) {
+    const X87LongDouble x2 = x * x;
+    const X87LongDouble x4 = x2 * x2;
     return ((TanhlT19 * x2 + TanhlT17) * x4 + (TanhlT15 * x2 + TanhlT13)) * (x2 * x * x2 * x4 * x4) + ((TanhlT11 * x2 + TanhlT9) * x4 + (TanhlT7 * x2 + TanhlT5)) * (x2 * x * x2) + TanhlT3 * (x2 * x) + x;
 }
 
-static long double TanhlMagnitude(long double x, int exponent) {
-    if (exponent >= 0x4004 && std::fabs(x) >= 40) return TanhlOne - TanhlTiny;
-    const ExplReduced half = ExplHalfKernel(2 * std::fabs(x));
-    if (exponent < 0x4001 && std::fabs(x) < 1.5) return TanhlDivide(half.hi, half.lo, -0.5, half.hi, half.lo, 0.5);
+static X87LongDouble TanhlMagnitude(X87LongDouble x, int exponent) {
+    if (exponent >= 0x4004 && X87Math::fabs(x) >= 40) return TanhlOne - TanhlTiny;
+    const ExplReduced half = ExplHalfKernel(2 * X87Math::fabs(x));
+    if (exponent < 0x4001 && X87Math::fabs(x) < 1.5) return TanhlDivide(half.hi, half.lo, -0.5, half.hi, half.lo, 0.5);
     return TanhlOne - TanhlOne / (half.lo + 0.5 + half.hi);
 }
 
-static long double TanhlMsun(long double x) {
+static X87LongDouble TanhlMsun(X87LongDouble x) {
     const std::int16_t signExponent = static_cast<std::int16_t>(SplitExtended(x).signExponent);
     const int exponent = signExponent & 0x7fff;
     if (exponent >= 0x7fff) return signExponent >= 0 ? TanhlOne / x + TanhlOne : TanhlOne / x - TanhlOne;
@@ -5221,116 +5220,116 @@ static long double TanhlMsun(long double x) {
  * is preserved.
  * ====================================================
  */
-static constexpr long double ErflPp[] = {
-    0x8375d410a6db446cp-66L, -0xa46c7d09ec3d0cecp-65L, -0x9b31e66325576f86p-68L,
-    -0x804ac72c9a0b97ddp-70L, -0x9f42bcbc3d5a601dp-75L, -0x9ec4ad6193470693p-79L,
+static constexpr X87LongDouble ErflPp[] = {
+    0x8375d410a6db446cp-66_x87, -0xa46c7d09ec3d0cecp-65_x87, -0x9b31e66325576f86p-68_x87,
+    -0x804ac72c9a0b97ddp-70_x87, -0x9f42bcbc3d5a601dp-75_x87, -0x9ec4ad6193470693p-79_x87,
 };
-static constexpr long double ErflQq[] = {
-    1.0L, 0xdb4b8eb713188d6bp-65L, 0xa5750835b2459bd1p-67L,
-    0x8b85d6bd6a90b51cp-70L, 0x87332f82cff4ff96p-74L, 0x83466cb6bf9dca00p-79L,
-    0xf5bf98c2f996bf63p-87L,
+static constexpr X87LongDouble ErflQq[] = {
+    1.0_x87, 0xdb4b8eb713188d6bp-65_x87, 0xa5750835b2459bd1p-67_x87,
+    0x8b85d6bd6a90b51cp-70_x87, 0x87332f82cff4ff96p-74_x87, 0x83466cb6bf9dca00p-79_x87,
+    0xf5bf98c2f996bf63p-87_x87,
 };
-static constexpr long double ErflPa[] = {
-    0xe8211158da02c692p-90L, 0xd488f89f36988618p-65L, -0xece74f8c63fa3942p-67L,
-    0xc8d31e020727c006p-67L, 0x985d5d5fafb0551fp-68L, -0xa5b6c4854d2f5452p-71L,
-    0x85c8d58fe3993a47p-71L, 0xddbfbc23677b35cfp-76L,
+static constexpr X87LongDouble ErflPa[] = {
+    0xe8211158da02c692p-90_x87, 0xd488f89f36988618p-65_x87, -0xece74f8c63fa3942p-67_x87,
+    0xc8d31e020727c006p-67_x87, 0x985d5d5fafb0551fp-68_x87, -0xa5b6c4854d2f5452p-71_x87,
+    0x85c8d58fe3993a47p-71_x87, 0xddbfbc23677b35cfp-76_x87,
 };
-static constexpr long double ErflQa[] = {
-    1.0L, 0xb8a977896f5eff3fp-64L, 0x9fcd662c3d4eac86p-64L,
-    0x9d0b618eac67ba07p-65L, 0x881a4293f6d6c92dp-66L, 0xbab144f07dea45bfp-68L,
-    0xa6c34ba438bdc900p-70L, 0x8fa866dc20717a91p-72L,
+static constexpr X87LongDouble ErflQa[] = {
+    1.0_x87, 0xb8a977896f5eff3fp-64_x87, 0x9fcd662c3d4eac86p-64_x87,
+    0x9d0b618eac67ba07p-65_x87, 0x881a4293f6d6c92dp-66_x87, 0xbab144f07dea45bfp-68_x87,
+    0xa6c34ba438bdc900p-70_x87, 0x8fa866dc20717a91p-72_x87,
 };
-static constexpr long double ErflRa[] = {
-    -0xa1a091e0fb4f335ap-70L, -0xc2b0d045ae37df6bp-64L, -0xf2cec3ee7da636c5p-60L,
-    -0x813cc205395adc7dp-56L, -0x8737c8b7b4062c2fp-54L, -0x8ffe5383c08d4943p-53L,
-    -0x983573e64d5015a9p-53L, -0x92a794e763a6d4dbp-54L, -0xd5ad1fae77c3d9a3p-57L,
-    -0x934c1a247807bb9cp-61L,
+static constexpr X87LongDouble ErflRa[] = {
+    -0xa1a091e0fb4f335ap-70_x87, -0xc2b0d045ae37df6bp-64_x87, -0xf2cec3ee7da636c5p-60_x87,
+    -0x813cc205395adc7dp-56_x87, -0x8737c8b7b4062c2fp-54_x87, -0x8ffe5383c08d4943p-53_x87,
+    -0x983573e64d5015a9p-53_x87, -0x92a794e763a6d4dbp-54_x87, -0xd5ad1fae77c3d9a3p-57_x87,
+    -0x934c1a247807bb9cp-61_x87,
 };
-static constexpr long double ErflSa[] = {
-    1.0L, 0xd342f90012bb1189p-59L, 0x839be13d9d5da883p-55L,
-    0x9f8cba6d1ae1b24bp-53L, 0xcaa83f403713e33ep-52L, 0x8796aff2f3c47968p-51L,
-    0xb6ef97f9c753157bp-52L, 0xe02aee5f83773d1cp-54L, 0xc82b83855b88e07ep-57L,
-    0x92f030aefadf28adp-62L,
+static constexpr X87LongDouble ErflSa[] = {
+    1.0_x87, 0xd342f90012bb1189p-59_x87, 0x839be13d9d5da883p-55_x87,
+    0x9f8cba6d1ae1b24bp-53_x87, 0xcaa83f403713e33ep-52_x87, 0x8796aff2f3c47968p-51_x87,
+    0xb6ef97f9c753157bp-52_x87, 0xe02aee5f83773d1cp-54_x87, 0xc82b83855b88e07ep-57_x87,
+    0x92f030aefadf28adp-62_x87,
 };
-static constexpr long double ErflRb[] = {
-    -0xa1a091cf43abcd26p-70L, -0xd19d2df1cbb8da0ap-64L, -0x9a4dd1383e5daf5bp-59L,
-    -0xbff0ae9fc0751de6p-56L, -0xdde08465310b472bp-54L, -0xe796e1d38c8c70a9p-53L,
-    -0xbaf655a76e0ab3b5p-53L, -0x95d21e3e75503c21p-55L,
+static constexpr X87LongDouble ErflRb[] = {
+    -0xa1a091cf43abcd26p-70_x87, -0xd19d2df1cbb8da0ap-64_x87, -0x9a4dd1383e5daf5bp-59_x87,
+    -0xbff0ae9fc0751de6p-56_x87, -0xdde08465310b472bp-54_x87, -0xe796e1d38c8c70a9p-53_x87,
+    -0xbaf655a76e0ab3b5p-53_x87, -0x95d21e3e75503c21p-55_x87,
 };
-static constexpr long double ErflSb[] = {
-    1.0L, 0x814487ed823c8cbdp-58L, 0xbe4bfbb1301304bep-55L,
-    0x809c4ade46b927c7p-52L, 0xa55284359f3395a8p-51L, 0xbcfa72da9b820874p-51L,
-    0x9d09a35988934631p-52L, 0xd675bbe542c159fap-56L,
+static constexpr X87LongDouble ErflSb[] = {
+    1.0_x87, 0x814487ed823c8cbdp-58_x87, 0xbe4bfbb1301304bep-55_x87,
+    0x809c4ade46b927c7p-52_x87, 0xa55284359f3395a8p-51_x87, 0xbcfa72da9b820874p-51_x87,
+    0x9d09a35988934631p-52_x87, 0xd675bbe542c159fap-56_x87,
 };
-static constexpr long double ErflRc[] = {
-    -0xa1a091cf437a17adp-70L, -0xbe79c5a978122b00p-64L, -0xdb26f9bbe31a2794p-60L,
-    -0xb5f69a38f5747ac8p-57L, -0xd79676d970d0a21ap-56L, -0xfe528153c45ec97cp-57L,
+static constexpr X87LongDouble ErflRc[] = {
+    -0xa1a091cf437a17adp-70_x87, -0xbe79c5a978122b00p-64_x87, -0xdb26f9bbe31a2794p-60_x87,
+    -0xb5f69a38f5747ac8p-57_x87, -0xd79676d970d0a21ap-56_x87, -0xfe528153c45ec97cp-57_x87,
 };
-static constexpr long double ErflSc[] = {
-    1.0L, 0xc5e8cd46d5604a96p-59L, 0xc5f0f5a5484520ebp-56L,
-    0x964e3c7b34db9170p-54L, 0x99be1b89faa0596ap-54L, 0xf80dfcbf37ffc5eap-57L,
+static constexpr X87LongDouble ErflSc[] = {
+    1.0_x87, 0xc5e8cd46d5604a96p-59_x87, 0xc5f0f5a5484520ebp-56_x87,
+    0x964e3c7b34db9170p-54_x87, 0x99be1b89faa0596ap-54_x87, 0xf80dfcbf37ffc5eap-57_x87,
 };
-static constexpr long double ErflEfx = 0x8375d410a6db446cp-66L;
-static constexpr long double ErflEfx8 = 0x8375d410a6db446cp-63L;
-static constexpr long double ErflErx = 0xd7bb3d0000000000p-64L;
+static constexpr X87LongDouble ErflEfx = 0x8375d410a6db446cp-66_x87;
+static constexpr X87LongDouble ErflEfx8 = 0x8375d410a6db446cp-63_x87;
+static constexpr X87LongDouble ErflErx = 0xd7bb3d0000000000p-64_x87;
 
-static long double ErflPolynomial(std::span<const long double> coefficients, long double z) {
-    long double result = coefficients.back();
+static X87LongDouble ErflPolynomial(std::span<const X87LongDouble> coefficients, X87LongDouble z) {
+    X87LongDouble result = coefficients.back();
     for (std::size_t index = coefficients.size() - 1; index-- > 0;) result = coefficients[index] + z * result;
     return result;
 }
 
-static long double ErflSmallRatio(long double z) { return ErflPolynomial(ErflPp, z) / ErflPolynomial(ErflQq, z); }
+static X87LongDouble ErflSmallRatio(X87LongDouble z) { return ErflPolynomial(ErflPp, z) / ErflPolynomial(ErflQq, z); }
 
-static long double ErflNearOneRatio(long double s) { return ErflPolynomial(ErflPa, s) / ErflPolynomial(ErflQa, s); }
+static X87LongDouble ErflNearOneRatio(X87LongDouble s) { return ErflPolynomial(ErflPa, s) / ErflPolynomial(ErflQa, s); }
 
-static long double ErflTail(long double ax) {
-    const long double s = 1 / (ax * ax);
-    long double ratio;
+static X87LongDouble ErflTail(X87LongDouble ax) {
+    const X87LongDouble s = 1 / (ax * ax);
+    X87LongDouble ratio;
     if (ax < 2.85715) ratio = ErflPolynomial(ErflRa, s) / ErflPolynomial(ErflSa, s);
     else if (ax < 7) ratio = ErflPolynomial(ErflRb, s) / ErflPolynomial(ErflSb, s);
     else ratio = ErflPolynomial(ErflRc, s) / ErflPolynomial(ErflSc, s);
-    const long double z = static_cast<float>(ax);
+    const X87LongDouble z = static_cast<float>(ax);
     return ExplMsun(-z * z - 0.5625) * ExplMsun((z - ax) * (z + ax) + ratio);
 }
 
-static long double ErflMsun(long double x) {
+static X87LongDouble ErflMsun(X87LongDouble x) {
     const std::uint16_t signExponent = SplitExtended(x).signExponent;
     if ((signExponent & 0x7fff) == 0x7fff) return (1 - ((signExponent >> 15) << 1)) + 1 / x;
-    const long double ax = std::fabs(x);
+    const X87LongDouble ax = X87Math::fabs(x);
     if (ax < 0.84375) {
-        if (ax >= 0x1p-34L) return x + x * ErflSmallRatio(x * x);
-        if (ax < 0x1p-16373L) return (8 * x + ErflEfx8 * x) / 8;
+        if (ax >= 0x1p-34_x87) return x + x * ErflSmallRatio(x * x);
+        if (ax < 0x1p-16373_x87) return (8 * x + ErflEfx8 * x) / 8;
         return x + ErflEfx * x;
     }
     if (ax < 1.25) {
-        const long double ratio = ErflNearOneRatio(ax - 1);
+        const X87LongDouble ratio = ErflNearOneRatio(ax - 1);
         return x >= 0 ? ErflErx + ratio : -ErflErx - ratio;
     }
     if (ax >= 7) return x >= 0 ? 1 - ExplTiny : ExplTiny - 1;
-    const long double r = ErflTail(ax);
+    const X87LongDouble r = ErflTail(ax);
     return x >= 0 ? 1 - r / ax : r / ax - 1;
 }
 
-static long double ErfclSmall(long double x, long double ax) {
-    if (ax < 0x1p-34L) return 1 - x;
-    const long double y = ErflSmallRatio(x * x);
-    if (ax < 0.25L) return 1 - (x + x * y);
+static X87LongDouble ErfclSmall(X87LongDouble x, X87LongDouble ax) {
+    if (ax < 0x1p-34_x87) return 1 - x;
+    const X87LongDouble y = ErflSmallRatio(x * x);
+    if (ax < 0.25_x87) return 1 - (x + x * y);
     return 0.5 - (x * y + (x - 0.5));
 }
 
-static long double ErfclMsun(long double x) {
+static X87LongDouble ErfclMsun(X87LongDouble x) {
     const std::uint16_t signExponent = SplitExtended(x).signExponent;
     if ((signExponent & 0x7fff) == 0x7fff) return ((signExponent >> 15) << 1) + 1 / x;
-    const long double ax = std::fabs(x);
-    if (ax < 0.84375L) return ErfclSmall(x, ax);
-    if (ax < 1.25L) {
-        const long double ratio = ErflNearOneRatio(ax - 1);
+    const X87LongDouble ax = X87Math::fabs(x);
+    if (ax < 0.84375_x87) return ErfclSmall(x, ax);
+    if (ax < 1.25_x87) {
+        const X87LongDouble ratio = ErflNearOneRatio(ax - 1);
         return x >= 0 ? (1 - ErflErx) - ratio : 1 + (ErflErx + ratio);
     }
     if (ax >= 108) return x > 0 ? ExplTiny * ExplTiny : 2 - ExplTiny;
     if (x < -7) return 2 - ExplTiny;
-    const long double r = ErflTail(ax);
+    const X87LongDouble r = ErflTail(ax);
     return x > 0 ? r / ax : 2 - r / ax;
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/e_fmod.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/e_fmod.c */
@@ -5358,7 +5357,7 @@ double APS5_VABI fmod_nid_postfix(double x, double y) {
         return (x * y) / (x * y);
     }
     const int saved_errno = errno;
-    const double result = std::fmod(x, y);
+    const double result = X87Math::fmod(x, y);
     errno = saved_errno;
     return result;
 }
@@ -5412,29 +5411,23 @@ float APS5_VABI cbrtf_nid_postfix(float x) {
     return static_cast<float>(T);
 }
 #if defined(__aarch64__)
-static long double PartialRemainder(long double x, long double y, std::uint16_t* status) {
-    const auto flags = GuestCpu::Fpsr();
+static X87LongDouble PartialRemainder(X87LongDouble x, X87LongDouble y, std::uint16_t* status) {
     int quotient = 0;
-    const double remainder = std::remquo(static_cast<double>(x), static_cast<double>(y), &quotient);
-    std::uint16_t raised = 0;
-    if (GuestCpu::Fpsr() & ~flags & GuestCpu::FpsrInvalid) raised |= 0x01;
-    if (std::fpclassify(x) == FP_SUBNORMAL || std::fpclassify(y) == FP_SUBNORMAL) raised |= 0x02;
-    GuestCpu::SetFpsr(flags);
-    if (raised != 0) GuestCpu::SetX87Status(static_cast<std::uint16_t>(GuestCpu::X87Status() | raised));
-    const unsigned low = std::isnan(remainder) ? 0u : static_cast<unsigned>(quotient < 0 ? -quotient : quotient);
+    const X87LongDouble remainder = X87Math::remquo(x, y, &quotient);
+    const unsigned low = static_cast<unsigned>(quotient < 0 ? -quotient : quotient);
     *status = static_cast<std::uint16_t>(((low >> 2) & 1) << 8 | ((low >> 1) & 1) << 14 | (low & 1) << 9);
     return remainder;
 }
 #else
-static long double PartialRemainder(long double x, long double y, std::uint16_t* status) {
-    long double remainder;
+static X87LongDouble PartialRemainder(X87LongDouble x, X87LongDouble y, std::uint16_t* status) {
+    X87LongDouble remainder;
     asm("1:\n\tfprem1\n\tfnstsw %%ax\n\ttestw $0x400, %%ax\n\tjnz 1b" : "=t"(remainder), "=a"(*status) : "0"(x), "u"(y));
     return remainder;
 }
 #endif
 
-static void SetRemainderDomainError(long double x, long double y) {
-    if (!std::isnan(x) && !std::isnan(y) && (y == 0 || std::isinf(x))) {
+static void SetRemainderDomainError(X87LongDouble x, X87LongDouble y) {
+    if (!X87Math::isnan(x) && !X87Math::isnan(y) && (y == 0 || X87Math::isinf(x))) {
         errno = EDOM;
     }
 }
@@ -5446,7 +5439,7 @@ static int RemquoQuotient(std::uint16_t status, bool negative) {
 
 float APS5_VABI remainderf_nid_postfix(float x, float y) {
     std::uint16_t status;
-    const long double remainder = PartialRemainder(x, y, &status);
+    const X87LongDouble remainder = PartialRemainder(x, y, &status);
     SetRemainderDomainError(x, y);
     return static_cast<float>(remainder);
 }
@@ -5509,7 +5502,7 @@ double APS5_VABI nextafter_nid_postfix(double x, double y) {
     return std::bit_cast<double>(next);
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_nextafterl.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_nextafterl.c */
-long double APS5_VABI nextafterl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI nextafterl_nid_postfix(X87LongDouble x, X87LongDouble y) {
     const ExtendedParts ux = SplitExtended(x);
     const ExtendedParts uy = SplitExtended(y);
     if (((ux.signExponent & 0x7fff) == 0x7fff && (ux.mantissa << 1) != 0) || ((uy.signExponent & 0x7fff) == 0x7fff && (uy.mantissa << 1) != 0)) {
@@ -5518,16 +5511,16 @@ long double APS5_VABI nextafterl_nid_postfix(long double x, long double y) { APS
     if (x == y) {
         return y;
     }
-    if (x == 0.0L) {
-        const volatile long double smallest = JoinExtended(1, static_cast<std::uint16_t>(uy.signExponent & 0x8000));
-        volatile long double product = smallest * smallest;
+    if (x == 0.0_x87) {
+        const APS5_X87_VOLATILE X87LongDouble smallest = JoinExtended(1, static_cast<std::uint16_t>(uy.signExponent & 0x8000));
+        APS5_X87_VOLATILE X87LongDouble product = smallest * smallest;
         return product == smallest ? product : smallest;
     }
     auto high = static_cast<std::uint32_t>(ux.mantissa >> 32);
     auto low = static_cast<std::uint32_t>(ux.mantissa);
     std::uint16_t exponent = ux.signExponent & 0x7fff;
     const std::uint32_t integer = high & 0x80000000u;
-    if ((x > 0.0L) != (x < y)) {
+    if ((x > 0.0_x87) != (x < y)) {
         if (low == 0) {
             if ((high & 0x7fffffffu) == 0) exponent = static_cast<std::uint16_t>((exponent - 1) & 0x7fff);
             high = (high - 1) | integer;
@@ -5545,18 +5538,18 @@ long double APS5_VABI nextafterl_nid_postfix(long double x, long double y) { APS
         return x + x;
     }
     if (exponent == 0) high &= 0x7fffffffu;
-    const long double next = JoinExtended(std::uint64_t{high} << 32 | low, static_cast<std::uint16_t>(exponent | (ux.signExponent & 0x8000)));
+    const X87LongDouble next = JoinExtended(std::uint64_t{high} << 32 | low, static_cast<std::uint16_t>(exponent | (ux.signExponent & 0x8000)));
     if (exponent == 0) {
-        volatile long double product = next * next;
+        APS5_X87_VOLATILE X87LongDouble product = next * next;
         if (product != next) _Feraise_nid_postfix(0x10);
     }
     return next;
 }
-long double APS5_VABI nexttowardl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI nexttowardl_nid_postfix(X87LongDouble x, X87LongDouble y) {
     return nextafterl_nid_postfix(x, y);
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_nexttoward.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_nexttoward.c */
-double APS5_VABI nexttoward_nid_postfix(double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+double APS5_VABI nexttoward_nid_postfix(double x, X87LongDouble y) {
     const std::uint64_t ux = std::bit_cast<std::uint64_t>(x);
     const ExtendedParts uy = SplitExtended(y);
     if ((ux & 0x7fffffffffffffffull) > 0x7ff0000000000000ull || ((uy.signExponent & 0x7fff) == 0x7fff && (uy.mantissa << 1) != 0)) {
@@ -5583,7 +5576,7 @@ double APS5_VABI nexttoward_nid_postfix(double x, long double y) { APS5_X87_LONG
     return std::bit_cast<double>(next);
 }
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_nexttowardf.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_nexttowardf.c */
-float APS5_VABI nexttowardf_nid_postfix(float x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+float APS5_VABI nexttowardf_nid_postfix(float x, X87LongDouble y) {
     const std::uint32_t ux = std::bit_cast<std::uint32_t>(x);
     const ExtendedParts uy = SplitExtended(y);
     if ((ux & 0x7fffffffu) > 0x7f800000u || ((uy.signExponent & 0x7fff) == 0x7fff && (uy.mantissa << 1) != 0)) {
@@ -5619,7 +5612,7 @@ int APS5_VABI __isnan_nid_postfix(double x) {
 int APS5_VABI __isinf_nid_postfix(double x) {
     return (std::bit_cast<std::uint64_t>(x) & 0x7fffffffffffffffull) == 0x7ff0000000000000ull ? 1 : 0;
 }
-int APS5_VABI __signbit_nid_postfix(double x) { return std::signbit(x) ? 0x8000 : 0; }
+int APS5_VABI __signbit_nid_postfix(double x) { return X87Math::signbit(x) ? 0x8000 : 0; }
 float APS5_VABI nanf_nid_postfix(const char* tagp) {
     (void)tagp;
     return std::bit_cast<float>(0x7fc00000u);
@@ -5683,10 +5676,10 @@ double APS5_VABI tanh_nid_postfix(double x) {
             return x;
         }
         if (ix >= 0x3ff00000) {
-            const double t = Expm1(2.0 * std::fabs(x));
+            const double t = Expm1(2.0 * X87Math::fabs(x));
             z = 1.0 - 2.0 / (t + 2.0);
         } else {
-            const double t = Expm1(-2.0 * std::fabs(x));
+            const double t = Expm1(-2.0 * X87Math::fabs(x));
             z = -t / (t + 2.0);
         }
     } else {
@@ -5708,10 +5701,10 @@ float APS5_VABI tanhf_nid_postfix(float x) {
         const volatile float biased = 1.0e30f + x;
         if (ix < 0x39800000 && biased > one) return x;
         if (ix >= 0x3f800000) {
-            t = Expm1f(two * std::fabs(x));
+            t = Expm1f(two * X87Math::fabs(x));
             z = one - two / (t + two);
         } else {
-            t = Expm1f(-two * std::fabs(x));
+            t = Expm1f(-two * X87Math::fabs(x));
             z = -t / (t + two);
         }
     } else {
@@ -5745,13 +5738,13 @@ float APS5_VABI tanhf_nid_postfix(float x) {
  * SUCH DAMAGE.
  */
 /* Adapted from FreeBSD release/11.4.0 lib/msun/ld80/invtrig.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/ld80/invtrig.c */
-constexpr long double AtanCoefficients[] = {
-    0xaaaaaaaaaaaaaa9fp-65L, -0xcccccccccccc62bcp-66L, 0x9249249248b81e3fp-66L, -0xe38e38e3316f3de5p-67L, 0xba2e8b8dc280726ap-67L,
-    -0x9d89d5b4c6847ec4p-67L, 0x8888461d3099c677p-67L, -0xf0e8ee0f5328dc29p-68L, 0xd73ea84d24bae54ap-68L, -0xc08fa381dcd9213ap-68L,
-    0xa54a26f4095f2a3ap-68L, -0xeea2d8d059ef3ad6p-69L, 0xcc82292ab894b051p-70L,
+constexpr X87LongDouble AtanCoefficients[] = {
+    0xaaaaaaaaaaaaaa9fp-65_x87, -0xcccccccccccc62bcp-66_x87, 0x9249249248b81e3fp-66_x87, -0xe38e38e3316f3de5p-67_x87, 0xba2e8b8dc280726ap-67_x87,
+    -0x9d89d5b4c6847ec4p-67_x87, 0x8888461d3099c677p-67_x87, -0xf0e8ee0f5328dc29p-68_x87, 0xd73ea84d24bae54ap-68_x87, -0xc08fa381dcd9213ap-68_x87,
+    0xa54a26f4095f2a3ap-68_x87, -0xeea2d8d059ef3ad6p-69_x87, 0xcc82292ab894b051p-70_x87,
 };
-constexpr long double AtanHigh[] = {0xed63382b0dda7b45p-65L, 0xc90fdaa22168c235p-64L, 0xfb985e940fb4d900p-64L, 0xc90fdaa22168c235p-63L};
-constexpr long double AtanLow[] = {0xdfc88bd978751a07p-130L, -0xece675d1fc8f8cbbp-130L, 0xf10f5e197793c283p-129L, -0xece675d1fc8f8cbbp-129L};
+constexpr X87LongDouble AtanHigh[] = {0xed63382b0dda7b45p-65_x87, 0xc90fdaa22168c235p-64_x87, 0xfb985e940fb4d900p-64_x87, 0xc90fdaa22168c235p-63_x87};
+constexpr X87LongDouble AtanLow[] = {0xdfc88bd978751a07p-130_x87, -0xece675d1fc8f8cbbp-130_x87, 0xf10f5e197793c283p-129_x87, -0xece675d1fc8f8cbbp-129_x87};
 /*
  * ====================================================
  * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
@@ -5763,7 +5756,7 @@ constexpr long double AtanLow[] = {0xdfc88bd978751a07p-130L, -0xece675d1fc8f8cbb
  * ====================================================
  */
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_atanl.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_atanl.c */
-long double APS5_VABI atanl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI atanl_nid_postfix(X87LongDouble x) {
     const ExtendedParts parts = SplitExtended(x);
     const int exponent = parts.signExponent & 0x7fff;
     const bool negative = (parts.signExponent & 0x8000) != 0;
@@ -5774,32 +5767,32 @@ long double APS5_VABI atanl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EX
     const int head = (exponent << 8) | static_cast<int>((parts.mantissa >> 55) & 0xff);
     int index = -1;
     if (head < ((0x3fff - 2) << 8) + 0xc0) {
-        if (1.0e300 + x > 1.0L && exponent < 0x3fff - 32) return x;
+        if (1.0e300 + x > 1.0_x87 && exponent < 0x3fff - 32) return x;
     } else {
-        x = std::fabs(x);
+        x = X87Math::fabs(x);
         if (head < (0x3fff << 8) + 0x30) {
             if (head < ((0x3fff - 1) << 8) + 0x60) {
                 index = 0;
-                x = (2.0L * x - 1.0L) / (2.0L + x);
+                x = (2.0_x87 * x - 1.0_x87) / (2.0_x87 + x);
             } else {
                 index = 1;
-                x = (x - 1.0L) / (x + 1.0L);
+                x = (x - 1.0_x87) / (x + 1.0_x87);
             }
         } else if (head < ((0x3fff + 1) << 8) + 0x38) {
             index = 2;
-            x = (x - 1.5L) / (1.0L + 1.5L * x);
+            x = (x - 1.5_x87) / (1.0_x87 + 1.5_x87 * x);
         } else {
             index = 3;
-            x = -1.0L / x;
+            x = -1.0_x87 / x;
         }
     }
     const auto& a = AtanCoefficients;
-    const long double z = x * x;
-    const long double w = z * z;
-    const long double even = z * (a[0] + w * (a[2] + w * (a[4] + w * (a[6] + w * (a[8] + w * (a[10] + w * a[12]))))));
-    const long double odd = w * (a[1] + w * (a[3] + w * (a[5] + w * (a[7] + w * (a[9] + w * a[11])))));
+    const X87LongDouble z = x * x;
+    const X87LongDouble w = z * z;
+    const X87LongDouble even = z * (a[0] + w * (a[2] + w * (a[4] + w * (a[6] + w * (a[8] + w * (a[10] + w * a[12]))))));
+    const X87LongDouble odd = w * (a[1] + w * (a[3] + w * (a[5] + w * (a[7] + w * (a[9] + w * a[11])))));
     if (index < 0) return x - x * (even + odd);
-    const long double result = AtanHigh[index] - ((x * (even + odd) - AtanLow[index]) - x);
+    const X87LongDouble result = AtanHigh[index] - ((x * (even + odd) - AtanLow[index]) - x);
     return negative ? -result : result;
 }
 /*
@@ -5814,10 +5807,10 @@ long double APS5_VABI atanl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EX
  */
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/e_atan2l.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/e_atan2l.c */
 static constexpr std::uint64_t ExtendedFractionMask = 0x7fffffffffffffffull;
-static bool Atan2lOnAxis(long double yValue, const ExtendedParts& y, const ExtendedParts& x, int quadrant, long double& result) {
-    static volatile long double tiny = 1.0e-300;
-    const long double halfPi = AtanHigh[3];
-    const long double pi = Pi;
+static bool Atan2lOnAxis(X87LongDouble yValue, const ExtendedParts& y, const ExtendedParts& x, int quadrant, X87LongDouble& result) {
+    static APS5_X87_VOLATILE X87LongDouble tiny = 1.0e-300;
+    const X87LongDouble halfPi = AtanHigh[3];
+    const X87LongDouble pi = Pi;
     const int yExponent = y.signExponent & 0x7fff;
     const int xExponent = x.signExponent & 0x7fff;
     const bool yNegative = (y.signExponent & 0x8000) != 0;
@@ -5829,7 +5822,7 @@ static bool Atan2lOnAxis(long double yValue, const ExtendedParts& y, const Exten
     } else if (xExponent == 0x7fff && yExponent == 0x7fff) {
         result = quadrant == 0 ? halfPi * 0.5 + tiny : quadrant == 1 ? -halfPi * 0.5 - tiny : quadrant == 2 ? 1.5 * halfPi + tiny : -1.5 * halfPi - tiny;
     } else if (xExponent == 0x7fff) {
-        result = quadrant == 0 ? 0.0L : quadrant == 1 ? -0.0L : quadrant == 2 ? pi + tiny : -pi - tiny;
+        result = quadrant == 0 ? 0.0_x87 : quadrant == 1 ? -0.0_x87 : quadrant == 2 ? pi + tiny : -pi - tiny;
     } else if (yExponent == 0x7fff) {
         result = yNegative ? -halfPi - tiny : halfPi + tiny;
     } else {
@@ -5837,8 +5830,8 @@ static bool Atan2lOnAxis(long double yValue, const ExtendedParts& y, const Exten
     }
     return true;
 }
-long double APS5_VABI atan2l_nid_postfix(long double y, long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    constexpr long double PiLow = -5.01655761266833202345e-20L;
+X87LongDouble APS5_VABI atan2l_nid_postfix(X87LongDouble y, X87LongDouble x) {
+    constexpr X87LongDouble PiLow = -5.01655761266833202345e-20_x87;
     const ExtendedParts py = SplitExtended(y);
     const ExtendedParts px = SplitExtended(x);
     const int yExponent = py.signExponent & 0x7fff;
@@ -5846,31 +5839,31 @@ long double APS5_VABI atan2l_nid_postfix(long double y, long double x) { APS5_X8
     if ((xExponent == 0x7fff && (px.mantissa & ExtendedFractionMask) != 0) || (yExponent == 0x7fff && (py.mantissa & ExtendedFractionMask) != 0)) return x + y;
     if (px.signExponent == 0x3fff && (px.mantissa & ExtendedFractionMask) == 0) return atanl_nid_postfix(y);
     int quadrant = ((py.signExponent >> 15) & 1) | ((px.signExponent >> 14) & 2);
-    long double result;
+    X87LongDouble result;
     if (Atan2lOnAxis(y, py, px, quadrant, result)) return result;
     const int k = yExponent - xExponent;
-    long double z;
+    X87LongDouble z;
     if (k > 64 + 2) {
         z = SumAtCallerPrecision(AtanHigh[3], AtanLow[3]);
         quadrant &= 1;
     } else if ((px.signExponent & 0x8000) != 0 && k < -64 - 2) {
-        z = 0.0L;
+        z = 0.0_x87;
     } else {
-        z = atanl_nid_postfix(std::fabs(y / x));
+        z = atanl_nid_postfix(X87Math::fabs(y / x));
     }
     if (quadrant == 0) return z;
     if (quadrant == 1) return -z;
     if (quadrant == 2) return Pi - (z - PiLow);
     return (z - PiLow) - Pi;
 }
-long double APS5_VABI sinl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return SinlMsun(x); }
-long double APS5_VABI cosl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return CoslMsun(x); }
-long double APS5_VABI tanl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return TanlMsun(x); }
-long double APS5_VABI sinhl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return SinhlMsun(x); }
-long double APS5_VABI coshl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return CoshlMsun(x); }
-long double APS5_VABI tanhl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return TanhlMsun(x); }
-long double APS5_VABI erfl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return ErflMsun(x); }
-long double APS5_VABI erfcl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return ErfclMsun(x); }
+X87LongDouble APS5_VABI sinl_nid_postfix(X87LongDouble x) { return SinlMsun(x); }
+X87LongDouble APS5_VABI cosl_nid_postfix(X87LongDouble x) { return CoslMsun(x); }
+X87LongDouble APS5_VABI tanl_nid_postfix(X87LongDouble x) { return TanlMsun(x); }
+X87LongDouble APS5_VABI sinhl_nid_postfix(X87LongDouble x) { return SinhlMsun(x); }
+X87LongDouble APS5_VABI coshl_nid_postfix(X87LongDouble x) { return CoshlMsun(x); }
+X87LongDouble APS5_VABI tanhl_nid_postfix(X87LongDouble x) { return TanhlMsun(x); }
+X87LongDouble APS5_VABI erfl_nid_postfix(X87LongDouble x) { return ErflMsun(x); }
+X87LongDouble APS5_VABI erfcl_nid_postfix(X87LongDouble x) { return ErfclMsun(x); }
 /*-
  * Copyright (c) 2005-2008 David Schultz <das@FreeBSD.ORG>
  * All rights reserved.
@@ -5963,47 +5956,47 @@ constexpr double Exp2Table[] = {
     0x1.6247eb03a5585p+0, -0x1.383c17e40b480p-54, 0x1.6434634ccc320p+0, -0x1.c483c759d8900p-55,
     0x1.6623882552225p+0, -0x1.bb60987591c00p-54, 0x1.68155d44ca973p+0, 0x1.038ae44f74000p-57,
 };
-long double APS5_VABI exp2l_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    static volatile long double twoToMinus10000 = 0x1p-10000L;
+X87LongDouble APS5_VABI exp2l_nid_postfix(X87LongDouble x) {
+    static APS5_X87_VOLATILE X87LongDouble twoToMinus10000 = 0x1p-10000_x87;
     const ExtendedParts parts = SplitExtended(x);
     const int exponent = parts.signExponent & 0x7fff;
     if (exponent >= 0x3fff + 14) {
-        if (exponent == 0x7fff) return (parts.signExponent & 0x8000) != 0 && parts.mantissa == 0x8000000000000000ull ? 0.0L : x + x;
-        if (x >= 16384) return std::numeric_limits<long double>::infinity();
+        if (exponent == 0x7fff) return (parts.signExponent & 0x8000) != 0 && parts.mantissa == 0x8000000000000000ull ? 0.0_x87 : x + x;
+        if (x >= 16384) return std::numeric_limits<X87LongDouble>::infinity();
         if (x <= -16446) return twoToMinus10000 * twoToMinus10000;
     } else if (exponent <= 0x3fff - 66) {
-        return 1.0L + x;
+        return 1.0_x87 + x;
     }
     constexpr double redux = 0x1.8p63 / 128;
-    const long double shifted = x + redux;
+    const X87LongDouble shifted = x + redux;
     const std::uint32_t bits = static_cast<std::uint32_t>(SplitExtended(shifted).mantissa) + 64;
     const int scale = static_cast<int>(bits) >> 7;
     const std::uint32_t index = (bits & 127) << 1;
-    const long double z = x - (shifted - redux);
-    const long double high = Exp2Table[index];
-    const long double low = Exp2Table[index + 1];
-    const long double r = low + (high + low) * z * (0x1.62e42fefa39efp-1 + z * (0x1.ebfbdff82c58fp-3 + z * (0x1.c6b08d7049fap-5 +
+    const X87LongDouble z = x - (shifted - redux);
+    const X87LongDouble high = Exp2Table[index];
+    const X87LongDouble low = Exp2Table[index + 1];
+    const X87LongDouble r = low + (high + low) * z * (0x1.62e42fefa39efp-1 + z * (0x1.ebfbdff82c58fp-3 + z * (0x1.c6b08d7049fap-5 +
         z * (0x1.3b2ab6fba4da5p-7 + z * (0x1.5d8804780a736p-10 + z * 0x1.430918835e33dp-13))))) + high;
     if (scale >= -16381) {
-        if (scale == 16384) return r * 2.0 * 0x1p16383L;
-        return r * std::ldexp(1.0L, scale);
+        if (scale == 16384) return r * 2.0 * 0x1p16383_x87;
+        return r * X87Math::ldexp(1.0_x87, scale);
     }
-    return r * std::ldexp(1.0L, scale + 10000) * twoToMinus10000;
+    return r * X87Math::ldexp(1.0_x87, scale + 10000) * twoToMinus10000;
 }
-long double APS5_VABI logl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return _LLog_nid_postfix(x, 0); }
-long double APS5_VABI log10l_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return _LLog_nid_postfix(x, 1); }
-long double APS5_VABI ldexpl_nid_postfix(long double x, int exp) { APS5_X87_LONG_DOUBLE_EXPORT return scalbnl_nid_postfix(x, exp); }
-static long double RoundedIntegral(long double x, long double result) {
-    if (result != x && result == result) std::feraiseexcept(FE_INEXACT);
+X87LongDouble APS5_VABI logl_nid_postfix(X87LongDouble x) { return _LLog_nid_postfix(x, 0); }
+X87LongDouble APS5_VABI log10l_nid_postfix(X87LongDouble x) { return _LLog_nid_postfix(x, 1); }
+X87LongDouble APS5_VABI ldexpl_nid_postfix(X87LongDouble x, int exp) { return scalbnl_nid_postfix(x, exp); }
+static X87LongDouble RoundedIntegral(X87LongDouble x, X87LongDouble result) {
+    if (result != x && result == result) X87Math::feraiseexcept(FE_INEXACT);
     return result;
 }
-long double APS5_VABI truncl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return RoundedIntegral(x, std::trunc(x)); }
-long double APS5_VABI ceill_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return RoundedIntegral(x, std::ceil(x)); }
-long double APS5_VABI floorl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return RoundedIntegral(x, std::floor(x)); }
+X87LongDouble APS5_VABI truncl_nid_postfix(X87LongDouble x) { return RoundedIntegral(x, X87Math::trunc(x)); }
+X87LongDouble APS5_VABI ceill_nid_postfix(X87LongDouble x) { return RoundedIntegral(x, X87Math::ceil(x)); }
+X87LongDouble APS5_VABI floorl_nid_postfix(X87LongDouble x) { return RoundedIntegral(x, X87Math::floor(x)); }
 double APS5_VABI logb_nid_postfix(double x) {
     const std::uint64_t bits = std::bit_cast<std::uint64_t>(x) & 0x7fffffffffffffffull;
     if (bits == 0) {
-        return -1.0 / std::fabs(x);
+        return -1.0 / X87Math::fabs(x);
     }
     if (bits >= 0x7ff0000000000000ull) {
         return x * x;
@@ -6030,22 +6023,22 @@ int APS5_VABI ilogb_nid_postfix(double x) { return BinaryExponent<std::uint64_t,
 int APS5_VABI ilogbf_nid_postfix(float x) { return BinaryExponent<std::uint32_t, 23>(std::bit_cast<std::uint32_t>(x)); }
 double APS5_VABI remainder_nid_postfix(double x, double y) {
     std::uint16_t status;
-    const long double remainder = PartialRemainder(x, y, &status);
+    const X87LongDouble remainder = PartialRemainder(x, y, &status);
     SetRemainderDomainError(x, y);
     return static_cast<double>(remainder);
 }
 double APS5_VABI remquo_nid_postfix(double x, double y, int* quo) {
     std::uint16_t status;
-    const long double remainder = PartialRemainder(x, y, &status);
-    const int quotient = RemquoQuotient(status, std::signbit(x) != std::signbit(y));
+    const X87LongDouble remainder = PartialRemainder(x, y, &status);
+    const int quotient = RemquoQuotient(status, X87Math::signbit(x) != X87Math::signbit(y));
     if (!GuestCopyOut_nid_no_patch(quo, &quotient, sizeof(quotient))) throw std::invalid_argument("remquo: unwritable quotient");
     SetRemainderDomainError(x, y);
     return static_cast<double>(remainder);
 }
 float APS5_VABI remquof_nid_postfix(float x, float y, int* quo) {
     std::uint16_t status;
-    const long double remainder = PartialRemainder(x, y, &status);
-    const int quotient = RemquoQuotient(status, std::signbit(x) != std::signbit(y));
+    const X87LongDouble remainder = PartialRemainder(x, y, &status);
+    const int quotient = RemquoQuotient(status, X87Math::signbit(x) != X87Math::signbit(y));
     if (!GuestCopyOut_nid_no_patch(quo, &quotient, sizeof(quotient))) throw std::invalid_argument("remquof: unwritable quotient");
     SetRemainderDomainError(x, y);
     return static_cast<float>(remainder);
@@ -6104,18 +6097,14 @@ int APS5_VABI isnanf_nid_postfix(float x) { return __isnanf_nid_postfix(x); }
 int APS5_VABI isnan_nid_postfix(double x) { return __isnan_nid_postfix(x); }
 int APS5_VABI isinf_nid_postfix(double x) { return __isinf_nid_postfix(x); }
 int APS5_VABI __fpclassifyf_nid_postfix(float x) { return ClassifyFloatBits(std::bit_cast<std::uint32_t>(x)); }
-int APS5_VABI __signbitf_nid_postfix(float x) { return std::signbit(x) ? 0x8000 : 0; }
-int APS5_VABI __signbitl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-#if !defined(__aarch64__)
-    static_assert(sizeof(long double) == 16, "guest long double requires x87 extended precision storage");
-#endif
-    return std::signbit(x) ? 0x8000 : 0;
+int APS5_VABI __signbitf_nid_postfix(float x) { return X87Math::signbit(x) ? 0x8000 : 0; }
+int APS5_VABI __signbitl_nid_postfix(X87LongDouble x) {
+    static_assert(sizeof(X87LongDouble) == 16, "guest long double requires x87 extended precision storage");
+    return X87Math::signbit(x) ? 0x8000 : 0;
 }
 
-int APS5_VABI __isfinitel_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-#if !defined(__aarch64__)
-    static_assert(sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64 && std::numeric_limits<long double>::max_exponent == 16384 && std::endian::native == std::endian::little, "guest long double requires little-endian x87 extended precision storage");
-#endif
+int APS5_VABI __isfinitel_nid_postfix(X87LongDouble x) {
+    static_assert(sizeof(X87LongDouble) == 16 && std::numeric_limits<X87LongDouble>::digits == 64 && std::numeric_limits<X87LongDouble>::max_exponent == 16384 && std::endian::native == std::endian::little, "guest long double requires little-endian x87 extended precision storage");
     std::uint16_t exponent;
     std::memcpy(&exponent, reinterpret_cast<const std::uint8_t*>(&x) + 8, sizeof(exponent));
     return (exponent & 0x7fffu) != 0x7fffu;
@@ -6179,11 +6168,11 @@ int APS5_VABI __fpclassifyd_nid_postfix(double value) {
 }
 
 static double SinhProduct(double x, double y) {
-    if (std::isnan(x)) return x;
-    if (std::isnan(y)) return y;
-    if ((std::isinf(x) && y == 0.0) || (x == 0.0 && std::isinf(y))) return std::numeric_limits<double>::quiet_NaN();
-    if (std::isinf(x) || x == 0.0 || y == 0.0 || std::isinf(y)) return x * y;
-    double value = std::fabs(x);
+    if (X87Math::isnan(x)) return x;
+    if (X87Math::isnan(y)) return y;
+    if ((X87Math::isinf(x) && y == 0.0) || (x == 0.0 && X87Math::isinf(y))) return std::numeric_limits<double>::quiet_NaN();
+    if (X87Math::isinf(x) || x == 0.0 || y == 0.0 || X87Math::isinf(y)) return x * y;
+    double value = X87Math::fabs(x);
     if (value < 18.738) return y * sinh_nid_postfix(x);
     _Exp_nid_postfix(&value, y, -1);
     return x < 0.0 ? -value : value;
@@ -6191,16 +6180,16 @@ static double SinhProduct(double x, double y) {
 
 double APS5_VABI _Sinh_nid_postfix(double x, double y) {
     const double result = SinhProduct(x, y);
-    if (std::isnan(result) && !std::isnan(x) && !std::isnan(y)) errno = EDOM;
-    else if (std::isinf(result) && std::isfinite(x) && std::isfinite(y)) errno = ERANGE;
+    if (X87Math::isnan(result) && !X87Math::isnan(x) && !X87Math::isnan(y)) errno = EDOM;
+    else if (X87Math::isinf(result) && X87Math::isfinite(x) && X87Math::isfinite(y)) errno = ERANGE;
     return result;
 }
 
 static double CoshProduct(double x, double y) {
-    if (std::isnan(x)) return x;
-    if (std::isnan(y)) return y;
-    if (y == 0.0 && std::isfinite(x)) return y;
-    double value = std::fabs(x);
+    if (X87Math::isnan(x)) return x;
+    if (X87Math::isnan(y)) return y;
+    if (y == 0.0 && X87Math::isfinite(x)) return y;
+    double value = X87Math::fabs(x);
     const bool exponential = value >= 18.738;
     _Exp_nid_postfix(&value, exponential ? y : 1.0, -1);
     return exponential ? value : y * (value + 0.25 / value);
@@ -6208,55 +6197,55 @@ static double CoshProduct(double x, double y) {
 
 double APS5_VABI _Cosh_nid_postfix(double x, double y) {
     const double result = CoshProduct(x, y);
-    if (std::isnan(result) && !std::isnan(x) && !std::isnan(y)) errno = EDOM;
-    else if (std::isinf(result) && std::isfinite(x) && std::isfinite(y)) errno = ERANGE;
+    if (X87Math::isnan(result) && !X87Math::isnan(x) && !X87Math::isnan(y)) errno = EDOM;
+    else if (X87Math::isinf(result) && X87Math::isfinite(x) && X87Math::isfinite(y)) errno = ERANGE;
     return result;
 }
 
-long double APS5_VABI _LCosh_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
-    if (!std::isfinite(x) || !std::isfinite(y)) return y * std::cosh(x);
-    if (y == 0.0L) return std::copysign(0.0L, y);
-    constexpr long double Ln2High = 0x1.62e42fefa0000p-1L;
-    constexpr long double Ln2Low = 0x1.cf79abc9e3b398p-40L;
-    constexpr long double InverseLn2 = 0x1.71547652b82fe178p+0L;
-    const long double magnitude = std::abs(x);
-    if (magnitude <= (std::numeric_limits<long double>::max_exponent - 1) * (Ln2High + Ln2Low))
-        return y * std::cosh(x);
+X87LongDouble APS5_VABI _LCosh_nid_postfix(X87LongDouble x, X87LongDouble y) {
+    if (!X87Math::isfinite(x) || !X87Math::isfinite(y)) return y * X87Math::cosh(x);
+    if (y == 0.0_x87) return X87Math::copysign(0.0_x87, y);
+    constexpr X87LongDouble Ln2High = 0x1.62e42fefa0000p-1_x87;
+    constexpr X87LongDouble Ln2Low = 0x1.cf79abc9e3b398p-40_x87;
+    constexpr X87LongDouble InverseLn2 = 0x1.71547652b82fe178p+0_x87;
+    const X87LongDouble magnitude = X87Math::abs(x);
+    if (magnitude <= (std::numeric_limits<X87LongDouble>::max_exponent - 1) * (Ln2High + Ln2Low))
+        return y * X87Math::cosh(x);
     int scaleExponent;
-    const long double scale = std::frexp(y, &scaleExponent);
-    constexpr int MaximumExponentSpan = std::numeric_limits<long double>::max_exponent -
-        std::numeric_limits<long double>::min_exponent + std::numeric_limits<long double>::digits + 4;
+    const X87LongDouble scale = X87Math::frexp(y, &scaleExponent);
+    constexpr int MaximumExponentSpan = std::numeric_limits<X87LongDouble>::max_exponent -
+        std::numeric_limits<X87LongDouble>::min_exponent + std::numeric_limits<X87LongDouble>::digits + 4;
     if (magnitude > MaximumExponentSpan * (Ln2High + Ln2Low))
-        return std::scalbn(scale, INT_MAX);
+        return X87Math::scalbn(scale, INT_MAX);
     const int exponent = static_cast<int>(magnitude * InverseLn2);
-    const long double negatedExponent = -exponent;
-    const long double reduced = std::fma(negatedExponent, Ln2Low, std::fma(negatedExponent, Ln2High, magnitude));
-    return std::scalbn(scale * (0.5L * std::exp(reduced)), scaleExponent + exponent);
+    const X87LongDouble negatedExponent = -exponent;
+    const X87LongDouble reduced = X87Math::fma(negatedExponent, Ln2Low, X87Math::fma(negatedExponent, Ln2High, magnitude));
+    return X87Math::scalbn(scale * (0.5_x87 * X87Math::exp(reduced)), scaleExponent + exponent);
 }
 
-long double APS5_VABI _LSinh_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
-    if (!std::isfinite(x) || !std::isfinite(y)) return y * std::sinh(x);
-    if (y == 0.0L) {
-        const bool negative = std::signbit(x) != std::signbit(y);
-        return std::copysign(0.0L, negative ? -1.0L : 1.0L);
+X87LongDouble APS5_VABI _LSinh_nid_postfix(X87LongDouble x, X87LongDouble y) {
+    if (!X87Math::isfinite(x) || !X87Math::isfinite(y)) return y * X87Math::sinh(x);
+    if (y == 0.0_x87) {
+        const bool negative = X87Math::signbit(x) != X87Math::signbit(y);
+        return X87Math::copysign(0.0_x87, negative ? -1.0_x87 : 1.0_x87);
     }
-    constexpr long double Ln2High = 0x1.62e42fefa0000p-1L;
-    constexpr long double Ln2Low = 0x1.cf79abc9e3b398p-40L;
-    constexpr long double InverseLn2 = 0x1.71547652b82fe178p+0L;
-    const long double magnitude = std::abs(x);
-    if (magnitude <= (std::numeric_limits<long double>::max_exponent - 1) * (Ln2High + Ln2Low))
-        return y * std::sinh(x);
+    constexpr X87LongDouble Ln2High = 0x1.62e42fefa0000p-1_x87;
+    constexpr X87LongDouble Ln2Low = 0x1.cf79abc9e3b398p-40_x87;
+    constexpr X87LongDouble InverseLn2 = 0x1.71547652b82fe178p+0_x87;
+    const X87LongDouble magnitude = X87Math::abs(x);
+    if (magnitude <= (std::numeric_limits<X87LongDouble>::max_exponent - 1) * (Ln2High + Ln2Low))
+        return y * X87Math::sinh(x);
     int scaleExponent;
-    const long double scale = std::frexp(y, &scaleExponent);
-    constexpr int MaximumExponentSpan = std::numeric_limits<long double>::max_exponent -
-        std::numeric_limits<long double>::min_exponent + std::numeric_limits<long double>::digits + 4;
-    const long double sign = std::copysign(1.0L, x);
+    const X87LongDouble scale = X87Math::frexp(y, &scaleExponent);
+    constexpr int MaximumExponentSpan = std::numeric_limits<X87LongDouble>::max_exponent -
+        std::numeric_limits<X87LongDouble>::min_exponent + std::numeric_limits<X87LongDouble>::digits + 4;
+    const X87LongDouble sign = X87Math::copysign(1.0_x87, x);
     if (magnitude > MaximumExponentSpan * (Ln2High + Ln2Low))
-        return sign * std::scalbn(scale, INT_MAX);
+        return sign * X87Math::scalbn(scale, INT_MAX);
     const int exponent = static_cast<int>(magnitude * InverseLn2);
-    const long double negatedExponent = -exponent;
-    const long double reduced = std::fma(negatedExponent, Ln2Low, std::fma(negatedExponent, Ln2High, magnitude));
-    return sign * std::scalbn(scale * (0.5L * std::exp(reduced)), scaleExponent + exponent);
+    const X87LongDouble negatedExponent = -exponent;
+    const X87LongDouble reduced = X87Math::fma(negatedExponent, Ln2Low, X87Math::fma(negatedExponent, Ln2High, magnitude));
+    return sign * X87Math::scalbn(scale * (0.5_x87 * X87Math::exp(reduced)), scaleExponent + exponent);
 }
 
 int APS5_VABI _Fltrounds_nid_postfix(void) {
@@ -6313,7 +6302,7 @@ union SonyDconst {
     unsigned short _Word[8];
     float _Float;
     double _Double;
-    long double _Long_double;
+    X87LongDouble _Long_double;
 };
 
 static_assert(std::endian::native == std::endian::little);

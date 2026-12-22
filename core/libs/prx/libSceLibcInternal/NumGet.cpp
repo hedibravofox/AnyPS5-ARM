@@ -22,6 +22,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 extern std::int32_t _ZNSt6locale2id7_Id_cntE_nid_postfix;
@@ -622,13 +623,13 @@ ParseResult ParseFloatField(char* ac, int maxSigDig, InputIteratorState<TChar>& 
             exponentPart = -expAbsBound;
             break;
         }
-        if (std::abs(exponentPart) <= expAbsBound && std::abs(powerAdjusted) <= expRepAbsBound) {
+        if (X87Math::abs(exponentPart) <= expAbsBound && X87Math::abs(powerAdjusted) <= expRepAbsBound) {
             exponentPart += parseHex ? powerAdjusted * 4 : powerAdjusted;
             exponentPart = std::clamp(exponentPart, -expAbsBound, expAbsBound);
             break;
         }
-        const std::ptrdiff_t preadjustmentRoundUp = parseHex ? (std::abs(exponentPart) - 1) / 4 + 1 : std::abs(exponentPart);
-        const std::ptrdiff_t adjustment = std::min(preadjustmentRoundUp, std::abs(powerAdjusted));
+        const std::ptrdiff_t preadjustmentRoundUp = parseHex ? (X87Math::abs(exponentPart) - 1) / 4 + 1 : X87Math::abs(exponentPart);
+        const std::ptrdiff_t adjustment = std::min(preadjustmentRoundUp, X87Math::abs(powerAdjusted));
         if (exponentPart >= 0) {
             exponentPart -= parseHex ? adjustment * 4 : adjustment;
             powerAdjusted += adjustment;
@@ -642,7 +643,7 @@ ParseResult ParseFloatField(char* ac, int maxSigDig, InputIteratorState<TChar>& 
         *ptr++ = parseHex ? 'p' : 'e';
         if (exponentPart < 0) *ptr++ = '-';
         char* const revBegin = ptr;
-        for (std::ptrdiff_t mag = std::abs(exponentPart); mag != 0; mag /= 10) *ptr++ = static_cast<char>('0' + mag % 10);
+        for (std::ptrdiff_t mag = X87Math::abs(exponentPart); mag != 0; mag /= 10) *ptr++ = static_cast<char>('0' + mag % 10);
         std::reverse(revBegin, ptr);
     }
 
@@ -678,7 +679,7 @@ GuestLocale::InputIterator DoGetFloat(GuestLocale::InputIterator first, GuestLoc
         const TFloat result = parse(ac, &ep, 0, &err);
         guestErrno = savedErrno;
         if (err == 0 && parsed.base == 16) {
-            if (std::isinf(result)) err = 1;
+            if (X87Math::isinf(result)) err = 1;
             else if (result == TFloat{0} && HasNonzeroHexMantissa(ac)) err = 1;
         }
         *value = result;
@@ -902,7 +903,7 @@ GuestLocale::InputIterator APS5_VABI sceLibcInternalNumGetDouble_nid_no_patch(co
 }
 APS5_EXPORT("mAwXCpkWaYc", sceLibcInternalNumGetDouble_nid_no_patch);
 
-GuestLocale::InputIterator APS5_VABI sceLibcInternalNumGetLongDouble_nid_no_patch(const GuestLocale::Facet* self, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, long double* value) {
+GuestLocale::InputIterator APS5_VABI sceLibcInternalNumGetLongDouble_nid_no_patch(const GuestLocale::Facet* self, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, X87LongDouble* value) {
     return NumGet(self).getLongDouble(self, first, last, stream, state, value);
 }
 APS5_EXPORT("wUCRGap1j0U", sceLibcInternalNumGetLongDouble_nid_no_patch);
@@ -957,7 +958,7 @@ GuestLocale::InputIterator APS5_VABI sceLibcInternalWideNumGetDouble_nid_no_patc
 }
 APS5_EXPORT("+hjXHfvy1Mg", sceLibcInternalWideNumGetDouble_nid_no_patch);
 
-GuestLocale::InputIterator APS5_VABI sceLibcInternalWideNumGetLongDouble_nid_no_patch(const GuestLocale::Facet* self, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, long double* value) {
+GuestLocale::InputIterator APS5_VABI sceLibcInternalWideNumGetLongDouble_nid_no_patch(const GuestLocale::Facet* self, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, X87LongDouble* value) {
     return NumGet(self).getLongDouble(self, first, last, stream, state, value);
 }
 APS5_EXPORT("xLZr4GJRMLo", sceLibcInternalWideNumGetLongDouble_nid_no_patch);
@@ -971,7 +972,7 @@ GuestLocale::InputIterator APS5_VABI _ZNKSt7num_getIcSt19istreambuf_iteratorIcSt
     return DoGetFloat<char>(first, last, stream, state, value, _Stodx_nid_postfix);
 }
 
-GuestLocale::InputIterator APS5_VABI _ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix(const GuestLocale::Facet*, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, long double* value) {
+GuestLocale::InputIterator APS5_VABI _ZNKSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix(const GuestLocale::Facet*, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, X87LongDouble* value) {
     return DoGetFloat<char>(first, last, stream, state, value, _Stoldx_nid_postfix);
 }
 
@@ -1017,7 +1018,7 @@ GuestLocale::InputIterator APS5_VABI _ZNKSt7num_getIwSt19istreambuf_iteratorIwSt
     return DoGetFloat<std::uint16_t>(first, last, stream, state, value, _Stodx_nid_postfix);
 }
 
-GuestLocale::InputIterator APS5_VABI _ZNKSt7num_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix(const GuestLocale::Facet*, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, long double* value) {
+GuestLocale::InputIterator APS5_VABI _ZNKSt7num_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE6do_getES3_S3_RSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix(const GuestLocale::Facet*, GuestLocale::InputIterator first, GuestLocale::InputIterator last, GuestLocale::IosBase* stream, std::int32_t* state, X87LongDouble* value) {
     return DoGetFloat<std::uint16_t>(first, last, stream, state, value, _Stoldx_nid_postfix);
 }
 

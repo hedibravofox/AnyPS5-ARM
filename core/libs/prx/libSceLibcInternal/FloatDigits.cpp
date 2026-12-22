@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -216,8 +217,8 @@ float APS5_VABI _WStofx_nid_postfix(const char16_t* text, char16_t** end, std::i
     return ScaledWide<float>(text, end, pten, error, _Stofx_nid_postfix, "_WStofx");
 }
 
-long double APS5_VABI _WStoldx_nid_postfix(const char16_t* text, char16_t** end, std::int64_t pten, int* error) {
-    return ScaledWide<long double>(text, end, pten, error, _Stoldx_nid_postfix, "_WStoldx");
+X87LongDouble APS5_VABI _WStoldx_nid_postfix(const char16_t* text, char16_t** end, std::int64_t pten, int* error) {
+    return ScaledWide<X87LongDouble>(text, end, pten, error, _Stoldx_nid_postfix, "_WStoldx");
 }
 
 }

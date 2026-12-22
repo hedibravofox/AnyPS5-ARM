@@ -1,6 +1,7 @@
 #include "prx/libSceLibcInternal/include/MathInternals.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 
@@ -12,7 +13,7 @@ float APS5_VABI _FPow_nid_postfix(float x, float y, short*) {
     return powf_nid_postfix(x, y);
 }
 
-long double APS5_VABI _LPow_nid_postfix(long double x, long double y, short* exponent) {
+X87LongDouble APS5_VABI _LPow_nid_postfix(X87LongDouble x, X87LongDouble y, short* exponent) {
     return PowerScaled_nid_no_patch(x, y, exponent);
 }
 

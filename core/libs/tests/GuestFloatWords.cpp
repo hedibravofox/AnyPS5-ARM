@@ -7,6 +7,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <stdexcept>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -49,7 +50,7 @@ void Check(Bits bits, std::uint16_t* (APS5_VABI *least)(Float*), std::uint16_t* 
 }
 
 int main() {
-    long double extended = 0.0L;
+    X87LongDouble extended = 0.0_x87;
     std::array<unsigned char, 16> bytes;
     for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<unsigned char>(i + 0x40);
     std::memcpy(&extended, bytes.data(), bytes.size());

@@ -21,6 +21,7 @@
 #include <vector>
 #include <type_traits>
 #include "prx/libc/include/HostArguments.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" std::FILE* GuestStandardOutputFile_nid_no_patch();
 extern "C" std::FILE* GuestStandardOutputForWriting_nid_no_patch();
@@ -48,7 +49,7 @@ public:
         numbered.resize(classes.size());
         for (size_t index = 0; index < classes.size(); ++index) {
             const auto store = [&](auto value) { std::memcpy(numbered[index].data(), &value, sizeof(value)); };
-            if (classes[index] == ArgumentClass::LongDouble) store(Fetch<long double>());
+            if (classes[index] == ArgumentClass::LongDouble) store(Fetch<X87LongDouble>());
             else if (classes[index] == ArgumentClass::Double) store(Fetch<double>());
             else store(Fetch<unsigned long long>());
         }
@@ -78,9 +79,15 @@ private:
                 address = args.overflow_arg_area;
                 args.overflow_arg_area = static_cast<char*>(args.overflow_arg_area) + 8;
             }
-        } else if constexpr (std::is_same_v<T, long double>) {
+        } else if constexpr (std::is_same_v<T, X87LongDouble>) {
 #if defined(__aarch64__)
-            if (IsHostArgumentList(args)) return static_cast<long double>(NextHostArgument<double>(&args));
+            if (IsHostArgumentList(args)) {
+                const auto aligned = (reinterpret_cast<std::uintptr_t>(args.overflow_arg_area) + 15) & ~std::uintptr_t(15);
+                X87LongDouble value;
+                std::memcpy(&value, reinterpret_cast<const void*>(aligned), sizeof(value));
+                args.overflow_arg_area = reinterpret_cast<void*>(aligned + sizeof(value));
+                return value;
+            }
 #endif
             const auto aligned = (reinterpret_cast<std::uintptr_t>(args.overflow_arg_area) + 15) & ~std::uintptr_t(15);
             address = reinterpret_cast<const void*>(aligned);
@@ -95,7 +102,7 @@ private:
                 args.overflow_arg_area = static_cast<char*>(args.overflow_arg_area) + 8;
             }
         }
-        if constexpr (std::is_same_v<T, long double>) {
+        if constexpr (std::is_same_v<T, X87LongDouble>) {
             return GuestLongDoubleLoad(address);
         } else {
             T value;
@@ -379,11 +386,11 @@ inline std::string HexFloat(const std::string& spec, char conversion, double val
     return HexDigits(spec, conversion, (bits >> 63) != 0, lead, fraction, 13, exponent, maximumLength);
 }
 
-inline std::string HexFloat(const std::string& spec, char conversion, long double value, std::size_t maximumLength = INT_MAX) {
-    if (value == 0) return HexDigits(spec, conversion, std::signbit(value), 0, 0, 16, 0, maximumLength);
+inline std::string HexFloat(const std::string& spec, char conversion, X87LongDouble value, std::size_t maximumLength = INT_MAX) {
+    if (value == 0) return HexDigits(spec, conversion, X87Math::signbit(value), 0, 0, 16, 0, maximumLength);
     int exponent = 0;
-    const auto mantissa = static_cast<std::uint64_t>(std::ldexp(std::frexp(std::fabs(value), &exponent), 64));
-    return HexDigits(spec, conversion, std::signbit(value), 1, mantissa << 1, 16, exponent - 1, maximumLength);
+    const auto mantissa = static_cast<std::uint64_t>(X87Math::ldexp(X87Math::frexp(X87Math::fabs(value), &exponent), 64));
+    return HexDigits(spec, conversion, X87Math::signbit(value), 1, mantissa << 1, 16, exponent - 1, maximumLength);
 }
 
 struct DecimalDigits {
@@ -410,11 +417,11 @@ inline std::string DecimalChunks(std::vector<std::uint32_t> words) {
     return text;
 }
 
-inline DecimalDigits ConsoleDecimalDigits(long double value) {
+inline DecimalDigits ConsoleDecimalDigits(X87LongDouble value) {
     DecimalDigits result;
     if (value == 0) return result;
     int binary = 0;
-    const auto mantissa = static_cast<std::uint64_t>(std::ldexp(std::frexp(std::fabs(value), &binary), 64));
+    const auto mantissa = static_cast<std::uint64_t>(X87Math::ldexp(X87Math::frexp(X87Math::fabs(value), &binary), 64));
     const long long estimate = static_cast<long long>(binary) * 30103 / 100000;
     const long long last = (estimate >= 0 ? estimate / 4 : -((3 - estimate) / 4)) * 4 - 20;
     result.tiesDown = estimate >= 8;
@@ -506,26 +513,26 @@ inline DecimalDigits RoundDecimal(const DecimalDigits& value, long long count) {
 }
 
 #if defined(__x86_64__)
-inline DecimalDigits GeneratedDigits(long double value, char lower, long long precision) {
-    static constexpr long double Tenth[3] = {0x19999999p-32L, 0x99999999p-64L, 0x99999999p-96L};
+inline DecimalDigits GeneratedDigits(X87LongDouble value, char lower, long long precision) {
+    static constexpr X87LongDouble Tenth[3] = {0x19999999p-32_x87, 0x99999999p-64_x87, 0x99999999p-96_x87};
     DecimalDigits result;
     if (value == 0) return result;
     ExtendedWords words = WordsOf(value);
     words.signExponent &= 0x7fff;
-    long double magnitude = 0;
+    X87LongDouble magnitude = 0;
     StoreWords(magnitude, words);
-    long double fraction = magnitude;
+    X87LongDouble fraction = magnitude;
     short binary = 0;
     UnscaleExtended(binary, fraction);
-    std::array<long double, 3> parts{}, factor{}, copy{};
-    std::array<long double, 6> scratch{};
+    std::array<X87LongDouble, 3> parts{}, factor{}, copy{};
+    std::array<X87LongDouble, 6> scratch{};
     SetWide(parts.data(), 3, magnitude);
     long long exponent = static_cast<long long>(binary) * 30103 / 100000;
     long long steps = 0;
     if (exponent <= 3) {
         steps = (7 - exponent) & ~3LL;
         exponent = -steps;
-        if (steps != 0) SetWide(factor.data(), 3, 10.0L);
+        if (steps != 0) SetWide(factor.data(), 3, 10.0_x87);
     } else {
         exponent = (exponent - 4) & ~3LL;
         steps = exponent;
@@ -540,12 +547,12 @@ inline DecimalDigits GeneratedDigits(long double value, char lower, long long pr
     std::string text;
     for (long long generate = std::min(precision + (lower == 'f' ? exponent + 11 : 7), 22LL); generate > 0; generate -= 8) {
         std::int64_t chunk = 0;
-        while (parts[0] >= 1.0L) {
+        while (parts[0] >= 1.0_x87) {
             const auto whole = static_cast<std::int64_t>(parts[0]);
             chunk += whole;
-            AddHalf(parts.data(), 3, -static_cast<long double>(whole));
+            AddHalf(parts.data(), 3, -static_cast<X87LongDouble>(whole));
         }
-        if (generate >= 9) MultiplyHalf(parts.data(), 3, 100000000.0L);
+        if (generate >= 9) MultiplyHalf(parts.data(), 3, 100000000.0_x87);
         const std::string block = std::to_string(chunk % 100000000);
         text.append(8 - block.size(), '0').append(block);
     }
@@ -572,9 +579,9 @@ inline DecimalDigits GeneratedDigits(long double value, char lower, long long pr
 }
 #endif
 
-inline DecimalDigits RoundedDigits(long double value, char lower, long long precision) {
+inline DecimalDigits RoundedDigits(X87LongDouble value, char lower, long long precision) {
 #if defined(__x86_64__)
-    if (std::numeric_limits<long double>::digits == 64) return GeneratedDigits(value, lower, precision);
+    if (std::numeric_limits<X87LongDouble>::digits == 64) return GeneratedDigits(value, lower, precision);
 #endif
     const DecimalDigits exact = ConsoleDecimalDigits(value);
     return RoundDecimal(exact, lower == 'g' ? precision : lower == 'e' ? precision + 1 : exact.exponent + 1 + precision);
@@ -586,7 +593,7 @@ inline char DigitAt(const DecimalDigits& value, long long position) {
     return value.digits[static_cast<std::size_t>(index)];
 }
 
-inline std::string DecimalFloat(const std::string& spec, char conversion, long double value, std::size_t maximumLength = INT_MAX) {
+inline std::string DecimalFloat(const std::string& spec, char conversion, X87LongDouble value, std::size_t maximumLength = INT_MAX) {
     const FloatSpec parsed = ParseFloatSpec(spec);
     const bool upper = conversion == 'E' || conversion == 'G';
     const char lower = static_cast<char>(conversion | 0x20);
@@ -607,7 +614,7 @@ inline std::string DecimalFloat(const std::string& spec, char conversion, long d
         while (needed > 0 && DigitAt(rounded, (exponential ? exponent : 0) - needed) == '0') --needed;
         precision = std::max(0LL, std::min(precision, needed));
     }
-    const std::string prefix = std::signbit(value) ? "-" : parsed.plus ? "+" : parsed.space ? " " : "";
+    const std::string prefix = X87Math::signbit(value) ? "-" : parsed.plus ? "+" : parsed.space ? " " : "";
     const bool point = precision > 0 || parsed.alternate;
     const std::string magnitude = std::to_string(exponent < 0 ? -exponent : exponent);
     const long long whole = exponential || exponent < 0 ? 1 : exponent + 1;
@@ -831,25 +838,29 @@ inline int FormatWindows(char* buffer, size_t size, const char* format, const vo
             output.Value(spec + "ll" + conversion, value);
         } else if (std::strchr("aAeEfFgG", conversion)) {
             if (length == "L") {
-                const long double value = args.Next<long double>();
-                if (std::isnan(value)) {
-                    output.Value(PaddedStringSpec(spec), NanText(spec, std::signbit(value), conversion < 'a').c_str());
-                } else if (std::isfinite(value)) {
+                const X87LongDouble value = args.Next<X87LongDouble>();
+                if (X87Math::isnan(value)) {
+                    output.Value(PaddedStringSpec(spec), NanText(spec, X87Math::signbit(value), conversion < 'a').c_str());
+                } else if (X87Math::isfinite(value)) {
                     const auto remaining = static_cast<std::size_t>(INT_MAX - output.Count());
                     const std::string text = conversion == 'a' || conversion == 'A' ? HexFloat(spec, conversion, value, remaining) : DecimalFloat(spec, conversion, value, remaining);
                     output.Append(text.data(), text.size());
                 } else {
+#if defined(__aarch64__)
+                    output.Value(spec + conversion, static_cast<double>(value));
+#else
                     output.Value(spec + "L" + conversion, value);
+#endif
                 }
             } else {
                 if (!length.empty() && length != "l") throw std::invalid_argument("Invalid floating length");
                 const double value = args.Next<double>();
-                if (std::isnan(value)) {
-                    output.Value(PaddedStringSpec(spec), NanText(spec, std::signbit(value), conversion < 'a').c_str());
-                } else if ((conversion == 'a' || conversion == 'A') && std::isfinite(value)) {
+                if (X87Math::isnan(value)) {
+                    output.Value(PaddedStringSpec(spec), NanText(spec, X87Math::signbit(value), conversion < 'a').c_str());
+                } else if ((conversion == 'a' || conversion == 'A') && X87Math::isfinite(value)) {
                     const std::string text = HexFloat(spec, conversion, value, static_cast<std::size_t>(INT_MAX - output.Count()));
                     output.Append(text.data(), text.size());
-                } else if (std::isfinite(value)) {
+                } else if (X87Math::isfinite(value)) {
                     const std::string text = DecimalFloat(spec, conversion, value, static_cast<std::size_t>(INT_MAX - output.Count()));
                     output.Append(text.data(), text.size());
                 } else {

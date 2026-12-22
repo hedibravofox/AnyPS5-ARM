@@ -157,22 +157,26 @@ inline T QuietNanBits(const T value) {
 
 template<typename T, typename... Operands>
 inline T GeneratedNan(const T result, const Operands... operands) {
-    if (!IsNanBits(result)) return result;
-    T propagated = result;
-    bool found = false;
-    const auto take = [&](const auto operand) {
-        if constexpr (std::is_same_v<std::remove_cv_t<decltype(operand)>, T>) {
-            if (!found && IsNanBits(operand)) {
-                propagated = QuietNanBits(operand);
-                found = true;
+    if constexpr (!std::is_floating_point_v<T>) {
+        return result;
+    } else {
+        if (!IsNanBits(result)) return result;
+        T propagated = result;
+        bool found = false;
+        const auto take = [&](const auto operand) {
+            if constexpr (std::is_same_v<std::remove_cv_t<decltype(operand)>, T>) {
+                if (!found && IsNanBits(operand)) {
+                    propagated = QuietNanBits(operand);
+                    found = true;
+                }
             }
-        }
-    };
-    (take(operands), ...);
-    if (found) return propagated;
-    if ((IsNanBits(operands) || ...)) return result;
-    if constexpr (sizeof(T) == 4) return std::bit_cast<T>(0xffc00000u);
-    else return std::bit_cast<T>(0xfff8000000000000ull);
+        };
+        (take(operands), ...);
+        if (found) return propagated;
+        if ((IsNanBits(operands) || ...)) return result;
+        if constexpr (sizeof(T) == 4) return std::bit_cast<T>(0xffc00000u);
+        else return std::bit_cast<T>(0xfff8000000000000ull);
+    }
 }
 
 inline constexpr std::uint32_t MxcsrDenormalOperand = 0x02u;

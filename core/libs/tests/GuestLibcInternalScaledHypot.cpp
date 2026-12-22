@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -18,7 +19,7 @@ void Require(bool condition, const char* message) {
 void RequireDouble(double x, double y, double result, int exponent, const char* message) {
     int written = 77;
     const double value = _Hypot_nid_postfix(x, y, &written);
-    Require(value == result && !std::signbit(value) && written == exponent, message);
+    Require(value == result && !X87Math::signbit(value) && written == exponent, message);
 }
 
 void TestDouble() {
@@ -30,16 +31,16 @@ void TestDouble() {
     RequireDouble(1e-310, 1e-310, 7.584601526487318e-156, -514, "_Hypot 1e-310 1e-310");
     int written = 77;
     const double tenth = _Hypot_nid_postfix(0.1, 0.2, &written);
-    Require(written == 2 && std::ldexp(tenth, written) == hypot_nid_postfix(0.1, 0.2), "_Hypot 0.1 0.2 scales hypot");
-    Require(std::fabs(tenth - 0.0559016994374947) < 1e-16, "_Hypot 0.1 0.2 measured value");
+    Require(written == 2 && X87Math::ldexp(tenth, written) == hypot_nid_postfix(0.1, 0.2), "_Hypot 0.1 0.2 scales hypot");
+    Require(X87Math::fabs(tenth - 0.0559016994374947) < 1e-16, "_Hypot 0.1 0.2 measured value");
     const double infinity = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
     written = 77;
-    Require(std::isnan(_Hypot_nid_postfix(infinity, nan, &written)) && written == 0, "_Hypot inf nan");
+    Require(X87Math::isnan(_Hypot_nid_postfix(infinity, nan, &written)) && written == 0, "_Hypot inf nan");
     written = 77;
-    Require(std::isnan(_Hypot_nid_postfix(nan, infinity, &written)) && written == 0, "_Hypot nan inf");
+    Require(X87Math::isnan(_Hypot_nid_postfix(nan, infinity, &written)) && written == 0, "_Hypot nan inf");
     written = 77;
-    Require(std::isnan(_Hypot_nid_postfix(nan, 1.0, &written)) && written == 0, "_Hypot nan 1");
+    Require(X87Math::isnan(_Hypot_nid_postfix(nan, 1.0, &written)) && written == 0, "_Hypot nan 1");
     written = 77;
     Require(_Hypot_nid_postfix(-infinity, 1.0, &written) == infinity && written == 0, "_Hypot -inf 1");
     written = 77;
@@ -48,7 +49,7 @@ void TestDouble() {
     for (const auto& pair : pairs) {
         written = 77;
         const double value = _Hypot_nid_postfix(pair[0], pair[1], &written);
-        Require(std::ldexp(value, written) == hypot_nid_postfix(pair[0], pair[1]), "_Hypot result times two to the exponent is hypot");
+        Require(X87Math::ldexp(value, written) == hypot_nid_postfix(pair[0], pair[1]), "_Hypot result times two to the exponent is hypot");
         Require(written % 2 == 0 && written != 0, "_Hypot exponent is even and nonzero for a finite nonzero argument");
     }
 }
@@ -57,21 +58,21 @@ void TestFloat() {
     int written = 77;
     Require(_FHypot_nid_postfix(3.0f, 4.0f, &written) == 1.25f && written == 2, "_FHypot 3 4");
     written = 77;
-    Require(std::isnan(_FHypot_nid_postfix(std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), &written)) && written == 0, "_FHypot inf nan");
+    Require(X87Math::isnan(_FHypot_nid_postfix(std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), &written)) && written == 0, "_FHypot inf nan");
     written = 77;
     Require(_FHypot_nid_postfix(0.0f, 0.0f, &written) == 0.0f && written == 0, "_FHypot 0 0");
     written = 77;
     const float large = _FHypot_nid_postfix(3e38f, 3e38f, &written);
-    Require(written == 64 && std::ldexp(large, written) == hypotf_nid_postfix(3e38f, 3e38f), "_FHypot scales a result past FLT_MAX");
+    Require(written == 64 && X87Math::ldexp(large, written) == hypotf_nid_postfix(3e38f, 3e38f), "_FHypot scales a result past FLT_MAX");
 }
 
 void TestLongDouble() {
     int written = 77;
-    Require(_LHypot_nid_postfix(3.0L, 4.0L, &written) == 1.25L && written == 2, "_LHypot 3 4");
+    Require(_LHypot_nid_postfix(3.0_x87, 4.0_x87, &written) == 1.25_x87 && written == 2, "_LHypot 3 4");
     written = 77;
-    Require(std::isnan(_LHypot_nid_postfix(std::numeric_limits<long double>::infinity(), std::numeric_limits<long double>::quiet_NaN(), &written)) && written == 0, "_LHypot inf nan");
+    Require(X87Math::isnan(_LHypot_nid_postfix(std::numeric_limits<X87LongDouble>::infinity(), std::numeric_limits<X87LongDouble>::quiet_NaN(), &written)) && written == 0, "_LHypot inf nan");
     written = 77;
-    Require(_LHypot_nid_postfix(0.0L, 0.0L, &written) == 0.0L && written == 0, "_LHypot 0 0");
+    Require(_LHypot_nid_postfix(0.0_x87, 0.0_x87, &written) == 0.0_x87 && written == 0, "_LHypot 0 0");
 }
 
 void TestUnwritableExponent() {

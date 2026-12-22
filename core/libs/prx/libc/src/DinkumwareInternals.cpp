@@ -18,6 +18,7 @@
 
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/ExtendedPrecisionParts.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -127,11 +128,11 @@ std::optional<float> DecimalFloat(const char* text, char** end, std::int64_t sca
         }
     }
     const float value = ScaleDecimalCoefficient(coefficient, std::bit_cast<std::int64_t>(power));
-    if (value == 0 || std::isinf(value)) {
+    if (value == 0 || X87Math::isinf(value)) {
         *__error_nid_postfix() = RangeError;
         if (error != nullptr) *error = 1;
     }
-    return std::copysign(value, negative ? -1.0f : 1.0f);
+    return X87Math::copysign(value, negative ? -1.0f : 1.0f);
 }
 
 bool Hexadecimal(const char* text) {
@@ -239,7 +240,7 @@ std::optional<TFloat> UnscaledHexadecimal(const char* text, char** end) {
     }
     if (!any) return std::nullopt;
     const auto adjustment = 4 * (discarded - fractional);
-    const auto bound = std::abs(adjustment) + 2 * std::numeric_limits<TFloat>::max_exponent + static_cast<std::int64_t>(Capacity * 4 + 1);
+    const auto bound = X87Math::abs(adjustment) + 2 * std::numeric_limits<TFloat>::max_exponent + static_cast<std::int64_t>(Capacity * 4 + 1);
     std::int64_t exponent = 0;
     if (*cursor == 'p' || *cursor == 'P') {
         const char* first = cursor + 1;
@@ -255,7 +256,7 @@ std::optional<TFloat> UnscaledHexadecimal(const char* text, char** end) {
         }
     }
     if (end != nullptr) *end = const_cast<char*>(cursor);
-    if (digits.empty()) return std::copysign(static_cast<TFloat>(0), negative ? static_cast<TFloat>(-1) : static_cast<TFloat>(1));
+    if (digits.empty()) return X87Math::copysign(static_cast<TFloat>(0), negative ? static_cast<TFloat>(-1) : static_cast<TFloat>(1));
     exponent += adjustment;
     if (carry == 0) while (digits.back() == '0') { digits.pop_back(); exponent += 4; }
     std::uint64_t high = 0;
@@ -270,7 +271,7 @@ std::optional<TFloat> UnscaledHexadecimal(const char* text, char** end) {
         const auto top = static_cast<unsigned>((high << 8u) | (low >> 56u));
         const auto middle = static_cast<unsigned>((low >> 28u) & 0xfffffffu);
         const auto bottom = static_cast<unsigned>(low & 0xfffffffu) + carry;
-        constexpr TFloat Radix = static_cast<TFloat>(0x1p28L);
+        constexpr TFloat Radix = static_cast<TFloat>(0x1p28_x87);
         constexpr unsigned LimbBits = std::numeric_limits<TFloat>::digits / 2;
         TFloat limbs[3]{};
         const auto add = [&](TFloat word) {
@@ -301,7 +302,7 @@ std::optional<TFloat> UnscaledHexadecimal(const char* text, char** end) {
         for (int index = 2; index >= 0; --index) if (limbs[index] != 0) { if (value == 0) value = limbs[index]; else value += limbs[index]; }
     }
     if (exponent != 0) value = ScaleHexadecimal(value, exponent);
-    return std::copysign(value, negative ? static_cast<TFloat>(-1) : static_cast<TFloat>(1));
+    return X87Math::copysign(value, negative ? static_cast<TFloat>(-1) : static_cast<TFloat>(1));
 }
 
 template<typename TFloat>
@@ -329,14 +330,14 @@ TFloat ScaledFloat(const char* text, char** end, std::int64_t pten, int* error, 
     if (stop == text) {
         const char* subject = text;
         const bool negative = (_Stopfx_nid_postfix(&subject, nullptr) & 8) != 0;
-        value = std::copysign(TFloat{0}, negative ? TFloat{-1} : TFloat{1});
+        value = X87Math::copysign(TFloat{0}, negative ? TFloat{-1} : TFloat{1});
     }
     if (pten == 0 && Hexadecimal(text)) {
         guestErrno = saved;
         return value;
     }
-    const bool overflowed = std::isinf(value) && guestErrno == RangeError;
-    if (pten != 0 && stop != text && (std::isfinite(value) || overflowed)) {
+    const bool overflowed = X87Math::isinf(value) && guestErrno == RangeError;
+    if (pten != 0 && stop != text && (X87Math::isfinite(value) || overflowed)) {
         if (Hexadecimal(text)) NotImplemented_nid_no_patch(function);
         std::string number(text, static_cast<const char*>(stop));
         long long exponent = 0;
@@ -351,7 +352,7 @@ TFloat ScaledFloat(const char* text, char** end, std::int64_t pten, int* error, 
         guestErrno = 0;
         value = parse(number.c_str(), nullptr);
     }
-    if (guestErrno == RangeError && (value == 0 || std::isinf(value))) {
+    if (guestErrno == RangeError && (value == 0 || X87Math::isinf(value))) {
         if (error != nullptr) *error = 1;
     } else if (guestErrno == 0 || guestErrno == RangeError) {
         guestErrno = saved;
@@ -472,7 +473,7 @@ constexpr short Denormal = -2, Finite = -1, Zero = 0, Infinite = 1, NotANumber =
 
 void RaiseLibcError(int exceptions) {
     if ((exceptions & (FE_OVERFLOW | FE_UNDERFLOW)) != 0) exceptions |= FE_INEXACT;
-    std::feraiseexcept(exceptions);
+    X87Math::feraiseexcept(exceptions);
     const bool range = (exceptions & FE_INVALID) == 0 &&
         (exceptions & (FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW)) != 0;
     errno = range ? ERANGE : EDOM;
@@ -480,7 +481,7 @@ void RaiseLibcError(int exceptions) {
 
 template<typename TFloat>
 short ClassifyValue(TFloat value) {
-    switch (std::fpclassify(value)) {
+    switch (X87Math::fpclassify(value)) {
     case FP_NAN:
         return NotANumber;
     case FP_INFINITE:
@@ -495,9 +496,9 @@ short ClassifyValue(TFloat value) {
 }
 
 template<typename TFloat>
-short ScaledResult(short result, TFloat value, const std::fexcept_t& entryFlags, int entryErrno) {
-    if (result == Finite && std::fpclassify(value) == FP_SUBNORMAL) {
-        std::fesetexceptflag(&entryFlags, FE_ALL_EXCEPT);
+short ScaledResult(short result, TFloat value, const X87Math::fexcept_t& entryFlags, int entryErrno) {
+    if (result == Finite && X87Math::fpclassify(value) == FP_SUBNORMAL) {
+        X87Math::fesetexceptflag(&entryFlags, FE_ALL_EXCEPT);
         errno = entryErrno;
     }
     return result;
@@ -505,24 +506,24 @@ short ScaledResult(short result, TFloat value, const std::fexcept_t& entryFlags,
 
 template<typename TFloat>
 short ScaleProduct(TFloat& value, TFloat factor, TFloat multiplier, std::int64_t exponent) {
-    std::fexcept_t saved;
-    std::fegetexceptflag(&saved, FE_ALL_EXCEPT);
+    X87Math::fexcept_t saved;
+    X87Math::fegetexceptflag(&saved, FE_ALL_EXCEPT);
     const int savedErrno = errno;
     TFloat result = factor * multiplier;
-    if (!std::isfinite(result) || result == static_cast<TFloat>(0)) {
+    if (!X87Math::isfinite(result) || result == static_cast<TFloat>(0)) {
         int factorExponent = 0;
         int multiplierExponent = 0;
-        const TFloat factorMantissa = std::frexp(factor, &factorExponent);
-        const TFloat multiplierMantissa = std::frexp(multiplier, &multiplierExponent);
+        const TFloat factorMantissa = X87Math::frexp(factor, &factorExponent);
+        const TFloat multiplierMantissa = X87Math::frexp(multiplier, &multiplierExponent);
         const long long combinedExponent = static_cast<long long>(factorExponent) + multiplierExponent + exponent;
-        result = std::scalbn(factorMantissa * multiplierMantissa, static_cast<int>(combinedExponent));
+        result = X87Math::scalbn(factorMantissa * multiplierMantissa, static_cast<int>(combinedExponent));
     } else {
-        result = std::scalbn(result, static_cast<int>(exponent));
+        result = X87Math::scalbn(result, static_cast<int>(exponent));
     }
     value = result;
     const short kind = ClassifyValue(result);
-    const int raised = std::fetestexcept(FE_ALL_EXCEPT) & ~static_cast<int>(saved) & FE_ALL_EXCEPT;
-    std::fesetexceptflag(&saved, FE_ALL_EXCEPT);
+    const int raised = X87Math::fetestexcept(FE_ALL_EXCEPT) & ~static_cast<int>(saved) & FE_ALL_EXCEPT;
+    X87Math::fesetexceptflag(&saved, FE_ALL_EXCEPT);
     errno = savedErrno;
     if (kind == Infinite) {
         RaiseLibcError(FE_OVERFLOW);
@@ -534,7 +535,7 @@ short ScaleProduct(TFloat& value, TFloat factor, TFloat multiplier, std::int64_t
     }
     if (kind == Denormal) return Finite;
     if (kind == NotANumber) return NotANumber;
-    if ((raised & FE_INEXACT) != 0) std::feraiseexcept(FE_INEXACT);
+    if ((raised & FE_INEXACT) != 0) X87Math::feraiseexcept(FE_INEXACT);
     return Finite;
 }
 
@@ -550,8 +551,8 @@ float APS5_VABI _Stofx_nid_postfix(const char* text, char** end, std::int64_t pt
     return ScaledFloat<float>(text, end, pten, error, strtof_nid_postfix, "_Stofx (hexadecimal text with a power-of-ten scale)");
 }
 
-long double APS5_VABI _Stoldx_nid_postfix(const char* text, char** end, std::int64_t pten, int* error) { APS5_X87_LONG_DOUBLE_EXPORT
-    return ScaledFloat<long double>(text, end, pten, error, strtold_nid_postfix, "_Stoldx (hexadecimal text with a power-of-ten scale)");
+X87LongDouble APS5_VABI _Stoldx_nid_postfix(const char* text, char** end, std::int64_t pten, int* error) {
+    return ScaledFloat<X87LongDouble>(text, end, pten, error, strtold_nid_postfix, "_Stoldx (hexadecimal text with a power-of-ten scale)");
 }
 
 double APS5_VABI _Stod_nid_postfix(const char* text, char** end, std::int64_t pten) {
@@ -562,7 +563,7 @@ float APS5_VABI _Stof_nid_postfix(const char* text, char** end, std::int64_t pte
     return _Stofx_nid_postfix(text, end, pten, nullptr);
 }
 
-long double APS5_VABI _Stold_nid_postfix(const char* text, char** end, std::int64_t pten) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI _Stold_nid_postfix(const char* text, char** end, std::int64_t pten) {
     return _Stoldx_nid_postfix(text, end, pten, nullptr);
 }
 
@@ -615,8 +616,8 @@ std::uint64_t APS5_VABI _ZNSt8__sce_v27_StoulxEPKcPPciPi_nid_postfix(const char*
 short APS5_VABI _Exp_nid_postfix(double* value, double y, std::int64_t offset) {
     const double x = ReadExpValue(value, "_Exp");
     offset = std::clamp<std::int64_t>(offset, -200000, 200000);
-    std::fexcept_t entryFlags;
-    std::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
+    X87Math::fexcept_t entryFlags;
+    X87Math::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
     const int entryErrno = errno;
     constexpr double HugeExp = 1842.0;
     constexpr double Eps = std::numeric_limits<double>::epsilon();
@@ -640,7 +641,7 @@ short APS5_VABI _Exp_nid_postfix(double* value, double y, std::int64_t offset) {
                 RaiseLibcError(FE_INVALID);
                 return WriteExpValue(value, output, NotANumber, "_Exp");
             }
-            output = yKind == Infinite ? y : std::copysign(std::numeric_limits<double>::infinity(), y);
+            output = yKind == Infinite ? y : X87Math::copysign(std::numeric_limits<double>::infinity(), y);
             return WriteExpValue(value, output, Infinite, "_Exp");
         }
         if (yKind == Infinite) {
@@ -648,7 +649,7 @@ short APS5_VABI _Exp_nid_postfix(double* value, double y, std::int64_t offset) {
             RaiseLibcError(FE_INVALID);
             return WriteExpValue(value, output, NotANumber, "_Exp");
         }
-        output = std::copysign(0.0, y);
+        output = X87Math::copysign(0.0, y);
         return WriteExpValue(value, output, Zero, "_Exp");
     }
     if (yKind == Zero) return WriteExpValue(value, y, Zero, "_Exp");
@@ -661,11 +662,11 @@ short APS5_VABI _Exp_nid_postfix(double* value, double y, std::int64_t offset) {
     }
     if (offset == 0 && x == 1.0 && y == 1.0) return WriteExpValue(value, E, Finite, "_Exp");
     if (x < -HugeExp) {
-        output = std::copysign(0.0, y);
+        output = X87Math::copysign(0.0, y);
         return WriteExpValue(value, output, Zero, "_Exp");
     }
     if (x > HugeExp) {
-        output = std::copysign(std::numeric_limits<double>::infinity(), y);
+        output = X87Math::copysign(std::numeric_limits<double>::infinity(), y);
         RaiseLibcError(FE_OVERFLOW);
         return WriteExpValue(value, output, Infinite, "_Exp");
     }
@@ -690,8 +691,8 @@ short APS5_VABI _Exp_nid_postfix(double* value, double y, std::int64_t offset) {
 short APS5_VABI _FExp_nid_postfix(float* value, float y, std::int64_t offset) {
     const float x = ReadExpValue(value, "_FExp");
     offset = std::clamp<std::int64_t>(offset, -200000, 200000);
-    std::fexcept_t entryFlags;
-    std::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
+    X87Math::fexcept_t entryFlags;
+    X87Math::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
     const int entryErrno = errno;
     constexpr float HugeExp = 229.0f;
     constexpr float Eps = std::numeric_limits<float>::epsilon();
@@ -714,7 +715,7 @@ short APS5_VABI _FExp_nid_postfix(float* value, float y, std::int64_t offset) {
                 RaiseLibcError(FE_INVALID);
                 return WriteExpValue(value, output, NotANumber, "_FExp");
             }
-            output = yKind == Infinite ? y : std::copysign(std::numeric_limits<float>::infinity(), y);
+            output = yKind == Infinite ? y : X87Math::copysign(std::numeric_limits<float>::infinity(), y);
             return WriteExpValue(value, output, Infinite, "_FExp");
         }
         if (yKind == Infinite) {
@@ -722,7 +723,7 @@ short APS5_VABI _FExp_nid_postfix(float* value, float y, std::int64_t offset) {
             RaiseLibcError(FE_INVALID);
             return WriteExpValue(value, output, NotANumber, "_FExp");
         }
-        output = std::copysign(0.0f, y);
+        output = X87Math::copysign(0.0f, y);
         return WriteExpValue(value, output, Zero, "_FExp");
     }
     if (yKind == Zero) return WriteExpValue(value, y, Zero, "_FExp");
@@ -735,11 +736,11 @@ short APS5_VABI _FExp_nid_postfix(float* value, float y, std::int64_t offset) {
     }
     if (offset == 0 && x == 1.0f && y == 1.0f) return WriteExpValue(value, E, Finite, "_FExp");
     if (x < -HugeExp) {
-        output = std::copysign(0.0f, y);
+        output = X87Math::copysign(0.0f, y);
         return WriteExpValue(value, output, Zero, "_FExp");
     }
     if (x > HugeExp) {
-        output = std::copysign(std::numeric_limits<float>::infinity(), y);
+        output = X87Math::copysign(std::numeric_limits<float>::infinity(), y);
         RaiseLibcError(FE_OVERFLOW);
         return WriteExpValue(value, output, Infinite, "_FExp");
     }
@@ -769,7 +770,7 @@ float APS5_VABI _FSin_nid_postfix(float x, unsigned int quadrant) {
     return quadrant != 0 ? cosf_nid_postfix(x) : sinf_nid_postfix(x);
 }
 
-long double APS5_VABI _LSin_nid_postfix(long double x, unsigned int quadrant) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI _LSin_nid_postfix(X87LongDouble x, unsigned int quadrant) {
     return quadrant != 0 ? cosl_nid_postfix(x) : sinl_nid_postfix(x);
 }
 
@@ -799,10 +800,8 @@ float APS5_VABI _FLog_nid_postfix(float x, int base) {
     return base == 0 ? logf_nid_postfix(x) : log2f_nid_postfix(x);
 }
 
-long double APS5_VABI _LLog_nid_postfix(long double x, int base) { APS5_X87_LONG_DOUBLE_EXPORT
-#if !defined(__aarch64__)
-    static_assert(sizeof(long double) == 16 && std::numeric_limits<long double>::digits == 64);
-#endif
+X87LongDouble APS5_VABI _LLog_nid_postfix(X87LongDouble x, int base) {
+    static_assert(sizeof(X87LongDouble) == 16 && std::numeric_limits<X87LongDouble>::digits == 64);
     std::uint64_t mantissa;
     std::uint16_t signExponent;
     std::memcpy(&mantissa, &x, sizeof(mantissa));
@@ -812,44 +811,44 @@ long double APS5_VABI _LLog_nid_postfix(long double x, int base) { APS5_X87_LONG
     if (exponent == 0x7fff) {
         if ((mantissa & 0x7fffffffffffffffull) != 0 || !negative) return x;
     } else if (mantissa == 0) {
-        std::feraiseexcept(FE_DIVBYZERO);
+        X87Math::feraiseexcept(FE_DIVBYZERO);
         *__error_nid_postfix() = RangeError;
-        return -std::numeric_limits<long double>::infinity();
+        return -std::numeric_limits<X87LongDouble>::infinity();
     }
     if (negative) {
-        std::feraiseexcept(FE_INVALID);
+        X87Math::feraiseexcept(FE_INVALID);
         *__error_nid_postfix() = DomainError;
-        return std::numeric_limits<long double>::quiet_NaN();
+        return std::numeric_limits<X87LongDouble>::quiet_NaN();
     }
     const int shift = std::countl_zero(mantissa);
     int scale = std::max(exponent, 1) - shift - 0x3ffe;
     const std::uint64_t normalized = mantissa << shift;
     const std::uint16_t halfExponent = 0x3ffe;
-    long double fraction = 0;
+    X87LongDouble fraction = 0;
     std::memcpy(&fraction, &normalized, sizeof(normalized));
     std::memcpy(reinterpret_cast<unsigned char*>(&fraction) + sizeof(normalized), &halfExponent, sizeof(halfExponent));
-    if (fraction < 0xb504f333f9de6484p-64L) {
+    if (fraction < 0xb504f333f9de6484p-64_x87) {
         fraction = fraction + fraction;
         --scale;
     }
-    const long double y = fraction - 1.0L;
-    const long double z = y / (fraction + 1.0L);
-    const long double w = z * z;
-    long double p = LogPolynomial[0];
+    const X87LongDouble y = fraction - 1.0_x87;
+    const X87LongDouble z = y / (fraction + 1.0_x87);
+    const X87LongDouble w = z * z;
+    X87LongDouble p = LogPolynomial[0];
     for (std::size_t index = 1; index < std::size(LogPolynomial); ++index) p = p * w + LogPolynomial[index];
-    const long double q = z * (y - p * w);
-    const long double e = scale;
-    if (base == 0) return (y - (q + -0xfbe8e7bcd5e4f1dap-87L * e)) + e * 0x1.62e42cp-1f;
-    if (base > 0) return ((0xa937287195355babp-89L * y - (q * 0xde5bd8a937287195p-65L + -0xa13ef3fde623e256p-87L * e)) + y * 0x1.bcb7bp-2f) + e * 0x1.34413p-2f;
-    return ((q * -0xb8aa3b295c17f0bcp-63L + 0xa5705fc2eefa1ffbp-89L * y) + y * 0x1.715476p+0f) + e;
+    const X87LongDouble q = z * (y - p * w);
+    const X87LongDouble e = scale;
+    if (base == 0) return (y - (q + -0xfbe8e7bcd5e4f1dap-87_x87 * e)) + e * 0x1.62e42cp-1f;
+    if (base > 0) return ((0xa937287195355babp-89_x87 * y - (q * 0xde5bd8a937287195p-65_x87 + -0xa13ef3fde623e256p-87_x87 * e)) + y * 0x1.bcb7bp-2f) + e * 0x1.34413p-2f;
+    return ((q * -0xb8aa3b295c17f0bcp-63_x87 + 0xa5705fc2eefa1ffbp-89_x87 * y) + y * 0x1.715476p+0f) + e;
 }
 
-long double APS5_VABI _LDivide_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI _LDivide_nid_postfix(X87LongDouble x, X87LongDouble y) {
     return x / y;
 }
 
-long double APS5_VABI _LRecip_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    return 1.0L / x;
+X87LongDouble APS5_VABI _LRecip_nid_postfix(X87LongDouble x) {
+    return 1.0_x87 / x;
 }
 
 }

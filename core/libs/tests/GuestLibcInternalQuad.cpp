@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -65,14 +66,14 @@ struct ExtendedPhaseCase {
     std::uint16_t expectedExponent;
 };
 
-long double Extended(std::uint64_t mantissa, std::uint16_t exponent) {
-    long double value = 0;
+X87LongDouble Extended(std::uint64_t mantissa, std::uint16_t exponent) {
+    X87LongDouble value = 0;
     std::memcpy(&value, &mantissa, sizeof(mantissa));
     std::memcpy(reinterpret_cast<unsigned char*>(&value) + sizeof(mantissa), &exponent, sizeof(exponent));
     return value;
 }
 
-bool SameExtended(long double value, std::uint64_t mantissa, std::uint16_t exponent) {
+bool SameExtended(X87LongDouble value, std::uint64_t mantissa, std::uint16_t exponent) {
     std::uint64_t actualMantissa = 0;
     std::uint16_t actualExponent = 0;
     std::memcpy(&actualMantissa, &value, sizeof(actualMantissa));
@@ -220,7 +221,7 @@ void TestExtended() {
         {0xe000000000000000u, 0x3fffu, -1, 0x00000003u, 0xc90fdaa22168c235u, 0x3ffeu},
     };
     for (const ExtendedCase& item : Cases) {
-        long double x = Extended(item.inputMantissa, item.inputExponent);
+        X87LongDouble x = Extended(item.inputMantissa, item.inputExponent);
         Require(_LQuad_nid_postfix(&x, item.retcode) == item.quadrant, "_LQuad quadrant");
         Require(SameExtended(x, item.expectedMantissa, item.expectedExponent), "_LQuad reduced argument bits");
     }
@@ -236,7 +237,7 @@ void TestExtended() {
         {0xcccccccccccccccdu, 0x3ffbu, 0x8000000000000000u, 0xbffdu, 0x00000000u, 0xaf76410887cf289bu, 0xbffeu},
     };
     for (const ExtendedPhaseCase& item : PhaseCases) {
-        long double x = Extended(item.inputMantissa, item.inputExponent);
+        X87LongDouble x = Extended(item.inputMantissa, item.inputExponent);
         Require(_LQuadph_nid_postfix(&x, Extended(item.phaseMantissa, item.phaseExponent)) == item.quadrant, "_LQuadph quadrant");
         Require(SameExtended(x, item.expectedMantissa, item.expectedExponent), "_LQuadph reduced argument bits");
     }
@@ -277,6 +278,6 @@ int main() {
     TestExtended();
     TestRejected<double>(_Quad_nid_postfix, _Quadph_nid_postfix, "_Quad and _Quadph reject a NaN, an infinity and a null pointer");
     TestRejected<float>(_FQuad_nid_postfix, _FQuadph_nid_postfix, "_FQuad and _FQuadph reject a NaN, an infinity and a null pointer");
-    TestRejected<long double>(_LQuad_nid_postfix, _LQuadph_nid_postfix, "_LQuad and _LQuadph reject a NaN, an infinity and a null pointer");
+    TestRejected<X87LongDouble>(_LQuad_nid_postfix, _LQuadph_nid_postfix, "_LQuad and _LQuadph reject a NaN, an infinity and a null pointer");
     return 0;
 }

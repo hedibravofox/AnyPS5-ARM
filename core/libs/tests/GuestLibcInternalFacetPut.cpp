@@ -19,6 +19,7 @@
 #include <type_traits>
 #include <vector>
 #include <dlfcn.h>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 extern GuestLocale::Implementation* _ZSt21_sceLibcClassicLocale_nid_postfix;
@@ -89,7 +90,7 @@ struct Call {
     GuestLocale::IosBase* stream;
     char fill;
     std::uint64_t integer;
-    long double floating;
+    X87LongDouble floating;
     const void* pointer;
 };
 
@@ -136,7 +137,7 @@ GuestLocale::OutputIterator APS5_VABI RecordDouble(const GuestLocale::Facet* sel
     return result;
 }
 
-GuestLocale::OutputIterator APS5_VABI RecordLongDouble(const GuestLocale::Facet* self, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, long double value) {
+GuestLocale::OutputIterator APS5_VABI RecordLongDouble(const GuestLocale::Facet* self, GuestLocale::OutputIterator out, GuestLocale::IosBase* stream, char fill, X87LongDouble value) {
     const auto result = Record(6, self, out, stream, fill);
     g_call.floating = value;
     return result;
@@ -180,9 +181,9 @@ void CheckNumPutForwarding() {
     CheckNumPutForward<std::uint64_t>("dep6W2Ix35s", 4, 0x8000000000000001ull);
     Require(g_call.integer == 0x8000000000000001ull, "put(unsigned long long) passes the value");
     CheckNumPutForward<double>("w9NzCYAjEpQ", 5, -2.5);
-    Require(g_call.floating == -2.5L, "put(double) passes the value");
-    CheckNumPutForward<long double>("VPcTGA-LwSo", 6, 1.0L / 3.0L);
-    Require(g_call.floating == 1.0L / 3.0L, "put(long double) passes the value");
+    Require(g_call.floating == -2.5_x87, "put(double) passes the value");
+    CheckNumPutForward<X87LongDouble>("VPcTGA-LwSo", 6, 1.0_x87 / 3.0_x87);
+    Require(g_call.floating == 1.0_x87 / 3.0_x87, "put(long double) passes the value");
     int object = 0;
     CheckNumPutForward<const void*>("8NVUcufbklM", 7, &object);
     Require(g_call.pointer == &object, "put(const void*) passes the value");

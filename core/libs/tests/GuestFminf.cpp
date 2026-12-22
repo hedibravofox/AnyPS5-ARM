@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include "prx/libc/include/X87Math.hpp"
 
 static void Check(bool condition, const char* name, int line) {
     if (!condition) {
@@ -27,32 +28,32 @@ static void CheckMinAndMax(T (APS5_VABI *minimum)(T, T), T (APS5_VABI *maximum)(
     Require(maximum(T(-2.0), T(3.0)) == T(3.0));
     Require(maximum(T(1.5), T(2.5)) == T(2.5));
 
-    Require(minimum(tiny, T(+0.0)) == T(+0.0) && !std::signbit(minimum(tiny, T(+0.0))));
-    Require(minimum(-tiny, T(-0.0)) == -tiny && std::signbit(minimum(-tiny, T(-0.0))));
-    Require(maximum(tiny, T(+0.0)) == tiny && !std::signbit(maximum(tiny, T(+0.0))));
-    Require(maximum(-tiny, T(-0.0)) == T(-0.0) && std::signbit(maximum(-tiny, T(-0.0))));
+    Require(minimum(tiny, T(+0.0)) == T(+0.0) && !X87Math::signbit(minimum(tiny, T(+0.0))));
+    Require(minimum(-tiny, T(-0.0)) == -tiny && X87Math::signbit(minimum(-tiny, T(-0.0))));
+    Require(maximum(tiny, T(+0.0)) == tiny && !X87Math::signbit(maximum(tiny, T(+0.0))));
+    Require(maximum(-tiny, T(-0.0)) == T(-0.0) && X87Math::signbit(maximum(-tiny, T(-0.0))));
 
     Require(minimum(nan, T(4.0)) == T(4.0));
     Require(minimum(T(4.0), nan) == T(4.0));
-    Require(std::isnan(minimum(nan, nan)));
+    Require(X87Math::isnan(minimum(nan, nan)));
     Require(maximum(nan, T(4.0)) == T(4.0));
     Require(maximum(T(4.0), nan) == T(4.0));
-    Require(std::isnan(maximum(nan, nan)));
+    Require(X87Math::isnan(maximum(nan, nan)));
 
     const auto signaling = std::numeric_limits<T>::signaling_NaN();
-    std::feclearexcept(FE_ALL_EXCEPT);
+    X87Math::feclearexcept(FE_ALL_EXCEPT);
     Require(minimum(signaling, T(4.0)) == T(4.0) && minimum(T(4.0), signaling) == T(4.0));
     Require(maximum(signaling, T(4.0)) == T(4.0) && maximum(T(4.0), signaling) == T(4.0));
-    Require(std::fetestexcept(FE_INVALID) == 0);
+    Require(X87Math::fetestexcept(FE_INVALID) == 0);
 
-    Require(std::signbit(minimum(T(-0.0), T(+0.0))));
-    Require(std::signbit(minimum(T(+0.0), T(-0.0))));
-    Require(std::signbit(minimum(T(-0.0), T(-0.0))));
-    Require(!std::signbit(minimum(T(+0.0), T(+0.0))));
-    Require(!std::signbit(maximum(T(-0.0), T(+0.0))));
-    Require(!std::signbit(maximum(T(+0.0), T(-0.0))));
-    Require(std::signbit(maximum(T(-0.0), T(-0.0))));
-    Require(!std::signbit(maximum(T(+0.0), T(+0.0))));
+    Require(X87Math::signbit(minimum(T(-0.0), T(+0.0))));
+    Require(X87Math::signbit(minimum(T(+0.0), T(-0.0))));
+    Require(X87Math::signbit(minimum(T(-0.0), T(-0.0))));
+    Require(!X87Math::signbit(minimum(T(+0.0), T(+0.0))));
+    Require(!X87Math::signbit(maximum(T(-0.0), T(+0.0))));
+    Require(!X87Math::signbit(maximum(T(+0.0), T(-0.0))));
+    Require(X87Math::signbit(maximum(T(-0.0), T(-0.0))));
+    Require(!X87Math::signbit(maximum(T(+0.0), T(+0.0))));
 
     Require(minimum(infinity, -infinity) == -infinity);
     Require(minimum(-infinity, infinity) == -infinity);
@@ -71,7 +72,7 @@ static void CheckMinAndMax(T (APS5_VABI *minimum)(T, T), T (APS5_VABI *maximum)(
 int main() {
     CheckMinAndMax<double>(fmin_nid_postfix, fmax_nid_postfix, "fmin/fmax");
     CheckMinAndMax<float>(fminf_nid_postfix, fmaxf_nid_postfix, "fminf/fmaxf");
-    CheckMinAndMax<long double>(fminl_nid_postfix, fmaxl_nid_postfix, "fminl/fmaxl");
+    CheckMinAndMax<X87LongDouble>(fminl_nid_postfix, fmaxl_nid_postfix, "fminl/fmaxl");
 
     return 0;
 }

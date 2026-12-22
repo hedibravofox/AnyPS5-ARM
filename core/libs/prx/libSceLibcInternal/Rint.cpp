@@ -1,5 +1,6 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libSceLibcInternal/include/MathInternals.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 
@@ -15,8 +16,8 @@ float APS5_VABI _FRint_nid_postfix(float x) {
     return result;
 }
 
-long double APS5_VABI _LRint_nid_postfix(long double x) {
-    long double result = 0.0L;
+X87LongDouble APS5_VABI _LRint_nid_postfix(X87LongDouble x) {
+    X87LongDouble result = 0.0_x87;
     result = rintl_nid_postfix(x);
     return result;
 }

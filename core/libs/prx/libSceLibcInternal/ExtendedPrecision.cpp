@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -150,13 +151,13 @@ using Terms = std::vector<Term>;
 template <typename T>
 Term Decompose(T value) {
     int exponent = 0;
-    const T fraction = std::frexp(std::fabs(value), &exponent);
-    return {std::signbit(value) != 0, static_cast<std::uint64_t>(std::ldexp(fraction, Digits<T>)), exponent - Digits<T>};
+    const T fraction = X87Math::frexp(X87Math::fabs(value), &exponent);
+    return {X87Math::signbit(value) != 0, static_cast<std::uint64_t>(X87Math::ldexp(fraction, Digits<T>)), exponent - Digits<T>};
 }
 
 template <typename T>
 void Gather(Terms& terms, const T* p, int n, bool negate = false) {
-    for (int index = 0; index < n && p[index] != T(0) && std::isfinite(p[index]); ++index) {
+    for (int index = 0; index < n && p[index] != T(0) && X87Math::isfinite(p[index]); ++index) {
         Term term = Decompose(p[index]);
         term.negative = term.negative != negate;
         terms.push_back(term);
@@ -253,9 +254,9 @@ T* Store(T* p, int n, const Exact& value) {
     for (int top = rest.Bits() - 1; top >= 0 && count < n; top = rest.Bits() - 1) {
         const int low = std::max(top - WordBits<T> + 1, LowestBit<T> - value.exponent);
         if (low > top) break;
-        T word = std::ldexp(static_cast<T>(rest.Extract(low, top - low + 1)), low + value.exponent);
+        T word = X87Math::ldexp(static_cast<T>(rest.Extract(low, top - low + 1)), low + value.exponent);
         if (value.negative) word = -word;
-        if (std::isinf(word)) return Special(p, n, word);
+        if (X87Math::isinf(word)) return Special(p, n, word);
         p[count++] = word;
         rest.KeepBelow(low);
     }
@@ -271,8 +272,8 @@ int Precision(int n) {
 template <typename T>
 T Leading(T value) {
     int exponent = 0;
-    std::frexp(value, &exponent);
-    return std::ldexp(std::trunc(std::ldexp(value, WordBits<T> - exponent)), exponent - WordBits<T>);
+    X87Math::frexp(value, &exponent);
+    return X87Math::ldexp(X87Math::trunc(X87Math::ldexp(value, WordBits<T> - exponent)), exponent - WordBits<T>);
 }
 
 template <typename T>
@@ -290,7 +291,7 @@ T Getw(const T* p, int n) {
 template <typename T>
 T* Setw(T* p, int n, T x) {
     if (n <= 0) return p;
-    if (!std::isfinite(x)) return Special(p, n, x);
+    if (!X87Math::isfinite(x)) return Special(p, n, x);
     int count = 0;
     for (T rest = x; rest != T(0) && count < n;) {
         const T word = count + 1 == n ? rest : Leading(rest);
@@ -304,15 +305,15 @@ T* Setw(T* p, int n, T x) {
 template <typename T>
 T* Addh(T* p, int n, T x) {
     if (n <= 0 || x == T(0)) return p;
-    if (!std::isfinite(x)) {
-        if (std::isnan(x) || std::isfinite(p[0])) return Special(p, n, x);
-        if (std::isinf(p[0]) && std::signbit(p[0]) != std::signbit(x)) {
+    if (!X87Math::isfinite(x)) {
+        if (X87Math::isnan(x) || X87Math::isfinite(p[0])) return Special(p, n, x);
+        if (X87Math::isinf(p[0]) && X87Math::signbit(p[0]) != X87Math::signbit(x)) {
             _Feraise_nid_postfix(InvalidException);
             return Special(p, n, std::numeric_limits<T>::quiet_NaN());
         }
         return p;
     }
-    if (!std::isfinite(p[0])) return p;
+    if (!X87Math::isfinite(p[0])) return p;
     Terms terms;
     Gather(terms, p, n);
     terms.push_back(Decompose(x));
@@ -323,8 +324,8 @@ template <typename T>
 T* Accumulate(T* p, int n, const T* q, int m, bool negate) {
     if (n <= 0) return p;
     int count = 0;
-    bool special = !std::isfinite(p[0]);
-    for (; count < m && q[count] != T(0); ++count) special = special || !std::isfinite(q[count]);
+    bool special = !X87Math::isfinite(p[0]);
+    for (; count < m && q[count] != T(0); ++count) special = special || !X87Math::isfinite(q[count]);
     if (special) {
         for (int index = 0; index < count; ++index) Addh(p, n, negate ? -q[index] : q[index]);
         return p;
@@ -344,8 +345,8 @@ T* Mulh(T* p, int n, T x) {
         p[0] = leading;
         return p;
     }
-    if (!std::isfinite(leading)) {
-        if (std::isnan(leading)) _Feraise_nid_postfix(InvalidException);
+    if (!X87Math::isfinite(leading)) {
+        if (X87Math::isnan(leading)) _Feraise_nid_postfix(InvalidException);
         return Special(p, n, leading);
     }
     Terms words;
@@ -361,7 +362,7 @@ T* Mulx(T* p, int n, const T* q, int m) {
     if (n <= 0 || m == 0) return p;
     if (m < 2 || q[0] == T(0) || q[1] == T(0)) return Mulh(p, n, q[0]);
     const T leading = p[0] * q[0];
-    if (leading == T(0) || !std::isfinite(leading)) return Mulh(p, n, q[0]);
+    if (leading == T(0) || !X87Math::isfinite(leading)) return Mulh(p, n, q[0]);
     Terms left;
     Terms right;
     Gather(left, p, n);
@@ -393,7 +394,7 @@ T* Setn(T* p, int n, std::int64_t x) {
 template <typename T>
 T* Ldexpx(T* p, int n, int scale) {
     for (int index = 0; index < n; ++index) {
-        p[index] = std::ldexp(p[index], scale);
+        p[index] = X87Math::ldexp(p[index], scale);
         if (p[index] == T(0)) break;
     }
     return p;
@@ -401,8 +402,8 @@ T* Ldexpx(T* p, int n, int scale) {
 
 template <typename T>
 T* Invx(T* p, int n) {
-    if (n <= 0 || std::isnan(p[0])) return p;
-    if (std::isinf(p[0])) {
+    if (n <= 0 || X87Math::isnan(p[0])) return p;
+    if (X87Math::isinf(p[0])) {
         p[0] = T(0);
         return p;
     }
@@ -415,7 +416,7 @@ T* Invx(T* p, int n) {
 
 template <typename T>
 T* Sqrtx(T* p, int n) {
-    if (n <= 0 || std::isnan(p[0]) || p[0] == T(0) || p[0] == std::numeric_limits<T>::infinity()) return p;
+    if (n <= 0 || X87Math::isnan(p[0]) || p[0] == T(0) || p[0] == std::numeric_limits<T>::infinity()) return p;
     Terms terms;
     Gather(terms, p, n);
     const Exact value = Sum(terms);
@@ -451,9 +452,9 @@ T Dtento(T* value, std::int64_t power, int* error) {
     const int words = power > 0 ? 1 : AccumulatorSize;
     std::uint64_t steps = static_cast<std::uint64_t>(power);
     if (power < 0) steps = 0 - steps;
-    for (; steps > 0 && value[0] != T(0) && std::isfinite(value[0]); --steps) Mulx(value, AccumulatorSize, factor, words);
+    for (; steps > 0 && value[0] != T(0) && X87Math::isfinite(value[0]); --steps) Mulx(value, AccumulatorSize, factor, words);
     const T result = Getw(value, AccumulatorSize);
-    if (result == T(0) || std::isinf(result)) {
+    if (result == T(0) || X87Math::isinf(result)) {
         *__error_nid_postfix() = RangeError;
         if (error != nullptr) *error |= 1;
     }
@@ -547,12 +548,12 @@ T CheckedDtento(T* value, std::int64_t power, int* error, const char* function) 
         throw std::invalid_argument(std::string(function) + ": inaccessible error flags");
     }
     const T first = ReadWord(value, 0, function);
-    const bool scales = power != 0 && first != T(0) && std::isfinite(first);
+    const bool scales = power != 0 && first != T(0) && X87Math::isfinite(first);
     GuestWords<T> words(function);
     const std::size_t accumulator = words.Add(value, AccumulatorSize, scales);
     words.Load();
     T* const host = words.Host(accumulator);
-    if (scales != (power != 0 && host[0] != T(0) && std::isfinite(host[0]))) throw std::invalid_argument(std::string(function) + ": words changed while being read");
+    if (scales != (power != 0 && host[0] != T(0) && X87Math::isfinite(host[0]))) throw std::invalid_argument(std::string(function) + ": words changed while being read");
     int failed = 0;
     const T result = Dtento(host, power, error != nullptr ? &failed : nullptr);
     if (scales) words.Store();
@@ -579,7 +580,7 @@ float APS5_VABI _FDtento_nid_postfix(float* value, std::int64_t power, int* erro
     return CheckedDtento(value, power, error, "_FDtento");
 }
 
-long double APS5_VABI _LDtento_nid_postfix(long double* value, std::int64_t power, int* error) {
+X87LongDouble APS5_VABI _LDtento_nid_postfix(X87LongDouble* value, std::int64_t power, int* error) {
     return CheckedDtento(value, power, error, "_LDtento");
 }
 
@@ -628,52 +629,52 @@ float* APS5_VABI _FXp_subx_nid_postfix(float* p, int n, const float* q, int m) {
     return CheckedAccumulate(p, n, q, m, true, "_FXp_subx");
 }
 
-long double* APS5_VABI _LXp_addh_nid_postfix(long double* p, int n, long double x) {
+X87LongDouble* APS5_VABI _LXp_addh_nid_postfix(X87LongDouble* p, int n, X87LongDouble x) {
     if (x == 0) return p;
-    return OnWords(p, n, "_LXp_addh", [&](long double* words) { Addh(words, n, x); });
+    return OnWords(p, n, "_LXp_addh", [&](X87LongDouble* words) { Addh(words, n, x); });
 }
 
-long double* APS5_VABI _LXp_addx_nid_postfix(long double* p, int n, const long double* q, int m) {
+X87LongDouble* APS5_VABI _LXp_addx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q, int m) {
     return CheckedAccumulate(p, n, q, m, false, "_LXp_addx");
 }
 
-long double APS5_VABI _LXp_getw_nid_postfix(const long double* p, int n) {
+X87LongDouble APS5_VABI _LXp_getw_nid_postfix(const X87LongDouble* p, int n) {
     return CheckedGetw(p, n, "_LXp_getw");
 }
 
-long double* APS5_VABI _LXp_invx_nid_postfix(long double* p, int n, long double*) {
-    return OnWords(p, n, "_LXp_invx", [&](long double* words) { Invx(words, n); });
+X87LongDouble* APS5_VABI _LXp_invx_nid_postfix(X87LongDouble* p, int n, X87LongDouble*) {
+    return OnWords(p, n, "_LXp_invx", [&](X87LongDouble* words) { Invx(words, n); });
 }
 
-long double* APS5_VABI _LXp_ldexpx_nid_postfix(long double* p, int n, int scale) {
-    return OnWords(p, n, "_LXp_ldexpx", [&](long double* words) { Ldexpx(words, n, scale); });
+X87LongDouble* APS5_VABI _LXp_ldexpx_nid_postfix(X87LongDouble* p, int n, int scale) {
+    return OnWords(p, n, "_LXp_ldexpx", [&](X87LongDouble* words) { Ldexpx(words, n, scale); });
 }
 
-long double* APS5_VABI _LXp_movx_nid_postfix(long double* p, int n, const long double* q) {
+X87LongDouble* APS5_VABI _LXp_movx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q) {
     return CheckedMovx(p, n, q, "_LXp_movx");
 }
 
-long double* APS5_VABI _LXp_mulh_nid_postfix(long double* p, int n, long double x) {
-    return OnWords(p, n, "_LXp_mulh", [&](long double* words) { Mulh(words, n, x); });
+X87LongDouble* APS5_VABI _LXp_mulh_nid_postfix(X87LongDouble* p, int n, X87LongDouble x) {
+    return OnWords(p, n, "_LXp_mulh", [&](X87LongDouble* words) { Mulh(words, n, x); });
 }
 
-long double* APS5_VABI _LXp_mulx_nid_postfix(long double* p, int n, const long double* q, int m, long double*) {
+X87LongDouble* APS5_VABI _LXp_mulx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q, int m, X87LongDouble*) {
     return CheckedMulx(p, n, q, m, "_LXp_mulx");
 }
 
-long double* APS5_VABI _LXp_setn_nid_postfix(long double* p, int n, std::int64_t x) {
-    return OnWords(p, n, "_LXp_setn", [&](long double* words) { Setn(words, n, x); });
+X87LongDouble* APS5_VABI _LXp_setn_nid_postfix(X87LongDouble* p, int n, std::int64_t x) {
+    return OnWords(p, n, "_LXp_setn", [&](X87LongDouble* words) { Setn(words, n, x); });
 }
 
-long double* APS5_VABI _LXp_setw_nid_postfix(long double* p, int n, long double x) {
-    return OnWords(p, n, "_LXp_setw", [&](long double* words) { Setw(words, n, x); });
+X87LongDouble* APS5_VABI _LXp_setw_nid_postfix(X87LongDouble* p, int n, X87LongDouble x) {
+    return OnWords(p, n, "_LXp_setw", [&](X87LongDouble* words) { Setw(words, n, x); });
 }
 
-long double* APS5_VABI _LXp_sqrtx_nid_postfix(long double* p, int n, long double*) {
-    return OnWords(p, n, "_LXp_sqrtx", [&](long double* words) { Sqrtx(words, n); });
+X87LongDouble* APS5_VABI _LXp_sqrtx_nid_postfix(X87LongDouble* p, int n, X87LongDouble*) {
+    return OnWords(p, n, "_LXp_sqrtx", [&](X87LongDouble* words) { Sqrtx(words, n); });
 }
 
-long double* APS5_VABI _LXp_subx_nid_postfix(long double* p, int n, const long double* q, int m) {
+X87LongDouble* APS5_VABI _LXp_subx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q, int m) {
     return CheckedAccumulate(p, n, q, m, true, "_LXp_subx");
 }
 

@@ -17,6 +17,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "prx/libc/include/X87Math.hpp"
 
 using ListedFormatter = int (APS5_VABI *)(char16_t*, std::size_t, const char16_t*, VaList*);
 
@@ -156,7 +157,7 @@ static void CheckPositional() {
         "swprintf positional wide strings");
     Require(swprintf_nid_postfix(buffer, 32, u"[%1$*2$d|%3$.*2$f]", 7, 2, 2.5) == 9 && buffer == std::u16string(u"[ 7|2.50]"),
         "swprintf positional width and precision");
-    Require(swprintf_nid_postfix(buffer, 32, u"%1$Lg %2$d %d", 0.5L, 3, 9) == 7 && buffer == std::u16string(u"0.5 3 9"),
+    Require(swprintf_nid_postfix(buffer, 32, u"%1$Lg %2$d %d", 0.5_x87, 3, 9) == 7 && buffer == std::u16string(u"0.5 3 9"),
         "swprintf positional long double and the next argument");
     Require(snwprintf_s_nid_postfix(buffer, 32, u"%2$s%1$lc", 0x20ac, "\xc3\xa9") == 2 && buffer == std::u16string(u"\u00e9\u20ac"),
         "snwprintf_s positional arguments");
@@ -312,9 +313,9 @@ static void CheckFloat() {
         "swprintf rounds a large tie down");
     Require(swprintf_nid_postfix(buffer, 64, u"[%a|%.3a]", 0x1p-1074, 0x0.fffffffffffffp-1022) == 25 &&
         buffer == std::u16string(u"[0x1p-1074|0x2.000p-1023]"), "swprintf normalises subnormal hexadecimal floats");
-    Require(swprintf_nid_postfix(buffer, 64, u"[%.2Lf]", 0.125L) == 6 && buffer == std::u16string(u"[0.13]"), "swprintf long double rounding");
+    Require(swprintf_nid_postfix(buffer, 64, u"[%.2Lf]", 0.125_x87) == 6 && buffer == std::u16string(u"[0.13]"), "swprintf long double rounding");
 #if !defined(__aarch64__)
-    Require(swprintf_nid_postfix(buffer, 64, u"[%La|%.0La]", 0.1L, 1.5L) == 32 && buffer == std::u16string(u"[0x1.999999999999999ap-4|0x2p+0]"),
+    Require(swprintf_nid_postfix(buffer, 64, u"[%La|%.0La]", 0.1_x87, 1.5_x87) == 32 && buffer == std::u16string(u"[0x1.999999999999999ap-4|0x2p+0]"),
         "swprintf long double hexadecimal");
 #endif
 }
@@ -624,7 +625,7 @@ static void CheckNanSign() {
     char16_t buffer[64];
     Require(swprintf_nid_postfix(buffer, 64, u"[%f][%+f][% F][%5.1e]", -NAN, -NAN, NAN, -NAN) == 25, "NaN sign length");
     Require(buffer == std::u16string(u"[-nan][-nan][ NAN][ -nan]"), "NaN sign");
-    Require(swprintf_nid_postfix(buffer, 64, u"[%-6g][%06a][%LG][%+f][%+G]", NAN, -NAN, -static_cast<long double>(NAN), -INFINITY, NAN) == 34, "NaN flags length");
+    Require(swprintf_nid_postfix(buffer, 64, u"[%-6g][%06a][%LG][%+f][%+G]", NAN, -NAN, -static_cast<X87LongDouble>(NAN), -INFINITY, NAN) == 34, "NaN flags length");
     Require(buffer == std::u16string(u"[nan   ][  -nan][-NAN][-inf][+NAN]"), "NaN flags");
 }
 

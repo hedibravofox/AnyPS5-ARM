@@ -893,7 +893,7 @@ int main(int argc, char** argv) {
     Require(written == sizeof(expectedString) - 1 && count == written);
     Require(std::strcmp(stringOutput, expectedString) == 0 && stringOutput[written + 1] == '!');
     Require(FormatString(stringOutput, "%.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.2Lf",
-        1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 1.25L) == 25);
+        1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 1.25_x87) == 25);
     Require(std::strcmp(stringOutput, "1 2 3 4 5 6 7 8 9 10 1.25") == 0);
     Require(FormatString(stringOutput, "") == 0 && stringOutput[0] == '\0');
     Require(__isthreaded_nid_postfix == 1);

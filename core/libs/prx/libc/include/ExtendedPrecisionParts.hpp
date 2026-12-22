@@ -9,39 +9,41 @@
 #include <cstring>
 #include <limits>
 #include <type_traits>
+#include "prx/libc/include/X87Math.hpp"
+#if defined(__aarch64__)
+#include "prx/libc/include/GuestCpu.hpp"
+#endif
 
 namespace LibcDetail {
 
 inline constexpr short NotANumber = 2;
 inline constexpr int InvalidException = 0x01;
 
-inline constexpr long double LogPolynomial[] = {
-    0x87f45b3375e0c9edp-66L, 0x87a58c55129af2f8p-66L, 0x9d90cfd7547e4ed2p-66L, 0xba2e6ba9488d3d0cp-66L,
-    0xe38e393a60e2888bp-66L, 0x924924920646cc89p-65L, 0xcccccccccd00c2ebp-65L, 0xaaaaaaaaaaaaa334p-64L,
+inline constexpr X87LongDouble LogPolynomial[] = {
+    0x87f45b3375e0c9edp-66_x87, 0x87a58c55129af2f8p-66_x87, 0x9d90cfd7547e4ed2p-66_x87, 0xba2e6ba9488d3d0cp-66_x87,
+    0xe38e393a60e2888bp-66_x87, 0x924924920646cc89p-65_x87, 0xcccccccccd00c2ebp-65_x87, 0xaaaaaaaaaaaaa334p-64_x87,
 };
 
 template<typename T>
 T Sum(T left, T right) {
-    if constexpr (std::is_same_v<T, long double>) return left + right;
+    if constexpr (std::is_same_v<T, X87LongDouble>) return left + right;
 #if defined(__x86_64__)
     else if constexpr (std::is_same_v<T, double>) asm volatile("addsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("addss %1, %0" : "+x"(left) : "x"(right));
 #else
-    else if constexpr (std::is_same_v<T, double>) asm volatile("fadd %d0, %d0, %d1" : "+w"(left) : "w"(right));
-    else asm volatile("fadd %s0, %s0, %s1" : "+w"(left) : "w"(right));
+    else return GuestCpu::SseArithmetic([](const T a, const T b) { return a + b; }, left, right);
 #endif
     return left;
 }
 
 template<typename T>
 T Product(T left, T right) {
-    if constexpr (std::is_same_v<T, long double>) return left * right;
+    if constexpr (std::is_same_v<T, X87LongDouble>) return left * right;
 #if defined(__x86_64__)
     else if constexpr (std::is_same_v<T, double>) asm volatile("mulsd %1, %0" : "+x"(left) : "x"(right));
     else asm volatile("mulss %1, %0" : "+x"(left) : "x"(right));
 #else
-    else if constexpr (std::is_same_v<T, double>) asm volatile("fmul %d0, %d0, %d1" : "+w"(left) : "w"(right));
-    else asm volatile("fmul %s0, %s0, %s1" : "+w"(left) : "w"(right));
+    else return GuestCpu::SseArithmetic([](const T a, const T b) { return a * b; }, left, right);
 #endif
     return left;
 }
@@ -86,7 +88,7 @@ T* AddHalf(T* p, int n, T x) {
             p[0] = pending;
             return p;
         }
-        if (current == NotANumber || std::signbit(pending) == std::signbit(p[0])) return p;
+        if (current == NotANumber || X87Math::signbit(pending) == X87Math::signbit(p[0])) return p;
         P::Raise(InvalidException);
         p[0] = std::bit_cast<T>(P::NanBits);
         if (n >= 2) p[1] = 0;
@@ -347,14 +349,14 @@ inline constexpr short FiniteCode = -1;
 inline constexpr short ZeroCode = 0;
 inline constexpr short InfiniteCode = 1;
 
-inline ExtendedWords WordsOf(const long double& value) {
+inline ExtendedWords WordsOf(const X87LongDouble& value) {
     ExtendedWords words;
     std::memcpy(&words.mantissa, &value, sizeof(words.mantissa));
     std::memcpy(&words.signExponent, reinterpret_cast<const unsigned char*>(&value) + 8, sizeof(words.signExponent));
     return words;
 }
 
-inline void StoreWords(long double& value, const ExtendedWords& words) {
+inline void StoreWords(X87LongDouble& value, const ExtendedWords& words) {
     std::memcpy(&value, &words.mantissa, sizeof(words.mantissa));
     std::memcpy(reinterpret_cast<unsigned char*>(&value) + 8, &words.signExponent, sizeof(words.signExponent));
 }
@@ -369,7 +371,7 @@ inline short TestWords(const ExtendedWords& words) {
     return (words.signExponent & 0x7fff) != 0 || words.mantissa != 0 ? short{-2} : ZeroCode;
 }
 
-inline ExtendedStep TruncateExtended(long double& value, short scale) {
+inline ExtendedStep TruncateExtended(X87LongDouble& value, short scale) {
     ExtendedWords words = WordsOf(value);
     const int field = words.signExponent & 0x7fff;
     if (field == 0x7fff) return {SpecialCode(words), false};
@@ -387,7 +389,7 @@ inline ExtendedStep TruncateExtended(long double& value, short scale) {
     return {lost != 0 ? FiniteCode : ZeroCode, true};
 }
 
-inline ExtendedStep ScaleExtendedBits(long double& value, std::int64_t exponent) {
+inline ExtendedStep ScaleExtendedBits(X87LongDouble& value, std::int64_t exponent) {
     const ExtendedWords words = WordsOf(value);
     if ((words.signExponent & 0x7fff) == 0x7fff) return {SpecialCode(words), false};
     if (words.mantissa == 0) {
@@ -426,7 +428,7 @@ inline ExtendedStep ScaleExtendedBits(long double& value, std::int64_t exponent)
     return {code, true};
 }
 
-inline ExtendedStep UnscaleExtended(short& exponent, long double& value) {
+inline ExtendedStep UnscaleExtended(short& exponent, X87LongDouble& value) {
     const ExtendedWords words = WordsOf(value);
     exponent = 0;
     if ((words.signExponent & 0x7fff) == 0x7fff) return {SpecialCode(words), false};
@@ -439,15 +441,15 @@ inline ExtendedStep UnscaleExtended(short& exponent, long double& value) {
 }
 
 template<>
-struct Precision<long double> {
+struct Precision<X87LongDouble> {
     static constexpr short PartBits = 32;
     static constexpr std::int64_t FirstExponent = 0x8000;
-    static constexpr long double NanBits = std::numeric_limits<long double>::quiet_NaN();
-    static short Test(long double* value) { return TestWords(WordsOf(*value)); }
-    static short Unscale(short* exponent, long double* value) { return UnscaleExtended(*exponent, *value).code; }
-    static void Truncate(long double* value, short bits) { TruncateExtended(*value, bits); }
-    static void Scale(long double* value, std::int64_t exponent) { ScaleExtendedBits(*value, exponent); }
-    static long double Ldexp(long double value, int exponent) { return ldexpl_nid_postfix(value, exponent); }
+    static constexpr X87LongDouble NanBits = std::numeric_limits<X87LongDouble>::quiet_NaN();
+    static short Test(X87LongDouble* value) { return TestWords(WordsOf(*value)); }
+    static short Unscale(short* exponent, X87LongDouble* value) { return UnscaleExtended(*exponent, *value).code; }
+    static void Truncate(X87LongDouble* value, short bits) { TruncateExtended(*value, bits); }
+    static void Scale(X87LongDouble* value, std::int64_t exponent) { ScaleExtendedBits(*value, exponent); }
+    static X87LongDouble Ldexp(X87LongDouble value, int exponent) { return ldexpl_nid_postfix(value, exponent); }
     static void Raise(int exceptions) { _Feraise_nid_postfix(exceptions); }
 };
 

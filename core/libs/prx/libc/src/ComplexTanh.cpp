@@ -29,43 +29,39 @@
 
 #include "prx/libc/include/Api.hpp"
 #include <cmath>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
-constexpr long double LargeMagnitude = 26.0L;
+constexpr X87LongDouble LargeMagnitude = 26.0_x87;
 
-__complex__ long double Make(long double real, long double imaginary) {
-    __complex__ long double result;
-    __real__ result = real;
-    __imag__ result = imaginary;
-    return result;
-}
+X87Complex Make(X87LongDouble real, X87LongDouble imaginary) { return X87MakeComplex(real, imaginary); }
 
 }
 
 extern "C" {
 
-__complex__ long double APS5_VABI ctanhl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
-    const long double x = __real__ z;
-    const long double y = __imag__ z;
-    if (std::isnan(x)) return Make((x + 0) * (y + 0), y == 0 ? y : (x + 0) * (y + 0));
-    if (std::isinf(x)) return Make(std::copysign(1.0L, x), std::copysign(0.0L, std::isinf(y) ? y : sinl_nid_postfix(y) * cosl_nid_postfix(y)));
-    if (!std::isfinite(y)) return Make(y - y, y - y);
-    if (std::fabs(x) >= LargeMagnitude) {
-        const long double exponential = expl_nid_postfix(-std::fabs(x));
-        return Make(std::copysign(1.0L, x), 4 * sinl_nid_postfix(y) * cosl_nid_postfix(y) * exponential * exponential);
+X87Complex APS5_VABI ctanhl_nid_postfix(X87Complex z) {
+    const X87LongDouble x = X87Real(z);
+    const X87LongDouble y = X87Imag(z);
+    if (X87Math::isnan(x)) return Make((x + 0) * (y + 0), y == 0 ? y : (x + 0) * (y + 0));
+    if (X87Math::isinf(x)) return Make(X87Math::copysign(1.0_x87, x), X87Math::copysign(0.0_x87, X87Math::isinf(y) ? y : sinl_nid_postfix(y) * cosl_nid_postfix(y)));
+    if (!X87Math::isfinite(y)) return Make(y - y, y - y);
+    if (X87Math::fabs(x) >= LargeMagnitude) {
+        const X87LongDouble exponential = expl_nid_postfix(-X87Math::fabs(x));
+        return Make(X87Math::copysign(1.0_x87, x), 4 * sinl_nid_postfix(y) * cosl_nid_postfix(y) * exponential * exponential);
     }
-    const long double t = tanl_nid_postfix(y);
-    const long double beta = 1 + t * t;
-    const long double s = sinhl_nid_postfix(x);
-    const long double rho = sqrtl_nid_postfix(1 + s * s);
-    const long double denominator = 1 + beta * s * s;
+    const X87LongDouble t = tanl_nid_postfix(y);
+    const X87LongDouble beta = 1 + t * t;
+    const X87LongDouble s = sinhl_nid_postfix(x);
+    const X87LongDouble rho = sqrtl_nid_postfix(1 + s * s);
+    const X87LongDouble denominator = 1 + beta * s * s;
     return Make(beta * rho * s / denominator, t / denominator);
 }
 
-__complex__ long double APS5_VABI ctanl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
-    const __complex__ long double result = ctanhl_nid_postfix(Make(__imag__ z, __real__ z));
-    return Make(__imag__ result, __real__ result);
+X87Complex APS5_VABI ctanl_nid_postfix(X87Complex z) {
+    const X87Complex result = ctanhl_nid_postfix(Make(X87Imag(z), X87Real(z)));
+    return Make(X87Imag(result), X87Real(result));
 }
 
 }

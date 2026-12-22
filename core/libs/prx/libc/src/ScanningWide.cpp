@@ -19,6 +19,7 @@
 #include "prx/libc/include/WindowsFormatting.hpp"
 
 #include "prx/libc/include/HostArguments.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -350,24 +351,21 @@ private:
         if (target != nullptr) {
             const int savedError = errno;
             errno = 0;
-            const long double extended = std::strtold(field.c_str(), nullptr);
+            const X87LongDouble extended = X87Math::strtold(field.c_str(), nullptr);
             const bool hexadecimal = field.find_first_of("xX") != std::string::npos;
-            const bool outOfRange = !hexadecimal && errno == ERANGE && (std::isinf(extended) || extended == 0.0L);
-#if defined(__aarch64__)
-            if (outOfRange || directive.length == "L") NotImplemented_nid_no_patch(__func__);
-#endif
+            const bool outOfRange = !hexadecimal && errno == ERANGE && (X87Math::isinf(extended) || extended == 0.0_x87);
             if (directive.length == "L") {
-                const long double value = std::isnan(extended) ? std::numeric_limits<long double>::quiet_NaN() : extended;
-                alignas(long double) unsigned char stored[LibcDetail::GuestLongDoubleBytes]{};
+                const X87LongDouble value = X87Math::isnan(extended) ? std::numeric_limits<X87LongDouble>::quiet_NaN() : extended;
+                alignas(X87LongDouble) unsigned char stored[LibcDetail::GuestLongDoubleBytes]{};
                 LibcDetail::GuestLongDoubleStore(stored, value);
                 std::memcpy(target, stored, 10);
             } else if (directive.length == "l") {
                 const double parsed = std::strtod(field.c_str(), nullptr);
-                const double value = std::isnan(parsed) ? std::numeric_limits<double>::quiet_NaN() : parsed;
+                const double value = X87Math::isnan(parsed) ? std::numeric_limits<double>::quiet_NaN() : parsed;
                 std::memcpy(target, &value, sizeof(value));
             } else {
                 const float parsed = std::strtof(field.c_str(), nullptr);
-                const float value = std::isnan(parsed) ? std::numeric_limits<float>::quiet_NaN() : parsed;
+                const float value = X87Math::isnan(parsed) ? std::numeric_limits<float>::quiet_NaN() : parsed;
                 std::memcpy(target, &value, sizeof(value));
             }
             errno = outOfRange ? ERANGE : savedError;

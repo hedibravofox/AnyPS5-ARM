@@ -6,6 +6,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+#if defined(__aarch64__)
+#define CALLEE_SAVED_0 "x19"
+#define CALLEE_SAVED_1 "x20"
+#define CALLEE_SAVED_2 "x21"
+#define CALLEE_SAVED_3 "x22"
+#define CALLEE_SAVED_4 "x23"
+#else
+#define CALLEE_SAVED_0 "rbx"
+#define CALLEE_SAVED_1 "r12"
+#define CALLEE_SAVED_2 "r13"
+#define CALLEE_SAVED_3 "r14"
+#define CALLEE_SAVED_4 "r15"
+#endif
 #define Require(expr) \
     do { \
         if (!(expr)) { \
@@ -109,11 +123,11 @@ void APS5_VABI PingPongFiberAEntry(std::uint64_t argOnInitialize, std::uint64_t 
     volatile std::uint64_t localCanaryTail = CanaryPattern2;
 
 #if defined(__x86_64__) || defined(_M_X64)
-    register std::uint64_t regRbx asm("rbx") = 0x1111222233334444ull;
-    register std::uint64_t regR12 asm("r12") = 0x2222333344445555ull;
-    register std::uint64_t regR13 asm("r13") = 0x3333444455556666ull;
-    register std::uint64_t regR14 asm("r14") = 0x4444555566667777ull;
-    register std::uint64_t regR15 asm("r15") = 0x5555666677778888ull;
+    register std::uint64_t regRbx asm(CALLEE_SAVED_0) = 0x1111222233334444ull;
+    register std::uint64_t regR12 asm(CALLEE_SAVED_1) = 0x2222333344445555ull;
+    register std::uint64_t regR13 asm(CALLEE_SAVED_2) = 0x3333444455556666ull;
+    register std::uint64_t regR14 asm(CALLEE_SAVED_3) = 0x4444555566667777ull;
+    register std::uint64_t regR15 asm(CALLEE_SAVED_4) = 0x5555666677778888ull;
     asm volatile("" : "+r"(regRbx), "+r"(regR12), "+r"(regR13), "+r"(regR14), "+r"(regR15));
 #endif
 
@@ -163,11 +177,11 @@ void APS5_VABI PingPongFiberBEntry(std::uint64_t argOnInitialize, std::uint64_t 
     volatile std::uint64_t localCanaryTail = CanaryPattern4;
 
 #if defined(__x86_64__) || defined(_M_X64)
-    register std::uint64_t regRbx asm("rbx") = 0xaaaaaaaa11111111ull;
-    register std::uint64_t regR12 asm("r12") = 0xbbbbbbbb22222222ull;
-    register std::uint64_t regR13 asm("r13") = 0xcccccccc33333333ull;
-    register std::uint64_t regR14 asm("r14") = 0xdddddddd44444444ull;
-    register std::uint64_t regR15 asm("r15") = 0xeeeeeeee55555555ull;
+    register std::uint64_t regRbx asm(CALLEE_SAVED_0) = 0xaaaaaaaa11111111ull;
+    register std::uint64_t regR12 asm(CALLEE_SAVED_1) = 0xbbbbbbbb22222222ull;
+    register std::uint64_t regR13 asm(CALLEE_SAVED_2) = 0xcccccccc33333333ull;
+    register std::uint64_t regR14 asm(CALLEE_SAVED_3) = 0xdddddddd44444444ull;
+    register std::uint64_t regR15 asm(CALLEE_SAVED_4) = 0xeeeeeeee55555555ull;
     asm volatile("" : "+r"(regRbx), "+r"(regR12), "+r"(regR13), "+r"(regR14), "+r"(regR15));
 #endif
 
@@ -260,11 +274,11 @@ void TestRegisterAndCanaryPreservationMultiFiber() {
     Require(_sceFiberInitializeImpl_nid_postfix(g_fiberC, "fiber_c", LargeStackFiberCEntry, 300, g_stackC.stack, sizeof(g_stackC.stack), nullptr, 0) == SCE_OK);
 
 #if defined(__x86_64__) || defined(_M_X64)
-    register std::uint64_t callerRbx asm("rbx") = 0x9999888877776666ull;
-    register std::uint64_t callerR12 asm("r12") = 0x8888777766665555ull;
-    register std::uint64_t callerR13 asm("r13") = 0x7777666655554444ull;
-    register std::uint64_t callerR14 asm("r14") = 0x6666555544443333ull;
-    register std::uint64_t callerR15 asm("r15") = 0x5555444433332222ull;
+    register std::uint64_t callerRbx asm(CALLEE_SAVED_0) = 0x9999888877776666ull;
+    register std::uint64_t callerR12 asm(CALLEE_SAVED_1) = 0x8888777766665555ull;
+    register std::uint64_t callerR13 asm(CALLEE_SAVED_2) = 0x7777666655554444ull;
+    register std::uint64_t callerR14 asm(CALLEE_SAVED_3) = 0x6666555544443333ull;
+    register std::uint64_t callerR15 asm(CALLEE_SAVED_4) = 0x5555444433332222ull;
     asm volatile("" : "+r"(callerRbx), "+r"(callerR12), "+r"(callerR13), "+r"(callerR14), "+r"(callerR15));
 #endif
 

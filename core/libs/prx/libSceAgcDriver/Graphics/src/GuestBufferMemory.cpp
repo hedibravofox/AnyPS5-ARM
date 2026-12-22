@@ -3220,6 +3220,7 @@ public:
         {
             std::lock_guard lock(mutex);
             job = blocks;
+            jobGpuHolder = GuestMemory::GpuMutex().HeldByThisThread();
             next.store(0, std::memory_order_relaxed);
             copiedBlocks.store(0, std::memory_order_relaxed);
             finished = 0;
@@ -3259,13 +3260,18 @@ private:
         std::uint64_t seen = 0;
         for (;;) {
             std::span<const RefreshBlock> blocks;
+            bool gpuHolder = false;
             {
                 std::unique_lock lock(mutex);
                 if (!wake.wait(lock, token, [&] { return serial != seen; })) return;
                 seen = serial;
                 blocks = job;
+                gpuHolder = jobGpuHolder;
             }
-            work(blocks);
+            {
+                const GuestMemory::GpuHolderService service(gpuHolder);
+                work(blocks);
+            }
             {
                 std::lock_guard lock(mutex);
                 ++finished;
@@ -3281,6 +3287,7 @@ private:
     std::condition_variable_any wake;
     std::condition_variable done;
     std::span<const RefreshBlock> job;
+    bool jobGpuHolder = false;
     std::uint64_t serial = 0;
     unsigned finished = 0;
     std::atomic<std::size_t> next{0};

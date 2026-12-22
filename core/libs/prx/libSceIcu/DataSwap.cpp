@@ -1,4 +1,5 @@
 #include "prx/libSceIcu/include/DataSwap.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "SceTypes.hpp"
 #include "dictionarydata.h"
 #include "normalizer2impl.h"
@@ -76,7 +77,8 @@ std::int32_t U_CALLCONV Swap(const UDataSwapper*, const void* inData, std::int32
 }
 
 void U_CALLCONV PrintError(void* context, const char* format, va_list arguments) {
-    Guest->printError(context, format, reinterpret_cast<VaList*>(arguments));
+    APS5_VA_ADOPT(guestArguments, arguments);
+    Guest->printError(context, format, guestArguments);
 }
 
 class Session {

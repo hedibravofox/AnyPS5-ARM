@@ -108,6 +108,7 @@ struct Aps5VariadicExport {
 void aps5_host_call_frame(Aps5HostFrame* frame, std::uint64_t target);
 void aps5_enter();
 void aps5_set_mxcsr(std::uint32_t mxcsr);
+std::uint32_t aps5_get_mxcsr(std::uint32_t stored);
 double aps5_x87_load80(const std::uint8_t* memory);
 void aps5_x87_store80(std::uint8_t* memory, double value);
 }
@@ -831,6 +832,22 @@ void aps5_guest_set_fp_control(std::uint32_t mxcsr, std::uint16_t fcw) {
     aps5_set_mxcsr(mxcsr);
 }
 
+void aps5_guest_fp_state(std::uint32_t* mxcsr, std::uint16_t* fcw, std::uint16_t* fsw) {
+    const auto* state = bridgedState != nullptr ? bridgedState : ThreadState();
+    *mxcsr = aps5_get_mxcsr(state->mxcsr);
+    *fcw = state->fcw;
+    *fsw = static_cast<std::uint16_t>((state->fsw & ~0x3800u) | (state->x87Top & 7) << 11);
+}
+
+void aps5_guest_set_fp_state(std::uint32_t mxcsr, std::uint16_t fcw, std::uint16_t fsw) {
+    auto* state = bridgedState != nullptr ? bridgedState : ThreadState();
+    state->mxcsr = mxcsr;
+    aps5_set_mxcsr(mxcsr);
+    state->fcw = fcw;
+    state->fsw = fsw;
+    state->x87Top = (fsw >> 11) & 7;
+}
+
 void aps5_guest_fiber_start(void** handle, std::uint64_t stackTop) {
     const auto* current = ThreadState();
     const auto* own = OwnState();
@@ -1061,6 +1078,8 @@ void aps5_cpuid(GuestState* state) {
     state->gpr[Rdx] = found.edx;
 }
 
+constexpr std::uint32_t MxcsrFlagOfFpsrBit[5] = {0x01, 0x04, 0x08, 0x10, 0x20};
+
 void aps5_set_mxcsr(std::uint32_t mxcsr) {
     std::uint64_t fpcr = 0;
     asm volatile("mrs %0, fpcr" : "=r"(fpcr));
@@ -1069,6 +1088,23 @@ void aps5_set_mxcsr(std::uint32_t mxcsr) {
     fpcr |= RoundingOf[(mxcsr >> 13) & 3] << 22;
     if ((mxcsr & 0x8040) != 0) fpcr |= 1ull << 24;
     asm volatile("msr fpcr, %0" : : "r"(fpcr));
+    std::uint64_t fpsr = 0;
+    asm volatile("mrs %0, fpsr" : "=r"(fpsr));
+    fpsr &= ~0x9full;
+    for (unsigned bit = 0; bit < 5; ++bit) {
+        if ((mxcsr & MxcsrFlagOfFpsrBit[bit]) != 0) fpsr |= 1ull << bit;
+    }
+    asm volatile("msr fpsr, %0" : : "r"(fpsr));
+}
+
+std::uint32_t aps5_get_mxcsr(std::uint32_t stored) {
+    std::uint64_t fpsr = 0;
+    asm volatile("mrs %0, fpsr" : "=r"(fpsr));
+    std::uint32_t flags = (fpsr & 0x80) != 0 ? 0x02u : 0u;
+    for (unsigned bit = 0; bit < 5; ++bit) {
+        if ((fpsr & 1ull << bit) != 0) flags |= MxcsrFlagOfFpsrBit[bit];
+    }
+    return (stored & ~0x3du) | flags;
 }
 
 std::uint64_t aps5_random64() {

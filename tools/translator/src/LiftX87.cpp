@@ -131,7 +131,7 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
             Store(builder.getInt16(0), offset(6));
             Store(builder.getInt64(0), offset(8));
             Store(builder.getInt64(0), offset(16));
-            Store(builder.CreateLoad(builder.getInt32Ty(), Field(StateLayout::Mxcsr)), offset(24));
+            Store(MxcsrValue(), offset(24));
             Store(builder.getInt32(0xFFFF), offset(28));
             for (unsigned i = 0; i < 8; ++i) {
                 Store(builder.getInt64(0), offset(40 + 16 * i));

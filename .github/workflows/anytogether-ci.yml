@@ -105,6 +105,7 @@ jobs:
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           -DCMAKE_OSX_ARCHITECTURES=x86_64
+          -DANYPS5_VIDEO_OUT_TEST_DRIVER=${{ runner.environment == 'github-hosted' && 'offscreen' || 'cocoa' }}
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
         run: cmake --build build

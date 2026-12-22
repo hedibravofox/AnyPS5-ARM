@@ -2,9 +2,7 @@
 #define CORE_LIBS_PRX_LIBC_INCLUDE_WINDOWSFORMATTING_HPP
 
 #include "SceTypes.hpp"
-#if defined(__x86_64__)
 #include "prx/libc/include/ExtendedPrecisionParts.hpp"
-#endif
 #include "prx/libc/include/GuestLongDouble.hpp"
 #include <algorithm>
 #include <array>
@@ -512,7 +510,6 @@ inline DecimalDigits RoundDecimal(const DecimalDigits& value, long long count) {
     return result;
 }
 
-#if defined(__x86_64__)
 inline DecimalDigits GeneratedDigits(X87LongDouble value, char lower, long long precision) {
     static constexpr X87LongDouble Tenth[3] = {0x19999999p-32_x87, 0x99999999p-64_x87, 0x99999999p-96_x87};
     DecimalDigits result;
@@ -577,12 +574,9 @@ inline DecimalDigits GeneratedDigits(X87LongDouble value, char lower, long long 
     result.exponent = exponent;
     return result;
 }
-#endif
 
 inline DecimalDigits RoundedDigits(X87LongDouble value, char lower, long long precision) {
-#if defined(__x86_64__)
     if (std::numeric_limits<X87LongDouble>::digits == 64) return GeneratedDigits(value, lower, precision);
-#endif
     const DecimalDigits exact = ConsoleDecimalDigits(value);
     return RoundDecimal(exact, lower == 'g' ? precision : lower == 'e' ? precision + 1 : exact.exponent + 1 + precision);
 }

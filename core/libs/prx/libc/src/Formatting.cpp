@@ -49,10 +49,7 @@ void ReportConstraint(const char* message) {
 
 
 
-bool RequiresGuestFormatting(const char* format) {
-#if defined(__aarch64__)
-    return true;
-#endif
+bool HasGuestConversion(const char* format) {
     if (format == nullptr) return false;
     bool numbered = false;
     bool unnumbered = false;
@@ -84,12 +81,18 @@ bool RequiresGuestFormatting(const char* format) {
     return numbered && !unnumbered;
 }
 
-int FormatBounded(char* buffer, std::size_t size, const char* format, APS5_VA_LIST arguments) {
+bool RequiresGuestFormatting(const char* format) {
 #if defined(__aarch64__)
-    return LibcDetail::FormatWindows(buffer, size, format, arguments);
+    return true;
 #else
-    if (RequiresGuestFormatting(format)) return LibcDetail::FormatWindows(buffer, size, format, arguments);
+    return HasGuestConversion(format);
+#endif
+}
 
+int FormatBounded(char* buffer, std::size_t size, const char* format, APS5_VA_LIST arguments) {
+    if (HasGuestConversion(format)) return LibcDetail::FormatWindows(buffer, size, format, arguments);
+
+#if !defined(__aarch64__)
     const int savedErrno = errno;
     std::va_list copy;
     va_copy(copy, arguments);
@@ -99,13 +102,13 @@ int FormatBounded(char* buffer, std::size_t size, const char* format, APS5_VA_LI
     if (result >= 0 || errno != EOVERFLOW) return result;
 
     errno = savedErrno;
+#endif
     try {
         return LibcDetail::FormatWindows(buffer, size, format, arguments);
     } catch (const std::overflow_error&) {
         errno = EOVERFLOW;
         return -1;
     }
-#endif
 }
 
 bool IsWideScan(const std::string& length, char conversion) {

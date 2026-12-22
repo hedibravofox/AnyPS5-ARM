@@ -70,7 +70,7 @@ void CheckFlags() {
     Expect("0/0", Opaque(X87LongDouble(0)) / Opaque(X87LongDouble(0)), 0xffff, 0xc000000000000000ull);
     Require((GuestCpu::X87Status() & 0x3f) == 0x01, "0/0 raises invalid");
     GuestCpu::X87ClearExceptions();
-    Third();
+    Opaque(Third());
     Require((GuestCpu::X87Status() & 0x3f) == 0x20, "1/3 raises inexact");
     GuestCpu::X87ClearExceptions();
 }

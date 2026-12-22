@@ -18,6 +18,8 @@
 #include "RdnaDecoder/RdnaImageOpDecoder.hpp"
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <atomic>
 #include <bit>
 #include <cctype>
@@ -78,6 +80,56 @@ static inline uint aps5_f16_rtz(float value)
     finite = exponent < 103u ? sign : finite;
     finite = exponent >= 143u ? (sign | 0x7bffu) : finite;
     return (exponent == 255u ? special : finite) & 0xffffu;
+}
+
+static inline uint aps5_float_flush(uint value, bool enabled)
+{
+    return enabled && (value & 0x7fffffffu) < 0x00800000u ? (value & 0x80000000u) : value;
+}
+
+static inline bool aps5_float_nan(uint value)
+{
+    return (value & 0x7fffffffu) > 0x7f800000u;
+}
+
+static inline uint aps5_float_order(uint value)
+{
+    return (value & 0x80000000u) != 0u ? ~value : (value | 0x80000000u);
+}
+
+static inline uint aps5_fminmax(uint old, uint source, bool maxValue, bool flush)
+{
+    old = aps5_float_flush(old, flush);
+    source = aps5_float_flush(source, flush);
+    const bool better = maxValue ? aps5_float_order(source) > aps5_float_order(old) : aps5_float_order(source) < aps5_float_order(old);
+    uint result = better ? source : old;
+    result = aps5_float_nan(old) ? source : result;
+    result = aps5_float_nan(source) ? old : result;
+    result = aps5_float_nan(source) && aps5_float_nan(old) ? source : result;
+    result = aps5_float_nan(old) && (old & 0x00400000u) == 0u ? (old | 0x00400000u) : result;
+    return aps5_float_nan(source) && (source & 0x00400000u) == 0u ? (source | 0x00400000u) : result;
+}
+
+static inline uint aps5_lds_fminmax(threadgroup uint* word, uint source, bool maxValue, bool flush)
+{
+    threadgroup atomic_uint* target = reinterpret_cast<threadgroup atomic_uint*>(word);
+    uint observed = atomic_load_explicit(target, memory_order_relaxed);
+    while (true) {
+        uint expected = observed;
+        if (atomic_compare_exchange_weak_explicit(target, &expected, aps5_fminmax(observed, source, maxValue, flush), memory_order_relaxed, memory_order_relaxed)) return observed;
+        observed = expected;
+    }
+}
+
+static inline uint aps5_device_fminmax(device uint* word, uint source, bool maxValue, bool flush)
+{
+    device atomic_uint* target = reinterpret_cast<device atomic_uint*>(word);
+    uint observed = atomic_load_explicit(target, memory_order_relaxed);
+    while (true) {
+        uint expected = observed;
+        if (atomic_compare_exchange_weak_explicit(target, &expected, aps5_fminmax(observed, source, maxValue, flush), memory_order_relaxed, memory_order_relaxed)) return observed;
+        observed = expected;
+    }
 }
 
 static inline bool aps5_class(float value, uint mask)
@@ -327,6 +379,38 @@ static inline void aps5_write_dword(aps5_buffer b, uint address, uint value)
     const uint remaining = 32u - shift;
     aps5_update(b.data + index, 0xffffffffu << shift, value << shift);
     aps5_update(b.data + next, 0xffffffffu >> remaining, value >> remaining);
+}
+
+static inline void aps5_write_bits(aps5_buffer b, uint address, uint value, uint bits, bool byteStores)
+{
+    const uint index = (address >> 2u) + (b.byteOffset >> 2u);
+    if (byteStores) {
+        const uint last = b.misalignment != 0u ? index + 1u : index;
+        if (!(last < b.length)) return;
+        const uint first = (index << 2u) + b.misalignment + (address & 3u);
+        for (uint byte = 0u; byte < bits / 8u; ++byte) {
+            const uchar stored = uchar(value >> (byte * 8u));
+            if (b.access == 1u) {
+                volatile device uchar* bytes = reinterpret_cast<volatile device uchar*>(b.data);
+                bytes[first + byte] = stored;
+            } else {
+                reinterpret_cast<device uchar*>(b.data)[first + byte] = stored;
+            }
+        }
+        return;
+    }
+    const uint position = b.misalignment + (address & 3u);
+    const uint firstWord = index + (position >> 2u);
+    const uint lastWord = index + ((position + (bits + 7u) / 8u - 1u) >> 2u);
+    if (!(lastWord < b.length)) return;
+    const uint mask = (1u << bits) - 1u;
+    const uint masked = value & mask;
+    const uint shift = (position & 3u) << 3u;
+    aps5_update(b.data + firstWord, mask << shift, masked << shift);
+    if (firstWord != lastWord) {
+        const uint remaining = 32u - shift;
+        aps5_update(b.data + lastWord, mask >> remaining, masked >> remaining);
+    }
 }
 
 
@@ -1725,6 +1809,69 @@ private:
         }
     }
 
+    void GpuDescriptorSetup(const IrValue& instruction, const IrValue& handle, const std::string& prefix, const std::string& lane, const std::string& pc) {
+        Line("const uint " + prefix + "w1 = " + Arg(handle, 1) + ";");
+        Line("const uint " + prefix + "w3 = " + Arg(handle, 3) + ";");
+        Line("const ulong " + prefix + "base = ulong(" + Arg(handle, 0) + ") | (ulong(" + prefix + "w1 & 0xffffu) << 32u);");
+        Line("const bool " + prefix + "invalid = extract_bits(" + prefix + "w3, 30u, 2u) != 0u;");
+        Line("const uint " + prefix + "index = " + Arg(instruction, 1) + " + (extract_bits(" + prefix + "w3, 23u, 1u) != 0u ? " + lane + " : 0u);");
+        Line("if (" + prefix + "invalid) {");
+        Line("    aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::InvalidDescriptor)) + "u, " + prefix + "base, 0u, " + pc + ");");
+        Line("    aps5_stop = true;");
+        Line("}");
+        Line("aps5_descriptor " + prefix + "d = aps5_buffer_descriptor(" + Arg(handle, 0) + ", " + prefix + "w1, " + Arg(handle, 2) + ", " + prefix + "w1, " + prefix + "w3, " + prefix + "index);");
+        Line(prefix + "d.valid = !" + prefix + "invalid && " + prefix + "base != 0ul;");
+    }
+
+    std::string GpuBufferLane() {
+        if (halves != 2u && program.WaveSize() > target.subgroupSize) {
+            usesIndex = true;
+            return "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
+        }
+        return SubgroupLane();
+    }
+
+    void GpuBufferStore(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
+        if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
+        if (memory.formatted) throw MslNotYet("formatted buffer store through a GPU descriptor");
+        if (GcnGuestShaders()) throw MslNotYet("GCN buffer through a GPU descriptor");
+        if (memory.dataBits != 32u && !(components == 1u && (memory.dataBits == 8u || memory.dataBits == 16u))) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
+        if (!dma || !program.Info().bdaWrites) throw std::runtime_error("MSL emitter: a buffer store through a GPU descriptor in a program without BDA writes");
+        const IrValue& handle = *instruction.Argument(0)->Resolve();
+        if (handle.Opcode() != IrOpcode::GetBufferResource || handle.ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
+        const auto lane = GpuBufferLane();
+        const auto prefix = "s" + Name(instruction) + "_";
+        const auto pc = Pc(instruction);
+        const auto bytes = memory.dataBits / 8u;
+        const auto coherent = Coherent(memory);
+        const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        GpuDescriptorSetup(instruction, handle, prefix, lane, pc);
+        for (std::uint32_t component = 0; component < components; ++component) {
+            const auto a = prefix + "a" + Decimal(component);
+            const auto g = prefix + "g" + Decimal(component);
+            const auto value = components == 1u ? data : data + "." + "xyzw"[component];
+            Line("const uint2 " + a + " = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + component * 4u) + ", " + Arg(instruction, 3) + ", " + Decimal(bytes) + "u);");
+            Line("ulong " + g + " = 0ul;");
+            Line("if (!aps5_stop) " + g + " = aps5_bda_move(aps5_b, " + prefix + "base, ulong(" + a + ".x), false, " + pc + ", aps5_stop);");
+            Line("if (!aps5_stop && " + a + ".y != 0u) {");
+            ++indent;
+            if (bytes == 4u) {
+                Line("if ((" + g + " & 3ul) != 0ul) aps5_bda_overflow(aps5_b, " + g + ", 4u, " + pc + ", aps5_stop);");
+            } else {
+                Line("aps5_bda_overflow(aps5_b, " + g + ", " + Decimal(bytes) + "u, " + pc + ", aps5_stop);");
+            }
+            Line("if (!aps5_stop) aps5_bda_store(aps5_b, " + g + ", " + value + ", " + Decimal(bytes) + "u, " + pc + ", " + coherent + ");");
+            --indent;
+            Line("}");
+        }
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void GpuBufferLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
         if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
         if (memory.formatted) throw MslNotYet("formatted buffer through a GPU descriptor");
@@ -1749,17 +1896,7 @@ private:
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         ++indent;
-        Line("const uint " + prefix + "w1 = " + Arg(handle, 1) + ";");
-        Line("const uint " + prefix + "w3 = " + Arg(handle, 3) + ";");
-        Line("const ulong " + prefix + "base = ulong(" + Arg(handle, 0) + ") | (ulong(" + prefix + "w1 & 0xffffu) << 32u);");
-        Line("const bool " + prefix + "invalid = extract_bits(" + prefix + "w3, 30u, 2u) != 0u;");
-        Line("const uint " + prefix + "index = " + Arg(instruction, 1) + " + (extract_bits(" + prefix + "w3, 23u, 1u) != 0u ? " + lane + " : 0u);");
-        Line("if (" + prefix + "invalid) {");
-        Line("    aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::InvalidDescriptor)) + "u, " + prefix + "base, 0u, " + pc + ");");
-        Line("    aps5_stop = true;");
-        Line("}");
-        Line("aps5_descriptor " + prefix + "d = aps5_buffer_descriptor(" + Arg(handle, 0) + ", " + prefix + "w1, " + Arg(handle, 2) + ", " + prefix + "w1, " + prefix + "w3, " + prefix + "index);");
-        Line(prefix + "d.valid = !" + prefix + "invalid && " + prefix + "base != 0ul;");
+        GpuDescriptorSetup(instruction, handle, prefix, lane, pc);
         const auto target = [&](std::uint32_t component) { return components == 1u ? name : name + "." + "xyzw"[component]; };
         const auto addressOf = [&](std::uint32_t component) {
             const auto a = prefix + "a" + Decimal(component);
@@ -1869,7 +2006,7 @@ private:
         Line(prefix + "b.data = APS5_BUFFER_0_" + binding + "(" + Hex(element) + ");");
         Line(prefix + "b.length = APS5_BUFFER_BYTES_0_" + binding + "(" + Hex(element) + ") >> 2u;");
         Line(prefix + "b.byteOffset = " + MemoryByteOffset(element) + ";");
-        Line(prefix + "b.misalignment = " + Spec(first + 3u) + ";");
+        Line(prefix + "b.misalignment = 0u;");
         Line(prefix + "b.access = " + BufferAccessMode(memory) + ";");
         Define(instruction, "aps5_read_dword(" + prefix + "b, " + prefix + "byte, " + prefix + "whole ? " + prefix + "carry : " + prefix + "bounded)");
     }
@@ -2500,7 +2637,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto at = "((" + name + "_left + " + (index == 0u ? "0.5f" : "1.5f") + ") / " + name + "_wf)";
             Line("const " + scalar + " " + name + "_g" + Decimal(index) + " = " + texture + ".sample(" + samplerExpression + ", float2(" + at + ", 0.5)" + layer + ", level(0.0f))." + channel + ";");
         }
-        Line(scalar + "4 " + name + "_s = " + scalar + "4(" + name + "_g0, " + name + "_g1, " + name + "_g1, " + name + "_g0);");
+        Line(name + "_s = " + scalar + "4(" + name + "_g0, " + name + "_g1, " + name + "_g1, " + name + "_g0);");
         Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_s", true) + ";");
     }
 
@@ -2577,7 +2714,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             values[index] = name + "_v" + Decimal(index);
             Line("const " + scalar + " " + values[index] + " = (" + column + "o || " + row + "o || " + slice + "o) ? " + border + " : " + texture + ".read(uint3(int3(" + column + "c, " + row + "c, " + slice + "c)), 0)." + "xyzw"[component] + ";");
         }
-        Line(scalar + "4 " + name + "_s = " + scalar + "4(" + values[0] + ", " + values[1] + ", " + values[2] + ", " + values[3] + ");");
+        Line(name + "_s = " + scalar + "4(" + values[0] + ", " + values[1] + ", " + values[2] + ", " + values[3] + ");");
         Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_s", true) + ";");
     }
 
@@ -2651,7 +2788,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto sampled = name + "_s";
         const bool unpacks = image.srgbDecode || image.conversionFormat != IrBufferFormat::Invalid;
         if (gather) {
-            if (unpacks) throw MslNotYet("gather of a converted image");
+            const bool converted = image.conversionFormat != IrBufferFormat::Invalid && !image.srgbDecode;
+            if (unpacks && !converted) throw MslNotYet("gather of an sRGB image");
+            if (converted && (image.numericClass != IrTextureNumericClass::Uint || (image.dimension != RdnaImageDimension::Dim2D && image.dimension != RdnaImageDimension::Dim2DArray))) throw MslNotYet("gather of a converted image");
+            if (converted) {
+                const auto info = GetImageFormatInfo(image.conversionFormat);
+                const bool packed = info.packedBitfield && (info.byteSize == 2u || info.byteSize == 4u) && info.componentCount != 0u && info.componentCount <= 4u;
+                const bool kind = info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float;
+                if (!packed || !kind) throw MslNotYet("gather of a converted image that is not a packed 16-bit or 32-bit format");
+            }
             if (layout.clamp != NoImageComponent) throw std::runtime_error("MSL emitter: a gather has an LOD clamp");
             if (image.remappedDepth1D) throw MslNotYet("gather of a remapped 1D depth image");
             if (image.dimension == RdnaImageDimension::Dim1D || image.dimension == RdnaImageDimension::Dim1DArray) {
@@ -2669,7 +2814,26 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (hasOffset) throw MslNotYet("gather with a texel offset");
             if (has(RdnaImageSampleFlagLod) && layout.lod != NoImageComponent && image.dimension == RdnaImageDimension::Dim2D) throw MslNotYet("gather with an explicit LOD");
             static constexpr const char* components[] = {"component::x", "component::y", "component::z", "component::w"};
-            Line(sampled + " = " + texture + ".gather(" + samplerExpression + ", " + coordinates(name + "_c") + ", int2(0), " + components[GatherComponent(memory)] + ");");
+            Line(sampled + " = " + texture + ".gather(" + samplerExpression + ", " + coordinates(name + "_c") + ", int2(0), " + components[converted ? 0u : GatherComponent(memory)] + ");");
+            static const char* gatherConstText = std::getenv("APS5_GATHER_CONST");
+            if (gatherConstText != nullptr) {
+                const auto value = static_cast<std::uint32_t>(std::strtoul(gatherConstText, nullptr, 0));
+                const auto component = image.numericClass == IrTextureNumericClass::Sint ? "as_type<int>(" + Hex(value) + ")" : image.numericClass == IrTextureNumericClass::Uint ? Hex(value) : "as_type<float>(" + Hex(std::bit_cast<std::uint32_t>(static_cast<float>(value))) + ")";
+                Line(sampled + " = " + scalar + "4(" + component + ");");
+            }
+            if (converted) {
+                const auto info = GetImageFormatInfo(image.conversionFormat);
+                if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a converted image format has no components");
+                const auto selector = ImageSwizzle(memory.resource, GatherComponent(memory));
+                for (std::uint32_t texel = 0; texel < 4u; ++texel) {
+                    std::string parts[4];
+                    for (std::uint32_t index = 0; index < 4u; ++index) {
+                        const auto physical = index % info.componentCount;
+                        parts[index] = "extract_bits(" + sampled + "[" + Decimal(texel) + "], " + Decimal(info.componentBitOffset[physical]) + "u, " + Decimal(info.componentBits[physical]) + "u)";
+                    }
+                    Line(sampled + "[" + Decimal(texel) + "] = aps5_swizzle(" + selector + ", uint4(" + parts[0] + ", " + parts[1] + ", " + parts[2] + ", " + parts[3] + "));");
+                }
+            }
             Line(Name(instruction) + " = " + SampleResult(memory, image, sampled, true) + ";");
             return;
         }
@@ -2909,6 +3073,224 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Define(instruction, "uint" + Decimal(components) + "(" + joined + ")");
     }
 
+    struct LdsReduction {
+        const char* atomic;
+        bool isSigned;
+        std::uint32_t identity;
+        int kind;
+    };
+
+    static std::optional<LdsReduction> SharedReduction(IrOpcode opcode) {
+        switch (opcode) {
+        case IrOpcode::SharedAtomicIAdd32: return LdsReduction{"atomic_fetch_add_explicit", false, 0u, 0};
+        case IrOpcode::SharedAtomicISub32: return LdsReduction{"atomic_fetch_sub_explicit", false, 0u, 0};
+        case IrOpcode::SharedAtomicSMin32: return LdsReduction{"atomic_fetch_min_explicit", true, 0x7fffffffu, 1};
+        case IrOpcode::SharedAtomicUMin32: return LdsReduction{"atomic_fetch_min_explicit", false, 0xffffffffu, 1};
+        case IrOpcode::SharedAtomicSMax32: return LdsReduction{"atomic_fetch_max_explicit", true, 0x80000000u, 2};
+        case IrOpcode::SharedAtomicUMax32: return LdsReduction{"atomic_fetch_max_explicit", false, 0u, 2};
+        case IrOpcode::SharedAtomicAnd32: return LdsReduction{"atomic_fetch_and_explicit", false, 0xffffffffu, 3};
+        case IrOpcode::SharedAtomicOr32: return LdsReduction{"atomic_fetch_or_explicit", false, 0u, 4};
+        case IrOpcode::SharedAtomicXor32: return LdsReduction{"atomic_fetch_xor_explicit", false, 0u, 5};
+        default: return std::nullopt;
+        }
+    }
+
+    static std::string Combine(const LdsReduction& reduction, const std::string& left, const std::string& right) {
+        const auto pick = [&](const char* op) {
+            const auto condition = reduction.isSigned ? "as_type<int>(" + left + ") " + op + " as_type<int>(" + right + ")" : left + " " + op + " " + right;
+            return "((" + condition + ") ? " + left + " : " + right + ")";
+        };
+        switch (reduction.kind) {
+        case 0: return "(" + left + " + " + right + ")";
+        case 1: return pick("<");
+        case 2: return pick(">");
+        case 3: return "(" + left + " & " + right + ")";
+        case 4: return "(" + left + " | " + right + ")";
+        default: return "(" + left + " ^ " + right + ")";
+        }
+    }
+
+    std::string SharedAtomicCall(const LdsReduction& reduction, const std::string& index, const std::string& value) const {
+        if (reduction.isSigned) return "as_type<uint>(" + std::string(reduction.atomic) + "(reinterpret_cast<threadgroup atomic_int*>(&aps5_lds[" + index + "]), as_type<int>(" + value + "), memory_order_relaxed))";
+        return std::string(reduction.atomic) + "(reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed)";
+    }
+
+    std::string LdsFence() const {
+        return target.deviceScopeLdsMemoryBarriers ? "atomic_thread_fence(mem_flags::mem_threadgroup, memory_order_seq_cst, thread_scope_device);" : "atomic_thread_fence(mem_flags::mem_threadgroup, memory_order_seq_cst, thread_scope_threadgroup);";
+    }
+
+    bool LaneOrderedShared(const IrValue& instruction) const {
+        const auto opcode = instruction.Opcode();
+        const bool serialized = (opcode == IrOpcode::SharedAtomicFMin32 || opcode == IrOpcode::SharedAtomicFMax32) && WaveLdsBarrier() != nullptr;
+        return (SharedReduction(opcode).has_value() || serialized) && target.laneOrderedLdsAtomics && instruction.HasUses() && !singleLaneHost;
+    }
+
+    const char* WaveLdsBarrier() const {
+        const auto* compute = inputInfo.compute;
+        if (program.Resources().stage != IrShaderStage::Compute || compute == nullptr) return nullptr;
+        bool writes = false;
+        for (const auto* block : program.BlockOrder()) {
+            for (const auto* instruction : block->Instructions()) {
+                const auto access = SharedAccessOf(instruction->Opcode());
+                writes |= access != SharedAccess::None && access != SharedAccess::Read;
+            }
+        }
+        if (!writes) return nullptr;
+        const auto threads = std::max(compute->threadsNum[0], 1u) * std::max(compute->threadsNum[1], 1u) * std::max(compute->threadsNum[2], 1u);
+        static const bool preferSubgroup = std::getenv("APS5_WAVE_LDS_SUBGROUP") != nullptr;
+        if (!preferSubgroup && threads <= program.WaveSize()) return "threadgroup_barrier(mem_flags::mem_threadgroup);";
+        if (halves == 2u || (program.WaveSize() == compute->hostSubgroupSize && compute->hostSubgroupSize <= 32u)) return "simdgroup_barrier(mem_flags::mem_threadgroup);";
+        return threads <= program.WaveSize() ? "threadgroup_barrier(mem_flags::mem_threadgroup);" : nullptr;
+    }
+
+    std::string SharedFloatCall(const IrValue& instruction, const std::string& index, const std::string& value) const {
+        return "aps5_lds_fminmax(&aps5_lds[" + index + "], " + value + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (Memory(instruction).flushDenormals ? "true" : "false") + ")";
+    }
+
+    void SharedFloatAtomic(const IrValue& instruction) {
+        const auto& memory = Memory(instruction);
+        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
+        static_cast<void>(LdsAddress(instruction));
+        const auto apply = [&](std::uint32_t which, const std::string& result) {
+            const auto address = halves == 2u ? HalfArg(instruction, 0, which) : Arg(instruction, 0);
+            const auto index = "v" + Decimal(instruction.Id()) + "_f" + Decimal(which);
+            Line("const uint " + index + " = " + (memory.offset == 0u ? address : "(" + address + " + " + Hex(memory.offset) + ")") + " >> 2u;");
+            Line("if (" + index + " < " + Hex(ldsDwords) + ") {");
+            Line("    " + (result.empty() ? std::string() : result + " = ") + SharedFloatCall(instruction, index, halves == 2u ? HalfArg(instruction, 1, which) : Arg(instruction, 1)) + ";");
+            Line("    " + LdsFence());
+            Line("}");
+        };
+        if (!LaneOrderedShared(instruction)) {
+            if (instruction.HasUses()) Line(Declare(instruction) + " = 0u;");
+            Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+            ++indent;
+            apply(half, instruction.HasUses() ? Name(instruction) : std::string());
+            --indent;
+            Line("}");
+            return;
+        }
+        if (halves == 1u && program.WaveSize() > target.subgroupSize) throw MslNotYet("lane-ordered LDS atomic on a wave wider than the host subgroup");
+        if (half != 0u) return;
+        usesLane = true;
+        const auto p = "v" + Decimal(instruction.Id()) + "_o";
+        for (std::uint32_t which = 0; which < halves; ++which) {
+            const auto result = HalfName(instruction, which);
+            if (declared.insert(result).second) declarations.push_back("uint " + result + ";");
+            if (!masksWrites) Line(result + " = 0u;");
+            Line("bool " + p + "n" + Decimal(which) + " = " + (halves == 2u ? HalfArg(instruction, instruction.ArgumentCount() - 1u, which) : Arg(instruction, instruction.ArgumentCount() - 1u)) + ";");
+        }
+        Line("while (simd_any(" + std::string(halves == 2u ? "(" + p + "n0 || " + p + "n1)" : p + "n0") + ")) {");
+        ++indent;
+        Line("const uint " + p + "low = uint(static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(" + p + "n0))));");
+        if (halves == 2u) {
+            Line("const uint " + p + "high = uint(static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(" + p + "n1))));");
+            Line("const uint " + p + "leader = " + p + "low != 0u ? ctz(" + p + "low) : ctz(" + p + "high) + 32u;");
+        } else {
+            Line("const uint " + p + "leader = ctz(" + p + "low);");
+        }
+        for (std::uint32_t which = 0; which < halves; ++which) {
+            Line("if (" + p + "n" + Decimal(which) + " && " + (which == 0u ? "aps5_lane" : "(aps5_lane + 32u)") + " == " + p + "leader) {");
+            ++indent;
+            apply(which, HalfName(instruction, which));
+            Line(p + "n" + Decimal(which) + " = false;");
+            --indent;
+            Line("}");
+        }
+        Line(WaveLdsBarrier());
+        --indent;
+        Line("}");
+    }
+
+    void SharedAtomic(const IrValue& instruction) {
+        const auto reduction = SharedReduction(instruction.Opcode());
+        if (!reduction) throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
+        const auto& memory = Memory(instruction);
+        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
+        static_cast<void>(LdsAddress(instruction));
+        const bool laneOrdered = LaneOrderedShared(instruction);
+        if (!laneOrdered) {
+            const auto name = Name(instruction);
+            const auto index = name + "_i";
+            if (instruction.HasUses()) Line(Declare(instruction) + " = 0u;");
+            Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+            ++indent;
+            Line("const uint " + index + " = " + LdsAddress(instruction) + " >> 2u;");
+            Line("if (" + index + " < " + Hex(ldsDwords) + ") {");
+            Line("    " + std::string(instruction.HasUses() ? name + " = " : "") + SharedAtomicCall(*reduction, index, Arg(instruction, instruction.ArgumentCount() - 2u)) + ";");
+            Line("    " + LdsFence());
+            Line("}");
+            --indent;
+            Line("}");
+            return;
+        }
+        if (halves == 1u && program.WaveSize() > target.subgroupSize) throw MslNotYet("lane-ordered LDS atomic on a wave wider than the host subgroup");
+        if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformArithmetic)) == target.supportedCapabilities.end()) throw MslNotYet("lane-ordered LDS atomic without subgroup arithmetic");
+        if (half != 0u) return;
+        usesLane = true;
+        const auto base = "v" + Decimal(instruction.Id());
+        const auto p = base + "_o";
+        const auto identity = Hex(reduction->identity);
+        const auto memoryOffset = memory.offset;
+        for (std::uint32_t which = 0; which < halves; ++which) {
+            const auto result = HalfName(instruction, which);
+            if (declared.insert(result).second) declarations.push_back("uint " + result + ";");
+            if (!masksWrites) Line(result + " = 0u;");
+            const auto address = HalfArg(instruction, 0, which);
+            Line("const uint " + p + "i" + Decimal(which) + " = " + (memoryOffset == 0u ? address : "(" + address + " + " + Hex(memoryOffset) + ")") + " >> 2u;");
+            Line("const uint " + p + "v" + Decimal(which) + " = " + HalfArg(instruction, instruction.ArgumentCount() - 2u, which) + ";");
+            Line("bool " + p + "n" + Decimal(which) + " = " + HalfArg(instruction, instruction.ArgumentCount() - 1u, which) + " && " + p + "i" + Decimal(which) + " < " + Hex(ldsDwords) + ";");
+        }
+        const auto pendingAny = halves == 2u ? "(" + p + "n0 || " + p + "n1)" : p + "n0";
+        Line("while (simd_any(" + pendingAny + ")) {");
+        ++indent;
+        Line("const uint " + p + "low = uint(static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(" + p + "n0))));");
+        if (halves == 2u) {
+            Line("const uint " + p + "high = uint(static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(" + p + "n1))));");
+            Line("const bool " + p + "lh = " + p + "low == 0u;");
+            Line("const uint " + p + "leader = (" + p + "lh ? ctz(" + p + "high) : ctz(" + p + "low)) & " + Hex(target.subgroupSize - 1u) + ";");
+            Line("const uint " + p + "address = " + p + "lh ? simd_shuffle(" + p + "i1, ushort(" + p + "leader)) : simd_shuffle(" + p + "i0, ushort(" + p + "leader));");
+        } else {
+            Line("const uint " + p + "leader = ctz(" + p + "low) & " + Hex(target.subgroupSize - 1u) + ";");
+            Line("const uint " + p + "address = simd_shuffle(" + p + "i0, ushort(" + p + "leader));");
+        }
+        const char* reduce[] = {"simd_sum", "simd_min", "simd_max", "simd_and", "simd_or", "simd_xor"};
+        for (std::uint32_t which = 0; which < halves; ++which) {
+            const auto w = Decimal(which);
+            Line("const bool " + p + "m" + w + " = " + p + "n" + w + " && " + p + "i" + w + " == " + p + "address;");
+            Line("const uint " + p + "k" + w + " = " + p + "m" + w + " ? " + p + "v" + w + " : " + identity + ";");
+            const auto reduceKind = reduction->kind;
+            const auto reduceCall = [&](const std::string& value) {
+                if ((reduceKind == 1 || reduceKind == 2) && reduction->isSigned) return "as_type<uint>(" + std::string(reduce[reduceKind]) + "(as_type<int>(" + value + ")))";
+                return std::string(reduce[reduceKind]) + "(" + value + ")";
+            };
+            Line("const uint " + p + "t" + w + " = " + reduceCall(p + "k" + w) + ";");
+            if (reduceKind == 0) {
+                Line("const uint " + p + "e" + w + " = simd_prefix_exclusive_sum(" + p + "k" + w + ");");
+            } else {
+                Line("uint " + p + "e" + w + " = " + p + "k" + w + ";");
+                for (std::uint32_t delta = 1; delta < target.subgroupSize; delta <<= 1u) {
+                    Line("{ const uint up = simd_shuffle_up(" + p + "e" + w + ", ushort(" + Decimal(delta) + ")); if (aps5_lane >= " + Decimal(delta) + "u) " + p + "e" + w + " = " + Combine(*reduction, "up", p + "e" + w) + "; }");
+                }
+                Line(p + "e" + w + " = aps5_lane == 0u ? " + identity + " : simd_shuffle_up(" + p + "e" + w + ", ushort(1));");
+            }
+        }
+        const auto sum = halves == 2u ? Combine(*reduction, p + "t0", p + "t1") : p + "t0";
+        const auto leaderPending = halves == 2u ? "(" + p + "lh ? " + p + "n1 : " + p + "n0)" : p + "n0";
+        Line("uint " + p + "own = 0u;");
+        Line("if (" + leaderPending + " && aps5_lane == " + p + "leader) " + p + "own = " + SharedAtomicCall(*reduction, p + "address", sum) + ";");
+        Line("const uint " + p + "old = simd_shuffle(" + p + "own, ushort(" + p + "leader));");
+        for (std::uint32_t which = 0; which < halves; ++which) {
+            const auto w = Decimal(which);
+            const auto prefix = which == 0u ? p + "e0" : Combine(*reduction, p + "t0", p + "e1");
+            const auto returned = instruction.Opcode() == IrOpcode::SharedAtomicISub32 ? "(" + p + "old - " + prefix + ")" : Combine(*reduction, p + "old", prefix);
+            Line("if (" + p + "m" + w + ") " + HalfName(instruction, which) + " = " + returned + ";");
+            Line(p + "n" + w + " = " + p + "n" + w + " && !" + p + "m" + w + ";");
+        }
+        --indent;
+        Line("}");
+        Line(LdsFence());
+    }
+
     void LdsStore(const IrValue& instruction, std::uint32_t components) {
         const auto address = LdsAddress(instruction);
         const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
@@ -3061,9 +3443,84 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
+    bool ByteStores(const MemoryInfo& memory) const {
+        const bool capable = std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityStorageBuffer8BitAccess)) != target.supportedCapabilities.end();
+        return capable && !(target.coherentBufferAtomics && memory.coherent);
+    }
+
+    std::string WriteBuffer(const MemoryInfo& memory, const std::string& prefix, const std::string& address, const std::string& value, std::uint32_t bits) const {
+        if (bits == 32u) return "aps5_write_dword(" + prefix + "b, " + address + ", " + value + ");";
+        if (bits != 8u && bits != 16u) throw std::runtime_error("MSL emitter: a buffer store of " + Decimal(bits) + " bits");
+        return "aps5_write_bits(" + prefix + "b, " + address + ", " + value + ", " + Decimal(bits) + "u, " + (ByteStores(memory) ? "true" : "false") + ");";
+    }
+
+    void FormattedStoreComponents(const IrValue& instruction, const MemoryInfo& memory, const SpirvBufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& data) {
+        if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a buffer format has no components");
+        std::string inBounds = "true";
+        std::string addresses[4];
+        for (std::uint32_t component = 0; component < info.componentCount; ++component) {
+            addresses[component] = prefix + "a" + Decimal(component);
+            const auto bytes = info.packedBitfield ? 4u : info.componentBits[component] / 8u;
+            Line("const uint2 " + addresses[component] + " = aps5_byte_address(" + base + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + GetFormatComponentByteOffset(info, component)) + ", " + Arg(instruction, 3) + ", " + Decimal(bytes) + "u);");
+            inBounds = "(" + inBounds + " && " + addresses[component] + ".y != 0u)";
+        }
+        Line("if (" + inBounds + ") {");
+        ++indent;
+        std::string packed = "0u";
+        for (std::uint32_t component = 0; component < info.componentCount; ++component) {
+            const auto encoded = component >= components ? std::string("0u") : FormatStoreComponent(info, component, components == 1u ? data : data + "." + "xyzw"[component]);
+            if (info.packedBitfield) {
+                packed = "(" + packed + " | ((" + encoded + " & " + Hex((1u << info.componentBits[component]) - 1u) + ") << " + Decimal(info.componentBitOffset[component]) + "u))";
+            } else {
+                Line(WriteBuffer(memory, base, addresses[component] + ".x", encoded, info.componentBits[component]));
+            }
+        }
+        if (info.packedBitfield) Line(WriteBuffer(memory, base, addresses[0] + ".x", packed, 32u));
+        --indent;
+        Line("}");
+    }
+
+    void FormattedStore(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
+        CheckBuffer(instruction, memory, false, true);
+        if (memory.d16) throw MslNotYet("D16 formatted buffer access");
+        formatsBuffers = true;
+        storesImages = true;
+        const auto prefix = "s" + Name(instruction) + "_";
+        const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        Line(BufferSetup(instruction, memory, prefix));
+        Line("if (" + prefix + "d.valid) {");
+        ++indent;
+        if (memory.typed) {
+            const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
+            if (info.type == SpirvFormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
+            FormattedStoreComponents(instruction, memory, info, components, prefix, prefix, data);
+        } else {
+            constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
+            Line("switch (extract_bits(" + prefix + "word3, 12u, 7u)) {");
+            for (std::uint32_t index = 1; index <= count; ++index) {
+                Line("case " + Decimal(index) + "u: {");
+                ++indent;
+                FormattedStoreComponents(instruction, memory, GetFormatInfo(static_cast<IrBufferFormat>(index)), components, prefix, prefix + "f" + Decimal(index) + "_", data);
+                Line("break;");
+                --indent;
+                Line("}");
+            }
+            Line("default: break;");
+            Line("}");
+        }
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+    }
+
     void BufferStore(const IrValue& instruction, std::uint32_t components) {
         const auto& memory = Memory(instruction);
-        CheckBuffer(instruction, memory);
+        if (memory.gpuDescriptor) return GpuBufferStore(instruction, memory, components);
+        if (memory.formatted) return FormattedStore(instruction, memory, components);
+        CheckBuffer(instruction, memory, components == 1u);
         const auto prefix = "s" + Name(instruction) + "_";
         const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
@@ -3071,8 +3528,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (std::uint32_t component = 0; component < components; ++component) {
             const auto address = prefix + "a" + Decimal(component);
             const auto value = components == 1u ? data : data + "." + "xyzw"[component];
-            Line("    const uint2 " + address + " = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + component * 4u) + ", " + Arg(instruction, 3) + ", 4u);");
-            Line("    if (" + address + ".y != 0u) aps5_write_dword(" + prefix + "b, " + address + ".x, " + value + ");");
+            Line("    const uint2 " + address + " = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + component * 4u) + ", " + Arg(instruction, 3) + ", " + Decimal(memory.dataBits / 8u) + "u);");
+            Line("    if (" + address + ".y != 0u) " + WriteBuffer(memory, prefix, address + ".x", value, memory.dataBits));
         }
         Line("}");
     }
@@ -3123,6 +3580,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicAnd32:
         case IrOpcode::BufferAtomicOr32:
         case IrOpcode::BufferAtomicXor32:
+        case IrOpcode::BufferAtomicFMin32:
+        case IrOpcode::BufferAtomicFMax32:
+        case IrOpcode::SharedAtomicFMin32:
+        case IrOpcode::SharedAtomicFMax32:
+        case IrOpcode::StoreBufferU8:
+        case IrOpcode::StoreBufferU16:
         case IrOpcode::StoreBufferU32:
         case IrOpcode::StoreBufferU32x2:
         case IrOpcode::StoreBufferU32x3:
@@ -3145,6 +3608,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::AddressAtomicOr32:
         case IrOpcode::AddressAtomicXor32:
         case IrOpcode::ImageWrite:
+        case IrOpcode::SharedAtomicIAdd32:
+        case IrOpcode::SharedAtomicISub32:
+        case IrOpcode::SharedAtomicSMin32:
+        case IrOpcode::SharedAtomicUMin32:
+        case IrOpcode::SharedAtomicSMax32:
+        case IrOpcode::SharedAtomicUMax32:
+        case IrOpcode::SharedAtomicAnd32:
+        case IrOpcode::SharedAtomicOr32:
+        case IrOpcode::SharedAtomicXor32:
         case IrOpcode::WriteSharedU8:
         case IrOpcode::WriteSharedU16:
         case IrOpcode::WriteSharedU32:
@@ -3160,7 +3632,19 @@ static inline float aps5_quantize(float texel, uint4 words) {
             EmitInstruction(instruction);
             return;
         }
-        if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        if (halves == 2u && LaneOrderedShared(instruction) && WritesGuestMemory(instruction.Opcode())) {
+            if (half != 0u) {
+                Line("if (" + Faulted(half) + ") " + Name(instruction) + " = 0u;");
+                return;
+            }
+            for (std::uint32_t which = 0; which < halves; ++which) {
+                const auto result = HalfName(instruction, which);
+                if (declared.insert(result).second) declarations.push_back("uint " + result + ";");
+                Line(result + " = 0u;");
+            }
+        } else if (instruction.Type() != IrType::Void) {
+            Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        }
         Line("if (!" + Faulted(half) + ") {");
         ++indent;
         EmitInstruction(instruction);
@@ -3205,6 +3689,194 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.kind == ResourceKind::Flat) throw MslNotYet("flat address access");
         if (memory.kind != ResourceKind::Global && memory.kind != ResourceKind::ScalarAddress) throw MslNotYet("address access to a scratch resource");
         return memory;
+    }
+
+    void BvhIntersectRay(const IrValue& instruction) {
+        if (BdaByteReads()) throw MslNotYet("BVH ray test with byte-wise BDA reads");
+        if (!dma) throw std::runtime_error("MSL emitter: a BVH ray test in a program without BDA access");
+        const auto& memory = Memory(instruction);
+        const IrValue& address = *instruction.Argument(1)->Resolve();
+        const bool a16 = (memory.imageSampleFlags & RdnaImageSampleFlagA16) != 0u;
+        const bool node64 = memory.addressIsFull;
+        const std::uint32_t ray = node64 ? 2u : 1u;
+        const auto name = Name(instruction);
+        const auto p = name + "_";
+        const auto pc = Pc(instruction);
+        std::uint32_t counter = 0;
+        const auto value = [&](const char* type, const std::string& expression) {
+            const auto id = p + "t" + Decimal(counter++);
+            Line("const " + std::string(type) + " " + id + " = " + expression + ";");
+            return id;
+        };
+        const auto f = [&](const std::string& expression) { return value("float", expression); };
+        const auto u = [&](const std::string& expression) { return value("uint", expression); };
+        const auto b = [&](const std::string& expression) { return value("bool", expression); };
+        const auto component = [&](std::uint32_t index) { return Arg(address, index); };
+        const auto word = [&](std::uint32_t index) { return Arg(instruction, 0) + "[" + Decimal(index) + "]"; };
+        const auto half = [&](const std::string& raw) { return "as_type<float>(" + HalfBitsToFloatBits(raw) + ")"; };
+        const auto pick = [&](const std::string& condition, const std::string& whenTrue, const std::string& whenFalse) { return "(" + condition + " ? " + whenTrue + " : " + whenFalse + ")"; };
+        Line(Declare(instruction) + " = uint4(0xffffffffu);");
+        Line("if (" + Arg(instruction, 2) + ") {");
+        ++indent;
+        const auto nodeLow = u(component(0));
+        const auto node = value("ulong", node64 ? "ulong(" + nodeLow + ") | (ulong(" + component(1) + ") << 32u)" : "ulong(" + nodeLow + ")");
+        const auto type = u(nodeLow + " & 7u");
+        const auto nodeIndex = value("ulong", node + " >> 3u");
+        const auto baseUnits = value("ulong", "ulong(" + word(0) + ") | (ulong(" + word(1) + " & 0xffu) << 32u)");
+        const auto lastNode = value("ulong", "ulong(" + word(2) + ") | (ulong(" + word(3) + " & 0x3ffu) << 32u)");
+        const auto boxGrow = u("(" + word(1) + " >> 23u) & 0xffu");
+        const auto boxSort = b("(" + word(1) + " & 0x80000000u) != 0u");
+        const auto barycentrics = b("(" + word(3) + " & 0x1000000u) != 0u");
+        const auto nodeAddress = value("ulong", "(" + baseUnits + " << 8u) + ((" + node + " & ~7ul) << 3u)");
+        const auto within = [&](const char* compare) {
+            const auto inRange = nodeIndex + " " + compare + " " + lastNode;
+            return node64 ? "(" + inRange + ")" : "(" + baseUnits + " != 0ul && " + inRange + ")";
+        };
+        const auto valid = b(within("<="));
+        const auto isTriangle = b(valid + " && " + type + " <= 3u");
+        const auto isBox16 = b(valid + " && " + type + " == 4u");
+        const auto isBox32 = b(within("<") + " && " + type + " == 5u");
+        const auto extent = f("as_type<float>(" + component(ray) + ")");
+        std::array<std::string, 3> origin;
+        std::array<std::string, 3> direction;
+        std::array<std::string, 3> inverse;
+        for (std::uint32_t axis = 0; axis < 3u; ++axis) {
+            origin[axis] = f("as_type<float>(" + component(ray + 1u + axis) + ")");
+            if (!a16) {
+                direction[axis] = f("as_type<float>(" + component(ray + 4u + axis) + ")");
+                inverse[axis] = f("as_type<float>(" + component(ray + 7u + axis) + ")");
+                continue;
+            }
+            const auto packedHalf = [&](std::uint32_t index) {
+                const auto packed = component(ray + 4u + index / 2u);
+                return f(half(index % 2u == 0u ? "(" + packed + " & 0xffffu)" : "(" + packed + " >> 16u)"));
+            };
+            direction[axis] = packedHalf(axis);
+            inverse[axis] = packedHalf(3u + axis);
+        }
+        const auto nodeDwords = [&](std::uint32_t count) {
+            const auto d = p + "d" + Decimal(counter++);
+            const auto bytes = Decimal(count * 4u) + "u";
+            Line("uint " + d + "[" + Decimal(count) + "] = {};");
+            const auto physical = value("ulong", "aps5_bda_lookup(aps5_b, " + nodeAddress + ", " + bytes + ", " + pc + ", " + Hex(BdaAbi::Read) + ", false)");
+            const auto mapped = b(physical + " != 0ul && (" + physical + " & 3ul) == 0ul");
+            Line("if (!" + mapped + ") aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unmapped)) + "u, " + nodeAddress + ", " + bytes + ", " + pc + ");");
+            Line("if (" + mapped + ") for (uint i = 0u; i < " + Decimal(count) + "u; ++i) " + d + "[i] = *reinterpret_cast<device uint*>(" + physical + " + ulong(i * 4u));");
+            return d;
+        };
+        using Vector = std::array<std::string, 3>;
+        const auto sub = [&](const Vector& l, const Vector& r) { return Vector{f(l[0] + " - " + r[0]), f(l[1] + " - " + r[1]), f(l[2] + " - " + r[2])}; };
+        const auto cross = [&](const Vector& l, const Vector& r) {
+            const auto term = [&](std::uint32_t i, std::uint32_t j) { return f("(" + l[i] + " * " + r[j] + ") - (" + l[j] + " * " + r[i] + ")"); };
+            return Vector{term(1, 2), term(2, 0), term(0, 1)};
+        };
+        const auto dot = [&](const Vector& l, const Vector& r) { return f("((" + l[0] + " * " + r[0] + ") + (" + l[1] + " * " + r[1] + ")) + (" + l[2] + " * " + r[2] + ")"); };
+        const auto store = [&](const std::array<std::string, 4>& values) { Line(name + " = uint4(" + values[0] + ", " + values[1] + ", " + values[2] + ", " + values[3] + ");"); };
+        Line("if (" + isTriangle + ") {");
+        ++indent;
+        {
+            const auto d = nodeDwords(16u);
+            const auto isType = [&](std::uint32_t kind) { return "(" + type + " == " + Decimal(kind) + "u)"; };
+            const auto vertex = [&](std::array<std::uint32_t, 4> byType, std::uint32_t axis) {
+                const auto at = [&](std::uint32_t index) { return "as_type<float>(" + d + "[" + Decimal(index * 3u + axis) + "])"; };
+                return f(pick(isType(3u), at(byType[3]), pick(isType(2u), at(byType[2]), pick(isType(1u), at(byType[1]), at(byType[0])))));
+            };
+            Vector v1;
+            Vector v2;
+            Vector v3;
+            for (std::uint32_t axis = 0; axis < 3u; ++axis) {
+                v1[axis] = vertex({0u, 1u, 2u, 2u}, axis);
+                v2[axis] = vertex({1u, 3u, 3u, 4u}, axis);
+                v3[axis] = vertex({2u, 2u, 4u, 0u}, axis);
+            }
+            const auto e1 = sub(v2, v1);
+            const auto e2 = sub(v3, v1);
+            const auto e3 = sub(origin, v1);
+            const auto s1 = cross(direction, e2);
+            const auto s2 = cross(e3, e1);
+            const auto tNum = dot(e2, s2);
+            const auto tDenom = dot(s1, e1);
+            const auto iNum = dot(e3, s1);
+            const auto jNum = dot(direction, s2);
+            const auto t = f(tNum + " / " + tDenom);
+            const auto uu = f(iNum + " / " + tDenom);
+            const auto vv = f(jNum + " / " + tDenom);
+            const auto missed = b("(((" + uu + " < 0.0f) || (" + uu + " > 1.0f)) || ((" + vv + " < 0.0f) || ((" + uu + " + " + vv + ") > 1.0f))) || (" + t + " < 0.0f)");
+            const auto signedInfinity = f("as_type<float>((as_type<uint>(" + tDenom + ") & 0x80000000u) | 0x7f800000u)");
+            const auto baryNum = f(pick(missed, signedInfinity, tNum));
+            const auto tNumOut = f(pick(missed, "as_type<float>(0x7f800000u)", tNum));
+            const auto tDenomOut = f(pick(missed, "1.0f", tDenom));
+            const auto triangleId = d + "[15]";
+            const auto shift = u(type + " << 3u");
+            const auto rest = f("(" + tDenom + " - " + iNum + ") - " + jNum);
+            const auto barycentric = [&](std::uint32_t sourceShift) {
+                const auto source = u("(" + triangleId + " >> (" + shift + " + " + Decimal(sourceShift) + "u)) & 3u");
+                return f(pick(source + " == 1u", iNum, pick(source + " == 2u", jNum, rest)));
+            };
+            const auto first = barycentric(0u);
+            const auto second = barycentric(2u);
+            store({pick(barycentrics, "as_type<uint>(" + baryNum + ")", "as_type<uint>(" + tNumOut + ")"), pick(barycentrics, "as_type<uint>(" + tDenom + ")", "as_type<uint>(" + tDenomOut + ")"), pick(barycentrics, "as_type<uint>(" + first + ")", "(" + triangleId + " + " + type + ")"), pick(barycentrics, "as_type<uint>(" + second + ")", pick("!" + missed, "1u", "0u"))});
+        }
+        --indent;
+        const auto boxes = [&](bool fp16) {
+            const auto d = nodeDwords(fp16 ? 16u : 28u);
+            const auto bound = [&](std::uint32_t child, std::uint32_t index) {
+                const auto position = child * 6u + index;
+                if (!fp16) return "as_type<float>(" + d + "[" + Decimal(4u + position) + "])";
+                const auto packed = d + "[" + Decimal(4u + position / 2u) + "]";
+                return half(position % 2u == 0u ? "(" + packed + " & 0xffffu)" : "(" + packed + " >> 16u)");
+            };
+            const auto nanMax = [&](const std::string& l, const std::string& r) { return f(pick("isnan(" + r + ") || " + l + " > " + r, l, r)); };
+            const auto nanMin = [&](const std::string& l, const std::string& r) { return f(pick("isnan(" + r + ") || " + l + " < " + r, l, r)); };
+            const auto growFactor = f("1.0f + (float(" + boxGrow + ") * as_type<float>(0x33800000u))");
+            std::string rayNan = b("isnan(" + origin[0] + ") || isnan(" + inverse[0] + ")");
+            for (std::uint32_t axis = 1; axis < 3u; ++axis) rayNan = b(rayNan + " || (isnan(" + origin[axis] + ") || isnan(" + inverse[axis] + "))");
+            std::array<std::string, 4> children;
+            std::array<std::string, 4> keys;
+            for (std::uint32_t child = 0; child < 4u; ++child) {
+                std::string enter;
+                std::string leave;
+                for (std::uint32_t axis = 0; axis < 3u; ++axis) {
+                    const auto planeMin = f("(" + bound(child, axis) + " - " + origin[axis] + ") * " + inverse[axis]);
+                    const auto planeMax = f("(" + bound(child, axis + 3u) + " - " + origin[axis] + ") * " + inverse[axis]);
+                    const auto positive = b(inverse[axis] + " >= 0.0f");
+                    const auto nearPlane = f(pick(positive, planeMin, planeMax));
+                    const auto farPlane = f(pick(positive, planeMax, planeMin));
+                    enter = axis == 0u ? nearPlane : nanMax(enter, nearPlane);
+                    leave = axis == 0u ? farPlane : nanMin(leave, farPlane);
+                }
+                const auto nan = b(rayNan + " || (isnan(" + enter + ") || isnan(" + leave + "))");
+                const auto minT = f(pick(nan, "as_type<float>(0x7f800000u)", pick(enter + " > 0.0f", enter, "0.0f")));
+                const auto maxT = f(pick(nan, "as_type<float>(0xff800000u)", pick(leave + " < " + extent, leave, extent)));
+                const auto hit = b(minT + " <= (" + maxT + " * " + growFactor + ")");
+                children[child] = u(pick(hit, d + "[" + Decimal(child) + "]", "0xffffffffu"));
+                keys[child] = minT;
+            }
+            auto sorted = children;
+            for (const auto& [l, r] : std::array<std::pair<std::uint32_t, std::uint32_t>, 5>{{{0, 2}, {1, 3}, {0, 1}, {2, 3}, {1, 2}}}) {
+                const auto swap = b("(" + sorted[r] + " != 0xffffffffu && " + keys[r] + " < " + keys[l] + ") || " + sorted[l] + " == 0xffffffffu");
+                const auto sortedL = u(pick(swap, sorted[r], sorted[l]));
+                const auto sortedR = u(pick(swap, sorted[l], sorted[r]));
+                const auto keyL = f(pick(swap, keys[r], keys[l]));
+                const auto keyR = f(pick(swap, keys[l], keys[r]));
+                sorted[l] = sortedL;
+                sorted[r] = sortedR;
+                keys[l] = keyL;
+                keys[r] = keyR;
+            }
+            store({pick(boxSort, sorted[0], children[0]), pick(boxSort, sorted[1], children[1]), pick(boxSort, sorted[2], children[2]), pick(boxSort, sorted[3], children[3])});
+        };
+        Line("} else if (" + isBox16 + ") {");
+        ++indent;
+        boxes(true);
+        --indent;
+        Line("} else if (" + isBox32 + ") {");
+        ++indent;
+        boxes(false);
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
     }
 
     std::string Pc(const IrValue& instruction) const {
@@ -3403,6 +4075,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicAnd32: operation = "atomic_fetch_and_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
         case IrOpcode::BufferAtomicOr32: operation = "atomic_fetch_or_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
         case IrOpcode::BufferAtomicXor32: operation = "atomic_fetch_xor_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
+        case IrOpcode::BufferAtomicFMin32:
+        case IrOpcode::BufferAtomicFMax32:
+            operation = "aps5_device_fminmax(" + prefix + "b.data + " + prefix + "i, " + value + ", " + (instruction.Opcode() == IrOpcode::BufferAtomicFMax32 ? "true" : "false") + ", " + (memory.flushDenormals ? "true" : "false") + ")";
+            break;
         default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
         }
         if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = 0u;");
@@ -3612,6 +4288,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::FPSqrt: return Define(instruction, "sqrt(" + a(0) + ")");
         case IrOpcode::FPSin: return Trig(instruction, true);
         case IrOpcode::FPLog2: return Log2(instruction);
+        case IrOpcode::GetShaderBase: return Define(instruction, Zero(instruction.Type()));
+        case IrOpcode::ImageBvhIntersectRay: return BvhIntersectRay(instruction);
         case IrOpcode::FPExp2: return Define(instruction, "exp2(" + Arg(instruction, 0) + ")");
         case IrOpcode::FPCos: return Trig(instruction, false);
         case IrOpcode::FPMedTri32: return Define(instruction, "aps5_med3(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
@@ -3654,6 +4332,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::ImageWrite: return ImageWrite(instruction);
         case IrOpcode::ImageSampleRaw:
         case IrOpcode::ImageGatherRaw: return ImageSample(instruction);
+        case IrOpcode::SharedAtomicIAdd32:
+        case IrOpcode::SharedAtomicISub32:
+        case IrOpcode::SharedAtomicSMin32:
+        case IrOpcode::SharedAtomicUMin32:
+        case IrOpcode::SharedAtomicSMax32:
+        case IrOpcode::SharedAtomicUMax32:
+        case IrOpcode::SharedAtomicAnd32:
+        case IrOpcode::SharedAtomicOr32:
+        case IrOpcode::SharedAtomicXor32: return SharedAtomic(instruction);
+        case IrOpcode::SharedAtomicFMin32:
+        case IrOpcode::SharedAtomicFMax32: return SharedFloatAtomic(instruction);
         case IrOpcode::LoadSharedU8: return LdsLoad(instruction, 8u, 1u);
         case IrOpcode::LoadSharedU16: return LdsLoad(instruction, 16u, 1u);
         case IrOpcode::LoadSharedU32: return LdsLoad(instruction, 32u, 1u);
@@ -3698,6 +4387,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::LoadBufferU32x2: return BufferLoad(instruction, 2u);
         case IrOpcode::LoadBufferU32x3: return BufferLoad(instruction, 3u);
         case IrOpcode::LoadBufferU32x4: return BufferLoad(instruction, 4u);
+        case IrOpcode::StoreBufferU8:
+        case IrOpcode::StoreBufferU16:
         case IrOpcode::StoreBufferU32: return BufferStore(instruction, 1u);
         case IrOpcode::BufferAtomicSwap32:
         case IrOpcode::BufferAtomicIAdd32:
@@ -3708,7 +4399,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicUMax32:
         case IrOpcode::BufferAtomicAnd32:
         case IrOpcode::BufferAtomicOr32:
-        case IrOpcode::BufferAtomicXor32: return BufferAtomic(instruction);
+        case IrOpcode::BufferAtomicXor32:
+        case IrOpcode::BufferAtomicFMin32:
+        case IrOpcode::BufferAtomicFMax32: return BufferAtomic(instruction);
         case IrOpcode::StoreBufferU32x2: return BufferStore(instruction, 2u);
         case IrOpcode::StoreBufferU32x3: return BufferStore(instruction, 3u);
         case IrOpcode::StoreBufferU32x4: return BufferStore(instruction, 4u);

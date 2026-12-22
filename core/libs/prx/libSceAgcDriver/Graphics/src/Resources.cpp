@@ -404,8 +404,8 @@ void FillDeviceFunctions(const Context& context, DeviceFunctions& functions) {
     functions.cmdCopyBufferToImage = context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage");
     functions.cmdCopyImageToBuffer = context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer");
     functions.cmdClearColorImage = context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage");
-    functions.updateDescriptorSets = context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets");
-    functions.allocateDescriptorSets = context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets");
+    functions.updateDescriptorSets = NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets");
+    functions.allocateDescriptorSets = NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets");
     functions.getFenceStatus = context.Function<PFN_vkGetFenceStatus>("vkGetFenceStatus");
     functions.createBuffer = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer");
     functions.destroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");

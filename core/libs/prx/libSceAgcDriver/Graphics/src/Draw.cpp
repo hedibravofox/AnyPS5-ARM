@@ -173,10 +173,10 @@ std::unordered_map<VkDevice, MeshWindowPool>& MeshWindowPools() {
 }
 
 void DestroyMeshWindow(MeshWindowPool& pool) {
-    if (pool.descriptorPool != VK_NULL_HANDLE) pool.context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(pool.context.device, pool.descriptorPool, nullptr);
+    if (pool.descriptorPool != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyDescriptorPool>(pool.context, "vkDestroyDescriptorPool")(pool.context.device, pool.descriptorPool, nullptr);
     if (pool.buffer != VK_NULL_HANDLE) DestroyBuffer(pool.context, pool.buffer);
     if (pool.memory != VK_NULL_HANDLE) MemoryAccounting::Free(pool.context, pool.memory);
-    if (pool.layout != VK_NULL_HANDLE) pool.context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(pool.context.device, pool.layout, nullptr);
+    if (pool.layout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(pool.context, "vkDestroyDescriptorSetLayout")(pool.context.device, pool.layout, nullptr);
     pool = MeshWindowPool{};
 }
 
@@ -184,11 +184,11 @@ void DestroyPixelFunctionLds(PixelFunctionLdsPool& pool) {
 #ifndef __APPLE__
     if (pool.header != nullptr) NativeFunction<PFN_vkUnmapMemory>(pool.context, "vkUnmapMemory")(pool.context.device, pool.memory);
 #endif
-    if (pool.descriptorPool != VK_NULL_HANDLE) pool.context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(pool.context.device, pool.descriptorPool, nullptr);
+    if (pool.descriptorPool != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyDescriptorPool>(pool.context, "vkDestroyDescriptorPool")(pool.context.device, pool.descriptorPool, nullptr);
     if (pool.buffer != VK_NULL_HANDLE) DestroyBuffer(pool.context, pool.buffer);
     if (pool.memory != VK_NULL_HANDLE) MemoryAccounting::Free(pool.context, pool.memory);
-    if (pool.bufferLayout != VK_NULL_HANDLE) pool.context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(pool.context.device, pool.bufferLayout, nullptr);
-    if (pool.empty != VK_NULL_HANDLE) pool.context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(pool.context.device, pool.empty, nullptr);
+    if (pool.bufferLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(pool.context, "vkDestroyDescriptorSetLayout")(pool.context.device, pool.bufferLayout, nullptr);
+    if (pool.empty != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(pool.context, "vkDestroyDescriptorSetLayout")(pool.context.device, pool.empty, nullptr);
     pool.header = nullptr;
     pool.descriptorPool = VK_NULL_HANDLE;
     pool.set = VK_NULL_HANDLE;
@@ -206,12 +206,12 @@ PixelFunctionLdsLayouts PixelFunctionLdsSetLayouts(const Context& context) {
     if (pool.bufferLayout == VK_NULL_HANDLE) {
         pool.context = context;
         VkDescriptorSetLayoutCreateInfo emptyInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &emptyInfo, nullptr, &pool.empty), "vkCreateDescriptorSetLayout pixel function LDS empty");
+        Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &emptyInfo, nullptr, &pool.empty), "vkCreateDescriptorSetLayout pixel function LDS empty");
         const VkDescriptorSetLayoutBinding binding{0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         info.bindingCount = 1u;
         info.pBindings = &binding;
-        Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &pool.bufferLayout), "vkCreateDescriptorSetLayout pixel function LDS");
+        Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &pool.bufferLayout), "vkCreateDescriptorSetLayout pixel function LDS");
     }
     return {pool.empty, pool.bufferLayout};
 }
@@ -290,12 +290,12 @@ void PreparePixelFunctionLds(const Context& context, VkCommandBuffer commands, s
         poolInfo.maxSets = 1u;
         poolInfo.poolSizeCount = 1u;
         poolInfo.pPoolSizes = &size;
-        Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool.descriptorPool), "vkCreateDescriptorPool pixel function LDS");
+        Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool.descriptorPool), "vkCreateDescriptorPool pixel function LDS");
         VkDescriptorSetAllocateInfo sets{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sets.descriptorPool = pool.descriptorPool;
         sets.descriptorSetCount = 1u;
         sets.pSetLayouts = &pool.bufferLayout;
-        Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &sets, &pool.set), "vkAllocateDescriptorSets pixel function LDS");
+        Check(NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets")(context.device, &sets, &pool.set), "vkAllocateDescriptorSets pixel function LDS");
         const VkDescriptorBufferInfo buffer{pool.buffer, 0, bytes};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = pool.set;
@@ -303,7 +303,7 @@ void PreparePixelFunctionLds(const Context& context, VkCommandBuffer commands, s
         write.descriptorCount = 1u;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &buffer;
-        context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1u, &write, 0u, nullptr);
+        NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, 1u, &write, 0u, nullptr);
         std::fprintf(stderr, "[gpu] pixel function LDS pool: %u subgroups, %llu MiB, stride %u lanes\n", pool.slots, static_cast<unsigned long long>(bytes >> 20u), subgroupSize);
         pool.announced = true;
     }
@@ -328,7 +328,7 @@ VkDescriptorSetLayout MeshWindowSetLayout(const Context& context) {
         VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         info.bindingCount = 1u;
         info.pBindings = &binding;
-        Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &pool.layout), "vkCreateDescriptorSetLayout mesh window");
+        Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &pool.layout), "vkCreateDescriptorSetLayout mesh window");
     }
     return pool.layout;
 }
@@ -375,13 +375,13 @@ void PrepareMeshWindow(const Context& context) {
         poolInfo.maxSets = 1u;
         poolInfo.poolSizeCount = 1u;
         poolInfo.pPoolSizes = &size;
-        Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool.descriptorPool), "vkCreateDescriptorPool mesh window");
+        Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool.descriptorPool), "vkCreateDescriptorPool mesh window");
         VkDescriptorSetAllocateInfo sets{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         sets.descriptorPool = pool.descriptorPool;
         sets.descriptorSetCount = 1u;
         sets.pSetLayouts = &pool.layout;
         VkDescriptorSet set = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &sets, &set), "vkAllocateDescriptorSets mesh window");
+        Check(NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets")(context.device, &sets, &set), "vkAllocateDescriptorSets mesh window");
         const VkDescriptorBufferInfo buffer{pool.buffer, 0, bytes};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = set;
@@ -389,7 +389,7 @@ void PrepareMeshWindow(const Context& context) {
         write.descriptorCount = 1u;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &buffer;
-        context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1u, &write, 0u, nullptr);
+        NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, 1u, &write, 0u, nullptr);
         CommandBatch batch(context);
         const auto commands = batch.Handle();
         FillBuffer(context, commands, pool.buffer, 0, ShaderRecompiler::MeshWindowHeaderDwords * 4u, 0u);

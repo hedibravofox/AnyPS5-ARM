@@ -179,7 +179,7 @@ public:
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         write.pImageInfo = &imageInfo;
-        context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1, &write, 0, nullptr);
+        NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, 1, &write, 0, nullptr);
         const StoragePush push{map, {region.width, region.height}, target.samples};
         context.BindComputePipeline(commands, pipeline);
         RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_COMPUTE, storagePipelineLayout, 0, 1, &set, 0, nullptr);
@@ -249,7 +249,7 @@ private:
             writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             writes[binding].pImageInfo = &images[binding];
         }
-        context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, stencil ? 2u : 1u, writes.data(), 0, nullptr);
+        NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, stencil ? 2u : 1u, writes.data(), 0, nullptr);
         const std::array<VkImageView, 1> views{target.view};
         auto framebuffer = std::make_shared<Framebuffer>(context, pass.renderPass, views, region);
         kept.push_back(framebuffer);
@@ -318,7 +318,7 @@ private:
         info.bindingCount = count;
         info.pBindings = bindings.data();
         VkDescriptorSetLayout layout = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &layout), "vkCreateDescriptorSetLayout sample order");
+        Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &layout), "vkCreateDescriptorSetLayout sample order");
         return layout;
     }
 
@@ -330,7 +330,7 @@ private:
         info.pushConstantRangeCount = 1;
         info.pPushConstantRanges = &range;
         VkPipelineLayout layout = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &info, nullptr, &layout), "vkCreatePipelineLayout sample order");
+        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &info, nullptr, &layout), "vkCreatePipelineLayout sample order");
         return layout;
     }
 
@@ -503,14 +503,14 @@ private:
                 }
             }
             if (next < ring.pools.size()) {
-                Check(context.Function<PFN_vkResetDescriptorPool>("vkResetDescriptorPool")(context.device, ring.pools[next], 0), "vkResetDescriptorPool sample order");
+                Check(NativeFunction<PFN_vkResetDescriptorPool>(context, "vkResetDescriptorPool")(context.device, ring.pools[next], 0), "vkResetDescriptorPool sample order");
             } else {
                 VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
                 info.maxSets = setsPerPool;
                 info.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
                 info.pPoolSizes = sizes.data();
                 VkDescriptorPool pool = VK_NULL_HANDLE;
-                Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &info, nullptr, &pool), "vkCreateDescriptorPool sample order");
+                Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &info, nullptr, &pool), "vkCreateDescriptorPool sample order");
                 ring.pools.push_back(pool);
                 ring.serials.push_back(0);
             }
@@ -522,7 +522,7 @@ private:
         allocation.descriptorSetCount = 1;
         allocation.pSetLayouts = &layout;
         VkDescriptorSet set = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocation, &set), "vkAllocateDescriptorSets sample order");
+        Check(NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets")(context.device, &allocation, &set), "vkAllocateDescriptorSets sample order");
         ++ring.used;
         ring.serials[ring.current] = recorder != nullptr && recorder->Device() == context.device ? recorder->OpenSerial() : std::numeric_limits<std::uint64_t>::max();
         return set;
@@ -542,14 +542,14 @@ private:
             if (pipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
         }
         for (auto* ring : {&storageRing, &sampledRing}) {
-            for (const auto pool : ring->pools) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
+            for (const auto pool : ring->pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
             ring->pools.clear();
         }
         for (const auto layout : {storagePipelineLayout, sampledPipelineLayout}) {
-            if (layout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
+            if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
         }
         for (const auto layout : {storageSetLayout, sampledSetLayout}) {
-            if (layout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, layout, nullptr);
+            if (layout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, layout, nullptr);
         }
     }
 

@@ -4079,14 +4079,27 @@ public:
         std::map<std::pair<VkDescriptorSet, std::uint32_t>, std::uint32_t> written;
     };
     explicit DescriptorUpdates(Context& context) : context(context), previous(context.functions),
+#ifdef __APPLE__
+        update(context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")) {
+#else
         update(context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")) {
+#endif
         Require(active == nullptr, "nested descriptor update capture");
         if (previous != nullptr) functions = *previous;
         functions.updateDescriptorSets = captureUpdate;
         context.functions = &functions;
+#ifdef __APPLE__
+        observedBefore = ObservedFunctions().exchange(&functions);
+#endif
         active = this;
     }
-    ~DescriptorUpdates() { context.functions = previous; active = nullptr; }
+    ~DescriptorUpdates() {
+#ifdef __APPLE__
+        ObservedFunctions().store(observedBefore);
+#endif
+        context.functions = previous;
+        active = nullptr;
+    }
     std::vector<Contents> calls;
     std::uint32_t copies = 0;
 
@@ -4110,6 +4123,9 @@ private:
     const DeviceFunctions* previous;
     DeviceFunctions functions{};
     PFN_vkUpdateDescriptorSets update;
+#ifdef __APPLE__
+    const DeviceFunctions* observedBefore = nullptr;
+#endif
     static inline DescriptorUpdates* active = nullptr;
 };
 

@@ -879,6 +879,16 @@ constexpr char CreateQueryPoolName[] = "vkCreateQueryPool";
 constexpr char DestroyQueryPoolName[] = "vkDestroyQueryPool";
 constexpr char GetQueryPoolResultsName[] = "vkGetQueryPoolResults";
 constexpr char CmdResetQueryPoolName[] = "vkCmdResetQueryPool";
+constexpr char CreateDescriptorSetLayoutName[] = "vkCreateDescriptorSetLayout";
+constexpr char DestroyDescriptorSetLayoutName[] = "vkDestroyDescriptorSetLayout";
+constexpr char CreatePipelineLayoutName[] = "vkCreatePipelineLayout";
+constexpr char DestroyPipelineLayoutName[] = "vkDestroyPipelineLayout";
+constexpr char CreateDescriptorPoolName[] = "vkCreateDescriptorPool";
+constexpr char DestroyDescriptorPoolName[] = "vkDestroyDescriptorPool";
+constexpr char ResetDescriptorPoolName[] = "vkResetDescriptorPool";
+constexpr char AllocateDescriptorSetsName[] = "vkAllocateDescriptorSets";
+constexpr char FreeDescriptorSetsName[] = "vkFreeDescriptorSets";
+constexpr char UpdateDescriptorSetsName[] = "vkUpdateDescriptorSets";
 
 template<const char* Name, typename TFunction>
 std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
@@ -926,6 +936,16 @@ PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
         RoutedEntry<DestroyQueryPoolName, PFN_vkDestroyQueryPool>(),
         RoutedEntry<GetQueryPoolResultsName, PFN_vkGetQueryPoolResults>(),
         RoutedEntry<CmdResetQueryPoolName, PFN_vkCmdResetQueryPool>(),
+        RoutedEntry<CreateDescriptorSetLayoutName, PFN_vkCreateDescriptorSetLayout>(),
+        RoutedEntry<DestroyDescriptorSetLayoutName, PFN_vkDestroyDescriptorSetLayout>(),
+        RoutedEntry<CreatePipelineLayoutName, PFN_vkCreatePipelineLayout>(),
+        RoutedEntry<DestroyPipelineLayoutName, PFN_vkDestroyPipelineLayout>(),
+        RoutedEntry<CreateDescriptorPoolName, PFN_vkCreateDescriptorPool>(),
+        RoutedEntry<DestroyDescriptorPoolName, PFN_vkDestroyDescriptorPool>(),
+        RoutedEntry<ResetDescriptorPoolName, PFN_vkResetDescriptorPool>(),
+        RoutedEntry<AllocateDescriptorSetsName, PFN_vkAllocateDescriptorSets>(),
+        RoutedEntry<FreeDescriptorSetsName, PFN_vkFreeDescriptorSets>(),
+        RoutedEntry<UpdateDescriptorSetsName, PFN_vkUpdateDescriptorSets>(),
     };
     const auto found = natives.find(name);
     if (found == natives.end()) throw std::logic_error(std::string("Metal backend: no native device function ") + name);

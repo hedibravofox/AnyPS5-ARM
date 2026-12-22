@@ -11,6 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 inline bool MakeBufferThroughProcs(PFN_vkGetDeviceProcAddr proc, VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, std::uint32_t hostVisibleTypes, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
@@ -307,8 +308,20 @@ MockBufferDevice ObservedDeviceOf(VkDevice device) {
     return MockDeviceOf<Proc, HostVisibleTypes>(device);
 }
 
+inline PFN_vkVoidFunction ObservedDeviceFunction(const char* name) {
+    const auto* observed = ObservedFunctions().load();
+    if (observed == nullptr) return nullptr;
+    const std::string_view wanted(name);
+    PFN_vkVoidFunction found = nullptr;
+    if (wanted == "vkUpdateDescriptorSets") found = reinterpret_cast<PFN_vkVoidFunction>(observed->updateDescriptorSets);
+    else if (wanted == "vkAllocateDescriptorSets") found = reinterpret_cast<PFN_vkVoidFunction>(observed->allocateDescriptorSets);
+    if (found == nullptr || found == AgcDriver::Metal::NativeDeviceFunction(name)) return nullptr;
+    return found;
+}
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
 PFN_vkVoidFunction RoutedDeviceFunction(VkDevice device, const char* name) {
+    if (const auto observed = ObservedDeviceFunction(name); observed != nullptr) return observed;
     if (const auto chosen = MockNativeProc().load(); chosen != nullptr) return chosen(device, name);
     if (const auto chosen = MockDeviceProc().load(); chosen != nullptr) return chosen(device, name);
     if (const auto chosen = MockCommandProc().load(); chosen != nullptr) return chosen(device, name);

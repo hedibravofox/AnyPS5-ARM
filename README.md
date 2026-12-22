@@ -78,7 +78,7 @@ Run with the game's code translated to native arm64 and graphics on the Metal dr
 |---|---|---|---|
 | Hollow Knight: Voidheart Edition | PPSA34971 | Reaches gameplay and plays smoothly at about 120 FPS on an M5 Pro, as observed by this fork's owner while playing | 2026-12-22 |
 
-The game pages in [docs/games](docs/games) and the list in [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md) come from AnyTogether's builds and have not been repeated on this fork.
+The full list, and how to add a result: [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md).
 
 ## Build from source on macOS
 

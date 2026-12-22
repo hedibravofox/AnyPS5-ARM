@@ -93,6 +93,18 @@ static inline bool aps5_float_nan(uint value)
     return (value & 0x7fffffffu) > 0x7f800000u;
 }
 
+static inline bool aps5_float_equal(uint left, uint right)
+{
+    return (left == right && !aps5_float_nan(left)) || ((left | right) & 0x7fffffffu) == 0u;
+}
+
+static inline uint aps5_fadd_result(uint old, uint data, uint sum)
+{
+    uint result = aps5_float_nan(sum) ? 0xffc00000u : sum;
+    result = aps5_float_nan(old) ? (old | 0x00400000u) : result;
+    return aps5_float_nan(data) ? (data | 0x00400000u) : result;
+}
+
 static inline uint aps5_float_order(uint value)
 {
     return (value & 0x80000000u) != 0u ? ~value : (value | 0x80000000u);
@@ -129,6 +141,46 @@ static inline uint aps5_device_fminmax(device uint* word, uint source, bool maxV
     while (true) {
         uint expected = observed;
         if (atomic_compare_exchange_weak_explicit(target, &expected, aps5_fminmax(observed, source, maxValue, flush), memory_order_relaxed, memory_order_relaxed)) return observed;
+        observed = expected;
+    }
+}
+
+static inline uint aps5_atomic_inc(device atomic_uint* target, uint limit)
+{
+    uint observed = atomic_load_explicit(target, memory_order_relaxed);
+    while (true) {
+        uint expected = observed;
+        if (atomic_compare_exchange_weak_explicit(target, &expected, observed >= limit ? 0u : observed + 1u, memory_order_relaxed, memory_order_relaxed)) return observed;
+        observed = expected;
+    }
+}
+
+static inline uint aps5_atomic_dec(device atomic_uint* target, uint limit)
+{
+    uint observed = atomic_load_explicit(target, memory_order_relaxed);
+    while (true) {
+        uint expected = observed;
+        if (atomic_compare_exchange_weak_explicit(target, &expected, (observed == 0u || observed > limit) ? limit : observed - 1u, memory_order_relaxed, memory_order_relaxed)) return observed;
+        observed = expected;
+    }
+}
+
+static inline uint aps5_atomic_inc(threadgroup atomic_uint* target, uint limit)
+{
+    uint observed = atomic_load_explicit(target, memory_order_relaxed);
+    while (true) {
+        uint expected = observed;
+        if (atomic_compare_exchange_weak_explicit(target, &expected, observed >= limit ? 0u : observed + 1u, memory_order_relaxed, memory_order_relaxed)) return observed;
+        observed = expected;
+    }
+}
+
+static inline uint aps5_atomic_dec(threadgroup atomic_uint* target, uint limit)
+{
+    uint observed = atomic_load_explicit(target, memory_order_relaxed);
+    while (true) {
+        uint expected = observed;
+        if (atomic_compare_exchange_weak_explicit(target, &expected, (observed == 0u || observed > limit) ? limit : observed - 1u, memory_order_relaxed, memory_order_relaxed)) return observed;
         observed = expected;
     }
 }
@@ -2175,6 +2227,65 @@ private:
         Line("}");
     }
 
+    void ImageQueryDimensions(const IrValue& instruction) {
+        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
+        const auto& memory = Memory(instruction);
+        const auto& images = program.Info().images;
+        if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image query names no image");
+        const auto& base = images[memory.resource];
+        if (base.table != NoTable) throw MslNotYet("image table");
+        const IrValue* address = instruction.Argument(1)->Resolve();
+        if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
+        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
+        Line(Declare(instruction) + " = uint4(0);");
+        if (modes.size() == 1u) return QueryImageMode(instruction, memory, *address, modes.front());
+        const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
+        dispatchSpecs.emplace(selector, 0u);
+        Line("switch (" + Spec(selector) + ") {");
+        for (std::uint32_t index = 0u; index < modes.size(); ++index) {
+            if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
+            Line("case " + Hex(index) + ": {");
+            ++indent;
+            QueryImageMode(instruction, memory, *address, modes[index]);
+            Line("break;");
+            --indent;
+            Line("}");
+        }
+        Line("default: break;");
+        Line("}");
+    }
+
+    void QueryImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        const auto& info = RdnaImageDimensionInfoFor(image.dimension);
+        if (info.multisampled != 0u) throw MslNotYet("dimension query of a multisampled image");
+        if (image.cube) throw MslNotYet("dimension query of a cube image");
+        if (image.layerRows) throw MslNotYet("dimension query of a 1D array laid out as rows");
+        const auto texture = Texture(image, memory.resource);
+        const auto name = Name(instruction);
+        const auto levels = name + "_levels";
+        const auto lod = name + "_lod";
+        Line("const uint " + levels + " = " + texture + ".get_num_mip_levels();");
+        Line("const uint " + lod + "_in = " + ImageAddressComponent(address, memory, 0u) + ";");
+        Line("const bool " + lod + "_ok = " + lod + "_in < " + levels + ";");
+        Line("const uint " + lod + " = " + lod + "_ok ? " + lod + "_in : 0u;");
+        std::string size[3] = {"0u", "0u", "0u"};
+        switch (image.dimension) {
+        case RdnaImageDimension::Dim1D: size[0] = texture + ".get_width(" + lod + ")"; break;
+        case RdnaImageDimension::Dim1DArray: size[0] = texture + ".get_width(" + lod + ")"; size[1] = texture + ".get_array_size()"; break;
+        case RdnaImageDimension::Dim2D: size[0] = texture + ".get_width(" + lod + ")"; size[1] = texture + ".get_height(" + lod + ")"; break;
+        case RdnaImageDimension::Dim2DArray: size[0] = texture + ".get_width(" + lod + ")"; size[1] = texture + ".get_height(" + lod + ")"; size[2] = texture + ".get_array_size()"; break;
+        case RdnaImageDimension::Dim3D: size[0] = texture + ".get_width(" + lod + ")"; size[1] = texture + ".get_height(" + lod + ")"; size[2] = texture + ".get_depth(" + lod + ")"; break;
+        default: throw MslNotYet("image dimension");
+        }
+        if (memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2D) size[2] = "1u";
+        const auto requested = memory.imageDimension;
+        if ((requested == RdnaImageDimension::Dim1D || requested == RdnaImageDimension::Dim2D || requested == RdnaImageDimension::Dim2DMsaa) && image.dimension != RdnaImageDimension::Dim3D) size[2] = "0u";
+        for (auto& value : size) value = "(" + lod + "_ok ? " + value + " : 0u)";
+        Line(name + " = uint4(" + size[0] + ", " + size[1] + ", " + size[2] + ", " + levels + ");");
+    }
+
     void ReadImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
@@ -3200,7 +3311,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     bool LaneOrderedShared(const IrValue& instruction) const {
         const auto opcode = instruction.Opcode();
-        const bool serialized = (opcode == IrOpcode::SharedAtomicFMin32 || opcode == IrOpcode::SharedAtomicFMax32) && waveLdsBarrier != nullptr;
+        const bool serialized = SharedUpdate(opcode) && waveLdsBarrier != nullptr;
         return (SharedReduction(opcode).has_value() || serialized) && target.laneOrderedLdsAtomics && instruction.HasUses() && !singleLaneHost;
     }
 
@@ -3222,8 +3333,66 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return threads <= program.WaveSize() ? "threadgroup_barrier(mem_flags::mem_threadgroup);" : nullptr;
     }
 
-    std::string SharedFloatCall(const IrValue& instruction, const std::string& index, const std::string& value) const {
-        return "aps5_lds_fminmax(&aps5_lds[" + index + "], " + value + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (Memory(instruction).flushDenormals ? "true" : "false") + ")";
+    static bool SharedUpdate(IrOpcode opcode) {
+        switch (opcode) {
+        case IrOpcode::SharedAtomicFMin32:
+        case IrOpcode::SharedAtomicSwap32:
+        case IrOpcode::SharedAtomicInc32:
+        case IrOpcode::SharedAtomicDec32:
+        case IrOpcode::SharedAtomicRsub32:
+        case IrOpcode::SharedAtomicFAdd32:
+        case IrOpcode::SharedAtomicCmpst32:
+        case IrOpcode::SharedAtomicCmpstF32:
+        case IrOpcode::SharedAtomicMskor32:
+        case IrOpcode::SharedAtomicWrap32:
+        case IrOpcode::SharedAtomicFMax32: return true;
+        default: return false;
+        }
+    }
+
+    std::string SharedNext(const IrValue& instruction, const std::string& old, std::uint32_t which) const {
+        const auto arg = [&](std::size_t index) { return halves == 2u ? HalfArg(instruction, index, which) : Arg(instruction, index); };
+        const auto& memory = Memory(instruction);
+        const std::string flush = memory.flushDenormals ? "true" : "false";
+        switch (instruction.Opcode()) {
+        case IrOpcode::SharedAtomicInc32: return "(" + old + " >= " + arg(1) + " ? 0u : " + old + " + 1u)";
+        case IrOpcode::SharedAtomicDec32: return "((" + old + " == 0u || " + old + " > " + arg(1) + ") ? " + arg(1) + " : " + old + " - 1u)";
+        case IrOpcode::SharedAtomicRsub32: return "(" + arg(1) + " - " + old + ")";
+        case IrOpcode::SharedAtomicCmpst32: return "(" + old + " == " + arg(1) + " ? " + arg(2) + " : " + old + ")";
+        case IrOpcode::SharedAtomicCmpstF32: return "(aps5_float_equal(aps5_float_flush(" + old + ", " + flush + "), aps5_float_flush(" + arg(1) + ", " + flush + ")) ? " + arg(2) + " : " + old + ")";
+        case IrOpcode::SharedAtomicMskor32: return "((" + old + " & ~" + arg(1) + ") | " + arg(2) + ")";
+        case IrOpcode::SharedAtomicWrap32: return "(" + old + " >= " + arg(1) + " ? " + old + " - " + arg(1) + " : " + old + " + " + arg(2) + ")";
+        case IrOpcode::SharedAtomicFAdd32: {
+            const auto data = arg(1);
+            const auto sum = "as_type<uint>(" + FAdd("as_type<float>(aps5_float_flush(" + old + ", " + flush + "))", "as_type<float>(aps5_float_flush(" + data + ", " + flush + "))") + ")";
+            return "aps5_fadd_result(" + old + ", " + data + ", aps5_float_flush(" + sum + ", " + (memory.flushDenormalResults ? "true" : "false") + "))";
+        }
+        default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
+        }
+    }
+
+    void SharedUpdateCall(const IrValue& instruction, const std::string& index, std::uint32_t which, const std::string& result) {
+        const auto value = halves == 2u ? HalfArg(instruction, 1, which) : Arg(instruction, 1);
+        const auto assign = result.empty() ? std::string() : result + " = ";
+        if (instruction.Opcode() == IrOpcode::SharedAtomicFMin32 || instruction.Opcode() == IrOpcode::SharedAtomicFMax32) {
+            Line("    " + assign + "aps5_lds_fminmax(&aps5_lds[" + index + "], " + value + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (Memory(instruction).flushDenormals ? "true" : "false") + ");");
+            return;
+        }
+        if (instruction.Opcode() == IrOpcode::SharedAtomicSwap32) {
+            Line("    " + assign + "atomic_exchange_explicit(reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed);");
+            return;
+        }
+        const auto t = index + "t";
+        const auto o = index + "o";
+        const auto e = index + "e";
+        Line("    threadgroup atomic_uint* const " + t + " = reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]);");
+        Line("    uint " + o + " = atomic_load_explicit(" + t + ", memory_order_relaxed);");
+        Line("    while (true) {");
+        Line("        uint " + e + " = " + o + ";");
+        Line("        if (atomic_compare_exchange_weak_explicit(" + t + ", &" + e + ", " + SharedNext(instruction, o, which) + ", memory_order_relaxed, memory_order_relaxed)) break;");
+        Line("        " + o + " = " + e + ";");
+        Line("    }");
+        if (!result.empty()) Line("    " + result + " = " + o + ";");
     }
 
     void SharedFloatAtomic(const IrValue& instruction) {
@@ -3235,7 +3404,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto index = "v" + Decimal(instruction.Id()) + "_f" + Decimal(which);
             Line("const uint " + index + " = " + (memory.offset == 0u ? address : "(" + address + " + " + Hex(memory.offset) + ")") + " >> 2u;");
             Line("if (" + index + " < " + Hex(ldsDwords) + ") {");
-            Line("    " + (result.empty() ? std::string() : result + " = ") + SharedFloatCall(instruction, index, halves == 2u ? HalfArg(instruction, 1, which) : Arg(instruction, 1)) + ";");
+            SharedUpdateCall(instruction, index, which, result);
             Line("    " + LdsFence());
             Line("}");
         };
@@ -3771,6 +3940,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicFMin32:
         case IrOpcode::BufferAtomicFMax32:
         case IrOpcode::SharedAtomicFMin32:
+        case IrOpcode::SharedAtomicSwap32:
+        case IrOpcode::SharedAtomicInc32:
+        case IrOpcode::SharedAtomicDec32:
+        case IrOpcode::SharedAtomicRsub32:
+        case IrOpcode::SharedAtomicFAdd32:
+        case IrOpcode::SharedAtomicCmpst32:
+        case IrOpcode::SharedAtomicCmpstF32:
+        case IrOpcode::SharedAtomicMskor32:
+        case IrOpcode::SharedAtomicWrap32:
         case IrOpcode::SharedAtomicFMax32:
         case IrOpcode::StoreBufferU8:
         case IrOpcode::StoreBufferU16:
@@ -3795,6 +3973,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::AddressAtomicAnd32:
         case IrOpcode::AddressAtomicOr32:
         case IrOpcode::AddressAtomicXor32:
+        case IrOpcode::AddressAtomicInc32:
+        case IrOpcode::AddressAtomicDec32:
         case IrOpcode::ImageWrite:
         case IrOpcode::SharedAtomicIAdd32:
         case IrOpcode::SharedAtomicISub32:
@@ -4331,6 +4511,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
             case IrOpcode::AddressAtomicAnd32: return "atomic_fetch_and_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
             case IrOpcode::AddressAtomicOr32: return "atomic_fetch_or_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
             case IrOpcode::AddressAtomicXor32: return "atomic_fetch_xor_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicInc32: return "aps5_atomic_inc(" + pointer + ", " + value + ")";
+            case IrOpcode::AddressAtomicDec32: return "aps5_atomic_dec(" + pointer + ", " + value + ")";
             default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
             }
         };
@@ -4645,6 +4827,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::ReadConst: return ReadConst(instruction);
         case IrOpcode::ReadConstBuffer: return ReadConstBuffer(instruction);
         case IrOpcode::ImageRead: return ImageRead(instruction);
+        case IrOpcode::ImageQueryDimensions: return ImageQueryDimensions(instruction);
         case IrOpcode::ImageWrite: return ImageWrite(instruction);
         case IrOpcode::ImageSampleRaw:
         case IrOpcode::ImageGatherRaw: return ImageSample(instruction);
@@ -4658,6 +4841,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::SharedAtomicOr32:
         case IrOpcode::SharedAtomicXor32: return SharedAtomic(instruction);
         case IrOpcode::SharedAtomicFMin32:
+        case IrOpcode::SharedAtomicSwap32:
+        case IrOpcode::SharedAtomicInc32:
+        case IrOpcode::SharedAtomicDec32:
+        case IrOpcode::SharedAtomicRsub32:
+        case IrOpcode::SharedAtomicFAdd32:
+        case IrOpcode::SharedAtomicCmpst32:
+        case IrOpcode::SharedAtomicCmpstF32:
+        case IrOpcode::SharedAtomicMskor32:
+        case IrOpcode::SharedAtomicWrap32:
         case IrOpcode::SharedAtomicFMax32: return SharedFloatAtomic(instruction);
         case IrOpcode::LoadSharedU8: return LdsLoad(instruction, 8u, 1u);
         case IrOpcode::LoadSharedU16: return LdsLoad(instruction, 16u, 1u);
@@ -4696,7 +4888,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::AddressAtomicUMax32:
         case IrOpcode::AddressAtomicAnd32:
         case IrOpcode::AddressAtomicOr32:
-        case IrOpcode::AddressAtomicXor32: return AddressAtomic(instruction);
+        case IrOpcode::AddressAtomicXor32:
+        case IrOpcode::AddressAtomicInc32:
+        case IrOpcode::AddressAtomicDec32: return AddressAtomic(instruction);
         case IrOpcode::LoadBufferU8:
         case IrOpcode::LoadBufferU16:
         case IrOpcode::LoadBufferU32: return BufferLoad(instruction, 1u);

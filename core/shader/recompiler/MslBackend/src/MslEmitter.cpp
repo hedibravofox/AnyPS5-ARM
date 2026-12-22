@@ -561,6 +561,55 @@ static inline uint aps5_fmask_layout(uint format) {
     return text;
 }
 
+constexpr const char* FlatLdsPrelude = R"(
+static inline bool aps5_flat_lds_in(uint limit, uint a, uint bytes)
+{
+    return a <= 0xffffffffu - (bytes - 1u) && ((a + (bytes - 1u)) >> 2u) < limit;
+}
+
+static inline uint aps5_flat_lds_load(threadgroup uint* lds, uint limit, uint a, uint bytes)
+{
+    if (!aps5_flat_lds_in(limit, a, bytes)) return 0u;
+    if ((a & 3u) + bytes <= 4u) {
+        const uint word = lds[a >> 2u];
+        return bytes == 4u ? word : extract_bits(word, (a & 3u) << 3u, bytes << 3u);
+    }
+    uint value = 0u;
+    for (uint byte = 0u; byte < bytes; ++byte) value |= extract_bits(lds[(a + byte) >> 2u], ((a + byte) & 3u) << 3u, 8u) << (byte << 3u);
+    return value;
+}
+
+static inline void aps5_flat_lds_part(threadgroup uint* lds, uint a, uint value, uint bits)
+{
+    threadgroup atomic_uint* const word = reinterpret_cast<threadgroup atomic_uint*>(&lds[a >> 2u]);
+    const uint shift = (a & 3u) << 3u;
+    const uint mask = (bits == 8u ? 0xffu : 0xffffu) << shift;
+    atomic_fetch_and_explicit(word, ~mask, memory_order_relaxed);
+    atomic_fetch_or_explicit(word, (value << shift) & mask, memory_order_relaxed);
+}
+
+static inline void aps5_flat_lds_store(threadgroup uint* lds, uint limit, uint a, uint value, uint bytes)
+{
+    if (!aps5_flat_lds_in(limit, a, bytes)) return;
+    if ((a & 3u) + bytes <= 4u) {
+        if (bytes == 4u) lds[a >> 2u] = value;
+        else aps5_flat_lds_part(lds, a, value, bytes << 3u);
+        return;
+    }
+    for (uint byte = 0u; byte < bytes; ++byte) aps5_flat_lds_part(lds, a + byte, value >> (byte << 3u), 8u);
+}
+
+static inline uint aps5_lds_cas(threadgroup atomic_uint* pointer, uint expected, uint desired)
+{
+    uint observed = expected;
+    while (!atomic_compare_exchange_weak_explicit(pointer, &observed, desired, memory_order_relaxed, memory_order_relaxed)) {
+        if (observed != expected) return observed;
+        observed = expected;
+    }
+    return expected;
+}
+)";
+
 std::string BdaPrelude(bool pages) {
     using namespace BdaAbi;
     const auto word = [](std::uint32_t value) { return Decimal(value) + "u"; };
@@ -925,6 +974,7 @@ public:
         if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
         if (!imageKinds.empty() || formatsBuffers) result.source += ImagePrelude();
         if (storesImages) result.source += StorePrelude();
+        if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
         result.source += Definitions();
         result.source += "kernel void main0(";
         result.source += Parameters();
@@ -1000,6 +1050,7 @@ private:
     bool usesOrigin = false;
     bool singleLaneHost = false;
     const char* waveLdsBarrier = nullptr;
+    bool flatLds = false;
 
     void CheckProgram() {
         if (program.Resources().stage != IrShaderStage::Compute || target.meshAsCompute) throw MslNotYet("stage other than compute");
@@ -3812,10 +3863,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Define(instruction, srt + "[" + Arg(instruction, 1) + "]");
     }
 
-    const MemoryInfo& AddressMemory(const IrValue& instruction) const {
+    const MemoryInfo& AddressMemory(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
         if (!dma) throw std::runtime_error("MSL emitter: an address access in a program without BDA access");
-        if (memory.kind == ResourceKind::Flat) throw MslNotYet("flat address access");
+        if (memory.kind == ResourceKind::Flat) {
+            if (program.Info().scratchDwords != 0u) throw MslNotYet("flat access in a program with scratch");
+            if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
+            const auto* compute = inputInfo.compute;
+            if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
+            if (compute->ldsSizeDwords != 0u) ldsDwords = compute->ldsSizeDwords;
+            flatLds = true;
+            return memory;
+        }
         if (memory.kind != ResourceKind::Global && memory.kind != ResourceKind::ScalarAddress) throw MslNotYet("address access to a scratch resource");
         return memory;
     }
@@ -4056,9 +4115,109 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return used;
     }
 
+    std::string FlatHigh(const std::string& address) const {
+        return "uint(" + address + " >> 32u)";
+    }
+
+    void FlatLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t bits, std::uint32_t dwords) {
+        const auto name = Name(instruction);
+        const auto probe = BdaByteReads() ? std::string("false") : std::string("true");
+        Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        if (dwords > 1u) {
+            Line("const ulong " + name + "_b = " + GuestAddressBase(instruction, memory) + ";");
+            Line("const ulong " + name + "_a = " + AddImmediate(instruction, name + "_b", static_cast<std::int32_t>(memory.offset)) + ";");
+        } else {
+            Line("const ulong " + name + "_a = " + GuestAddress(instruction, memory) + ";");
+        }
+        Line("if (!aps5_stop) {");
+        ++indent;
+        Line("const uint " + name + "_h = " + FlatHigh(name + "_a") + ";");
+        Line("if (" + name + "_h == " + Hex(SharedApertureHigh) + ") {");
+        if (ldsDwords != 0u) {
+            const auto load = [&](std::uint32_t component) {
+                const auto low = component == 0u ? "uint(" + name + "_a)" : "(uint(" + name + "_a) + " + Hex(component * 4u) + ")";
+                return "aps5_flat_lds_load(aps5_lds, " + Hex(ldsDwords) + ", " + low + ", " + Decimal(dwords > 1u ? 4u : bits / 8u) + "u)";
+            };
+            if (dwords == 1u) {
+                Line("    " + name + " = " + load(0u) + ";");
+            } else {
+                std::string joined;
+                for (std::uint32_t component = 0; component < dwords; ++component) joined += (component == 0u ? "" : ", ") + load(component);
+                Line("    " + name + " = uint" + Decimal(dwords) + "(" + joined + ");");
+            }
+        }
+        Line("} else if (" + name + "_h != " + Hex(PrivateApertureHigh) + ") {");
+        ++indent;
+        if (bits != 32u) {
+            const auto bytes = Decimal(bits / 8u) + "u";
+            Line("aps5_bda_overflow(aps5_b, " + name + "_a, " + bytes + ", " + Pc(instruction) + ", aps5_stop);");
+            Line("if (!aps5_stop) " + name + " = aps5_bda_bytes(aps5_b, " + name + "_a, " + bytes + ", " + Pc(instruction) + ", " + Coherent(memory) + ", aps5_stop);");
+        } else if (dwords == 1u) {
+            Line(name + " = aps5_bda_read(aps5_b, " + name + "_a, 0u, 1u, " + Pc(instruction) + ", " + Coherent(memory) + ", " + probe + ", aps5_stop).x;");
+        } else {
+            Line("const uint4 " + name + "_v = aps5_bda_read(aps5_b, " + name + "_b, " + Hex(memory.offset) + ", " + Hex((1u << dwords) - 1u) + ", " + Pc(instruction) + ", " + Coherent(memory) + ", " + probe + ", aps5_stop);");
+            Line(name + " = " + (dwords == 2u ? name + "_v.xy" : dwords == 3u ? name + "_v.xyz" : name + "_v") + ";");
+        }
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
+    void FlatStore(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t bits, std::uint32_t dwords) {
+        if (!program.Info().bdaWrites) throw MslNotYet("flat store in a program without BDA writes");
+        const auto prefix = "s" + Name(instruction) + "_";
+        const auto data = Arg(instruction, instruction.ArgumentCount() - 2u);
+        const auto pc = Pc(instruction);
+        const auto value = [&](std::uint32_t dword) { return dwords == 1u ? data : data + "." + "xyzw"[dword]; };
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        if (dwords > 1u) {
+            Line("const ulong " + prefix + "b = " + GuestAddressBase(instruction, memory) + ";");
+            Line("const ulong " + prefix + "f = " + AddImmediate(instruction, prefix + "b", static_cast<std::int32_t>(memory.offset)) + ";");
+        } else {
+            Line("const ulong " + prefix + "f = " + GuestAddress(instruction, memory) + ";");
+        }
+        StopCheckpoint();
+        Line("if (!aps5_stop) {");
+        ++indent;
+        Line("const uint " + prefix + "h = " + FlatHigh(prefix + "f") + ";");
+        Line("if (" + prefix + "h == " + Hex(SharedApertureHigh) + ") {");
+        if (ldsDwords != 0u) {
+            for (std::uint32_t dword = 0; dword < dwords; ++dword) {
+                const auto low = dword == 0u ? "uint(" + prefix + "f)" : "(uint(" + prefix + "f) + " + Hex(dword * 4u) + ")";
+                Line("    aps5_flat_lds_store(aps5_lds, " + Hex(ldsDwords) + ", " + low + ", " + value(dword) + ", " + Decimal(dwords > 1u ? 4u : bits / 8u) + "u);");
+            }
+        }
+        Line("} else if (" + prefix + "h != " + Hex(PrivateApertureHigh) + ") {");
+        ++indent;
+        if (dwords == 1u) {
+            Line("aps5_bda_store(aps5_b, " + prefix + "f, " + data + ", " + Decimal(bits / 8u) + "u, " + pc + ", " + Coherent(memory) + ");");
+        } else {
+            for (std::uint32_t dword = 0; dword < dwords; ++dword) {
+                Line("const ulong " + prefix + "a" + Decimal(dword) + " = " + AddImmediate(instruction, prefix + "b", static_cast<std::int32_t>(memory.offset + dword * 4u)) + ";");
+                Line("if (!aps5_stop) aps5_bda_store(aps5_b, " + prefix + "a" + Decimal(dword) + ", " + value(dword) + ", 4u, " + pc + ", " + Coherent(memory) + ");");
+            }
+        }
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void AddressLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t dwords) {
         if (Memory(instruction).planningOnly && (dwords > 1u || bits == 32u)) return;
         const auto& memory = AddressMemory(instruction);
+        if (memory.kind == ResourceKind::Flat) return FlatLoad(instruction, memory, bits, dwords);
         if (dwords > 1u && memory.kind == ResourceKind::ScalarAddress) throw std::runtime_error("MSL emitter: a wide scalar address load");
         const auto name = Name(instruction);
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
@@ -4090,6 +4249,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void AddressStore(const IrValue& instruction, std::uint32_t bits, std::uint32_t dwords) {
         const auto& memory = AddressMemory(instruction);
+        if (memory.kind == ResourceKind::Flat) return FlatStore(instruction, memory, bits, dwords);
         if (memory.kind != ResourceKind::Global) throw std::runtime_error("MSL emitter: a store to a scalar address resource");
         if (!program.Info().bdaWrites) throw std::runtime_error("MSL emitter: an address store in a program without BDA writes");
         const auto prefix = "s" + Name(instruction) + "_";
@@ -4144,26 +4304,29 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void AddressAtomic(const IrValue& instruction) {
         const auto& memory = AddressMemory(instruction);
-        if (memory.kind != ResourceKind::Global) throw std::runtime_error("MSL emitter: an atomic on a scalar address resource");
+        const bool flat = memory.kind == ResourceKind::Flat;
+        if (flat && !program.Info().bdaWrites) throw MslNotYet("flat atomic in a program without BDA writes");
+        if (memory.kind != ResourceKind::Global && !flat) throw std::runtime_error("MSL emitter: an atomic on a scalar address resource");
         if (!program.Info().bdaWrites) throw std::runtime_error("MSL emitter: an address atomic in a program without BDA writes");
         const auto name = Name(instruction);
-        const auto pointer = "aps5_device_word(" + name + "_p)";
         const auto value = Arg(instruction, 3);
-        std::string operation;
-        switch (instruction.Opcode()) {
-        case IrOpcode::AddressAtomicSwap32: operation = "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::AddressAtomicCmpSwap32: operation = "aps5_cas(" + pointer + ", " + Arg(instruction, 4) + ", " + value + ")"; break;
-        case IrOpcode::AddressAtomicIAdd32: operation = "atomic_fetch_add_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::AddressAtomicISub32: operation = "atomic_fetch_sub_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::AddressAtomicUMin32: operation = "atomic_fetch_min_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::AddressAtomicUMax32: operation = "atomic_fetch_max_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::AddressAtomicSMin32: operation = "as_type<uint>(atomic_fetch_min_explicit(reinterpret_cast<device atomic_int*>(" + name + "_p), as_type<int>(" + value + "), memory_order_relaxed))"; break;
-        case IrOpcode::AddressAtomicSMax32: operation = "as_type<uint>(atomic_fetch_max_explicit(reinterpret_cast<device atomic_int*>(" + name + "_p), as_type<int>(" + value + "), memory_order_relaxed))"; break;
-        case IrOpcode::AddressAtomicAnd32: operation = "atomic_fetch_and_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::AddressAtomicOr32: operation = "atomic_fetch_or_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        case IrOpcode::AddressAtomicXor32: operation = "atomic_fetch_xor_explicit(" + pointer + ", " + value + ", memory_order_relaxed)"; break;
-        default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
-        }
+        const auto atomicOn = [&](const std::string& pointer, const std::string& signedPointer, const std::string& cas) {
+            switch (instruction.Opcode()) {
+            case IrOpcode::AddressAtomicSwap32: return "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicCmpSwap32: return cas + "(" + pointer + ", " + Arg(instruction, 4) + ", " + value + ")";
+            case IrOpcode::AddressAtomicIAdd32: return "atomic_fetch_add_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicISub32: return "atomic_fetch_sub_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicUMin32: return "atomic_fetch_min_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicUMax32: return "atomic_fetch_max_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicSMin32: return "as_type<uint>(atomic_fetch_min_explicit(" + signedPointer + ", as_type<int>(" + value + "), memory_order_relaxed))";
+            case IrOpcode::AddressAtomicSMax32: return "as_type<uint>(atomic_fetch_max_explicit(" + signedPointer + ", as_type<int>(" + value + "), memory_order_relaxed))";
+            case IrOpcode::AddressAtomicAnd32: return "atomic_fetch_and_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicOr32: return "atomic_fetch_or_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            case IrOpcode::AddressAtomicXor32: return "atomic_fetch_xor_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
+            default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
+            }
+        };
+        const auto operation = atomicOn("aps5_device_word(" + name + "_p)", "reinterpret_cast<device atomic_int*>(" + name + "_p)", "aps5_cas");
         const auto pc = Pc(instruction);
         Line(Declare(instruction) + " = 0u;");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
@@ -4171,8 +4334,23 @@ static inline float aps5_quantize(float texel, uint4 words) {
         ++indent;
         StopCheckpoint();
         --indent;
-        Line("    if ((" + name + "_a & 3ul) != 0ul) {");
-        Line("        aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + name + "_a, 4u, " + pc + ");");
+        const auto unaligned = "aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + name + "_a, 4u, " + pc + ");";
+        if (flat) {
+            Line("    const uint " + name + "_h = " + FlatHigh(name + "_a") + ";");
+            Line("    if (" + name + "_h == " + Hex(SharedApertureHigh) + " || " + name + "_h == " + Hex(PrivateApertureHigh) + ") {");
+            Line("        if ((" + name + "_a & 3ul) != 0ul) {");
+            Line("            " + unaligned);
+            if (ldsDwords != 0u) {
+                Line("        } else if (" + name + "_h == " + Hex(SharedApertureHigh) + " && (uint(" + name + "_a) >> 2u) < " + Hex(ldsDwords) + ") {");
+                Line("            threadgroup uint* const " + name + "_t = &aps5_lds[uint(" + name + "_a) >> 2u];");
+                Line("            " + name + " = " + atomicOn("reinterpret_cast<threadgroup atomic_uint*>(" + name + "_t)", "reinterpret_cast<threadgroup atomic_int*>(" + name + "_t)", "aps5_lds_cas") + ";");
+            }
+            Line("        }");
+            Line("    } else if ((" + name + "_a & 3ul) != 0ul) {");
+        } else {
+            Line("    if ((" + name + "_a & 3ul) != 0ul) {");
+        }
+        Line("        " + unaligned);
         Line("    } else {");
         Line("        const ulong " + name + "_p = aps5_bda_lookup(aps5_b, " + name + "_a, 4u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, true);");
         Line("        if (" + name + "_p != 0ul) {");

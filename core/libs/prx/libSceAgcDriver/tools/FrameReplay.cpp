@@ -432,11 +432,28 @@ std::size_t parallelPieces(std::size_t count, Work work) {
     std::vector<std::future<void>> workers;
     for (std::size_t worker = 0; worker < width; ++worker) {
         workers.push_back(std::async(std::launch::async, [&, worker] {
-            std::vector<std::byte> desired;
-            Staged staged;
-            std::size_t done = 0;
-            for (auto index = worker; index < count; index = claimed++, ++done) work(index, desired, staged);
-            if (done != 0) busy.fetch_add(1, std::memory_order_relaxed);
+            const auto pieces = [&] {
+                std::vector<std::byte> desired;
+                Staged staged;
+                std::size_t done = 0;
+                for (auto index = worker; index < count; index = claimed++, ++done) work(index, desired, staged);
+                if (done != 0) busy.fetch_add(1, std::memory_order_relaxed);
+            };
+            struct Inside {
+                const decltype(pieces)* body;
+                std::exception_ptr failure;
+            } inside{&pieces, nullptr};
+            std::exception_ptr failure;
+            AgcDriverGuestMemoryTransactionWork_nid_no_patch([](void* context) {
+                auto& state = *static_cast<Inside*>(context);
+                try {
+                    (*state.body)();
+                } catch (...) {
+                    state.failure = std::current_exception();
+                }
+            }, &inside, &failure);
+            rethrowDriverFailure(inside.failure);
+            rethrowDriverFailure(failure);
         }));
     }
     for (auto& worker : workers) worker.get();

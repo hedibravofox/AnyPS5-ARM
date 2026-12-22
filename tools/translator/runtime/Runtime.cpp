@@ -108,6 +108,8 @@ struct Aps5VariadicExport {
 void aps5_host_call_frame(Aps5HostFrame* frame, std::uint64_t target);
 void aps5_enter();
 void aps5_set_mxcsr(std::uint32_t mxcsr);
+double aps5_x87_load80(const std::uint8_t* memory);
+void aps5_x87_store80(std::uint8_t* memory, double value);
 }
 
 namespace {
@@ -862,6 +864,107 @@ void aps5_guest_fiber_resume(void* handle) {
 void aps5_guest_fiber_destroy(void* handle) {
     if (handle == threadState) Fail("destroying the running guest fiber state at", reinterpret_cast<std::uint64_t>(handle));
     std::free(handle);
+}
+
+struct GuestContext {
+    std::uint64_t gpr[16];
+    std::uint64_t rip;
+    std::uint64_t rflags;
+    alignas(16) std::uint8_t fxsave[512];
+};
+
+static_assert(offsetof(GuestContext, rip) == 128 && offsetof(GuestContext, fxsave) == 144 && sizeof(GuestContext) == 656);
+
+constexpr std::uint64_t ReservedFlag = 0x2, InterruptFlag = 0x200;
+
+std::uint64_t PackFlags(const GuestState& state) {
+    return ReservedFlag | InterruptFlag | std::uint64_t(state.cf & 1) | std::uint64_t(state.pf & 1) << 2 | std::uint64_t(state.af & 1) << 4 |
+           std::uint64_t(state.zf & 1) << 6 | std::uint64_t(state.sf & 1) << 7 | std::uint64_t(state.df & 1) << 10 | std::uint64_t(state.of & 1) << 11;
+}
+
+void UnpackFlags(GuestState& state, std::uint64_t flags) {
+    state.cf = flags & 1;
+    state.pf = (flags >> 2) & 1;
+    state.af = (flags >> 4) & 1;
+    state.zf = (flags >> 6) & 1;
+    state.sf = (flags >> 7) & 1;
+    state.df = (flags >> 10) & 1;
+    state.of = (flags >> 11) & 1;
+}
+
+void SaveFloatingPoint(const GuestState& state, std::uint8_t* area) {
+    std::memset(area, 0, 512);
+    const std::uint16_t fsw = static_cast<std::uint16_t>((state.fsw & ~0x3800u) | (state.x87Top & 7) << 11);
+    const std::uint32_t mask = 0xFFFF;
+    std::memcpy(area, &state.fcw, 2);
+    std::memcpy(area + 2, &fsw, 2);
+    area[4] = 0xFF;
+    std::memcpy(area + 24, &state.mxcsr, 4);
+    std::memcpy(area + 28, &mask, 4);
+    for (unsigned i = 0; i < 8; ++i) aps5_x87_store80(area + 32 + 16 * i, state.st[(state.x87Top + i) & 7]);
+    for (unsigned i = 0; i < 16; ++i) std::memcpy(area + 160 + 16 * i, state.ymm[i], 16);
+}
+
+void LoadFloatingPoint(GuestState& state, const std::uint8_t* area) {
+    std::uint16_t fsw = 0;
+    std::uint32_t mxcsr = 0;
+    std::memcpy(&state.fcw, area, 2);
+    std::memcpy(&fsw, area + 2, 2);
+    std::memcpy(&mxcsr, area + 24, 4);
+    state.fsw = fsw;
+    state.x87Top = (fsw >> 11) & 7;
+    state.mxcsr = mxcsr;
+    aps5_set_mxcsr(mxcsr);
+    for (unsigned i = 0; i < 8; ++i) state.st[(state.x87Top + i) & 7] = aps5_x87_load80(area + 32 + 16 * i);
+    for (unsigned i = 0; i < 16; ++i) std::memcpy(state.ymm[i], area + 160 + 16 * i, 16);
+}
+
+void LoadContext(GuestState& state, const GuestContext& context) {
+    for (unsigned i = 0; i < 16; ++i) state.gpr[i] = context.gpr[i];
+    state.rip = context.rip;
+    UnpackFlags(state, context.rflags);
+    LoadFloatingPoint(state, context.fxsave);
+}
+
+bool aps5_guest_context_capture(GuestContext* context) {
+    const auto* state = bridgedState;
+    if (state == nullptr) return false;
+    for (unsigned i = 0; i < 16; ++i) context->gpr[i] = state->gpr[i];
+    const auto rsp = state->gpr[Rsp];
+    std::memcpy(&context->rip, reinterpret_cast<const void*>(rsp), 8);
+    context->gpr[Rsp] = rsp + 8;
+    context->rflags = PackFlags(*state);
+    SaveFloatingPoint(*state, context->fxsave);
+    return true;
+}
+
+[[noreturn]] void aps5_guest_context_resume(const GuestContext* context) {
+    auto* state = bridgedState;
+    if (state == nullptr) Fail("guest context resume with no guest call running, to", context->rip);
+    LoadContext(*state, *context);
+    throw GuestUnwind {context->gpr[Rsp], context->rip};
+}
+
+int aps5_guest_code_kind(std::uint64_t address) {
+    if (Find(address) != nullptr) return 1;
+    return InGuestImage(address) ? 2 : 0;
+}
+
+[[noreturn]] void aps5_guest_context_start(const GuestContext* context) {
+    auto* state = ThreadState();
+    LoadContext(*state, *context);
+    if (const auto* function = Find(context->rip)) {
+        bridgedState = nullptr;
+        function->code(state);
+        std::uint64_t returnAddress = 0;
+        std::memcpy(&returnAddress, reinterpret_cast<const void*>(state->gpr[Rsp] - 8), 8);
+        Fail("a guest context's function returned, to", returnAddress);
+    }
+    if (InGuestImage(context->rip)) Fail("a guest context starts inside a guest function, at", context->rip);
+    bridgedState = state;
+    using HostEntry = void (*)(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t);
+    reinterpret_cast<HostEntry>(context->rip)(state->gpr[Rdi], state->gpr[Rsi], state->gpr[Rdx], state->gpr[Rcx], state->gpr[R8], state->gpr[R9]);
+    Fail("a guest context's host function returned, from", context->rip);
 }
 
 // For the host libraries' variadic exports: a System V va_list over the arguments of the guest call

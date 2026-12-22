@@ -7884,6 +7884,29 @@ ShaderRecompiler::BdaAbi::Range GuestBufferMemory::addressRange(const Region& re
     return {region.begin, region.direct != nullptr ? inPlaceEnd(region) : servedEnd(region), address, permissions, 0};
 }
 
+bool GuestBufferMemory::WriteTargets(std::vector<GuestWriteTarget>& out) const {
+    Require(uploaded && !committed, "guest GPU write targets are not available");
+    out.clear();
+    bool complete = true;
+    const auto add = [&](const Region& region) {
+        if (!region.writable) return;
+        if (region.direct != nullptr) {
+            const auto end = inPlaceEnd(region);
+            if (end > region.begin) out.push_back({region.direct->buffer, region.begin - region.direct->base, end - region.begin, region.begin});
+        } else if (region.buffer != nullptr) {
+            const auto end = servedEnd(region);
+            if (end > region.begin) out.push_back({region.buffer->Handle(), 0, end - region.begin, region.begin});
+        } else {
+            complete = false;
+        }
+    };
+    for (const auto& region : regions) add(region);
+    if (space != nullptr) {
+        for (const auto& region : space->base) add(region);
+    }
+    return complete;
+}
+
 std::uint64_t GuestBufferMemory::servedEnd(const Region& region) {
     if (region.mirror != nullptr) return std::min(region.end, region.mirror->base + region.mirror->bytes);
     return region.bufferEnd != 0 ? region.bufferEnd : region.end;

@@ -27,6 +27,13 @@ struct GuestMemorySnapshot {
     bool compared = false;
 };
 
+struct GuestWriteTarget {
+    VkBuffer buffer;
+    VkDeviceSize offset;
+    VkDeviceSize bytes;
+    std::uint64_t guest;
+};
+
 // A guest allocation imported with VK_EXT_external_memory_host, usable by the GPU in place.
 struct HostImport {
     std::uint64_t base;
@@ -468,6 +475,7 @@ public:
     VkDescriptorBufferInfo Descriptor(std::uint64_t address, std::size_t bytes, std::uint32_t& adjustment) const;
     static std::uint64_t ViewBytes(std::uint64_t bytes, std::uint32_t adjustment);
     std::vector<ShaderRecompiler::BdaAbi::Range> AddressRanges() const;
+    bool WriteTargets(std::vector<GuestWriteTarget>& out) const;
     // The BDA table of the cached address space when it serves this upload alone (an address-based
     // build with no region outside it): its ranges, immutable while the space lives, and the
     // space's serial, by which BdaResources reuses the table buffer built for it without a

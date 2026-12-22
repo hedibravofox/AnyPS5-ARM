@@ -8714,6 +8714,11 @@ void ShaderResources::WriteBackBuffers() {
     if (unaligned) std::rethrow_exception(unaligned);
 }
 
+std::optional<VkDescriptorBufferInfo> ShaderResources::FaultTarget() const {
+    if (bda == nullptr || !bda->HoldsFaultSlot()) return std::nullopt;
+    return bda->Fault();
+}
+
 std::span<const std::byte> ShaderResources::AddressTableBytes() const {
     return bda != nullptr ? bda->TableBytes() : std::span<const std::byte>{};
 }

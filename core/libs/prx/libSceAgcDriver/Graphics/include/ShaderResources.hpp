@@ -375,6 +375,8 @@ public:
     void HoldSpaceThrough(std::uint64_t recorder, std::uint64_t serial) { guestMemory.HoldSpaceThrough(recorder, serial); }
     bool ReleaseCompletedSpace(std::uint64_t recorder, std::uint64_t completedThrough) { return guestMemory.ReleaseCompletedSpace(recorder, completedThrough); }
     bool UsesAddressTable() const { return usesBda; }
+    bool WriteTargets(std::vector<GuestWriteTarget>& out) const { return guestMemory.WriteTargets(out); }
+    std::optional<VkDescriptorBufferInfo> FaultTarget() const;
     std::span<const std::byte> AddressTableBytes() const;
     bool AddressTableGuardCurrent();
     std::size_t CopiedBytes() const { return guestMemory.CopiedBytes(); }

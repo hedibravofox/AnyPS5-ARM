@@ -116,6 +116,9 @@ extern char** environ;
 #include <bit>
 #include <cstring>
 #include <deque>
+#include <map>
+#include <functional>
+#include <set>
 
 namespace AgcDriver::Graphics {
 std::uint32_t LastCheckpointMarkerSerial() noexcept;
@@ -493,6 +496,7 @@ struct ComputePipelineObjects {
     VkShaderModule module = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipeline spirvPipeline = VK_NULL_HANDLE;
     VkDescriptorSetLayout resourcesLayout = VK_NULL_HANDLE;
     bool storePages = false;
     std::mutex splitMutex;
@@ -500,10 +504,16 @@ struct ComputePipelineObjects {
     ~ComputePipelineObjects() {
         for (const auto& [base, split] : splitPipelines) destroyPipeline(device, split, nullptr);
         if (pipeline != VK_NULL_HANDLE) destroyPipeline(device, pipeline, nullptr);
+        if (spirvPipeline != VK_NULL_HANDLE) destroyPipeline(device, spirvPipeline, nullptr);
         if (layout != VK_NULL_HANDLE) destroyLayout(device, layout, nullptr);
         if (module != VK_NULL_HANDLE) destroyModule(device, module, nullptr);
     }
 };
+
+bool VerifyMslDispatches() {
+    static const bool verify = std::getenv("APS5_VERIFY_MSL") != nullptr;
+    return verify;
+}
 
 // Pipelines are shared by dispatches of one module (the result's run-stable identity) with the
 // same push constant use; descriptor set layouts built from the same bindings are compatible, so
@@ -5929,6 +5939,229 @@ bool TraceDispatchIo() {
     return traceIo;
 }
 
+struct MslVerifyTarget {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0;
+    VkDeviceSize bytes = 0;
+    std::uint64_t guest = 0;
+    bool fault = false;
+    VkDeviceSize staged = 0;
+};
+
+struct MslVerifyPending {
+    std::uint64_t program = 0;
+    std::uint64_t variant = 0;
+    std::vector<MslVerifyTarget> targets;
+    std::shared_ptr<Graphics::Buffer> spirv;
+    std::shared_ptr<Graphics::Buffer> msl;
+};
+
+struct MslVerifyCounts {
+    std::mutex mutex;
+    std::uint64_t verified = 0;
+    std::uint64_t equal = 0;
+    std::uint64_t differing = 0;
+    std::uint64_t printed = 0;
+    std::map<std::string, std::uint64_t> skipped;
+    std::map<std::uint64_t, std::uint64_t> differingPrograms;
+    std::set<std::uint64_t> programs;
+    std::uint64_t spirvDispatches = 0;
+    std::set<std::uint64_t> spirvPrograms;
+    std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
+};
+
+MslVerifyCounts& MslVerify() {
+    static auto& counts = *new MslVerifyCounts;
+    return counts;
+}
+
+thread_local std::optional<MslVerifyPending> pendingMslVerify;
+
+void PrintMslVerify(MslVerifyCounts& counts) {
+    std::string skipped;
+    for (const auto& [reason, count] : counts.skipped) skipped += " " + reason + " " + std::to_string(count) + ",";
+    if (!skipped.empty()) skipped.pop_back();
+    std::fprintf(stderr, "[msl-verify] %llu dispatches of %zu programs compared: %llu equal, %llu differing (%zu programs); not compared:%s; %llu dispatches of %zu programs on the SPIR-V path\n", static_cast<unsigned long long>(counts.verified), counts.programs.size(), static_cast<unsigned long long>(counts.equal), static_cast<unsigned long long>(counts.differing), counts.differingPrograms.size(), skipped.empty() ? " none" : skipped.c_str(), static_cast<unsigned long long>(counts.spirvDispatches), counts.spirvPrograms.size());
+}
+
+void ReportMslVerify(MslVerifyCounts& counts) {
+    static const bool registered = [] {
+        std::atexit([] {
+            auto& counts = MslVerify();
+            std::lock_guard lock(counts.mutex);
+            PrintMslVerify(counts);
+        });
+        return true;
+    }();
+    static_cast<void>(registered);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - counts.lastReport < std::chrono::seconds(10)) return;
+    counts.lastReport = now;
+    PrintMslVerify(counts);
+}
+
+void CountSpirvDispatch(std::uint64_t program) {
+    auto& counts = MslVerify();
+    std::lock_guard lock(counts.mutex);
+    ++counts.spirvDispatches;
+    counts.spirvPrograms.insert(program);
+    ReportMslVerify(counts);
+}
+
+void SkipMslVerify(const char* reason) {
+    auto& counts = MslVerify();
+    std::lock_guard lock(counts.mutex);
+    ++counts.skipped[reason];
+    ReportMslVerify(counts);
+}
+
+bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recorder& recorder, VkCommandBuffer commands, const Graphics::ShaderResources& resources, VkPipeline spirvPipeline, VkPipeline mslPipeline, std::uint64_t program, std::uint64_t variant, const std::function<void()>& dispatch) {
+    if (!SyncEachDispatch()) throw std::runtime_error("APS5_VERIFY_MSL needs APS5_SYNC_DISPATCH=1");
+    std::vector<Graphics::GuestWriteTarget> guest;
+    if (!resources.WriteTargets(guest)) {
+        SkipMslVerify("image mirror");
+        return false;
+    }
+    MslVerifyPending pending{program, variant, {}, nullptr, nullptr};
+    VkDeviceSize total = 0;
+    for (const auto& target : guest) {
+        pending.targets.push_back({target.buffer, target.offset, target.bytes, target.guest, false, total});
+        total += (target.bytes + 3u) & ~VkDeviceSize{3u};
+    }
+    if (const auto fault = resources.FaultTarget()) {
+        pending.targets.push_back({fault->buffer, fault->offset, fault->range, 0, true, total});
+        total += (fault->range + 3u) & ~VkDeviceSize{3u};
+    }
+    if (total == 0) {
+        SkipMslVerify("no writes");
+        return false;
+    }
+    constexpr VkDeviceSize limit = VkDeviceSize{256u} << 20u;
+    if (total > limit) {
+        SkipMslVerify("over 256 MiB");
+        return false;
+    }
+    constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const auto before = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
+    pending.spirv = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
+    pending.msl = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(total), usage);
+    const auto copy = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+    const auto save = [&](VkBuffer into) {
+        for (const auto& target : pending.targets) {
+            const VkBufferCopy region{target.offset, target.staged, target.bytes};
+            copy(commands, target.buffer, into, 1, &region);
+        }
+    };
+    const auto restore = [&](VkBuffer from) {
+        for (const auto& target : pending.targets) {
+            const VkBufferCopy region{target.staged, target.offset, target.bytes};
+            copy(commands, from, target.buffer, 1, &region);
+        }
+    };
+    constexpr VkAccessFlags shaderAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    constexpr VkAccessFlags transferAccess = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, transferAccess);
+    save(before->Handle());
+    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transferAccess, shaderAccess);
+    context.BindComputePipeline(commands, spirvPipeline);
+    dispatch();
+    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
+    save(pending.spirv->Handle());
+    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess, transferAccess);
+    restore(before->Handle());
+    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transferAccess, shaderAccess);
+    context.BindComputePipeline(commands, mslPipeline);
+    dispatch();
+    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, transferAccess);
+    save(pending.msl->Handle());
+    Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, transferAccess, shaderAccess | transferAccess | VK_ACCESS_HOST_READ_BIT);
+    recorder.Keep(before);
+    recorder.Keep(pending.spirv);
+    recorder.Keep(pending.msl);
+    pendingMslVerify = std::move(pending);
+    return true;
+}
+
+void FinishMslVerify() {
+    if (!pendingMslVerify.has_value()) return;
+    auto pending = std::move(*pendingMslVerify);
+    pendingMslVerify.reset();
+    pending.spirv->Invalidate();
+    pending.msl->Invalidate();
+    const auto spirv = pending.spirv->Bytes();
+    const auto msl = pending.msl->Bytes();
+    const auto word = [](std::span<std::byte> bytes, VkDeviceSize at) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, bytes.data() + at, std::min<std::size_t>(sizeof(value), bytes.size() - static_cast<std::size_t>(at)));
+        return value;
+    };
+    struct Difference {
+        const MslVerifyTarget* target;
+        VkDeviceSize first;
+        std::uint64_t words;
+        std::uint32_t spirv;
+        std::uint32_t msl;
+    };
+    std::vector<Difference> differences;
+    for (const auto& target : pending.targets) {
+        const auto words = (target.bytes + 3u) / 4u;
+        if (target.fault) {
+            constexpr VkDeviceSize recordWords = 9u;
+            std::vector<std::uint32_t> left;
+            std::vector<std::uint32_t> right;
+            Difference difference{&target, 0, 0, 0, 0};
+            for (VkDeviceSize index = 0; index < words; ++index) {
+                const auto a = word(spirv, target.staged + index * 4u);
+                const auto b = word(msl, target.staged + index * 4u);
+                if (index < recordWords) {
+                    if (a != b && difference.words++ == 0) difference = {&target, index * 4u, 1, a, b};
+                } else {
+                    left.push_back(a);
+                    right.push_back(b);
+                }
+            }
+            std::sort(left.begin(), left.end());
+            std::sort(right.begin(), right.end());
+            if (left != right) {
+                if (difference.words == 0) difference = {&target, recordWords * 4u, 0, 0, 0};
+                difference.words += static_cast<std::uint64_t>(std::max(left.size(), right.size()));
+            }
+            if (difference.words != 0) differences.push_back(difference);
+            continue;
+        }
+        Difference difference{&target, 0, 0, 0, 0};
+        for (VkDeviceSize index = 0; index < words; ++index) {
+            const auto a = word(spirv, target.staged + index * 4u);
+            const auto b = word(msl, target.staged + index * 4u);
+            if (a == b) continue;
+            if (difference.words == 0) {
+                difference.first = index * 4u;
+                difference.spirv = a;
+                difference.msl = b;
+            }
+            ++difference.words;
+        }
+        if (difference.words != 0) differences.push_back(difference);
+    }
+    auto& counts = MslVerify();
+    std::lock_guard lock(counts.mutex);
+    ++counts.verified;
+    counts.programs.insert(pending.program != 0 ? pending.program : pending.variant);
+    if (differences.empty()) {
+        ++counts.equal;
+    } else {
+        ++counts.differing;
+        ++counts.differingPrograms[pending.program != 0 ? pending.program : pending.variant];
+        for (const auto& difference : differences) {
+            if (counts.printed >= 20) break;
+            ++counts.printed;
+            if (difference.target->fault) std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: fault buffer differs (%llu words; first at byte 0x%llx: SPIR-V 0x%08x, MSL 0x%08x)\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.first), difference.spirv, difference.msl);
+            else std::fprintf(stderr, "[msl-verify] program 0x%llx variant 0x%llx: guest 0x%llx+0x%llx differs in %llu dwords; first at 0x%llx: SPIR-V 0x%08x, MSL 0x%08x\n", static_cast<unsigned long long>(pending.program), static_cast<unsigned long long>(pending.variant), static_cast<unsigned long long>(difference.target->guest), static_cast<unsigned long long>(difference.target->bytes), static_cast<unsigned long long>(difference.words), static_cast<unsigned long long>(difference.target->guest + difference.first), difference.spirv, difference.msl);
+        }
+    }
+    ReportMslVerify(counts);
+}
+
 void WatchMemory(std::uint64_t programAddress) {
     struct Range {
         std::uint64_t address = 0;
@@ -6755,7 +6988,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     bool unordered = false;
     const auto overlapQueue = Graphics::Recorder::TakeDispatchOrder(unordered);
     const auto* groupLimit = state->properties.limits.maxComputeWorkGroupCount;
-    const bool overlapCapable = !split && overlapQueue != 0 && Graphics::Recorder::DispatchOverlapEnabled() && arguments == 0 && argumentImport == nullptr && record.threadGroup == std::array<std::uint32_t, 3>{} && record.shader->program->workgroupMemoryDwords == 0 && state->checkpointMarker == nullptr && state->bufferMarker == nullptr && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2] && !resources.HasHostGpuCopies();
+    const bool overlapCapable = !split && overlapQueue != 0 && !(VerifyMslDispatches() && record.objects->spirvPipeline != VK_NULL_HANDLE) && Graphics::Recorder::DispatchOverlapEnabled() && arguments == 0 && argumentImport == nullptr && record.threadGroup == std::array<std::uint32_t, 3>{} && record.shader->program->workgroupMemoryDwords == 0 && state->checkpointMarker == nullptr && state->bufferMarker == nullptr && record.x <= groupLimit[0] && record.y <= groupLimit[1] && record.z <= groupLimit[2] && !resources.HasHostGpuCopies();
     std::vector<Graphics::Recorder::RunAccess> runAccesses;
     if (overlapCapable) resources.RunAccesses(runAccesses, record.dataRefresh != RecordedDispatch::DataRefresh::None);
     VkAccessFlags covered = 0;
@@ -6961,6 +7194,17 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     }
     if (faultToken != 0 && state->bufferMarker != nullptr) state->bufferMarker(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, state->markerBuffer, 0, faultToken);
     if (record.shader != nullptr && record.shader->program != nullptr && record.shader->program->windowSelects) windowSelectDispatches.fetch_add(1, std::memory_order_relaxed);
+    const auto verifyMslDispatch = [&](const std::function<void()>& dispatch) {
+        if (!VerifyMslDispatches() || record.objects->spirvPipeline == VK_NULL_HANDLE) return false;
+        if (overlapCapable) {
+            SkipMslVerify("overlapped");
+            return false;
+        }
+        if (storePages) return RecordMslVerifiedDispatch(context, recorder, commands, resources, specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress, true), specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress), record.programAddress, record.shader->program->variantId, dispatch);
+        return RecordMslVerifiedDispatch(context, recorder, commands, resources, record.objects->spirvPipeline, record.objects->pipeline, record.programAddress, record.shader->program->variantId, dispatch);
+    };
+    if (split && VerifyMslDispatches() && record.objects->spirvPipeline != VK_NULL_HANDLE) SkipMslVerify("split");
+    if (VerifyMslDispatches() && record.objects->spirvPipeline == VK_NULL_HANDLE) CountSpirvDispatch(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
     if (split) {
         if (splitSlice->listed >= 0) {
             context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, state->splitSelectMemory->buffer->Handle(), (SplitSelectArgumentWords + 4ull * static_cast<std::uint64_t>(splitSlice->listed)) * sizeof(std::uint32_t));
@@ -6985,11 +7229,14 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
             recorder.Keep(state->splitTargets);
         }
     } else if (argumentImport != nullptr) {
-        context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, indirectBuffer, indirectOffset);
+        const auto dispatch = [&] { context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, indirectBuffer, indirectOffset); };
+        if (!verifyMslDispatch(dispatch)) dispatch();
     } else {
         if (record.x <= limit[0] && record.y <= limit[1] && record.z <= limit[2]) {
-            context.Resolved(&Graphics::DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, record.x, record.y, record.z);
+            const auto dispatch = [&] { context.Resolved(&Graphics::DeviceFunctions::cmdDispatch, "vkCmdDispatch")(commands, record.x, record.y, record.z); };
+            if (!verifyMslDispatch(dispatch)) dispatch();
         } else {
+            if (VerifyMslDispatches() && record.objects->spirvPipeline != VK_NULL_HANDLE) SkipMslVerify("over the group limits");
             char counted[128] = "";
             if (record.cpuArguments != 0) std::snprintf(counted, sizeof(counted), " (read on the CPU from the indirect arguments at 0x%llx, cpuReason %d)", static_cast<unsigned long long>(record.cpuArguments), record.cpuReason);
             const auto offsets = std::ranges::count_if(record.shader->program->specialization, [](const auto& constant) { return ShaderRecompiler::PipelineSpecialization::IsWorkgroupOffset(constant.id); });
@@ -7135,6 +7382,12 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
     objects->destroyModule(objects->device, objects->module, nullptr);
     objects->module = VK_NULL_HANDLE;
+    if (VerifyMslDispatches() && !shader.msl.empty()) {
+        objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
+        CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->spirvPipeline, context.pipelineCacheSynchronization);
+        objects->destroyModule(objects->device, objects->module, nullptr);
+        objects->module = VK_NULL_HANDLE;
+    }
     if (!state->probingFloatControls) {
         computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
         state->computePipelinesCreated.fetch_add(1, std::memory_order_relaxed);
@@ -7146,9 +7399,9 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     return objects;
 }
 
-VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress) {
+VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& context, const ShaderRecompiler::RecompileResult& shader, ComputePipelineObjects& objects, const std::array<std::uint32_t, 3>& base, bool storePages, std::uint64_t programAddress, bool spirv) {
     std::lock_guard lock(objects.splitMutex);
-    const std::array<std::uint32_t, 4> key{base[0], base[1], base[2], storePages ? 1u : 0u};
+    const std::array<std::uint32_t, 4> key{base[0], base[1], base[2], (storePages ? 1u : 0u) | (spirv ? 2u : 0u)};
     if (const auto found = objects.splitPipelines.find(key); found != objects.splitPipelines.end()) return found->second;
     std::vector<ShaderRecompiler::PipelineSpecializationConstant> replaced;
     for (std::uint32_t component = 0; component < ShaderRecompiler::PipelineSpecialization::WorkgroupOffsetWords; ++component) replaced.push_back({ShaderRecompiler::PipelineSpecialization::WorkgroupOffsetBase + component, base[component]});
@@ -7158,7 +7411,7 @@ VkPipeline VulkanDevice::specializedComputePipeline(const Graphics::Context& con
     const bool reported = profile && shader.spirv.size() > 100000;
     const auto start = std::chrono::steady_clock::now();
     if (reported) AgcDriver::ProfilePrint_nid_no_patch("[dispatch] creating a pipeline variant for %zu SPIR-V words (program 0x%llx, workgroup base %u %u %u%s)\n", shader.spirv.size(), static_cast<unsigned long long>(programAddress), base[0], base[1], base[2], storePages ? ", store pages" : "");
-    const auto& moduleWords = shader.msl.empty() ? shader.spirv : shader.msl;
+    const auto& moduleWords = shader.msl.empty() || spirv ? shader.spirv : shader.msl;
     VkShaderModule module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     VkPipeline pipeline = VK_NULL_HANDLE;
     try {
@@ -7514,6 +7767,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::recordCompletedDispatch(const Shader
         Graphics::Recorder::CountSync(3);
         const auto syncStart = std::chrono::steady_clock::now();
         recorder.Sync();
+        FinishMslVerify();
         timer.phase(PhaseSync);
         if (resources->HoldsLease()) Graphics::CountLeaseOutcome(true, 0, !resources->BdaReadOnly());
         if (profile) {
@@ -7684,6 +7938,7 @@ RecipeOutcome VulkanDevice::DispatchRecipe(const ShaderRecompiler::RecompileResu
     if (SyncEachDispatch()) {
         Graphics::Recorder::CountSync(3);
         state->recorder->Sync();
+        FinishMslVerify();
         timer.phase(PhaseSync);
     }
     if (TraceDispatchIo()) std::fprintf(stderr, "[dispatch-io] %s:%s\n", groupsText, hit->resources->Describe().c_str());

@@ -93,6 +93,22 @@ TFunction MockCommand(PFN_vkGetDeviceProcAddr fallback, const char* name) {
     return reinterpret_cast<TFunction>((chosen != nullptr ? chosen : fallback)(VK_NULL_HANDLE, name));
 }
 
+inline bool RoutedCommands(VkCommandBuffer commands) {
+    return IsMockHandle(commands) || MockCommandProc().load() != nullptr;
+}
+
+inline bool& InRoutedCommand() {
+    thread_local bool inside = false;
+    return inside;
+}
+
+struct RoutedCommandGuard {
+    RoutedCommandGuard() { InRoutedCommand() = true; }
+    ~RoutedCommandGuard() { InRoutedCommand() = false; }
+    RoutedCommandGuard(const RoutedCommandGuard&) = delete;
+    RoutedCommandGuard& operator=(const RoutedCommandGuard&) = delete;
+};
+
 struct NativeBufferRoute {
     PFN_vkGetDeviceProcAddr proc = nullptr;
     std::uint32_t hostVisibleTypes = 0;
@@ -133,17 +149,20 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             return MakeBufferThroughProcs(mock.proc, device, memoryBytes, bufferBytes, usage, memoryType, mock.hostVisibleTypes, made, result);
         },
         .copyBuffer = +[](VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
-            if (!IsMockHandle(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdCopyBuffer>(Proc, "vkCmdCopyBuffer")(commands, source, destination, static_cast<std::uint32_t>(copies.size()), copies.data());
             return true;
         },
         .fillBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) {
-            if (!IsMockHandle(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdFillBuffer>(Proc, "vkCmdFillBuffer")(commands, destination, offset, bytes, word);
             return true;
         },
         .updateBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) {
-            if (!IsMockHandle(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdUpdateBuffer>(Proc, "vkCmdUpdateBuffer")(commands, destination, offset, bytes.size(), bytes.data());
             return true;
         },

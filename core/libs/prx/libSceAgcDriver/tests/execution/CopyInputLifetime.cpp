@@ -88,6 +88,7 @@ void Scenario(Graphics::Context context, bool fail) {
         if ((context.memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) hostVisibleTypes |= 1u << type;
     }
     const MockNativeBufferScope buffers(&Resolve, hostVisibleTypes);
+    const MockCommandProcScope commands(&Resolve);
 #endif
     context.limits.minStorageBufferOffsetAlignment = 256;
     context.limits.nonCoherentAtomSize = blockBytes;

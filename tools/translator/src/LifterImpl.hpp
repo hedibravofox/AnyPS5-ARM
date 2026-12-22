@@ -180,6 +180,10 @@ struct Lifter::Impl {
     void EmitPoll(std::uint64_t address);
     bool ReplacesStack(const std::set<std::uint64_t>& addresses) const;
     void EmitReturn(std::uint64_t release);
+    bool UsesStack(const std::set<std::uint64_t>& addresses) const;
+    void LeaveTo(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* target);
+    void AddRoutines();
+    void Dispatch(llvm::Value* target, const std::vector<std::uint64_t>& destinations, llvm::BasicBlock* outside);
     void EmitLinkedModule();
     bool CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const;
     std::set<std::uint64_t> PollAddresses(const std::set<std::uint64_t>& addresses) const;
@@ -267,10 +271,11 @@ struct Lifter::Impl {
     std::uint64_t exploreStart = 0, exploreEnd = ~0ull;
     std::map<std::uint64_t, std::uint64_t> unwindRanges;
     bool PlausibleStart(std::uint64_t address) const {
-        if (!trustUnwind || unwindStarts.count(address) != 0) return true;
+        if (unwindStarts.count(address) != 0) return true;
         auto after = unwindRanges.upper_bound(address);
         if (after == unwindRanges.begin()) return true;
         const auto& [start, end] = *std::prev(after);
+        if (!trustUnwind && routines.count(start) == 0) return true;
         return !(address >= start && address < end);
     }
     std::optional<std::uint64_t> EnclosingStart(std::uint64_t address) const {
@@ -281,6 +286,7 @@ struct Lifter::Impl {
         return std::nullopt;
     }
     std::map<std::uint64_t, std::set<std::uint64_t>> interiorTargets;
+    std::map<std::uint64_t, std::uint64_t> routines;
     std::set<std::uint64_t> landingPadFunctions;
     std::map<std::uint64_t, std::vector<CallSite>> callSites;
     std::optional<std::uint64_t> LandingPadOf(std::uint64_t returnAddress) const;
@@ -524,12 +530,13 @@ struct Lifter::Impl {
     llvm::GlobalVariable* fixups = nullptr;
     std::uint64_t fixupCount = 0;
     std::map<std::uint64_t, llvm::Function*> lifted;
-    llvm::FunctionCallee callRuntime, jumpRuntime, returnRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime, unwindCatchRuntime;
+    llvm::FunctionCallee callRuntime, jumpRuntime, returnRuntime, leaveRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime, unwindCatchRuntime;
     llvm::Function* personality = nullptr;
 
     llvm::Function* current = nullptr;
     std::uint64_t currentEntry = 0;
     llvm::Value* state = nullptr;
+    bool routine = false;
     llvm::Value* entryRsp = nullptr;
     llvm::Value* entryReturn = nullptr;
     llvm::Value* localFlags = nullptr;

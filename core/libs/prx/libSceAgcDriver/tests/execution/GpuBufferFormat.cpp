@@ -68,6 +68,15 @@ alignas(256) constexpr std::array<std::uint32_t, 29> Code{
     0xe07c101cu, 0x80030b14u, 0xe0741028u, 0x80030e14u, 0xbf810000u,
 };
 
+alignas(256) constexpr std::array<std::uint32_t, 25> CodeWithoutD16{
+    0xe0340000u, 0x80010200u, 0xbf8c3f70u, 0x7e140502u, 0x7e160503u, 0x34020084u, 0x34280086u, 0xe00c1000u,
+    0x80020401u, 0xe0001000u, 0x80020801u, 0xe0041000u, 0x80020901u, 0xe0081000u, 0x80020b01u, 0xbf8c3f70u,
+    0xe0781000u, 0x80030414u, 0xe0701010u, 0x80030814u, 0xe0741014u, 0x80030914u, 0xe07c101cu, 0x80030b14u,
+    0xbf810000u,
+};
+
+constexpr std::uint32_t ResultsWithoutD16 = 10;
+
 struct Case {
     std::uint32_t records;
     std::uint32_t word3;
@@ -600,7 +609,7 @@ std::string Hex(std::uint32_t value) {
     return text;
 }
 
-ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, GuestBlock& guest) {
+ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::span<const std::uint32_t> code) {
     const auto descriptor = reinterpret_cast<std::uintptr_t>(guest.Descriptor().data());
     const auto data = reinterpret_cast<std::uintptr_t>(guest.Data().data());
     const auto output = reinterpret_cast<std::uintptr_t>(guest.Output().data());
@@ -610,7 +619,6 @@ ShaderRecompiler::RecompileResult Compile(AgcDriver::VulkanDevice& device, Guest
         static_cast<std::uint32_t>(data), static_cast<std::uint32_t>((data >> 32u) & 0xffffu), 0u, 0u,
         static_cast<std::uint32_t>(output), static_cast<std::uint32_t>((output >> 32u) & 0xffffu), static_cast<std::uint32_t>(guest.Output().size_bytes()), 0x31016facu,
     };
-    const std::span<const std::uint32_t> code(Code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Lanes, 1, 1}, 0u, {false, false, false}, false, 1};
     ShaderRecompiler::RecompileRequest request{
@@ -639,14 +647,14 @@ std::size_t PrivateArrays(std::span<const std::uint32_t> words) {
     return variables;
 }
 
-void Run(AgcDriver::VulkanDevice& device, const ShaderRecompiler::RecompileResult& shader, GuestBlock& guest, std::uint32_t records, std::uint32_t word3) {
+void Run(AgcDriver::VulkanDevice& device, const ShaderRecompiler::RecompileResult& shader, std::span<const std::uint32_t> code, GuestBlock& guest, std::uint32_t records, std::uint32_t word3) {
     auto descriptor = guest.Descriptor();
     descriptor[0] = records;
     descriptor[1] = word3;
     descriptor[2] = 0u;
     descriptor[3] = 0u;
     std::fill(guest.Output().begin(), guest.Output().end(), Untouched);
-    device.Dispatch(shader, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(Code.data()));
+    device.Dispatch(shader, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
     device.WaitIdle();
 }
 
@@ -657,27 +665,38 @@ int main() {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         GuestBlock guest;
-        const auto shader = Compile(*device, guest);
+        const auto shader = Compile(*device, guest, Code);
         const auto privateArrays = PrivateArrays(shader.spirv);
         if (std::getenv("APS5_PRIVATE_BUFFER_FORMAT_TABLE") == nullptr) Require(privateArrays == 0u, "gpu buffer format: a run-time buffer format is looked up through a Private array, which drivers keep in per-invocation local memory");
         else Require(privateArrays == 1u, "gpu buffer format: APS5_PRIVATE_BUFFER_FORMAT_TABLE did not bring the Private format table back");
-        for (const auto& test : Cases) {
-            Run(*device, shader, guest, test.records, test.word3);
-            for (std::uint32_t lane = 0; lane < Lanes; ++lane) {
-                for (std::uint32_t index = 0; index < Results; ++index) {
-                    const auto actual = guest.Output()[lane * OutputStride + index];
-                    const auto expected = test.expected[lane * Results + index];
-                    Require(actual == expected, "gpu buffer format: format " + std::to_string((test.word3 >> 12u) & 0x7fu) + " word3 " + Hex(test.word3) + " records " + std::to_string(test.records) + " lane " + std::to_string(lane) + " " + Names[index] + " is " + Hex(actual) + ", expected " + Hex(expected));
+        const auto withoutD16 = Compile(*device, guest, CodeWithoutD16);
+        struct Variant {
+            const ShaderRecompiler::RecompileResult& shader;
+            std::span<const std::uint32_t> code;
+            std::uint32_t results;
+        };
+        std::array<std::uint32_t, 4 * Lanes> initialData{};
+        std::copy(guest.Data().begin(), guest.Data().end(), initialData.begin());
+        for (const Variant& variant : {Variant{shader, Code, Results}, Variant{withoutD16, CodeWithoutD16, ResultsWithoutD16}}) {
+            std::copy(initialData.begin(), initialData.end(), guest.Data().begin());
+            for (const auto& test : Cases) {
+                Run(*device, variant.shader, variant.code, guest, test.records, test.word3);
+                for (std::uint32_t lane = 0; lane < Lanes; ++lane) {
+                    for (std::uint32_t index = 0; index < variant.results; ++index) {
+                        const auto actual = guest.Output()[lane * OutputStride + index];
+                        const auto expected = test.expected[lane * Results + index];
+                        Require(actual == expected, "gpu buffer format: format " + std::to_string((test.word3 >> 12u) & 0x7fu) + " word3 " + Hex(test.word3) + " records " + std::to_string(test.records) + " lane " + std::to_string(lane) + " " + Names[index] + " is " + Hex(actual) + ", expected " + Hex(expected));
+                    }
                 }
             }
-        }
-        guest.Data()[0] = 0xc0c0c0c0u;
-        Run(*device, shader, guest, 32u, 0x31039facu);
-        Require(guest.Output()[0] == 0xbf010204u, "gpu buffer format: 8_8_8_8_SNORM -64 selected at run time is " + Hex(guest.Output()[0]) + ", expected -64/127 (0xbf010204)");
-        for (const auto word3 : InvalidFormats) {
-            Run(*device, shader, guest, 32u, word3);
-            const auto output = guest.Output();
-            Require(std::all_of(output.begin(), output.end(), [](std::uint32_t word) { return word == Untouched; }), "gpu buffer format: format " + std::to_string((word3 >> 12u) & 0x7fu) + " did not stop the invocation before its stores");
+            guest.Data()[0] = 0xc0c0c0c0u;
+            Run(*device, variant.shader, variant.code, guest, 32u, 0x31039facu);
+            Require(guest.Output()[0] == 0xbf010204u, "gpu buffer format: 8_8_8_8_SNORM -64 selected at run time is " + Hex(guest.Output()[0]) + ", expected -64/127 (0xbf010204)");
+            for (const auto word3 : InvalidFormats) {
+                Run(*device, variant.shader, variant.code, guest, 32u, word3);
+                const auto output = guest.Output();
+                Require(std::all_of(output.begin(), output.end(), [](std::uint32_t word) { return word == Untouched; }), "gpu buffer format: format " + std::to_string((word3 >> 12u) & 0x7fu) + " did not stop the invocation before its stores");
+            }
         }
         std::puts("gpu buffer format tests passed");
         return 0;

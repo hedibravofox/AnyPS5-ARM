@@ -1965,7 +1965,13 @@ private:
         }
     }
 
-    void FormattedComponents(const IrValue& instruction, const MemoryInfo& memory, const SpirvBufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& target) {
+    struct GpuRead {
+        std::string pc;
+        std::string coherent;
+        std::string probe;
+    };
+
+    void FormattedComponents(const IrValue& instruction, const MemoryInfo& memory, const SpirvBufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& target, const GpuRead* gpu = nullptr) {
         if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a buffer format has no components");
         std::string selectors[4];
         std::string selected[4];
@@ -1985,6 +1991,10 @@ private:
             const auto bytes = info.packedBitfield ? 4u : info.componentBits[component] / 8u;
             Line("const uint2 " + addresses[component] + " = aps5_byte_address(" + base + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + GetFormatComponentByteOffset(info, component)) + ", " + Arg(instruction, 3) + ", " + Decimal(bytes) + "u);");
             inBounds = "(" + inBounds + " && (!" + required[component] + " || " + addresses[component] + ".y != 0u))";
+            if (gpu != nullptr) {
+                Line("ulong " + prefix + "g" + Decimal(component) + " = 0ul;");
+                Line("if (!aps5_stop) " + prefix + "g" + Decimal(component) + " = aps5_bda_move(aps5_b, " + base + "base, ulong(" + addresses[component] + ".x), false, " + gpu->pc + ", aps5_stop);");
+            }
         }
         Line("const bool " + prefix + "in = " + inBounds + ";");
         std::string values[4];
@@ -1993,9 +2003,20 @@ private:
             const auto readBits = info.packedBitfield ? 32u : bits;
             const auto value = prefix + "v" + Decimal(component);
             Line("uint " + value + " = 0u;");
-            Line("if (" + prefix + "in && " + required[component] + ") {");
+            Line("if (" + std::string(gpu != nullptr ? "!aps5_stop && " : "") + prefix + "in && " + required[component] + ") {");
             ++indent;
             std::string raw = readBits == 32u ? "aps5_read_dword(" + base + "b, " + addresses[component] + ".x, true)" : "aps5_read_bits(" + base + "b, " + addresses[component] + ".x, true, " + Decimal(readBits) + "u)";
+            if (gpu != nullptr) {
+                const auto guest = prefix + "g" + Decimal(component);
+                Line("uint " + value + "_bits = 0u;");
+                if (readBits == 32u) {
+                    Line(value + "_bits = aps5_bda_read(aps5_b, " + guest + ", 0u, 1u, " + gpu->pc + ", " + gpu->coherent + ", " + gpu->probe + ", aps5_stop).x;");
+                } else {
+                    Line("aps5_bda_overflow(aps5_b, " + guest + ", " + Decimal(readBits / 8u) + "u, " + gpu->pc + ", aps5_stop);");
+                    Line("if (!aps5_stop) " + value + "_bits = aps5_bda_bytes(aps5_b, " + guest + ", " + Decimal(readBits / 8u) + "u, " + gpu->pc + ", " + gpu->coherent + ", aps5_stop);");
+                }
+                raw = value + "_bits";
+            }
             if (bits != 32u) {
                 const auto offset = Decimal(info.packedBitfield ? info.componentBitOffset[component] : 0u) + "u";
                 raw = IsSignedFormatComponent(info.type) ? "as_type<uint>(extract_bits(as_type<int>(" + raw + "), " + offset + ", " + Decimal(bits) + "u))" : "extract_bits(" + raw + ", " + offset + ", " + Decimal(bits) + "u)";
@@ -2080,12 +2101,73 @@ private:
         FoldStop(instruction);
     }
 
+    void GpuFormattedLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
+        if (memory.d16) throw MslNotYet("D16 formatted buffer access");
+        const IrValue& handle = *instruction.Argument(0)->Resolve();
+        if (handle.Opcode() != IrOpcode::GetBufferResource || handle.ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
+        formatsBuffers = true;
+        const auto name = Name(instruction);
+        const auto prefix = name + "_";
+        const GpuRead read{Pc(instruction), Coherent(memory), BdaByteReads() ? std::string("false") : std::string("true")};
+        const auto invalid = "aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::InvalidDescriptor)) + "u, " + prefix + "base, 0u, " + read.pc + ");";
+        Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        GpuDescriptorSetup(instruction, handle, prefix, GpuBufferLane(), read.pc);
+        Line("const uint " + prefix + "word3 = " + prefix + "w3;");
+        if (memory.typed) {
+            const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
+            if (info.type == SpirvFormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
+            FormattedComponents(instruction, memory, info, components, prefix, prefix, name, &read);
+        } else {
+            std::string selectorFault = "false";
+            for (std::uint32_t output = 0; output < components; ++output) {
+                const auto selector = "extract_bits(" + prefix + "w3, " + Decimal(output * 3u) + "u, 3u)";
+                selectorFault += " || " + selector + " == 2u || " + selector + " == 3u";
+            }
+            Line("if (!aps5_stop && (" + selectorFault + ")) {");
+            Line("    " + invalid);
+            Line("    aps5_stop = true;");
+            Line("}");
+            const IrValue* word = handle.Argument(3)->Resolve();
+            if (word->HasImmediate()) {
+                const auto format = static_cast<IrBufferFormat>((word->ImmediateU32() >> 12u) & 0x7fu);
+                if (format == IrBufferFormat::Invalid) throw std::runtime_error("MSL emitter: a formatted buffer access has an invalid constant format");
+                FormattedComponents(instruction, memory, GetFormatInfo(format), components, prefix, prefix, name, &read);
+            } else {
+                constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
+                Line("if (!aps5_stop) {");
+                ++indent;
+                Line("switch (extract_bits(" + prefix + "w3, 12u, 7u)) {");
+                for (std::uint32_t index = 1; index <= count; ++index) {
+                    Line("case " + Decimal(index) + "u: {");
+                    ++indent;
+                    FormattedComponents(instruction, memory, GetFormatInfo(static_cast<IrBufferFormat>(index)), components, prefix, prefix + "f" + Decimal(index) + "_", name, &read);
+                    Line("break;");
+                    --indent;
+                    Line("}");
+                }
+                Line("default:");
+                Line("    " + invalid);
+                Line("    aps5_stop = true;");
+                Line("    break;");
+                Line("}");
+                --indent;
+                Line("}");
+            }
+        }
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void GpuBufferLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
         if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
-        if (memory.formatted) throw MslNotYet("formatted buffer through a GPU descriptor");
         if (GcnGuestShaders()) throw MslNotYet("GCN buffer through a GPU descriptor");
-        if (memory.dataBits != 32u && !(components == 1u && (memory.dataBits == 8u || memory.dataBits == 16u))) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
         if (!dma) throw std::runtime_error("MSL emitter: a buffer through a GPU descriptor in a program without BDA access");
+        if (memory.formatted) return GpuFormattedLoad(instruction, memory, components);
+        if (memory.dataBits != 32u && !(components == 1u && (memory.dataBits == 8u || memory.dataBits == 16u))) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
         const IrValue& handle = *instruction.Argument(0)->Resolve();
         if (handle.Opcode() != IrOpcode::GetBufferResource || handle.ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
         std::string lane;

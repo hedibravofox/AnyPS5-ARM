@@ -8,7 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <source_location>
-#include <xmmintrin.h>
+#include "prx/libc/include/GuestCpu.hpp"
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (value) return;
@@ -63,13 +63,13 @@ static void CheckArithmetic() {
     Require(Bits(__divsf3_nid_postfix(0x1p-120f, 0x1p10f)) == 0u);
     Require(Bits(__divdf3_nid_postfix(0x1p-1022, 0x1.0000000000001p0)) == 0u);
     Require(__divdf3_nid_postfix(0x1p-1000, 0x1p-22) == 0x1p-978 && __divsf3_nid_postfix(1.f, 3.f) == 1.f / 3.f);
-    const unsigned saved = _mm_getcsr();
-    _mm_setcsr(GuestMxcsr);
+    const unsigned saved = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(GuestMxcsr);
     const double sum = __adddf3_nid_postfix(1., 0x1.8p-53);
     const float denormal = __mulsf3_nid_postfix(0x1p-126f, .5f);
     const double quotient = __divdf3_nid_postfix(1., 3.);
-    const unsigned after = _mm_getcsr();
-    _mm_setcsr(saved);
+    const unsigned after = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(saved);
     Require(sum == 1. + 0x1p-52);
     Require(Bits(denormal) == 0x00400000u);
     Require(Bits(quotient) == 0x3fd5555555555555ull);
@@ -107,11 +107,11 @@ static void CheckFloatConversions() {
     Require(__extendsfdf2_nid_postfix(1.5f) == 1.5 && __extendsfdf2_nid_postfix(-INFINITY) == -INFINITY);
     Require(Bits(__truncdfsf2_nid_postfix(Double(0x7ff0000020000001ull))) == 0x7fc00001u);
     Require(Bits(__truncdfsf2_nid_postfix(Double(0xfff4000000123456ull))) == 0xffd23456u);
-    const unsigned saved = _mm_getcsr();
-    _mm_setcsr(GuestMxcsr);
+    const unsigned saved = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(GuestMxcsr);
     const float third = __truncdfsf2_nid_postfix(1. / 3.);
     const float tiny = __truncdfsf2_nid_postfix(0x1p-140);
-    _mm_setcsr(saved);
+    GuestCpu::SetMxcsr(saved);
     Require(Bits(third) == 0x3eaaaaabu && Bits(tiny) == 0x00000200u);
 }
 
@@ -142,8 +142,8 @@ static void CheckIntegerToFloat() {
     Require(__floatdidf_nid_postfix(-3) == -3. && __floatdisf_nid_postfix(1ll << 40) == 0x1p40f);
     Require(__floatundidf_nid_postfix(~0ull) == 0x1p64 && __floatundisf_nid_postfix(~0ull) == 0x1p64f);
     Require(__floatdixf_nid_postfix(INT64_MIN) == -0x1p63L && __floatundixf_nid_postfix(~0ull) == 18446744073709551615.L);
-    const unsigned saved = _mm_getcsr();
-    _mm_setcsr(GuestMxcsr);
+    const unsigned saved = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(GuestMxcsr);
     const float tie = __floatsisf_nid_postfix(16777217);
     const float up = __floatunsisf_nid_postfix(16777219u);
     const float negative = __floatsisf_nid_postfix(-16777219);
@@ -154,8 +154,8 @@ static void CheckIntegerToFloat() {
     const float floatSigned = __floatdisf_nid_postfix(16777219ll);
     const float floatSignedNeg = __floatdisf_nid_postfix(-16777219ll);
     const float floatUnsigned = __floatundisf_nid_postfix(16777219ull);
-    const unsigned after = _mm_getcsr();
-    _mm_setcsr(saved);
+    const unsigned after = GuestCpu::Mxcsr();
+    GuestCpu::SetMxcsr(saved);
     Require(tie == 16777216.f && up == 16777220.f && negative == -16777220.f);
     Require(wide == 0x1p63 + 0x800);
     Require(doubleSigned == 0x1p53 + 4. && doubleSignedNeg == -(0x1p53 + 4.) && doubleUnsigned == 0x1p53 + 4.);

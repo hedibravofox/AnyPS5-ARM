@@ -120,8 +120,14 @@ final class CustomOptionsTests: XCTestCase {
 
     func testTheLaunchScriptPassesTheArgumentsOn() {
         // The variables a launch option cannot change are the ones the script sets itself.
-        let script = Installer.launchHead(identifier: "x") + Installer.asyncSubmits
+        let script = Installer.launchHead(identifier: "x", vulkanLoader: true) + Installer.asyncSubmits
         for name in Installer.launchScriptVariables { XCTAssertTrue(script.contains("export \(name)=\"${\(name):-"), name) }
+    }
+
+    func testAGameOnMetalSetsNoVulkanDriver() {
+        let script = Installer.launchHead(identifier: "x")
+        XCTAssertFalse(script.contains("VK_DRIVER_FILES"))
+        XCTAssertTrue(script.contains("export ANYPS5_SHADER_CACHE_DIR=\"${ANYPS5_SHADER_CACHE_DIR:-"))
     }
 
     // MARK: Settings

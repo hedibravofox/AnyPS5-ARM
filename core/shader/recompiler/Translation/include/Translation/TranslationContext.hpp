@@ -127,6 +127,7 @@ private:
     IrU32 readU32(const RdnaOperand& operand);
     IrU32 flushF32Denormal(IrU32 bits, std::uint32_t flushBit = 1u);
     IrF32 flushTinyProduct(IrValue* lhs, IrValue* rhs, IrValue* product, IrValue* addend = nullptr, bool afterRounding = true);
+    IrF32 roundTinyFmaSum(IrValue* lhs, IrValue* rhs, IrValue* addend, IrValue* result);
     IrU32 quietNan32(IrU32 bits);
     IrU32 quietNan16(IrU32 bits);
     IrU32 nanResultF16(IrU32 result, std::initializer_list<IrU32> sources);

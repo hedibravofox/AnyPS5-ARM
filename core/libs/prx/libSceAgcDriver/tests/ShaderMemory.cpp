@@ -12860,14 +12860,12 @@ void verifyGcnMultisampleLoadAddress() {
         require(module.Components(fetch.coordinate) == std::vector<std::uint32_t>{1u, 2u}, "GCN MSAA load: the coordinate is not the first two address registers");
         require(fetch.sample != 0u && module.Root(fetch.sample) == 3u, "GCN MSAA load: the sample index is not the third address register");
     }
-    // Without multisampled storage images (MoltenVK) the fork's fallback: the same load reads sample 0 of a
-    // single-sampled image, at LOD 0, from the same two coordinate registers.
-    const GcnImageModule single(code, gcnMultisampleDescriptor(), false);
-    require(!single.fetches.empty(), "GCN MSAA load without multisampled storage: no image fetch was emitted");
-    for (const auto& fetch : single.fetches) {
-        require(!single.FetchesMultisampled(fetch), "GCN MSAA load without multisampled storage: the fetched image is multisampled");
-        require(single.Components(fetch.coordinate) == std::vector<std::uint32_t>{1u, 2u}, "GCN MSAA load without multisampled storage: the coordinate is not the first two address registers");
-        require(fetch.sample == 0u, "GCN MSAA load without multisampled storage: the fetch has a sample operand");
+    const GcnImageModule withoutStorage(code, gcnMultisampleDescriptor(), false);
+    require(!withoutStorage.fetches.empty(), "GCN MSAA load without multisampled storage: no image fetch was emitted");
+    for (const auto& fetch : withoutStorage.fetches) {
+        require(withoutStorage.FetchesMultisampled(fetch), "GCN MSAA load without multisampled storage: the sampled image is not multisampled");
+        require(withoutStorage.Components(fetch.coordinate) == std::vector<std::uint32_t>{1u, 2u}, "GCN MSAA load without multisampled storage: the coordinate is not the first two address registers");
+        require(fetch.sample != 0u && withoutStorage.Root(fetch.sample) == 3u, "GCN MSAA load without multisampled storage: the sample index is not the third address register");
     }
     expectFailure([&] { static_cast<void>(GcnImageModule(gcnImageProgram(sources, 0xf0040f00u, 0x00020400u), gcnMultisampleDescriptor())); }, "incompatible with the static runtime image interface", "GCN MSAA load: a mip load through a 2D MSAA T# was accepted");
     constexpr std::array<std::uint32_t, 4> sampleSources{0xf0u, 0xf2u, 0xf4u, 0xf6u};

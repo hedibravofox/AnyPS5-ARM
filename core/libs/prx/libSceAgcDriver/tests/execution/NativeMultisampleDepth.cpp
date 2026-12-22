@@ -24,6 +24,7 @@
 #include "SpirvBackend/SpirvModule.hpp"
 #include "VulkanTestDevice.hpp"
 #include "FixtureDeviceSelection.hpp"
+#include "FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #include <algorithm>
 #include <array>
@@ -130,14 +131,8 @@ void ClearDepthRasterPipelines(VkDevice device) {
 class Device {
 public:
     explicit Device(bool importHost = false, bool sampleImport = false) {
-#if defined(__APPLE__)
-        library = SDL_LoadObject("libvulkan.1.dylib");
-#else
-        library = SDL_LoadObject("libvulkan.so.1");
-#endif
-        Require(library != nullptr, "cannot load Vulkan");
-        proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(library, "vkGetInstanceProcAddr"));
-        Require(proc != nullptr, "Vulkan instance procedure is missing");
+        proc = LoadFixtureVulkan(library);
+        Require(proc != nullptr, "cannot load Vulkan");
         try {
             VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             app.apiVersion = VK_API_VERSION_1_1;

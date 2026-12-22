@@ -1,8 +1,8 @@
 import Foundation
 
 /// The launcher's copy of the tools the command line uses, in Contents/Resources/toolkit: the
-/// relinker, the prx libraries, the Vulkan loader with MoltenVK (already patched, see
-/// tools/macos/moltenvk_patches.py) and its driver manifest, and the per-title patches.
+/// relinker, the prx libraries and the per-title patches. A toolkit from before the Metal driver
+/// also holds the Vulkan loader with MoltenVK and its driver manifest, which its games carry.
 public struct Toolkit: Sendable {
     public let root: URL
     /// Changes whenever the relinker or the libraries change: an installed game made by another
@@ -33,6 +33,8 @@ public struct Toolkit: Sendable {
     public var relinker: URL { root.appendingPathComponent("relinker") }
     public var libraries: URL { root.appendingPathComponent("libs") }
     public var vulkan: URL { root.appendingPathComponent("vulkan") }
+    public static let vulkanFiles = ["libvulkan.1.dylib", "libMoltenVK.dylib", "MoltenVK_icd.json"]
+    public var carriesVulkanLoader: Bool { FileManager.default.fileExists(atPath: vulkan.path) }
     public var patches: URL { root.appendingPathComponent("patches") }
 
     public static let allocatorLibrary = "libmimalloc.dylib"
@@ -594,7 +596,7 @@ public final class Installer: @unchecked Sendable {
         if !Installer.clones(from: toolkit.root, to: root) {
             let names = ((try? fileManager.contentsOfDirectory(atPath: toolkit.libraries.path)) ?? []).filter { $0.hasSuffix(".prx") }
             libraries = names.reduce(Int64(0)) { $0 + size(toolkit.libraries.appendingPathComponent($1)) }
-            for name in ["libvulkan.1.dylib", "libMoltenVK.dylib", "MoltenVK_icd.json"] { libraries += size(toolkit.vulkan.appendingPathComponent(name)) }
+            if toolkit.carriesVulkanLoader { for name in Toolkit.vulkanFiles { libraries += size(toolkit.vulkan.appendingPathComponent(name)) } }
         }
         var kept: Int64?
         if clones, let reusable = reusableRelink(for: game, root: root, key: relinkKey(game: game, toolkit: toolkit, modules: modules, flags: relinkerFlags.filter(toolkit.supports), custom: customRelinkerOptions)) {
@@ -713,7 +715,7 @@ public final class Installer: @unchecked Sendable {
         if fileManager.fileExists(atPath: guestModules.path) { try cloneTree(guestModules, into: app0) { _ in } }
         try linkGuestModuleLibraries(in: app0)
 
-        // 4. The executable with its patches, the libraries, MoltenVK and the launch script.
+        // 4. The executable with its patches, the libraries and the launch script.
         try checkCancelled()
         progress(.bundle, 0)
         let eboot = macOS.appendingPathComponent("eboot")
@@ -727,13 +729,16 @@ public final class Installer: @unchecked Sendable {
         for library in try Toolkit.bundledLibraries(in: toolkit.libraries) {
             try fileManager.copyItem(at: library, to: macOS.appendingPathComponent("libs").appendingPathComponent(library.lastPathComponent))
         }
-        for name in ["libvulkan.1.dylib", "libMoltenVK.dylib"] {
-            try fileManager.copyItem(at: toolkit.vulkan.appendingPathComponent(name), to: macOS.appendingPathComponent("libs").appendingPathComponent(name))
+        var script = Installer.launchHead(identifier: game.bundleIdentifier, vulkanLoader: toolkit.carriesVulkanLoader)
+        if toolkit.carriesVulkanLoader {
+            for name in ["libvulkan.1.dylib", "libMoltenVK.dylib"] {
+                try fileManager.copyItem(at: toolkit.vulkan.appendingPathComponent(name), to: macOS.appendingPathComponent("libs").appendingPathComponent(name))
+            }
+            let icd = resources.appendingPathComponent("vulkan/icd.d")
+            try fileManager.createDirectory(at: icd, withIntermediateDirectories: true)
+            try fileManager.copyItem(at: toolkit.vulkan.appendingPathComponent("MoltenVK_icd.json"), to: icd.appendingPathComponent("MoltenVK_icd.json"))
+            script += Installer.asyncSubmits
         }
-        let icd = resources.appendingPathComponent("vulkan/icd.d")
-        try fileManager.createDirectory(at: icd, withIntermediateDirectories: true)
-        try fileManager.copyItem(at: toolkit.vulkan.appendingPathComponent("MoltenVK_icd.json"), to: icd.appendingPathComponent("MoltenVK_icd.json"))
-        var script = Installer.launchHead(identifier: game.bundleIdentifier) + Installer.asyncSubmits
         if let patches, let resolution = patches.resolution, let offsets = patches.resolutionOffsets(in: eboot) {
             try GamePatches.write(resolution: resolution.default, offsets: offsets, to: eboot)
             let choices = "resolution_default=\(resolution.default)\nresolution_choices='\(resolution.choices.joined(separator: " "))'\nresolution_width=\(offsets.width)\nresolution_height=\(offsets.height)\n"
@@ -1146,8 +1151,9 @@ public final class Installer: @unchecked Sendable {
     /// the game's files first, before any `cd` into the drive, and tries again until the read
     /// gets through (or `waitTries` run out): the engine starts once the player has answered, so
     /// none of the game's own reads meets the prompt.
-    static func launchHead(identifier: String, waitTries: Int = readWaitTries) -> String {
-        """
+    static func launchHead(identifier: String, waitTries: Int = readWaitTries, vulkanLoader: Bool = false) -> String {
+        let driver = vulkanLoader ? "export VK_DRIVER_FILES=\"${VK_DRIVER_FILES:-$here/../Resources/vulkan/icd.d/MoltenVK_icd.json}\"\n" : ""
+        return """
         #!/bin/sh
         # Starts the title from its game folder: AnyPS5 maps /app0 under the working directory.
         # On an external drive macOS asks first whether the game may read it: the game waits for the answer.
@@ -1158,8 +1164,7 @@ public final class Installer: @unchecked Sendable {
             sleep 0.2
         done
         here="$(cd "$(dirname "$0")" && pwd)"
-        export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$here/../Resources/vulkan/icd.d/MoltenVK_icd.json}"
-        export ANYPS5_SHADER_CACHE_DIR="${ANYPS5_SHADER_CACHE_DIR:-$HOME/Library/Caches/\(identifier)/shader_cache}"
+        \(driver)export ANYPS5_SHADER_CACHE_DIR="${ANYPS5_SHADER_CACHE_DIR:-$HOME/Library/Caches/\(identifier)/shader_cache}"
         mkdir -p "$ANYPS5_SHADER_CACHE_DIR" "$HOME/Library/Logs/AnyPS5"
         cd "$here/../Resources/game" || exit 1
 

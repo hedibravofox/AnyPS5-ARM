@@ -1,4 +1,7 @@
 #include "prx/libc/include/GuestGs.hpp"
+#if defined(__aarch64__)
+#include "prx/libc/include/GuestCpu.hpp"
+#endif
 #include "prx/libkernel/Pthread/include/ThreadLifecycle.hpp"
 #include "prx/libkernel/Pthread/include/Cancel.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -242,6 +245,21 @@ static std::size_t GuestMainStackBytes() {
 
 extern "C" [[noreturn]] void APS5_VABI Aps5CallOnGuestMainStack_nid_no_patch(std::uintptr_t top, void* arguments, void (APS5_VABI* entry)(void*));
 
+#if defined(__aarch64__)
+asm(".text\n"
+    APS5_ASM_FUNCTION("Aps5CallOnGuestMainStack_nid_no_patch") R"(
+    .cfi_startproc
+    .cfi_undefined lr
+    mov sp, x0
+    stp xzr, xzr, [sp, #-16]!
+    mov x29, sp
+    mov x0, x1
+    mov x1, #0
+    blr x2
+    brk #1
+    .cfi_endproc
+)" APS5_ASM_FUNCTION_END("Aps5CallOnGuestMainStack_nid_no_patch"));
+#else
 asm(".text\n"
     APS5_ASM_FUNCTION("Aps5CallOnGuestMainStack_nid_no_patch") R"(
     .cfi_startproc
@@ -256,6 +274,7 @@ asm(".text\n"
     ud2
     .cfi_endproc
 )" APS5_ASM_FUNCTION_END("Aps5CallOnGuestMainStack_nid_no_patch"));
+#endif
 
 extern "C" [[noreturn]] void APS5_VABI EnterGuestMainStack_nid_no_patch(void* arguments, void (APS5_VABI* entry)(void*)) {
     if (entry == nullptr) throw std::invalid_argument("EnterGuestMainStack: null entry point");
@@ -1013,6 +1032,34 @@ void ThreadCancel::EndWait() {
 
 extern "C" void* APS5_VABI Aps5CallGuestEntry_nid_no_patch(PthreadEntry entry, void* arg);
 
+#if defined(__aarch64__)
+extern "C" void* APS5_VABI Aps5CallGuestEntryFrame_nid_no_patch(PthreadEntry entry, void* arg);
+
+asm(".text\n"
+    APS5_ASM_FUNCTION("Aps5CallGuestEntryFrame_nid_no_patch") R"(
+    .cfi_startproc
+    stp x29, x30, [sp, #-32]!
+    .cfi_def_cfa_offset 32
+    .cfi_offset w29, -32
+    .cfi_offset w30, -24
+    stp xzr, xzr, [sp, #16]
+    add x29, sp, #16
+    mov x9, x0
+    mov x0, x1
+    blr x9
+    ldp x29, x30, [sp], #32
+    .cfi_def_cfa_offset 0
+    .cfi_restore w29
+    .cfi_restore w30
+    ret
+    .cfi_endproc
+)" APS5_ASM_FUNCTION_END("Aps5CallGuestEntryFrame_nid_no_patch"));
+
+extern "C" void* APS5_VABI Aps5CallGuestEntry_nid_no_patch(PthreadEntry entry, void* arg) {
+    GuestCpu::SetMxcsr(0x9fc0);
+    return Aps5CallGuestEntryFrame_nid_no_patch(entry, arg);
+}
+#else
 asm(".text\n"
     APS5_ASM_FUNCTION("Aps5CallGuestEntry_nid_no_patch") R"(
     .cfi_startproc
@@ -1039,6 +1086,7 @@ asm(".text\n"
     ret
     .cfi_endproc
 )" APS5_ASM_FUNCTION_END("Aps5CallGuestEntry_nid_no_patch"));
+#endif
 
 static void RunThread(std::unique_ptr<ThreadArgs> args) {
     APS5_LOG_OUT("RunThread entry=0x%llx arg=%p self=%p", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(args->entry)), args->arg, static_cast<void*>(args->self));
@@ -1048,7 +1096,11 @@ static void RunThread(std::unique_ptr<ThreadArgs> args) {
     BindHostCpuClock(self);
     TimedWait::BindThreadWaitState(&self->waitCount);
     CurrentGuestState().current = self;
+#if defined(__aarch64__)
+    GuestCpu::SetX87Control(GUEST_THREAD_FPU_CONTROL);
+#else
     asm volatile("fldcw %0" : : "m"(GUEST_THREAD_FPU_CONTROL));
+#endif
     RegisterStack(self);
     sigprocmask_nid_postfix(3, &args->guestSignalMask, nullptr);
     const sigset_t signalMask = args->signalMask;
@@ -1065,7 +1117,11 @@ static void RunThread(std::unique_ptr<ThreadArgs> args) {
     pthread_sigmask(SIG_SETMASK, &signalMask, nullptr);
 #endif
     finishThread(self, Aps5CallGuestEntry_nid_no_patch(entry, arg));
+#if defined(__aarch64__)
+    GuestCpu::SetMxcsr(self->hostMxcsr);
+#else
     asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
+#endif
     CurrentGuestState().current = nullptr;
 }
 
@@ -1153,7 +1209,11 @@ struct NativeThreadArgs {
 
 static void* StartNativeThread(void* opaque) {
     std::uint32_t incomingMxcsr = 0;
+#if defined(__aarch64__)
+    incomingMxcsr = GuestCpu::Mxcsr();
+#else
     asm volatile("stmxcsr %0" : "=m"(incomingMxcsr));
+#endif
     std::unique_ptr<NativeThreadArgs> args(static_cast<NativeThreadArgs*>(opaque));
     auto* self = args->guest->self;
     self->hostMxcsr = incomingMxcsr;
@@ -1194,7 +1254,11 @@ static void* StartNativeThread(void* opaque) {
         RunThread(std::unique_ptr<ThreadArgs>(guest));
     }
     threadExitJump = nullptr;
+#if defined(__aarch64__)
+    GuestCpu::SetMxcsr(self->hostMxcsr);
+#else
     asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
+#endif
     return nullptr;
 }
 
@@ -1397,7 +1461,11 @@ void APS5_VABI scePthreadExit(void* retval) {
     while (CurrentGuestState().cleanupHandlers) __pthread_cleanup_pop_imp_nid_postfix(1);
     finishThread(self, retval);
     CurrentGuestState().current = nullptr;
+#if defined(__aarch64__)
+    GuestCpu::SetMxcsr(self->hostMxcsr);
+#else
     asm volatile("ldmxcsr %0" : : "m"(self->hostMxcsr));
+#endif
     if (threadExitJump)
         _longjmp(*threadExitJump, 1);
     pthread_exit(retval);
@@ -1408,7 +1476,11 @@ Pthread APS5_VABI scePthreadSelf() {
     if (!CurrentGuestState().current) {
         adoptedThread = std::make_unique<PthreadPrivate>();
         std::uint32_t currentMxcsr = 0x1f80;
+#if defined(__aarch64__)
+        currentMxcsr = GuestCpu::Mxcsr();
+#else
         asm volatile("stmxcsr %0" : "=m"(currentMxcsr));
+#endif
         adoptedThread->hostMxcsr = currentMxcsr;
         adoptedThread->_detached = true;
         adoptedThread->_adopted = true;

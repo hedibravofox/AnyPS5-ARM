@@ -2846,12 +2846,19 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto component = GetRdnaImageAddressComponentLayout(memory.imageSampleFlags, layout.offset);
             const auto argument = component.bitOffset / 32u;
             const IrValue* value = component.bitWidth == 32u && argument < address.ArgumentCount() ? address.Argument(argument)->Resolve() : nullptr;
-            if (value == nullptr || !value->HasImmediate()) throw MslNotYet("image sample with a texel offset that is not a constant");
-            const auto bits = value->ImmediateU32();
             std::array<std::string, 3> values{};
-            for (std::uint32_t index = 0; index < info.spatialComponents; ++index) {
-                const auto field = (bits >> (index * 8u)) & 0x3fu;
-                values[index] = std::to_string(static_cast<std::int32_t>(field ^ 0x20u) - 0x20);
+            if (value != nullptr && value->HasImmediate()) {
+                const auto bits = value->ImmediateU32();
+                for (std::uint32_t index = 0; index < info.spatialComponents; ++index) {
+                    const auto field = (bits >> (index * 8u)) & 0x3fu;
+                    values[index] = std::to_string(static_cast<std::int32_t>(field ^ 0x20u) - 0x20);
+                }
+            } else {
+                const bool gatherExtended = std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityImageGatherExtended)) != target.supportedCapabilities.end();
+                if (!target.nonConstantImageOffsets || !gatherExtended) throw MslNotYet("image sample with a texel offset that is not a constant");
+                if (component.bitWidth != 32u || memory.imageAddressComponents <= layout.offset) throw std::runtime_error("MSL emitter: an image address has no texel offset");
+                Line("const int " + name + "_o = as_type<int>(" + ImageAddressComponent(address, memory, layout.offset) + ");");
+                for (std::uint32_t index = 0; index < info.spatialComponents; ++index) values[index] = "extract_bits(" + name + "_o, " + Decimal(index * 8u) + "u, 6u)";
             }
             if (image.remappedDepth1D && info.spatialComponents >= 2u) values[1] = "0";
             offset = info.spatialComponents == 1u ? "int2(" + values[0] + ", 0)" : info.spatialComponents == 2u ? "int2(" + values[0] + ", " + values[1] + ")" : "int3(" + values[0] + ", " + values[1] + ", " + values[2] + ")";
@@ -2884,10 +2891,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             }
             if (image.dimension != RdnaImageDimension::Dim2D && image.dimension != RdnaImageDimension::Dim2DArray) throw MslNotYet("gather of this image dimension");
             if (has(RdnaImageSampleFlagGatherHorizontal)) throw MslNotYet("horizontal gather");
-            if (hasOffset) throw MslNotYet("gather with a texel offset");
             if (has(RdnaImageSampleFlagLod) && layout.lod != NoImageComponent && image.dimension == RdnaImageDimension::Dim2D) throw MslNotYet("gather with an explicit LOD");
             static constexpr const char* components[] = {"component::x", "component::y", "component::z", "component::w"};
-            Line(sampled + " = " + texture + ".gather(" + samplerExpression + ", " + coordinates(name + "_c") + ", int2(0), " + components[converted ? 0u : GatherComponent(memory)] + ");");
+            Line(sampled + " = " + texture + ".gather(" + samplerExpression + ", " + coordinates(name + "_c") + ", " + (hasOffset ? offset : std::string("int2(0)")) + ", " + components[converted ? 0u : GatherComponent(memory)] + ");");
             static const char* gatherConstText = std::getenv("APS5_GATHER_CONST");
             if (gatherConstText != nullptr) {
                 const auto value = static_cast<std::uint32_t>(std::strtoul(gatherConstText, nullptr, 0));

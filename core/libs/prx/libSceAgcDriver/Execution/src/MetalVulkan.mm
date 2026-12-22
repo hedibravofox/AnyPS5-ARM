@@ -58,7 +58,8 @@ constexpr std::array<VkExtensionProperties, 4> InstanceExtensions{{
     {VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_SPEC_VERSION},
 }};
 
-constexpr std::array<VkExtensionProperties, 26> DeviceExtensions{{
+constexpr std::array<VkExtensionProperties, 27> DeviceExtensions{{
+    {VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME, VK_KHR_FORMAT_FEATURE_FLAGS_2_SPEC_VERSION},
     {VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_SPEC_VERSION},
     {VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, VK_EXT_FRAGMENT_SHADER_INTERLOCK_SPEC_VERSION},
     {VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_SPEC_VERSION},
@@ -632,11 +633,48 @@ void VKAPI_CALL GetPhysicalDeviceFormatProperties(VkPhysicalDevice physical, VkF
     *properties = FormatPropertiesOf(*AsPhysical(physical), format);
 }
 
+bool ReadWritePixelFormat(id<MTLDevice> device, MTLPixelFormat pixel) {
+    switch (pixel) {
+        case MTLPixelFormatR32Float:
+        case MTLPixelFormatR32Uint:
+        case MTLPixelFormatR32Sint:
+            return device.readWriteTextureSupport >= MTLReadWriteTextureTier1;
+        case MTLPixelFormatRGBA32Float:
+        case MTLPixelFormatRGBA32Uint:
+        case MTLPixelFormatRGBA32Sint:
+        case MTLPixelFormatRGBA16Float:
+        case MTLPixelFormatRGBA16Uint:
+        case MTLPixelFormatRGBA16Sint:
+        case MTLPixelFormatRGBA8Unorm:
+        case MTLPixelFormatRGBA8Uint:
+        case MTLPixelFormatRGBA8Sint:
+        case MTLPixelFormatR16Float:
+        case MTLPixelFormatR16Uint:
+        case MTLPixelFormatR16Sint:
+        case MTLPixelFormatR8Unorm:
+        case MTLPixelFormatR8Uint:
+        case MTLPixelFormatR8Sint:
+            return device.readWriteTextureSupport >= MTLReadWriteTextureTier2;
+        default:
+            return false;
+    }
+}
+
+VkFormatFeatureFlags2 FormatFeatures2Of(const PhysicalDevice& physical, VkFormat format, VkFormatFeatureFlags features) {
+    VkFormatFeatureFlags2 result = features;
+    if ((features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0) return result;
+    result |= VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
+    const auto* found = FindFormat(format);
+    if (found != nullptr && ReadWritePixelFormat(physical.device, found->pixel)) result |= VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT;
+    return result;
+}
+
 void VKAPI_CALL GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physical, VkFormat format, VkFormatProperties2* properties) {
-    properties->formatProperties = FormatPropertiesOf(*AsPhysical(physical), format);
+    const auto& device = *AsPhysical(physical);
+    properties->formatProperties = FormatPropertiesOf(device, format);
     if (auto* three = Find<VkFormatProperties3>(properties->pNext, VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3)) {
-        three->linearTilingFeatures = properties->formatProperties.linearTilingFeatures;
-        three->optimalTilingFeatures = properties->formatProperties.optimalTilingFeatures;
+        three->linearTilingFeatures = FormatFeatures2Of(device, format, properties->formatProperties.linearTilingFeatures);
+        three->optimalTilingFeatures = FormatFeatures2Of(device, format, properties->formatProperties.optimalTilingFeatures);
         three->bufferFeatures = properties->formatProperties.bufferFeatures;
     }
 }

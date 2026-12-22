@@ -2901,6 +2901,8 @@ private:
         case IrTextureNumericClass::Sint: scalar = "int"; break;
         default: throw std::runtime_error("MSL emitter: an image has no numeric class");
         }
+        if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaa) return "texture2d_ms<" + scalar + ">";
+        if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaaArray) return "texture2d_ms_array<" + scalar + ">";
         if (storage) scalar += ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
@@ -3100,13 +3102,65 @@ private:
         Line("}");
     }
 
+    void ImageQueryLod(const IrValue& instruction) {
+        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
+        if (!pixelStage) throw MslNotYet("LOD query outside a pixel function");
+        const auto& memory = Memory(instruction);
+        const auto& images = program.Info().images;
+        const auto& samplers = program.Info().samplers;
+        if (memory.resource >= images.size() || memory.sampler >= samplers.size()) throw std::runtime_error("MSL emitter: an LOD query names no image or sampler");
+        const auto& base = images[memory.resource];
+        if (base.table != NoTable || samplers[memory.sampler].table != NoTable) throw MslNotYet("LOD query of an image or sampler table");
+        const IrValue* address = instruction.Argument(2)->Resolve();
+        if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
+        if (program.Metadata().bindings.ImageKindSlot(memory.resource).has_value()) throw MslNotYet("LOD query of an image whose kind is chosen at run time");
+        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        Line(Declare(instruction) + " = uint4(0);");
+        if (modes.size() == 1u) return QueryLodMode(instruction, memory, *address, modes.front());
+        const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
+        dispatchSpecs.emplace(selector, 0u);
+        Line("switch (" + Spec(selector) + ") {");
+        for (std::uint32_t index = 0u; index < modes.size(); ++index) {
+            Line("case " + Hex(index) + ": {");
+            ++indent;
+            QueryLodMode(instruction, memory, *address, modes[index]);
+            Line("break;");
+            --indent;
+            Line("}");
+        }
+        Line("default: break;");
+        Line("}");
+    }
+
+    void QueryLodMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        const auto& info = RdnaImageDimensionInfoFor(image.dimension);
+        const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
+        if (image.cube || image.remappedDepth1D) throw MslNotYet("LOD query of a cube or remapped depth image");
+        if (image.resourceClass != ImageResourceClass::Sampled || info.multisampled != 0u) throw MslNotYet("LOD query of a storage or multisampled image");
+        if (info.spatialComponents < 2u || addressed.spatialComponents != info.spatialComponents) throw MslNotYet("LOD query of this image dimension");
+        if (image.conversionFormat != IrBufferFormat::Invalid) throw MslNotYet("LOD query of a converted image");
+        const auto name = Name(instruction);
+        const auto texture = Texture(image, memory.resource);
+        const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.depthBits;
+        const auto sampler = Sampler(memory.sampler, point);
+        const auto coordinate = SampleCoord(address, memory, 0u, info.spatialComponents, addressed.spatialComponents);
+        Line("const float " + name + "_clamped = " + texture + ".calculate_clamped_lod(" + sampler + ", " + coordinate + ");");
+        Line("const float " + name + "_unclamped = " + texture + ".calculate_unclamped_lod(" + sampler + ", " + coordinate + ");");
+        Line(name + " = uint4(as_type<uint>(" + name + "_clamped), as_type<uint>(" + name + "_unclamped), 0u, 0u);");
+    }
+
     void QueryImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
-        if (info.multisampled != 0u) throw MslNotYet("dimension query of a multisampled image");
+        if (info.multisampled != 0u && image.resourceClass != ImageResourceClass::Sampled) throw MslNotYet("dimension query of a multisampled storage image");
         if (image.cube) throw MslNotYet("dimension query of a cube image");
         if (image.layerRows) throw MslNotYet("dimension query of a 1D array laid out as rows");
         const auto texture = Texture(image, memory.resource);
         const auto name = Name(instruction);
+        if (info.multisampled != 0u) {
+            const bool layers = image.dimension == RdnaImageDimension::Dim2DMsaaArray && memory.imageDimension != RdnaImageDimension::Dim1D && memory.imageDimension != RdnaImageDimension::Dim2D && memory.imageDimension != RdnaImageDimension::Dim2DMsaa;
+            return Line(name + " = uint4(" + texture + ".get_width(), " + texture + ".get_height(), " + (layers ? texture + ".get_array_size()" : std::string("0u")) + ", 1u);");
+        }
         const auto levels = name + "_levels";
         const auto lod = name + "_lod";
         Line("const uint " + levels + " = " + texture + ".get_num_mip_levels();");
@@ -3132,7 +3186,8 @@ private:
     void ReadImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
         const auto& info = RdnaImageDimensionInfoFor(image.dimension);
         const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
-        if (info.multisampled != 0u) throw MslNotYet("multisampled image read");
+        if (info.multisampled != 0u && image.resourceClass != ImageResourceClass::Sampled) throw MslNotYet("multisampled storage image read");
+        if (info.multisampled != 0u && (addressed.multisampled == 0u || memory.imageAddressComponents <= addressed.coordinateComponents)) throw std::runtime_error("MSL emitter: a multisampled image read has no sample index");
         const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
         std::string lod = "0u";
         if (memory.imageHasMip) {
@@ -3156,6 +3211,8 @@ private:
         case RdnaImageDimension::Dim2D: read = texture + ".read(uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + lod + ")"; break;
         case RdnaImageDimension::Dim2DArray: read = texture + ".read(uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + coordinate(2u) + ", " + lod + ")"; break;
         case RdnaImageDimension::Dim3D: read = texture + ".read(uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "), " + lod + ")"; break;
+        case RdnaImageDimension::Dim2DMsaa: read = texture + ".read(uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + component(addressed.coordinateComponents) + ")"; break;
+        case RdnaImageDimension::Dim2DMsaaArray: read = texture + ".read(uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + coordinate(2u) + ", " + component(addressed.coordinateComponents) + ")"; break;
         default: throw MslNotYet("image dimension");
         }
         if (image.resourceClass == ImageResourceClass::Storage) read = "aps5_fenced(" + texture + ")" + read.substr(texture.size());
@@ -6174,6 +6231,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::ReadConstBuffer: return ReadConstBuffer(instruction);
         case IrOpcode::ImageRead: return ImageRead(instruction);
         case IrOpcode::ImageQueryDimensions: return ImageQueryDimensions(instruction);
+        case IrOpcode::ImageQueryLod: return ImageQueryLod(instruction);
         case IrOpcode::ImageWrite: return ImageWrite(instruction);
         case IrOpcode::ImageSampleRaw:
         case IrOpcode::ImageGatherRaw: return ImageSample(instruction);

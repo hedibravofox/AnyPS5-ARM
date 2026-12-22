@@ -57,7 +57,7 @@ def abi_library(directory):
     return ["libabi.prx"]
 
 
-EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libSceLibcInternal.prx"]}
+EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"]}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):

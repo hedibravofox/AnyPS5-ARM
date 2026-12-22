@@ -1,0 +1,62 @@
+name: Translator tests
+
+on:
+  pull_request:
+    branches: [main, native-arm64]
+    paths:
+      - 'tools/translator/**'
+      - '.gitmodules'
+      - 'docs/dev/TechnicalDebt.md'
+      - '.github/workflows/translator-tests.yml'
+  push:
+    branches: [main, native-arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: translator-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fex-asm:
+    name: Translator (macOS arm64, FEX instruction tests)
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-15' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the FEX tests and Capstone at their pinned commits
+        run: git submodule update --init --depth 1 3rdparty/FEX 3rdparty/capstone
+      - name: Install LLVM, nasm and Ninja
+        if: runner.environment == 'github-hosted'
+        run: brew install llvm nasm ninja
+      - name: Check the self-hosted Mac's tools
+        if: runner.environment != 'github-hosted'
+        run: |
+          for tool in ninja cmake nasm; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
+          test -d "$(brew --prefix llvm)" || { echo "::error::llvm is missing on this runner"; exit 1; }
+      - name: Build the translator
+        run: |
+          cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"
+          cmake --build build-translator
+      - name: State address pass test
+        run: build-translator/state-addresses-test
+      - name: FEX instruction tests
+        run: |
+          set -o pipefail
+          python3 tools/translator/tests/run_fex_asm.py build-translator "$RUNNER_TEMP/fex-asm" --jobs 3 | tee "$RUNNER_TEMP/fex-asm.txt"
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/fex-asm.txt" ]; then grep '^FEX asm: ' "$RUNNER_TEMP/fex-asm.txt" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: fex-asm-results
+          path: |
+            ${{ runner.temp }}/fex-asm/summary.md
+            ${{ runner.temp }}/fex-asm/results.json
+          if-no-files-found: ignore

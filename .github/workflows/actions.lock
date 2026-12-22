@@ -79,6 +79,9 @@ workflows:
         - 'hendrikmuhs/ccache-action@v1.2.26'
     '.github/workflows/stale-conflicts.yml':
         - 'actions/stale@v11.0.0'
+    '.github/workflows/translator-tests.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
 dependencies:
     'actions/cache@v5':
         ref: 'v5'

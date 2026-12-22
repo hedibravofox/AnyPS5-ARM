@@ -67,7 +67,7 @@ What main builds and runs:
 - On every pull request that changes the engine, automatic checks build it and run its tests on GitHub's Mac runners under Rosetta. The graphics tests run there too, on the runner's Metal device. Nothing is built or tested on Linux any more.
 
 In development, not on main:
-- Native arm64 translation of the game's code (`native-arm64` branch and open pull requests).
+- Native arm64 translation of the game's code: the [translator](tools/translator) is on main, and titles are not yet packaged with it.
 - The Metal driver as the default, and the direct Metal driver and shader path described above.
 
 Tested titles on this fork: GTA V (PPSA04263) runs its opening on the Metal driver with the game's code translated to native arm64, in local testing on an Apple silicon Mac with branches that are not yet on main. It is not playable from a build of main today. The game pages in [docs/games](docs/games) and the list in [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md) come from AnyTogether's builds and have not been repeated on this fork.

@@ -4383,6 +4383,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Define(instruction, srt + "[" + Arg(instruction, 1) + "]");
     }
 
+    void UseScratch() {
+        constexpr std::uint64_t ScratchBytesPerInvocation = 65536u;
+        if (static_cast<std::uint64_t>(halves) * program.Info().scratchDwords * 4u > ScratchBytesPerInvocation) throw MslNotYet("scratch larger than 64 KiB per invocation");
+        scratch = true;
+    }
+
     std::string ScratchArray() const {
         return "aps5_scratch_h" + Decimal(half);
     }
@@ -4391,12 +4397,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto& memory = Memory(instruction);
         if (memory.kind == ResourceKind::Scratch) {
             if (program.Info().scratchDwords == 0u) throw std::runtime_error("MSL emitter: a scratch access in a program without scratch");
-            scratch = true;
+            UseScratch();
             return memory;
         }
         if (!dma) throw std::runtime_error("MSL emitter: an address access in a program without BDA access");
         if (memory.kind == ResourceKind::Flat) {
-            if (program.Info().scratchDwords != 0u) scratch = true;
+            if (program.Info().scratchDwords != 0u) UseScratch();
             if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
             const auto* compute = inputInfo.compute;
             if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");

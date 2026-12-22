@@ -156,14 +156,20 @@ jobs:
         if: ${{ !cancelled() && runner.environment != 'github-hosted' && hashFiles('build/CTestTestfile.cmake') != '' }}
         run: |
           [ -n "${RUN_LOCK:-}" ] || { echo "::error::RUN_LOCK is not set on this runner"; exit 1; }
-          for attempt in $(seq 1 180); do
+          waiting="$RUN_LOCK.ci-waiting.$RUNNER_NAME"
+          trap 'rm -f "$waiting"' EXIT
+          trap 'exit 1' INT TERM
+          for attempt in $(seq 1 1080); do
             if mkdir "$RUN_LOCK" 2>/dev/null; then
               echo "ci-runner $(date '+%Y-%m-%d %H:%M:%S') run $GITHUB_RUN_ID GPU tests on $RUNNER_NAME" > "$RUN_LOCK/owner"
               echo "RUN_LOCK_HELD=1" >> "$GITHUB_ENV"
               exit 0
             fi
-            [ "$attempt" = 1 ] && echo "Waiting for: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
-            sleep 30
+            if [ "$attempt" = 1 ]; then
+              echo "Waiting for: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
+              echo "$RUNNER_NAME run $GITHUB_RUN_ID $(date '+%Y-%m-%dT%H:%M:%S')" > "$waiting"
+            fi
+            sleep 5
           done
           echo "::error::The run lock stayed taken for 90 minutes: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
           exit 1

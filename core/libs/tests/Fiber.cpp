@@ -63,11 +63,11 @@ static std::uint64_t Packed(std::uint16_t, std::uint32_t csr) {
 }
 #else
 static std::uint32_t GetCsr() {
-    return GetCsr();
+    return _mm_getcsr();
 }
 
 static void SetCsr(std::uint32_t csr) {
-    SetCsr(csr);
+    _mm_setcsr(csr);
 }
 
 static std::uint16_t ReadFpuControl() {

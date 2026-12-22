@@ -1,7 +1,7 @@
 """Translates the macOS fixtures to native arm64 and runs them without Rosetta.
 
 usage: run_native_fixtures.py <build-translator> <arm64 libs directory> [work directory]"""
-import pathlib, shutil, subprocess, sys, tempfile
+import pathlib, re, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 FIXTURES = HERE.parents[2] / "core/relinker/relinker/tests/macos"
@@ -57,7 +57,9 @@ def abi_library(directory):
     return ["libabi.prx"]
 
 
-EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"]}
+LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
+EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
+                   "fenv": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):
@@ -73,8 +75,9 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
                     *[str(directory / "libs" / library) for library in ["libc.prx", *extra, *built]],
                     "-Wl,-rpath,@executable_path/libs", "-o", str(directory / "eboot")], check=True)
     executed = subprocess.run([str(directory / "eboot")], capture_output=True, text=True, timeout=60, cwd=directory)
-    if executed.returncode != expected_exit or executed.stdout.strip() != expected_output:
-        return f"exit {executed.returncode}, expected {expected_exit}; output {executed.stdout.strip()!r}: {executed.stderr.strip()[-300:]}"
+    output = "\n".join(line for line in executed.stdout.splitlines() if not LIBRARY_LOG.match(line)).strip()
+    if executed.returncode != expected_exit or output != expected_output:
+        return f"exit {executed.returncode}, expected {expected_exit}; output {output!r}: {executed.stderr.strip()[-300:]}"
     return None
 
 
@@ -125,6 +128,8 @@ def main():
         cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
         cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
         cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
+        cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
+        cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))

@@ -1,4 +1,5 @@
 #include "prx/libkernel_sys/include/Api.hpp"
+#include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libkernel/include/Api.hpp"
 #include "prx/libSceNet/include/Net.hpp"
 #include "prx/libkernel/Apr/include/AprCommandBuffer.hpp"
@@ -25,7 +26,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <xmmintrin.h>
 #include <filesystem>
 #include <fstream>
 #include <source_location>
@@ -491,6 +491,7 @@ void CheckLinkSymbolicLinkLimit(const std::filesystem::path& root) {
     Require(std::filesystem::remove(chain / "file.txt") && std::filesystem::remove(chain));
 }
 
+#if defined(__x86_64__)
 UserUcontext sigreturnContext{};
 UserUcontext sigreturnResume{};
 volatile int sigreturnPasses = 0;
@@ -499,6 +500,7 @@ volatile std::uint32_t sigreturnMxcsr = 0;
 std::uint32_t RoundingAndMasks(std::uint32_t mxcsr) {
     return mxcsr & ~0x3fu;
 }
+#endif
 
 void CheckLinkPreflightPermissions(const std::filesystem::path& root) {
     if (::geteuid() == 0) return;
@@ -534,6 +536,7 @@ void CheckLinkPreflightPermissions(const std::filesystem::path& root) {
     Require(std::filesystem::remove(accessible) && std::filesystem::remove(destinationDirectory));
 }
 
+#if defined(__x86_64__)
 void SetContextMxcsr(UserUcontext& context, std::uint32_t mxcsr) {
     std::memcpy(reinterpret_cast<std::uint8_t*>(context.mcontext.fpstate) + 24, &mxcsr, sizeof(mxcsr));
 }
@@ -560,10 +563,10 @@ void CheckSigreturnRefusals(const UserUcontext& valid) {
 
 void CheckSigreturn() {
     Require(sigreturn_nid_postfix(nullptr) == -1 && Error() == 14);
-    const std::uint32_t savedMxcsr = _mm_getcsr();
+    const std::uint32_t savedMxcsr = GuestCpu::Mxcsr();
     sigreturnPasses = 0;
     Require(getcontext_nid_postfix(&sigreturnContext) == 0);
-    sigreturnMxcsr = _mm_getcsr();
+    sigreturnMxcsr = GuestCpu::Mxcsr();
     sigreturnPasses = sigreturnPasses + 1;
     std::uint32_t mask[4] = {};
     Require(sigprocmask_nid_postfix(1, nullptr, mask) == 0);
@@ -583,7 +586,7 @@ void CheckSigreturn() {
         sigreturnResume = sigreturnContext;
         sigreturnResume.mcontext.fpformat = 0x10000;
         SetContextMxcsr(sigreturnResume, 0x5f80);
-        _mm_setcsr(0x3f80);
+        GuestCpu::SetMxcsr(0x3f80);
         sigreturn_nid_postfix(&sigreturnResume);
         Require(false);
     }
@@ -596,8 +599,9 @@ void CheckSigreturn() {
         Require(false);
     }
     Require(sigreturnPasses == 4 && RoundingAndMasks(sigreturnMxcsr) == 0x1f80 && !blocked);
-    _mm_setcsr(savedMxcsr);
+    GuestCpu::SetMxcsr(savedMxcsr);
 }
+#endif
 
 void CheckReboot() {
     for (const int options : {std::numeric_limits<std::int32_t>::min(), -1, 0, 1, 2, 0x10000, std::numeric_limits<std::int32_t>::max()}) {
@@ -1569,7 +1573,9 @@ int main() {
     CheckAmmWaitConcurrentSubmits();
     CheckReboot();
     CheckSchedSetscheduler();
+#if defined(__x86_64__)
     CheckSigreturn();
+#endif
     CheckKernelEnvironment();
     const auto root = std::filesystem::path("anyps5-kernel-sys-test-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));

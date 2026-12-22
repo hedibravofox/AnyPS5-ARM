@@ -1,4 +1,5 @@
 #include "prx/libkernel/include/Api.hpp"
+#include "prx/libc/include/GuestCpu.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libkernel/Time/include/Time.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
@@ -8,7 +9,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
-#include <x86intrin.h>
 
 static void Require(bool condition, const char* message) {
     if (!condition) {
@@ -21,7 +21,7 @@ static void CheckRdtscElapsed(std::uint64_t sleptMicros, double scale, bool dela
     const std::uint64_t frequency = sceKernelGetTscFrequency();
     Require(frequency != 0, "reported TSC frequency is zero");
     const auto earliestStart = std::chrono::steady_clock::now();
-    const std::uint64_t nativeStart = __rdtsc();
+    const std::uint64_t nativeStart = GuestCpu::ReadTsc();
     const std::uint64_t readStart = sceKernelReadTsc();
     const auto latestStart = std::chrono::steady_clock::now();
     const auto until = latestStart + std::chrono::microseconds(sleptMicros);
@@ -31,7 +31,7 @@ static void CheckRdtscElapsed(std::uint64_t sleptMicros, double scale, bool dela
     }
     while (std::chrono::steady_clock::now() < until) std::this_thread::sleep_until(until);
     const auto earliestEnd = std::chrono::steady_clock::now();
-    const std::uint64_t nativeEnd = __rdtsc();
+    const std::uint64_t nativeEnd = GuestCpu::ReadTsc();
     const std::uint64_t readEnd = sceKernelReadTsc();
     const auto latestEnd = std::chrono::steady_clock::now();
     Require(nativeEnd >= nativeStart && readEnd >= readStart, "TSC went backwards during the elapsed-time check");

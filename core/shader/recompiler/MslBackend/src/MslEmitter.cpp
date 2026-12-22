@@ -4815,6 +4815,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BitReverse32: return Define(instruction, "reverse_bits(" + a(0) + ")");
         case IrOpcode::BitCount32: return Define(instruction, "popcount(" + a(0) + ")");
         case IrOpcode::BitCount64: return Define(instruction, "(popcount(" + a(0) + ".x) + popcount(" + a(0) + ".y))");
+        case IrOpcode::WqmU64: {
+            const auto name = Name(instruction);
+            Line("const uint2 " + name + "_m = " + a(0) + " | (" + a(0) + " >> 1u);");
+            Line("const uint2 " + name + "_q = " + name + "_m | (" + name + "_m >> 2u);");
+            return Define(instruction, "((" + name + "_q & 0x11111111u) * 0xfu)");
+        }
+        case IrOpcode::DescriptorFault: {
+            if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: reports an invalid descriptor without a fault buffer");
+            const auto state = dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
+            Line("if (" + a(0) + ") aps5_bda_fault(" + state + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::InvalidDescriptor)) + "u, ulong(" + a(1) + ") | (ulong(" + a(2) + ") << 32u), 0u, " + a(3) + ");");
+            return;
+        }
         case IrOpcode::FindUMsb32: return Define(instruction, "aps5_find_umsb(" + a(0) + ")");
         case IrOpcode::FindUMsb64: return Define(instruction, "(" + a(0) + ".y != 0u ? aps5_find_umsb(" + a(0) + ".y) + 32u : aps5_find_umsb(" + a(0) + ".x))");
         case IrOpcode::FindILsb32: return Define(instruction, "aps5_find_ilsb(" + a(0) + ")");

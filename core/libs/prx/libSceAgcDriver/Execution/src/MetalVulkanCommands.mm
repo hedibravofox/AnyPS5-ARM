@@ -2398,6 +2398,41 @@ VkResult SettleQueue(Queue& queue) {
 }
 
 
+void CopyBufferToImage(VkCommandBuffer commands, VkBuffer source, VkImage destination, std::span<const VkBufferImageCopy> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyBufferToImage != nullptr && hooks->copyBufferToImage(commands, source, destination, regions)) return;
+    CmdCopyBufferToImage(commands, source, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void CopyImageToBuffer(VkCommandBuffer commands, VkImage source, VkBuffer destination, std::span<const VkBufferImageCopy> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyImageToBuffer != nullptr && hooks->copyImageToBuffer(commands, source, destination, regions)) return;
+    CmdCopyImageToBuffer(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void CopyImage(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageCopy> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyImage != nullptr && hooks->copyImage(commands, source, destination, regions)) return;
+    CmdCopyImage(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void BlitImage(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageBlit> regions, VkFilter filter) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->blitImage != nullptr && hooks->blitImage(commands, source, destination, regions, filter)) return;
+    CmdBlitImage(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data(), filter);
+}
+
+void ResolveImage(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageResolve> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->resolveImage != nullptr && hooks->resolveImage(commands, source, destination, regions)) return;
+    CmdResolveImage(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void ClearColorImage(VkCommandBuffer commands, VkImage image, const VkClearColorValue& color, std::span<const VkImageSubresourceRange> ranges) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->clearColorImage != nullptr && hooks->clearColorImage(commands, image, color, ranges)) return;
+    CmdClearColorImage(commands, image, VK_IMAGE_LAYOUT_GENERAL, &color, static_cast<std::uint32_t>(ranges.size()), ranges.data());
+}
+
+void ClearDepthStencilImage(VkCommandBuffer commands, VkImage image, const VkClearDepthStencilValue& value, std::span<const VkImageSubresourceRange> ranges) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->clearDepthStencilImage != nullptr && hooks->clearDepthStencilImage(commands, image, value, ranges)) return;
+    CmdClearDepthStencilImage(commands, image, VK_IMAGE_LAYOUT_GENERAL, &value, static_cast<std::uint32_t>(ranges.size()), ranges.data());
+}
+
 void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->memoryBarrier != nullptr && hooks->memoryBarrier(commands, sourceStages, destinationStages, sourceAccess, destinationAccess)) return;
     Barrier(commands);

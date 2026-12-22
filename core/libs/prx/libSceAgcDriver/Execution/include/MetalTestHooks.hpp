@@ -1,6 +1,7 @@
 #pragma once
 
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 
 namespace AgcDriver::Metal {
 
@@ -15,6 +16,13 @@ struct TestHooks {
     bool (*memoryBarrier)(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) = nullptr;
     bool (*copyBuffer)(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) = nullptr;
     bool (*fillBuffer)(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) = nullptr;
+    bool (*copyBufferToImage)(VkCommandBuffer commands, VkBuffer source, VkImage destination, std::span<const VkBufferImageCopy> regions) = nullptr;
+    bool (*copyImageToBuffer)(VkCommandBuffer commands, VkImage source, VkBuffer destination, std::span<const VkBufferImageCopy> regions) = nullptr;
+    bool (*copyImage)(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageCopy> regions) = nullptr;
+    bool (*blitImage)(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageBlit> regions, VkFilter filter) = nullptr;
+    bool (*resolveImage)(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageResolve> regions) = nullptr;
+    bool (*clearColorImage)(VkCommandBuffer commands, VkImage image, const VkClearColorValue& color, std::span<const VkImageSubresourceRange> ranges) = nullptr;
+    bool (*clearDepthStencilImage)(VkCommandBuffer commands, VkImage image, const VkClearDepthStencilValue& value, std::span<const VkImageSubresourceRange> ranges) = nullptr;
     bool (*updateBuffer)(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) = nullptr;
 };
 

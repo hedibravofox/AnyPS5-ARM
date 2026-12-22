@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -254,7 +255,6 @@ void Fsr1Upscaler::dispatch(VkCommandBuffer commands, Pass pass, const void* con
 void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayout layout, std::uint32_t layer, VkImage destination, VkOffset2D at) {
     if (input.image == VK_NULL_HANDLE) throw std::logic_error("FSR 1: Record before Resize");
     if (source == VK_NULL_HANDLE || destination == VK_NULL_HANDLE) throw std::invalid_argument("FSR 1: no source or destination image");
-    const auto blit = context.Function<PFN_vkCmdBlitImage>("vkCmdBlitImage");
     const auto inWidth = static_cast<std::int32_t>(input.extent.width), inHeight = static_cast<std::int32_t>(input.extent.height);
     const auto outWidth = static_cast<std::int32_t>(output.extent.width), outHeight = static_cast<std::int32_t>(output.extent.height);
     transition(commands, input.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -263,7 +263,7 @@ void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayou
     copy.srcOffsets[1] = {inWidth, inHeight, 1};
     copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.dstOffsets[1] = {inWidth, inHeight, 1};
-    blit(commands, source, layout, input.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy, VK_FILTER_NEAREST);
+    BlitImage(context, commands, source, layout, input.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy, VK_FILTER_NEAREST);
     transition(commands, input.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     transition(commands, easu.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     EasuConstants easuConstants{};
@@ -284,7 +284,7 @@ void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayou
     place.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     place.dstOffsets[0] = {at.x, at.y, 0};
     place.dstOffsets[1] = {at.x + outWidth, at.y + outHeight, 1};
-    blit(commands, output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &place, VK_FILTER_NEAREST);
+    BlitImage(context, commands, output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &place, VK_FILTER_NEAREST);
 }
 
 }

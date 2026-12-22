@@ -10541,8 +10541,14 @@ public:
         context.bufferPool.reset();
         active = this;
         context.deviceProc = resolve;
+#ifdef __APPLE__
+        MockCommandProc().store(resolve);
+#endif
     }
     ~StorageUploadProbe() {
+#ifdef __APPLE__
+        MockCommandProc().store(nullptr);
+#endif
         context.bufferPool.reset();
         for (const auto view : destroyedViews) function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
         if (imageDestroyed) function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);

@@ -1206,6 +1206,7 @@ void RunDepthSurfaceReuseTests() {
     context.deviceProc = deviceProc;
 #ifdef __APPLE__
     RegisterMockBufferDevice(context.device, deviceProc);
+    const MockCommandProcScope commandsThroughDevice(deviceProc);
 #endif
     context.formatProperties = formatProperties;
     context.memory.memoryTypeCount = 1;

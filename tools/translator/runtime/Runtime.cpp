@@ -82,6 +82,24 @@ __attribute__((weak)) extern const std::uint64_t aps5_guest_module_count = 0;
 void aps5_host_bridge(GuestState* state, std::uint64_t target);
 void aps5_host_bridge_stack(GuestState* state, std::uint64_t target, const void* stack, std::uint64_t bytes);
 void aps5_host_bridge_result(GuestState* state, std::uint64_t target);
+
+struct Aps5HostFrame {
+    std::uint64_t x[9];
+    std::uint64_t padding;
+    std::uint8_t v[8][16];
+    std::uint64_t stackBytes;
+    std::uint64_t guestResult;
+    std::uint8_t stack[512];
+    std::uint8_t scratch[1024];
+};
+
+struct Aps5AbiExport {
+    const char* nid;
+    void (*marshal)(const GuestState* state, Aps5HostFrame* frame);
+    void (*result)(GuestState* state, const Aps5HostFrame* frame);
+};
+
+void aps5_host_call_frame(Aps5HostFrame* frame, std::uint64_t target);
 void aps5_enter();
 }
 
@@ -558,9 +576,12 @@ constexpr WideExport WideExports[] = {
 #include "WideExports.inc"
 };
 
+static_assert(offsetof(Aps5HostFrame, v) == 80 && offsetof(Aps5HostFrame, stackBytes) == 208 && offsetof(Aps5HostFrame, stack) == 224);
+
 struct HostLayout {
     const WideExport* wide = nullptr;
     bool hiddenResult = false;
+    const Aps5AbiExport* plan = nullptr;
 };
 
 const HostLayout* FindHostLayout(std::uint64_t target) {
@@ -572,6 +593,10 @@ const HostLayout* FindHostLayout(std::uint64_t target) {
         const auto* table = static_cast<const char* const*>(dlsym(RTLD_MAIN_ONLY, "aps5_hidden_result_exports"));
         for (const char* const* nid = table; nid != nullptr && *nid != nullptr; ++nid) {
             if (void* address = dlsym(RTLD_DEFAULT, *nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].hiddenResult = true;
+        }
+        const auto* plans = static_cast<const Aps5AbiExport*>(dlsym(RTLD_MAIN_ONLY, "aps5_abi_exports"));
+        for (const auto* plan = plans; plan != nullptr && plan->nid != nullptr; ++plan) {
+            if (void* address = dlsym(RTLD_DEFAULT, plan->nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].plan = plan;
         }
         return map;
     }();
@@ -657,6 +682,12 @@ void aps5_call(GuestState* state, std::uint64_t target) {
     bridgedState = state;
     const auto* layout = FindHostLayout(target);
     if (layout == nullptr) aps5_host_bridge(state, target);
+    else if (layout->plan != nullptr) {
+        Aps5HostFrame frame {};
+        layout->plan->marshal(state, &frame);
+        aps5_host_call_frame(&frame, target);
+        layout->plan->result(state, &frame);
+    }
     else if (layout->hiddenResult && layout->wide != nullptr) Fail("hidden result with stack arguments past the eighth for", target);
     else if (layout->hiddenResult) aps5_host_bridge_result(state, target);
     else BridgeWide(state, target, *layout->wide);

@@ -8,6 +8,7 @@ FIXTURES = HERE.parents[2] / "core/relinker/relinker/tests/macos"
 sys.path.insert(0, str(FIXTURES))
 
 import guesttools
+from nid import nid
 from import_fixture import fixture as import_fixture
 
 
@@ -42,21 +43,30 @@ def host_reference(source, flags, work):
     return executed.returncode, executed.stdout.strip()
 
 
-def hidden_results(libraries, work):
-    table = work / "hidden_results.c"
-    subprocess.run([sys.executable, str(HERE.parent / "hidden_results.py"), str(libraries.resolve().parents[2]), str(table), "--libraries", "libc"], check=True)
-    subprocess.run(["clang", "-arch", "arm64", "-c", str(table), "-o", str(work / "hidden_results.o")], check=True)
-    return work / "hidden_results.o"
+def host_abi(work, name, *selection):
+    table = work / f"{name}.c"
+    subprocess.run([sys.executable, str(HERE.parent / "host_abi.py"), str(table), *selection], check=True)
+    subprocess.run(["clang", "-arch", "arm64", "-c", str(table), "-o", str(work / f"{name}.o")], check=True)
+    return work / f"{name}.o"
 
 
-def translate_and_run(build, libraries, directory, expected_exit, expected_output, table):
+def abi_library(directory):
+    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake"]
+    aliases = [flag for name in names for flag in ("-Wl,-alias,_" + name + ",_" + nid(name),)]
+    subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", str(HERE / "abi_library.c"), *aliases, "-install_name", "@rpath/libabi.prx", "-o", str(directory / "libs" / "libabi.prx")], check=True)
+    return ["libabi.prx"]
+
+
+def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None):
     translated = subprocess.run([str(build / "aps5-translator"), str(directory / "eboot.elf"), str(directory / "guest.o")], capture_output=True, text=True)
     if translated.returncode != 0:
         return f"translation failed: {translated.stderr.strip()}"
     shutil.rmtree(directory / "libs", ignore_errors=True)
     (directory / "libs").mkdir()
     shutil.copy2(libraries / "libc.prx", directory / "libs" / "libc.prx")
+    extra = host(directory) if host else []
     subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(table), str(build / "libaps5-translator-runtime.a"), str(directory / "libs/libc.prx"),
+                    *[str(directory / "libs" / library) for library in extra],
                     "-Wl,-rpath,@executable_path/libs", "-o", str(directory / "eboot")], check=True)
     executed = subprocess.run([str(directory / "eboot")], capture_output=True, text=True, timeout=60, cwd=directory)
     if executed.returncode != expected_exit or executed.stdout.strip() != expected_output:
@@ -107,22 +117,25 @@ def main():
         cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
         cases.append(("hidden-result", compiled("hidden_result_smoke.c"), 0, ""))
+        cases.append(("host-abi", compiled("abi_smoke.c"), 0, "", abi_library))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))
         expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
         if expected is not None:
             cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
-    table = hidden_results(libraries, work)
+    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc"),
+              abi_library: host_abi(work, "host_abi_fixture", "--sources", str(HERE / "abi_library.c"))}
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)
     print("FAIL state-addresses: " + checked.stderr.strip() if failures else "PASS state-addresses")
-    for name, build_fixture, expected_exit, expected_output in cases:
+    for name, build_fixture, expected_exit, expected_output, *host in cases:
+        host = host[0] if host else None
         directory = work / name
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
         build_fixture(directory)
-        error = translate_and_run(build, libraries, directory, expected_exit, expected_output, table)
+        error = translate_and_run(build, libraries, directory, expected_exit, expected_output, tables[host], host)
         if error is None and name in PROVEN_SWITCHES:
             error = switch_error(build, directory, name)
         print(f"{'PASS' if error is None else 'FAIL'} {name}" + ("" if error is None else f": {error}"))

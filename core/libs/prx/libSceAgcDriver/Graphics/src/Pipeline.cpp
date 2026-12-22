@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
@@ -1345,6 +1346,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         else {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
             Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
+            const auto* verifier = InstalledDrawVerifier();
+            if (verifier != nullptr && verifier->twin != nullptr && !alternateAlpha && !state.depthBiasPerFace) twin = verifier->twin(context, pipelineCache, pipelineInfo, shaders);
         }
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();
@@ -1387,6 +1390,7 @@ void Pipeline::release() noexcept {
     optimized.reset();
     if (pipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
     if (backFaces) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, backFaces, nullptr);
+    if (twin) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, twin, nullptr);
     if (secondChannel) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, secondChannel, nullptr);
     if (computePipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, computePipeline, nullptr);
     if (renderPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, renderPass, nullptr);
@@ -1398,6 +1402,7 @@ void Pipeline::release() noexcept {
     }
     pipeline = VK_NULL_HANDLE;
     backFaces = VK_NULL_HANDLE;
+    twin = VK_NULL_HANDLE;
     secondChannel = VK_NULL_HANDLE;
     computePipeline = VK_NULL_HANDLE;
     renderPass = VK_NULL_HANDLE;
@@ -1414,6 +1419,7 @@ void Pipeline::Abandon() noexcept {
     framebuffers.clear();
     pipeline = VK_NULL_HANDLE;
     backFaces = VK_NULL_HANDLE;
+    twin = VK_NULL_HANDLE;
     secondChannel = VK_NULL_HANDLE;
     computePipeline = VK_NULL_HANDLE;
     renderPass = VK_NULL_HANDLE;
@@ -1622,6 +1628,10 @@ void Pipeline::setColorWriteMasks(CommandState& recording, const State& state, c
     if (!dynamicColorWriteMask || state.blends.empty()) return;
     const auto masks = channelWriteMasks(state, masked != nullptr ? std::span(masked->blends) : std::span(state.blends), secondChannel);
     recording.SetColorWriteMasks(context, std::span(masks).first(state.blends.size()));
+}
+
+void Pipeline::BindTwin(CommandState& recording) const {
+    recording.BindPipeline(context, twin, dynamicSlots);
 }
 
 void Pipeline::ContinueBackFaces(CommandState& recording, const State& state, const State* masked) const {

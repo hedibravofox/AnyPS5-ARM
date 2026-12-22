@@ -287,6 +287,18 @@ std::uint64_t TextureDescriptor(VkImageView view) {
     return view == VK_NULL_HANDLE ? 0 : As<ImageView>(view)->texture.gpuResourceID._impl;
 }
 
+bool VulkanOnMetalViewImage(VkImageView view, ViewImage& found) {
+    if (view == VK_NULL_HANDLE) return false;
+    const auto* object = As<ImageView>(view);
+    if (object->image == nullptr) return false;
+    found.image = To<VkImage>(object->image);
+    found.format = object->format;
+    found.range = object->range;
+    found.extent = object->image->extent;
+    found.samples = object->image->texture != nil ? static_cast<std::uint32_t>(object->image->texture.sampleCount) : 1u;
+    return true;
+}
+
 std::uint64_t SamplerDescriptor(VkSampler sampler) {
     return sampler == VK_NULL_HANDLE ? 0 : As<Sampler>(sampler)->state.gpuResourceID._impl;
 }

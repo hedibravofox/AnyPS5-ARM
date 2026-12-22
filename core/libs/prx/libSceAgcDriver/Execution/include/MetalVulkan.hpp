@@ -29,6 +29,16 @@ struct FanDraws {
 
 FanDraws VulkanOnMetalFanDraws();
 
+struct ViewImage {
+    VkImage image = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageSubresourceRange range{};
+    VkExtent3D extent{};
+    std::uint32_t samples = 1;
+};
+
+bool VulkanOnMetalViewImage(VkImageView view, ViewImage& found);
+
 }
 
 #endif

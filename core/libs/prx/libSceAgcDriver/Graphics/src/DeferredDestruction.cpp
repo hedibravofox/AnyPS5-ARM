@@ -1,5 +1,9 @@
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
+#endif
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -80,6 +84,21 @@ VKAPI_ATTR void VKAPI_CALL deferredFreeMemory(VkDevice device, VkDeviceMemory me
     if (memory == VK_NULL_HANDLE || defer(device, memory, &Deferred::memory)) return;
     MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(resolverFor(device)(device, "vkFreeMemory")), device, memory, allocator);
 }
+
+#ifdef __APPLE__
+VKAPI_ATTR void VKAPI_CALL deferringNativeFreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
+    if (memory == VK_NULL_HANDLE) return;
+    if (const auto* hooks = Metal::ActiveTestHooks(); hooks != nullptr && hooks->deviceFunction != nullptr) {
+        if (const auto routed = reinterpret_cast<PFN_vkFreeMemory>(hooks->deviceFunction(device, "vkFreeMemory"))) {
+            MemoryAccounting::Free(routed, device, memory, allocator);
+            return;
+        }
+    }
+    if (defer(device, memory, &Deferred::memory)) return;
+    static const auto free = reinterpret_cast<PFN_vkFreeMemory>(Metal::NativeDeviceFunction("vkFreeMemory"));
+    MemoryAccounting::Free(free, device, memory, allocator);
+}
+#endif
 
 VKAPI_ATTR VkResult VKAPI_CALL trackedQueueSubmit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
     auto& state = registry();
@@ -220,6 +239,9 @@ PFN_vkGetDeviceProcAddr TrackSubmissionsForDeferredDestruction() {
 }
 
 bool IsDeferredMemoryFree(PFN_vkFreeMemory freeMemory) {
+#ifdef __APPLE__
+    if (freeMemory == &deferringNativeFreeMemory) return true;
+#endif
     return freeMemory == &deferredFreeMemory;
 }
 
@@ -230,6 +252,12 @@ bool DeferBufferDestruction(VkDevice device, VkBuffer buffer) {
 bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory) {
     return memory != VK_NULL_HANDLE && defer(device, memory, &Deferred::memory);
 }
+
+#ifdef __APPLE__
+PFN_vkFreeMemory DeferringNativeFreeMemory() {
+    return &deferringNativeFreeMemory;
+}
+#endif
 
 std::size_t DeferredObjects(VkDevice device) {
     auto& state = registry();

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 static constexpr int SYSTEM_USER = 255;
 static constexpr int MAIN_BUS = 0;
@@ -66,11 +67,15 @@ static int Run() {
     return 0;
 }
 
-int main() {
+int runTests(int, char**) {
     try {
         return Run();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;
     }
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

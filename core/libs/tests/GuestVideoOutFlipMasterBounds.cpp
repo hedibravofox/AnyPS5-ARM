@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <vector>
+#include "tests/HostMainThread.hpp"
 
 #define Require(condition) \
     do { \
@@ -28,7 +29,7 @@ constexpr int VIDEO_OUT_ERROR_0x8029001C = static_cast<int>(0x8029001Cu);
 
 } // namespace
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
 
     int handle = 0;
@@ -77,4 +78,8 @@ int main() {
 
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

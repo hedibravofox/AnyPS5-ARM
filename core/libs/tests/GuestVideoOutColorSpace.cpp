@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include <sys/mman.h>
+#include "tests/HostMainThread.hpp"
 
 static constexpr int SYSTEM_USER = 255;
 static constexpr int MAIN_BUS = 0;
@@ -34,7 +35,7 @@ static void ExpectFailure(auto&& action) {
     Require(failed);
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     VideoOutColorSpaceConversionSettings* settingsPage = AllocateSettings();
     Require(settingsPage != nullptr);
@@ -117,4 +118,8 @@ int main() {
 
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

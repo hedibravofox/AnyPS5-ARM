@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include "tests/HostMainThread.hpp"
 
 namespace {
 
@@ -212,7 +213,7 @@ void ValidateHdrModeEnumerationAndNegativePointers(int handle) {
 
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     int handle = 0;
     try {
@@ -311,4 +312,8 @@ int main() {
     std::printf("guest VideoOut HDR tests passed\n");
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 static constexpr int SYSTEM_USER = 255;
 static constexpr int MAIN_BUS = 0;
@@ -26,7 +27,7 @@ static bool SameStatus(const VideoOutOutputStatus& a, const VideoOutOutputStatus
     return std::memcmp(&a, &b, sizeof(a)) == 0;
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     int handle = 0;
     try {
@@ -56,4 +57,9 @@ int main() {
     Require(sceVideoOutClose(handle) == 0);
     Require(RejectsHandle(handle));
     LibcRunShutdown_nid_postfix();
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

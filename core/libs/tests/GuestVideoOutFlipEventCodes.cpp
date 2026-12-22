@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 namespace {
 
@@ -24,7 +25,7 @@ void Require(bool value, const char* what) {
 
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     int handle = 0;
     try {
@@ -82,4 +83,8 @@ int main() {
     std::printf("guest VideoOut flip event code tests passed\n");
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

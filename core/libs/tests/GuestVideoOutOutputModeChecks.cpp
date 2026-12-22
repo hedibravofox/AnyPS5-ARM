@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 namespace {
 
@@ -45,7 +46,7 @@ std::array<std::uint8_t, 0x20> ModeRecord(std::uint32_t size) {
 
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     std::array<std::uint8_t, 0x18> info{};
     const auto mode = ModeRecord(0x20);
@@ -100,4 +101,8 @@ int main() {
     std::printf("guest VideoOut output mode check tests passed\n");
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

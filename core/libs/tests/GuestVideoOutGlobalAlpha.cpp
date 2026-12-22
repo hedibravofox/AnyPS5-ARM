@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 namespace {
 
@@ -23,7 +24,7 @@ void Require(bool value, const char* what) {
 
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     int reserved = 0;
     const std::uint32_t control = 1;
@@ -56,4 +57,8 @@ int main() {
     std::printf("guest VideoOut global alpha tests passed\n");
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

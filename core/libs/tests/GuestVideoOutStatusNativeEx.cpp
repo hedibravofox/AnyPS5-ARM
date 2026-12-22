@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 namespace {
 
@@ -33,7 +34,7 @@ void RequireChecks(int handle, bool open) {
 
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     for (const int unknown : {-1, 0, 0x7fffffff}) {
         Require(sceVideoOutGetFlipStatusNative(unknown, nullptr) == InvalidAddress, "GetFlipStatusNative did not refuse a null status before opening any port");
@@ -58,4 +59,8 @@ int main() {
     std::printf("guest VideoOut native flip status and output status ex tests passed\n");
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

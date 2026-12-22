@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <thread>
 #include <vector>
+#include "tests/HostMainThread.hpp"
 
 #undef main
 
@@ -175,7 +176,7 @@ int run() {
 
 }
 
-int main() {
+int runTests(int, char**) {
     try {
         return run();
     } catch (const std::exception& error) {
@@ -184,4 +185,8 @@ int main() {
         catch (const std::exception& shutdown) { std::fprintf(stderr, "shutdown: %s\n", shutdown.what()); }
         return 1;
     }
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

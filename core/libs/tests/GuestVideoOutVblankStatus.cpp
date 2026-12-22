@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 static constexpr int SYSTEM_USER = 255;
 static constexpr int MAIN_BUS = 0;
@@ -16,7 +17,7 @@ static void Require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     int handle = 0;
     try {
@@ -40,4 +41,9 @@ int main() {
     Require(sceVideoOutClose(handle) == 0, "close failed");
     LibcRunShutdown_nid_postfix();
     std::printf("guest VideoOut vblank status tests passed\n");
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

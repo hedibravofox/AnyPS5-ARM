@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 namespace {
 
@@ -83,7 +84,7 @@ void TestClosedHandleBounds(int handle) {
 
 } // namespace
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
 
     TestUnopenedHandleBounds();
@@ -106,4 +107,8 @@ int main() {
     TestClosedHandleBounds(handle);
 
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

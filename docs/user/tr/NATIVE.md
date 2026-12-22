@@ -27,8 +27,6 @@ Amaç Rosetta'nın maliyetinden ve kısıtlarından kurtulmak. DOOM gibi hafif b
 | **DOOM (homebrew)** `PPSA99666` | 🟢 Launcher (60 FPS), tanıtım demosu ve E1M1 35 FPS |
 | Diğerleri | 🔴 Henüz denenmedi. Ticari oyunlar için önce aşağıdaki açık maddeler gerekiyor. |
 
-Rosetta modunda oyun oyun durum [oyun defterinde](../../games/tr/README.md).
-
 ## Gereksinimler
 
 - Apple silicon Mac (M1 veya sonrası), macOS 13 veya üstü

@@ -27,8 +27,6 @@ The point is to drop Rosetta's cost and limits. On a light game like DOOM there 
 | **DOOM (homebrew)** `PPSA99666` | 🟢 Launcher (60 FPS), attract demo and E1M1 at 35 FPS |
 | Everything else | 🔴 Not tried yet. Commercial titles need the open items below first. |
 
-The Rosetta mode's status per game is in the [game notebook](../games/README.md).
-
 ## Requirements
 
 - An Apple silicon Mac (M1 or later), macOS 13 or newer

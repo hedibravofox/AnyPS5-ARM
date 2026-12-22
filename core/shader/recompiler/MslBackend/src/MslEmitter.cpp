@@ -610,6 +610,8 @@ std::string TablePrelude() {
     return text;
 }
 
+constexpr std::uint32_t NoCubeMode = ~0u;
+
 constexpr std::string_view InterpolatePrelude = R"MSL(
 struct aps5_decoded
 {
@@ -1862,6 +1864,14 @@ private:
             return "((" + rhs + " > " + Literal(*lhs) + ") ? " + rhs + " : " + Literal(*lhs) + ")";
         }
         return "aps5_fminmax(" + Arg(instruction, left) + ", " + Arg(instruction, right) + ", " + (maximum ? "true" : "false") + ")";
+    }
+
+    std::string RuntimeImageKindFlag(std::uint32_t resource, std::uint32_t flag) {
+        const auto& bindings = program.Metadata().bindings;
+        const auto slot = bindings.ImageKindSlot(resource);
+        if (!slot.has_value()) throw std::runtime_error("MSL emitter: an image kind is absent from the shader data");
+        const auto word = ShaderDataDword(bindings.ImageKindDword() + *slot / RuntimeAbi::ImageKindsPerDword);
+        return "((" + word + " & " + Hex(flag << (*slot % RuntimeAbi::ImageKindsPerDword * RuntimeAbi::ImageKindBits)) + ") != 0u)";
     }
 
     std::string ShaderDataDword(std::uint32_t dword) {
@@ -3350,9 +3360,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto modes = tabled ? program.Info().runtimeImageModes.at(memory.resource) : ResourceMaterializer::RuntimeImageModes(base);
         if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
+        std::vector<std::uint32_t> cubeModes(modes.size(), NoCubeMode);
         for (std::uint32_t index = 0u; runtimeKind && index < modes.size(); ++index) {
-            if (ResourceMaterializer::FlatImageMode(modes, index) != index) throw MslNotYet("sample of an image with a runtime cube kind");
+            const auto flat = ResourceMaterializer::FlatImageMode(modes, index);
+            if (flat != index) cubeModes[flat] = index;
         }
+        if (tabled && std::ranges::any_of(cubeModes, [](std::uint32_t mode) { return mode != NoCubeMode; })) throw std::runtime_error("MSL emitter: an image table entry has a runtime cube kind");
         Line(Declare(instruction) + " = uint4(0);");
         if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { SampleImageMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return SampleImageMode(instruction, memory, *address, modes.front());
@@ -3360,9 +3373,22 @@ static inline float aps5_quantize(float texel, uint4 words) {
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
+            if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
-            SampleImageMode(instruction, memory, *address, modes[index]);
+            if (cubeModes[index] != NoCubeMode) {
+                Line("if (" + RuntimeImageKindFlag(memory.resource, RuntimeAbi::ImageKindCube) + ") {");
+                ++indent;
+                SampleImageMode(instruction, memory, *address, modes[cubeModes[index]]);
+                --indent;
+                Line("} else {");
+                ++indent;
+                SampleImageMode(instruction, memory, *address, modes[index]);
+                --indent;
+                Line("}");
+            } else {
+                SampleImageMode(instruction, memory, *address, modes[index]);
+            }
             Line("break;");
             --indent;
             Line("}");
@@ -3532,8 +3558,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto kindSlot = bindings.ImageKindSlot(memory.resource);
             std::string unorm16;
             if (kindSlot.has_value()) {
-                const auto word = ShaderDataDword(bindings.ImageKindDword() + *kindSlot / RuntimeAbi::ImageKindsPerDword);
-                unorm16 = "(" + word + " & " + Hex(RuntimeAbi::ImageKindUnorm16Reference << (*kindSlot % RuntimeAbi::ImageKindsPerDword * RuntimeAbi::ImageKindBits)) + ") != 0u";
+                unorm16 = RuntimeImageKindFlag(memory.resource, RuntimeAbi::ImageKindUnorm16Reference);
             } else {
                 const auto id = PipelineSpecialization::CompareReferenceFormatBase + memory.resource;
                 dispatchSpecs.emplace(id, 0u);

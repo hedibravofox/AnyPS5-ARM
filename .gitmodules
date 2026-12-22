@@ -119,3 +119,6 @@
 [submodule "3rdparty/SPIRV-Cross"]
 	path = 3rdparty/SPIRV-Cross
 	url = https://github.com/KhronosGroup/SPIRV-Cross.git
+[submodule "3rdparty/softfloat"]
+	path = 3rdparty/softfloat
+	url = https://github.com/ucb-bar/berkeley-softfloat-3.git

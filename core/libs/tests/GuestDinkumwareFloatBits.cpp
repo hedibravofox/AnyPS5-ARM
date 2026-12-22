@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include "prx/libc/include/X87Math.hpp"
 
 static void Require(bool value) { if (!value) std::abort(); }
 
@@ -12,12 +13,12 @@ static double D(std::uint64_t bits) { return std::bit_cast<double>(bits); }
 
 static float F(std::uint32_t bits) { return std::bit_cast<float>(bits); }
 
-static long double X(std::uint16_t signExponent, std::uint64_t mantissa) {
+static X87LongDouble X(std::uint16_t signExponent, std::uint64_t mantissa) {
     volatile std::uint64_t runtimeMantissa = mantissa;
     volatile std::uint16_t runtimeSignExponent = signExponent;
     const std::uint64_t storedMantissa = runtimeMantissa;
     const std::uint16_t storedSignExponent = runtimeSignExponent;
-    long double value = 0;
+    X87LongDouble value = 0;
     std::memcpy(&value, &storedMantissa, sizeof(storedMantissa));
     std::memcpy(reinterpret_cast<unsigned char*>(&value) + 8, &storedSignExponent, sizeof(storedSignExponent));
     return value;
@@ -27,11 +28,11 @@ static bool SameBits(double left, double right) { return std::bit_cast<std::uint
 
 static bool SameBits(float left, float right) { return std::bit_cast<std::uint32_t>(left) == std::bit_cast<std::uint32_t>(right); }
 
-static bool SameBits(long double left, long double right) { return std::memcmp(&left, &right, 10) == 0; }
+static bool SameBits(X87LongDouble left, X87LongDouble right) { return std::memcmp(&left, &right, 10) == 0; }
 
 static const double kPoly[] = {0.1, 0.7, 1.3, -2.9};
 static const float kFPoly[] = {0.1f, 0.7f, 1.3f, -2.9f};
-static const long double kLPoly[] = {0.1L, 0.7L, 1.3L, -2.9L};
+static const X87LongDouble kLPoly[] = {0.1_x87, 0.7_x87, 1.3_x87, -2.9_x87};
 
 template <typename T>
 static void CheckInt(short (APS5_VABI* function)(T*, short), T input, short scale, short code, T expected) {
@@ -180,15 +181,15 @@ int main() {
     CheckNorm(_LDnorm_nid_postfix, X(0x1234, 0x0000000100000000ull), -31, X(0x1234, 0x8000000000000000ull));
     Require(_Fpcomp_nid_postfix(1.0, 2.0) == 1 && _Fpcomp_nid_postfix(2.0, 1.0) == 4 && _Fpcomp_nid_postfix(1.0, 1.0) == 2 && _Fpcomp_nid_postfix(NAN, 1.0) == 0);
     Require(_FFpcomp_nid_postfix(-1.0f, 2.0f) == 1 && _FFpcomp_nid_postfix(1.0f, NAN) == 0);
-    Require(_LFpcomp_nid_postfix(X(0x4000, 0x4000000000000000ull), 1.0L) == 2 && _LFpcomp_nid_postfix(X(0x7fff, 0x0000000000000000ull), 1.0L) == 2 && _LFpcomp_nid_postfix(X(0x7fff, 0x4000000000000000ull), 1.0L) == 0 && _LFpcomp_nid_postfix(3.0L, 1.0L) == 4);
-    Require(_LFpcomp_nid_postfix(X(0x4000, 0x4000000000000000ull), 3.0L) == 2 && _LFpcomp_nid_postfix(3.0L, X(0x4000, 0x4000000000000000ull)) == 2);
-    Require(_LFpcomp_nid_postfix(X(0x4001, 0x6000000000000000ull), 1.0L) == 2 && _LFpcomp_nid_postfix(1.0L, X(0x4001, 0x6000000000000000ull)) == 2);
+    Require(_LFpcomp_nid_postfix(X(0x4000, 0x4000000000000000ull), 1.0_x87) == 2 && _LFpcomp_nid_postfix(X(0x7fff, 0x0000000000000000ull), 1.0_x87) == 2 && _LFpcomp_nid_postfix(X(0x7fff, 0x4000000000000000ull), 1.0_x87) == 0 && _LFpcomp_nid_postfix(3.0_x87, 1.0_x87) == 4);
+    Require(_LFpcomp_nid_postfix(X(0x4000, 0x4000000000000000ull), 3.0_x87) == 2 && _LFpcomp_nid_postfix(3.0_x87, X(0x4000, 0x4000000000000000ull)) == 2);
+    Require(_LFpcomp_nid_postfix(X(0x4001, 0x6000000000000000ull), 1.0_x87) == 2 && _LFpcomp_nid_postfix(1.0_x87, X(0x4001, 0x6000000000000000ull)) == 2);
     Require(_LFpcomp_nid_postfix(X(0x4000, 0x4000000000000000ull), X(0x4001, 0x6000000000000000ull)) == 2 && _LFpcomp_nid_postfix(X(0x4001, 0x6000000000000000ull), X(0x4000, 0x4000000000000000ull)) == 2);
-    Require(_LFpcomp_nid_postfix(X(0xc000, 0x4000000000000000ull), 3.0L) == 2 && _LFpcomp_nid_postfix(X(0x4000, 0x0000000000000000ull), 1.0L) == 2 && _LFpcomp_nid_postfix(X(0x0000, 0x8000000000000000ull), 1.0L) == 1);
+    Require(_LFpcomp_nid_postfix(X(0xc000, 0x4000000000000000ull), 3.0_x87) == 2 && _LFpcomp_nid_postfix(X(0x4000, 0x0000000000000000ull), 1.0_x87) == 2 && _LFpcomp_nid_postfix(X(0x0000, 0x8000000000000000ull), 1.0_x87) == 1);
     Require(SameBits(_Poly_nid_postfix(0.3, kPoly, 3), D(0xc0038ded288ce703ull)) && SameBits(_Poly_nid_postfix(0.3, kPoly, 0), 0.1) && SameBits(_Poly_nid_postfix(0.3, kPoly, -1), 0.1));
     Require(SameBits(_FPoly_nid_postfix(0.3f, kFPoly, 3), F(0xc01c6f6au)));
-    Require(SameBits(_LPoly_nid_postfix(0.3L, kLPoly, 3), X(0xc000, 0x9c6f694467381d7eull)));
-    long double zero = X(0x1234, 0);
+    Require(SameBits(_LPoly_nid_postfix(0.3_x87, kLPoly, 3), X(0xc000, 0x9c6f694467381d7eull)));
+    X87LongDouble zero = X(0x1234, 0);
     bool threw = false;
     try {
         _LDnorm_nid_postfix(reinterpret_cast<std::uint16_t*>(&zero));

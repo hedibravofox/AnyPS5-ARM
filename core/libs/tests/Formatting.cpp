@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <source_location>
+#include "prx/libc/include/X87Math.hpp"
 
 #if defined(__clang__)
 #define __builtin_sysv_va_list va_list
@@ -427,7 +428,7 @@ static bool CheckWidePrecision() {
     Require(FormatList(output, sizeof(output), "%%ls:%2$d:%1$d", 3, 7) == 7 && std::strcmp(output, "%ls:7:3") == 0);
     Require(FormatList(output, sizeof(output), "%ls[%f][%+f][% F][%5.1e]", u"", -NAN, -NAN, NAN, -NAN) == 25
         && std::strcmp(output, "[-nan][-nan][ NAN][ -nan]") == 0);
-    Require(FormatList(output, sizeof(output), "%ls[%-6g][%06a][%LG][%+f]", u"", NAN, -NAN, -static_cast<long double>(NAN), -INFINITY) == 28
+    Require(FormatList(output, sizeof(output), "%ls[%-6g][%06a][%LG][%+f]", u"", NAN, -NAN, -static_cast<X87LongDouble>(NAN), -INFINITY) == 28
         && std::strcmp(output, "[nan   ][  -nan][-NAN][-inf]") == 0);
     Require(FormatList(output, sizeof(output), "%ls[%+f][%8.3f|]", u"", NAN, -NAN) == 17 && std::strcmp(output, "[+nan][    -nan|]") == 0);
     for (std::size_t capacity = 0; capacity <= 6; ++capacity) {
@@ -621,7 +622,7 @@ static void CheckScanInputFailureErrno() {
         }
         float floating = 0.0f;
         *__error_nid_postfix() = 97;
-        Require(scan("1e99999", "%f", &floating) == 1 && std::isinf(floating) && *__error_nid_postfix() == 34);
+        Require(scan("1e99999", "%f", &floating) == 1 && X87Math::isinf(floating) && *__error_nid_postfix() == 34);
     }
     *__error_nid_postfix() = previousError;
 }
@@ -694,13 +695,13 @@ __attribute__((noinline)) static void APS5_VABI RunChecks() {
         snprintf_nid_postfix(buffer, sizeof(buffer), "%s:%*.*f:%d", "test", -8, 2, 1.25, 7);
 
         Require(std::strcmp(buffer, "test:1.25    :7") == 0);
-        FormatList(buffer, sizeof(buffer), "%d %d %d %d %d %d %d %.3Lf %.1f", 1, 2, 3, 4, 5, 6, 7, 1.125L, 2.5);
+        FormatList(buffer, sizeof(buffer), "%d %d %d %d %d %d %d %.3Lf %.1f", 1, 2, 3, 4, 5, 6, 7, 1.125_x87, 2.5);
         Require(std::strcmp(buffer, "1 2 3 4 5 6 7 1.125 2.5") == 0);
     }
     snprintf_nid_postfix(buffer, sizeof(buffer), "%.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f", 1., 2., 3., 4., 5., 6., 7., 8., 9., 10.);
 
     Require(std::strcmp(buffer, "1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0") == 0);
-    snprintf_nid_postfix(buffer, sizeof(buffer), "%.3Lf %d %.1f", 1.125L, 7, 2.5);
+    snprintf_nid_postfix(buffer, sizeof(buffer), "%.3Lf %d %.1f", 1.125_x87, 7, 2.5);
 
     Require(std::strcmp(buffer, "1.125 7 2.5") == 0);
     Require(snprintf_nid_postfix(buffer, sizeof(buffer), "%'d|%'u|%'.2f|%'-8ld|%'+05d|%'g") == 31);
@@ -709,7 +710,7 @@ __attribute__((noinline)) static void APS5_VABI RunChecks() {
     Require(FormatList(buffer, sizeof(buffer), "%'d %ls|%d", u"x", 7) == 7 && std::strcmp(buffer, "%'d x|7") == 0);
     Require(FormatList(buffer, sizeof(buffer), "[%5k][%-4y][% +#0-7k][%.2k][%*k]", 11) == 39 && std::strcmp(buffer, "[   %k][%y  ][%k     ][%k][         %k]") == 0);
     Require(sprintf_nid_postfix(buffer, "%2$s %1$d %2$s", 7, "x") == 5 && std::strcmp(buffer, "x 7 x") == 0);
-    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "%3$.1Lf|%2$.2f|%1$hhd|%4$s", 257, 2.5, 1.5L, "end") == 14);
+    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "%3$.1Lf|%2$.2f|%1$hhd|%4$s", 257, 2.5, 1.5_x87, "end") == 14);
     Require(std::strcmp(buffer, "1.5|2.50|1|end") == 0);
     Require(sprintf_nid_postfix(buffer, "%9$d%8$d%7$d%6$d%5$d%4$d%3$d%2$d%1$d", 1, 2, 3, 4, 5, 6, 7, 8, 9) == 9 && std::strcmp(buffer, "987654321") == 0);
     Require(FormatList(buffer, sizeof(buffer), "%11$d %10$g %9$g %8$g %7$g %6$g %5$g %4$g %3$g %2$g %1$g", 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11) == 23 &&
@@ -1162,14 +1163,14 @@ static void CheckDecimalFloat() {
     RequireFloat("[%.0f]", -0.0, "[-0]");
     RequireFloat("[%-12.3E]", -1.25e-5, "[-1.250E-05  ]");
     char buffer[64];
-    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "[%.40Le]", 1.0L / 3) == 48 && std::strcmp(buffer, "[3.3333333333333333334000000000000000000000e-01]") == 0);
-    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "[%.2Lf]", 0.125L) == 6 && std::strcmp(buffer, "[0.13]") == 0);
-    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "[%.30Le]", 0x1p-16445L) == 40 && std::strcmp(buffer, "[3.645199531882474602528000000000e-4951]") == 0);
+    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "[%.40Le]", 1.0_x87 / 3) == 48 && std::strcmp(buffer, "[3.3333333333333333334000000000000000000000e-01]") == 0);
+    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "[%.2Lf]", 0.125_x87) == 6 && std::strcmp(buffer, "[0.13]") == 0);
+    Require(snprintf_nid_postfix(buffer, sizeof(buffer), "[%.30Le]", 0x1p-16445_x87) == 40 && std::strcmp(buffer, "[3.645199531882474602528000000000e-4951]") == 0);
     for (const char* format : {"%.2147483647e", "%+.2147483647E", "%.2147483647f", "% .2147483646F", "%#.2147483647g",
             "%.2147483643e", "x%.2147483645f", "x%-2147483647e", "%.2147483647Le"}) {
         bool rejected = false;
         try {
-            if (std::strstr(format, "L")) snprintf_nid_postfix(buffer, sizeof(buffer), format, 1.5L);
+            if (std::strstr(format, "L")) snprintf_nid_postfix(buffer, sizeof(buffer), format, 1.5_x87);
             else snprintf_nid_postfix(buffer, sizeof(buffer), format, 1.5);
         } catch (const std::overflow_error&) {
             rejected = true;
@@ -1181,14 +1182,14 @@ static void CheckDecimalFloat() {
 static void CheckLongDoubleHexFloat() {
     constexpr struct {
         const char* format;
-        long double value;
+        X87LongDouble value;
         const char* expected;
     } cases[] = {
-        {"[%La]", 0.1L, "[0x1.999999999999999ap-4]"}, {"[%LA]", 1.0L, "[0X1P+0]"}, {"[%.3La]", 0.1L, "[0x1.99ap-4]"},
-        {"[%.0La]", 1.5L, "[0x2p+0]"}, {"[%#.0La]", 0.1L, "[0x2.p-4]"}, {"[%La]", 0.0L, "[0x0p+0]"}, {"[%La]", -0.0L, "[-0x0p+0]"},
-        {"[%La]", 0x1p-16445L, "[0x1p-16445]"}, {"[%La]", 0x1.fffffffffffffffep16383L, "[0x1.fffffffffffffffep+16383]"},
-        {"[%.15La]", 0x1.fffffffffffffffep0L, "[0x2.000000000000000p+0]"}, {"[%-+12.2La]", -2.0L, "[-0x1.00p+1  ]"},
-        {"[%010La]", 1.5L, "[0x001.8p+0]"}, {"[%.20La]", 0.1L, "[0x1.999999999999999a0000p-4]"},
+        {"[%La]", 0.1_x87, "[0x1.999999999999999ap-4]"}, {"[%LA]", 1.0_x87, "[0X1P+0]"}, {"[%.3La]", 0.1_x87, "[0x1.99ap-4]"},
+        {"[%.0La]", 1.5_x87, "[0x2p+0]"}, {"[%#.0La]", 0.1_x87, "[0x2.p-4]"}, {"[%La]", 0.0_x87, "[0x0p+0]"}, {"[%La]", -0.0_x87, "[-0x0p+0]"},
+        {"[%La]", 0x1p-16445_x87, "[0x1p-16445]"}, {"[%La]", 0x1.fffffffffffffffep16383_x87, "[0x1.fffffffffffffffep+16383]"},
+        {"[%.15La]", 0x1.fffffffffffffffep0_x87, "[0x2.000000000000000p+0]"}, {"[%-+12.2La]", -2.0_x87, "[-0x1.00p+1  ]"},
+        {"[%010La]", 1.5_x87, "[0x001.8p+0]"}, {"[%.20La]", 0.1_x87, "[0x1.999999999999999a0000p-4]"},
     };
     for (const auto& item : cases) {
         char buffer[64];

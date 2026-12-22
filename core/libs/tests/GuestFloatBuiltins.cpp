@@ -9,6 +9,7 @@
 #include <limits>
 #include <source_location>
 #include "prx/libc/include/GuestCpu.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 static void Require(bool value, std::source_location location = std::source_location::current()) {
     if (value) return;
@@ -30,11 +31,8 @@ static __complex__ double TestComplex(double real, double imaginary) {
     return value;
 }
 
-static __complex__ long double TestComplex(long double real, long double imaginary) {
-    __complex__ long double value{};
-    __real__ value = real;
-    __imag__ value = imaginary;
-    return value;
+static X87Complex TestComplex(X87LongDouble real, X87LongDouble imaginary) {
+    return X87MakeComplex(real, imaginary);
 }
 
 static std::uint64_t Bits(double value) { return std::bit_cast<std::uint64_t>(value); }
@@ -102,8 +100,8 @@ static void CheckSingleComparisonsAndAddition() {
 static void CheckFloatConversions() {
     Require(Bits(__extendsfdf2_nid_postfix(Float(0x7f800001u))) == 0x7ff0000000000001ull);
     Require(Bits(__extendsfdf2_nid_postfix(Float(0xffc00001u))) == 0xfff8000000000001ull);
-    Require(__extendsfdf2_nid_postfix(Float(1u)) == std::ldexp(1., -149));
-    Require(__extendsfdf2_nid_postfix(Float(0x80400000u)) == -std::ldexp(1., -127));
+    Require(__extendsfdf2_nid_postfix(Float(1u)) == X87Math::ldexp(1., -149));
+    Require(__extendsfdf2_nid_postfix(Float(0x80400000u)) == -X87Math::ldexp(1., -127));
     Require(__extendsfdf2_nid_postfix(1.5f) == 1.5 && __extendsfdf2_nid_postfix(-INFINITY) == -INFINITY);
     Require(Bits(__truncdfsf2_nid_postfix(Double(0x7ff0000020000001ull))) == 0x7fc00001u);
     Require(Bits(__truncdfsf2_nid_postfix(Double(0xfff4000000123456ull))) == 0xffd23456u);
@@ -130,18 +128,18 @@ static void CheckFloatToInteger() {
     Require(__fixunssfsi_nid_postfix(0x1p32f) == 0 && __fixunssfsi_nid_postfix(0x1p55f) == 1u << 23 && __fixunssfdi_nid_postfix(0x1p63f) == 1ull << 63);
     Require(__fixunsdfdi_nid_postfix(18446744073709549568.) == 18446744073709549568ull);
     Require(__fixunssfti_nid_postfix(0x1p127f) == Make(1ull << 63, 0) && __fixunsdfti_nid_postfix(-2.) == 0);
-    Require(__fixxfdi_nid_postfix(-5.5L) == -5 && __fixxfdi_nid_postfix(0x1p63L) == INT64_MIN);
-    Require(__fixunsxfdi_nid_postfix(0x1p64L) == 1 && __fixunsxfdi_nid_postfix(18446744073709551615.L) == ~0ull);
-    Require(__fixxfti_nid_postfix(-0x1p70L) == -static_cast<Int128>(Make(1ull << 6, 0)));
-    Require(__fixunsxfti_nid_postfix(0x1.8p100L) == Make(3ull << 35, 0) && __fixunsxfti_nid_postfix(-1.L) == 0);
-    Require(__fixunsxfsi_nid_postfix(3e9L) == 3000000000u && __fixunsxfsi_nid_postfix(0x1p32L) == 1);
+    Require(__fixxfdi_nid_postfix(-5.5_x87) == -5 && __fixxfdi_nid_postfix(0x1p63_x87) == INT64_MIN);
+    Require(__fixunsxfdi_nid_postfix(0x1p64_x87) == 1 && __fixunsxfdi_nid_postfix(18446744073709551615._x87) == ~0ull);
+    Require(__fixxfti_nid_postfix(-0x1p70_x87) == -static_cast<Int128>(Make(1ull << 6, 0)));
+    Require(__fixunsxfti_nid_postfix(0x1.8p100_x87) == Make(3ull << 35, 0) && __fixunsxfti_nid_postfix(-1._x87) == 0);
+    Require(__fixunsxfsi_nid_postfix(3e9_x87) == 3000000000u && __fixunsxfsi_nid_postfix(0x1p32_x87) == 1);
 }
 
 static void CheckIntegerToFloat() {
     Require(__floatsidf_nid_postfix(INT32_MIN) == -0x1p31 && __floatunsidf_nid_postfix(0xffffffffu) == 4294967295.);
     Require(__floatdidf_nid_postfix(-3) == -3. && __floatdisf_nid_postfix(1ll << 40) == 0x1p40f);
     Require(__floatundidf_nid_postfix(~0ull) == 0x1p64 && __floatundisf_nid_postfix(~0ull) == 0x1p64f);
-    Require(__floatdixf_nid_postfix(INT64_MIN) == -0x1p63L && __floatundixf_nid_postfix(~0ull) == 18446744073709551615.L);
+    Require(__floatdixf_nid_postfix(INT64_MIN) == -0x1p63_x87 && __floatundixf_nid_postfix(~0ull) == 18446744073709551615._x87);
     const unsigned saved = GuestCpu::Mxcsr();
     GuestCpu::SetMxcsr(GuestMxcsr);
     const float tie = __floatsisf_nid_postfix(16777217);
@@ -165,11 +163,11 @@ static void CheckIntegerToFloat() {
     Require(__floattisf_nid_postfix(-static_cast<Int128>(Make(1ull << 40, 0))) == -0x1p104f);
     Require(__floatuntisf_nid_postfix(Make(~0ull, ~0ull)) == INFINITY);
     Require(__floatuntidf_nid_postfix(Make(~0ull, ~0ull)) == 0x1p128);
-    Require(__floatuntidf_nid_postfix(0) == 0. && !std::signbit(__floattidf_nid_postfix(0)));
-    Require(__floattixf_nid_postfix(-static_cast<Int128>(Make(1, 1))) == -0x1p64L);
-    Require(__floattixf_nid_postfix(-static_cast<Int128>(Make(1, 3))) == -(0x1p64L + 4));
-    Require(__floatuntixf_nid_postfix(Make(~0ull, ~0ull)) == 0x1p128L);
-    Require(__floatuntixf_nid_postfix(Make(0, ~0ull)) == 18446744073709551615.L);
+    Require(__floatuntidf_nid_postfix(0) == 0. && !X87Math::signbit(__floattidf_nid_postfix(0)));
+    Require(__floattixf_nid_postfix(-static_cast<Int128>(Make(1, 1))) == -0x1p64_x87);
+    Require(__floattixf_nid_postfix(-static_cast<Int128>(Make(1, 3))) == -(0x1p64_x87 + 4));
+    Require(__floatuntixf_nid_postfix(Make(~0ull, ~0ull)) == 0x1p128_x87);
+    Require(__floatuntixf_nid_postfix(Make(0, ~0ull)) == 18446744073709551615._x87);
 }
 
 static void CheckComplex() {
@@ -177,22 +175,22 @@ static void CheckComplex() {
     Require(__real__ product == -5.f && __imag__ product == 10.f);
     const __complex__ double infinite = __muldc3_nid_postfix(INFINITY, NAN, 1., 0.);
     Require(__real__ infinite == INFINITY);
-    const __complex__ long double extended = __mulxc3_nid_postfix(1.L, 1.L, 1.L, -1.L);
-    Require(__real__ extended == 2.L && __imag__ extended == 0.L);
+    const X87Complex extended = __mulxc3_nid_postfix(1._x87, 1._x87, 1._x87, -1._x87);
+    Require(X87Real(extended) == 2._x87 && X87Imag(extended) == 0._x87);
     const __complex__ double quotient = __divdc3_nid_postfix(6., 8., 3., 4.);
     Require(__real__ quotient == 2. && __imag__ quotient == 0.);
     const __complex__ float single = __divsc3_nid_postfix(1.f, 0.f, 0.f, 1.f);
     Require(__real__ single == 0.f && __imag__ single == -1.f);
     const __complex__ double byZero = __divdc3_nid_postfix(1., 0., 0., 0.);
     Require(__real__ byZero == INFINITY);
-    const __complex__ long double large = __divxc3_nid_postfix(1e4000L, 1e4000L, 1e4000L, 1e4000L);
-    Require(__real__ large == 1.L && __imag__ large == 0.L);
+    const X87Complex large = __divxc3_nid_postfix(1e4000_x87, 1e4000_x87, 1e4000_x87, 1e4000_x87);
+    Require(X87Real(large) == 1._x87 && X87Imag(large) == 0._x87);
     const __complex__ double byInfinity = __divdc3_nid_postfix(1., 1., INFINITY, INFINITY);
     Require(__real__ byInfinity == 0. && __imag__ byInfinity == 0.);
 
     static_assert(sizeof(__complex__ float) == 8);
     static_assert(sizeof(__complex__ double) == 16);
-    static_assert(sizeof(__complex__ long double) == 2 * sizeof(long double));
+    static_assert(sizeof(X87Complex) == 2 * sizeof(X87LongDouble));
 
     const __complex__ double z = TestComplex(3., 4.);
     Require(creal_nid_postfix(z) == 3. && cimag_nid_postfix(z) == 4.);
@@ -203,19 +201,19 @@ static void CheckComplex() {
     const __complex__ double cj = conj_nid_postfix(z);
     Require(__real__ cj == 3. && __imag__ cj == -4.);
     const __complex__ double cjZero = conj_nid_postfix(TestComplex(0.0, 0.0));
-    Require(__real__ cjZero == 0.0 && !std::signbit(__real__ cjZero) && __imag__ cjZero == 0.0 && std::signbit(__imag__ cjZero));
+    Require(__real__ cjZero == 0.0 && !X87Math::signbit(__real__ cjZero) && __imag__ cjZero == 0.0 && X87Math::signbit(__imag__ cjZero));
     const __complex__ double pj = cproj_nid_postfix(TestComplex(std::numeric_limits<double>::infinity(), 2.));
-    Require(std::isinf(__real__ pj) && __imag__ pj == 0.);
+    Require(X87Math::isinf(__real__ pj) && __imag__ pj == 0.);
     const __complex__ double pjn = cproj_nid_postfix(TestComplex(1., -std::numeric_limits<double>::infinity()));
-    Require(std::isinf(__real__ pjn) && std::signbit(__imag__ pjn));
+    Require(X87Math::isinf(__real__ pjn) && X87Math::signbit(__imag__ pjn));
     const __complex__ double pjNeg = cproj_nid_postfix(TestComplex(-std::numeric_limits<double>::infinity(), -0.0));
-    Require(std::isinf(__real__ pjNeg) && __real__ pjNeg > 0.0 && __imag__ pjNeg == 0.0 && std::signbit(__imag__ pjNeg));
+    Require(X87Math::isinf(__real__ pjNeg) && __real__ pjNeg > 0.0 && __imag__ pjNeg == 0.0 && X87Math::signbit(__imag__ pjNeg));
     const __complex__ double pjNanInf = cproj_nid_postfix(TestComplex(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()));
-    Require(std::isinf(__real__ pjNanInf) && __real__ pjNanInf > 0.0 && __imag__ pjNanInf == 0.0 && !std::signbit(__imag__ pjNanInf));
+    Require(X87Math::isinf(__real__ pjNanInf) && __real__ pjNanInf > 0.0 && __imag__ pjNanInf == 0.0 && !X87Math::signbit(__imag__ pjNanInf));
     const __complex__ double pnorm = cproj_nid_postfix(z);
     Require(__real__ pnorm == 3. && __imag__ pnorm == 4.);
-    Require(std::isinf(cabs_nid_postfix(TestComplex(std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()))));
-    Require(std::isinf(cabs_nid_postfix(TestComplex(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()))));
+    Require(X87Math::isinf(cabs_nid_postfix(TestComplex(std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()))));
+    Require(X87Math::isinf(cabs_nid_postfix(TestComplex(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()))));
 
     const __complex__ float zf = TestComplex(3.f, -4.f);
     Require(crealf_nid_postfix(zf) == 3.f && cimagf_nid_postfix(zf) == -4.f);
@@ -226,24 +224,24 @@ static void CheckComplex() {
     const __complex__ float cjf = conjf_nid_postfix(zf);
     Require(__real__ cjf == 3.f && __imag__ cjf == 4.f);
     const __complex__ float pjf = cprojf_nid_postfix(TestComplex(std::numeric_limits<float>::infinity(), -1.f));
-    Require(std::isinf(__real__ pjf) && std::signbit(__imag__ pjf));
+    Require(X87Math::isinf(__real__ pjf) && X87Math::signbit(__imag__ pjf));
     Require(__imag__ pjf == 0.f);
     const __complex__ float pfnorm = cprojf_nid_postfix(zf);
     Require(__real__ pfnorm == 3.f && __imag__ pfnorm == -4.f);
 
-    const __complex__ long double zl = TestComplex(5.L, 12.L);
-    Require(creall_nid_postfix(zl) == 5.L && cimagl_nid_postfix(zl) == 12.L);
-    Require(cabsl_nid_postfix(zl) == 13.L);
-    Require(cabsl_nid_postfix(TestComplex(3e3000L, 4e3000L)) == 5e3000L);
-    Require(cargl_nid_postfix(TestComplex(-1.L, 0.L)) == 3.14159265358979323846264338327950288L);
-    const __complex__ long double cjl = conjl_nid_postfix(zl);
-    Require(__real__ cjl == 5.L && __imag__ cjl == -12.L);
-    const __complex__ long double pjl = cprojl_nid_postfix(TestComplex(-std::numeric_limits<long double>::infinity(), 1.L));
-    Require(std::isinf(__real__ pjl) && __real__ pjl > 0.L && __imag__ pjl == 0.L);
-    const __complex__ long double pjl2 = cprojl_nid_postfix(TestComplex(1.L, -std::numeric_limits<long double>::infinity()));
-    Require(std::isinf(__real__ pjl2) && __real__ pjl2 > 0.L && __imag__ pjl2 == 0.L && std::signbit(__imag__ pjl2));
-    const __complex__ long double plnorm = cprojl_nid_postfix(zl);
-    Require(__real__ plnorm == 5.L && __imag__ plnorm == 12.L);
+    const X87Complex zl = TestComplex(5._x87, 12._x87);
+    Require(creall_nid_postfix(zl) == 5._x87 && cimagl_nid_postfix(zl) == 12._x87);
+    Require(cabsl_nid_postfix(zl) == 13._x87);
+    Require(cabsl_nid_postfix(TestComplex(3e3000_x87, 4e3000_x87)) == 5e3000_x87);
+    Require(cargl_nid_postfix(TestComplex(-1._x87, 0._x87)) == 3.14159265358979323846264338327950288_x87);
+    const X87Complex cjl = conjl_nid_postfix(zl);
+    Require(X87Real(cjl) == 5._x87 && X87Imag(cjl) == -12._x87);
+    const X87Complex pjl = cprojl_nid_postfix(TestComplex(-std::numeric_limits<X87LongDouble>::infinity(), 1._x87));
+    Require(X87Math::isinf(X87Real(pjl)) && X87Real(pjl) > 0._x87 && X87Imag(pjl) == 0._x87);
+    const X87Complex pjl2 = cprojl_nid_postfix(TestComplex(1._x87, -std::numeric_limits<X87LongDouble>::infinity()));
+    Require(X87Math::isinf(X87Real(pjl2)) && X87Real(pjl2) > 0._x87 && X87Imag(pjl2) == 0._x87 && X87Math::signbit(X87Imag(pjl2)));
+    const X87Complex plnorm = cprojl_nid_postfix(zl);
+    Require(X87Real(plnorm) == 5._x87 && X87Imag(plnorm) == 12._x87);
 }
 
 int main() {
@@ -254,13 +252,13 @@ int main() {
     CheckFloatToInteger();
     CheckIntegerToFloat();
     CheckComplex();
-    Require(__powixf2_nid_postfix(2.L, 10) == 1024.L && __powixf2_nid_postfix(2.L, -2) == .25L);
-    Require(__powixf2_nid_postfix(-3.L, 3) == -27.L && __powixf2_nid_postfix(5.L, 0) == 1.L);
-    long double signaling;
+    Require(__powixf2_nid_postfix(2._x87, 10) == 1024._x87 && __powixf2_nid_postfix(2._x87, -2) == .25_x87);
+    Require(__powixf2_nid_postfix(-3._x87, 3) == -27._x87 && __powixf2_nid_postfix(5._x87, 0) == 1._x87);
+    X87LongDouble signaling;
     const unsigned char signalingBytes[10] = {1, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x7f};
     std::memset(&signaling, 0, sizeof(signaling));
     std::memcpy(&signaling, signalingBytes, sizeof(signalingBytes));
-    const long double same = __powixf2_nid_postfix(signaling, 1);
+    const X87LongDouble same = __powixf2_nid_postfix(signaling, 1);
     Require(std::memcmp(&same, signalingBytes, sizeof(signalingBytes)) == 0);
     return 0;
 }

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -31,14 +32,14 @@ struct ExtendedCase {
     std::uint16_t expectedExponent;
 };
 
-long double Extended(std::uint64_t mantissa, std::uint16_t exponent) {
-    long double value = 0;
+X87LongDouble Extended(std::uint64_t mantissa, std::uint16_t exponent) {
+    X87LongDouble value = 0;
     std::memcpy(&value, &mantissa, sizeof(mantissa));
     std::memcpy(reinterpret_cast<unsigned char*>(&value) + sizeof(mantissa), &exponent, sizeof(exponent));
     return value;
 }
 
-bool SameExtended(long double value, std::uint64_t mantissa, std::uint16_t exponent) {
+bool SameExtended(X87LongDouble value, std::uint64_t mantissa, std::uint16_t exponent) {
     std::uint64_t actualMantissa = 0;
     std::uint16_t actualExponent = 0;
     std::memcpy(&actualMantissa, &value, sizeof(actualMantissa));
@@ -105,12 +106,12 @@ auto AtMxcsrRounding(std::uint32_t rounding, Call call) {
 }
 
 template <typename Call>
-long double AtX87Control(std::uint16_t precision, std::uint16_t rounding, Call call) {
+X87LongDouble AtX87Control(std::uint16_t precision, std::uint16_t rounding, Call call) {
     std::uint16_t saved = 0;
     asm volatile("fnstcw %0" : "=m"(saved));
     const std::uint16_t control = static_cast<std::uint16_t>((saved & ~0x0f00) | precision | (rounding << 10));
     asm volatile("fldcw %0" : : "m"(control));
-    const long double result = call();
+    const X87LongDouble result = call();
     asm volatile("fldcw %0" : : "m"(saved));
     return result;
 }
@@ -150,8 +151,8 @@ void TestRoundingAndPrecision() {
         Require(std::bit_cast<std::uint32_t>(result) == mode.item.expected, "_FLogpoly result bits in a directed rounding mode");
     }
     for (const auto& mode : ExtendedModes) {
-        const long double input = Extended(mode.item.inputMantissa, mode.item.inputExponent);
-        const long double result = AtX87Control(mode.precision, mode.rounding, [&] { return _LLogpoly_nid_postfix(input); });
+        const X87LongDouble input = Extended(mode.item.inputMantissa, mode.item.inputExponent);
+        const X87LongDouble result = AtX87Control(mode.precision, mode.rounding, [&] { return _LLogpoly_nid_postfix(input); });
         Require(SameExtended(result, mode.item.expectedMantissa, mode.item.expectedExponent), "_LLogpoly result bits under an x87 control word");
     }
 }

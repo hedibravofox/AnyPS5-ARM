@@ -11,6 +11,7 @@
 #include "SpirvBackend/SpirvMemory/SpirvDescriptors.hpp"
 #include "SpirvBackend/SpirvBufferFormat.hpp"
 #include "SpirvBackend/SrgbToLinear.hpp"
+#include "SpirvBackend/SpirvEmitterState.hpp"
 #include <cmath>
 #include "Optimization/ResourceMaterializer.hpp"
 #include "RdnaDecoder/RdnaImageOpDecoder.hpp"
@@ -712,6 +713,7 @@ public:
         if (dma) {
             result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
+        if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
         for (const auto& declaration : declarations) {
             result.source += "    ";
             result.source += declaration;
@@ -755,6 +757,9 @@ private:
     std::map<std::uint32_t, std::uint32_t> dispatchSpecs;
     std::map<std::uint32_t, std::string> imageKinds;
     bool storesImages = false;
+    std::uint32_t ldsDwords = 0;
+    std::uint32_t sampleModes = 0;
+    std::uint32_t mirrorCount = 0;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
     bool usesPush = false;
     bool usesSet = false;
@@ -1934,6 +1939,403 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "uint4(" + packed + ", 0u, 0u, 0u)";
     }
 
+    std::string Sampler(std::uint32_t sampler, bool point) {
+        const auto kind = DescriptorBindingKind::Samplers;
+        const auto& descriptors = program.Metadata().bindings.descriptors;
+        const auto group = std::find_if(descriptors.begin(), descriptors.end(), [&](const auto& descriptor) { return descriptor.kind == kind; });
+        if (group == descriptors.end()) throw std::runtime_error("MSL emitter: the sampler descriptor group was not allocated");
+        const auto found = std::find(group->resources.begin(), group->resources.end(), sampler);
+        if (found == group->resources.end()) throw std::runtime_error("MSL emitter: a sampler is absent from its descriptor group");
+        const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + (point ? 1u : 0u);
+        const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
+        dispatchSpecs.emplace(index, element);
+        const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
+        imageKinds[static_cast<std::uint32_t>(kind)] = "sampler";
+        return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
+    }
+
+    static ImageSampleLayout SampleLayout(const MemoryInfo& memory) {
+        ImageSampleLayout layout;
+        std::uint32_t cursor = 0;
+        const auto& info = RdnaImageDimensionInfoFor(memory.imageDimension);
+        const auto has = [&](std::uint32_t flag) { return (memory.imageSampleFlags & flag) != 0u; };
+        if (has(RdnaImageSampleFlagOffset)) layout.offset = cursor++;
+        if (has(RdnaImageSampleFlagBias)) layout.bias = cursor++;
+        if (has(RdnaImageSampleFlagCompare)) layout.dref = cursor++;
+        if (has(RdnaImageSampleFlagDerivative)) {
+            layout.gradX = cursor;
+            cursor += info.spatialComponents;
+            layout.gradY = cursor;
+            cursor += info.spatialComponents;
+        }
+        layout.coord = cursor;
+        cursor += info.coordinateComponents;
+        if (has(RdnaImageSampleFlagLod)) layout.lod = cursor++;
+        if (has(RdnaImageSampleFlagLodClamp)) layout.clamp = cursor++;
+        return layout;
+    }
+
+    std::string ImageAddressF32(const IrValue& address, const MemoryInfo& memory, std::uint32_t component) const {
+        if (GetRdnaImageAddressComponentLayout(memory.imageSampleFlags, component).bitWidth == 16u) throw MslNotYet("16-bit image address");
+        return "as_type<float>(" + ImageAddressComponent(address, memory, component) + ")";
+    }
+
+    std::string SampleCoord(const IrValue& address, const MemoryInfo& memory, std::uint32_t first, std::uint32_t components, std::uint32_t encoded, const ImageResource* cube = nullptr, const std::string& texture = {}) const {
+        const auto present = std::min(encoded, components);
+        const bool cubeFace = cube != nullptr && memory.imageDimension == RdnaImageDimension::Dim2D;
+        if (first == NoImageComponent || (encoded < components && ((cube != nullptr && !cubeFace) || encoded == 0u)) || memory.imageAddressComponents < first + present) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
+        const auto component = [&](std::uint32_t index) { return index < present ? ImageAddressF32(address, memory, first + index) : std::string("0.0f"); };
+        if (components == 1u) return component(0u);
+        auto x = component(0u);
+        auto y = component(1u);
+        if (cube != nullptr) {
+            x = "(" + x + " - 1.0f)";
+            y = "(" + y + " - 1.0f)";
+        }
+        if (components == 3u) {
+            auto z = component(2u);
+            if (cube != nullptr) {
+                const auto guest = "int(" + z + ")";
+                const auto face = "min(" + guest + " & 7, 5)";
+                const auto last = "max(int(" + texture + ".get_array_size()) / 6 - 1, 0)";
+                z = "float(min(max(" + guest + " >> 3, 0), " + last + ") * 6 + " + face + ")";
+            }
+            return "float3(" + x + ", " + y + ", " + z + ")";
+        }
+        return "float2(" + x + ", " + y + ")";
+    }
+
+    static std::string ImageScalar(IrTextureNumericClass numericClass) {
+        switch (numericClass) {
+        case IrTextureNumericClass::Float: return "float";
+        case IrTextureNumericClass::Uint: return "uint";
+        case IrTextureNumericClass::Sint: return "int";
+        default: throw std::runtime_error("MSL emitter: an image has no numeric class");
+        }
+    }
+
+    void ImageSample(const IrValue& instruction) {
+        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
+        const auto& memory = Memory(instruction);
+        const auto& images = program.Info().images;
+        const auto& samplers = program.Info().samplers;
+        if (memory.resource >= images.size() || memory.sampler >= samplers.size()) throw std::runtime_error("MSL emitter: an image sample names no image or sampler");
+        const auto& base = images[memory.resource];
+        if (base.table != NoTable || samplers[memory.sampler].table != NoTable) throw MslNotYet("image table");
+        if (memory.dataBits != 32u) throw MslNotYet("16-bit image sample");
+        if (memory.imagePacked) throw MslNotYet("packed horizontal gather");
+        const IrValue* address = instruction.Argument(2)->Resolve();
+        if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
+        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
+        for (std::uint32_t index = 0u; runtimeKind && index < modes.size(); ++index) {
+            if (ResourceMaterializer::FlatImageMode(modes, index) != index) throw MslNotYet("sample of an image with a runtime cube kind");
+        }
+        Line(Declare(instruction) + " = uint4(0);");
+        if (modes.size() == 1u) return SampleImageMode(instruction, memory, *address, modes.front());
+        const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
+        dispatchSpecs.emplace(selector, 0u);
+        Line("switch (" + Spec(selector) + ") {");
+        for (std::uint32_t index = 0u; index < modes.size(); ++index) {
+            Line("case " + Hex(index) + ": {");
+            ++indent;
+            SampleImageMode(instruction, memory, *address, modes[index]);
+            Line("break;");
+            --indent;
+            Line("}");
+        }
+        Line("default: break;");
+        Line("}");
+    }
+
+    static std::uint32_t GatherComponent(const MemoryInfo& memory) {
+        switch (memory.dmask != 0u ? memory.dmask : 1u) {
+        case 0x1u: return 0u;
+        case 0x2u: return 1u;
+        case 0x4u: return 2u;
+        case 0x8u: return 3u;
+        default: throw std::runtime_error("MSL emitter: an image gather dmask selects more than one component");
+        }
+    }
+
+    void SampleImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        const bool gather = instruction.Opcode() == IrOpcode::ImageGatherRaw;
+        const auto name = Name(instruction) + "_m" + Decimal(sampleModes++);
+        const auto has = [&](std::uint32_t flag) { return (memory.imageSampleFlags & flag) != 0u; };
+        if (image.constantSwizzle) {
+            const auto scalar = ImageScalar(image.numericClass);
+            const auto one = image.numericClass == IrTextureNumericClass::Float ? std::string("1.0f") : image.numericClass == IrTextureNumericClass::Sint ? std::string("1") : std::string("1u");
+            const auto zero = image.numericClass == IrTextureNumericClass::Float ? std::string("0.0f") : image.numericClass == IrTextureNumericClass::Sint ? std::string("0") : std::string("0u");
+            std::string channels[4];
+            for (std::uint32_t channel = 0; channel < 4u; ++channel) channels[channel] = "(" + ImageSwizzle(memory.resource, gather ? GatherComponent(memory) : channel) + " == 1u ? " + one + " : " + zero + ")";
+            Line("const " + scalar + "4 " + name + "_s = " + scalar + "4(" + channels[0] + ", " + channels[1] + ", " + channels[2] + ", " + channels[3] + ");");
+            Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_s", gather) + ";");
+            return;
+        }
+        if (image.srgbDecode) throw MslNotYet("sample of an sRGB image");
+        if (image.layerRows) throw MslNotYet("sample of a 1D array laid out as rows");
+        if (image.conversionFormat != IrBufferFormat::Invalid) throw MslNotYet("sample of a converted image");
+        if (image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: samples a non-sampled image");
+        const auto layout = SampleLayout(memory);
+        if (layout.dref != NoImageComponent) throw MslNotYet("depth-compare sample");
+        const auto& info = RdnaImageDimensionInfoFor(image.dimension);
+        const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
+        if (info.multisampled != 0u) throw MslNotYet("multisampled sample");
+        const auto& sampler = program.Info().samplers.at(memory.sampler);
+        const auto scalar = ImageScalar(image.numericClass);
+        const auto texture = Texture(image, memory.resource);
+        const bool point = image.numericClass == IrTextureNumericClass::Uint || image.numericClass == IrTextureNumericClass::Sint || image.conversionFormat != IrBufferFormat::Invalid || image.depthBits;
+        const auto samplerExpression = Sampler(memory.sampler, point);
+        if (image.cube && image.dimension != RdnaImageDimension::Dim2DArray) throw std::runtime_error("MSL emitter: a cube image is not a 2D array");
+        Line("const " + std::string(info.coordinateComponents == 1u ? "float " : info.coordinateComponents == 2u ? "float2 " : "float3 ") + name + "_c = " + SampleCoord(address, memory, layout.coord, info.coordinateComponents, addressed.coordinateComponents, image.cube ? &image : nullptr, texture) + ";");
+        const auto coordinates = [&](const std::string& coord) -> std::string {
+            switch (image.dimension) {
+            case RdnaImageDimension::Dim1D: return "float2(" + coord + ", 0.5)";
+            case RdnaImageDimension::Dim1DArray: return "float2(" + coord + ".x, 0.5), uint(rint(" + coord + ".y))";
+            case RdnaImageDimension::Dim2D: return coord;
+            case RdnaImageDimension::Dim2DArray: return coord + ".xy, uint(rint(" + coord + ".z))";
+            case RdnaImageDimension::Dim3D: return coord;
+            default: throw MslNotYet("image dimension");
+            }
+        };
+        const bool hasOffset = layout.offset != NoImageComponent && !image.cube;
+        std::string offset;
+        if (hasOffset) {
+            const auto component = GetRdnaImageAddressComponentLayout(memory.imageSampleFlags, layout.offset);
+            const auto argument = component.bitOffset / 32u;
+            const IrValue* value = component.bitWidth == 32u && argument < address.ArgumentCount() ? address.Argument(argument)->Resolve() : nullptr;
+            if (value == nullptr || !value->HasImmediate()) throw MslNotYet("image sample with a texel offset that is not a constant");
+            const auto bits = value->ImmediateU32();
+            std::array<std::string, 3> values{};
+            for (std::uint32_t index = 0; index < info.spatialComponents; ++index) {
+                const auto field = (bits >> (index * 8u)) & 0x3fu;
+                values[index] = std::to_string(static_cast<std::int32_t>(field ^ 0x20u) - 0x20);
+            }
+            if (image.remappedDepth1D && info.spatialComponents >= 2u) values[1] = "0";
+            offset = info.spatialComponents == 1u ? "int2(" + values[0] + ", 0)" : info.spatialComponents == 2u ? "int2(" + values[0] + ", " + values[1] + ")" : "int3(" + values[0] + ", " + values[1] + ", " + values[2] + ")";
+        }
+        Line(scalar + "4 " + name + "_s;");
+        const auto sampled = name + "_s";
+        if (gather) {
+            if (layout.clamp != NoImageComponent) throw std::runtime_error("MSL emitter: a gather has an LOD clamp");
+            if (image.dimension != RdnaImageDimension::Dim2D && image.dimension != RdnaImageDimension::Dim2DArray) throw MslNotYet("1D or 3D gather");
+            if (image.remappedDepth1D) throw MslNotYet("gather of a remapped 1D depth image");
+            if (has(RdnaImageSampleFlagGatherHorizontal)) throw MslNotYet("horizontal gather");
+            if (hasOffset) throw MslNotYet("gather with a texel offset");
+            if (has(RdnaImageSampleFlagLod) && layout.lod != NoImageComponent && image.dimension == RdnaImageDimension::Dim2D) throw MslNotYet("gather with an explicit LOD");
+            static constexpr const char* components[] = {"component::x", "component::y", "component::z", "component::w"};
+            Line(sampled + " = " + texture + ".gather(" + samplerExpression + ", " + coordinates(name + "_c") + ", int2(0), " + components[GatherComponent(memory)] + ");");
+            Line(Name(instruction) + " = " + SampleResult(memory, image, sampled, true) + ";");
+            return;
+        }
+        if (!ImageSampleExplicitLod(memory.imageSampleFlags, program.Resources().stage)) throw MslNotYet("implicit-LOD sample");
+        const auto spatial = info.spatialComponents;
+        std::string gradX;
+        std::string gradY;
+        std::string lod;
+        if (has(RdnaImageSampleFlagDerivative)) {
+            gradX = SampleCoord(address, memory, layout.gradX, spatial, addressed.spatialComponents);
+            gradY = SampleCoord(address, memory, layout.gradY, spatial, addressed.spatialComponents);
+        } else {
+            lod = has(RdnaImageSampleFlagLod) ? ImageAddressF32(address, memory, layout.lod) : std::string("0.0f");
+        }
+        const auto unclampedLod = lod;
+        std::string lodClamp;
+        std::string viewClamp;
+        const bool descriptorClamp = target.shaderImageMinLod;
+        if (layout.clamp != NoImageComponent || descriptorClamp) {
+            if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityMinLod)) == target.supportedCapabilities.end()) throw std::runtime_error("MSL emitter: clamps an LOD without the device's shaderResourceMinLod");
+            if (layout.clamp != NoImageComponent) lodClamp = ImageAddressF32(address, memory, layout.clamp);
+            if (descriptorClamp) {
+                const auto id = PipelineSpecialization::MinLodBase + memory.resource;
+                dispatchSpecs.emplace(id, 0u);
+                viewClamp = "as_type<float>(" + Spec(id) + ")";
+            }
+        }
+        const auto clampLod = [&](std::string value) {
+            if (!lodClamp.empty()) value = "fast::max(" + value + ", " + lodClamp + ")";
+            if (!viewClamp.empty()) value = "(" + viewClamp + " > 0.0f ? fast::max(" + value + ", " + viewClamp + ") : " + value + ")";
+            return value;
+        };
+        std::string minLod;
+        if (!lod.empty()) {
+            if (!lodClamp.empty() || !viewClamp.empty()) lod = clampLod(lod);
+        } else if (!lodClamp.empty() || !viewClamp.empty()) {
+            minLod = lodClamp.empty() ? viewClamp : viewClamp.empty() ? lodClamp : "fast::max(" + lodClamp + ", " + viewClamp + ")";
+        }
+        if (hasOffset && FoldsTexelOffsets(sampler) && ResourceMaterializer::UnnormalizedSampleMismatch(image) == nullptr) throw MslNotYet("sample with a folded texel offset");
+        const auto gradient = [&](const std::string& x, const std::string& y) { return std::string(image.dimension == RdnaImageDimension::Dim3D ? "gradient3d(" : "gradient2d(") + x + ", " + y + ")"; };
+        const auto sample = [&](const std::string& coord, const std::string& level, const std::string& gx, const std::string& gy, bool clamps, bool offsets) {
+            std::string call = texture + ".sample(" + samplerExpression + ", " + coordinates(coord);
+            if (!level.empty()) call += ", level(" + level + ")";
+            if (!gx.empty()) call += ", " + gradient(gx, gy);
+            if (clamps && !minLod.empty()) call += ", min_lod_clamp(" + minLod + ")";
+            if (offsets && !offset.empty()) call += ", " + offset;
+            Line(sampled + " = " + call + ");");
+        };
+        const bool mirrors = !image.cube && (image.dimension == RdnaImageDimension::Dim1D || image.dimension == RdnaImageDimension::Dim2D) && MirrorsIfUnnormalized(sampler);
+        const auto mirrored = [&](const std::string& level, const std::string& gx, const std::string& gy, bool clamps, bool offsets, const std::string& coord) {
+            if (!mirrors) return sample(coord, level, gx, gy, clamps, offsets);
+            const auto id = PipelineSpecialization::MirrorUnnormalizedBase + memory.sampler;
+            dispatchSpecs.emplace(id, 0u);
+            Line("if (" + Spec(id) + " != 0u) {");
+            ++indent;
+            std::string folded[2];
+            for (std::uint32_t index = 0; index < spatial; ++index) {
+                const auto x = spatial == 1u ? coord : coord + (index == 0u ? ".x" : ".y");
+                folded[index] = "((" + Spec(id) + " & " + Hex(1u << index) + ") != 0u ? fast::max(" + x + " < 0.0f ? as_type<float>(as_type<uint>(-" + x + ") - 1u) : " + x + ", 0.5f) : " + x + ")";
+            }
+            const auto mirroredCoord = name + "_mc" + Decimal(mirrorCount++);
+            Line("const " + std::string(spatial == 1u ? "float " : "float2 ") + mirroredCoord + " = " + (spatial == 1u ? folded[0] : "float2(" + folded[0] + ", " + folded[1] + ")") + ";");
+            sample(mirroredCoord, level, gx, gy, clamps, offsets);
+            --indent;
+            Line("} else {");
+            ++indent;
+            sample(coord, level, gx, gy, clamps, offsets);
+            --indent;
+            Line("}");
+        };
+        const auto biased = [&](const std::string& coord) {
+            if (!AppliesLodBiasInShader(sampler)) return mirrored(lod, gradX, gradY, true, true, coord);
+            const auto id = PipelineSpecialization::SamplerLodBiasBase + memory.sampler;
+            dispatchSpecs.emplace(id, 0u);
+            Line("if (" + Spec(id) + " != 0u) {");
+            ++indent;
+            const auto bias = "as_type<float>(" + Spec(id) + ")";
+            if (!lod.empty()) {
+                mirrored(clampLod("(" + unclampedLod + " + " + bias + ")"), "", "", true, true, coord);
+            } else {
+                const auto scale = name + "_bias";
+                Line("const float " + scale + " = precise::powr(2.0f, " + bias + ");");
+                mirrored("", "(" + gradX + " * " + scale + ")", "(" + gradY + " * " + scale + ")", true, true, coord);
+            }
+            --indent;
+            Line("} else {");
+            ++indent;
+            mirrored(lod, gradX, gradY, true, true, coord);
+            --indent;
+            Line("}");
+        };
+        const bool alreadyBaseLevel = !hasOffset && gradX.empty() && !has(RdnaImageSampleFlagLod) && layout.clamp == NoImageComponent;
+        if (!alreadyBaseLevel && SamplesBaseLevelIfUnnormalized(sampler)) {
+            if (hasOffset) throw MslNotYet("unnormalized base-level sample with a texel offset");
+            const auto id = PipelineSpecialization::UnnormalizedBaseLevelBase + memory.sampler;
+            dispatchSpecs.emplace(id, 0u);
+            Line("if (" + Spec(id) + " != 0u) {");
+            ++indent;
+            mirrored("0.0f", "", "", false, false, name + "_c");
+            --indent;
+            Line("} else {");
+            ++indent;
+            biased(name + "_c");
+            --indent;
+            Line("}");
+        } else {
+            biased(name + "_c");
+        }
+        Line(Name(instruction) + " = " + SampleResult(memory, image, sampled, false) + ";");
+    }
+
+    std::string SampleResult(const MemoryInfo& memory, const ImageResource& image, const std::string& value, bool gather) {
+        std::string constants;
+        if (!gather) {
+            const auto id = PipelineSpecialization::ImageComponentBase + memory.resource;
+            dispatchSpecs.emplace(id, 0u);
+            constants = Spec(id);
+        }
+        std::string components[4];
+        for (std::uint32_t index = 0; index < 4u; ++index) {
+            const auto scalar = value + "[" + Decimal(index) + "]";
+            auto component = image.depthUnorm16 ? "uint(" + scalar + " * 65535.0f + 0.5f)" : image.numericClass == IrTextureNumericClass::Uint ? scalar : "as_type<uint>(" + scalar + ")";
+            if (image.depthBits && !gather) {
+                const auto selector = ImageSwizzle(memory.resource, index);
+                component = "(" + selector + " == 4u ? " + component + " : ((" + selector + " == 1u || " + selector + " == 7u) ? 1u : 0u))";
+            }
+            if (!constants.empty()) {
+                using Component = PipelineSpecialization::ImageComponentConstant;
+                const auto constant = "extract_bits(" + constants + ", " + Decimal(index * PipelineSpecialization::ImageComponentBits) + "u, " + Decimal(PipelineSpecialization::ImageComponentBits) + "u)";
+                const auto bits = "(" + constant + " == " + Hex(static_cast<std::uint32_t>(Component::FloatOne)) + " ? 0x3f800000u : (" + constant + " == " + Hex(static_cast<std::uint32_t>(Component::IntegerOne)) + " ? 1u : 0u))";
+                component = "(" + constant + " == " + Hex(static_cast<std::uint32_t>(Component::None)) + " ? " + component + " : " + bits + ")";
+            }
+            components[index] = component;
+        }
+        return "uint4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ")";
+    }
+
+    std::string LdsAddress(const IrValue& instruction) {
+        const auto& memory = Memory(instruction);
+        if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
+        if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
+        const auto* compute = inputInfo.compute;
+        if (compute == nullptr || compute->ldsSizeDwords == 0u) throw std::runtime_error("MSL emitter: LDS access without an LDS size");
+        ldsDwords = compute->ldsSizeDwords;
+        return memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")";
+    }
+
+    void LdsLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t components) {
+        const auto address = LdsAddress(instruction);
+        const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
+        const auto name = Name(instruction);
+        const auto limit = Hex(ldsDwords);
+        Line("const uint " + name + "_a = " + address + ";");
+        std::string values[4];
+        for (std::uint32_t component = 0; component < components; ++component) {
+            const auto index = name + "_i" + Decimal(component);
+            const auto value = name + "_v" + Decimal(component);
+            Line("const uint " + index + " = " + (component == 0u ? name + "_a" : "(" + name + "_a + " + Hex(component * 4u) + ")") + " >> 2u;");
+            Line("uint " + value + " = 0u;");
+            Line("if (" + active + " && " + index + " < " + limit + ") " + value + " = aps5_lds[" + index + "];");
+            values[component] = value;
+        }
+        if (bits != 32u) {
+            const auto mask = Hex(bits == 8u ? 0xffu : 0xffffu);
+            return Define(instruction, "((" + values[0] + " >> ((" + name + "_a & 3u) << 3u)) & " + mask + ")");
+        }
+        if (components == 1u) return Define(instruction, values[0]);
+        std::string joined;
+        for (std::uint32_t component = 0; component < components; ++component) joined += (component == 0u ? "" : ", ") + values[component];
+        Define(instruction, "uint" + Decimal(components) + "(" + joined + ")");
+    }
+
+    void LdsStore(const IrValue& instruction, std::uint32_t components) {
+        const auto address = LdsAddress(instruction);
+        const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
+        const auto name = "s" + Decimal(instruction.Id()) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto limit = Hex(ldsDwords);
+        Line("if (" + active + ") {");
+        ++indent;
+        Line("const uint " + name + "_a = " + address + ";");
+        for (std::uint32_t component = 0; component < components; ++component) {
+            const auto index = name + "_i" + Decimal(component);
+            Line("const uint " + index + " = " + (component == 0u ? name + "_a" : "(" + name + "_a + " + Hex(component * 4u) + ")") + " >> 2u;");
+            Line("if (" + index + " < " + limit + ") aps5_lds[" + index + "] = " + Arg(instruction, components == 1u ? instruction.ArgumentCount() - 2u : component + 1u) + ";");
+        }
+        --indent;
+        Line("}");
+    }
+
+    void LdsSubwordStore(const IrValue& instruction, std::uint32_t bits) {
+        const auto address = LdsAddress(instruction);
+        const auto active = Arg(instruction, 2);
+        const auto name = "s" + Decimal(instruction.Id()) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto field = Hex(bits == 8u ? 0xffu : 0xffffu);
+        Line("if (" + active + ") {");
+        ++indent;
+        Line("const uint " + name + "_a = " + address + ";");
+        Line("const uint " + name + "_i = " + name + "_a >> 2u;");
+        Line("if (" + name + "_i < " + Hex(ldsDwords) + ") {");
+        ++indent;
+        Line("const uint " + name + "_s = (" + name + "_a & 3u) << 3u;");
+        Line("threadgroup atomic_uint* const " + name + "_p = reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + name + "_i]);");
+        Line("atomic_fetch_and_explicit(" + name + "_p, ~(" + field + " << " + name + "_s), memory_order_relaxed);");
+        Line("atomic_fetch_or_explicit(" + name + "_p, (" + Arg(instruction, 1) + " & " + field + ") << " + name + "_s, memory_order_relaxed);");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+    }
+
     void ReadConstBufferAddress(const IrValue& instruction, const IrValue& handle) {
         if (!dma) throw std::runtime_error("MSL emitter: a scalar buffer through a GPU descriptor in a program without BDA access");
         const auto word1 = GcnGuestShaders() ? "(" + Arg(handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(handle, 1);
@@ -2035,7 +2437,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::AddressAtomicAnd32:
         case IrOpcode::AddressAtomicOr32:
         case IrOpcode::AddressAtomicXor32:
-        case IrOpcode::ImageWrite: return true;
+        case IrOpcode::ImageWrite:
+        case IrOpcode::WriteSharedU8:
+        case IrOpcode::WriteSharedU16:
+        case IrOpcode::WriteSharedU32:
+        case IrOpcode::WriteSharedU32x2:
+        case IrOpcode::WriteSharedU32x3:
+        case IrOpcode::WriteSharedU32x4: return true;
         default: return false;
         }
     }
@@ -2426,6 +2834,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::FPAdd32: return Define(instruction, FAdd(a(0), a(1)));
         case IrOpcode::FPSub32: return Define(instruction, FSub(a(0), a(1)));
         case IrOpcode::FPMul32: return Define(instruction, FMul(a(0), a(1)));
+        case IrOpcode::FPRecip32:
+        case IrOpcode::FPRecipIFlag32:
+            if (std::getenv("APS5_EXACT_RCP") != nullptr) throw MslNotYet("exact reciprocal");
+            return Define(instruction, "(1.0f / " + a(0) + ")");
         case IrOpcode::FPFma32: return Define(instruction, "aps5_fma(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
         case IrOpcode::FPMad32: return Define(instruction, FAdd(FMul(a(0), a(1)), a(2)));
         case IrOpcode::FPAbs32: return Define(instruction, "abs(" + a(0) + ")");
@@ -2451,6 +2863,23 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::ReadConstBuffer: return ReadConstBuffer(instruction);
         case IrOpcode::ImageRead: return ImageRead(instruction);
         case IrOpcode::ImageWrite: return ImageWrite(instruction);
+        case IrOpcode::ImageSampleRaw:
+        case IrOpcode::ImageGatherRaw: return ImageSample(instruction);
+        case IrOpcode::LoadSharedU8: return LdsLoad(instruction, 8u, 1u);
+        case IrOpcode::LoadSharedU16: return LdsLoad(instruction, 16u, 1u);
+        case IrOpcode::LoadSharedU32: return LdsLoad(instruction, 32u, 1u);
+        case IrOpcode::LoadSharedU32x2: return LdsLoad(instruction, 32u, 2u);
+        case IrOpcode::LoadSharedU32x3: return LdsLoad(instruction, 32u, 3u);
+        case IrOpcode::LoadSharedU32x4: return LdsLoad(instruction, 32u, 4u);
+        case IrOpcode::WriteSharedU8: return LdsSubwordStore(instruction, 8u);
+        case IrOpcode::WriteSharedU16: return LdsSubwordStore(instruction, 16u);
+        case IrOpcode::WriteSharedU32: return LdsStore(instruction, 1u);
+        case IrOpcode::WriteSharedU32x2: return LdsStore(instruction, 2u);
+        case IrOpcode::WriteSharedU32x3: return LdsStore(instruction, 3u);
+        case IrOpcode::WriteSharedU32x4: return LdsStore(instruction, 4u);
+        case IrOpcode::Barrier:
+            if (half == 0u) Line("threadgroup_barrier(mem_flags::mem_threadgroup);");
+            return;
         case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);
         case IrOpcode::LoadAddressU16: return AddressLoad(instruction, 16u, 1u);
         case IrOpcode::LoadAddressU32: return AddressLoad(instruction, 32u, 1u);

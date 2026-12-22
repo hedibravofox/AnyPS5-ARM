@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import package_native_title as tool
@@ -171,6 +172,18 @@ class EngineBuild(unittest.TestCase):
     def test_refuses_libraries_without_their_build(self):
         with self.assertRaises(tool.Failure):
             tool.engine_build(self.libs, None)
+
+
+class LoadedLibraries(unittest.TestCase):
+    def test_leaves_out_the_library_s_own_name(self):
+        listings = {"-L": "a.dylib:\n\t@rpath/a.3.dylib (compatibility version 3.0.0)\n\t@rpath/b.prx (compatibility version 0.0.0)\n", "-D": "a.dylib:\n@rpath/a.3.dylib\n"}
+        with mock.patch.object(tool, "output", side_effect=lambda *command: listings[command[3]]):
+            self.assertEqual(tool.loaded_libraries(Path("a.dylib")), ["@rpath/b.prx"])
+
+    def test_a_program_has_no_name_of_its_own(self):
+        listings = {"-L": "eboot:\n\t@rpath/b.prx (compatibility version 0.0.0)\n", "-D": "eboot:\n"}
+        with mock.patch.object(tool, "output", side_effect=lambda *command: listings[command[3]]):
+            self.assertEqual(tool.loaded_libraries(Path("eboot")), ["@rpath/b.prx"])
 
 
 class Names(unittest.TestCase):

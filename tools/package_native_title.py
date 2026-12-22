@@ -571,6 +571,12 @@ def dependencies(path):
     return [line.split()[0] for line in output("otool", "-arch", "arm64", "-L", path).splitlines()[1:] if line.strip()]
 
 
+def loaded_libraries(path):
+    """What `path` loads: otool -L also lists a library's own install name, which nothing has to provide."""
+    own = output("otool", "-arch", "arm64", "-D", path).splitlines()[1:]
+    return [dependency for dependency in dependencies(path) if dependency not in own]
+
+
 def exported_names(path):
     listing = output("dyld_info", "-arch", "arm64", "-exports", path)
     names = {match[1] for match in re.finditer(r"^\s*(?:0x[0-9A-Fa-f]+|\[re-export\])\s+(\S+)", listing, re.M)}
@@ -617,7 +623,7 @@ def check(arguments):
             continue
         if subprocess.run(["codesign", "--verify", "--strict", str(path)], capture_output=True).returncode != 0:
             problems.append(f"{name}: signature not valid")
-        for dependency in dependencies(path):
+        for dependency in loaded_libraries(path):
             if dependency.startswith("@rpath/") and dependency[7:] not in paths:
                 problems.append(f"{name}: needs {dependency}, not in the bundle")
             elif dependency.startswith("/") and not dependency.startswith(SYSTEM_PREFIXES):

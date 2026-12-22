@@ -662,6 +662,8 @@ std::string TablePrelude() {
 
 constexpr std::uint32_t NoCubeMode = ~0u;
 constexpr std::uint32_t VertexSubgroupStage = 0x1u;
+constexpr std::uint32_t PixelSubgroupStage = 0x10u;
+constexpr std::uint32_t ColorTargets = 8u;
 constexpr std::uint32_t MaxClipDistances = 8u;
 
 constexpr std::string_view InterpolatePrelude = R"MSL(
@@ -1373,6 +1375,7 @@ public:
         CheckProgram();
         EmitRegion(0u, InvalidControlFlowId, false);
         if (vertexStage && (ldsDwords != 0u || usesGroup || usesLocal || usesIndex || usesGlobal || usesOrigin)) throw MslNotYet("workgroup state in a vertex function");
+        if (pixelStage && (ldsDwords != 0u || usesGroup || usesLocal || usesIndex || usesGlobal || usesOrigin)) throw MslNotYet("workgroup state in a pixel function");
         MslProgram result;
         result.entryPoint = "main0";
         result.workgroup = hostWorkgroup;
@@ -1394,18 +1397,25 @@ public:
             result.source += Parameters();
             result.source += ")\n{\n    aps5_vertex_out aps5_out = {};\n";
             if (!writesPointSize) result.source += "#if APS5_MSL_POINTS\n    aps5_out.point_size = 1.0f;\n#endif\n";
+        } else if (pixelStage) {
+            result.source += PixelInterface();
+            if (inputInfo.pixel->psEarlyZ) result.source += "[[early_fragment_tests]] ";
+            result.source += "fragment aps5_pixel_out main0(";
+            result.source += Parameters();
+            result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
+            if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
         } else {
             result.source += "kernel void main0(";
             result.source += Parameters();
             result.source += ")\n{\n";
         }
         if (faults) {
-            if (faultBuffer) result.source += "    device uint* const aps5_fault = APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::FaultBuffer)) + "(0);\n";
+            if (faultBuffer) result.source += "    device uint* const aps5_fault = APS5_BUFFER_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::FaultBuffer)) + "(0);\n";
             result.source += "    bool aps5_stop = false;\n";
             if (masksWrites) result.source += "    bool aps5_faulted_h0 = false;\n    bool aps5_faulted_h1 = false;\n";
         }
         if (dma) {
-            result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
+            result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
         if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
         if (scratch) {
@@ -1483,6 +1493,14 @@ private:
     bool flatLds = false;
     bool scratch = false;
     bool vertexStage = false;
+    bool pixelStage = false;
+    std::map<std::uint32_t, std::string> pixelInputs;
+    std::map<std::uint32_t, std::uint32_t> parameterSlots;
+    std::map<std::uint32_t, std::uint32_t> colorOutputs;
+    bool usesPosition = false;
+    bool usesFrontFacing = false;
+    bool readsHelper = false;
+    bool pixelValidMask = false;
     bool usesVertexId = false;
     bool usesInstanceId = false;
     bool usesBaseInstance = false;
@@ -1554,8 +1572,9 @@ private:
     void CheckProgram() {
         const auto stage = program.Resources().stage;
         if (target.meshAsCompute) throw MslNotYet("mesh as compute");
-        if (stage != IrShaderStage::Compute && stage != IrShaderStage::Vertex) throw MslNotYet(std::string(StageName(stage)) + " stage");
+        if (stage != IrShaderStage::Compute && stage != IrShaderStage::Vertex && stage != IrShaderStage::Pixel) throw MslNotYet(std::string(StageName(stage)) + " stage");
         vertexStage = stage == IrShaderStage::Vertex;
+        pixelStage = stage == IrShaderStage::Pixel;
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
         ValidateProgram(program, true);
         if (target.registrationModules) throw MslNotYet("registration modules");
@@ -1574,6 +1593,10 @@ private:
             PrepareVertex();
             workgroup = {1u, 1u, 1u};
             singleLaneHost = target.subgroupSize == 1u || (target.subgroupStages & VertexSubgroupStage) == 0u;
+        } else if (pixelStage) {
+            PreparePixel();
+            workgroup = {1u, 1u, 1u};
+            singleLaneHost = target.subgroupSize == 1u || (target.subgroupStages & PixelSubgroupStage) == 0u;
         } else {
             const auto* compute = inputInfo.compute;
             if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
@@ -1586,6 +1609,7 @@ private:
         hostWorkgroup = workgroup;
         if (!singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && NeedsWholeWave()) {
             if (vertexStage) throw MslNotYet("wave64 cross-lane access in a vertex function");
+            if (pixelStage) throw MslNotYet("wave64 cross-lane access in a pixel function");
             halves = 2;
             uniformValues = WaveUniformValues(program);
             const auto total = workgroup[0] * workgroup[1] * workgroup[2];
@@ -1855,7 +1879,7 @@ private:
             EmitBlockInstructions(index);
             const auto& term = info.terminator;
             if (term.kind == TerminatorKind::Return) {
-                Line(vertexStage ? "APS5_VERTEX_RETURN;" : "return;");
+                Line(vertexStage ? "APS5_VERTEX_RETURN;" : pixelStage ? "APS5_PIXEL_RETURN;" : "return;");
                 return;
             }
             if (term.kind == TerminatorKind::Branch || term.trueBlock == term.falseBlock) {
@@ -2023,14 +2047,20 @@ private:
         return "APS5_BUFFER_0_" + UseBinding(RuntimeAbi::Binding::ShaderData, 0) + "(0)[" + Hex(dword) + "]";
     }
 
+    std::uint32_t BindingNumber(RuntimeAbi::Binding kind) const {
+        return NativeBinding(program.Resources().stage, kind);
+    }
+
     std::string UseBinding(RuntimeAbi::Binding kind, std::uint32_t element) {
         usesSet = true;
-        auto& last = usedBindings[static_cast<std::uint32_t>(kind)];
+        const auto number = BindingNumber(kind);
+        auto& last = usedBindings[number];
         last = std::max(last, element);
-        return Decimal(static_cast<std::uint32_t>(kind));
+        return Decimal(number);
     }
 
     void CrossLane() {
+        if (pixelStage) throw MslNotYet("cross-lane access in a pixel function");
         if (singleLaneHost) return;
         if (halves == 2u) return;
         if (program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 cross-lane access on a 32-lane host subgroup");
@@ -2229,6 +2259,7 @@ private:
         }
         if (vertexStage) throw MslNotYet("cross-lane access in a vertex function on a SIMD-group host");
         if (program.WaveSize() > target.subgroupSize) {
+            if (pixelStage) throw MslNotYet("a wave64 lane index in a pixel function");
             usesIndex = true;
             return "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         }
@@ -2236,7 +2267,23 @@ private:
         return "aps5_lane";
     }
 
+    std::string PixelBuiltin(std::uint32_t kind, std::uint32_t component) {
+        switch (static_cast<StageInputKind>(kind)) {
+        case StageInputKind::FragCoord:
+            if (component > 3u) throw std::runtime_error("MSL emitter: builtin component out of range");
+            usesPosition = true;
+            return std::string("as_type<uint>(aps5_position.") + "xyzw"[component] + ")";
+        case StageInputKind::FrontFacing:
+            usesFrontFacing = true;
+            return "(aps5_front_facing ? 0x3f800000u : 0xbf800000u)";
+        case StageInputKind::HelperInvocation:
+            return "(simd_is_helper_thread() ? 1u : 0u)";
+        default: throw MslNotYet("builtin " + Decimal(kind) + " in a pixel function");
+        }
+    }
+
     std::string Builtin(std::uint32_t kind, std::uint32_t component) {
+        if (pixelStage) return PixelBuiltin(kind, component);
         if (component > 2u) throw std::runtime_error("MSL emitter: builtin component out of range");
         if (vertexStage) {
             switch (static_cast<StageInputKind>(kind)) {
@@ -2513,6 +2560,7 @@ private:
     std::string GpuBufferLane() {
         if (vertexStage) return "0u";
         if (halves != 2u && program.WaveSize() > target.subgroupSize) {
+            if (pixelStage) throw MslNotYet("a wave64 lane index in a pixel function");
             usesIndex = true;
             return "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         }
@@ -2633,6 +2681,7 @@ private:
         if (vertexStage) {
             lane = "0u";
         } else if (halves != 2u && program.WaveSize() > target.subgroupSize) {
+            if (pixelStage) throw MslNotYet("a wave64 lane index in a pixel function");
             usesIndex = true;
             lane = "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         } else {
@@ -2801,11 +2850,11 @@ private:
             if (!table.active || offset != 0u) throw std::runtime_error("MSL emitter: an image table entry is used outside its table access");
             const auto binding = ImageBindingResourceClass(kind) == ImageResourceClass::Storage ? RuntimeAbi::Binding::ImageStorageTable : RuntimeAbi::Binding::ImageTable;
             if (!HasDescriptor(binding)) throw std::runtime_error("MSL emitter: an image table array was not allocated");
-            const auto number = RuntimeAbi::BindingNumber(RuntimeAbi::Stage::Main, binding);
+            const auto number = BindingNumber(binding);
             usesSet = true;
             usedBindings.emplace(number, 0u);
-            imageKinds[static_cast<std::uint32_t>(kind)] = type;
-            return "APS5_TABLE_0_" + Decimal(number) + "(aps5_image_0_" + Decimal(static_cast<std::uint32_t>(kind)) + ", " + table.element + ")";
+            imageKinds[BindingNumber(kind)] = type;
+            return "APS5_TABLE_0_" + Decimal(number) + "(aps5_image_0_" + Decimal(BindingNumber(kind)) + ", " + table.element + ")";
         }
         const auto& descriptors = program.Metadata().bindings.descriptors;
         const auto group = std::find_if(descriptors.begin(), descriptors.end(), [&](const auto& descriptor) { return descriptor.kind == kind; });
@@ -2816,7 +2865,7 @@ private:
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
         const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
-        imageKinds[static_cast<std::uint32_t>(kind)] = type;
+        imageKinds[BindingNumber(kind)] = type;
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
 
@@ -3562,7 +3611,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
         const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
-        imageKinds[static_cast<std::uint32_t>(kind)] = "sampler";
+        imageKinds[BindingNumber(kind)] = "sampler";
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
 
@@ -4281,6 +4330,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.kind != ResourceKind::Lds) throw MslNotYet("GDS access");
         if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
         if (vertexStage) throw MslNotYet("LDS in a vertex function");
+        if (pixelStage) throw MslNotYet("LDS in a pixel function");
         const auto* compute = inputInfo.compute;
         if (compute == nullptr || compute->ldsSizeDwords == 0u) throw std::runtime_error("MSL emitter: LDS access without an LDS size");
         ldsDwords = compute->ldsSizeDwords;
@@ -5045,6 +5095,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     void EmitGuarded(const IrValue& instruction) {
+        if (pixelStage && WritesGuestMemory(instruction.Opcode())) throw MslNotYet("memory writes in a pixel function");
         if (!masksWrites || !WritesGuestMemory(instruction.Opcode())) {
             EmitInstruction(instruction);
             return;
@@ -5121,7 +5172,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.kind == ResourceKind::Flat) {
             if (program.Info().scratchDwords != 0u) UseScratch();
             if (program.Info().sharedMemoryBytes != 0u) throw MslNotYet("LDS in device memory");
-            if (!vertexStage) {
+            if (!vertexStage && !pixelStage) {
                 const auto* compute = inputInfo.compute;
                 if (compute == nullptr) throw std::runtime_error("MSL emitter: compute input info is missing");
                 if (compute->ldsSizeDwords != 0u) ldsDwords = compute->ldsSizeDwords;
@@ -6126,7 +6177,19 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
     }
 
+    std::string PixelAttribute(std::uint32_t attribute, std::uint32_t channel) const {
+        const auto& pixel = *inputInfo.pixel;
+        if (pixel.InputIsDefault(attribute)) return Hex(pixel.InputDefaultBits(attribute, channel & 3u));
+        const auto slot = parameterSlots.find(attribute);
+        if (slot == parameterSlots.end()) return "0u";
+        return "as_type<uint>(aps5_in.p" + Decimal(slot->second) + "." + "xyzw"[channel & 3u] + ")";
+    }
+
     std::string Attribute(const IrValue& instruction) {
+        if (pixelStage) {
+            if (instruction.Flags<std::uint32_t>() == 1u) throw std::runtime_error("MSL emitter: a prepared vertex attribute in a pixel function");
+            return PixelAttribute(instruction.Argument(0)->Resolve()->ImmediateU32(), instruction.Argument(1)->Resolve()->ImmediateU32());
+        }
         if (!vertexStage) throw MslNotYet("opcode GetAttribute");
         const auto attribute = instruction.Argument(0)->Resolve()->ImmediateU32();
         const auto component = instruction.Argument(1)->Resolve()->ImmediateU32();
@@ -6227,7 +6290,229 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
     }
 
+    std::uint32_t TargetOutputMode(std::uint32_t target) const {
+        return target < ColorTargets ? inputInfo.pixel->targetOutputMode[target] : 0u;
+    }
+
+    std::string ColorExportVector(const std::string& data, const ExportInfo& exp, std::uint32_t mode, bool uintOutput) {
+        if (exp.compr && !uintOutput) {
+            const std::string unpack = mode == 5u ? "unpack_unorm2x16_to_float" : mode == 6u ? "unpack_snorm2x16_to_float" : "";
+            std::string words;
+            if (mode == 4u) {
+                const auto packing = PipelineSpecialization::ExportPackingBase + exp.index;
+                dispatchSpecs.emplace(packing, static_cast<std::uint32_t>(ColorExportPacking::None));
+                words = "(" + Spec(packing) + " >= " + Hex(static_cast<std::uint32_t>(ColorExportPacking::Uint)) + ")";
+            }
+            std::array<std::string, 4> f32{"0.0f", "0.0f", "0.0f", "1.0f"};
+            for (std::uint32_t pair = 0; pair < 2u; ++pair) {
+                if ((exp.en & (3u << (pair * 2u))) == 0u) continue;
+                const auto packed = data + "." + "xy"[pair];
+                const auto unpacked = unpack.empty() ? "float2(as_type<half2>(" + packed + "))" : unpack + "(" + packed + ")";
+                for (std::uint32_t lane = 0; lane < 2u; ++lane) {
+                    const auto component = pair * 2u + lane;
+                    if ((exp.en >> component & 1u) == 0u) continue;
+                    f32[component] = unpacked + "." + "xy"[lane];
+                    if (!words.empty()) f32[component] = "(" + words + " ? as_type<float>(aps5_widened_half(extract_bits(" + packed + ", " + Decimal(lane * 16u) + "u, 16u))) : " + f32[component] + ")";
+                }
+            }
+            return "float4(" + f32[0] + ", " + f32[1] + ", " + f32[2] + ", " + f32[3] + ")";
+        }
+        std::array<std::string, 4> raw{"0u", "0u", "0u", uintOutput ? "1u" : "0x3f800000u"};
+        const auto exported = exp.en & (mode == 1u ? 0x1u : mode == 2u || mode == 3u ? 0x3u : 0xfu);
+        if (exp.compr) {
+            for (std::uint32_t pair = 0; pair < 2u; ++pair) {
+                if ((exp.en & (3u << (pair * 2u))) == 0u) continue;
+                for (std::uint32_t lane = 0; lane < 2u; ++lane) {
+                    const auto component = pair * 2u + lane;
+                    if ((exp.en >> component & 1u) != 0u) raw[component] = "extract_bits(" + data + "." + "xy"[pair] + ", " + Decimal(lane * 16u) + "u, 16u)";
+                }
+            }
+        } else {
+            for (std::uint32_t component = 0; component < 4u; ++component) {
+                if ((exported >> component & 1u) != 0u) raw[mode == 3u && component == 1u ? 3u : component] = data + "." + "xyzw"[component];
+            }
+        }
+        if (uintOutput) return "uint4(" + raw[0] + ", " + raw[1] + ", " + raw[2] + ", " + raw[3] + ")";
+        return "as_type<float4>(uint4(" + raw[0] + ", " + raw[1] + ", " + raw[2] + ", " + raw[3] + "))";
+    }
+
+    std::string PackExport(IrBufferFormat format, const std::string& color) const {
+        const auto info = GetFormatInfo(format);
+        std::string packed = "0u";
+        for (std::uint32_t component = 0; component < info.componentCount; ++component) {
+            const auto bits = "as_type<uint>(" + color + "[" + Decimal(component) + "])";
+            auto field = FormatStoreComponent(info, component, bits);
+            if (format == IrBufferFormat::Format10_11_11Float) {
+                const auto mantissaBits = info.componentBits[component] - 5u;
+                field = "((" + bits + " & 0x7fffffffu) > 0x7f800000u ? " + Hex((0x1fu << mantissaBits) | (1u << (mantissaBits - 1u))) + " : " + field + ")";
+            }
+            packed += " | (" + field + (info.componentBitOffset[component] == 0u ? std::string() : " << " + Decimal(info.componentBitOffset[component]) + "u") + ")";
+        }
+        return packed;
+    }
+
+    void ExportPacking(const std::string& name, std::uint32_t target, std::uint32_t mode) {
+        storesImages = true;
+        const auto id = PipelineSpecialization::ExportPackingBase + target;
+        dispatchSpecs.emplace(id, static_cast<std::uint32_t>(ColorExportPacking::None));
+        const auto packing = Spec(id);
+        const auto is = [&](ColorExportPacking value) { return "(" + packing + " == " + Hex(static_cast<std::uint32_t>(value)) + ")"; };
+        Line("const uint " + name + "_word = " + is(ColorExportPacking::Unorm4_4_4_4) + " ? (" + PackExport(IrBufferFormat::Format4_4_4_4UNorm, name) + ") : " + is(ColorExportPacking::Float11_11_10) + " ? (" + PackExport(IrBufferFormat::Format10_11_11Float, name) + ") : (" + PackExport(IrBufferFormat::Format11_11_10UNorm, name) + ");");
+        Line("const bool " + name + "_packed = " + is(ColorExportPacking::Unorm10_11_11) + " || " + is(ColorExportPacking::Float11_11_10) + " || " + is(ColorExportPacking::Unorm4_4_4_4) + ";");
+        const bool clamp = mode == 2u || mode == 4u || mode == 9u;
+        const bool mask = mode == 1u;
+        const auto eight = clamp ? ColorExportPacking::UintClamp8 : ColorExportPacking::UintMask8;
+        const auto sixteen = clamp ? ColorExportPacking::UintClamp16 : ColorExportPacking::UintMask16;
+        const auto ten = clamp ? ColorExportPacking::UintClamp10_10_10_2 : ColorExportPacking::UintMask10_10_10_2;
+        const auto limit = [&](std::uint32_t tenBits) { return "(" + is(eight) + " ? 0xffu : " + is(sixteen) + " ? 0xffffu : " + is(ten) + " ? " + Hex(tenBits) + " : 0xffffffffu)"; };
+        std::array<std::string, 4> components;
+        for (std::uint32_t component = 0; component < 4u; ++component) {
+            auto unpacked = name + "." + "xyzw"[component];
+            const auto bound = limit(component == 3u ? 0x3u : 0x3ffu);
+            if (clamp) unpacked = "as_type<float>(min(as_type<uint>(" + unpacked + "), " + bound + "))";
+            else if (mask) unpacked = "as_type<float>(as_type<uint>(" + unpacked + ") & " + bound + ")";
+            components[component] = "(" + name + "_packed ? " + (component == 0u ? "as_type<float>(" + name + "_word)" : std::string("0.0f")) + " : " + unpacked + ")";
+        }
+        Line(name + " = float4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ");");
+    }
+
+    void PixelExport(const IrValue& instruction) {
+        const auto& exports = program.Metadata().exportInfo;
+        const auto index = instruction.Flags<ExportFlags>().index;
+        if (index >= exports.size()) throw std::runtime_error("MSL emitter: an export without export info");
+        const auto& exp = exports[index];
+        const auto exec = Arg(instruction, 1);
+        if (exp.vm) {
+            pixelValidMask = true;
+            Line("aps5_valid = " + exec + " ? 1u : 0u;");
+        }
+        if (exp.kind == ExportTargetKind::Null || exp.en == 0u) return;
+        if (exp.kind == ExportTargetKind::MrtZ) throw MslNotYet("depth, stencil or coverage export");
+        if (exp.kind != ExportTargetKind::Mrt) return;
+        const auto output = colorOutputs.find(exp.index);
+        if (output == colorOutputs.end()) return;
+        if (exp.index >= ColorTargets) throw std::runtime_error("MSL emitter: a color export target exceeds the mapping table");
+        const auto mode = TargetOutputMode(exp.index);
+        const bool uintOutput = mode == 7u;
+        const auto name = "v" + Decimal(instruction.Id()) + "_c";
+        const std::string vector = uintOutput ? "uint4" : "float4";
+        Line("if (" + exec + ") {");
+        ++indent;
+        Line("const " + vector + " " + name + "_x = " + ColorExportVector(Arg(instruction, 0), exp, mode, uintOutput) + ";");
+        std::array<std::string, 4> mapped;
+        for (std::uint32_t component = 0; component < 4u; ++component) {
+            const auto id = PipelineSpecialization::ExportBase + exp.index * 4u + component;
+            dispatchSpecs.emplace(id, component);
+            mapped[component] = name + "_x[" + Spec(id) + "]";
+        }
+        Line(vector + " " + name + " = " + vector + "(" + mapped[0] + ", " + mapped[1] + ", " + mapped[2] + ", " + mapped[3] + ");");
+        if (!uintOutput && mode != 5u && mode != 6u) ExportPacking(name, exp.index, mode);
+        const auto location = Decimal(output->second);
+        if (output->second == 0u && !uintOutput) {
+            const auto reversed = Spec(PipelineSpecialization::ReversedBlend);
+            Line("#if " + reversed + " != 0u");
+            Line("aps5_out.c0_second = aps5_route(" + name + ", " + reversed + ", " + Decimal(ReversedBlendCode::SecondShift) + "u);");
+            Line("aps5_out.c0 = ((" + reversed + " >> " + Decimal(ReversedBlendCode::ColorShift) + "u) & " + Hex(ReversedBlendCode::Routes) + ") == 0u ? " + name + " : aps5_route(" + name + ", " + reversed + ", " + Decimal(ReversedBlendCode::ColorShift) + "u);");
+            Line("#else");
+            Line("aps5_out.c0 = APS5_COLOR_0(" + name + ");");
+            Line("#endif");
+        } else {
+            Line("aps5_out.c" + location + " = APS5_COLOR_" + location + "(" + name + ");");
+        }
+        --indent;
+        Line("}");
+    }
+
+    void PreparePixel() {
+        if (inputInfo.pixel == nullptr) throw std::runtime_error("MSL emitter: pixel input info is missing");
+        const auto& pixel = *inputInfo.pixel;
+        const auto& metadata = program.Metadata();
+        if (!pixel.merges.empty()) throw MslNotYet("color target merge");
+        if (pixel.psAlphaToCoverage) throw MslNotYet("alpha to coverage");
+        if (pixel.QuadMasked()) throw MslNotYet("quad pixel mask");
+        if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");
+        if (pixel.psSampleShading || pixel.psIteratesSamples || pixel.psPositionLocation != PixelPositionLocation::Center) throw MslNotYet("sample-rate pixel shading");
+        for (const auto& input : program.Info().inputs) {
+            switch (input.kind) {
+            case StageInputKind::Parameter: {
+                if (input.perVertex) throw MslNotYet("per-vertex pixel input");
+                if (input.location >= 32u || input.location >= pixel.inputNum) throw std::runtime_error("MSL emitter: pixel interpolator index is out of range");
+                if (pixel.InputIsFp16(input.location)) throw MslNotYet("16-bit pixel input");
+                if (pixel.InputIsDefault(input.location)) break;
+                const auto slot = pixel.InputSlot(input.location);
+                const bool flat = pixel.InputIsFlat(input.location) || (metadata.pixelFirstVertexInputs >> input.location & 1u) != 0u;
+                const bool linear = !flat && pixel.InputIsLinear(input.location, metadata.pixelLinearInputs, metadata.pixelPerspectiveInputs);
+                const std::string qualifier = flat ? "flat" : linear ? "center_no_perspective" : "center_perspective";
+                const auto [found, inserted] = pixelInputs.emplace(slot, qualifier);
+                if (!inserted && found->second != qualifier) throw MslNotYet("pixel inputs sharing a location disagree on interpolation");
+                parameterSlots[input.location] = slot;
+                break;
+            }
+            case StageInputKind::FragCoord: usesPosition = true; break;
+            case StageInputKind::FrontFacing: usesFrontFacing = true; break;
+            case StageInputKind::HelperInvocation: readsHelper = true; break;
+            default: throw MslNotYet("pixel input " + Decimal(static_cast<std::uint32_t>(input.kind)));
+            }
+        }
+        for (const auto& output : program.Info().outputs) {
+            if (output.kind != StageOutputKind::Mrt) throw MslNotYet("pixel output " + Decimal(static_cast<std::uint32_t>(output.kind)));
+            if (output.index >= ColorTargets) throw std::runtime_error("MSL emitter: a color output beyond the eight targets");
+            colorOutputs[output.index] = output.location;
+        }
+        for (const auto& [index, location] : colorOutputs) dispatchSpecs.emplace(PipelineSpecialization::ExportPackingBase + index, static_cast<std::uint32_t>(ColorExportPacking::None));
+        dispatchSpecs.emplace(PipelineSpecialization::DualSourceBlend, 0u);
+        dispatchSpecs.emplace(PipelineSpecialization::ReversedBlend, 0u);
+    }
+
+    std::string PixelInterface() const {
+        std::string text;
+        if (!pixelInputs.empty()) {
+            text += "struct aps5_pixel_in {\n";
+            for (const auto& [slot, qualifier] : pixelInputs) text += "    float4 p" + Decimal(slot) + " [[user(locn" + Decimal(slot) + "), " + qualifier + "]];\n";
+            text += "};\n";
+        }
+        const auto dual = Spec(PipelineSpecialization::DualSourceBlend);
+        const auto reversed = Spec(PipelineSpecialization::ReversedBlend);
+        text += "struct aps5_pixel_out {\n";
+        for (const auto& [index, location] : colorOutputs) {
+            const auto packing = Spec(PipelineSpecialization::ExportPackingBase + index);
+            const bool uintOutput = TargetOutputMode(index) == 7u;
+            const auto suffix = Decimal(location);
+            std::string attribute = "[[color(" + suffix + ")]]";
+            if (location == 1u) {
+                text += "#if " + dual + " != 0u\n#define APS5_COLOR_ATTRIBUTE_1 [[color(0), index(1)]]\n#else\n#define APS5_COLOR_ATTRIBUTE_1 [[color(1)]]\n#endif\n";
+                attribute = "APS5_COLOR_ATTRIBUTE_1";
+            }
+            if (uintOutput) {
+                text += "#if " + packing + " != 0u\n#error a packed fragment output must be a float4\n#endif\n";
+                text += "    uint4 c" + suffix + " " + attribute + ";\n";
+                text += "#define APS5_COLOR_" + suffix + "(value) (value)\n";
+                if (location == 0u) text += "#if " + reversed + " != 0u\n#error reversed-order blending needs a float4 MRT0 output\n#endif\n";
+                continue;
+            }
+            text += "#if " + packing + " != 0u\n";
+            if (location == 1u) text += "#if " + dual + " != 0u\n#error the second dual-source blend color cannot be packed\n#endif\n";
+            if (location == 0u) text += "#if " + reversed + " != 0u\n#error reversed-order blending needs a float4 MRT0 output\n#endif\n";
+            text += "    uint4 c" + suffix + " " + attribute + ";\n#define APS5_COLOR_" + suffix + "(value) as_type<uint4>(value)\n#else\n";
+            text += "    float4 c" + suffix + " " + attribute + ";\n#define APS5_COLOR_" + suffix + "(value) (value)\n#endif\n";
+        }
+        if (colorOutputs.contains(0u) && TargetOutputMode(0u) != 7u) {
+            text += "#if " + reversed + " != 0u\n";
+            if (colorOutputs.size() != 1u) text += "#error reversed-order blending needs MRT0 to be the only color output\n";
+            text += "#if " + dual + " != 0u\n#error reversed-order blending cannot be combined with dual-source blending\n#endif\n";
+            text += "    float4 c0_second [[color(0), index(1)]];\n#endif\n";
+        }
+        text += "};\n";
+        text += "static inline float4 aps5_route(float4 value, uint code, uint shift) {\n    float4 routed;\n    for (uint component = 0u; component < 4u; ++component) {\n        const uint route = (code >> (shift + " + Decimal(ReversedBlendCode::RouteBits) + "u * component)) & " + Hex(ReversedBlendCode::RouteMask) + ";\n        routed[component] = route == " + Hex(ReversedBlendCode::Own) + " ? value[component] : route == " + Hex(ReversedBlendCode::Component0) + " ? value[0] : route == " + Hex(ReversedBlendCode::Zero) + " ? 0.0f : 1.0f;\n    }\n    return routed;\n}\n";
+        text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
+        std::string keep = "aps5_valid != 0u";
+        if (readsHelper) keep += " || simd_is_helper_thread()";
+        text += pixelValidMask ? "#define APS5_PIXEL_RETURN { if (!(" + keep + ")) discard_fragment(); return aps5_out; }\n" : "#define APS5_PIXEL_RETURN return aps5_out\n";
+        return text;
+    }
+
     void Export(const IrValue& instruction) {
+        if (pixelStage) return PixelExport(instruction);
         if (!vertexStage) throw MslNotYet("opcode SetAttribute");
         const auto& exports = program.Metadata().exportInfo;
         const auto index = instruction.Flags<ExportFlags>().index;
@@ -6305,7 +6590,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         text += "#ifdef APS5_SIZE_SLOT_0\n#define APS5_END_SIZES_0 (APS5_SIZE_SLOT_0 + 1u)\n#else\n#define APS5_END_SIZES_0 0u\n#endif\n";
         text += "#define APS5_MAX(a, b) ((a) > (b) ? (a) : (b))\n";
-        for (const auto& [kind, type] : imageKinds) text += "struct aps5_image_0_" + Decimal(kind) + " {\n    " + type + " t [[id(0)]];\n};\n";
+        for (const auto& [number, type] : imageKinds) text += "struct aps5_image_0_" + Decimal(number) + " {\n    " + type + " t [[id(0)]];\n};\n";
         text += "struct aps5_set0_slots {\n    device uint* slot [[id(0)]] [APS5_MAX(" + slots + ", APS5_END_SIZES_0)];\n};\n";
         return text + "\n";
     }
@@ -6313,6 +6598,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
     std::string Parameters() const {
         std::vector<std::string> parameters;
         if (vertexStage && !vertexAttributes.empty()) parameters.push_back("aps5_vertex_in aps5_in [[stage_in]]");
+        if (pixelStage && !pixelInputs.empty()) parameters.push_back("aps5_pixel_in aps5_in [[stage_in]]");
+        if (usesPosition) parameters.push_back("float4 aps5_position [[position]]");
+        if (usesFrontFacing) parameters.push_back("bool aps5_front_facing [[front_facing]]");
         if (usesVertexId) parameters.push_back("uint aps5_vertex_id [[vertex_id]]");
         if (usesInstanceId) parameters.push_back("uint aps5_instance_id [[instance_id]]");
         if (usesBaseInstance) parameters.push_back("uint aps5_base_instance [[base_instance]]");

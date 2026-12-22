@@ -646,7 +646,11 @@ void RequireReport(const ReportCopy& copy, const char* function, const char* typ
     Require(copy.report.size == 0x40 && copy.report.type == 0, message);
     Require(copy.function == function && copy.argument_types == types, message);
     Require(copy.report.port_id == port_id && copy.report.object_id == object_id && copy.report.result == result, message);
+#if defined(__aarch64__)
+    Require(copy.report.arguments.gp_offset == 0xffffffffu && copy.report.arguments.fp_offset == 0xffffffffu, message);
+#else
     Require(copy.report.arguments.gp_offset == 0x30 && copy.report.arguments.fp_offset == 0x30 && copy.report.arguments.reg_save_area != nullptr, message);
+#endif
     Require(copy.arguments == arguments, message);
 }
 

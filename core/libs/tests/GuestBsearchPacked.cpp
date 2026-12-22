@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <vector>
 #include <sys/mman.h>
+#include <unistd.h>
 
 static std::size_t g_heapsortCompareCalls = 0;
 
@@ -120,7 +121,7 @@ int main() {
     Require(heapsort_nid_postfix(sortValues.data(), sortValues.size(), sizeof(std::uint32_t), CompareUint32) == 0);
     Require((sortValues == std::array<std::uint32_t, 7>{0, 7, 7, 15, 42, 99, 123456}));
 
-    constexpr std::size_t pageSize = 4096;
+    const auto pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     void* mappedGuarded = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mappedGuarded != MAP_FAILED);
     auto* guarded = static_cast<unsigned char*>(mappedGuarded);

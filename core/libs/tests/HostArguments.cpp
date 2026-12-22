@@ -85,6 +85,75 @@ void CheckCounts() {
 }
 
 #if defined(__aarch64__)
+constexpr std::uint64_t GuestCallMark = 0x4150533556415247ull;
+
+struct GuestCall {
+    alignas(16) unsigned char registers[176];
+    std::uint64_t overflow[3];
+};
+
+GuestCall* runningGuestCall = nullptr;
+
+}
+
+extern "C" int aps5_guest_va_list(const void* hostArguments, VaList* list, void* saveArea) {
+    std::uint64_t marked[2];
+    std::memcpy(marked, hostArguments, sizeof(marked));
+    if (runningGuestCall == nullptr || marked[0] != GuestCallMark || marked[1] != reinterpret_cast<std::uint64_t>(runningGuestCall)) return -1;
+    std::memcpy(saveArea, runningGuestCall->registers, sizeof(runningGuestCall->registers));
+    list->gp_offset = 8;
+    list->fp_offset = 48;
+    list->overflow_arg_area = runningGuestCall->overflow;
+    list->reg_save_area = saveArea;
+    return 0;
+}
+
+namespace {
+
+[[gnu::noinline]] double ReadGuest(const char* kinds, ...) {
+    double total = 0;
+    APS5_VA_BEGIN(kinds);
+    for (const char* kind = kinds; *kind != 0; ++kind) total = total * 3 + (*kind == 'd' ? APS5_VA_ARG(double) : static_cast<double>(APS5_VA_ARG(long long)));
+    APS5_VA_END();
+    return total;
+}
+
+[[gnu::noinline]] bool ReadsHostPair(long long first, long long second, ...) {
+    APS5_VA_BEGIN(second);
+    const long long readFirst = APS5_VA_ARG(long long);
+    const long long readSecond = APS5_VA_ARG(long long);
+    APS5_VA_END();
+    return readFirst == first && readSecond == second;
+}
+
+void CheckGuest() {
+    GuestCall call{};
+    const long long integers[] = {10, 20, 30, 40, 50};
+    for (int index = 0; index < 5; ++index) std::memcpy(call.registers + 8 + index * 8, &integers[index], 8);
+    for (int index = 0; index < 8; ++index) {
+        const double value = 0.5 + index;
+        std::memcpy(call.registers + 48 + index * 16, &value, 8);
+    }
+    const long long sixty = 60, seventy = 70;
+    const double overflowDouble = 8.5;
+    std::memcpy(&call.overflow[0], &sixty, 8);
+    std::memcpy(&call.overflow[1], &overflowDouble, 8);
+    std::memcpy(&call.overflow[2], &seventy, 8);
+    const char* const kinds = "ididdiddidddiidi";
+    const double values[] = {10, 0.5, 20, 1.5, 2.5, 30, 3.5, 4.5, 40, 5.5, 6.5, 7.5, 50, 60, 8.5, 70};
+    double expected = 0;
+    for (const double value : values) expected = expected * 3 + value;
+    runningGuestCall = &call;
+    const double read = ReadGuest(kinds, GuestCallMark, &call);
+    const long long callAddress = reinterpret_cast<long long>(&call);
+    const bool hostWithoutMark = ReadsHostPair(GuestCallMark + 1, callAddress, GuestCallMark + 1, callAddress);
+    const bool hostWithOtherCall = ReadsHostPair(GuestCallMark, callAddress + 8, GuestCallMark, callAddress + 8);
+    runningGuestCall = nullptr;
+    Require(read == expected, "a guest call's integer, double and overflow arguments are not read in order");
+    Require(hostWithoutMark, "host arguments without the guest call mark are read as a guest list");
+    Require(hostWithOtherCall, "host arguments that name another guest call are read as a guest list");
+}
+
 [[gnu::noinline]] VaList Capture(const char* format, ...) {
     APS5_VA_BEGIN(format);
     const VaList list = args[0];
@@ -113,6 +182,7 @@ int main() {
     CheckCounts();
 #if defined(__aarch64__)
     CheckMark();
+    CheckGuest();
 #endif
     std::puts("host_arguments: passed");
     return 0;

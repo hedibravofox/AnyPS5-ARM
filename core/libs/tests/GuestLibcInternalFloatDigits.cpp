@@ -7,6 +7,7 @@
 #include <limits>
 #include <string>
 #include <vector>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -108,19 +109,19 @@ int main() {
     Require(_WStodx_nid_postfix(accented.c_str(), &end, 0, nullptr) == 2.5 && end == accented.c_str() + 3, "_WStodx stops at a character outside ASCII");
 
     error = 0;
-    Require(std::isinf(_WStodx_nid_postfix(u"1e400", &end, 0, &error)) && error == 1, "_WStodx reports overflow");
+    Require(X87Math::isinf(_WStodx_nid_postfix(u"1e400", &end, 0, &error)) && error == 1, "_WStodx reports overflow");
     error = 0;
     Require(_WStodx_nid_postfix(u"1e-400", &end, 0, &error) == 0.0 && error == 1, "_WStodx reports underflow");
 
     error = -1;
     Require(_WStofx_nid_postfix(u"0.25", &end, 1, &error) == 2.5f && error == 0, "_WStofx scales a float");
     error = 0;
-    Require(std::isinf(_WStofx_nid_postfix(u"1e39", &end, 0, &error)) && error == 1, "_WStofx reports overflow");
+    Require(X87Math::isinf(_WStofx_nid_postfix(u"1e39", &end, 0, &error)) && error == 1, "_WStofx reports overflow");
 
     error = -1;
-    Require(_WStoldx_nid_postfix(u"7e-1", &end, 1, &error) == 7.0L && error == 0, "_WStoldx scales a long double");
+    Require(_WStoldx_nid_postfix(u"7e-1", &end, 1, &error) == 7.0_x87 && error == 0, "_WStoldx scales a long double");
     error = 0;
-    Require(std::isinf(_WStoldx_nid_postfix(u"1e5000", &end, 0, &error)) && error == 1, "_WStoldx reports overflow");
+    Require(X87Math::isinf(_WStoldx_nid_postfix(u"1e5000", &end, 0, &error)) && error == 1, "_WStoldx reports overflow");
 
     const std::u16string empty = u"x";
     Require(_WStodx_nid_postfix(empty.c_str(), &end, 0, nullptr) == 0.0 && end == empty.c_str(), "_WStodx leaves a non-number unread");

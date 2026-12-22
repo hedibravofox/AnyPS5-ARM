@@ -759,7 +759,7 @@ public final class Installer: @unchecked Sendable {
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": game.update?.version ?? game.version,
             "CFBundleVersion": game.update?.version ?? game.version,
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.games",
             "NSHighResolutionCapable": true,
         ]

@@ -2387,7 +2387,7 @@ private:
         return unpacked;
     }
 
-    std::string D16Texel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel) {
+    std::string D16Texel(const MemoryInfo& memory, const ImageResource& image, const std::string& texel, bool gather = false) {
         if (image.depthBits) throw std::runtime_error("MSL emitter: reads the bits of a depth plane as 16-bit results");
         if (memory.dataDwords > 4u) throw std::runtime_error("MSL emitter: more than four packed image result dwords");
         auto vector = UnpackedTexel(memory, image, texel);
@@ -2402,6 +2402,7 @@ private:
         const auto dmask = memory.dmask != 0u ? memory.dmask : 1u;
         const auto scalar = [&](std::uint32_t index) -> std::string {
             if (index >= memory.componentCount) return valueClass == IrTextureNumericClass::Float ? "0.0f" : valueClass == IrTextureNumericClass::Sint ? "0" : "0u";
+            if (gather) return vector + "[" + Decimal(index) + "]";
             std::uint32_t component = 0;
             for (std::uint32_t seen = 0; component < 4u; ++component) {
                 if (((dmask >> component) & 1u) != 0u && seen++ == index) break;
@@ -2872,7 +2873,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (memory.resource >= images.size() || memory.sampler >= samplers.size()) throw std::runtime_error("MSL emitter: an image sample names no image or sampler");
         const auto& base = images[memory.resource];
         if (base.table != NoTable || samplers[memory.sampler].table != NoTable) throw MslNotYet("image table");
-        if (memory.dataBits != 32u) throw MslNotYet("16-bit image sample");
+        if (memory.dataBits != 32u && memory.dataBits != 16u) throw std::runtime_error("MSL emitter: an image sample is neither 16-bit nor 32-bit");
         if (memory.imagePacked) throw MslNotYet("packed horizontal gather");
         const IrValue* address = instruction.Argument(2)->Resolve();
         if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
@@ -2914,7 +2915,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line("const " + scalar + " " + name + "_g" + Decimal(index) + " = " + texture + ".sample(" + samplerExpression + ", float2(" + at + ", 0.5)" + layer + ", level(0.0f))." + channel + ";");
         }
         Line(name + "_s = " + scalar + "4(" + name + "_g0, " + name + "_g1, " + name + "_g1, " + name + "_g0);");
-        Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_s", true) + ";");
+        Line(Name(instruction) + " = " + Sampled(memory, image, name + "_s", true) + ";");
     }
 
     void GatherVolume(const IrValue& instruction, const MemoryInfo& memory, const ImageResource& image, const std::string& texture, const std::string& name, const std::string& scalar) {
@@ -2991,7 +2992,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line("const " + scalar + " " + values[index] + " = (" + column + "o || " + row + "o || " + slice + "o) ? " + border + " : " + texture + ".read(uint3(int3(" + column + "c, " + row + "c, " + slice + "c)), 0)." + "xyzw"[component] + ";");
         }
         Line(name + "_s = " + scalar + "4(" + values[0] + ", " + values[1] + ", " + values[2] + ", " + values[3] + ");");
-        Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_s", true) + ";");
+        Line(Name(instruction) + " = " + Sampled(memory, image, name + "_s", true) + ";");
     }
 
     static std::uint32_t GatherComponent(const MemoryInfo& memory) {
@@ -3015,7 +3016,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             std::string channels[4];
             for (std::uint32_t channel = 0; channel < 4u; ++channel) channels[channel] = "(" + ImageSwizzle(memory.resource, gather ? GatherComponent(memory) : channel) + " == 1u ? " + one + " : " + zero + ")";
             Line("const " + scalar + "4 " + name + "_s = " + scalar + "4(" + channels[0] + ", " + channels[1] + ", " + channels[2] + ", " + channels[3] + ");");
-            Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_s", gather) + ";");
+            Line(Name(instruction) + " = " + Sampled(memory, image, name + "_s", gather) + ";");
             return;
         }
         if (image.srgbDecode) throw MslNotYet("sample of an sRGB image");
@@ -3173,7 +3174,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
                     Line(sampled + "[" + Decimal(texel) + "] = aps5_swizzle(" + selector + ", uint4(" + parts[0] + ", " + parts[1] + ", " + parts[2] + ", " + parts[3] + "));");
                 }
             }
-            Line(Name(instruction) + " = " + SampleResult(memory, image, sampled, true) + ";");
+            Line(Name(instruction) + " = " + Sampled(memory, image, sampled, true) + ";");
             return;
         }
         if (!ImageSampleExplicitLod(memory.imageSampleFlags, program.Resources().stage)) throw MslNotYet("implicit-LOD sample");
@@ -3294,10 +3295,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line("}");
         }
         if (dref) {
-            Line(Name(instruction) + " = uint4(as_type<uint>(" + sampled + ".x));");
+            Line(Name(instruction) + " = " + (memory.dataBits == 16u ? D16Texel(memory, image, sampled) : "uint4(as_type<uint>(" + sampled + ".x))") + ";");
             return;
         }
-        Line(Name(instruction) + " = " + SampleResult(memory, image, unpacks ? UnpackedTexel(memory, image, sampled) : sampled, false) + ";");
+        Line(Name(instruction) + " = " + (memory.dataBits == 16u ? D16Texel(memory, image, sampled) : SampleResult(memory, image, unpacks ? UnpackedTexel(memory, image, sampled) : sampled, false)) + ";");
     }
 
     void EmulatedCompareSample(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image, const std::string& texture, const std::string& name, const ImageSampleLayout& layout) {
@@ -3393,7 +3394,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             channels[channel] = "(" + selector + " == 0u ? 0.0f : (" + selector + " == 1u ? 1.0f : " + name + "_f))";
         }
         Line("const float4 " + name + "_e = float4(" + channels[0] + ", " + channels[1] + ", " + channels[2] + ", " + channels[3] + ");");
-        Line(Name(instruction) + " = " + SampleResult(memory, image, name + "_e", false) + ";");
+        Line(Name(instruction) + " = " + Sampled(memory, image, name + "_e", false) + ";");
     }
 
     void EmulatedSample(const IrValue& instruction, const MemoryInfo& memory, const ImageResource& image, const std::string& texture, const std::string& name, const std::string& offset) {
@@ -3460,7 +3461,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         auto floatImage = image;
         floatImage.numericClass = IrTextureNumericClass::Float;
         floatImage.conversionFormat = IrBufferFormat::Invalid;
-        Line(Name(instruction) + " = " + SampleResult(memory, floatImage, name + "_f", false) + ";");
+        Line(Name(instruction) + " = " + Sampled(memory, floatImage, name + "_f", false) + ";");
+    }
+
+    std::string Sampled(const MemoryInfo& memory, const ImageResource& image, const std::string& value, bool gather) {
+        if (memory.dataBits != 16u) return SampleResult(memory, image, value, gather);
+        auto unpacked = image;
+        unpacked.srgbDecode = false;
+        unpacked.conversionFormat = IrBufferFormat::Invalid;
+        return D16Texel(memory, unpacked, value, gather);
     }
 
     std::string SampleResult(const MemoryInfo& memory, const ImageResource& image, const std::string& value, bool gather) {

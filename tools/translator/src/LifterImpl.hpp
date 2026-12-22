@@ -167,6 +167,10 @@ struct Lifter::Impl {
         auto callee = module->getOrInsertFunction("aps5_set_mxcsr", llvm::FunctionType::get(builder.getVoidTy(), {builder.getInt32Ty()}, false));
         builder.CreateCall(callee, {value});
     }
+    llvm::Value* MxcsrValue() {
+        auto callee = module->getOrInsertFunction("aps5_get_mxcsr", llvm::FunctionType::get(builder.getInt32Ty(), {builder.getInt32Ty()}, false));
+        return builder.CreateCall(callee, {builder.CreateLoad(builder.getInt32Ty(), Field(StateLayout::Mxcsr))});
+    }
     void Census(const Instruction& instruction, Statistics& stats);
     void LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats);
     void Emit(const Instruction& instruction);

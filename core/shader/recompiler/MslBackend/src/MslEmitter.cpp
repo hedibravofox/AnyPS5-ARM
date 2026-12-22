@@ -1894,7 +1894,7 @@ private:
             EmitBlockInstructions(index);
             const auto& term = info.terminator;
             if (term.kind == TerminatorKind::Return) {
-                Line(vertexStage ? "APS5_VERTEX_RETURN;" : pixelStage ? "APS5_PIXEL_RETURN;" : "return;");
+                Line(std::string(StageReturn()) + ";");
                 return;
             }
             if (term.kind == TerminatorKind::Branch || term.trueBlock == term.falseBlock) {
@@ -5041,12 +5041,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "aps5_faulted_h" + Decimal(which);
     }
 
+    const char* StageReturn() const {
+        return vertexStage ? "APS5_VERTEX_RETURN" : pixelStage ? "APS5_PIXEL_RETURN" : "return";
+    }
+
     void StopCheckpoint() {
         if (inContinue) {
             Line("aps5_stop = false;");
             return;
         }
-        if (!masksWrites) Line("if (aps5_stop) return;");
+        if (!masksWrites) Line(pixelStage ? std::string("if (aps5_stop) { discard_fragment(); return aps5_out; }") : "if (aps5_stop) " + std::string(StageReturn()) + ";");
     }
 
     void FoldStop(const IrValue& instruction) {

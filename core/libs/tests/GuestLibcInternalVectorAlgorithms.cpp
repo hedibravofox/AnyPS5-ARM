@@ -14,7 +14,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
-#include <xmmintrin.h>
+#include "prx/libc/include/GuestCpu.hpp"
 
 namespace {
 
@@ -305,7 +305,7 @@ std::vector<NativeValueCase<TValue>> NativeValueCases() {
 
 template<typename TValue>
 void CheckNativeValueCases(bool special) {
-    const auto savedControl = _mm_getcsr();
+    const auto savedControl = GuestCpu::Mxcsr();
     for (const auto& test : NativeValueCases<TValue>()) {
         if (test.special != special) continue;
         const auto byteCount = test.values.size() * sizeof(TValue);
@@ -316,22 +316,22 @@ void CheckNativeValueCases(bool special) {
             auto* first = storage.data() + offset;
             const auto* last = first + byteCount;
             std::memcpy(first, test.values.data(), byteCount);
-            _mm_setcsr(test.control | stickyFlags);
+            GuestCpu::SetMxcsr(test.control | stickyFlags);
             const auto minimum = Api<TValue>::Min(first, last);
-            const auto minimumState = _mm_getcsr();
+            const auto minimumState = GuestCpu::Mxcsr();
             Require(std::bit_cast<ValueBits<TValue>>(minimum) == test.minimum, "native minimum value bits");
             Require((minimumState & 0x3fu) == (test.minimumFlags | stickyFlags), "native minimum floating-point flags");
             Require((minimumState & ~0x3fu) == test.control, "minimum preserves floating-point controls");
-            _mm_setcsr(test.control | stickyFlags);
+            GuestCpu::SetMxcsr(test.control | stickyFlags);
             const auto maximum = Api<TValue>::Max(first, last);
-            const auto maximumState = _mm_getcsr();
+            const auto maximumState = GuestCpu::Mxcsr();
             Require(std::bit_cast<ValueBits<TValue>>(maximum) == test.maximum, "native maximum value bits");
             Require((maximumState & 0x3fu) == (test.maximumFlags | stickyFlags), "native maximum floating-point flags");
             Require((maximumState & ~0x3fu) == test.control, "maximum preserves floating-point controls");
             Require(std::memcmp(first, test.values.data(), byteCount) == 0, "native extrema preserve input");
         }
     }
-    _mm_setcsr(savedControl);
+    GuestCpu::SetMxcsr(savedControl);
 }
 
 template <typename T>

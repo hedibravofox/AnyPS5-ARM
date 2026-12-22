@@ -1,4 +1,5 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libSceNKWebKit/include/WtfExports.hpp"
 #include "prx/libc/include/WindowsFormatting.hpp"
 #include "prx/libc/include/General.hpp"
@@ -166,10 +167,9 @@ extern "C" {
 
 [[noreturn]] void APS5_VABI WTFLogAlwaysAndCrash(const char* format, ...) {
     if (format) {
-        std::va_list args;
-        va_start(args, format);
-        PrintWindowsToStandardError(format, args);
-        va_end(args);
+        APS5_VA_BEGIN(format);
+        PrintWindowsToStandardError(format, APS5_VA_GUEST());
+        APS5_VA_END();
         std::fprintf(stderr, "\n");
     }
     std::abort();
@@ -222,10 +222,9 @@ void APS5_VABI WTFReportAssertionFailure(const char* file, int line, const char*
 void APS5_VABI WTFReportAssertionFailureWithMessage(const char* file, int line, const char* function, const char* assertion, const char* format, ...) {
     std::fprintf(stderr, "ASSERTION FAILED: ");
     if (format) {
-        std::va_list args;
-        va_start(args, format);
-        PrintWindowsToStandardError(format, args);
-        va_end(args);
+        APS5_VA_BEGIN(format);
+        PrintWindowsToStandardError(format, APS5_VA_GUEST());
+        APS5_VA_END();
     }
     std::fprintf(stderr, "\n%s\n(%s:%d %s)\n", GuestText(assertion).c_str(), GuestText(file).c_str(), line, GuestText(function).c_str());
 }
@@ -237,10 +236,9 @@ void APS5_VABI WTFReportArgumentAssertionFailure(const char* file, int line, con
 void APS5_VABI WTFReportFatalError(const char* file, int line, const char* function, const char* format, ...) {
     std::fprintf(stderr, "FATAL ERROR: ");
     if (format) {
-        std::va_list args;
-        va_start(args, format);
-        PrintWindowsToStandardError(format, args);
-        va_end(args);
+        APS5_VA_BEGIN(format);
+        PrintWindowsToStandardError(format, APS5_VA_GUEST());
+        APS5_VA_END();
     }
     std::fprintf(stderr, "\n(%s:%d %s)\n", GuestText(file).c_str(), line, GuestText(function).c_str());
 }
@@ -248,10 +246,9 @@ void APS5_VABI WTFReportFatalError(const char* file, int line, const char* funct
 void APS5_VABI WTFReportError(const char* file, int line, const char* function, const char* format, ...) {
     std::fprintf(stderr, "ERROR: ");
     if (format) {
-        std::va_list args;
-        va_start(args, format);
-        PrintWindowsToStandardError(format, args);
-        va_end(args);
+        APS5_VA_BEGIN(format);
+        PrintWindowsToStandardError(format, APS5_VA_GUEST());
+        APS5_VA_END();
     }
     std::fprintf(stderr, "\n(%s:%d %s)\n", GuestText(file).c_str(), line, GuestText(function).c_str());
 }
@@ -264,10 +261,9 @@ void APS5_VABI WTFLogAlways(const char* format, ...) {
     if (!format) {
         return;
     }
-    std::va_list args;
-    va_start(args, format);
-    PrintWindowsToStandardError(format, args);
-    va_end(args);
+    APS5_VA_BEGIN(format);
+    PrintWindowsToStandardError(format, APS5_VA_GUEST());
+    APS5_VA_END();
     std::fprintf(stderr, "\n");
 }
 
@@ -280,17 +276,15 @@ void APS5_VABI WTFLog(void* channel, const char* format, ...) {
         return;
     }
     if (ch->state != LogChannelStateOn) {
-        std::va_list args;
-        va_start(args, format);
-        std::string text = FormatText(format, args);
-        va_end(args);
+        APS5_VA_BEGIN(format);
+        std::string text = FormatText(format, APS5_VA_GUEST());
+        APS5_VA_END();
         AccumulateAndLog(std::move(text));
         return;
     }
-    std::va_list args;
-    va_start(args, format);
-    PrintWindowsToStandardError(format, args);
-    va_end(args);
+    APS5_VA_BEGIN(format);
+    PrintWindowsToStandardError(format, APS5_VA_GUEST());
+    APS5_VA_END();
     std::fprintf(stderr, "\n");
 }
 
@@ -302,10 +296,9 @@ void APS5_VABI WTFLogVerbose(const char* file, int line, const char* function, v
     if (ch->state == 0) {
         return;
     }
-    std::va_list args;
-    va_start(args, format);
-    PrintWindowsToStandardError(format, args);
-    va_end(args);
+    APS5_VA_BEGIN(format);
+    PrintWindowsToStandardError(format, APS5_VA_GUEST());
+    APS5_VA_END();
     std::fprintf(stderr, "\n(%s:%d %s)\n", GuestText(file).c_str(), line, GuestText(function).c_str());
 }
 
@@ -317,10 +310,9 @@ void APS5_VABI WTFLogWithLevel(void* channel, std::uint32_t level, const char* f
     if (ch->state == 0 || ch->level < level) {
         return;
     }
-    std::va_list args;
-    va_start(args, format);
-    PrintWindowsToStandardError(format, args);
-    va_end(args);
+    APS5_VA_BEGIN(format);
+    PrintWindowsToStandardError(format, APS5_VA_GUEST());
+    APS5_VA_END();
     std::fprintf(stderr, "\n");
 }
 
@@ -418,10 +410,9 @@ void APS5_VABI _ZN3WTF8dataLogFEPKcz(const char* format, ...) {
     if (!format) {
         return;
     }
-    std::va_list args;
-    va_start(args, format);
-    PrintWindowsToStandardError(format, args);
-    va_end(args);
+    APS5_VA_BEGIN(format);
+    PrintWindowsToStandardError(format, APS5_VA_GUEST());
+    APS5_VA_END();
 }
 
 void APS5_VABI _ZN3WTF9dataLogFVEPKcP13__va_list_tag(const char* format, void* argList) {

@@ -65,6 +65,7 @@ struct Device {
     CompileBudget compileBudget;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> clearPipelines;
     id<MTLComputePipelineState> tessellationSetup = nil;
+    id<MTLDepthStencilState> noDepthStencil = nil;
     id<MTLBuffer> fanPattern = nil;
     NSUInteger fanTriangles = 0;
     std::array<id<MTLComputePipelineState>, 3> fanKernels{};
@@ -310,6 +311,8 @@ struct Pipeline {
     NSUInteger patchStride = 0;
     NSUInteger controlGroup = 0;
     NSUInteger factorBytes = 0;
+    bool drawStores = true;
+    bool tessellationStores = true;
 };
 
 enum DynamicBit : std::uint32_t {

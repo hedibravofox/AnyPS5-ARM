@@ -1,4 +1,5 @@
 #include "prx/libSceNKWebKit/libSceNKWebKit.hpp"
+#include "prx/libSceNKWebKit/tests/HiddenResult.hpp"
 #include <array>
 #include <bit>
 #include <cstdio>
@@ -11,8 +12,9 @@ namespace {
 using namespace NKWebKit::WtfAbi;
 using WebCore::DoViOptionalParameterSet;
 
-using RawParse = unsigned char* (APS5_VABI *)(unsigned char* result, const String&);
-const auto rawParse = std::bit_cast<RawParse>(&_ZN7WebCore24parseDoViCodecParametersERKN3WTF6StringE);
+unsigned char* rawParse(unsigned char* result, const String& input) {
+    return reinterpret_cast<unsigned char*>(CallWithHiddenResult<WebCore::DoViOptionalParameterSet, const String&>(&_ZN7WebCore24parseDoViCodecParametersERKN3WTF6StringE, result, input));
+}
 unsigned checks = 0;
 
 [[noreturn]] void Fail(const char* what, const std::string& text, bool wide) {

@@ -1,5 +1,6 @@
 #include "prx/libSceLibcInternal/include/MathInternals.hpp"
 #include "prx/libc/include/Api.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 
@@ -11,7 +12,7 @@ double APS5_VABI _ZSt8_XLgammad_nid_postfix(double x) {
     return _ZNSt8__sce_v28_XLgammaEd_nid_postfix(x);
 }
 
-long double APS5_VABI _ZSt8_XLgammae_nid_postfix(long double x) {
+X87LongDouble APS5_VABI _ZSt8_XLgammae_nid_postfix(X87LongDouble x) {
     return _ZNSt8__sce_v28_XLgammaEe_nid_postfix(x);
 }
 

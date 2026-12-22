@@ -11,6 +11,13 @@ endif()
 
 if(BUILD_TESTING)
     set(PNG_DEC_DELETE_MODULE_DIR ${CMAKE_CURRENT_BINARY_DIR}/delete-modules)
+    set(PNG_DEC_DELETE_MODULES ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx ${PNG_DEC_DELETE_MODULE_DIR}/libc.prx ${PNG_DEC_DELETE_MODULE_DIR}/libkernel.prx)
+    set(PNG_DEC_DELETE_UNSIGN)
+    set(PNG_DEC_DELETE_SIGN)
+    if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        set(PNG_DEC_DELETE_UNSIGN COMMAND codesign --remove-signature ${PNG_DEC_DELETE_MODULES})
+        set(PNG_DEC_DELETE_SIGN COMMAND codesign --force --sign - ${PNG_DEC_DELETE_MODULES})
+    endif()
     add_custom_command(
         OUTPUT ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx
                ${PNG_DEC_DELETE_MODULE_DIR}/libc.prx
@@ -19,9 +26,11 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libScePngDec> ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libc> ${PNG_DEC_DELETE_MODULE_DIR}/libc.prx
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:libkernel> ${PNG_DEC_DELETE_MODULE_DIR}/libkernel.prx
+        ${PNG_DEC_DELETE_UNSIGN}
         COMMAND $<TARGET_FILE:nid_patcher> libc ${PNG_DEC_DELETE_MODULE_DIR}/libc.prx
         COMMAND $<TARGET_FILE:nid_patcher> libkernel --preserve-export-list ${LIBC_EXPORT_LIST} ${PNG_DEC_DELETE_MODULE_DIR}/libkernel.prx
         COMMAND $<TARGET_FILE:nid_patcher> libScePngDec --preserve-export-list ${LIBC_EXPORT_LIST} ${PNG_DEC_DELETE_MODULE_DIR}/libScePngDec.prx
+        ${PNG_DEC_DELETE_SIGN}
         DEPENDS libScePngDec libc libkernel nid_patcher ${LIBC_EXPORT_LIST}
         VERBATIM
     )

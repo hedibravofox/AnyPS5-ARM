@@ -158,7 +158,7 @@ jobs:
           [ -n "${RUN_LOCK:-}" ] || { echo "::error::RUN_LOCK is not set on this runner"; exit 1; }
           for attempt in $(seq 1 180); do
             if mkdir "$RUN_LOCK" 2>/dev/null; then
-              echo "ci-runner $(date '+%Y-%m-%d %H:%M:%S') run $GITHUB_RUN_ID GPU tests" > "$RUN_LOCK/owner"
+              echo "ci-runner $(date '+%Y-%m-%d %H:%M:%S') run $GITHUB_RUN_ID GPU tests on $RUNNER_NAME" > "$RUN_LOCK/owner"
               echo "RUN_LOCK_HELD=1" >> "$GITHUB_ENV"
               exit 0
             fi

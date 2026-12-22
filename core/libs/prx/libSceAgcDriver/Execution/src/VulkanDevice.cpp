@@ -5432,8 +5432,8 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
         const char* backend = std::getenv("APS5_SHADER_BACKEND");
         return backend != nullptr && std::string_view(backend) == "msl";
     }();
-    target.mslModules = mslModules && Metal::VulkanOnMetalSelected();
 #ifdef __APPLE__
+    target.mslModules = mslModules;
     if (target.mslModules && VerifyMslDispatches()) Metal::InstallMslDrawVerifier();
 #endif
     target.laneOrderedLdsAtomics = state->laneOrderedLdsAtomics;
@@ -6088,7 +6088,7 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     for (const auto& [image, written] : resources.StorageImages()) {
         if (!written || !seen.insert(image).second) continue;
         Metal::ImageShape shape;
-        if (!Metal::VulkanOnMetalSelected() || !Metal::VulkanOnMetalImageShape(image, shape)) {
+        if (!Metal::VulkanOnMetalImageShape(image, shape)) {
             SkipMslVerify("storage image without a known shape");
             return false;
         }

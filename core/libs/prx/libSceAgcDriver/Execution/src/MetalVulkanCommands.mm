@@ -3027,6 +3027,86 @@ void ExecuteCommands(VkCommandBuffer buffer, std::span<const VkCommandBuffer> se
     }
 }
 
+void BeginRendering(VkCommandBuffer commands, const VkRenderingInfo& rendering) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->beginRendering != nullptr && hooks->beginRendering(commands, rendering)) return;
+    throw MetalUnsupported("Metal backend: vkCmdBeginRenderingKHR is not implemented");
+}
+
+void EndRendering(VkCommandBuffer commands) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->endRendering != nullptr && hooks->endRendering(commands)) return;
+    throw MetalUnsupported("Metal backend: vkCmdEndRenderingKHR is not implemented");
+}
+
+void DrawMeshTasks(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawMeshTasks != nullptr && hooks->drawMeshTasks(commands, x, y, z)) return;
+    throw MetalUnsupported("Metal backend: vkCmdDrawMeshTasksEXT is not implemented");
+}
+
+void DrawMeshTasksIndirect(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawMeshTasksIndirect != nullptr && hooks->drawMeshTasksIndirect(commands, arguments, offset, count, stride)) return;
+    throw MetalUnsupported("Metal backend: vkCmdDrawMeshTasksIndirectEXT is not implemented");
+}
+
+void DrawIndirectCount(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndirectCount != nullptr && hooks->drawIndirectCount(commands, arguments, offset, counts, countOffset, maximum, stride)) return;
+    throw MetalUnsupported("Metal backend: vkCmdDrawIndirectCountKHR is not implemented");
+}
+
+void DrawIndexedIndirectCount(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->drawIndexedIndirectCount != nullptr && hooks->drawIndexedIndirectCount(commands, arguments, offset, counts, countOffset, maximum, stride)) return;
+    throw MetalUnsupported("Metal backend: vkCmdDrawIndexedIndirectCountKHR is not implemented");
+}
+
+void SetCullMode(VkCommandBuffer commands, VkCullModeFlags mode) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setCullMode != nullptr && hooks->setCullMode(commands, mode)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetCullModeEXT is not implemented");
+}
+
+void SetFrontFace(VkCommandBuffer commands, VkFrontFace face) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setFrontFace != nullptr && hooks->setFrontFace(commands, face)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetFrontFaceEXT is not implemented");
+}
+
+void SetDepthTestEnable(VkCommandBuffer commands, VkBool32 enable) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthTestEnable != nullptr && hooks->setDepthTestEnable(commands, enable)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetDepthTestEnableEXT is not implemented");
+}
+
+void SetDepthBiasEnable(VkCommandBuffer commands, VkBool32 enable) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthBiasEnable != nullptr && hooks->setDepthBiasEnable(commands, enable)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetDepthBiasEnableEXT is not implemented");
+}
+
+void SetDepthWriteEnable(VkCommandBuffer commands, VkBool32 enable) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthWriteEnable != nullptr && hooks->setDepthWriteEnable(commands, enable)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetDepthWriteEnableEXT is not implemented");
+}
+
+void SetDepthCompareOp(VkCommandBuffer commands, VkCompareOp compare) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthCompareOp != nullptr && hooks->setDepthCompareOp(commands, compare)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetDepthCompareOpEXT is not implemented");
+}
+
+void SetDepthBoundsTestEnable(VkCommandBuffer commands, VkBool32 enable) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setDepthBoundsTestEnable != nullptr && hooks->setDepthBoundsTestEnable(commands, enable)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetDepthBoundsTestEnableEXT is not implemented");
+}
+
+void SetStencilTestEnable(VkCommandBuffer commands, VkBool32 enable) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilTestEnable != nullptr && hooks->setStencilTestEnable(commands, enable)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetStencilTestEnableEXT is not implemented");
+}
+
+void SetStencilOp(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setStencilOp != nullptr && hooks->setStencilOp(commands, faces, failOp, passOp, depthFailOp, compareOp)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetStencilOpEXT is not implemented");
+}
+
+void SetColorWriteMasks(VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->setColorWriteMasks != nullptr && hooks->setColorWriteMasks(commands, first, masks)) return;
+    throw MetalUnsupported("Metal backend: vkCmdSetColorWriteMaskEXT is not implemented");
+}
+
 void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->memoryBarrier != nullptr && hooks->memoryBarrier(commands, sourceStages, destinationStages, sourceAccess, destinationAccess)) return;
     Barrier(commands);

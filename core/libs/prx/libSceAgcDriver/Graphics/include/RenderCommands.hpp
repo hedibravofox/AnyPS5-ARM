@@ -163,6 +163,159 @@ inline void RecordExecuteCommands(const Context& context, VkCommandBuffer comman
 #endif
 }
 
+inline void RecordBindPipeline(const Context& context, VkCommandBuffer commands, VkPipelineBindPoint point, VkPipeline pipeline) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::BindPipeline(commands, point, pipeline);
+#else
+    context.tracked(&DeviceFunctions::cmdBindPipeline, "vkCmdBindPipeline")(commands, point, pipeline);
+#endif
+}
+
+inline void RecordBeginRendering(const Context& context, VkCommandBuffer commands, const VkRenderingInfoKHR* rendering) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::BeginRendering(commands, *rendering);
+#else
+    context.Resolved(&DeviceFunctions::cmdBeginRendering, "vkCmdBeginRenderingKHR")(commands, rendering);
+#endif
+}
+
+inline void RecordEndRendering(const Context& context, VkCommandBuffer commands) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::EndRendering(commands);
+#else
+    context.Resolved(&DeviceFunctions::cmdEndRendering, "vkCmdEndRenderingKHR")(commands);
+#endif
+}
+
+inline void RecordDrawMeshTasks(const Context& context, VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::DrawMeshTasks(commands, x, y, z);
+#else
+    context.Function<PFN_vkCmdDrawMeshTasksEXT>("vkCmdDrawMeshTasksEXT")(commands, x, y, z);
+#endif
+}
+
+inline void RecordDrawMeshTasksIndirect(const Context& context, VkCommandBuffer commands, VkBuffer arguments, VkDeviceSize offset, std::uint32_t count, std::uint32_t stride) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::DrawMeshTasksIndirect(commands, arguments, offset, count, stride);
+#else
+    context.Function<PFN_vkCmdDrawMeshTasksIndirectEXT>("vkCmdDrawMeshTasksIndirectEXT")(commands, arguments, offset, count, stride);
+#endif
+}
+
+inline void RecordDrawIndirectCount(const Context& context, VkCommandBuffer commands, VkBuffer arguments, VkDeviceSize offset, VkBuffer counts, VkDeviceSize countOffset, std::uint32_t maximum, std::uint32_t stride) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::DrawIndirectCount(commands, arguments, offset, counts, countOffset, maximum, stride);
+#else
+    context.Function<PFN_vkCmdDrawIndirectCountKHR>("vkCmdDrawIndirectCountKHR")(commands, arguments, offset, counts, countOffset, maximum, stride);
+#endif
+}
+
+inline void RecordDrawIndexedIndirectCount(const Context& context, VkCommandBuffer commands, VkBuffer arguments, VkDeviceSize offset, VkBuffer counts, VkDeviceSize countOffset, std::uint32_t maximum, std::uint32_t stride) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::DrawIndexedIndirectCount(commands, arguments, offset, counts, countOffset, maximum, stride);
+#else
+    context.Function<PFN_vkCmdDrawIndexedIndirectCountKHR>("vkCmdDrawIndexedIndirectCountKHR")(commands, arguments, offset, counts, countOffset, maximum, stride);
+#endif
+}
+
+inline void RecordSetCullMode(const Context& context, VkCommandBuffer commands, VkCullModeFlags mode) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetCullMode(commands, mode);
+#else
+    context.tracked(&DeviceFunctions::cmdSetCullMode, "vkCmdSetCullModeEXT")(commands, mode);
+#endif
+}
+
+inline void RecordSetFrontFace(const Context& context, VkCommandBuffer commands, VkFrontFace face) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetFrontFace(commands, face);
+#else
+    context.tracked(&DeviceFunctions::cmdSetFrontFace, "vkCmdSetFrontFaceEXT")(commands, face);
+#endif
+}
+
+inline void RecordSetDepthTestEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetDepthTestEnable(commands, enable);
+#else
+    context.tracked(&DeviceFunctions::cmdSetDepthTestEnable, "vkCmdSetDepthTestEnableEXT")(commands, enable);
+#endif
+}
+
+inline void RecordSetDepthBiasEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetDepthBiasEnable(commands, enable);
+#else
+    context.tracked(&DeviceFunctions::cmdSetDepthBiasEnable, "vkCmdSetDepthBiasEnableEXT")(commands, enable);
+#endif
+}
+
+inline void RecordSetDepthWriteEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetDepthWriteEnable(commands, enable);
+#else
+    context.tracked(&DeviceFunctions::cmdSetDepthWriteEnable, "vkCmdSetDepthWriteEnableEXT")(commands, enable);
+#endif
+}
+
+inline void RecordSetDepthCompareOp(const Context& context, VkCommandBuffer commands, VkCompareOp compare) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetDepthCompareOp(commands, compare);
+#else
+    context.tracked(&DeviceFunctions::cmdSetDepthCompareOp, "vkCmdSetDepthCompareOpEXT")(commands, compare);
+#endif
+}
+
+inline void RecordSetDepthBoundsTestEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetDepthBoundsTestEnable(commands, enable);
+#else
+    context.tracked(&DeviceFunctions::cmdSetDepthBoundsTestEnable, "vkCmdSetDepthBoundsTestEnableEXT")(commands, enable);
+#endif
+}
+
+inline void RecordSetStencilTestEnable(const Context& context, VkCommandBuffer commands, VkBool32 enable) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetStencilTestEnable(commands, enable);
+#else
+    context.tracked(&DeviceFunctions::cmdSetStencilTestEnable, "vkCmdSetStencilTestEnableEXT")(commands, enable);
+#endif
+}
+
+inline void RecordSetStencilOp(const Context& context, VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetStencilOp(commands, faces, failOp, passOp, depthFailOp, compareOp);
+#else
+    context.tracked(&DeviceFunctions::cmdSetStencilOp, "vkCmdSetStencilOpEXT")(commands, faces, failOp, passOp, depthFailOp, compareOp);
+#endif
+}
+
+inline void RecordSetColorWriteMask(const Context& context, VkCommandBuffer commands, std::uint32_t first, std::uint32_t count, const VkColorComponentFlags* masks) {
+#ifdef __APPLE__
+    static_cast<void>(context);
+    Metal::SetColorWriteMasks(commands, first, std::span(masks, count));
+#else
+    context.tracked(&DeviceFunctions::cmdSetColorWriteMask, "vkCmdSetColorWriteMaskEXT")(commands, first, count, masks);
+#endif
+}
+
 }
 
 #endif

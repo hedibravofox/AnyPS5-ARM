@@ -12871,6 +12871,9 @@ void firstSampleCopyTrackingTest(const Device& device) {
     DeviceFunctions hooks;
     hooks.cmdBindPipeline = countingBind;
     context.functions = &hooks;
+#ifdef __APPLE__
+    const ObservedFunctionsScope observing(&hooks);
+#endif
     const bool suppressing = std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr;
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.imageType = VK_IMAGE_TYPE_2D;

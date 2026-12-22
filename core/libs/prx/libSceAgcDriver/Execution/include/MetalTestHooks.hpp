@@ -53,6 +53,22 @@ struct TestHooks {
     bool (*setDepthBounds)(VkCommandBuffer commands, float minimum, float maximum) = nullptr;
     bool (*clearAttachments)(VkCommandBuffer commands, std::span<const VkClearAttachment> attachments, std::span<const VkClearRect> rects) = nullptr;
     bool (*executeCommands)(VkCommandBuffer commands, std::span<const VkCommandBuffer> secondaries) = nullptr;
+    bool (*beginRendering)(VkCommandBuffer commands, const VkRenderingInfo& rendering) = nullptr;
+    bool (*endRendering)(VkCommandBuffer commands) = nullptr;
+    bool (*drawMeshTasks)(VkCommandBuffer commands, std::uint32_t x, std::uint32_t y, std::uint32_t z) = nullptr;
+    bool (*drawMeshTasksIndirect)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, std::uint32_t count, std::uint32_t stride) = nullptr;
+    bool (*drawIndirectCount)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride) = nullptr;
+    bool (*drawIndexedIndirectCount)(VkCommandBuffer commands, VkBuffer arguments, std::uint64_t offset, VkBuffer counts, std::uint64_t countOffset, std::uint32_t maximum, std::uint32_t stride) = nullptr;
+    bool (*setCullMode)(VkCommandBuffer commands, VkCullModeFlags mode) = nullptr;
+    bool (*setFrontFace)(VkCommandBuffer commands, VkFrontFace face) = nullptr;
+    bool (*setDepthTestEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
+    bool (*setDepthBiasEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
+    bool (*setDepthWriteEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
+    bool (*setDepthCompareOp)(VkCommandBuffer commands, VkCompareOp compare) = nullptr;
+    bool (*setDepthBoundsTestEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
+    bool (*setStencilTestEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
+    bool (*setStencilOp)(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) = nullptr;
+    bool (*setColorWriteMasks)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks) = nullptr;
 };
 
 inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";

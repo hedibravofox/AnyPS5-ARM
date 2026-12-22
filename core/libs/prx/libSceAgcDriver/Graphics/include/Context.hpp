@@ -565,7 +565,13 @@ inline VkShaderModule CreateShaderModule(const Context& context, const std::uint
 }
 
 inline void EndRenderPass(const Context& context, VkCommandBuffer commands) {
-    if (context.graphicsPipelineLibrary) context.Resolved(&DeviceFunctions::cmdEndRendering, "vkCmdEndRenderingKHR")(commands);
+    if (context.graphicsPipelineLibrary) {
+#ifdef __APPLE__
+        Metal::EndRendering(commands);
+#else
+        context.Resolved(&DeviceFunctions::cmdEndRendering, "vkCmdEndRenderingKHR")(commands);
+#endif
+    }
     else {
 #ifdef __APPLE__
         Metal::EndRenderPass(commands);

@@ -1521,7 +1521,7 @@ void Pipeline::Begin(CommandState& recording, const Framebuffer& framebuffer, Vk
         rendering.pColorAttachments = outputs && !colors.empty() ? colors.data() : nullptr;
         if (outputs && depthFormat != VK_FORMAT_UNDEFINED) rendering.pDepthAttachment = &depth;
         if (outputs && depthFormat != VK_FORMAT_UNDEFINED && HasStencil(depthFormat)) rendering.pStencilAttachment = &depth;
-        context.Resolved(&DeviceFunctions::cmdBeginRendering, "vkCmdBeginRenderingKHR")(commands, &rendering);
+        RecordBeginRendering(context, commands, &rendering);
         if (!secondaryContents) Continue(recording, state, masked);
         return;
     }

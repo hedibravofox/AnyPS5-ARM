@@ -97,6 +97,11 @@ void CancelAndFallbacks() {
     Require(sceMsgDialogTerminate() == 0);
 }
 
+void AwaitRound(std::atomic<int>& value, const int expected) {
+    for (int spin = 0; spin < 4096 && value.load() != expected; ++spin) {}
+    for (int seen = value.load(); seen != expected; seen = value.load()) value.wait(seen);
+}
+
 void CloseAndTerminate() {
     MsgDialogResult result{};
     UserMessage yesNo{MsgDialog::ButtonTypeYesNo, 0, "Continue?"};
@@ -219,16 +224,18 @@ void TerminateWinsOverOpen() {
     std::atomic<int> done{0};
     std::thread terminator([&] {
         for (int i = 1; i <= kRaceRounds; ++i) {
-            while (round.load() != i) std::this_thread::yield();
+            AwaitRound(round, i);
             sceMsgDialogTerminate();
             done.fetch_add(1);
+            done.notify_one();
         }
     });
     for (int i = 1; i <= kRaceRounds; ++i) {
         Require(sceMsgDialogInitialize() == 0);
         round.store(i);
+        round.notify_one();
         sceMsgDialogOpen(&param);
-        while (done.load() != i) std::this_thread::yield();
+        AwaitRound(done, i);
         Require(sceMsgDialogGetStatus() == 0);
         Require(Session() == ModalDialogState::Idle);
     }

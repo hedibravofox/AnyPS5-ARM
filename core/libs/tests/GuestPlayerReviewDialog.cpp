@@ -14,22 +14,29 @@ constexpr int RACE_ROUNDS = 200000;
 
 void Require(bool value) { if (!value) std::abort(); }
 
+void AwaitRound(std::atomic<int>& value, const int expected) {
+    for (int spin = 0; spin < 4096 && value.load() != expected; ++spin) {}
+    for (int seen = value.load(); seen != expected; seen = value.load()) value.wait(seen);
+}
+
 void RequireTerminateWinsOverOpen(const PlayerReviewDialogParam& param) {
     std::atomic<int> round{0};
     std::atomic<int> done{0};
     std::thread terminator([&] {
         for (int i = 1; i <= RACE_ROUNDS; ++i) {
-            while (round.load() != i) std::this_thread::yield();
+            AwaitRound(round, i);
             scePlayerReviewDialogTerminate();
             done.fetch_add(1);
+            done.notify_one();
         }
     });
     for (int i = 1; i <= RACE_ROUNDS; ++i) {
         Require(scePlayerReviewDialogInitialize() == 0);
         round.store(i);
+        round.notify_one();
         const int opened = scePlayerReviewDialogOpen(&param);
         Require(opened == 0 || opened == COMMON_DIALOG_ERROR_NOT_INITIALIZED);
-        while (done.load() != i) std::this_thread::yield();
+        AwaitRound(done, i);
         Require(scePlayerReviewDialogGetStatus() == COMMON_DIALOG_STATUS_NONE);
     }
     terminator.join();

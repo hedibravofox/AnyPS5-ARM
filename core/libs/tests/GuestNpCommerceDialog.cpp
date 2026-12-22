@@ -105,14 +105,10 @@ public:
         if (arrived.fetch_add(1, std::memory_order_acq_rel) + 1 == total) {
             arrived.store(0, std::memory_order_relaxed);
             generation.fetch_add(1, std::memory_order_release);
+            generation.notify_all();
         } else {
-            unsigned spins = 0;
-            while (generation.load(std::memory_order_acquire) == current) {
-                if (++spins >= 256u) {
-                    spins = 0;
-                    std::this_thread::yield();
-                }
-            }
+            for (unsigned spins = 0; spins < 4096u && generation.load(std::memory_order_acquire) == current; ++spins) {}
+            while (generation.load(std::memory_order_acquire) == current) generation.wait(current, std::memory_order_acquire);
         }
     }
 

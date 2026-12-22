@@ -401,7 +401,7 @@ void Driver::execute(Submission& submission) {
             cursor = nextCursor;
             continue;
         }
-        if (opcode == 0x50 && submission.queue == 0) {
+        if (opcode == 0x50 && submission.queue == 0 && !(packet.size() >= 7 && (Pm4::DmaDestination(packet) == Pm4::DmaDestinationNowhere || Pm4::DmaBytes(packet) == 0))) {
             if (DrawFinisher::Busy()) {
                 static std::atomic<std::uint64_t> drained{0};
                 const auto count = drained.fetch_add(1, std::memory_order_relaxed) + 1u;

@@ -116,11 +116,14 @@ void aps5_x87_store80(std::uint8_t* memory, double value);
 namespace {
 
 constexpr std::size_t GuestStackBytes = 8u << 20;
+constexpr std::size_t GuestStackPage = 0x4000;
 constexpr std::size_t TcbBytes = 0x100;
 constexpr std::uint64_t StackGuard = 0x5a17c0de2b6e4d91ull;
 
 thread_local GuestState* threadState = nullptr;
 thread_local GuestState* ownState = nullptr;
+thread_local std::uint64_t ownStackLow = 0;
+thread_local std::uint64_t ownStackBytes = 0;
 // The state of the guest call into the host that is running on this thread, for variadic exports.
 thread_local GuestState* bridgedState = nullptr;
 thread_local std::uint64_t hostCallBoundary = 0;
@@ -197,20 +200,24 @@ std::uint64_t NewThreadPointer() {
     return threadPointer;
 }
 
-GuestState* NewState() {
+GuestState* NewState(std::size_t stackBytes) {
     auto* state = static_cast<GuestState*>(std::aligned_alloc(alignof(GuestState), sizeof(GuestState)));
     std::memset(state, 0, sizeof(*state));
     state->mxcsr = 0x1f80;
     state->fcw = 0x37f;
-    void* stack = mmap(nullptr, GuestStackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (stack == MAP_FAILED) Fail("cannot map a guest stack for", 0);
-    state->gpr[Rsp] = reinterpret_cast<std::uint64_t>(stack) + GuestStackBytes - 64;
+    const auto mapped = GuestStackPage + (stackBytes + GuestStackPage - 1) / GuestStackPage * GuestStackPage;
+    void* stack = mmap(nullptr, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stack == MAP_FAILED) Fail("cannot map a guest stack of", stackBytes);
+    if (mprotect(stack, GuestStackPage, PROT_NONE) != 0) Fail("cannot protect the guard of the guest stack at", reinterpret_cast<std::uint64_t>(stack));
+    ownStackLow = reinterpret_cast<std::uint64_t>(stack) + GuestStackPage;
+    ownStackBytes = stackBytes;
+    state->gpr[Rsp] = ((ownStackLow + stackBytes) & ~std::uint64_t(15)) - 64;
     state->fsBase = NewThreadPointer();
     return state;
 }
 
 GuestState* ThreadState() {
-    if (threadState == nullptr) threadState = ownState = NewState();
+    if (threadState == nullptr) threadState = ownState = NewState(GuestStackBytes);
     return threadState;
 }
 
@@ -817,6 +824,13 @@ std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp, std::u
     const auto pc = thrown->pc;
     abi::__cxa_end_catch();
     return pc;
+}
+
+void aps5_guest_thread_stack(std::size_t requestedBytes, std::uintptr_t* low, std::size_t* bytes) {
+    if (threadState == nullptr && requestedBytes != 0) threadState = ownState = NewState(requestedBytes);
+    ThreadState();
+    *low = ownStackLow;
+    *bytes = ownStackBytes;
 }
 
 void aps5_guest_fp_control(std::uint32_t* mxcsr, std::uint16_t* fcw) {

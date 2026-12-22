@@ -21,6 +21,8 @@ concurrency:
 
 env:
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
+  GPU_TESTS: '^(agc_|video_out|guest_video)'
+  WINDOW_TESTS: '^(video_out_|guest_video_|guest_hevc_metadata$|agc_driver_gcn_display_present)'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
   CORE_TESTS: '^(macos_|guest_libc_|guest_kernel_|agc_driver_graphics$)'
 
@@ -33,6 +35,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
+      own: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       # The pull request's merge commit (or the pushed commit) and its first parent are enough to list
       # what changed; no file contents are needed.
@@ -64,7 +67,7 @@ jobs:
     name: Engine (macOS arm64, x86-64 under Rosetta)
     needs: eligibility
     if: needs.eligibility.outputs.engine == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-latest' }}
     timeout-minutes: 150
     env:
       CCACHE_MAXSIZE: 1G
@@ -77,9 +80,15 @@ jobs:
           persist-credentials: false
       # Guest code and the prx libraries are x86-64 and run under Rosetta (docs/dev/MACOS_PORT.md).
       - name: Install Rosetta and Ninja
+        if: runner.environment == 'github-hosted'
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license
           brew install ninja
+      - name: Check the self-hosted Mac's tools
+        if: runner.environment != 'github-hosted'
+        run: |
+          arch -x86_64 /usr/bin/true
+          for tool in ninja ccache cmake; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: engine-macos
@@ -106,8 +115,12 @@ jobs:
       - name: Leave out the known failures
         run: |
           pattern=$(awk -v p=macos '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "CTEST_EXCLUDE=^($pattern)\$" >> "$GITHUB_ENV"
-          echo "Left out: ^($pattern)\$"
+          exclude="^($pattern)\$"
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$GPU_TESTS|$WINDOW_TESTS"; fi
+          echo "CTEST_EXCLUDE=$exclude" >> "$GITHUB_ENV"
+          echo "Left out: $exclude"
+          pattern=$(awk '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", ",macos,") || index("," $1 ",", ",metal,")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
+          echo "METAL_EXCLUDE=^($pattern)\$|$WINDOW_TESTS" >> "$GITHUB_ENV"
       # A test that fails gets two more tries (on every platform): on shared runners, and under
       # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
       # keeps failing still fails.
@@ -131,6 +144,35 @@ jobs:
       - name: Run the core set
         if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
         run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --output-junit ctest-core.xml
+      - name: Take the Mac's run lock
+        if: ${{ !cancelled() && runner.environment != 'github-hosted' && hashFiles('build/CTestTestfile.cmake') != '' }}
+        run: |
+          [ -n "${RUN_LOCK:-}" ] || { echo "::error::RUN_LOCK is not set on this runner"; exit 1; }
+          for attempt in $(seq 1 180); do
+            if mkdir "$RUN_LOCK" 2>/dev/null; then
+              echo "ci-runner $(date '+%Y-%m-%d %H:%M:%S') run $GITHUB_RUN_ID GPU tests" > "$RUN_LOCK/owner"
+              echo "RUN_LOCK_HELD=1" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            [ "$attempt" = 1 ] && echo "Waiting for: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
+            sleep 30
+          done
+          echo "::error::The run lock stayed taken for 90 minutes: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
+          exit 1
+      - name: Run the GPU tests on Metal
+        if: ${{ !cancelled() && env.RUN_LOCK_HELD == '1' }}
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
+        env:
+          ANYPS5_GPU_BACKEND: metal
+          ANYPS5_REQUIRE_VULKAN: 1
+      - name: Release the Mac's run lock
+        if: always() && env.RUN_LOCK_HELD == '1'
+        run: |
+          if grep -q "run $GITHUB_RUN_ID " "$RUN_LOCK/owner" 2>/dev/null; then rm -f "$RUN_LOCK/owner" && rmdir "$RUN_LOCK"; fi
       - name: Write main's test graph
         if: github.event_name != 'pull_request' && success()
         run: python3 tools/select_tests.py dump build test-graph.json
@@ -146,6 +188,7 @@ jobs:
           path: |
             build/ctest.xml
             build/ctest-core.xml
+            build/ctest-metal.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
@@ -153,7 +196,7 @@ jobs:
     name: Engine (macOS arm64, native)
     needs: eligibility
     if: needs.eligibility.outputs.engine == 'true'
-    runs-on: macos-15
+    runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-15' }}
     timeout-minutes: 60
     env:
       CCACHE_MAXSIZE: 1G
@@ -166,7 +209,12 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Install Ninja
+        if: runner.environment == 'github-hosted'
         run: brew install ninja
+      - name: Check the self-hosted Mac's tools
+        if: runner.environment != 'github-hosted'
+        run: |
+          for tool in ninja ccache cmake; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: engine-macos-arm64

@@ -6081,6 +6081,7 @@ bool StorageTexture::FlushPending(std::uint64_t address, std::size_t bytes, cons
                 if (auto alive = texture->weak_from_this().lock()) flush.push_back(std::move(alive));
                 it = pending.textures.erase(it);
             }
+            std::rotate(flush.begin(), flush.begin() + static_cast<std::ptrdiff_t>(selected), flush.end());
         }
 #endif
         // Still pending for the adjacency rule of writeBack until each one is stored.
@@ -9082,7 +9083,7 @@ void StorageTexture::storeLayers(const std::vector<bool>& layers) {
             const bool edge = from != at || to != at + block;
             const auto index = static_cast<std::size_t>((at - spanBegin) / block);
             const bool kept = keptAtUnwatchHolds(from, layer);
-            const bool written = kept || unknown || (changedBlocks[index] == GuestMemory::BlockWritten && (compared[layer] || !edge || GuestMemory::StoredOver(from, static_cast<std::size_t>(to - from), unitBlockGeneration(layer, at))) && !cpuLeftUnchanged(layer, from, to, edge));
+            const bool written = kept || unknown || (changedBlocks[index] == GuestMemory::BlockWritten && (compared[layer] || !edge || GuestMemory::StoredOver(from, static_cast<std::size_t>(to - from), std::max(unitBlockGeneration(layer, at), layerPendingSince[layer]))) && !cpuLeftUnchanged(layer, from, to, edge));
             if (written && (!drawn.rect || (layerTracked && !kept && !unknown && cpuBlocks[index] == 0))) {
                 skippedAny = true;
                 skippedLayer[layer] = true;

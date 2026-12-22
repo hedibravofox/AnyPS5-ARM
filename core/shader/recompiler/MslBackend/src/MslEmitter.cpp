@@ -1620,9 +1620,8 @@ private:
         const auto& blocks = program.Metadata().blockInfo;
         if (order.size() != blocks.size()) throw std::runtime_error("MSL emitter: block order and block info disagree");
         hostWorkgroup = workgroup;
-        if (!singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && NeedsWholeWave()) {
+        if (!pixelStage && !singleLaneHost && program.WaveSize() == 64u && target.subgroupSize == 32u && NeedsWholeWave()) {
             if (vertexStage) throw MslNotYet("wave64 cross-lane access in a vertex function");
-            if (pixelStage) throw MslNotYet("wave64 cross-lane access in a pixel function");
             halves = 2;
             uniformValues = WaveUniformValues(program);
             const auto total = workgroup[0] * workgroup[1] * workgroup[2];
@@ -1794,7 +1793,7 @@ private:
 
     std::string WaveAny(const std::string& predicate) {
         if (singleLaneHost) return "(" + predicate + ")";
-        if (program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 vote on a 32-lane host subgroup");
+        if (!pixelStage && program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 vote on a 32-lane host subgroup");
         return "simd_any(" + predicate + ")";
     }
 
@@ -2073,7 +2072,11 @@ private:
     }
 
     void CrossLane() {
-        if (pixelStage) throw MslNotYet("cross-lane access in a pixel function");
+        if (pixelStage) {
+            if (singleLaneHost) throw MslNotYet("cross-lane access in a pixel function on a one-lane host");
+            if (target.subgroupSize != 32u) throw MslNotYet("cross-lane access in a pixel function on a host subgroup other than 32 lanes");
+            return;
+        }
         if (singleLaneHost) return;
         if (halves == 2u) return;
         if (program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 cross-lane access on a 32-lane host subgroup");
@@ -2203,9 +2206,34 @@ private:
         }
     }
 
+    void CheckPixelLane(const IrValue& instruction) const {
+        if (!pixelStage || instruction.Opcode() != IrOpcode::ReadLane) return;
+        const IrValue* selector = instruction.Argument(1)->Resolve();
+        if (!selector->HasImmediate()) return;
+        const auto lane = selector->ImmediateU32() & (program.WaveSize() - 1u);
+        if (program.WaveSize() == 64u ? (lane & 31u) == 31u : (lane & 15u) == 15u) throw MslNotYet("v_readlane_b32 of a reduction lane in a pixel function");
+        if (lane >= target.subgroupSize) throw MslNotYet("v_readlane_b32 beyond the host subgroup in a pixel function");
+    }
+
+    bool QuadRead(std::uint32_t control) const {
+        return pixelStage && control <= 0xffu && std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformQuad)) != target.supportedCapabilities.end();
+    }
+
+    std::string QuadLane(const std::string& name, const std::string& value, std::uint32_t control) {
+        if (control == (control & 3u) * 0x55u) {
+            Line("const uint " + name + " = quad_broadcast(" + value + ", ushort(" + Decimal(control & 3u) + "));");
+            return name;
+        }
+        const auto lane = SubgroupLane();
+        for (std::uint32_t source = 0; source < 4u; ++source) Line("const uint " + name + Decimal(source) + " = quad_broadcast(" + value + ", ushort(" + Decimal(source) + "));");
+        Line("const uint " + name + "_from = (" + Hex(control) + " >> ((" + lane + " & 0x3u) << 1u)) & 0x3u;");
+        return "(" + name + "_from == 0u ? " + name + "0 : " + name + "_from == 1u ? " + name + "1 : " + name + "_from == 2u ? " + name + "2 : " + name + "3)";
+    }
+
     void EmitCrossLane(const IrValue& instruction) {
         CrossLane();
         CheckOneLaneSource(instruction);
+        CheckPixelLane(instruction);
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };
         const auto name = Name(instruction);
         const auto lane = SubgroupLane();
@@ -2220,6 +2248,11 @@ private:
         case IrOpcode::WriteLane: return Define(instruction, "((" + lane + " == (" + a(1) + " & " + waveMask + ")) ? " + a(0) + " : " + a(2) + ")");
         case IrOpcode::DppMoveU32: {
             const auto flags = instruction.Flags<DppMoveFlags>();
+            if (QuadRead(flags.control)) {
+                const auto value = QuadLane(name + "_q", a(0), flags.control);
+                if (flags.fetchInactive) return Define(instruction, value);
+                return Define(instruction, "(" + QuadLane(name + "_a", "(" + a(1) + " ? 1u : 0u)", flags.control) + " != 0u ? " + value + " : 0u)");
+            }
             const auto [targetLane, valid] = DppTarget(flags.control, lane);
             Line("const uint " + name + "_t = " + targetLane + ";");
             Line("const uint " + name + "_s = " + LaneRead(a(0), InHalf(name + "_t")) + ";");
@@ -2233,7 +2266,9 @@ private:
             if (!flags.boundControl) {
                 const auto [targetLane, valid] = DppTarget(flags.control, lane);
                 write += " && " + valid;
-                if (!flags.fetchInactive && (flags.control & DppMoveFlags::Lanes8) == 0u) {
+                if (!flags.fetchInactive && QuadRead(flags.control)) {
+                    write += " && " + QuadLane(name + "_a", "(" + a(2) + " ? 1u : 0u)", flags.control) + " != 0u";
+                } else if (!flags.fetchInactive && (flags.control & DppMoveFlags::Lanes8) == 0u) {
                     Line("const uint4 " + name + "_b = " + WaveBallot(instruction, 2) + ";");
                     write += " && aps5_ballot_bit(" + name + "_b, " + targetLane + ")";
                 }
@@ -2271,8 +2306,7 @@ private:
             return half == 0u ? "aps5_lane" : "(aps5_lane + 0x20u)";
         }
         if (vertexStage) throw MslNotYet("cross-lane access in a vertex function on a SIMD-group host");
-        if (program.WaveSize() > target.subgroupSize) {
-            if (pixelStage) throw MslNotYet("a wave64 lane index in a pixel function");
+        if (!pixelStage && program.WaveSize() > target.subgroupSize) {
             usesIndex = true;
             return "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         }
@@ -2431,7 +2465,7 @@ private:
             lane = "0u";
         } else if (halves == 2u) {
             lane = SubgroupLane();
-        } else if (program.WaveSize() > target.subgroupSize) {
+        } else if (!pixelStage && program.WaveSize() > target.subgroupSize) {
             usesIndex = true;
             lane = "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         } else {
@@ -2592,8 +2626,7 @@ private:
 
     std::string GpuBufferLane() {
         if (vertexStage) return "0u";
-        if (halves != 2u && program.WaveSize() > target.subgroupSize) {
-            if (pixelStage) throw MslNotYet("a wave64 lane index in a pixel function");
+        if (!pixelStage && halves != 2u && program.WaveSize() > target.subgroupSize) {
             usesIndex = true;
             return "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         }
@@ -2713,8 +2746,7 @@ private:
         std::string lane;
         if (vertexStage) {
             lane = "0u";
-        } else if (halves != 2u && program.WaveSize() > target.subgroupSize) {
-            if (pixelStage) throw MslNotYet("a wave64 lane index in a pixel function");
+        } else if (!pixelStage && halves != 2u && program.WaveSize() > target.subgroupSize) {
             usesIndex = true;
             lane = "(aps5_index & " + Hex(program.WaveSize() - 1u) + ")";
         } else {

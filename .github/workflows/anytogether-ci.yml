@@ -75,7 +75,6 @@ jobs:
     runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-latest' }}
     timeout-minutes: 150
     env:
-      CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v7.0.1
@@ -94,7 +93,12 @@ jobs:
         run: |
           arch -x86_64 /usr/bin/true
           for tool in ninja ccache cmake; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
+          mkdir -p "$HOME/ccache-anyps5"
+          echo "CCACHE_DIR=$HOME/ccache-anyps5" >> "$GITHUB_ENV"
+          CCACHE_DIR="$HOME/ccache-anyps5" ccache --max-size 5G
+          echo "TEST_PARALLEL=6" >> "$GITHUB_ENV"
       - uses: hendrikmuhs/ccache-action@v1.2.24
+        if: runner.environment == 'github-hosted'
         with:
           key: engine-macos
           max-size: 1G
@@ -191,10 +195,10 @@ jobs:
           python3 tools/select_tests.py select build test-graph.json changed.txt
           if [ -f build/select.tests ]; then echo "$(tr ',' '\n' < build/select.tests | grep -c .) tests selected"; fi
       - name: Run the tests
-        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel 3 --repeat until-pass:3 -E "$CTEST_EXCLUDE" --exclude-from-file "$PWD/build/arm64-moved.tests" --output-junit ctest.xml
+        run: python3 tools/select_tests.py ctest build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --repeat until-pass:3 -E "$CTEST_EXCLUDE" --exclude-from-file "$PWD/build/arm64-moved.tests" --output-junit ctest.xml
       - name: Run the core set
         if: github.event_name == 'pull_request' && hashFiles('build/select.tests') != ''
-        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --exclude-from-file build/arm64-moved.tests --output-junit ctest-core.xml
+        run: ctest --test-dir build --output-on-failure --timeout 120 --parallel "${TEST_PARALLEL:-3}" --no-tests=error --repeat until-pass:3 -R "$CORE_TESTS" -E "$CTEST_EXCLUDE" --exclude-from-file build/arm64-moved.tests --output-junit ctest-core.xml
       - name: Take the Mac's run lock
         if: ${{ !cancelled() && runner.environment != 'github-hosted' && hashFiles('build/CTestTestfile.cmake') != '' }}
         run: |
@@ -320,7 +324,6 @@ jobs:
     runs-on: ${{ needs.eligibility.outputs.own == 'true' && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-15' }}
     timeout-minutes: 60
     env:
-      CCACHE_MAXSIZE: 1G
       CCACHE_COMPILERCHECK: content
       ARM64_TARGETS: relinker nid_patcher libkernel libSceLibcInternal libSceAgcDriver libwebrtc libpng16 libScePngDec libSceAudio3d libSceAudioPropagation libSceNKWebKitRequirements libcairo libSceNKWebKit write_watch_tests write_watch_backing_tests guest_cpu_state_tests host_arguments_tests libc libSceFiber
       ARM64_TESTS: '^(write_watch_.*|guest_cpu_state|host_arguments|nid_gnu_hash|nid_elf_duplicates|nid_mangled_imports|nid_patcher_macho|nid_patcher_native_paths)$'
@@ -336,7 +339,11 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: |
           for tool in ninja ccache cmake; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
+          mkdir -p "$HOME/ccache-anyps5"
+          echo "CCACHE_DIR=$HOME/ccache-anyps5" >> "$GITHUB_ENV"
+          CCACHE_DIR="$HOME/ccache-anyps5" ccache --max-size 5G
       - uses: hendrikmuhs/ccache-action@v1.2.24
+        if: runner.environment == 'github-hosted'
         with:
           key: engine-macos-arm64
           max-size: 1G

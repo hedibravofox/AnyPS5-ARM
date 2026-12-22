@@ -145,12 +145,11 @@ extension AppModel {
         refreshEngineTools()
         show(TE.format(.engineFolderUsed, checkout.root.abbreviatedPath), symbol: "folder.badge.gearshape")
         guard checkout.isBuilt else { return }
-        let vulkan = builtInToolkit ?? customToolkit ?? installedToolkits.first.map { Toolkit(root: $0.folder) }
         let folder = AppModel.gitEngineFolder
         Task.detached(priority: .utility) {
             let tools = DevTools.find(cache: checkout.cache)
             let release = EngineGit(checkout, tools: tools).describe()
-            let toolkit = try? EngineGit.makeToolkit(from: checkout, vulkanFrom: vulkan, in: folder, release: release)
+            let toolkit = try? EngineGit.makeToolkit(from: checkout, in: folder, release: release)
             await MainActor.run {
                 guard let toolkit, self.preferences.engineCheckout == checkout.root.path else { return }
                 self.useGitToolkit(toolkit)
@@ -226,7 +225,6 @@ extension AppModel {
         let cancel = UnpackCancel()
         engineGitCancel = cancel
         engineGit = EngineGitState(step: .checking, tools: tools)
-        let vulkan = builtInToolkit ?? customToolkit ?? installedToolkits.first.map { Toolkit(root: $0.folder) }
         let folder = AppModel.gitEngineFolder
         let git = EngineGit(checkout, tools: tools)
         let lines = LineThrottle { [weak self] recent in
@@ -235,7 +233,7 @@ extension AppModel {
         Task.detached(priority: .userInitiated) {
             let result: Result<GitUpdateResult, GitUpdateFailure>
             do {
-                result = .success(try git.update(in: folder, vulkanFrom: vulkan, cancel: cancel, onStep: { step in
+                result = .success(try git.update(in: folder, cancel: cancel, onStep: { step in
                     lines.reset()
                     Task { @MainActor in
                         self.engineGit.step = step

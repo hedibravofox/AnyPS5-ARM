@@ -1,5 +1,6 @@
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "tests/CommandLineArgument.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -36,7 +37,7 @@ using ErrorPtr = int* (APS5_VABI*)();
 int APS5_VABI ScanThrough(ScanList scan, void* stream, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = scan(stream, format, reinterpret_cast<void*>(args));
+    const int result = scan(stream, format, static_cast<VaList*>(LibcDetail::GuestArgumentList(args)));
     va_end(args);
     return result;
 }
@@ -44,7 +45,7 @@ int APS5_VABI ScanThrough(ScanList scan, void* stream, const char* format, ...) 
 int APS5_VABI WideThrough(WideList print, void* stream, const char16_t* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = print(stream, format, reinterpret_cast<void*>(args));
+    const int result = print(stream, format, static_cast<VaList*>(LibcDetail::GuestArgumentList(args)));
     va_end(args);
     return result;
 }
@@ -52,7 +53,7 @@ int APS5_VABI WideThrough(WideList print, void* stream, const char16_t* format, 
 int APS5_VABI StringWideThrough(StringWideList print, char16_t* buffer, std::size_t size, const char16_t* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = print(buffer, size, format, reinterpret_cast<void*>(args));
+    const int result = print(buffer, size, format, static_cast<VaList*>(LibcDetail::GuestArgumentList(args)));
     va_end(args);
     return result;
 }

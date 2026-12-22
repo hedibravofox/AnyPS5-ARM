@@ -1,6 +1,7 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <array>
 #include <cstdarg>
 #include <cstddef>
@@ -12,7 +13,7 @@
 static int APS5_VABI ScanList(const char* input, const char* format, ...) {
     std::va_list args;
     va_start(args, format);
-    const int result = vsscanf_s_nid_postfix(input, format, reinterpret_cast<VaList*>(args));
+    const int result = vsscanf_s_nid_postfix(input, format, LibcDetail::GuestArgumentList(args));
     va_end(args);
     return result;
 }

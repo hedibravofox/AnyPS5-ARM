@@ -160,6 +160,7 @@ Driver::~Driver() {
 }
 
 void Driver::Shutdown() {
+    GuestWriteWatch::GuestWriteWatchStopReadTrapResolver_nid_postfix();
     stop();
     std::lock_guard lock(mutex);
     rethrowFailure();

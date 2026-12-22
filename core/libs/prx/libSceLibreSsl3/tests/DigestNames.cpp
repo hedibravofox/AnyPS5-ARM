@@ -18,6 +18,9 @@
 #include <string>
 #include <vector>
 #include <sys/mman.h>
+#include <unistd.h>
+
+static std::size_t PageSize() { return static_cast<std::size_t>(getpagesize()); }
 
 namespace {
 
@@ -406,19 +409,19 @@ void CheckRepeatable() {
 }
 
 char* MapPageBeforeGuard() {
-    void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<char*>(mapped);
-    Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
+    Require(mprotect(pages + PageSize(), PageSize(), PROT_NONE) == 0);
     return pages;
 }
 
 void ProtectPageReadOnly(void* page) {
-    Require(mprotect(page, 4096, PROT_READ) == 0);
+    Require(mprotect(page, PageSize(), PROT_READ) == 0);
 }
 
 void UnmapPages(char* pages) {
-    Require(munmap(pages, 8192) == 0);
+    Require(munmap(pages, 2 * PageSize()) == 0);
 }
 
 template <typename ExceptionType, typename Callable>
@@ -444,9 +447,9 @@ void CheckGuestName() {
     Require(rejected && errno == 71);
 
     char* pages = MapPageBeforeGuard();
-    char* name = pages + 4096 - sizeof("SHA256");
+    char* name = pages + PageSize() - sizeof("SHA256");
     std::memcpy(name, "SHA256", sizeof("SHA256"));
-    Require(name[sizeof("SHA256") - 1] == '\0' && name + sizeof("SHA256") == pages + 4096);
+    Require(name[sizeof("SHA256") - 1] == '\0' && name + sizeof("SHA256") == pages + PageSize());
     errno = 71;
     Require(EVP_get_digestbyname_nid_postfix(name) == EVP_sha256_nid_postfix() && errno == 71);
     UnmapPages(pages);

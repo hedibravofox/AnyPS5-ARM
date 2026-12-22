@@ -8,6 +8,12 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <cstddef>
+#include <unistd.h>
+
+static std::size_t PageSize() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
 
 using NKWebKit::WtfAbi::CString;
 using NKWebKit::WtfAbi::String;
@@ -34,15 +40,15 @@ static bool Rejected(Function function) {
 }
 
 static unsigned char* MapGuardedPages() {
-    void* mapped = mmap(nullptr, 3 * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* mapped = mmap(nullptr, 3 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
-    Require(mprotect(pages + 2 * 4096, 4096, PROT_NONE) == 0);
+    Require(mprotect(pages + 2 * PageSize(), PageSize(), PROT_NONE) == 0);
     return pages;
 }
 
 static void UnmapGuardedPages(unsigned char* pages) {
-    Require(munmap(pages, 3 * 4096) == 0);
+    Require(munmap(pages, 3 * PageSize()) == 0);
 }
 
 static bool Is8Bit(const String& value, const std::string& expected) {
@@ -64,9 +70,9 @@ static bool Holds(const CString& value, const std::string& expected) {
 
 int main() {
     unsigned char* pages = MapGuardedPages();
-    char* spanning = reinterpret_cast<char*>(pages + 4096 - 3);
+    char* spanning = reinterpret_cast<char*>(pages + PageSize() - 3);
     std::memcpy(spanning, "h\xc3\xa9llo", 7);
-    char* unterminated = reinterpret_cast<char*>(pages + 2 * 4096 - 3);
+    char* unterminated = reinterpret_cast<char*>(pages + 2 * PageSize() - 3);
     std::memcpy(unterminated, "abc", 3);
     const auto* unmapped = reinterpret_cast<const char*>(std::uintptr_t{0x10});
 

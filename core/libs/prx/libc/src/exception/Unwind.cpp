@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #if defined(__APPLE__) && defined(__aarch64__)
+extern "C" bool LibcRaiseToHostHandler(void* exception);
 #define LIBC_UNWIND_CAPTURE_CALLER(context) LibcCaptureGuestCaller((context).registers)
 #else
 #define LIBC_UNWIND_CAPTURE_CALLER(context) (LibcCaptureRegisters((context).registers), LibcUnwind::Step(context))
@@ -806,8 +807,28 @@ bool LibcUnwindHasFrame_nid_no_patch(const std::uintptr_t* registers) {
     return false;
 }
 
+#if defined(__APPLE__) && defined(__aarch64__)
+extern "C" int LibcHostFramePersonality(int actions, std::uint64_t exceptionClass, void* exception, const std::uintptr_t* frame, std::uintptr_t* landing) {
+    if (!LibcException::Native(exceptionClass)) return -1;
+    _Unwind_Context context {};
+    context.lsda = frame[0];
+    context.region = frame[1];
+    context.registers[16] = frame[2];
+    context.signalFrame = frame[3] != 0;
+    const auto result = __gxx_personality_v0_nid_postfix(1, static_cast<_Unwind_Action>(actions), exceptionClass, static_cast<_Unwind_Exception*>(exception), &context);
+    landing[0] = context.registers[0];
+    landing[1] = context.registers[1];
+    landing[2] = context.registers[16];
+    return result;
+}
+#endif
+
 extern "C" {
 _Unwind_Reason_Code APS5_VABI _Unwind_RaiseException_nid_postfix(_Unwind_Exception* exception) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    exception->private_1 = 0;
+    if (LibcRaiseToHostHandler(exception)) return _URC_FATAL_PHASE2_ERROR;
+#endif
     _Unwind_Context start;
     if (!LIBC_UNWIND_CAPTURE_CALLER(start)) return _URC_FATAL_PHASE1_ERROR;
     auto context = start;

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <iostream>
 #include <iterator>
+#include <source_location>
 #include <stdexcept>
 #include <thread>
 #include <limits>
@@ -44,8 +45,8 @@ extern std::uintptr_t _ZTVSt8messagesIcE_nid_postfix[9];
 
 }
 
-static void Require(bool condition) {
-    if (!condition) throw std::runtime_error("Guest locale check failed");
+static void Require(bool condition, std::source_location location = std::source_location::current()) {
+    if (!condition) throw std::runtime_error("Guest locale check failed at line " + std::to_string(location.line()));
 }
 
 void* APS5_VABI TestHeapAllocate(std::size_t bytes) { return std::malloc(bytes); }

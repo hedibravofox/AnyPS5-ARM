@@ -77,7 +77,22 @@ std::uint64_t AddRender(PipelineArchive& archive, id<MTLDevice> device, std::uin
     return archive.unsaved - before;
 }
 
+std::filesystem::path ArchiverFolderOf(const PipelineArchive& archive, const char* start) {
+    if (archive.archiver.empty()) {
+        Expect(archive.archiverSettled.load(), std::string(start) + " leaves no Apple archiver folder to find");
+        std::printf("metal pipeline archive: another process made an archiver folder at the same time as %s; its removal is not checked\n", start);
+        return {};
+    }
+    Expect(std::filesystem::is_directory(archive.archiver) && archive.archiver.filename().string().starts_with("gpuarchiver-"), std::string(start) + " records no Apple archiver folder");
+    return archive.archiver;
+}
+
+void ExpectRemoved(const std::vector<std::filesystem::path>& folders) {
+    for (const auto& folder : folders) Expect(folder.empty() || !std::filesystem::exists(folder), "Apple's archiver folder " + folder.string() + " is left after its archive is released");
+}
+
 void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::path& directory) {
+    std::vector<std::filesystem::path> folders;
     {
         PipelineArchive first;
         OpenPipelineArchive(first, device, directory);
@@ -86,7 +101,9 @@ void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::p
         Expect(AddCompute(first, device, 3) == 0, "a pipeline added in this start is added again");
         Expect(SavePipelineArchive(first), "the first start cannot save");
         Expect(Segments(directory).size() == 1, "the first start does not write one segment");
+        folders.push_back(ArchiverFolderOf(first, "the first start"));
     }
+    ExpectRemoved(folders);
     {
         PipelineArchive second;
         OpenPipelineArchive(second, device, directory);
@@ -104,7 +121,11 @@ void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::p
         Expect(AddCompute(fourth, device, 7) == 1, "a second device does not add its pipeline");
         Expect(SavePipelineArchive(third) && SavePipelineArchive(fourth), "two devices of one start cannot save");
         Expect(Segments(directory).size() == 3, "two devices of one start do not write a segment each");
+        folders.push_back(ArchiverFolderOf(third, "the third start"));
+        folders.push_back(ArchiverFolderOf(fourth, "a second device"));
+        Expect(folders[1].empty() || folders[1] != folders[2], "two archives of one start record one archiver folder");
     }
+    ExpectRemoved(folders);
 }
 
 void ManySegmentsAreCompacted(id<MTLDevice> device, const std::filesystem::path& directory) {

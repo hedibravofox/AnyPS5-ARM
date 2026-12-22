@@ -699,6 +699,7 @@ public:
         result.source += Prelude;
         if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
         if (!imageKinds.empty()) result.source += ImagePrelude();
+        if (storesImages) result.source += StorePrelude();
         result.source += Definitions();
         result.source += "kernel void main0(";
         result.source += Parameters();
@@ -753,6 +754,7 @@ private:
     std::vector<LoopScope> loops;
     std::map<std::uint32_t, std::uint32_t> dispatchSpecs;
     std::map<std::uint32_t, std::string> imageKinds;
+    bool storesImages = false;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
     bool usesPush = false;
     bool usesSet = false;
@@ -1437,7 +1439,10 @@ private:
     }
 
     std::string TextureType(const ImageResource& image) const {
-        if (image.resourceClass != ImageResourceClass::Sampled) throw MslNotYet("storage image read");
+        const bool storage = image.resourceClass == ImageResourceClass::Storage;
+        if (!storage && image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: an image has no resource class");
+        if (storage && image.atomic) throw MslNotYet("atomic image view");
+        if (storage && image.numericClass == IrTextureNumericClass::Sint) throw std::runtime_error("MSL emitter: a storage image is sint");
         if (image.depthCompare) throw MslNotYet("depth-compare image");
         std::string scalar;
         switch (image.numericClass) {
@@ -1446,6 +1451,7 @@ private:
         case IrTextureNumericClass::Sint: scalar = "int"; break;
         default: throw std::runtime_error("MSL emitter: an image has no numeric class");
         }
+        if (storage) scalar += ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
         case RdnaImageDimension::Dim2D: return "texture2d<" + scalar + ">";
@@ -1456,7 +1462,7 @@ private:
         }
     }
 
-    std::string Texture(const ImageResource& image, std::uint32_t resource) {
+    std::string Texture(const ImageResource& image, std::uint32_t resource, std::uint32_t offset = 0u) {
         const auto type = TextureType(image);
         const auto kind = DescriptorBindingForImage(image);
         const auto& descriptors = program.Metadata().bindings.descriptors;
@@ -1464,7 +1470,7 @@ private:
         if (group == descriptors.end()) throw std::runtime_error("MSL emitter: an image's descriptor group was not allocated");
         const auto found = std::find(group->resources.begin(), group->resources.end(), resource);
         if (found == group->resources.end()) throw std::runtime_error("MSL emitter: an image is absent from its descriptor group");
-        const auto element = static_cast<std::uint32_t>(found - group->resources.begin());
+        const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + offset;
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
         const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
@@ -1655,6 +1661,279 @@ private:
         }
     }
 
+    std::string StorePrelude() const {
+        std::string text = R"(static inline uint aps5_norm_store(uint bits, uint maximum, bool signedFormat) {
+    const float value = as_type<float>(bits);
+    const float magnitude = as_type<float>(bits & 0x7fffffffu);
+    const uint exponent = (bits >> 23u) & 0xffu;
+    const bool denormal = exponent == 0u;
+    const uint mantissa = (bits & 0x7fffffu) | (denormal ? 0u : 0x800000u);
+    const uint shift = denormal ? 149u : 150u - exponent;
+    const uint extra = shift - 24u;
+    const uint low = mantissa * maximum;
+    const uint high = mulhi(mantissa, maximum);
+    const uint integer = (low >> 24u) | (high << 8u);
+    const uint fraction = low & 0xffffffu;
+    const uint fixed = (integer << 16u) | (fraction >> 8u);
+    const bool sticky = (fraction & 0xffu) != 0u;
+    const uint safeExtra = min(extra, 16u);
+    const uint quotient = (fixed >> 16u) >> safeExtra;
+    const uint remainder = fixed - ((quotient << 16u) << safeExtra);
+    const uint halfway = (1u << 15u) << safeExtra;
+    const bool odd = (quotient & 1u) != 0u;
+    const bool tie = remainder == halfway && (sticky || odd);
+    const bool up = remainder > halfway || tie;
+    const uint rounded = quotient + (up ? 1u : 0u);
+    uint result = extra > 16u ? 0u : rounded;
+    result = magnitude >= 1.0f ? maximum : result;
+    result = (signedFormat ? magnitude : value) > 0.0f ? result : 0u;
+    if (!signedFormat) return result;
+    return (bits & 0x80000000u) != 0u ? 0u - result : result;
+}
+static inline uint aps5_two_bit_snorm_store(uint bits) {
+    const float value = as_type<float>(bits);
+    const float magnitude = as_type<float>(bits & 0x7fffffffu);
+    return magnitude >= 0.5f ? (value < 0.0f ? 3u : 1u) : 0u;
+}
+static inline uint aps5_small_float_rtz(uint bits, uint mantissaBits, bool signedFormat) {
+    const uint infinity = 0x1fu << mantissaBits;
+    const bool negative = (bits & 0x80000000u) != 0u;
+    const uint sign = signedFormat ? (negative ? (1u << (5u + mantissaBits)) : 0u) : 0u;
+    const uint exponent = (bits >> 23u) & 0xffu;
+    const uint mantissa = bits & 0x7fffffu;
+    const uint top = mantissa >> (23u - mantissaBits);
+    const bool lostPayload = top == 0u && mantissa != 0u;
+    const uint special = infinity | (lostPayload ? 1u : top);
+    const int biased = int(exponent) - 112;
+    const uint biasedU = as_type<uint>(biased);
+    const uint normal = (biasedU << mantissaBits) | top;
+    const uint subnormal = (mantissa | 0x800000u) >> min((24u - mantissaBits) - biasedU, 31u);
+    uint magnitude = biased >= -int(mantissaBits) ? subnormal : 0u;
+    magnitude = biased >= 1 ? normal : magnitude;
+    magnitude = biased >= 31 ? infinity - 1u : magnitude;
+    const bool isSpecial = exponent == 0xffu;
+    magnitude = isSpecial ? special : magnitude;
+    if (!signedFormat) magnitude = (negative && !(isSpecial && mantissa != 0u)) ? 0u : magnitude;
+    return sign | magnitude;
+}
+static inline float aps5_quantize(float texel, uint4 words) {
+    const float scale = as_type<float>(words.y);
+    const float lower = words.w != 0u ? as_type<float>(0xbf800000u) : 0.0f;
+    const float clamped = fast::clamp(isnan(texel) ? 0.0f : texel, lower, 1.0f);
+)";
+        text += "    const float product = " + FMul("clamped", "scale") + ";\n";
+        text += "    const float clampedSpread = " + FMul("clamped", "4097.0f") + ";\n";
+        text += "    const float clampedHigh = " + FSub("clampedSpread", FSub("clampedSpread", "clamped")) + ";\n";
+        text += "    const float scaleSpread = " + FMul("scale", "4097.0f") + ";\n";
+        text += "    const float scaleHigh = " + FSub("scaleSpread", FSub("scaleSpread", "scale")) + ";\n";
+        text += "    const float clampedLow = " + FSub("clamped", "clampedHigh") + ";\n";
+        text += "    const float scaleLow = " + FSub("scale", "scaleHigh") + ";\n";
+        text += "    float error = " + FSub(FMul("clampedHigh", "scaleHigh"), "product") + ";\n";
+        text += "    error = " + FAdd("error", FMul("clampedHigh", "scaleLow")) + ";\n";
+        text += "    error = " + FAdd("error", FMul("clampedLow", "scaleHigh")) + ";\n";
+        text += "    error = " + FAdd("error", FMul("clampedLow", "scaleLow")) + ";\n";
+        text += "    const float below = floor(product);\n";
+        text += "    const float fraction = " + FSub("product", "below") + ";\n";
+        text += R"(    const float above = below + 1.0f;
+    const float even = rint(product);
+    const float broken = error > 0.0f ? above : (error < 0.0f ? below : even);
+    const float level = fraction == 0.5f ? broken : even;
+    const float quantized = level * as_type<float>(words.z);
+    return words.x != 0u ? quantized : texel;
+}
+
+)";
+        return text;
+    }
+
+    std::string FormatStoreComponent(const SpirvBufferFormatInfo& info, std::uint32_t component, const std::string& data) const {
+        if (info.format == IrBufferFormat::Format6E4Float) throw std::runtime_error("MSL emitter: stores a 10_10_10_2 float format, which is not implemented");
+        const auto bits = info.componentBits[component];
+        const std::uint32_t mask = bits >= 32u ? 0xffffffffu : (1u << bits) - 1u;
+        switch (info.type) {
+        case SpirvFormatComponentType::Uint: return bits >= 32u ? data : "min(" + data + ", " + Hex(mask) + ")";
+        case SpirvFormatComponentType::Sint:
+            if (bits >= 32u) return data;
+            return "(as_type<uint>(min(max(as_type<int>(" + data + "), as_type<int>(" + Hex(~(mask >> 1u)) + ")), as_type<int>(" + Hex(mask >> 1u) + "))) & " + Hex(mask) + ")";
+        case SpirvFormatComponentType::Unorm:
+        case SpirvFormatComponentType::Uscaled: return "aps5_norm_store(" + data + ", " + Hex(mask) + ", false)";
+        case SpirvFormatComponentType::Snorm:
+            if (bits == 2u) return "aps5_two_bit_snorm_store(" + data + ")";
+            return "(aps5_norm_store(" + data + ", " + Hex(mask >> 1u) + ", true) & " + Hex(mask) + ")";
+        case SpirvFormatComponentType::Sscaled: return "(aps5_norm_store(" + data + ", " + Hex(mask >> 1u) + ", true) & " + Hex(mask) + ")";
+        case SpirvFormatComponentType::Float:
+            if (bits == 32u) return data;
+            if (bits == 16u) return "aps5_small_float_rtz(" + data + ", 10u, true)";
+            if (bits == 11u || bits == 10u) return "aps5_small_float_rtz(" + data + ", " + Hex(bits - 5u) + ", false)";
+            throw std::runtime_error("MSL emitter: buffer float format component width is not supported for stores");
+        default: throw std::runtime_error("MSL emitter: buffer format component type is not supported");
+        }
+    }
+
+    static std::uint32_t DmaskIndex(std::uint32_t dmask, std::uint32_t component) {
+        std::uint32_t index = 0;
+        for (std::uint32_t bit = 0; bit < component; bit++) index += (dmask >> bit) & 1u;
+        return index;
+    }
+
+    void ImageWrite(const IrValue& instruction) {
+        if (GcnGuestShaders()) throw MslNotYet("GCN image access");
+        const auto& memory = Memory(instruction);
+        const auto& images = program.Info().images;
+        if (memory.resource >= images.size()) throw std::runtime_error("MSL emitter: an image store names no image");
+        const auto& base = images[memory.resource];
+        if (base.table != NoTable) throw MslNotYet("image table");
+        if (memory.imagePacked) throw MslNotYet("packed image store");
+        if (memory.dataBits != 32u) throw MslNotYet("16-bit image store");
+        const IrValue* address = instruction.Argument(1)->Resolve();
+        if (address->Opcode() != IrOpcode::MakeImageAddress) throw std::runtime_error("MSL emitter: an image address was not constructed by MakeImageAddress");
+        const auto modes = ResourceMaterializer::RuntimeImageModes(base);
+        if (modes.empty()) throw MslNotYet("image without runtime modes");
+        storesImages = true;
+        const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
+        if (modes.size() == 1u) return WriteImageMode(instruction, memory, *address, modes.front());
+        const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
+        dispatchSpecs.emplace(selector, 0u);
+        Line("switch (" + Spec(selector) + ") {");
+        for (std::uint32_t index = 0u; index < modes.size(); ++index) {
+            if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
+            Line("case " + Hex(index) + ": {");
+            ++indent;
+            WriteImageMode(instruction, memory, *address, modes[index]);
+            Line("break;");
+            --indent;
+            Line("}");
+        }
+        Line("default: break;");
+        Line("}");
+    }
+
+    void WriteImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
+        if (image.resourceClass != ImageResourceClass::Storage) throw std::runtime_error("MSL emitter: an image store to a non-storage image");
+        const auto& info = RdnaImageDimensionInfoFor(image.dimension);
+        const auto& addressed = RdnaImageDimensionInfoFor(memory.imageDimension);
+        if (info.multisampled != 0u) throw MslNotYet("multisampled image store");
+        if (image.atomic) throw MslNotYet("store to an atomic image view");
+        const auto component = [&](std::uint32_t index) { return ImageAddressComponent(address, memory, index); };
+        const bool dynamicMips = image.mipMode == ImageMipMode::DynamicStorage;
+        auto condition = Arg(instruction, 3);
+        if ((memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim1D) || (memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2D)) condition = "(" + condition + " && " + component(2u) + " == 0u)";
+        const bool layered = memory.imageDimension == RdnaImageDimension::Dim1DArray || memory.imageDimension == RdnaImageDimension::Dim2DArray;
+        if (layered && !image.layerRows && (image.dimension == RdnaImageDimension::Dim2D || (image.dimension == RdnaImageDimension::Dim1D && memory.imageDimension == RdnaImageDimension::Dim1DArray))) condition = "(" + condition + " && " + component(addressed.coordinateComponents - 1u) + " == 0u)";
+        const bool volumeSlice = memory.imageDimension == RdnaImageDimension::Dim2DArray && image.dimension == RdnaImageDimension::Dim3D;
+        const bool arraySlice = memory.imageDimension == RdnaImageDimension::Dim3D && image.dimension == RdnaImageDimension::Dim2DArray;
+        if (volumeSlice || arraySlice) {
+            if (dynamicMips) throw std::runtime_error("MSL emitter: stores a 2D-array address to a 3D image or a 3D address to a 2D-array image with dynamic mips, which is not implemented");
+            condition = "(" + condition + " && " + component(2u) + " < " + Texture(image, memory.resource) + (volumeSlice ? ".get_depth()" : ".get_array_size()") + ")";
+        }
+        const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
+        if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
+        const auto coordinate = [&](std::uint32_t index) { return index < encoded ? component(index) : std::string("0u"); };
+        const auto name = "s" + Decimal(instruction.Id()) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        Line("if (" + condition + ") {");
+        ++indent;
+        const bool uintImage = image.numericClass == IrTextureNumericClass::Uint;
+        const auto data = Arg(instruction, 2);
+        const bool narrowUint = NarrowImageAtomicBits(image) != 0u && !NarrowImageAtomicSigned(image);
+        SpirvBufferFormatInfo sint{};
+        if (narrowUint) sint = GetImageFormatInfo(image.conversionFormat);
+        else if (image.conversionFormat != IrBufferFormat::Invalid && SampledTextureNumericClass(image.conversionFormat) == IrTextureNumericClass::Sint) {
+            sint = GetImageFormatInfo(image.conversionFormat);
+            if (image.numericClass != IrTextureNumericClass::Uint || sint.type != SpirvFormatComponentType::Sint || sint.packedBitfield || sint.componentCount == 0u || sint.byteSize == 12u) throw std::runtime_error("MSL emitter: storage image conversion format is not a SINT format written through a UINT view");
+        }
+        const auto storageFormat = image.conversionFormat != IrBufferFormat::Invalid ? GetImageFormatInfo(image.conversionFormat) : SpirvBufferFormatInfo{};
+        const bool float16 = uintImage && (image.conversionFormat == IrBufferFormat::Format16Float || image.conversionFormat == IrBufferFormat::Format16_16Float || image.conversionFormat == IrBufferFormat::Format16_16_16_16Float);
+        const auto dmask = memory.dmask != 0u ? memory.dmask : 1u;
+        std::string values[4];
+        for (std::uint32_t target = 0; target < 4u; target++) {
+            const auto raw = name + "_raw" + Decimal(target);
+            Line("uint " + raw + " = 0u;");
+            for (std::uint32_t reverse = 4u; reverse != 0u; --reverse) {
+                const auto source = reverse - 1u;
+                const auto candidate = ((dmask >> source) & 1u) != 0u ? data + "[" + Decimal(DmaskIndex(dmask, source)) + "]" : std::string("0u");
+                Line(raw + " = " + ImageSwizzle(memory.resource, source) + " == " + Hex(target + 4u) + " ? " + candidate + " : " + raw + ";");
+            }
+            auto value = raw;
+            if (float16 && target < storageFormat.componentCount) value = FormatStoreComponent(storageFormat, target, value);
+            if (target < sint.componentCount && sint.componentBits[target] < 32u) value = FormatStoreComponent(sint, target, value);
+            values[target] = value;
+        }
+        const bool rawUintStorage = sint.format != IrBufferFormat::Invalid || float16;
+        std::string texel;
+        if (uintImage || rawUintStorage) texel = "uint4(" + values[0] + ", " + values[1] + ", " + values[2] + ", " + values[3] + ")";
+        else texel = "float4(as_type<float>(" + values[0] + "), as_type<float>(" + values[1] + "), as_type<float>(" + values[2] + "), as_type<float>(" + values[3] + "))";
+        Line("const " + std::string(uintImage || rawUintStorage ? "uint4 " : "float4 ") + name + "_texel = " + texel + ";");
+        texel = name + "_texel";
+        if (!rawUintStorage && image.conversionFormat != IrBufferFormat::Invalid) texel = PackedStoreTexel(image, texel);
+        if (!uintImage && image.conversionFormat == IrBufferFormat::Invalid) {
+            const auto first = PipelineSpecialization::StoreQuantizeBase + memory.resource * PipelineSpecialization::StoreQuantizeWords;
+            for (std::uint32_t word = 0; word < PipelineSpecialization::StoreQuantizeWords; ++word) dispatchSpecs.emplace(first + word, 0u);
+            const auto words = "uint4(" + Spec(first) + ", " + Spec(first + 1u) + ", " + Spec(first + 2u) + ", " + Spec(first + 3u) + ")";
+            texel = "float4(aps5_quantize(" + texel + ".x, " + words + "), aps5_quantize(" + texel + ".y, " + words + "), aps5_quantize(" + texel + ".z, " + words + "), aps5_quantize(" + texel + ".w, " + words + "))";
+        }
+        Line("const " + std::string(uintImage ? "uint4 " : "float4 ") + name + "_stored = " + texel + ";");
+        texel = name + "_stored";
+        const auto write = [&](const std::string& texture) {
+            switch (image.dimension) {
+            case RdnaImageDimension::Dim1D: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", 0u))";
+            case RdnaImageDimension::Dim1DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", 0u), " + coordinate(1u) + ")";
+            case RdnaImageDimension::Dim2D: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "))";
+            case RdnaImageDimension::Dim2DArray: return texture + ".write(" + texel + ", uint2(" + coordinate(0u) + ", " + coordinate(1u) + "), " + coordinate(2u) + ")";
+            case RdnaImageDimension::Dim3D: return texture + ".write(" + texel + ", uint3(" + coordinate(0u) + ", " + coordinate(1u) + ", " + coordinate(2u) + "))";
+            default: throw MslNotYet("image dimension");
+            }
+        };
+        if (!dynamicMips) {
+            Line(write(Texture(image, memory.resource)) + ";");
+        } else {
+            if (image.mipCount == 0u) throw std::runtime_error("MSL emitter: a dynamic storage image has no mip descriptors");
+            std::string lod = "0u";
+            if (memory.imageHasMip) {
+                if (memory.imageAddressComponents <= addressed.coordinateComponents) throw std::runtime_error("MSL emitter: an image address has no mip level component");
+                lod = component(addressed.coordinateComponents);
+            }
+            const auto count = PipelineSpecialization::MipCountBase + memory.resource;
+            dispatchSpecs.emplace(count, image.mipCount);
+            Line("switch (" + lod + ") {");
+            for (std::uint32_t mip = 0; mip < image.mipCount; mip++) {
+                Line("case " + Hex(mip) + ": if (" + Hex(mip) + " < " + Spec(count) + ") " + write(Texture(image, memory.resource, mip)) + "; break;");
+            }
+            Line("default: break;");
+            Line("}");
+        }
+        --indent;
+        Line("}");
+    }
+
+    std::string PackedStoreTexel(const ImageResource& image, const std::string& texel) {
+        const auto info = GetImageFormatInfo(image.conversionFormat);
+        const auto remapped = RemapStorageTextureFormat(image.conversionFormat);
+        if (image.numericClass != IrTextureNumericClass::Uint) throw std::runtime_error("MSL emitter: a converted image store goes through a float view");
+        if (SampledTextureNumericClass(remapped) != IrTextureNumericClass::Uint || remapped == image.conversionFormat || (info.type != SpirvFormatComponentType::Uint && info.type != SpirvFormatComponentType::Unorm && info.type != SpirvFormatComponentType::Float) || !info.packedBitfield || (info.byteSize != 2u && info.byteSize != 4u) || info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: an image conversion format is not a packed 16-bit or 32-bit unsigned integer, unorm or float format");
+        if (info.format == IrBufferFormat::Format6E4Float) throw std::runtime_error("MSL emitter: stores a 10_10_10_2 float image, which is not implemented");
+        const bool unorm = info.type == SpirvFormatComponentType::Unorm || info.type == SpirvFormatComponentType::Float;
+        if (unorm) {
+            for (std::uint32_t component = 0; component < 4u; component++) {
+                const auto selector = (image.shaderSwizzle >> (component * 3u)) & 7u;
+                if (selector >= 4u && selector - 4u >= info.componentCount && info.byteSize != 2u) throw std::runtime_error("MSL emitter: a converted image store selects a channel the format does not have");
+            }
+        }
+        std::string packed = "0u";
+        for (std::uint32_t component = 0; component < info.componentCount; component++) {
+            const auto value = texel + "[" + Decimal(component) + "]";
+            std::string clamped;
+            if (unorm) {
+                clamped = FormatStoreComponent(info, component, value);
+            } else {
+                const auto maximum = Hex(info.componentBits[component] == 32u ? 0xffffffffu : (1u << info.componentBits[component]) - 1u);
+                clamped = "(" + value + " < " + maximum + " ? " + value + " : " + maximum + ")";
+            }
+            const auto shifted = info.componentBitOffset[component] == 0u ? clamped : "(" + clamped + " << " + Hex(info.componentBitOffset[component]) + ")";
+            packed = "(" + packed + " | " + shifted + ")";
+        }
+        return "uint4(" + packed + ", 0u, 0u, 0u)";
+    }
+
     void ReadConstBufferAddress(const IrValue& instruction, const IrValue& handle) {
         if (!dma) throw std::runtime_error("MSL emitter: a scalar buffer through a GPU descriptor in a program without BDA access");
         const auto word1 = GcnGuestShaders() ? "(" + Arg(handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(handle, 1);
@@ -1755,7 +2034,8 @@ private:
         case IrOpcode::AddressAtomicUMax32:
         case IrOpcode::AddressAtomicAnd32:
         case IrOpcode::AddressAtomicOr32:
-        case IrOpcode::AddressAtomicXor32: return true;
+        case IrOpcode::AddressAtomicXor32:
+        case IrOpcode::ImageWrite: return true;
         default: return false;
         }
     }
@@ -2170,6 +2450,7 @@ private:
         case IrOpcode::ReadConst: return ReadConst(instruction);
         case IrOpcode::ReadConstBuffer: return ReadConstBuffer(instruction);
         case IrOpcode::ImageRead: return ImageRead(instruction);
+        case IrOpcode::ImageWrite: return ImageWrite(instruction);
         case IrOpcode::LoadAddressU8: return AddressLoad(instruction, 8u, 1u);
         case IrOpcode::LoadAddressU16: return AddressLoad(instruction, 16u, 1u);
         case IrOpcode::LoadAddressU32: return AddressLoad(instruction, 32u, 1u);

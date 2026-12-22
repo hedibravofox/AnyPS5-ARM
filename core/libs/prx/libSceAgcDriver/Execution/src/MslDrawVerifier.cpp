@@ -6,6 +6,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace AgcDriver::Metal {
@@ -40,6 +42,7 @@ struct Counts {
     std::uint64_t printed = 0;
     std::map<std::string, std::uint64_t> skipped;
     std::map<std::string, std::uint64_t> refusedTwins;
+    std::uint64_t pixelPipelines = 0;
     std::set<std::uint64_t> programs;
     std::set<std::uint64_t> differingPrograms;
     std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
@@ -57,7 +60,7 @@ void Print(Counts& counts) {
     std::string refused;
     for (const auto& [reason, count] : counts.refusedTwins) refused += " " + reason + " " + std::to_string(count) + ",";
     if (!refused.empty()) refused.pop_back();
-    std::fprintf(stderr, "[msl-verify] %llu draws of %zu vertex programs compared: %llu equal, %llu differing (%zu programs); not compared:%s; %llu pipelines with an MSL twin, twins not built:%s\n", static_cast<unsigned long long>(counts.verified), counts.programs.size(), static_cast<unsigned long long>(counts.equal), static_cast<unsigned long long>(counts.differing), counts.differingPrograms.size(), skipped.empty() ? " none" : skipped.c_str(), static_cast<unsigned long long>(counts.pipelines), refused.empty() ? " none" : refused.c_str());
+    std::fprintf(stderr, "[msl-verify] %llu draws of %zu programs compared: %llu equal, %llu differing (%zu programs); not compared:%s; %llu pipelines with an MSL twin (%llu with an MSL pixel function), twins not built:%s\n", static_cast<unsigned long long>(counts.verified), counts.programs.size(), static_cast<unsigned long long>(counts.equal), static_cast<unsigned long long>(counts.differing), counts.differingPrograms.size(), skipped.empty() ? " none" : skipped.c_str(), static_cast<unsigned long long>(counts.pipelines), static_cast<unsigned long long>(counts.pixelPipelines), refused.empty() ? " none" : refused.c_str());
 }
 
 void Report(Counts& counts) {
@@ -149,9 +152,9 @@ void FromBuffer(const VerifiedDraw& draw, Recorder& recorder, const Copies& copi
     Barrier(draw.context, commands);
 }
 
-const CompiledShader* MslVertex(std::span<const CompiledShader> shaders) {
+const CompiledShader* MslStage(std::span<const CompiledShader> shaders, ShaderRecompiler::ShaderStage stage) {
     for (const auto& shader : shaders) {
-        if (shader.stage == ShaderRecompiler::ShaderStage::Vertex && shader.program != nullptr && !shader.program->msl.empty()) return &shader;
+        if (shader.stage == stage && shader.program != nullptr && !shader.program->msl.empty()) return &shader;
     }
     return nullptr;
 }
@@ -181,8 +184,8 @@ bool MayWriteMemory(const CompiledShader& shader) {
 }
 
 VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders) {
-    const auto* vertex = MslVertex(shaders);
-    if (vertex == nullptr) return VK_NULL_HANDLE;
+    const std::array<std::pair<VkShaderStageFlagBits, const CompiledShader*>, 2> replaced{{{VK_SHADER_STAGE_VERTEX_BIT, MslStage(shaders, ShaderRecompiler::ShaderStage::Vertex)}, {VK_SHADER_STAGE_FRAGMENT_BIT, MslStage(shaders, ShaderRecompiler::ShaderStage::Fragment)}}};
+    if (replaced[0].second == nullptr && replaced[1].second == nullptr) return VK_NULL_HANDLE;
     const bool tessellated = info.pTessellationState != nullptr || std::any_of(info.pStages, info.pStages + info.stageCount, [](const VkPipelineShaderStageCreateInfo& stage) { return (stage.stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)) != 0; });
     if (tessellated) {
         RefuseTwin("tessellated");
@@ -193,19 +196,33 @@ VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsP
         return VK_NULL_HANDLE;
     }
     std::vector<VkPipelineShaderStageCreateInfo> stages(info.pStages, info.pStages + info.stageCount);
-    const auto found = std::ranges::find_if(stages, [](const VkPipelineShaderStageCreateInfo& stage) { return stage.stage == VK_SHADER_STAGE_VERTEX_BIT; });
-    if (found == stages.end()) {
-        RefuseTwin("no vertex stage");
-        return VK_NULL_HANDLE;
+    std::vector<VkShaderModule> modules;
+    const auto destroy = [&] {
+        for (const auto module : modules) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
+    };
+    std::string names;
+    for (const auto& [bit, shader] : replaced) {
+        if (shader == nullptr) continue;
+        const auto found = std::ranges::find_if(stages, [bit](const VkPipelineShaderStageCreateInfo& stage) { return stage.stage == bit; });
+        if (found == stages.end()) {
+            destroy();
+            RefuseTwin(bit == VK_SHADER_STAGE_VERTEX_BIT ? "no vertex stage" : "no fragment stage");
+            return VK_NULL_HANDLE;
+        }
+        const auto words = shader->program->msl.Words();
+        const VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, words.size() * sizeof(std::uint32_t), words.data()};
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
+            destroy();
+            RefuseTwin("module");
+            return VK_NULL_HANDLE;
+        }
+        modules.push_back(module);
+        found->module = module;
+        char name[64];
+        std::snprintf(name, sizeof(name), "%s%s program 0x%llx", names.empty() ? "" : " and ", bit == VK_SHADER_STAGE_VERTEX_BIT ? "vertex" : "pixel", static_cast<unsigned long long>(shader->program->variantId));
+        names += name;
     }
-    const auto words = vertex->program->msl.Words();
-    const VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, words.size() * sizeof(std::uint32_t), words.data()};
-    VkShaderModule module = VK_NULL_HANDLE;
-    if (context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
-        RefuseTwin("module");
-        return VK_NULL_HANDLE;
-    }
-    found->module = module;
     auto twinInfo = info;
     twinInfo.stageCount = static_cast<std::uint32_t>(stages.size());
     twinInfo.pStages = stages.data();
@@ -222,14 +239,15 @@ VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsP
         std::lock_guard lock(counts.mutex);
         if (counts.printed < 20u) {
             ++counts.printed;
-            std::fprintf(stderr, "[msl-verify] vertex program 0x%llx: the MSL twin pipeline was not built: %s\n", static_cast<unsigned long long>(vertex->program->variantId), error.what());
+            std::fprintf(stderr, "[msl-verify] %s: the MSL twin pipeline was not built: %s\n", names.c_str(), error.what());
         }
     }
-    context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
+    destroy();
     if (pipeline != VK_NULL_HANDLE) {
         auto& counts = DrawCounts();
         std::lock_guard lock(counts.mutex);
         ++counts.pipelines;
+        if (replaced[1].second != nullptr) ++counts.pixelPipelines;
     }
     return pipeline;
 }
@@ -356,7 +374,13 @@ void Compare(const std::shared_ptr<Copies>& copies) {
             std::memcpy(&spirv, kept.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(spirv)));
             std::memcpy(&msl, twin.data() + at, std::min<std::size_t>(plane.texelBytes, sizeof(msl)));
             const char* aspect = plane.aspect == VK_IMAGE_ASPECT_DEPTH_BIT ? "depth" : plane.aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? "stencil" : "colour";
-            std::fprintf(stderr, "[msl-verify] draw of vertex program 0x%llx: attachment %zu (%s, %ux%u) differs in %llu texels; first at (%u, %u): SPIR-V 0x%08x, MSL 0x%08x\n", static_cast<unsigned long long>(copies->program), plane.attachment, aspect, plane.extent.width, plane.extent.height, static_cast<unsigned long long>(difference.texels), x, y, spirv, msl);
+            std::string programs;
+            for (const auto variant : copies->variants) {
+                char text[24];
+                std::snprintf(text, sizeof(text), "%s0x%llx", programs.empty() ? "" : ", ", static_cast<unsigned long long>(variant));
+                programs += text;
+            }
+            std::fprintf(stderr, "[msl-verify] draw of programs %s: attachment %zu (%s, %ux%u) differs in %llu texels; first at (%u, %u): SPIR-V 0x%08x, MSL 0x%08x\n", programs.c_str(), plane.attachment, aspect, plane.extent.width, plane.extent.height, static_cast<unsigned long long>(difference.texels), x, y, spirv, msl);
         }
     }
     Report(counts);

@@ -488,7 +488,9 @@ static inline void aps5_write_bits(aps5_buffer b, uint address, uint value, uint
     }
 }
 
+)";
 
+constexpr std::string_view SimdLanePrelude = R"(
 uint4 aps5_ballot(bool predicate)
 {
     const ulong bits = static_cast<ulong>(static_cast<simd_vote::vote_t>(simd_ballot(predicate)));
@@ -529,6 +531,54 @@ uint aps5_permute(uint source, uint address, bool exec, uint lane)
     return result;
 }
 )";
+
+constexpr std::string_view OneLanePrelude = R"(
+uint4 aps5_ballot(bool predicate)
+{
+    return uint4(predicate ? 1u : 0u, 0u, 0u, 0u);
+}
+
+bool aps5_ballot_bit(uint4 ballot, uint lane)
+{
+    return ((((lane & 32u) != 0u) ? ballot.y : ballot.x) >> (lane & 31u) & 1u) != 0u;
+}
+
+uint aps5_first_lane(uint4 ballot)
+{
+    return ballot.x != 0u ? ctz(ballot.x) : (ballot.y != 0u ? 32u + ctz(ballot.y) : 0u);
+}
+
+uint aps5_masked_read(uint source, uint lane, bool exec)
+{
+    return (exec && aps5_ballot_bit(aps5_ballot(true), lane)) ? source : 0u;
+}
+
+uint aps5_permute(uint source, uint address, bool exec, uint lane)
+{
+    return (exec && ((address >> 2u) & 31u) == (lane & 31u)) ? source : 0u;
+}
+)";
+
+std::optional<std::uint32_t> DppFirstLaneSource(std::uint32_t control) {
+    if ((control & DppMoveFlags::Lanes8) != 0u) return control & 7u;
+    if (control <= 0xffu) return control & 3u;
+    if (control >= 0x101u && control <= 0x10fu) return control & 0xfu;
+    if (control >= 0x121u && control <= 0x12fu) return 16u - (control & 0xfu);
+    if (control == 0x140u) return 15u;
+    if (control == 0x141u) return 7u;
+    if (control >= 0x150u && control <= 0x16fu) return control & 0xfu;
+    return std::nullopt;
+}
+
+std::uint32_t DsSwizzleFirstLaneSource(std::uint32_t control) {
+    if ((control & 0xe000u) == 0xe000u) return 0u;
+    if ((control & 0xc000u) == 0xc000u) {
+        const std::uint32_t rotate = (control >> 5u) & 0x1fu;
+        return ((control & 0x400u) != 0u ? 32u - rotate : rotate) & ~control & 0x1fu;
+    }
+    if ((control & 0x8000u) != 0u) return control & 3u;
+    return ((control >> 5u) ^ (control >> 10u)) & 0x1fu;
+}
 
 std::string Hex(std::uint32_t value) {
     char text[16];
@@ -1329,6 +1379,7 @@ public:
         result.appends = AppendOutputs();
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
+        result.source += singleLaneHost ? OneLanePrelude : SimdLanePrelude;
         if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
         if (!imageKinds.empty() || formatsBuffers) result.source += ImagePrelude();
         if (storesImages) result.source += StorePrelude();
@@ -1705,7 +1756,7 @@ private:
     }
 
     std::string WaveAny(const std::string& predicate) {
-        if (singleLaneHost) throw MslNotYet("wave vote on a single-lane host");
+        if (singleLaneHost) return "(" + predicate + ")";
         if (program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 vote on a 32-lane host subgroup");
         return "simd_any(" + predicate + ")";
     }
@@ -1980,7 +2031,7 @@ private:
     }
 
     void CrossLane() {
-        if (singleLaneHost) throw MslNotYet("cross-lane access on a single-lane host");
+        if (singleLaneHost) return;
         if (halves == 2u) return;
         if (program.WaveSize() > target.subgroupSize) throw MslNotYet("wave64 cross-lane access on a 32-lane host subgroup");
         if (program.WaveSize() != target.subgroupSize) throw MslNotYet("cross-lane access on a host subgroup wider than the wave");
@@ -2046,14 +2097,72 @@ private:
     void ReadWaveLane(const IrValue& instruction, const std::string& lane) {
         const auto name = Name(instruction);
         Line("const uint " + name + "_l = " + lane + ";");
-        if (halves == 1u) return Define(instruction, "simd_shuffle(" + Arg(instruction, 0) + ", ushort(" + name + "_l))");
+        if (halves == 1u) return Define(instruction, LaneRead(Arg(instruction, 0), "ushort(" + name + "_l)"));
         Line("const uint " + name + "_s0 = simd_shuffle(" + HalfArg(instruction, 0, 0u) + ", ushort(" + name + "_l & 0x1fu));");
         Line("const uint " + name + "_s1 = simd_shuffle(" + HalfArg(instruction, 0, 1u) + ", ushort(" + name + "_l & 0x1fu));");
         Define(instruction, "((" + name + "_l & 0x20u) != 0u ? " + name + "_s1 : " + name + "_s0)");
     }
 
+    std::string LaneRead(const std::string& value, const std::string& lane) const {
+        if (singleLaneHost) return value;
+        return "simd_shuffle(" + value + ", " + lane + ")";
+    }
+
+    bool OneLaneWave() const {
+        return singleLaneHost && halves == 1u && program.Resources().stage != IrShaderStage::Compute && target.subgroupSize < program.WaveSize();
+    }
+
+    void CheckOneLaneSource(const IrValue& instruction) const {
+        if (!singleLaneHost) return;
+        const auto outside = [&](const std::string& access) { throw MslNotYet(access + " outside the host subgroup of a one-lane wave"); };
+        const auto immediate = [&](std::size_t index) -> std::optional<std::uint32_t> {
+            const IrValue* value = instruction.Argument(index)->Resolve();
+            if (value == nullptr || !value->HasImmediate()) return std::nullopt;
+            return value->ImmediateU32();
+        };
+        switch (instruction.Opcode()) {
+        case IrOpcode::ReadLane:
+            if (const auto selector = immediate(1); selector && program.Resources().stage != IrShaderStage::Compute && halves == 1u) {
+                const auto lane = *selector & (program.WaveSize() - 1u);
+                if (program.WaveSize() == 64u && (lane & 31u) == 31u) throw MslNotYet("v_readlane_b32 of a half-wave reduction lane in a one-lane wave");
+                if (target.subgroupSize < program.WaveSize() && lane >= target.subgroupSize) outside("v_readlane_b32 of lane " + Decimal(lane));
+            } else if (OneLaneWave()) {
+                outside("v_readlane_b32 of a register-selected lane");
+            }
+            return;
+        case IrOpcode::DppMoveU32:
+            if (const auto lane = DppFirstLaneSource(instruction.Flags<DppMoveFlags>().control); OneLaneWave() && lane.value_or(0u) != 0u) outside("DPP read of lane " + Decimal(*lane));
+            return;
+        case IrOpcode::Permlane16U32: {
+            const auto flags = instruction.Flags<PermlaneFlags>();
+            if (flags.x16 && target.subgroupSize <= 16u && singleLaneHost && halves == 1u && program.Resources().stage != IrShaderStage::Compute && target.subgroupSize < program.WaveSize()) outside("v_permlanex16_b32 from lanes 16-31");
+            if (!flags.x16 && OneLaneWave()) {
+                const auto select = immediate(1);
+                if (!select) outside("v_permlane16_b32 of a register-selected lane");
+                if ((*select & 15u) != 0u) outside("v_permlane16_b32 of lane " + Decimal(*select & 15u));
+            }
+            return;
+        }
+        case IrOpcode::SwizzleU32: {
+            const auto pattern = immediate(1).value_or(0u);
+            if (const auto lane = DsSwizzleFirstLaneSource(pattern); OneLaneWave() && lane != 0u) outside("ds_swizzle_b32 of lane " + Decimal(lane));
+            return;
+        }
+        case IrOpcode::BpermuteU32:
+            if (!OneLaneWave()) return;
+            if (const auto address = immediate(1)) {
+                if (const auto lane = (*address >> 2u) & 31u; lane != 0u) outside("ds_bpermute_b32 of lane " + Decimal(lane));
+                return;
+            }
+            outside("ds_bpermute_b32 of a register-selected lane");
+            return;
+        default: return;
+        }
+    }
+
     void EmitCrossLane(const IrValue& instruction) {
         CrossLane();
+        CheckOneLaneSource(instruction);
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };
         const auto name = Name(instruction);
         const auto lane = SubgroupLane();
@@ -2070,7 +2179,7 @@ private:
             const auto flags = instruction.Flags<DppMoveFlags>();
             const auto [targetLane, valid] = DppTarget(flags.control, lane);
             Line("const uint " + name + "_t = " + targetLane + ";");
-            Line("const uint " + name + "_s = simd_shuffle(" + a(0) + ", " + InHalf(name + "_t") + ");");
+            Line("const uint " + name + "_s = " + LaneRead(a(0), InHalf(name + "_t")) + ";");
             if (flags.fetchInactive) return Define(instruction, "(" + valid + " ? " + name + "_s : 0u)");
             Line("const uint4 " + name + "_b = " + WaveBallot(instruction, 1) + ";");
             return Define(instruction, "((" + valid + " && aps5_ballot_bit(" + name + "_b, " + name + "_t)) ? " + name + "_s : 0u)");
@@ -2092,7 +2201,7 @@ private:
             const auto flags = instruction.Flags<PermlaneFlags>();
             const auto rowBase = flags.x16 ? "((" + lane + " & 0xfffffff0u) ^ 0x10u)" : "(" + lane + " & 0xfffffff0u)";
             Line("const uint " + name + "_t = " + rowBase + " | ((((" + lane + " & 0xfu) >= 8u ? " + a(2) + " : " + a(1) + ") >> ((" + lane + " & 0x7u) << 2u)) & 0xfu);");
-            Line("const uint " + name + "_s = simd_shuffle(" + a(0) + ", " + InHalf(name + "_t") + ");");
+            Line("const uint " + name + "_s = " + LaneRead(a(0), InHalf(name + "_t")) + ";");
             if (flags.fetchInactive) return Define(instruction, name + "_s");
             Line("const uint4 " + name + "_b = " + WaveBallot(instruction, 3) + ";");
             return Define(instruction, "(aps5_ballot_bit(" + name + "_b, " + name + "_t) ? " + name + "_s : " + (flags.boundControl ? std::string("0u") : a(4)) + ")");

@@ -3036,7 +3036,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             }
         };
         const bool hasOffset = layout.offset != NoImageComponent && !image.cube;
+        const bool foldsOffset = hasOffset && !gather && FoldsTexelOffsets(sampler) && ResourceMaterializer::UnnormalizedSampleMismatch(image) == nullptr;
         std::string offset;
+        std::string foldedOffset;
         if (hasOffset) {
             const auto component = GetRdnaImageAddressComponentLayout(memory.imageSampleFlags, layout.offset);
             const auto argument = component.bitOffset / 32u;
@@ -3050,13 +3052,28 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 }
             } else {
                 const bool gatherExtended = std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityImageGatherExtended)) != target.supportedCapabilities.end();
-                if (!target.nonConstantImageOffsets || !gatherExtended) throw MslNotYet("image sample with a texel offset that is not a constant");
-                if (component.bitWidth != 32u || memory.imageAddressComponents <= layout.offset) throw std::runtime_error("MSL emitter: an image address has no texel offset");
+                const bool operand = target.nonConstantImageOffsets && gatherExtended;
+                if (!operand && !foldsOffset) throw MslNotYet("image sample with a texel offset that is not a constant");
+                if (memory.imageAddressComponents <= layout.offset) throw std::runtime_error("MSL emitter: an image address has no texel offset");
                 Line("const int " + name + "_o = as_type<int>(" + ImageAddressComponent(address, memory, layout.offset) + ");");
                 for (std::uint32_t index = 0; index < info.spatialComponents; ++index) values[index] = "extract_bits(" + name + "_o, " + Decimal(index * 8u) + "u, 6u)";
+                if (!operand) values = {};
             }
-            if (image.remappedDepth1D && info.spatialComponents >= 2u) values[1] = "0";
-            offset = info.spatialComponents == 1u ? "int2(" + values[0] + ", 0)" : info.spatialComponents == 2u ? "int2(" + values[0] + ", " + values[1] + ")" : "int3(" + values[0] + ", " + values[1] + ", " + values[2] + ")";
+            if (image.remappedDepth1D && info.spatialComponents >= 2u && !values[0].empty()) values[1] = "0";
+            if (!values[0].empty()) offset = info.spatialComponents == 1u ? "int2(" + values[0] + ", 0)" : info.spatialComponents == 2u ? "int2(" + values[0] + ", " + values[1] + ")" : "int3(" + values[0] + ", " + values[1] + ", " + values[2] + ")";
+            if (!gather && (foldsOffset || SamplesBaseLevelIfUnnormalized(sampler))) {
+                if (info.coordinateComponents != info.spatialComponents) throw MslNotYet("texel offset folded into an arrayed coordinate");
+                std::string packed = name + "_po";
+                Line("const int " + packed + " = as_type<int>(" + ImageAddressComponent(address, memory, layout.offset) + ");");
+                std::string folded[3];
+                for (std::uint32_t index = 0; index < info.spatialComponents; ++index) {
+                    const auto field = image.remappedDepth1D && index == 1u ? std::string("0.0f") : "float(extract_bits(" + packed + ", " + Decimal(index * 8u) + "u, 6u))";
+                    folded[index] = FAdd(info.spatialComponents == 1u ? name + "_c" : name + "_c." + "xyz"[index], field);
+                }
+                foldedOffset = name + "_fc";
+                const auto type = info.spatialComponents == 1u ? std::string("float") : "float" + Decimal(info.spatialComponents);
+                Line("const " + type + " " + foldedOffset + " = " + (info.spatialComponents == 1u ? folded[0] : type + "(" + folded[0] + ", " + folded[1] + (info.spatialComponents == 3u ? ", " + folded[2] : std::string()) + ")") + ";");
+            }
         }
         if (IsConvertedUnormTextureFormat(image.conversionFormat) && !gather) return EmulatedSample(instruction, memory, image, texture, name, offset);
         Line(scalar + "4 " + name + "_s;");
@@ -3146,7 +3163,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         } else if (!lodClamp.empty() || !viewClamp.empty()) {
             minLod = lodClamp.empty() ? viewClamp : viewClamp.empty() ? lodClamp : "fast::max(" + lodClamp + ", " + viewClamp + ")";
         }
-        if (hasOffset && FoldsTexelOffsets(sampler) && ResourceMaterializer::UnnormalizedSampleMismatch(image) == nullptr) throw MslNotYet("sample with a folded texel offset");
         const auto gradient = [&](const std::string& x, const std::string& y) { return std::string(image.dimension == RdnaImageDimension::Dim3D ? "gradient3d(" : "gradient2d(") + x + ", " + y + ")"; };
         const auto sample = [&](const std::string& coord, const std::string& level, const std::string& gx, const std::string& gy, bool clamps, bool offsets) {
             std::string call = texture + ".sample(" + samplerExpression + ", " + coordinates(coord);
@@ -3178,43 +3194,56 @@ static inline float aps5_quantize(float texel, uint4 words) {
             --indent;
             Line("}");
         };
-        const auto biased = [&](const std::string& coord) {
-            if (!AppliesLodBiasInShader(sampler)) return mirrored(lod, gradX, gradY, true, true, coord);
+        const auto biased = [&](const std::string& coord, bool offsets) {
+            if (!AppliesLodBiasInShader(sampler)) return mirrored(lod, gradX, gradY, true, offsets, coord);
             const auto id = PipelineSpecialization::SamplerLodBiasBase + memory.sampler;
             dispatchSpecs.emplace(id, 0u);
             Line("if (" + Spec(id) + " != 0u) {");
             ++indent;
             const auto bias = "as_type<float>(" + Spec(id) + ")";
             if (!lod.empty()) {
-                mirrored(clampLod("(" + unclampedLod + " + " + bias + ")"), "", "", true, true, coord);
+                mirrored(clampLod("(" + unclampedLod + " + " + bias + ")"), "", "", true, offsets, coord);
             } else {
                 const auto scale = name + "_bias";
                 Line("const float " + scale + " = precise::powr(2.0f, " + bias + ");");
-                mirrored("", "(" + gradX + " * " + scale + ")", "(" + gradY + " * " + scale + ")", true, true, coord);
+                mirrored("", "(" + gradX + " * " + scale + ")", "(" + gradY + " * " + scale + ")", true, offsets, coord);
             }
             --indent;
             Line("} else {");
             ++indent;
-            mirrored(lod, gradX, gradY, true, true, coord);
+            mirrored(lod, gradX, gradY, true, offsets, coord);
             --indent;
             Line("}");
         };
         const bool alreadyBaseLevel = !hasOffset && gradX.empty() && !has(RdnaImageSampleFlagLod) && layout.clamp == NoImageComponent;
         if (!alreadyBaseLevel && SamplesBaseLevelIfUnnormalized(sampler)) {
-            if (hasOffset) throw MslNotYet("unnormalized base-level sample with a texel offset");
             const auto id = PipelineSpecialization::UnnormalizedBaseLevelBase + memory.sampler;
             dispatchSpecs.emplace(id, 0u);
             Line("if (" + Spec(id) + " != 0u) {");
             ++indent;
-            mirrored("0.0f", "", "", false, false, name + "_c");
+            mirrored("0.0f", "", "", false, false, hasOffset ? foldedOffset : name + "_c");
             --indent;
             Line("} else {");
             ++indent;
-            biased(name + "_c");
+            biased(name + "_c", true);
             --indent;
             Line("}");
+        } else if (!foldsOffset) {
+            biased(name + "_c", true);
+        } else if (offset.empty()) {
+            biased(foldedOffset, false);
         } else {
-            biased(name + "_c");
+            const auto id = PipelineSpecialization::FoldOffsetBase + memory.sampler;
+            dispatchSpecs.emplace(id, 0u);
+            Line("if (" + Spec(id) + " != 0u) {");
+            ++indent;
+            biased(foldedOffset, false);
+            --indent;
+            Line("} else {");
+            ++indent;
+            biased(name + "_c", true);
+            --indent;
+            Line("}");
         }
         Line(Name(instruction) + " = " + SampleResult(memory, image, unpacks ? UnpackedTexel(memory, image, sampled) : sampled, false) + ";");
     }

@@ -311,6 +311,7 @@ public:
         }
         try {
             const auto created = allocate(usage, flags);
+            imageFlags = flags;
             image = created.image;
             memory = created.memory;
             view = created.view;
@@ -470,9 +471,151 @@ public:
         context.Resolved(&DeviceFunctions::cmdPipelineBarrier, "vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, destinationStage, 0, 0, nullptr, 0, nullptr, 1, &toGeneral);
     }
 
+    VkDeviceSize columnStride() const {
+        const auto alignment = std::max<VkDeviceSize>({4u, target.elementBytes, context.limits.minStorageBufferOffsetAlignment});
+        return context.limits.maxStorageBufferRange / alignment * alignment;
+    }
+
+    VkImageView columnStorage(VkFormat format, bool uintStorage) {
+        const auto hostFormat = HostStorageFormat(context, target.format);
+        Require(hostFormat != VK_FORMAT_UNDEFINED, "the device cannot write the multisampled color target's format as a storage image");
+        Require(format == hostFormat, "a storage image access to a multisampled color target in another format than the target's storage form is not implemented");
+        Require(cmask.Refusal().empty(), cmask.Refusal());
+        Require(htileRefusal.empty(), htileRefusal);
+        Require(cmask.Keys() != DccKeys::Clear0000, "a storage image access to a multisampled color target whose CMASK fast clear no draw has applied is not implemented");
+        Require(target.eqaaFragments == 0u && singleSliceAtBase(target) && (target.samples == 2u || target.samples == 4u || target.samples == 8u), "a storage image access to a multisampled color target with EQAA, arrays, volumes, mips or another sample count than 2, 4 or 8 is not implemented without multisampled storage images");
+        Require(FindGuestColorTargetFormat(target.format, target.elementBytes).has_value(), "a storage image access to a multisampled color target of this format or element size is not implemented without multisampled storage images");
+        Require(context.detiler != nullptr && context.sampleRateShading, "storing to a multisampled color target without multisampled storage images requires a texture detiler and sample rate shading");
+        auto* recording = Recorder::Active();
+        Require(recording != nullptr && recording->Device() == context.device, "a multisampled color target is only written by recorded dispatches on its device");
+        const auto uintFormat = uintStorage ? uintStorageViewFormat(hostFormat) : VK_FORMAT_UNDEFINED;
+        const bool useUintStorage = uintStorage && uintFormat != VK_FORMAT_UNDEFINED;
+        makeColumns(hostFormat, uintFormat);
+        Keep();
+        constexpr VkImageCreateFlags uploadFlags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        if ((imageFlags & uploadFlags) != uploadFlags) promote(*recording, usage, imageFlags | uploadFlags);
+        ApplyFastClear(target);
+        if (!columnsWritten) {
+            const auto elementFormat = TextureDetiler::ImageElementFormat(target.elementBytes);
+            const auto bytes = static_cast<std::uint64_t>(target.extent.width) * target.extent.height * target.samples * target.elementBytes;
+            const auto stride = columnStride();
+            recordCommands(context, [&](VkCommandBuffer commands, Recorder* recorder) {
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+                VkImageCopy region{};
+                region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.dstSubresource = region.srcSubresource;
+                region.extent = {target.extent.width, target.extent.height, 1};
+                context.Function<PFN_vkCmdCopyImage>("vkCmdCopyImage")(commands, image, VK_IMAGE_LAYOUT_GENERAL, columnSnapshot.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+                for (std::uint64_t offset = 0; offset < bytes; offset += stride) {
+                    const auto count = std::min<std::uint64_t>(stride, bytes - offset);
+                    context.detiler->DispatchMultisampleReadback(commands, elementFormat, columnBuffer->Handle(), offset, (count + 3u) & ~std::uint64_t{3}, columnSnapshot.view, target.extent.width, target.extent.height, 1u, target.samples, static_cast<std::uint32_t>(offset / target.elementBytes), static_cast<std::uint32_t>(count / target.elementBytes));
+                }
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                VkBufferImageCopy columnsRegion{};
+                columnsRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                columnsRegion.imageExtent = {target.extent.width * target.samples, target.extent.height, 1};
+                context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, columnBuffer->Handle(), columns.image, VK_IMAGE_LAYOUT_GENERAL, 1, &columnsRegion);
+                RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                if (recorder != nullptr) {
+                    recorder->Keep(columnBuffer, columnBuffer->Size());
+                    Recorder::CountBarriers(Recorder::CommandClass::Draw, 4);
+                }
+            });
+        }
+        columnsWritten = true;
+        drawn = true;
+        ++contents;
+        return useUintStorage ? columnUintView : columns.view;
+    }
+
+    void makeColumns(VkFormat hostFormat, VkFormat uintFormat) {
+        const auto elementFormat = TextureDetiler::ImageElementFormat(target.elementBytes);
+        const auto width = target.extent.width * target.samples;
+        constexpr VkImageUsageFlags columnUsage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        constexpr VkImageCreateFlags columnFlags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        const auto makeView = [&](VkFormat viewFormat) {
+            VkImageViewUsageCreateInfo viewUsage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+            viewUsage.usage = VK_IMAGE_USAGE_STORAGE_BIT;
+            VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            viewInfo.pNext = &viewUsage;
+            viewInfo.image = columns.image;
+            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            viewInfo.format = viewFormat;
+            viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            VkImageView created = VK_NULL_HANDLE;
+            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &created), "vkCreateImageView multisampled target sample columns");
+            return created;
+        };
+        if (columns.image == VK_NULL_HANDLE) {
+            const auto storable = [&](VkFormat viewFormat) {
+                VkFormatProperties properties{};
+                context.formatProperties(context.physical, viewFormat, &properties);
+                return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+            };
+            VkImageFormatProperties supported{};
+            Require(storable(hostFormat) && (uintFormat == VK_FORMAT_UNDEFINED || storable(uintFormat)) && context.imageFormatProperties(context.physical, elementFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, columnUsage, columnFlags, &supported) == VK_SUCCESS && width <= supported.maxExtent.width && target.extent.height <= supported.maxExtent.height, "the device cannot hold the multisampled color target's samples side by side in a storage image");
+            const auto bytes = static_cast<std::uint64_t>(width) * target.extent.height * target.elementBytes;
+            Require(columnStride() != 0u && bytes / target.elementBytes <= std::numeric_limits<std::uint32_t>::max(), "the multisampled color target's samples exceed the sample column limits");
+            Allocation created;
+            try {
+                VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+                info.flags = columnFlags;
+                info.imageType = VK_IMAGE_TYPE_2D;
+                info.format = elementFormat;
+                info.extent = {width, target.extent.height, 1};
+                info.mipLevels = 1;
+                info.arrayLayers = 1;
+                info.samples = VK_SAMPLE_COUNT_1_BIT;
+                info.tiling = VK_IMAGE_TILING_OPTIMAL;
+                info.usage = columnUsage;
+                info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+                info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &created.image), "vkCreateImage multisampled target sample columns");
+                VkMemoryRequirements requirements{};
+                context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, created.image, &requirements);
+                VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                allocation.allocationSize = requirements.size;
+                created.bytes = requirements.size;
+                allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                created.memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory multisampled target sample columns");
+                Check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, created.image, created.memory, 0), "vkBindImageMemory multisampled target sample columns");
+                columns = created;
+                created = {};
+                columns.view = makeView(hostFormat);
+                columnSnapshot = allocate(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, elementFormat);
+                columnBuffer = std::make_shared<Buffer>(context, static_cast<std::size_t>((bytes + 3u) & ~std::uint64_t{3}), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            } catch (...) {
+                destroy(created);
+                releaseColumns();
+                throw;
+            }
+            allocationBytes += columns.bytes + columnSnapshot.bytes;
+            recordCommands(context, [&](VkCommandBuffer commands, Recorder*) {
+                recordToGeneral(commands, columns.image);
+                recordToGeneral(commands, columnSnapshot.image);
+            });
+        }
+        if (uintFormat != VK_FORMAT_UNDEFINED && columnUintView == VK_NULL_HANDLE) columnUintView = makeView(uintFormat);
+    }
+
+    void releaseColumns() noexcept {
+        if (columnUintView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, columnUintView, nullptr);
+        columnUintView = VK_NULL_HANDLE;
+        destroy(columns);
+        destroy(columnSnapshot);
+        columns = {};
+        columnSnapshot = {};
+        columnBuffer.reset();
+    }
+
     void makeStorable(Recorder& recorder) {
         if ((usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0) return;
-        const auto storable = allocate(usage | VK_IMAGE_USAGE_STORAGE_BIT, storageFlags);
+        promote(recorder, usage | VK_IMAGE_USAGE_STORAGE_BIT, storageFlags);
+    }
+
+    void promote(Recorder& recorder, VkImageUsageFlags promotedUsage, VkImageCreateFlags promotedFlags) {
+        const auto storable = allocate(promotedUsage, promotedFlags);
         const auto source = image;
         recordToGeneral(recorder.Commands(), storable.image);
         RecordMemoryBarrier(context, recorder.Commands(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -490,7 +633,8 @@ public:
         image = storable.image;
         memory = storable.memory;
         view = storable.view;
-        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        usage = promotedUsage;
+        imageFlags = promotedFlags;
         allocationBytes += storable.bytes;
         recorder.Keep(shared_from_this(), static_cast<std::size_t>(storable.bytes));
     }
@@ -568,6 +712,7 @@ public:
     }
 
     void SettleStorageWrites() {
+        StoreColumns();
         if (!storageWritten) return;
         storageWritten = false;
         recordCommands(context, [&](VkCommandBuffer commands, Recorder* recorder) {
@@ -577,6 +722,7 @@ public:
     }
 
     VkImageView Storage(VkFormat format, bool uintStorage) {
+        if (!context.storageImageMultisample) return columnStorage(format, uintStorage);
         Require(storageFormat != VK_FORMAT_UNDEFINED, "the device cannot write the multisampled color target's format as a storage image at its sample count");
         Require(format == storageFormat, "a storage image access to a multisampled color target in another format than the target's storage form is not implemented");
         Require(cmask.Refusal().empty(), cmask.Refusal());
@@ -611,6 +757,26 @@ public:
         drawn = true;
         ++contents;
         return selectedView;
+    }
+
+    void StoreColumns() {
+        if (!columnsWritten) return;
+        columnsWritten = false;
+        const auto elementFormat = TextureDetiler::ImageElementFormat(target.elementBytes);
+        const auto width = target.extent.width * target.samples;
+        std::shared_ptr<void> upload;
+        recordCommands(context, [&](VkCommandBuffer commands, Recorder* recorder) {
+            RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {width, target.extent.height, 1};
+            context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, columns.image, VK_IMAGE_LAYOUT_GENERAL, columnBuffer->Handle(), 1, &region);
+            RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+            if (recorder != nullptr) recorder->Keep(columnBuffer, columnBuffer->Size());
+            upload = RecordMultisampleColorUpload(context, commands, image, elementFormat, target.extent, target.samples, target.elementBytes, *columnBuffer, columnStride(), recorder);
+            RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+            if (recorder != nullptr) Recorder::CountBarriers(Recorder::CommandClass::Draw, 3);
+        });
     }
 
     bool Storable() const {
@@ -1031,6 +1197,12 @@ private:
     VkImageUsageFlags usage = 0;
     VkFormat storageFormat = VK_FORMAT_UNDEFINED;
     VkImageCreateFlags storageFlags = 0;
+    VkImageCreateFlags imageFlags = 0;
+    Allocation columns{};
+    Allocation columnSnapshot{};
+    VkImageView columnUintView = VK_NULL_HANDLE;
+    std::shared_ptr<Buffer> columnBuffer;
+    bool columnsWritten = false;
     VkFormat twinFormat = VK_FORMAT_UNDEFINED;
     VkImageView twinView = VK_NULL_HANDLE;
     std::vector<Allocation> retired;
@@ -1315,6 +1487,7 @@ private:
         if (twinView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, twinView, nullptr);
         if (storageView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, storageView, nullptr);
         if (uintStorageView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, uintStorageView, nullptr);
+        releaseColumns();
         destroy({image, memory, view});
         for (const auto& allocation : retired) destroy(allocation);
     }
@@ -2338,6 +2511,13 @@ VkImageView MultisampleTargetStorageView(const Context& context, const GuestText
     char text[320];
     std::snprintf(text, sizeof(text), "AGC graphics: storage image access to multisampled color target 0x%llx (%ux%u, %u samples, vk format %d) as a %ux%u texture of %u samples and guest format %u (vk %d) is not implemented", static_cast<unsigned long long>(resource.baseAddress), other->target.extent.width, other->target.extent.height, other->target.samples, static_cast<int>(other->target.format), resource.width, resource.height, resource.samples, resource.format, static_cast<int>(format));
     throw std::runtime_error(text);
+}
+
+void StoreMultisampleTargetColumns(const Context& context, std::uint64_t surfaceAddress) {
+    TargetsLock lock;
+    for (const auto& target : targets()) {
+        if (target->active->load(std::memory_order_acquire) && target->context.device == context.device && target->target.surfaceAddress == surfaceAddress) target->StoreColumns();
+    }
 }
 
 bool MultisampleTargetStorable(const Context& context, const ColorTarget& target) {

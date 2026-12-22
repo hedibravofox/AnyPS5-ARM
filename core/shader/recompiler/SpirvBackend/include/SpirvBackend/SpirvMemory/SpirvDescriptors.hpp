@@ -14,6 +14,8 @@ std::uint32_t DescriptorElementPointer(SpirvEmitterState& state, std::uint32_t r
 std::uint32_t ImageScalarType(SpirvEmitterState& state, IrTextureNumericClass numericClass);
 std::uint32_t ImageVectorType(SpirvEmitterState& state, IrTextureNumericClass numericClass, std::uint32_t components);
 bool SingleSampleImage(const SpirvEmitterState& state, const ImageResource& image);
+std::uint32_t SampleShift(SpirvEmitterState& state, std::uint32_t resource);
+std::uint32_t SampleColumnCoord(SpirvEmitterState& state, std::uint32_t resource, std::uint32_t coord, std::uint32_t sample);
 std::uint32_t ImageType(SpirvEmitterState& state, const ImageResource& image);
 std::uint32_t ImageViewSizeType(SpirvEmitterState& state, RdnaImageDimension dimension);
 std::uint32_t LoadSampledImageDescriptor(SpirvEmitterState& state, std::uint32_t resource);

@@ -13872,8 +13872,17 @@ void multisampleGuestAccessTests(const Device& device, Recorder& recorder) {
         recorder.Submit();
         device.WaitQueue();
         recorder.Sync();
+    } else if (context.detiler == nullptr || !context.sampleRateShading) {
+        refusedSample(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address), "requires a texture detiler and sample rate shading", "storage access to a multisampled target without shaderStorageImageMultisample or sample rate shading");
     } else {
-        refusedSample(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address), "as a storage image at its sample count", "storage access to a multisampled target without shaderStorageImageMultisample");
+        const auto stored = sampledProgram(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address));
+        const CompiledShader storedCompute{ShaderRecompiler::ShaderStage::Compute, &stored, 0};
+        std::lock_guard gpu(GpuMutex());
+        ShaderResources resources(context, storedCompute);
+        Require(!MultisampleTargetStorable(context, target), "a storage binding without shaderStorageImageMultisample gave the multisampled target storage usage");
+        recorder.Submit();
+        device.WaitQueue();
+        recorder.Sync();
     }
     refused([&] { AgcDriver::GuestMemory::Read(address + 3u * 65536u + 256u, texels); }, "a CPU read", "a CPU read in the padding of a later sample plane");
     AgcDriver::GuestMemory::Read(address + 4u * 65536u, texels);

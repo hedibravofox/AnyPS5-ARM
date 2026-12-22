@@ -748,6 +748,9 @@ static void ReceivePauseReplay() {
 }
 
 int main() {
+    char root[] = "/tmp/curlXXXXXX";
+    Require(mkdtemp(root) != nullptr);
+    Require(chdir(root) == 0);
     ApplicationHeapInitialize_nid_no_patch(ApplicationEmptyProcessParameters_nid_no_patch());
     Require(curl_global_init_nid_postfix(CURL_GLOBAL_DEFAULT) == CURLE_OK);
     BorrowedLeaseIdentity();
@@ -762,4 +765,5 @@ int main() {
     ReceivePauseReplay();
     UnixSocketGuestPath();
     curl_global_cleanup_nid_postfix();
+    std::filesystem::remove_all(root);
 }

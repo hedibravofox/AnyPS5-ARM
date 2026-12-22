@@ -1507,6 +1507,9 @@ private:
     bool usesPosition = false;
     bool usesFrontFacing = false;
     bool usesBarycentric = false;
+    bool usesLayerInput = false;
+    bool writesDepth = false;
+    bool writesStencil = false;
     bool usesLinearBarycentric = false;
     bool readsHelper = false;
     bool pixelValidMask = false;
@@ -2288,6 +2291,16 @@ private:
             return "(aps5_front_facing ? 0x3f800000u : 0xbf800000u)";
         case StageInputKind::HelperInvocation:
             return "(simd_is_helper_thread() ? 1u : 0u)";
+        case StageInputKind::Layer:
+            usesLayerInput = true;
+            dispatchSpecs.emplace(PipelineSpecialization::MeshLayerBase, 0u);
+            return "(aps5_layer + " + Spec(PipelineSpecialization::MeshLayerBase) + ")";
+        case StageInputKind::RasterPrimitive:
+            dispatchSpecs.emplace(PipelineSpecialization::RasterPrimitive, static_cast<std::uint32_t>(RasterPrimitive::Triangle));
+            return Spec(PipelineSpecialization::RasterPrimitive);
+        case StageInputKind::LayerExported:
+            dispatchSpecs.emplace(PipelineSpecialization::LayerExported, 0u);
+            return Spec(PipelineSpecialization::LayerExported);
         case StageInputKind::BaryCoordSmooth:
         case StageInputKind::BaryCoordNoPerspective: {
             if (component > 1u) throw std::runtime_error("MSL emitter: barycentric component out of range");
@@ -4174,7 +4187,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (has(RdnaImageSampleFlagDerivative) || has(RdnaImageSampleFlagLod)) throw std::runtime_error("MSL emitter: an emulated compare has gradients or an explicit LOD");
         const bool arrayed = image.dimension == RdnaImageDimension::Dim2DArray;
         if (image.dimension != RdnaImageDimension::Dim2D && !arrayed) throw std::runtime_error("MSL emitter: an emulated compare reads an image that is not 2D");
-        if (image.cube) throw MslNotYet("emulated compare of a cube image");
         if (image.numericClass != IrTextureNumericClass::Float || image.conversionFormat != IrBufferFormat::Invalid) throw std::runtime_error("MSL emitter: an emulated compare reads a texture that is not float");
         if (memory.imageAddressComponents <= layout.dref) throw std::runtime_error("MSL emitter: an image address has no depth reference");
         const auto parameter = [&](std::uint32_t word) {
@@ -6443,7 +6455,28 @@ static inline float aps5_quantize(float texel, uint4 words) {
             Line("aps5_valid = " + exec + " ? 1u : 0u;");
         }
         if (exp.kind == ExportTargetKind::Null || exp.en == 0u) return;
-        if (exp.kind == ExportTargetKind::MrtZ) throw MslNotYet("depth, stencil or coverage export");
+        if (exp.kind == ExportTargetKind::MrtZ) {
+            const auto& pixel = *inputInfo.pixel;
+            const auto data = Arg(instruction, 0);
+            Line("if (" + exec + ") {");
+            ++indent;
+            if ((exp.en & 1u) != 0u && writesDepth) {
+                const auto depth = "as_type<float>(" + data + ".x)";
+                if (std::isinf(pixel.psDepthExportMin) && std::isinf(pixel.psDepthExportMax)) {
+                    Line("aps5_out.depth = " + depth + ";");
+                } else {
+                    const auto bound = [](float value) { return "as_type<float>(" + Hex(std::bit_cast<std::uint32_t>(value)) + ")"; };
+                    Line("aps5_out.depth = precise::fmin(precise::fmax(" + depth + ", " + bound(pixel.psDepthExportMin) + "), " + bound(pixel.psDepthExportMax) + ");");
+                }
+            }
+            if ((exp.en & 2u) != 0u && writesStencil) {
+                const auto raw = data + ".y";
+                Line("aps5_out.stencil = " + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ";");
+            }
+            --indent;
+            Line("}");
+            return;
+        }
         if (exp.kind != ExportTargetKind::Mrt) return;
         const auto output = colorOutputs.find(exp.index);
         if (output == colorOutputs.end()) return;
@@ -6507,6 +6540,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             case StageInputKind::FragCoord: usesPosition = true; break;
             case StageInputKind::FrontFacing: usesFrontFacing = true; break;
             case StageInputKind::HelperInvocation: readsHelper = true; break;
+            case StageInputKind::Layer: usesLayerInput = true; break;
+            case StageInputKind::RasterPrimitive:
+            case StageInputKind::LayerExported: break;
             case StageInputKind::BaryCoordSmooth:
             case StageInputKind::BaryCoordNoPerspective:
                 if (metadata.barycentricEmulation) throw MslNotYet("emulated barycentrics");
@@ -6521,6 +6557,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
             }
         }
         for (const auto& output : program.Info().outputs) {
+            if (output.kind == StageOutputKind::Depth) {
+                writesDepth = true;
+                continue;
+            }
+            if (output.kind == StageOutputKind::StencilRef) {
+                if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == target.supportedCapabilities.end()) throw MslNotYet("stencil reference replay");
+                writesStencil = true;
+                continue;
+            }
+            if (output.kind == StageOutputKind::SampleMask) throw MslNotYet("sample mask export");
             if (output.kind != StageOutputKind::Mrt) throw MslNotYet("pixel output " + Decimal(static_cast<std::uint32_t>(output.kind)));
             if (output.index >= ColorTargets) throw std::runtime_error("MSL emitter: a color output beyond the eight targets");
             colorOutputs[output.index] = output.location;
@@ -6568,6 +6614,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "#if " + dual + " != 0u\n#error reversed-order blending cannot be combined with dual-source blending\n#endif\n";
             text += "    float4 c0_second [[color(0), index(1)]];\n#endif\n";
         }
+        if (writesDepth) {
+            const auto conservative = inputInfo.pixel->psConservativeZExport;
+            text += std::string("    float depth [[depth(") + (conservative == ConservativeZExport::LessThanZ ? "less" : conservative == ConservativeZExport::GreaterThanZ ? "greater" : "any") + ")]];\n";
+        }
+        if (writesStencil) text += "    uint stencil [[stencil]];\n";
         text += "};\n";
         text += "static inline float4 aps5_route(float4 value, uint code, uint shift) {\n    float4 routed;\n    for (uint component = 0u; component < 4u; ++component) {\n        const uint route = (code >> (shift + " + Decimal(ReversedBlendCode::RouteBits) + "u * component)) & " + Hex(ReversedBlendCode::RouteMask) + ";\n        routed[component] = route == " + Hex(ReversedBlendCode::Own) + " ? value[component] : route == " + Hex(ReversedBlendCode::Component0) + " ? value[0] : route == " + Hex(ReversedBlendCode::Zero) + " ? 0.0f : 1.0f;\n    }\n    return routed;\n}\n";
         text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
@@ -6673,6 +6724,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (pixelStage && !pixelInputs.empty()) parameters.push_back("aps5_pixel_in aps5_in [[stage_in]]");
         if (usesPosition) parameters.push_back("float4 aps5_position [[position]]");
         if (usesFrontFacing) parameters.push_back("bool aps5_front_facing [[front_facing]]");
+        if (usesLayerInput) parameters.push_back("uint aps5_layer [[render_target_array_index]]");
         if (usesBarycentric) parameters.push_back("float3 aps5_barycentric [[barycentric_coord, center_perspective]]");
         if (usesLinearBarycentric) parameters.push_back("float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]");
         if (usesVertexId) parameters.push_back("uint aps5_vertex_id [[vertex_id]]");

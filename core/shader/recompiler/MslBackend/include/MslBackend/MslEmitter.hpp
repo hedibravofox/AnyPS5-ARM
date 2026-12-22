@@ -21,20 +21,37 @@ public:
     explicit MslNotYet(const std::string& reason) : std::runtime_error(reason) {}
 };
 
+struct MslAppendStore {
+    std::int32_t index = 0;
+    std::uint32_t offset = 0;
+    std::uint32_t bytes = 0;
+    bool operator==(const MslAppendStore&) const = default;
+};
+
+struct MslAppendOutput {
+    std::uint32_t counterElement = 0;
+    std::uint32_t recordElement = 0;
+    std::vector<MslAppendStore> stores;
+    bool operator==(const MslAppendOutput&) const = default;
+};
+
 struct MslProgram {
     std::string source;
     std::string entryPoint;
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
+    std::vector<MslAppendOutput> appends;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;
-inline constexpr std::uint32_t MslModuleFormat = 2;
+inline constexpr std::uint32_t MslModuleFormat = 3;
 inline constexpr std::size_t MslModuleHeaderWords = 8;
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const SpirvTargetOptions& target);
 bool IsMslModuleWords(std::span<const std::uint32_t> words);
 std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program);
 MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words);
+std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words);
+std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants);
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value);
 void NoteMslCoverage(const char* outcome);

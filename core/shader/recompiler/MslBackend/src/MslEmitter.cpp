@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -918,6 +919,7 @@ public:
         MslProgram result;
         result.entryPoint = "main0";
         result.workgroup = hostWorkgroup;
+        result.appends = AppendOutputs();
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
         if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
@@ -3567,6 +3569,113 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("aps5_stop = false;");
     }
 
+    static bool BufferAtomicOpcode(IrOpcode opcode) {
+        switch (opcode) {
+        case IrOpcode::BufferAtomicSwap32:
+        case IrOpcode::BufferAtomicIAdd32:
+        case IrOpcode::BufferAtomicISub32:
+        case IrOpcode::BufferAtomicSMin32:
+        case IrOpcode::BufferAtomicUMin32:
+        case IrOpcode::BufferAtomicSMax32:
+        case IrOpcode::BufferAtomicUMax32:
+        case IrOpcode::BufferAtomicAnd32:
+        case IrOpcode::BufferAtomicOr32:
+        case IrOpcode::BufferAtomicXor32:
+        case IrOpcode::BufferAtomicFMin32:
+        case IrOpcode::BufferAtomicFMax32: return true;
+        default: return false;
+        }
+    }
+
+    static std::uint32_t BufferStoreComponents(IrOpcode opcode) {
+        switch (opcode) {
+        case IrOpcode::StoreBufferU8:
+        case IrOpcode::StoreBufferU16:
+        case IrOpcode::StoreBufferU32: return 1u;
+        case IrOpcode::StoreBufferU32x2: return 2u;
+        case IrOpcode::StoreBufferU32x3: return 3u;
+        case IrOpcode::StoreBufferU32x4: return 4u;
+        default: return 0u;
+        }
+    }
+
+    static bool AppendIndexTerms(const IrValue* value, std::int64_t& constant, std::vector<const IrValue*>& terms, std::uint32_t depth) {
+        value = value->Resolve();
+        if (value->HasImmediate() && value->Type() == IrType::U32) {
+            constant += static_cast<std::int32_t>(value->ImmediateU32());
+            return true;
+        }
+        if (value->Opcode() == IrOpcode::IAdd32 && value->ArgumentCount() == 2u && depth < 32u) return AppendIndexTerms(value->Argument(0), constant, terms, depth + 1u) && AppendIndexTerms(value->Argument(1), constant, terms, depth + 1u);
+        terms.push_back(value);
+        return true;
+    }
+
+    std::vector<MslAppendOutput> AppendOutputs() const {
+        struct Candidate {
+            const IrValue* counter = nullptr;
+            std::vector<const IrValue*> terms;
+            std::vector<MslAppendStore> stores;
+            bool valid = true;
+        };
+        std::map<std::uint32_t, Candidate> records;
+        std::set<std::uint32_t> written;
+        for (const auto* block : program.BlockOrder()) {
+            for (const auto* instruction : block->Instructions()) {
+                const auto opcode = instruction->Opcode();
+                if (!WritesGuestMemory(opcode) || opcode == IrOpcode::ImageWrite || opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease || SharedAccessOf(opcode) != SharedAccess::None) continue;
+                if (BufferAtomicOpcode(opcode)) {
+                    const auto& memory = Memory(*instruction);
+                    if (memory.kind != ResourceKind::Buffer || memory.gpuDescriptor) return {};
+                    written.insert(memory.resource);
+                    continue;
+                }
+                const auto components = BufferStoreComponents(opcode);
+                if (components == 0u) return {};
+                const auto& memory = Memory(*instruction);
+                if (memory.kind != ResourceKind::Buffer || memory.gpuDescriptor) return {};
+                const IrValue* offset = instruction->Argument(2)->Resolve();
+                const IrValue* soffset = instruction->Argument(3)->Resolve();
+                std::int64_t constant = 0;
+                std::vector<const IrValue*> terms;
+                if (memory.d16 || !offset->HasImmediate() || !soffset->HasImmediate() || !AppendIndexTerms(instruction->Argument(1), constant, terms, 0u)) {
+                    written.insert(memory.resource);
+                    continue;
+                }
+                const auto counter = std::ranges::find_if(terms, [](const IrValue* term) { return term->Opcode() == IrOpcode::BufferAtomicIAdd32; });
+                if (counter == terms.end() || std::count_if(terms.begin(), terms.end(), [](const IrValue* term) { return term->Opcode() == IrOpcode::BufferAtomicIAdd32; }) != 1) {
+                    written.insert(memory.resource);
+                    continue;
+                }
+                const IrValue* atomic = *counter;
+                terms.erase(counter);
+                std::ranges::sort(terms);
+                auto& candidate = records[memory.resource];
+                if (candidate.counter == nullptr) {
+                    candidate.counter = atomic;
+                    candidate.terms = terms;
+                }
+                if (candidate.counter != atomic || candidate.terms != terms || constant < std::numeric_limits<std::int32_t>::min() || constant > std::numeric_limits<std::int32_t>::max()) candidate.valid = false;
+                const auto start = offset->ImmediateU32() + soffset->ImmediateU32() + memory.offset;
+                if (memory.formatted) {
+                    const auto bytes = memory.typed ? GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat)).byteSize : 0u;
+                    if (memory.typed && bytes == 0u) candidate.valid = false;
+                    candidate.stores.push_back({static_cast<std::int32_t>(constant), start, bytes});
+                    continue;
+                }
+                const auto bytes = memory.dataBits == 8u ? 1u : memory.dataBits == 16u ? 2u : 4u;
+                for (std::uint32_t component = 0; component < components; ++component) candidate.stores.push_back({static_cast<std::int32_t>(constant), start + component * 4u, bytes});
+            }
+        }
+        std::vector<MslAppendOutput> appends;
+        for (const auto& [resource, candidate] : records) {
+            if (!candidate.valid || written.contains(resource)) continue;
+            const auto& counter = Memory(*candidate.counter);
+            if (counter.kind != ResourceKind::Buffer || counter.gpuDescriptor || counter.resource == resource) continue;
+            appends.push_back({BufferElement(counter.resource), BufferElement(resource), candidate.stores});
+        }
+        return appends;
+    }
+
     bool WritesGuestMemory(IrOpcode opcode) const {
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
@@ -4472,10 +4581,75 @@ bool IsMslModuleWords(std::span<const std::uint32_t> words) {
     return !words.empty() && words[0] == MslModuleMagic;
 }
 
+namespace {
+
+std::vector<std::uint32_t> AppendWords(const std::vector<MslAppendOutput>& appends) {
+    std::vector<std::uint32_t> words;
+    for (const auto& output : appends) {
+        words.push_back(output.counterElement);
+        words.push_back(output.recordElement);
+        words.push_back(static_cast<std::uint32_t>(output.stores.size()));
+        for (const auto& store : output.stores) {
+            words.push_back(static_cast<std::uint32_t>(store.index));
+            words.push_back(store.offset);
+            words.push_back(store.bytes);
+        }
+    }
+    return words;
+}
+
+struct MslModuleLayout {
+    std::size_t entryBytes = 0;
+    std::size_t sourceBytes = 0;
+    std::size_t entryWords = 0;
+    std::size_t sourceWords = 0;
+    std::size_t appendWords = 0;
+};
+
+MslModuleLayout ModuleLayout(std::span<const std::uint32_t> words) {
+    if (words.size() < MslModuleHeaderWords || words[0] != MslModuleMagic) throw std::runtime_error("the shader module is not an MSL module");
+    if (words[1] != MslModuleFormat) throw std::runtime_error("MSL module format " + std::to_string(words[1]) + " is not format " + std::to_string(MslModuleFormat));
+    MslModuleLayout layout{words[6], words[7], WordsFor(words[6]), WordsFor(words[7]), 0};
+    const auto rest = words.size() - MslModuleHeaderWords;
+    if (layout.entryBytes == 0 || rest < layout.entryWords || rest - layout.entryWords <= layout.sourceWords) throw std::runtime_error("the MSL module's lengths do not match its " + std::to_string(words.size()) + " words");
+    layout.appendWords = words[MslModuleHeaderWords + layout.entryWords + layout.sourceWords];
+    if (rest - layout.entryWords - layout.sourceWords - 1u != layout.appendWords) throw std::runtime_error("the MSL module's lengths do not match its " + std::to_string(words.size()) + " words");
+    return layout;
+}
+
+std::vector<MslAppendOutput> ParseAppends(std::span<const std::uint32_t> words) {
+    std::vector<MslAppendOutput> appends;
+    std::size_t at = 0;
+    const auto next = [&] {
+        if (at >= words.size()) throw std::runtime_error("the MSL module's append outputs are truncated");
+        return words[at++];
+    };
+    while (at < words.size()) {
+        MslAppendOutput output;
+        output.counterElement = next();
+        output.recordElement = next();
+        const auto stores = next();
+        if (stores > (words.size() - at) / 3u) throw std::runtime_error("the MSL module's append outputs are truncated");
+        for (std::uint32_t store = 0; store < stores; ++store) {
+            MslAppendStore entry;
+            entry.index = static_cast<std::int32_t>(next());
+            entry.offset = next();
+            entry.bytes = next();
+            output.stores.push_back(entry);
+        }
+        appends.push_back(std::move(output));
+    }
+    return appends;
+}
+
+}
+
 std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     if (program.entryPoint.empty() || program.entryPoint.size() > 0xffffffffu || program.source.size() > 0xffffffffu) throw std::runtime_error("an MSL module needs an entry point and at most 4 GiB of source");
     const auto entryWords = WordsFor(program.entryPoint.size());
-    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + WordsFor(program.source.size()), 0u);
+    const auto sourceWords = WordsFor(program.source.size());
+    const auto appends = AppendWords(program.appends);
+    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + appends.size(), 0u);
     words[0] = MslModuleMagic;
     words[1] = MslModuleFormat;
     words[3] = program.workgroup[0];
@@ -4485,21 +4659,29 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[7] = static_cast<std::uint32_t>(program.source.size());
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
+    words[MslModuleHeaderWords + entryWords + sourceWords] = static_cast<std::uint32_t>(appends.size());
+    std::copy(appends.begin(), appends.end(), words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords + 1u));
     return words;
 }
 
 MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
-    if (words.size() < MslModuleHeaderWords || words[0] != MslModuleMagic) throw std::runtime_error("the shader module is not an MSL module");
-    if (words[1] != MslModuleFormat) throw std::runtime_error("MSL module format " + std::to_string(words[1]) + " is not format " + std::to_string(MslModuleFormat));
-    const std::size_t entryBytes = words[6];
-    const std::size_t sourceBytes = words[7];
-    const auto entryWords = WordsFor(entryBytes);
-    if (entryBytes == 0 || words.size() - MslModuleHeaderWords < entryWords || words.size() - MslModuleHeaderWords - entryWords != WordsFor(sourceBytes)) throw std::runtime_error("the MSL module's lengths do not match its " + std::to_string(words.size()) + " words");
+    const auto layout = ModuleLayout(words);
     MslProgram program;
     program.workgroup = {words[3], words[4], words[5]};
-    program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), entryBytes);
-    program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + entryWords), sourceBytes);
+    program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
+    program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
+    program.appends = ParseAppends(words.subspan(MslModuleHeaderWords + layout.entryWords + layout.sourceWords + 1u));
     return program;
+}
+
+std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words) {
+    const auto layout = ModuleLayout(words);
+    return ParseAppends(words.subspan(MslModuleHeaderWords + layout.entryWords + layout.sourceWords + 1u));
+}
+
+std::uint32_t MslBufferFormatBytes(std::uint32_t format) {
+    if (format == 0u || format > static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float)) return 0u;
+    return GetFormatInfo(static_cast<IrBufferFormat>(format)).byteSize;
 }
 
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value) {

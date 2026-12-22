@@ -91,6 +91,25 @@ void ModulesPackAndUnpack() {
     Expect(Refused([&] { PackMslModule(unnamed); }), "a module without an entry point packs");
 }
 
+void AppendOutputsTravelWithTheModule() {
+    ShaderRecompiler::MslProgram program{Source, "fill", {Group, 1, 1}, {}};
+    program.appends.push_back({2, 4, {{0, 0, 0}, {1, 0, 0}, {-1, 8, 4}}});
+    program.appends.push_back({0, 1, {{3, 2, 2}}});
+    const auto words = ShaderRecompiler::PackMslModuleWords(program);
+    Expect(ShaderRecompiler::MslModuleAppends(words) == program.appends, "append outputs do not unpack as they were packed");
+    const auto unpacked = ShaderRecompiler::UnpackMslModuleWords(words);
+    Expect(unpacked.appends == program.appends && unpacked.source == program.source, "a module with append outputs does not unpack as it was packed");
+    const std::array<ShaderRecompiler::PipelineSpecializationConstant, 1> constants{{{0u, 1u}}};
+    Expect(ShaderRecompiler::MslModuleAppends(ShaderRecompiler::SpecializeMslModule(words, constants)) == program.appends, "specialization drops the append outputs");
+    Expect(ShaderRecompiler::MslModuleAppends(ShaderRecompiler::PackMslModuleWords({Source, "fill", {Group, 1, 1}, {}})).empty(), "a module without append outputs reports some");
+    auto truncated = words;
+    truncated.pop_back();
+    Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(truncated); }), "a module with a truncated append output is read");
+    auto overlong = words;
+    overlong[overlong.size() - 4u] = 13u;
+    Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(overlong); }), "an append output claiming more stores than its words is read");
+}
+
 void RequestsReachTheSource() {
     const auto words = PackMslModule(Shader());
     ShaderRequest request;
@@ -294,6 +313,7 @@ void AModuleRunsOnTheDevice() {
 int main() {
     try {
         ModulesPackAndUnpack();
+        AppendOutputsTravelWithTheModule();
         RequestsReachTheSource();
         if (!VulkanOnMetalSelected()) {
             std::puts("metal msl module: packing passed; the device part did not run, the Metal backend is not selected");

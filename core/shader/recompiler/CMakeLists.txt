@@ -273,6 +273,8 @@ function(add_shader_recompiler target runtimeTarget)
             ImageOverwriteCovers
             IsMslModuleWords
             LayoutBarycentricEmulation
+            MslBufferFormatBytes
+            MslModuleAppends
             MslSpecializationDefine
             MeshBarycentricLayoutOf
             NanSpeculation

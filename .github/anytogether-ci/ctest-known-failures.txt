@@ -1,8 +1,8 @@
 # Engine tests that AnyTogether CI (.github/workflows/anytogether-ci.yml) leaves out of ctest.
 #
 # Every line: <platforms> <test name, a regular expression for the whole name> <reason>
-#   platforms: all, or a comma list of macos, metal (metal: only the GPU tests' own step, on the self-hosted
-#   Mac's Metal device; that step also leaves out the all and macos lines)
+#   platforms: all, or a comma list of macos, metal (metal: only the GPU tests' own step, on the runner's
+#   Metal device; that step also leaves out the all and macos lines)
 # Only add a test here when it fails on main too (a known, tracked failure) or when it depends on the
 # runner rather than the code (timing under load, real network, a GPU the runner lacks). A test that
 # a pull request breaks is a regression: fix it, do not list it. Remove a line once its test passes.
@@ -21,12 +21,12 @@ all     public_headers(_compile_[0-9]+)?  Our local guest declarations not yet m
 # Timing tests: they measure wall-clock sleeps, which a shared runner cannot keep.
 all     precise_wait                    Spin/sleep deadline test; upstream's own release job leaves it out too.
 
-# macOS: x86-64 under Rosetta in a virtual machine, and no MoltenVK on the runner.
+# macOS: x86-64 under Rosetta in a virtual machine.
 macos   macos_fixtures                  Its argv fixture ends in int3, which stays exiting in the kernel under Rosetta.
 macos   guest_kernel_fcntl              Flaky under parallel ctest on macOS.
 macos   guest_libc_internal_exception_virtuals  New upstream test: host code catches a guest-thrown std::future_error by type, which macOS's libc++ names NSt3__112future_errorE, a different class from the guest's St12future_error; matching the two names makes the host handler take a guest object as its own (_Unwind_Resume aborts). Needs a look.
 macos   guest_libcxx_exception_pointer  New upstream test (f56e21848f): host code catches, as int, an exception the guest runtime rethrows. On macOS the host catch runs libc++abi's personality, which takes the guest runtime's exception class (ANYPC++, Runtime.hpp) as foreign and matches only catch (...); on Linux and Windows the guest runtime is the host's. Fails on all three tries of the merge run 44859973962 ("did not rethrow its guest exception"). Needs a look.
-macos   agc_submit_progress(_no_timeline)?  Needs a Vulkan device; the runner has no MoltenVK (also fails on the developers' Macs).
+metal   agc_submit_progress(_no_timeline)?  Fails on the developers' Macs too.
 macos   nkwebkit_wtfparkinglot          New upstream check (2ae79d8437): 20 ParkingLot parks of 2 ms must end within 200 ms. On the runner's macOS VM any 2 ms timed wait takes 5 to 20 ms: in diagnostic run 47694949496 the 20 parks took 278 ms, 20 plain std::condition_variable::wait_for(2 ms) 313 ms and std::condition_variable_any 248 ms, so no timed wait can meet the bound there.
 macos   guest_memory                    Known macOS failure: mprotect of guest memory is refused (deterministic since the eighth merge).
 macos   font_face_lifetime(_replace|_churn)?  The test finishes, then its process does not exit within the timeout under Rosetta on the runner.
@@ -60,6 +60,15 @@ macos   guest_event_flag_wake           New upstream checks (16329049af) of even
 macos   guest_host_streams              Upstream changed its checks (d896a03686 to 400620f390: closed stdin child, startup errno); aborts without a message on macOS. Which check fails is not known yet.
 macos   guest_webrtc_thread             New upstream message loop test (5ccf2c8b87): "rtc thread check failed at line 312", 24 messages posted 15 ms ahead not all handled within a 60 ms processMessages, on all three tries on the macOS runner.
 
-# Metal: tests that can hang an Apple GPU with the Metal subset; the self-hosted Mac never runs them.
+# Metal: the GPU tests run on the runner's Metal device with the in-tree Metal subset. These fail on main
+# with the Metal subset on the developers' Macs too (Apple M-series, 2026-12-21); remove a test once it passes.
 metal   agc_driver_(buffer_atomics_or_swap64|depth_expand_review|draw_cache_reuse_off|draw_cache_reuse_draw_pipeline|draw_cache_reuse_plan_verify|flat_apertures_[89]|global_atomics_lanes|image_atomics64|image_atomics_narrow|indirect_argument_snapshot|lds_atomic_lane_order|lds_beyond_device_limit|lds_lock_budget|lds_mask_waterfall|lds_mixed_width_atomics|pooled_buffer_range|prepared_shaders_debug|prepared_shaders_indirect|prepared_shaders_uncached)  Can hang an Apple GPU with the Metal subset, so they are not run on Metal anywhere yet.
 metal   agc_epoch_proofs_draw_cache_.*  Can hang an Apple GPU with the Metal subset, as the line above.
+metal   (agc_driver_draw_allocations|agc_driver_draw_allocations_draw_pipeline|agc_driver_draw_allocations_plan_verify)  The Metal subset allocates more per warmed draw than the budget these tests set.
+metal   (agc_driver_htile_hiz_patch|agc_driver_native_depth_retirement|agc_driver_native_depth_uneven_plane|agc_driver_native_depth_uniform_planes)  Native depth surfaces are not yet imported or kept sample by sample on Metal.
+metal   (agc_driver_image_gather_face_on_cube|agc_gpu_timing_complete|agc_gpu_timing_incomplete|agc_gpu_timing_pool_limit|agc_pass_contents)  Need a Vulkan feature the Metal subset does not give yet (non-seamless cubes, GPU timings, secondary command buffer contents).
+metal   (agc_driver_cold_texture_dcc_2|agc_driver_cold_texture_dcc_4|agc_driver_cold_texture_dcc_8|agc_driver_depth_fewer_samples|agc_driver_initial_texture_dcc_2|agc_driver_initial_texture_dcc_4|agc_driver_initial_texture_dcc_8|agc_driver_multisample_read_single_sample_depth|agc_driver_native_color_cpu_publication|agc_driver_native_color_initial_nonuniform|agc_driver_native_color_initial_nonuniform_array_slice|agc_driver_native_color_initial_nonuniform_capabilities|agc_driver_native_color_initial_nonuniform_hook|agc_driver_native_color_initial_nonuniform_lifetime|agc_driver_native_color_initial_uniform|agc_driver_native_color_initial_uniform_hook|agc_driver_native_color_initial_uniform_refusals|agc_driver_native_color_publication|agc_driver_native_color_readback|agc_driver_native_color_reuse_adjacent_driver_cpu|agc_driver_native_color_reuse_adjacent_driver_explicit|agc_driver_native_color_reuse_live_cpu|agc_driver_native_color_reuse_live_display|agc_driver_native_color_reuse_live_display_texels|agc_driver_native_color_reuse_live_explicit|agc_driver_native_color_snapshot|agc_driver_native_msaa_vertex_input|agc_driver_sample_multisample_target|agc_driver_texture_dcc_target_2|agc_driver_texture_dcc_target_4|agc_driver_texture_dcc_target_8)  Multisampled and DCC color targets read back zero on the Metal subset.
+metal   (agc_driver_resource_cache_collect_refusals|agc_driver_resource_cache_collect_refusals_index|agc_driver_resource_cache_collect_refusals_narrow|agc_snapshot_read_into_staging)  A snapshot copy takes SIGBUS on a guest page under Rosetta with the Metal subset.
+metal   (agc_driver_barycentric_patch_vertex_layer|agc_driver_f32_denormal_flush|agc_driver_image_d16_load|agc_driver_image_sample_mip_none_filters|agc_driver_image_table|agc_driver_image_texel_status_bounds|agc_driver_pixel_barycentric_emulation|agc_driver_pixel_exec_interpolation|agc_driver_pixel_sample_iteration|agc_driver_rect_list_vertex_layer|agc_driver_storage_texture_non_resident)  Shader results the Metal translation does not match yet (barycentrics, denormals, D16 NaNs, filtering, texel status).
+metal   (agc_driver_vulkan_test_device_no_driver|agc_pipeline_cache_header)  Tests of a Vulkan-only behaviour (no-driver skip, Vulkan pipeline cache header) that the Metal subset does not have.
+metal   (agc_driver_depth_expand_out_of_place|agc_driver_depth_expand_out_of_place_inline|agc_driver_import_over_read_trap|agc_driver_import_over_read_trap|agc_driver_linear_readback_label|agc_driver_linear_target_cpu_writes|agc_driver_prepared_shaders_abi_deferred_rectangle_pairs|agc_driver_prepared_shaders_abi_deferred_rectangle_pairs|agc_driver_read_only_lease_writer|agc_driver_read_only_lease_writer_counted|agc_driver_recorded_draw_stage_groups|agc_driver_recorded_draw_stage_groups|agc_driver_recorder|agc_driver_refresh_unwatch_hash|agc_driver_storage_cache_entries_profile|agc_metadata_pass|agc_recorder_cmask|agc_small_tiled_shadow_label|agc_small_tiled_shadow_label|agc_storage_split_writeback|agc_storage_writeback_blocks)  Write-back, host import and read-trap paths that behave differently on the Metal subset.

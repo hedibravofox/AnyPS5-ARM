@@ -1,5 +1,5 @@
-# This fork's CI: the macOS engine (x86-64 under Rosetta, and the native arm64 targets). No job runs
-# the GPU tests until a Metal step does. Upstream's workflows that tools/tests
+# This fork's CI: the macOS engine (x86-64 under Rosetta, and the native arm64 targets). The GPU tests
+# run in their own step of the Rosetta job, on the runner's Metal device. Upstream's workflows that tools/tests
 # still read stay in the tree, disabled in the repo's Actions settings. The one required check is
 # `ci-ok`, which sums up every job below.
 name: AnyTogether CI
@@ -21,6 +21,7 @@ concurrency:
 
 env:
   KNOWN_FAILURES: .github/anytogether-ci/ctest-known-failures.txt
+  # The tests of the GPU libraries (AGC driver, VideoOut): only the Metal step of the Mac job runs them.
   GPU_TESTS: '^(agc_|video_out|guest_video)'
   WINDOW_TESTS: '^(video_out_|guest_video_|guest_hevc_metadata$|agc_driver_gcn_display_present)'
   # Run on every pull request the Mac job tests, next to the tests the change reaches.
@@ -115,12 +116,15 @@ jobs:
       - name: Leave out the known failures
         run: |
           pattern=$(awk -v p=macos '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          exclude="^($pattern)\$"
-          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$GPU_TESTS|$WINDOW_TESTS"; fi
+          exclude="^($pattern)\$|$GPU_TESTS"
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$WINDOW_TESTS"; fi
           echo "CTEST_EXCLUDE=$exclude" >> "$GITHUB_ENV"
           echo "Left out: $exclude"
           pattern=$(awk '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", ",macos,") || index("," $1 ",", ",metal,")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          echo "METAL_EXCLUDE=^($pattern)\$|$WINDOW_TESTS" >> "$GITHUB_ENV"
+          exclude="^($pattern)\$"
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$WINDOW_TESTS"; fi
+          echo "METAL_EXCLUDE=$exclude" >> "$GITHUB_ENV"
+          echo "Left out on Metal: $exclude"
       # A test that fails gets two more tries (on every platform): on shared runners, and under
       # Rosetta in a virtual machine here, timing tests miss their marks now and then. One that
       # keeps failing still fails.
@@ -159,20 +163,38 @@ jobs:
           done
           echo "::error::The run lock stayed taken for 90 minutes: $(cat "$RUN_LOCK/owner" 2>/dev/null)"
           exit 1
+      # Every engine change runs every GPU test on the runner's Metal device (a paravirtual one) with
+      # the driver's in-tree Metal subset.
       - name: Run the GPU tests on Metal
-        if: ${{ !cancelled() && env.RUN_LOCK_HELD == '1' }}
-        continue-on-error: true
+        if: ${{ !cancelled() && hashFiles('build/CTestTestfile.cmake') != '' && (runner.environment == 'github-hosted' || env.RUN_LOCK_HELD == '1') }}
         timeout-minutes: 60
         run: |
           set -o pipefail
+          system_profiler SPDisplaysDataType | sed -n 1,12p
           ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
         env:
-          ANYPS5_GPU_BACKEND: metal
           ANYPS5_REQUIRE_VULKAN: 1
       - name: Release the Mac's run lock
         if: always() && env.RUN_LOCK_HELD == '1'
         run: |
           if grep -q "run $GITHUB_RUN_ID " "$RUN_LOCK/owner" 2>/dev/null; then rm -f "$RUN_LOCK/owner" && rmdir "$RUN_LOCK"; fi
+      - name: Count the Metal results
+        if: ${{ !cancelled() && hashFiles('build/ctest-metal.xml') != '' }}
+        run: |
+          python3 - build/ctest-metal.xml <<'P'
+          import collections, re, sys, xml.etree.ElementTree as ET
+          states, reasons = collections.Counter(), collections.Counter()
+          for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              state = case.get("status") or "run"
+              states[state] += 1
+              if state != "run":
+                  text = (case.findtext("system-out") or "") + "".join(child.get("message") or "" for child in case)
+                  last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "no output")
+                  reasons[state + ": " + re.sub(r"0x[0-9a-fA-F]+|[0-9]+", "N", last)[:160]] += 1
+          print(dict(states))
+          for reason, count in reasons.most_common(60):
+              print(f"{count:5d}  {reason}")
+          P
       - name: Write main's test graph
         if: github.event_name != 'pull_request' && success()
         run: python3 tools/select_tests.py dump build test-graph.json

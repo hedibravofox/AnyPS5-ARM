@@ -2,15 +2,30 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_BUFFERHANDLES_HPP
 
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #endif
 
 namespace AgcDriver::Graphics {
 
+#ifdef __APPLE__
+inline bool TestHookDestroysBuffer(VkDevice device, VkBuffer buffer) {
+    const auto* hooks = Metal::ActiveTestHooks();
+    return hooks != nullptr && buffer != VK_NULL_HANDLE && hooks->destroyBuffer != nullptr && hooks->destroyBuffer(device, buffer);
+}
+
+inline bool TestHookFreesMemory(VkDevice device, VkDeviceMemory memory) {
+    const auto* hooks = Metal::ActiveTestHooks();
+    return hooks != nullptr && memory != VK_NULL_HANDLE && hooks->freeMemory != nullptr && hooks->freeMemory(device, memory);
+}
+#endif
+
 inline void DestroyBuffer(const Context& context, VkBuffer buffer) {
 #ifdef __APPLE__
+    if (TestHookDestroysBuffer(context.device, buffer) || DeferBufferDestruction(context.device, buffer)) return;
     Metal::DestroyBuffer(context.device, buffer);
 #else
     context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);

@@ -99,6 +99,12 @@ struct Aps5AbiExport {
     void (*result)(GuestState* state, const Aps5HostFrame* frame);
 };
 
+struct Aps5VariadicExport {
+    const char* nid;
+    unsigned fixedGp;
+    unsigned fixedFp;
+};
+
 void aps5_host_call_frame(Aps5HostFrame* frame, std::uint64_t target);
 void aps5_enter();
 }
@@ -112,6 +118,16 @@ constexpr std::uint64_t StackGuard = 0x5a17c0de2b6e4d91ull;
 thread_local GuestState* threadState = nullptr;
 // The state of the guest call into the host that is running on this thread, for variadic exports.
 thread_local GuestState* bridgedState = nullptr;
+
+constexpr std::uint64_t VariadicCallMark = 0x4150533556415247ull;
+
+struct VariadicCall {
+    const GuestState* state;
+    unsigned fixedGp;
+    unsigned fixedFp;
+};
+
+thread_local const VariadicCall* variadicCall = nullptr;
 
 struct sigaction previousBus {}, previousSegv {};
 // APS5_NATIVE_TRACE: report each redirected host call into guest code.
@@ -582,6 +598,7 @@ struct HostLayout {
     const WideExport* wide = nullptr;
     bool hiddenResult = false;
     const Aps5AbiExport* plan = nullptr;
+    const Aps5VariadicExport* variadic = nullptr;
 };
 
 const HostLayout* FindHostLayout(std::uint64_t target) {
@@ -597,6 +614,10 @@ const HostLayout* FindHostLayout(std::uint64_t target) {
         const auto* plans = static_cast<const Aps5AbiExport*>(dlsym(RTLD_MAIN_ONLY, "aps5_abi_exports"));
         for (const auto* plan = plans; plan != nullptr && plan->nid != nullptr; ++plan) {
             if (void* address = dlsym(RTLD_DEFAULT, plan->nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].plan = plan;
+        }
+        const auto* variadic = static_cast<const Aps5VariadicExport*>(dlsym(RTLD_MAIN_ONLY, "aps5_variadic_exports"));
+        for (const auto* row = variadic; row != nullptr && row->nid != nullptr; ++row) {
+            if (void* address = dlsym(RTLD_DEFAULT, row->nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].variadic = row;
         }
         return map;
     }();
@@ -616,6 +637,17 @@ void BridgeWide(GuestState* state, std::uint64_t target, const WideExport& layou
         offset += size;
     }
     aps5_host_bridge_stack(state, target, packed, (offset + 15) & ~std::uint64_t(15));
+}
+
+void BridgeVariadic(GuestState* state, std::uint64_t target, const Aps5VariadicExport& layout) {
+    const VariadicCall call {state, layout.fixedGp, layout.fixedFp};
+    struct Restore {
+        const VariadicCall* outer;
+        ~Restore() { variadicCall = outer; }
+    } restore {variadicCall};
+    variadicCall = &call;
+    alignas(16) const std::uint64_t marked[2] = {VariadicCallMark, reinterpret_cast<std::uint64_t>(&call)};
+    aps5_host_bridge_stack(state, target, marked, sizeof(marked));
 }
 
 void* aps5_host_callable(const void* pointer) {
@@ -682,6 +714,7 @@ void aps5_call(GuestState* state, std::uint64_t target) {
     bridgedState = state;
     const auto* layout = FindHostLayout(target);
     if (layout == nullptr) aps5_host_bridge(state, target);
+    else if (layout->variadic != nullptr) BridgeVariadic(state, target, *layout->variadic);
     else if (layout->plan != nullptr) {
         Aps5HostFrame frame {};
         layout->plan->marshal(state, &frame);
@@ -769,9 +802,9 @@ std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp) {
 // For the host libraries' variadic exports: a System V va_list over the arguments of the guest call
 // running on this thread, after fixedGp integer and fixedFp vector named arguments. saveArea is 176
 // bytes the caller keeps alive while it reads the list.
-int aps5_guest_va_start(GuestVaList* list, void* saveArea, unsigned fixedGp, unsigned fixedFp) {
-    const auto* state = bridgedState;
-    if (state == nullptr) return -1;
+namespace {
+
+void FillGuestVaList(const GuestState* state, GuestVaList* list, void* saveArea, unsigned fixedGp, unsigned fixedFp) {
     static constexpr unsigned arguments[] = {Rdi, Rsi, Rdx, Rcx, R8, R9};
     auto* area = static_cast<std::uint8_t*>(saveArea);
     for (unsigned i = 0; i < 6; ++i) std::memcpy(area + i * 8, &state->gpr[arguments[i]], 8);
@@ -780,6 +813,24 @@ int aps5_guest_va_start(GuestVaList* list, void* saveArea, unsigned fixedGp, uns
     list->fpOffset = 48 + fixedFp * 16;
     list->overflowArea = reinterpret_cast<void*>(state->gpr[Rsp] + 8);
     list->registerSaveArea = area;
+}
+
+}
+
+int aps5_guest_va_start(GuestVaList* list, void* saveArea, unsigned fixedGp, unsigned fixedFp) {
+    const auto* state = bridgedState;
+    if (state == nullptr) return -1;
+    FillGuestVaList(state, list, saveArea, fixedGp, fixedFp);
+    return 0;
+}
+
+int aps5_guest_va_list(const void* hostArguments, GuestVaList* list, void* saveArea) {
+    const auto* call = variadicCall;
+    if (call == nullptr || hostArguments == nullptr) return -1;
+    std::uint64_t marked[2];
+    std::memcpy(marked, hostArguments, sizeof(marked));
+    if (marked[0] != VariadicCallMark || marked[1] != reinterpret_cast<std::uint64_t>(call)) return -1;
+    FillGuestVaList(call->state, list, saveArea, call->fixedGp, call->fixedFp);
     return 0;
 }
 

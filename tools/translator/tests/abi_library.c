@@ -1,3 +1,6 @@
+#include <dlfcn.h>
+#include <stdarg.h>
+
 #include "abi_shapes.h"
 
 long MixedSum(struct Mixed a, long b, struct Mixed c) {
@@ -45,4 +48,51 @@ long double TaggedValue(struct Tagged tagged, long double scale) {
 
 long double _Complex LongTwice(long double _Complex z) {
     return z * 2;
+}
+
+struct GuestVaList {
+    unsigned gpOffset;
+    unsigned fpOffset;
+    const unsigned char* overflowArea;
+    const unsigned char* registerSaveArea;
+};
+
+typedef int (*GuestVaListStart)(const void* hostArguments, struct GuestVaList* list, void* saveArea);
+
+static long GuestInteger(struct GuestVaList* list) {
+    const unsigned char* address;
+    if (list->gpOffset < 48) {
+        address = list->registerSaveArea + list->gpOffset;
+        list->gpOffset += 8;
+    } else {
+        address = list->overflowArea;
+        list->overflowArea += 8;
+    }
+    return *(const long*)address;
+}
+
+static double GuestDouble(struct GuestVaList* list) {
+    const unsigned char* address;
+    if (list->fpOffset < 176) {
+        address = list->registerSaveArea + list->fpOffset;
+        list->fpOffset += 16;
+    } else {
+        address = list->overflowArea;
+        list->overflowArea += 8;
+    }
+    return *(const double*)address;
+}
+
+double VariadicMix(const char* kinds, ...) {
+    _Alignas(16) unsigned char saveArea[176];
+    struct GuestVaList list;
+    va_list host;
+    va_start(host, kinds);
+    const GuestVaListStart start = (GuestVaListStart)dlsym(RTLD_DEFAULT, "aps5_guest_va_list");
+    const int found = start != 0 && start(host, &list, saveArea) == 0;
+    va_end(host);
+    if (!found) return -1;
+    double total = 0;
+    for (const char* kind = kinds; *kind != 0; ++kind) total = total * 3 + (*kind == 'd' ? GuestDouble(&list) : (double)GuestInteger(&list));
+    return total;
 }

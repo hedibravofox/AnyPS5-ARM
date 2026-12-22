@@ -30,6 +30,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -77,7 +78,7 @@ struct GuestImageHeader {
 static_assert(offsetof(GuestImageHeader, refCount) == 8, "guest Image m_refCount sits right after the vtable pointer");
 static_assert(sizeof(std::atomic<std::uint32_t>) == sizeof(std::uint32_t) && std::atomic<std::uint32_t>::is_always_lock_free);
 
-using ImageSizeFunction = WebCore::FloatSize (APS5_VABI*)(const void* self, ImageOrientation orientation);
+using ImageSizeFunction = double (APS5_VABI*)(const void* self, ImageOrientation orientation);
 using ImageHotSpotFunction = OptionalIntPoint (APS5_VABI*)(const void* self);
 
 const void* const* GuestImageVtable(const void* image, const char* caller) {
@@ -90,7 +91,7 @@ WebCore::FloatSize GuestImageSize(const void* image, const char* caller) {
     const void* const* vtable = GuestImageVtable(image, caller);
     const void* entry = vtable[ImageSizeSlot];
     if (!entry) throw std::invalid_argument(std::string(caller) + ": image size slot is null");
-    return reinterpret_cast<ImageSizeFunction>(const_cast<void*>(entry))(image, ImageOrientation{0});
+    return std::bit_cast<WebCore::FloatSize>(reinterpret_cast<ImageSizeFunction>(const_cast<void*>(entry))(image, ImageOrientation{0}));
 }
 
 OptionalIntPoint GuestImageHotSpot(const void* image, const char* caller) {

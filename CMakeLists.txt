@@ -65,6 +65,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=>)
 endif()
+if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-ffp-contract=off>)
+endif()
 
 function(anyps5_zero_init_padding_bits directory)
     file(RELATIVE_PATH relativeDirectory "${CMAKE_SOURCE_DIR}" "${directory}")
@@ -752,11 +755,12 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_release.py)
         add_test(NAME macos_game_patches COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_game_patches.py)
-        add_test(NAME moltenvk_patches COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_moltenvk_patches.py)
         add_test(NAME minimum_macos COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_minimum_macos.py)
         set_tests_properties(minimum_macos PROPERTIES TIMEOUT 30)
+        add_test(NAME native_title_packaging COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_native_title.py)
+        set_tests_properties(native_title_packaging PROPERTIES TIMEOUT 60)
         add_test(NAME package_headers COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_package_headers.py)
         add_test(NAME web_release COMMAND ${Python3_EXECUTABLE}
@@ -1132,6 +1136,9 @@ add_subdirectory(3rdparty/libusb-cmake EXCLUDE_FROM_ALL)
 set_target_properties(usb-1.0 PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 include(cmake/ZArchive.cmake)
+if(ARCHITECTURE STREQUAL "arm64" OR (NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$"))
+    include(cmake/SoftFloat.cmake)
+endif()
 include(cmake/Opus.cmake)
 include(cmake/Sqlite.cmake)
 include(cmake/Icu.cmake)

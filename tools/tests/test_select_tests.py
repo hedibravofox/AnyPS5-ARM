@@ -130,8 +130,15 @@ class SelectTests(SelectFixture):
         self.assertEqual(self.select("alpha/notes.h")[1], {"alpha", "alpha_data", "script"})
         self.assertEqual(self.select("README.md")[1], {"script"})
 
+    def test_engine_file_no_test_is_known_to_use_runs_everything(self):
+        output, tests = self.select("core/unknown/table.inc")
+        self.assertIsNone(tests)
+        self.assertIn("full run: core/unknown/table.inc", output)
+        self.assertEqual(self.select("core/unknown/README.md")[1], {"script"})
+
     def test_global_files_run_everything(self):
         for changed in ("CMakeLists.txt", "cmake/Toolchain.cmake", ".github/workflows/build.yml", "3rdparty/x/y.c",
+                        ".github/workflows/anytogether-ci.yml", ".github/anytogether-ci/ctest-known-failures.txt",
                         "tools/select_tests.py"):
             with self.subTest(changed=changed):
                 output, selected = self.select("alpha/alpha.h", changed)
@@ -977,6 +984,21 @@ class CTestIndexFileTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn("Run select again", result.stderr)
 
+    def test_name_filters_narrow_the_selection_without_shifting_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "CTestTestfile.cmake").write_text(
+                "".join(f'add_test(test_{i} "{Path(sys.executable).as_posix()}" --version)\n' for i in range(1, 7)),
+                encoding="utf-8")
+            (root / "select.tests").write_text(json.dumps({"3": "test_3", "5": "test_5"}), encoding="utf-8")
+            for arguments, expected in ((("-E", "^test_1$"), ["test_3", "test_5"]), (("-R", "test_[4-6]"), ["test_5"]),
+                                        (("-E", "^test_3$"), ["test_5"]), ((), ["test_3", "test_5"])):
+                with self.subTest(arguments=arguments):
+                    result = subprocess.run([sys.executable, str(TOOL), "ctest", directory, "-N", *arguments],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(re.findall(r"Test +#\d+: (\S+)", result.stdout), expected)
+
     def test_large_selection_is_passed_to_ctest_without_an_oversized_argument(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1004,6 +1026,19 @@ class CTestIndexFileTests(unittest.TestCase):
             self.assertEqual(run, expected)
             self.assertEqual(targets, [])
             self.assertEqual(total, count + 1)
+
+
+class OnlyReachedTests(unittest.TestCase):
+    def test_scripts_that_match_need_a_changed_input(self):
+        script = {"target": None, "registered": ["core/gpu/CMakeLists.txt"], "arguments": ["core/gpu/tool.cpp"],
+                  "sets": [], "requires": [], "depends": []}
+        graph = {"tests": {"gpu_tool": script, "other_tool": {**script, "arguments": []}},
+                 "closures": {"tests/a": ["core/a/a.cpp"]}}
+        gpu = re.compile("^gpu_")
+        self.assertEqual(select_tests.select(graph, ["core/a/a.cpp"]), ({"gpu_tool", "other_tool"}, []))
+        self.assertEqual(select_tests.select(graph, ["core/a/a.cpp"], only_reached=gpu), ({"other_tool"}, []))
+        for changed in ("core/gpu/tool.cpp", "core/gpu/CMakeLists.txt"):
+            self.assertEqual(select_tests.select(graph, [changed], only_reached=gpu), ({"gpu_tool", "other_tool"}, []))
 
 
 class PlanTests(unittest.TestCase):

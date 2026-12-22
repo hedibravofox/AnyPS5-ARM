@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <string>
 #include <dlfcn.h>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -82,7 +83,7 @@ GuestLocale::NumGetVtable RecordingVtable() {
         Record<TBase + 0, bool>, Record<TBase + 1, std::uint16_t>, Record<TBase + 2, std::uint32_t>,
         Record<TBase + 3, std::int64_t>, Record<TBase + 4, std::uint64_t>, Record<TBase + 5, std::int64_t>,
         Record<TBase + 6, std::uint64_t>, Record<TBase + 7, float>, Record<TBase + 8, double>,
-        Record<TBase + 9, long double>, Record<TBase + 10, void*>};
+        Record<TBase + 9, X87LongDouble>, Record<TBase + 10, void*>};
 }
 
 const GuestLocale::NumGetVtable g_baseVtable = RecordingVtable<0>();
@@ -136,7 +137,7 @@ int main(int argc, char** argv) {
     CheckGet<std::uint64_t>("eZfFLyWCkvg", 6);
     CheckGet<float>("6RGkooTERsE", 7);
     CheckGet<double>("mAwXCpkWaYc", 8);
-    CheckGet<long double>("wUCRGap1j0U", 9);
+    CheckGet<X87LongDouble>("wUCRGap1j0U", 9);
     CheckGet<void*>("my9ujasm6-0", 10);
     CheckGet<bool>("vW-nnV62ea4", 0);
     CheckGet<std::uint16_t>("bZ+lKHGvOr8", 1);
@@ -147,7 +148,7 @@ int main(int argc, char** argv) {
     CheckGet<std::uint64_t>("banNSumaAZ0", 6);
     CheckGet<float>("2mb8FYgER+E", 7);
     CheckGet<double>("+hjXHfvy1Mg", 8);
-    CheckGet<long double>("xLZr4GJRMLo", 9);
+    CheckGet<X87LongDouble>("xLZr4GJRMLo", 9);
     CheckGet<void*>("zomvAQ5RFdA", 10);
 
     std::puts("libc internal num_get checks passed");

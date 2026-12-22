@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "VulkanTestDevice.hpp"
+#include "FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #include <algorithm>
 #include <cctype>
@@ -263,12 +264,8 @@ void runChecks(const AgcDriver::PresentationWindow& window) {
 
 int main() {
     try {
-#if defined(__APPLE__)
-        void* library = SDL_LoadObject("libvulkan.1.dylib");
-#else
-        void* library = SDL_LoadObject("libvulkan.so.1");
-#endif
-        const auto resolve = library != nullptr ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(library, "vkGetInstanceProcAddr")) : nullptr;
+        void* library = nullptr;
+        const auto resolve = LoadFixtureVulkan(library);
         if (resolve == nullptr) {
             std::printf("skipped, no usable Vulkan device\n");
             return VulkanTestSkipped;

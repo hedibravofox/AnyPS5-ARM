@@ -38,8 +38,8 @@ final class SavesKeptTests: XCTestCase {
     }
 
     /// An engine whose relinker writes an executable, or fails as the real one does with `fails`.
-    private func makeToolkit(_ name: String = "toolkit", version: String = "0.2.15-arm-0123456789ab", fails: Bool = false) throws -> Toolkit {
-        let folder = try FakeToolkit.make(in: scratch, name: name, version: version)
+    private func makeToolkit(_ name: String = "toolkit", version: String = "0.2.15-arm-0123456789ab", fails: Bool = false, vulkan: Bool = false) throws -> Toolkit {
+        let folder = try FakeToolkit.make(in: scratch, name: name, version: version, vulkan: vulkan)
         let script = """
         #!/bin/sh
         for argument; do last="$argument"; done
@@ -85,6 +85,25 @@ final class SavesKeptTests: XCTestCase {
     private func gameFolder(_ game: Game) -> URL { Installer.dataFolder(for: game, root: root).appendingPathComponent("game") }
 
     private func record(_ game: Game) -> InstallRecord? { Installer.record(of: Installer.bundle(for: game, root: root)) }
+
+    // MARK: Graphics driver
+
+    func testAGameFromAMetalToolkitCarriesNoVulkanLoader() throws {
+        let bundle = try install(try makeGame(), try makeToolkit())
+        let libs = bundle.appendingPathComponent("Contents/MacOS/libs")
+        XCTAssertFalse(fm.fileExists(atPath: libs.appendingPathComponent("libMoltenVK.dylib").path))
+        XCTAssertFalse(fm.fileExists(atPath: bundle.appendingPathComponent("Contents/Resources/vulkan").path))
+        XCTAssertFalse(text(bundle.appendingPathComponent("Contents/MacOS/launch"))?.contains("VK_DRIVER_FILES") ?? true)
+    }
+
+    func testAGameFromAnOlderToolkitCarriesItsVulkanLoader() throws {
+        let bundle = try install(try makeGame(), try makeToolkit(vulkan: true))
+        XCTAssertTrue(fm.fileExists(atPath: bundle.appendingPathComponent("Contents/MacOS/libs/libMoltenVK.dylib").path))
+        XCTAssertTrue(fm.fileExists(atPath: bundle.appendingPathComponent("Contents/Resources/vulkan/icd.d/MoltenVK_icd.json").path))
+        let script = text(bundle.appendingPathComponent("Contents/MacOS/launch")) ?? ""
+        XCTAssertTrue(script.contains("VK_DRIVER_FILES"))
+        XCTAssertTrue(script.contains("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS"))
+    }
 
     // MARK: Remove installation
 

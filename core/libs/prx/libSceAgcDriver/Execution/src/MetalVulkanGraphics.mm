@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <unordered_map>
@@ -377,6 +378,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
         const auto vertexWords = As<ShaderModule>(vertexStage->module)->words;
         const auto controlWords = As<ShaderModule>(controlStage->module)->words;
         const auto evaluationWords = As<ShaderModule>(evaluationStage->module)->words;
+        if (IsMslModule(vertexWords) || IsMslModule(controlWords) || IsMslModule(evaluationWords)) throw MetalUnsupported("Metal backend: MSL modules in tessellation pipelines are not implemented");
         const auto modes = MergedModes(StageTessellationModes(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT), StageTessellationModes(evaluationWords, evaluationStage->pName, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
         const auto controlReads = StageInterface(controlWords, controlStage->pName, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, false);
         auto vertexWrites = StageInterface(vertexWords, vertexStage->pName, VK_SHADER_STAGE_VERTEX_BIT, true);

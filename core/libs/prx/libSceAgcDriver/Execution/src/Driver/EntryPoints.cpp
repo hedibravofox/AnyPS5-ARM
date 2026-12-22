@@ -132,7 +132,7 @@ extern "C" void AgcDriverUnlockVulkanLoader_nid_postfix() {
 
 extern "C" bool AgcDriverMetalBackend_nid_postfix() {
 #ifdef __APPLE__
-    return AgcDriver::Metal::VulkanOnMetalSelected();
+    return true;
 #else
     return false;
 #endif

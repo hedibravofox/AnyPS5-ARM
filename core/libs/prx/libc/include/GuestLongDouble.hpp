@@ -1,6 +1,8 @@
 #ifndef CORE_LIBS_PRX_LIBC_INCLUDE_GUESTLONGDOUBLE_HPP
 #define CORE_LIBS_PRX_LIBC_INCLUDE_GUESTLONGDOUBLE_HPP
 
+#include <cstdarg>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -12,6 +14,18 @@ namespace LibcDetail {
 inline constexpr std::size_t GuestLongDoubleBytes = 16;
 
 static_assert(std::numeric_limits<X87LongDouble>::digits == 64 || std::numeric_limits<X87LongDouble>::digits == 113);
+
+template<typename TList>
+X87LongDouble NextLongDouble(TList& args) {
+#if defined(__aarch64__)
+    struct alignas(16) Storage {
+        unsigned char bytes[GuestLongDoubleBytes];
+    };
+    return std::bit_cast<X87LongDouble>(va_arg(args, Storage));
+#else
+    return va_arg(args, X87LongDouble);
+#endif
+}
 
 inline X87LongDouble GuestLongDoubleLoad(const void* source) {
     X87LongDouble value;

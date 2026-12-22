@@ -10,13 +10,80 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#if defined(__x86_64__)
 #include <xmmintrin.h>
+#endif
 #ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include <sys/mman.h>
 #endif
 
 using Entry = void (APS5_VABI*)(std::uint64_t, std::uint64_t);
+
+#if defined(__aarch64__)
+#define CALLEE_SAVED_0 "x19"
+#define CALLEE_SAVED_1 "x20"
+#define CALLEE_SAVED_2 "x21"
+#define CALLEE_SAVED_3 "x22"
+#define CALLEE_SAVED_4 "x23"
+#else
+#define CALLEE_SAVED_0 "rbx"
+#define CALLEE_SAVED_1 "r12"
+#define CALLEE_SAVED_2 "r13"
+#define CALLEE_SAVED_3 "r14"
+#define CALLEE_SAVED_4 "r15"
+#endif
+
+#if defined(__aarch64__)
+static std::uint32_t GetCsr() {
+    std::uint64_t fpcr = 0;
+    asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+    static constexpr std::uint32_t RoundingOf[4] = {0, 2, 1, 3};
+    return 0x1f80u | (RoundingOf[(fpcr >> 22) & 3] << 13) | ((fpcr >> 24 & 1) != 0 ? 0x8040u : 0u);
+}
+
+static void SetCsr(std::uint32_t csr) {
+    std::uint64_t fpcr = 0;
+    asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+    static constexpr std::uint64_t RoundingOf[4] = {0, 2, 1, 3};
+    fpcr &= ~((3ull << 22) | (1ull << 24));
+    fpcr |= RoundingOf[(csr >> 13) & 3] << 22;
+    if ((csr & 0x8040u) != 0) fpcr |= 1ull << 24;
+    asm volatile("msr fpcr, %0" : : "r"(fpcr));
+}
+
+static std::uint16_t ReadFpuControl() {
+    return 0;
+}
+
+static void WriteFpuControl(std::uint16_t) {}
+
+static std::uint64_t Packed(std::uint16_t, std::uint32_t csr) {
+    return csr;
+}
+#else
+static std::uint32_t GetCsr() {
+    return GetCsr();
+}
+
+static void SetCsr(std::uint32_t csr) {
+    SetCsr(csr);
+}
+
+static std::uint16_t ReadFpuControl() {
+    std::uint16_t control = 0;
+    asm volatile("fnstcw %0" : "=m"(control));
+    return control;
+}
+
+static void WriteFpuControl(std::uint16_t control) {
+    asm volatile("fldcw %0" : : "m"(control));
+}
+
+static std::uint64_t Packed(std::uint16_t control, std::uint32_t csr) {
+    return (static_cast<std::uint64_t>(control) << 32) | csr;
+}
+#endif
 
 static void Require(bool value, const char* what) {
     if (!value) { std::fprintf(stderr, "Fiber check failed: %s\n", what); std::abort(); }
@@ -91,11 +158,11 @@ void APS5_VABI SecondEntry(std::uint64_t argOnInitialize, std::uint64_t argOnRun
     Require(argOnInitialize == 22 && argOnRun == 200, "second fiber arguments");
     CheckActiveContext(g_second, g_secondContext.size());
     Require(sceFiberSwitch(g_second, 0, nullptr) == FiberErrorState, "switch to self");
-    _mm_setcsr(_mm_getcsr() | 0x8000u);
+    SetCsr(GetCsr() | 0x8000u);
     std::uint64_t received = 0;
     Require(sceFiberReturnToThread(250, &received) == 0 && received == 260, "second fiber resumed on another thread");
     CheckActiveContext(g_second, g_secondContext.size());
-    Require((_mm_getcsr() & 0x8000u) != 0, "second fiber keeps its MXCSR");
+    Require((GetCsr() & 0x8000u) != 0, "second fiber keeps its MXCSR");
     Require(sceFiberSwitch(g_first, 300, nullptr) == 0, "switch to first fiber");
     Require(false, "second fiber resumed after its last switch");
 }
@@ -258,10 +325,8 @@ void APS5_VABI AttachedEntry(std::uint64_t argOnInitialize, std::uint64_t argOnR
 }
 
 void APS5_VABI DefaultFpuEntry(std::uint64_t, std::uint64_t) {
-    std::uint16_t control = 0;
-    asm volatile("fnstcw %0" : "=m"(control));
     std::uint64_t received = 0;
-    for (;;) sceFiberReturnToThread((static_cast<std::uint64_t>(control) << 32) | _mm_getcsr(), &received);
+    for (;;) sceFiberReturnToThread(Packed(ReadFpuControl(), GetCsr()), &received);
 }
 
 void RunAttachedContext() {
@@ -322,13 +387,12 @@ void RunInternalOptions() {
     Require(sceFiberFinalize(fiber) == 0, "finalize size checked fiber");
 
     Require(_sceFiberInitializeWithInternalOptionImpl(fiber, "fpu", DefaultFpuEntry, 0, nullptr, 0, nullptr, 0x100, 0) == 0, "internal option fpu defaults without a context");
-    const auto threadCsr = _mm_getcsr();
-    _mm_setcsr((threadCsr & ~0x8040u) | 0x6000u);
+    const auto threadCsr = GetCsr();
+    SetCsr((threadCsr & ~0x8040u) | 0x6000u);
     std::uint64_t returned = 0;
     Require(_sceFiberAttachContextAndRun(fiber, g_checkedContext.data(), g_checkedContext.size(), 0, &returned) == 0, "run fpu defaults fiber");
-    _mm_setcsr(threadCsr);
-    Require((returned & 0xffffffffu) == 0x9fc0u, "fpu defaults flag starts with the default MXCSR");
-    Require((returned >> 32) == 0x037fu, "fpu defaults flag starts with the default x87 control word");
+    SetCsr(threadCsr);
+    Require(returned == Packed(0x037f, 0x9fc0u), "fpu defaults flag starts with the default MXCSR and x87 control word");
     Require(sceFiberFinalize(fiber) == 0, "finalize fpu defaults fiber");
 }
 
@@ -366,7 +430,7 @@ void APS5_VABI ContextlessEntry(std::uint64_t index, std::uint64_t run) {
     volatile std::uint64_t marker = 0;
     const auto address = reinterpret_cast<std::uintptr_t>(&marker);
     Require(address < g_callerStack && g_callerStack - address < 32768, "contextless execution uses calling thread stack");
-    _mm_setcsr(_mm_getcsr() ^ 0x8000u);
+    SetCsr(GetCsr() ^ 0x8000u);
     if (run == 2) {
         sceFiberSwitch(Contextless(1), 1, nullptr);
     } else if (run == 3) {
@@ -392,11 +456,11 @@ void APS5_VABI TransitionEntry(std::uint64_t, std::uint64_t run) {
 }
 
 [[gnu::noinline]] std::int32_t RunContextless(FiberObject* fiber, std::uint64_t run, std::uint64_t* returned, bool attach = false) {
-    register std::uint64_t savedRbx asm("rbx") = 0x123456789abcdef0ull;
-    register std::uint64_t savedR12 asm("r12") = 0x23456789abcdef01ull;
-    register std::uint64_t savedR13 asm("r13") = 0x3456789abcdef012ull;
-    register std::uint64_t savedR14 asm("r14") = 0x456789abcdef0123ull;
-    register std::uint64_t savedR15 asm("r15") = 0x56789abcdef01234ull;
+    register std::uint64_t savedRbx asm(CALLEE_SAVED_0) = 0x123456789abcdef0ull;
+    register std::uint64_t savedR12 asm(CALLEE_SAVED_1) = 0x23456789abcdef01ull;
+    register std::uint64_t savedR13 asm(CALLEE_SAVED_2) = 0x3456789abcdef012ull;
+    register std::uint64_t savedR14 asm(CALLEE_SAVED_3) = 0x456789abcdef0123ull;
+    register std::uint64_t savedR15 asm(CALLEE_SAVED_4) = 0x56789abcdef01234ull;
     asm volatile("" : "+r"(savedRbx), "+r"(savedR12), "+r"(savedR13), "+r"(savedR14), "+r"(savedR15));
     g_contextlessFramePointer = reinterpret_cast<std::uint64_t>(__builtin_frame_address(0));
     const auto result = attach ? _sceFiberAttachContextAndRun(fiber, nullptr, 0, run, returned) : sceFiberRun_nid_postfix(fiber, run, returned);
@@ -413,9 +477,9 @@ void RunContextlessTransitions() {
     }
     Require(_sceFiberInitializeImpl_nid_postfix(g_transition, "transition", TransitionEntry, 0, nullptr, 0, nullptr, 0) == 0, "initialize transition target");
     std::uint64_t returned = 0;
-    const auto csr = _mm_getcsr();
+    const auto csr = GetCsr();
     Require(RunContextless(Contextless(0), 1, &returned) == 0 && returned == 200, "first contextless run");
-    Require(_mm_getcsr() == csr, "contextless return restores thread MXCSR");
+    Require(GetCsr() == csr, "contextless return restores thread MXCSR");
     Require(RunContextless(Contextless(0), 1, &returned) == 0 && returned == 200 && g_contextlessEntries[0] == 2, "contextless return discards continuation");
     Require(RunContextless(Contextless(0), 2, &returned, true) == 0 && returned == 201, "contextless to contextless switch");
     Require(RunContextless(Contextless(1), 1, &returned) == 0 && returned == 201 && g_contextlessEntries[1] == 2, "contextless switch target restarts");
@@ -439,16 +503,6 @@ void RunContextlessTransitions() {
     Require(sceFiberFinalize(Contextless(0)) == 0 && sceFiberFinalize(Contextless(1)) == 0, "finalize contextless restart loop");
 }
 
-std::uint16_t ReadFpuControl() {
-    std::uint16_t control = 0;
-    asm volatile("fnstcw %0" : "=m"(control));
-    return control;
-}
-
-void WriteFpuControl(std::uint16_t control) {
-    asm volatile("fldcw %0" : : "m"(control));
-}
-
 constexpr std::uint64_t ContextlessInitializeArgument = 0xfedcba9876543210ull;
 constexpr std::uint64_t ContextlessRunArgument = 0x8123456789abcdefull;
 constexpr std::uint32_t ContextlessCsr = 0x7f80;
@@ -458,15 +512,15 @@ unsigned g_contextlessOptionEntries = 0;
 void APS5_VABI ContextlessOptionsEntry(std::uint64_t initialized, std::uint64_t run) {
     Require(initialized == ContextlessInitializeArgument && run == ContextlessRunArgument, "contextless entry keeps 64-bit arguments");
     ++g_contextlessOptionEntries;
-    const auto result = (static_cast<std::uint64_t>(ReadFpuControl()) << 32) | _mm_getcsr();
-    _mm_setcsr(0x1f80);
+    const auto result = Packed(ReadFpuControl(), GetCsr());
+    SetCsr(0x1f80);
     WriteFpuControl(0x037f);
     sceFiberReturnToThread(result, nullptr);
     Require(false, "contextless options entry cannot resume after returning");
 }
 
 void APS5_VABI ContextlessFpuSource(std::uint64_t, std::uint64_t target) {
-    _mm_setcsr(ContextlessCsr);
+    SetCsr(ContextlessCsr);
     WriteFpuControl(ContextlessControl);
     sceFiberSwitch(reinterpret_cast<FiberObject*>(target), ContextlessRunArgument, nullptr);
     Require(false, "contextless FPU source is not resumed");
@@ -477,23 +531,23 @@ void RunContextlessOptions() {
     FiberStorage sourceStorage{};
     auto* fiber = reinterpret_cast<FiberObject*>(&storage);
     auto* source = reinterpret_cast<FiberObject*>(&sourceStorage);
-    const auto callerCsr = _mm_getcsr();
+    const auto callerCsr = GetCsr();
     const auto callerControl = ReadFpuControl();
     for (const auto flags : {0u, 0x100u}) {
         Require(_sceFiberInitializeWithInternalOptionImpl(fiber, "contextless options", ContextlessOptionsEntry, ContextlessInitializeArgument, nullptr, 0, nullptr, flags, 0) == 0, "initialize contextless FPU options");
-        _mm_setcsr(ContextlessCsr);
+        SetCsr(ContextlessCsr);
         WriteFpuControl(ContextlessControl);
-        const auto expected = flags ? (0x037full << 32) | 0x9fc0u : (static_cast<std::uint64_t>(ContextlessControl) << 32) | ContextlessCsr;
+        const auto expected = flags ? Packed(0x037f, 0x9fc0u) : Packed(ContextlessControl, ContextlessCsr);
         std::uint64_t returned = 0;
         for (unsigned restart = 0; restart < 2; ++restart) {
             Require(sceFiberRun_nid_postfix(fiber, ContextlessRunArgument, &returned) == 0 && returned == expected, "contextless FPU policy applies on each run");
-            Require(_mm_getcsr() == ContextlessCsr && ReadFpuControl() == ContextlessControl, "contextless return restores caller FPU registers");
+            Require(Packed(ReadFpuControl(), GetCsr()) == Packed(ContextlessControl, ContextlessCsr), "contextless return restores caller FPU registers");
         }
-        _mm_setcsr(callerCsr);
+        SetCsr(callerCsr);
         WriteFpuControl(callerControl);
         Require(_sceFiberInitializeImpl_nid_postfix(source, "FPU source", ContextlessFpuSource, 0, g_transitionContext.data(), g_transitionContext.size(), nullptr, 0) == 0, "initialize attached FPU source");
         Require(sceFiberRun_nid_postfix(source, reinterpret_cast<std::uint64_t>(fiber), &returned) == 0 && returned == expected, "contextless switch inherits or resets the source FPU registers");
-        Require(_mm_getcsr() == callerCsr && ReadFpuControl() == callerControl, "contextless switch restores the original caller FPU registers");
+        Require(Packed(ReadFpuControl(), GetCsr()) == Packed(callerControl, callerCsr), "contextless switch restores the original caller FPU registers");
         Require(sceFiberFinalize(fiber) == 0 && sceFiberFinalize(source) == 0, "finalize contextless FPU options");
     }
     Require(g_contextlessOptionEntries == 6, "contextless FPU entry restarts on runs and switches");
@@ -641,13 +695,13 @@ int main(int argc, char** argv) {
     Require(storage.sentinel == 0x5a5a5a5a, "sentinel intact");
     Require(_sceFiberInitializeWithInternalOptionImpl(g_first, "first", FirstEntry, 11, g_firstContext.data(), g_firstContext.size(), reinterpret_cast<const FiberOptParam*>(storage.bytes), 0, 0) == 0, "initialize first");
     Require(_sceFiberInitializeImpl_nid_postfix(g_second, "second", SecondEntry, 22, g_secondContext.data(), g_secondContext.size(), nullptr, 0) == 0, "initialize second");
-    const auto threadCsr = _mm_getcsr();
+    const auto threadCsr = GetCsr();
     std::uint64_t returned = 0;
     std::uint64_t framePointer = 0;
     Require(sceFiberGetThreadFramePointerAddress(&framePointer) == FiberErrorPermission, "frame pointer outside a fiber");
     Require(_sceFiberGetThreadFramePointerAddress(&framePointer) == FiberErrorPermission, "underscore frame pointer outside a fiber");
     Require(RunFirst(&returned) == 0 && returned == 250, "run first until second returns");
-    Require(_mm_getcsr() == threadCsr, "thread MXCSR restored after the fibers");
+    Require(GetCsr() == threadCsr, "thread MXCSR restored after the fibers");
     std::thread([&] {
         Require(sceFiberRun_nid_postfix(g_second, 260, &returned) == 0 && returned == 301, "resume second on another thread");
     }).join();

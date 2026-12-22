@@ -51,6 +51,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
  */
 
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
@@ -133,10 +134,9 @@ String CopyGuestString(const StringImpl* guestImpl, const char* function) {
 }
 
 void APS5_VABI StringDumpPrintf_nid_no_patch(PrintStream* out, VprintfFunction vprintfFn, const char* format, ...) {
-    std::va_list arguments;
-    va_start(arguments, format);
-    vprintfFn(out, format, reinterpret_cast<VaList*>(arguments));
-    va_end(arguments);
+    APS5_VA_BEGIN(format);
+    vprintfFn(out, format, reinterpret_cast<VaList*>(args));
+    APS5_VA_END();
 }
 
 void PrintCString(PrintStream* out, VprintfFunction vprintfFn, const char* string) {

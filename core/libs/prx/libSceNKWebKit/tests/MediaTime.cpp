@@ -22,6 +22,33 @@ int APS5_VABI CallMediaTimeTaggedPlacement(void* storage);
 int APS5_VABI CallPlatformTimeRangesTaggedPlacement(void* storage);
 }
 
+#if defined(__aarch64__)
+asm(".text\n.p2align 2\n"
+    APS5_ASM_FUNCTION("CallMediaTimeTaggedPlacement")
+    "    stp x19, x30, [sp, #-16]!\n"
+    "    mov x19, x0\n"
+    "    mov x2, x0\n"
+    "    mov x0, #64\n"
+    "    mov x1, #0\n"
+    "    bl " APS5_ASM_SYMBOL("_ZN3WTF9MediaTimenwEm10NotNullTagPv") "\n"
+    "    cmp x0, x19\n"
+    "    cset w0, eq\n"
+    "    ldp x19, x30, [sp], #16\n"
+    "    ret\n");
+
+asm(".text\n.p2align 2\n"
+    APS5_ASM_FUNCTION("CallPlatformTimeRangesTaggedPlacement")
+    "    stp x19, x30, [sp, #-16]!\n"
+    "    mov x19, x0\n"
+    "    mov x2, x0\n"
+    "    mov x0, #64\n"
+    "    mov x1, #0\n"
+    "    bl " APS5_ASM_SYMBOL("_ZN7WebCore18PlatformTimeRangesnwEm10NotNullTagPv") "\n"
+    "    cmp x0, x19\n"
+    "    cset w0, eq\n"
+    "    ldp x19, x30, [sp], #16\n"
+    "    ret\n");
+#else
 asm(".text\n"
     APS5_ASM_FUNCTION("CallMediaTimeTaggedPlacement")
     "    push %rbx\n"
@@ -49,6 +76,7 @@ asm(".text\n"
     "    movzbl %al, %eax\n"
     "    pop %rbx\n"
     "    ret\n");
+#endif
 
 namespace {
 

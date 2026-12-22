@@ -1406,11 +1406,12 @@ public:
             if (!writesPointSize) result.source += "#if APS5_MSL_POINTS\n    aps5_out.point_size = 1.0f;\n#endif\n";
         } else if (pixelStage) {
             result.source += PixelInterface();
-            if (inputInfo.pixel->psEarlyZ) result.source += "[[early_fragment_tests]] ";
+            if (inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked()) result.source += "[[early_fragment_tests]] ";
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
+            if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else {
             result.source += "kernel void main0(";
             result.source += Parameters();
@@ -1513,6 +1514,8 @@ private:
     bool usesLinearBarycentric = false;
     bool readsHelper = false;
     bool pixelValidMask = false;
+    bool readsCoverage = false;
+    bool writesCoverage = false;
     std::set<std::uint32_t> preparedAttributes;
     bool usesVertexId = false;
     bool usesInstanceId = false;
@@ -2324,7 +2327,8 @@ private:
             usesFrontFacing = true;
             return "(aps5_front_facing ? 0x3f800000u : 0xbf800000u)";
         case StageInputKind::HelperInvocation:
-            return "(simd_is_helper_thread() ? 1u : 0u)";
+            return inputInfo.pixel->QuadMasked() ? "((simd_is_helper_thread() || aps5_uncovered) ? 1u : 0u)" : "(simd_is_helper_thread() ? 1u : 0u)";
+        case StageInputKind::SampleMask: return "(aps5_coverage & APS5_MSL_SAMPLE_MASK)";
         case StageInputKind::Layer:
             usesLayerInput = true;
             dispatchSpecs.emplace(PipelineSpecialization::MeshLayerBase, 0u);
@@ -6505,6 +6509,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 const auto raw = data + ".y";
                 Line("aps5_out.stencil = " + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ";");
             }
+            if ((exp.en & 4u) != 0u && writesCoverage) Line("aps5_out.coverage = " + data + ".z" + (pixel.QuadSampleMaskPartial() ? " & aps5_covered;" : ";"));
             --indent;
             Line("}");
             return;
@@ -6544,15 +6549,34 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
+    std::string QuadCoverage() const {
+        const auto& pixel = *inputInfo.pixel;
+        std::string text = "    const uint aps5_quad = (uint(aps5_position.x) & 1u) | ((uint(aps5_position.y) & 1u) << 1u);\n";
+        if (pixel.QuadSampleMaskPartial()) {
+            const auto row = [&](std::size_t first) { return Hex(static_cast<std::uint32_t>(pixel.quadSampleMask[first]) | (static_cast<std::uint32_t>(pixel.quadSampleMask[first + 1u]) << 16u)); };
+            text += "    const uint aps5_covered = (((aps5_quad & 2u) != 0u ? " + row(2u) + " : " + row(0u) + ") >> ((aps5_quad & 1u) << 4u)) & 0xffffu;\n";
+            text += "    const bool aps5_uncovered = (aps5_coverage & APS5_MSL_SAMPLE_MASK & aps5_covered) == 0u;\n";
+        } else {
+            text += "    const bool aps5_uncovered = ((" + Hex(pixel.quadPixelMask) + " >> aps5_quad) & 1u) == 0u;\n";
+        }
+        text += "    if (aps5_uncovered) discard_fragment();\n";
+        if (pixel.QuadSampleMaskPartial()) text += "    aps5_out.coverage = aps5_covered;\n";
+        return text;
+    }
+
     void PreparePixel() {
         if (inputInfo.pixel == nullptr) throw std::runtime_error("MSL emitter: pixel input info is missing");
         const auto& pixel = *inputInfo.pixel;
         const auto& metadata = program.Metadata();
         if (!pixel.merges.empty()) throw MslNotYet("color target merge");
         if (pixel.psAlphaToCoverage) throw MslNotYet("alpha to coverage");
-        if (pixel.QuadMasked()) throw MslNotYet("quad pixel mask");
         if (pixel.psOrderedPixelShader) throw MslNotYet("ordered pixel shader");
-        if (pixel.psSampleShading || pixel.psIteratesSamples || pixel.psPositionLocation != PixelPositionLocation::Center) throw MslNotYet("sample-rate pixel shading");
+        if (pixel.psIteratesSamples) throw MslNotYet("per-sample pixel shading");
+        if (pixel.QuadMasked()) usesPosition = true;
+        if (pixel.QuadSampleMaskPartial()) {
+            readsCoverage = true;
+            writesCoverage = true;
+        }
         for (const auto& input : program.Info().inputs) {
             switch (input.kind) {
             case StageInputKind::Parameter: {
@@ -6573,6 +6597,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             case StageInputKind::FrontFacing: usesFrontFacing = true; break;
             case StageInputKind::HelperInvocation: readsHelper = true; break;
             case StageInputKind::Layer: usesLayerInput = true; break;
+            case StageInputKind::SampleMask: readsCoverage = true; break;
             case StageInputKind::RasterPrimitive:
             case StageInputKind::LayerExported: break;
             case StageInputKind::BaryCoordSmooth:
@@ -6598,11 +6623,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 writesStencil = true;
                 continue;
             }
-            if (output.kind == StageOutputKind::SampleMask) throw MslNotYet("sample mask export");
+            if (output.kind == StageOutputKind::SampleMask) {
+                writesCoverage = true;
+                continue;
+            }
             if (output.kind != StageOutputKind::Mrt) throw MslNotYet("pixel output " + Decimal(static_cast<std::uint32_t>(output.kind)));
             if (output.index >= ColorTargets) throw std::runtime_error("MSL emitter: a color output beyond the eight targets");
             colorOutputs[output.index] = output.location;
         }
+        if ((readsCoverage || writesCoverage) && pixel.ReordersSamples()) throw MslNotYet("sample coverage in another sample order");
         for (const auto& [index, location] : colorOutputs) dispatchSpecs.emplace(PipelineSpecialization::ExportPackingBase + index, static_cast<std::uint32_t>(ColorExportPacking::None));
         dispatchSpecs.emplace(PipelineSpecialization::DualSourceBlend, 0u);
         dispatchSpecs.emplace(PipelineSpecialization::ReversedBlend, 0u);
@@ -6617,6 +6646,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         const auto dual = Spec(PipelineSpecialization::DualSourceBlend);
         const auto reversed = Spec(PipelineSpecialization::ReversedBlend);
+        text += "#if defined(APS5_MSL_SAMPLE_RATE) && APS5_MSL_SAMPLE_RATE\n#error a pixel function that runs per sample is not written as MSL\n#endif\n#ifndef APS5_MSL_SAMPLE_MASK\n#define APS5_MSL_SAMPLE_MASK 0xffffffffu\n#endif\n";
         text += "struct aps5_pixel_out {\n";
         for (const auto& [index, location] : colorOutputs) {
             const auto packing = Spec(PipelineSpecialization::ExportPackingBase + index);
@@ -6651,12 +6681,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += std::string("    float depth [[depth(") + (conservative == ConservativeZExport::LessThanZ ? "less" : conservative == ConservativeZExport::GreaterThanZ ? "greater" : "any") + ")]];\n";
         }
         if (writesStencil) text += "    uint stencil [[stencil]];\n";
+        text += writesCoverage ? "    uint coverage [[sample_mask]];\n" : "#if APS5_MSL_SAMPLE_MASK != 0xffffffffu\n    uint coverage [[sample_mask]];\n#endif\n";
         text += "};\n";
+        text += std::string("#if APS5_MSL_SAMPLE_MASK != 0xffffffffu\n#define APS5_COVERAGE_FINISH aps5_out.coverage ") + (writesCoverage ? "&=" : "=") + " APS5_MSL_SAMPLE_MASK;\n#else\n#define APS5_COVERAGE_FINISH\n#endif\n";
         text += "static inline float4 aps5_route(float4 value, uint code, uint shift) {\n    float4 routed;\n    for (uint component = 0u; component < 4u; ++component) {\n        const uint route = (code >> (shift + " + Decimal(ReversedBlendCode::RouteBits) + "u * component)) & " + Hex(ReversedBlendCode::RouteMask) + ";\n        routed[component] = route == " + Hex(ReversedBlendCode::Own) + " ? value[component] : route == " + Hex(ReversedBlendCode::Component0) + " ? value[0] : route == " + Hex(ReversedBlendCode::Zero) + " ? 0.0f : 1.0f;\n    }\n    return routed;\n}\n";
         text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
         std::string keep = "aps5_valid != 0u";
         if (readsHelper) keep += " || simd_is_helper_thread()";
-        text += pixelValidMask ? "#define APS5_PIXEL_RETURN { if (!(" + keep + ")) discard_fragment(); return aps5_out; }\n" : "#define APS5_PIXEL_RETURN return aps5_out\n";
+        text += pixelValidMask ? "#define APS5_PIXEL_RETURN { if (!(" + keep + ")) discard_fragment(); APS5_COVERAGE_FINISH return aps5_out; }\n" : "#define APS5_PIXEL_RETURN { APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }
 
@@ -6756,6 +6788,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (pixelStage && !pixelInputs.empty()) parameters.push_back("aps5_pixel_in aps5_in [[stage_in]]");
         if (usesPosition) parameters.push_back("float4 aps5_position [[position]]");
         if (usesFrontFacing) parameters.push_back("bool aps5_front_facing [[front_facing]]");
+        if (readsCoverage) parameters.push_back("uint aps5_coverage [[sample_mask]]");
         if (usesLayerInput) parameters.push_back("uint aps5_layer [[render_target_array_index]]");
         if (usesBarycentric) parameters.push_back("float3 aps5_barycentric [[barycentric_coord, center_perspective]]");
         if (usesLinearBarycentric) parameters.push_back("float3 aps5_linear_barycentric [[barycentric_coord, center_no_perspective]]");

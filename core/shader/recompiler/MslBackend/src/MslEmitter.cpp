@@ -2818,7 +2818,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     std::string ImageAddressF32(const IrValue& address, const MemoryInfo& memory, std::uint32_t component) const {
-        if (GetRdnaImageAddressComponentLayout(memory.imageSampleFlags, component).bitWidth == 16u) throw MslNotYet("16-bit image address");
+        if (GetRdnaImageAddressComponentLayout(memory.imageSampleFlags, component).bitWidth == 16u) return "as_type<float>(" + HalfBitsToFloatBits(ImageAddressComponent(address, memory, component)) + ")";
         return "as_type<float>(" + ImageAddressComponent(address, memory, component) + ")";
     }
 

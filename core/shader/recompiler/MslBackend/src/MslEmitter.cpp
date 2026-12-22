@@ -610,6 +610,162 @@ std::string TablePrelude() {
     return text;
 }
 
+constexpr std::string_view InterpolatePrelude = R"MSL(
+struct aps5_decoded
+{
+    uint sign;
+    ulong mantissa;
+    int exponent;
+    bool zero;
+};
+
+static inline int aps5_msb32(uint value)
+{
+    return value != 0u ? int(31u - clz(value)) : -1;
+}
+
+static inline int aps5_msb64(ulong value)
+{
+    const uint high = uint(value >> 32u);
+    return high != 0u ? aps5_msb32(high) + 32 : aps5_msb32(uint(value));
+}
+
+static inline uint aps5_flush_denormal(uint bits, bool flush, uint smallestNormal)
+{
+    const uint magnitude = bits & 0x7fffffffu;
+    return flush && magnitude != 0u && magnitude < smallestNormal ? (bits & 0x80000000u) : bits;
+}
+
+static inline bool aps5_nan32(uint bits)
+{
+    return (bits & 0x7fffffffu) > 0x7f800000u;
+}
+
+static inline bool aps5_infinite32(uint bits)
+{
+    return (bits & 0x7fffffffu) == 0x7f800000u;
+}
+
+static inline bool aps5_nonfinite32(uint bits)
+{
+    return (bits & 0x7f800000u) == 0x7f800000u;
+}
+
+static inline aps5_decoded aps5_decode(uint bits)
+{
+    const uint field = (bits >> 23u) & 0xffu;
+    const uint fraction = bits & 0x007fffffu;
+    const bool normal = field != 0u;
+    aps5_decoded decoded;
+    decoded.sign = bits >> 31u;
+    decoded.mantissa = ulong(normal ? (fraction | 0x00800000u) : fraction);
+    decoded.exponent = int(normal ? field : 1u) - 150;
+    decoded.zero = (bits & 0x7fffffffu) == 0u;
+    return decoded;
+}
+
+static inline ulong aps5_normalize(ulong mantissa, int exponent, thread int& shiftedExponent)
+{
+    const int shift = 62 - aps5_msb64(mantissa);
+    shiftedExponent = exponent - shift;
+    return mantissa << ulong(shift);
+}
+
+static inline float aps5_interpolate(float deltaValue, float coordinateValue, float baseValue, bool halfResult, uint mode)
+{
+    const bool quietNans = halfResult || (mode & 1u) != 0u;
+    const bool flush32 = (mode & 2u) != 0u;
+    const bool flush16 = (mode & 4u) != 0u;
+    const uint rounding16 = halfResult ? (mode >> 3u) & 3u : 0u;
+    const uint delta = aps5_flush_denormal(as_type<uint>(deltaValue), flush16, 0x38800000u);
+    const uint coordinate = aps5_flush_denormal(as_type<uint>(coordinateValue), flush32, 0x00800000u);
+    const uint base = halfResult ? aps5_flush_denormal(as_type<uint>(baseValue), flush32, 0x00800000u) : aps5_flush_denormal(as_type<uint>(baseValue), flush16, 0x38800000u);
+    const aps5_decoded d = aps5_decode(delta);
+    const aps5_decoded c = aps5_decode(coordinate);
+    const aps5_decoded b = aps5_decode(base);
+    const uint productSign = d.sign ^ c.sign;
+    const bool productZero = d.zero || c.zero;
+    int productExponent = 0;
+    int baseExponent = 0;
+    const ulong product = aps5_normalize(d.mantissa * c.mantissa, d.exponent + c.exponent, productExponent);
+    const ulong addend = aps5_normalize(b.mantissa, b.exponent, baseExponent);
+    const bool productLeads = b.zero || (!productZero && productExponent >= baseExponent);
+    const ulong leading = productLeads ? product : addend;
+    const ulong trailing = productLeads ? (b.zero ? 0ul : addend) : (productZero ? 0ul : product);
+    const int exponent = productLeads ? productExponent : baseExponent;
+    const uint leadingSign = productLeads ? productSign : b.sign;
+    const uint trailingSign = productLeads ? b.sign : productSign;
+    const int distance = clamp(exponent - (productLeads ? baseExponent : productExponent), 0, 63);
+    const bool lost = (trailing & ((1ul << ulong(distance)) - 1ul)) != 0ul;
+    const ulong aligned = (trailing >> ulong(distance)) | (lost ? 1ul : 0ul);
+    const bool sameSign = leadingSign == trailingSign;
+    const bool leadingLarger = leading >= aligned;
+    const ulong magnitude = sameSign ? leading + aligned : (leadingLarger ? leading - aligned : aligned - leading);
+    const uint sign = sameSign || leadingLarger ? leadingSign : trailingSign;
+    const int precision = halfResult ? 11 : 24;
+    const int smallestStep = halfResult ? -24 : -149;
+    const int top = aps5_msb64(magnitude) + exponent;
+    const int step = max(top - (precision - 1), smallestStep);
+    const int drop = step - exponent;
+    const bool kept = drop <= 0;
+    const bool beyond = drop > 64;
+    const int dropped = clamp(drop, 1, 64);
+    const bool whole = dropped == 64;
+    const int shift = min(dropped, 63);
+    const ulong widened = magnitude << ulong(clamp(-drop, 0, 63));
+    const ulong truncated = whole ? 0ul : magnitude >> ulong(shift);
+    const ulong remainder = whole ? magnitude : magnitude & ((1ul << ulong(shift)) - 1ul);
+    const ulong halfway = 1ul << ulong(dropped - 1);
+    const bool inexact = !kept && remainder != 0ul;
+    bool increment = false;
+    if (rounding16 == 0u) {
+        const bool above = !beyond && remainder > halfway;
+        const bool tie = !beyond && remainder == halfway;
+        increment = !kept && (above || (tie && (truncated & 1ul) != 0ul));
+    } else if (rounding16 == 1u) {
+        increment = inexact && sign == 0u;
+    } else if (rounding16 == 2u) {
+        increment = inexact && sign == 1u;
+    }
+    const uint rounded = uint(kept ? widened : truncated + (increment ? 1ul : 0ul));
+    const int roundedTop = aps5_msb32(rounded);
+    const int biased = roundedTop + step + 127;
+    const uint normalFraction = roundedTop > 23 ? rounded >> uint(clamp(roundedTop - 23, 0, 31)) : rounded << uint(clamp(23 - roundedTop, 0, 31));
+    const uint normalBits = (uint(clamp(biased, 1, 254)) << 23u) | (normalFraction & 0x007fffffu);
+    uint unsignedBits = biased >= 1 ? normalBits : rounded;
+    unsignedBits = biased >= 255 ? 0x7f800000u : unsignedBits;
+    unsignedBits = rounded == 0u ? 0u : unsignedBits;
+    if (halfResult) {
+        if (rounding16 == 0u) {
+            unsignedBits = unsignedBits > 0x47800000u ? 0x47800000u : unsignedBits;
+        } else {
+            const bool negative = sign == 1u;
+            uint limit = 0x477fe000u;
+            if (rounding16 == 1u) limit = negative ? 0x477fe000u : 0x47800000u;
+            if (rounding16 == 2u) limit = negative ? 0x47800000u : 0x477fe000u;
+            unsignedBits = unsignedBits > 0x477fe000u ? limit : unsignedBits;
+        }
+    }
+    const bool bothZero = productZero && b.zero;
+    const uint zeroSign = rounding16 == 2u ? (bothZero ? (productSign | b.sign) : 1u) : (bothZero ? (productSign & b.sign) : 0u);
+    const bool exactZero = magnitude == 0ul;
+    const uint finite = (exactZero ? 0u : unsignedBits) | ((exactZero ? zeroSign : sign) << 31u);
+    const bool invalidProduct = (aps5_infinite32(delta) && c.zero) || (d.zero && aps5_infinite32(coordinate));
+    const bool productNan = aps5_nan32(delta) || aps5_nan32(coordinate) || invalidProduct;
+    const bool productInfinite = !productNan && (aps5_infinite32(delta) || aps5_infinite32(coordinate));
+    const bool sumNan = productNan || aps5_nan32(base) || (productInfinite && aps5_infinite32(base) && productSign != b.sign);
+    const uint infinitySign = productInfinite ? productSign : b.sign;
+    uint special = sumNan ? 0xffc00000u : ((infinitySign << 31u) | 0x7f800000u);
+    const bool nonFinite = aps5_nonfinite32(delta) || aps5_nonfinite32(coordinate) || aps5_nonfinite32(base);
+    const uint quiet = quietNans ? 0x00400000u : 0u;
+    special = aps5_nan32(base) && !invalidProduct ? (base | quiet) : special;
+    special = aps5_nan32(coordinate) ? (coordinate | quiet) : special;
+    special = aps5_nan32(delta) ? (delta | quiet) : special;
+    const uint result = nonFinite ? special : finite;
+    return as_type<float>(halfResult ? aps5_flush_denormal(result, (mode & 0x100u) != 0u, 0x38800000u) : aps5_flush_denormal(result, (mode & 0x80u) != 0u, 0x00800000u));
+}
+)MSL";
+
 std::string ImagePrelude() {
     std::string text = "constant uint aps5_srgb[256] = {";
     for (std::size_t index = 0; index < SrgbToLinear.size(); ++index) text += (index % 8u == 0u ? "\n    " : " ") + Hex(SrgbToLinear[index]) + ",";
@@ -1172,6 +1328,7 @@ public:
         if (!imageKinds.empty() || formatsBuffers) result.source += ImagePrelude();
         if (storesImages) result.source += StorePrelude();
         if (tables) result.source += TablePrelude();
+        if (interpolates) result.source += InterpolatePrelude;
         if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
         if (scratch) result.source += PrivatePrelude;
         result.source += Definitions();
@@ -1240,6 +1397,7 @@ private:
     bool usesWindow = false;
     bool formatsBuffers = false;
     bool tables = false;
+    bool interpolates = false;
     struct TableState {
         bool active = false;
         std::string element;
@@ -5532,6 +5690,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if (std::getenv("APS5_EXACT_RCP") != nullptr) throw MslNotYet("exact reciprocal");
             return Define(instruction, "(1.0f / " + a(0) + ")");
         case IrOpcode::FPFma32: return Define(instruction, "aps5_fma(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
+        case IrOpcode::FPInterpolateF32:
+        case IrOpcode::FPInterpolateF16: {
+            const IrValue* mode = instruction.Argument(3)->Resolve();
+            if (!mode->HasImmediate()) throw std::runtime_error("MSL emitter: an interpolation mode is not a constant");
+            interpolates = true;
+            return Define(instruction, "aps5_interpolate(" + a(0) + ", " + a(1) + ", " + a(2) + ", " + (instruction.Opcode() == IrOpcode::FPInterpolateF16 ? "true" : "false") + ", " + Hex(mode->ImmediateU32()) + ")");
+        }
         case IrOpcode::FPMad32: return Define(instruction, FAdd(FMul(a(0), a(1)), a(2)));
         case IrOpcode::FPAbs32: return Define(instruction, "abs(" + a(0) + ")");
         case IrOpcode::FPNeg32: return Define(instruction, "(-" + a(0) + ")");

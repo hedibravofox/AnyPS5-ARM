@@ -45,10 +45,11 @@ On macOS the full build is x86-64 unless told otherwise, and Apple silicon runs 
 
 ```sh
 cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES=arm64
-cmake --build build-arm64 --target relinker nid_patcher write_watch_tests write_watch_backing_tests
+cmake --build build-arm64
+cmake --build build-arm64 --target libs
 ```
 
-No prx library builds for arm64 yet: each links libc, and libc's guest CPU state, jump buffers and floating-point helpers are x86-64 only ([debt](TechnicalDebt.md#build)). The targets above are what the `Engine (macOS arm64, native)` job builds and tests; its `ARM64_TARGETS` and `ARM64_TESTS` lists in `.github/workflows/anytogether-ci.yml` grow as libraries are ported. An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
+CI builds and tests both: the `Engine (macOS arm64, native)` and `Engine (macOS arm64, x86-64 under Rosetta)` jobs of `.github/workflows/anytogether-ci.yml` run the same steps. Tests that fail in one build only are the `arm64` and `rosetta` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
 
 ### Self-hosted Linux checkout recovery
 

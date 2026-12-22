@@ -10,6 +10,7 @@
 #include "SpirvBackend/SpirvAnalysis.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvDescriptors.hpp"
 #include "SpirvBackend/SpirvBufferFormat.hpp"
+#include "SpirvBackend/SpirvMemory/SpirvFormatConvert.hpp"
 #include "SpirvBackend/SrgbToLinear.hpp"
 #include "SpirvBackend/SpirvEmitterState.hpp"
 #include <cmath>
@@ -77,6 +78,26 @@ static inline uint aps5_f16_rtz(float value)
     finite = exponent < 103u ? sign : finite;
     finite = exponent >= 143u ? (sign | 0x7bffu) : finite;
     return (exponent == 255u ? special : finite) & 0xffffu;
+}
+
+static inline bool aps5_class(float value, uint mask)
+{
+    const uint bits = as_type<uint>(value);
+    const bool sign = (bits & 0x80000000u) != 0u;
+    const uint magnitude = bits & 0x7fffffffu;
+    const uint exponent = magnitude & 0x7f800000u;
+    const uint mantissa = magnitude & 0x007fffffu;
+    const bool quiet = (mantissa & 0x00400000u) != 0u;
+    const bool infExponent = exponent == 0x7f800000u;
+    const bool nan = infExponent && mantissa != 0u;
+    const bool inf = infExponent && mantissa == 0u;
+    const bool normal = exponent != 0u && !infExponent;
+    const bool denorm = exponent == 0u && mantissa != 0u;
+    const bool zero = magnitude == 0u;
+    const bool classes[10] = {nan && !quiet, nan && quiet, inf && sign, normal && sign, denorm && sign, zero && sign, zero && !sign, denorm && !sign, normal && !sign, inf && !sign};
+    bool match = false;
+    for (uint bit = 0u; bit < 10u; ++bit) match = match || (((mask >> bit) & 1u) != 0u && classes[bit]);
+    return match;
 }
 
 static inline uint aps5_f16_rte_narrow(float value)
@@ -251,6 +272,18 @@ static inline uint aps5_read_dword(aps5_buffer b, uint address, bool enable)
     const uint low = b.data[index] >> shift;
     const uint high = unaligned ? b.data[next] << (32u - shift) : 0u;
     return low | high;
+}
+
+static inline uint aps5_read_bits(aps5_buffer b, uint address, bool enable, uint bits)
+{
+    return (aps5_read_dword(b, address, enable) >> ((address & 3u) << 3u)) & ((1u << bits) - 1u);
+}
+
+static inline uint aps5_read_half(aps5_buffer b, uint address, bool enable)
+{
+    const uint low = aps5_read_bits(b, address, enable, 16u);
+    if ((address & 3u) != 3u) return low;
+    return (low & 0xffu) | (aps5_read_bits(b, address + 1u, enable, 8u) << 8u);
 }
 
 static inline void aps5_update(device uint* word, uint mask, uint replacement)
@@ -786,7 +819,7 @@ public:
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
         if (faults) result.source += BdaPrelude(program.Info().bdaWrites);
-        if (!imageKinds.empty()) result.source += ImagePrelude();
+        if (!imageKinds.empty() || formatsBuffers) result.source += ImagePrelude();
         if (storesImages) result.source += StorePrelude();
         result.source += Definitions();
         result.source += "kernel void main0(";
@@ -801,6 +834,9 @@ public:
             result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(static_cast<std::uint32_t>(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
         if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
+        if (usesWindow) {
+            for (std::uint32_t lane = 0; lane < halves; ++lane) result.source += "    uint aps5_window_h" + Decimal(lane) + "[" + Decimal(program.Metadata().vectorWindowSize) + "] = {};\n";
+        }
         for (const auto& declaration : declarations) {
             result.source += "    ";
             result.source += declaration;
@@ -845,6 +881,8 @@ private:
     std::map<std::uint32_t, std::string> imageKinds;
     bool storesImages = false;
     std::uint32_t ldsDwords = 0;
+    bool usesWindow = false;
+    bool formatsBuffers = false;
     std::uint32_t sampleModes = 0;
     std::uint32_t mirrorCount = 0;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
@@ -1443,12 +1481,12 @@ private:
         return "((" + ShaderDataDword(layout.memoryOffsetDword + element / 4u) + " >> " + Decimal((element % 4u) * 8u) + "u) & 0xffu)";
     }
 
-    void CheckBuffer(const IrValue& instruction, const MemoryInfo& memory) const {
+    void CheckBuffer(const IrValue& instruction, const MemoryInfo& memory, bool subwords = false, bool formats = false) const {
         if (memory.kind != ResourceKind::Buffer) throw MslNotYet("buffer access of resource kind " + Decimal(static_cast<std::uint32_t>(memory.kind)));
         if (memory.gpuDescriptor) throw MslNotYet("buffer through a GPU descriptor");
-        if (memory.formatted) throw MslNotYet("formatted buffer access");
+        if (memory.formatted && !formats) throw MslNotYet("formatted buffer access");
         if (memory.coherent) throw MslNotYet("coherent buffer access");
-        if (memory.dataBits != 32u) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
+        if (memory.dataBits != 32u && !(subwords && (memory.dataBits == 8u || memory.dataBits == 16u))) throw MslNotYet("buffer access of " + Decimal(memory.dataBits) + " bits");
         const IrValue* handle = instruction.Argument(0)->Resolve();
         if (handle->Opcode() != IrOpcode::GetBufferResource || handle->ArgumentCount() != 4u) throw MslNotYet("buffer handle that is not a four-dword V#");
     }
@@ -1483,18 +1521,140 @@ private:
 
     void BufferLoad(const IrValue& instruction, std::uint32_t components) {
         const auto& memory = Memory(instruction);
-        CheckBuffer(instruction, memory);
+        if (memory.formatted) return FormattedLoad(instruction, memory, components);
+        CheckBuffer(instruction, memory, components == 1u);
         const auto name = Name(instruction);
         const auto prefix = name + "_";
+        const auto bytes = memory.dataBits / 8u;
         Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         Line("    " + BufferSetup(instruction, memory, prefix));
         for (std::uint32_t component = 0; component < components; ++component) {
             const auto address = prefix + "a" + Decimal(component);
-            Line("    const uint2 " + address + " = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + component * 4u) + ", " + Arg(instruction, 3) + ", 4u);");
+            Line("    const uint2 " + address + " = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + component * 4u) + ", " + Arg(instruction, 3) + ", " + Decimal(bytes) + "u);");
             const auto target = components == 1u ? name : name + "." + "xyzw"[component];
-            Line("    " + target + " = aps5_read_dword(" + prefix + "b, " + address + ".x, " + address + ".y != 0u);");
+            const auto read = bytes == 4u ? "aps5_read_dword(" + prefix + "b, " + address + ".x, " + address + ".y != 0u)" : bytes == 2u ? "aps5_read_half(" + prefix + "b, " + address + ".x, " + address + ".y != 0u)" : "aps5_read_bits(" + prefix + "b, " + address + ".x, " + address + ".y != 0u, 8u)";
+            Line("    " + target + " = " + read + ";");
         }
+        Line("}");
+    }
+
+    std::string HalfBitsToFloatBits(const std::string& raw) const {
+        if (!target.float16DenormPreserve) return "as_type<uint>(aps5_f16_decoded(" + raw + "))";
+        const auto hardware = "float(as_type<half2>(" + raw + ").x)";
+        if (target.float16WidenNans) return "as_type<uint>(" + hardware + ")";
+        return "as_type<uint>(isnan(" + hardware + ") ? as_type<float>((as_type<uint>(as_type<int>(" + raw + " << 16u) >> 3)) | 0x7f800000u) : " + hardware + ")";
+    }
+
+    std::string BufferComponent(const SpirvBufferFormatInfo& info, std::uint32_t component, const std::string& raw) const {
+        const auto bits = info.componentBits[component];
+        if (info.format == IrBufferFormat::Format6E4Float) return component < 3u ? "aps5_ufloat6e4_bits(" + raw + ", " + FloatLiteral(std::ldexp(1.0f, 1 - 7 - 6)) + ")" : "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
+        switch (info.type) {
+        case SpirvFormatComponentType::Uint:
+        case SpirvFormatComponentType::Sint: return raw;
+        case SpirvFormatComponentType::Uscaled: return "as_type<uint>(float(" + raw + "))";
+        case SpirvFormatComponentType::Sscaled: return "as_type<uint>(float(as_type<int>(" + raw + ")))";
+        case SpirvFormatComponentType::Unorm: return "aps5_unorm_bits(" + raw + ", " + Hex(bits) + ")";
+        case SpirvFormatComponentType::Snorm: {
+            const auto negative = "(as_type<int>(" + raw + ") < 0)";
+            const auto magnitude = "min(" + negative + " ? (0u - " + raw + ") : " + raw + ", " + Hex((1u << (bits - 1u)) - 1u) + ")";
+            return "((" + negative + " ? 0x80000000u : 0u) | aps5_unorm_bits(" + magnitude + ", " + Hex(bits - 1u) + "))";
+        }
+        case SpirvFormatComponentType::Float: {
+            if (bits == 32u) return raw;
+            if (bits == 16u) return HalfBitsToFloatBits(raw);
+            const auto mantissaBits = bits == 11u ? 6u : 5u;
+            return "aps5_ufloat_bits(" + raw + ", " + Hex(mantissaBits) + ", " + FloatLiteral(std::ldexp(1.0f, 1 - 15 - static_cast<int>(mantissaBits))) + ")";
+        }
+        default: throw std::runtime_error("MSL emitter: buffer format component type is not supported");
+        }
+    }
+
+    void FormattedComponents(const IrValue& instruction, const MemoryInfo& memory, const SpirvBufferFormatInfo& info, std::uint32_t components, const std::string& base, const std::string& prefix, const std::string& target) {
+        if (info.componentCount == 0u || info.componentCount > 4u) throw std::runtime_error("MSL emitter: a buffer format has no components");
+        std::string selectors[4];
+        std::string selected[4];
+        for (std::uint32_t output = 0; output < components; ++output) {
+            selectors[output] = memory.typed ? Hex(output < info.componentCount ? 4u + output : 0u) : "extract_bits(" + base + "word3, " + Decimal(output * 3u) + "u, 3u)";
+            selected[output] = "((" + selectors[output] + " - 4u) % " + Hex(info.componentCount) + ")";
+        }
+        std::string inBounds = "true";
+        std::string required[4];
+        std::string addresses[4];
+        for (std::uint32_t component = 0; component < info.componentCount; ++component) {
+            required[component] = "false";
+            for (std::uint32_t output = 0; output < components; ++output) required[component] = "(" + required[component] + " || (" + selectors[output] + " >= 4u && " + selected[output] + " == " + Hex(component) + "))";
+            Line("const bool " + prefix + "r" + Decimal(component) + " = " + required[component] + ";");
+            required[component] = prefix + "r" + Decimal(component);
+            addresses[component] = prefix + "a" + Decimal(component);
+            const auto bytes = info.packedBitfield ? 4u : info.componentBits[component] / 8u;
+            Line("const uint2 " + addresses[component] + " = aps5_byte_address(" + base + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset + GetFormatComponentByteOffset(info, component)) + ", " + Arg(instruction, 3) + ", " + Decimal(bytes) + "u);");
+            inBounds = "(" + inBounds + " && (!" + required[component] + " || " + addresses[component] + ".y != 0u))";
+        }
+        Line("const bool " + prefix + "in = " + inBounds + ";");
+        std::string values[4];
+        for (std::uint32_t component = 0; component < info.componentCount; ++component) {
+            const auto bits = info.componentBits[component];
+            const auto readBits = info.packedBitfield ? 32u : bits;
+            const auto value = prefix + "v" + Decimal(component);
+            Line("uint " + value + " = 0u;");
+            Line("if (" + prefix + "in && " + required[component] + ") {");
+            ++indent;
+            std::string raw = readBits == 32u ? "aps5_read_dword(" + base + "b, " + addresses[component] + ".x, true)" : "aps5_read_bits(" + base + "b, " + addresses[component] + ".x, true, " + Decimal(readBits) + "u)";
+            if (bits != 32u) {
+                const auto offset = Decimal(info.packedBitfield ? info.componentBitOffset[component] : 0u) + "u";
+                raw = IsSignedFormatComponent(info.type) ? "as_type<uint>(extract_bits(as_type<int>(" + raw + "), " + offset + ", " + Decimal(bits) + "u))" : "extract_bits(" + raw + ", " + offset + ", " + Decimal(bits) + "u)";
+            }
+            Line("const uint " + value + "_raw = " + raw + ";");
+            Line(value + " = " + BufferComponent(info, component, value + "_raw") + ";");
+            --indent;
+            Line("}");
+            values[component] = value;
+        }
+        const bool integer = info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Sint;
+        const auto one = Hex(integer ? 1u : 0x3f800000u);
+        for (std::uint32_t output = 0; output < components; ++output) {
+            auto value = values[0];
+            for (std::uint32_t component = 1; component < info.componentCount; ++component) value = "(" + selected[output] + " == " + Hex(component) + " ? " + values[component] + " : " + value + ")";
+            value = "(" + selectors[output] + " == 1u ? " + one + " : " + value + ")";
+            value = "(" + selectors[output] + " == 0u ? 0u : " + value + ")";
+            Line((components == 1u ? target : target + "." + "xyzw"[output]) + " = " + value + ";");
+        }
+    }
+
+    void FormattedLoad(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t components) {
+        CheckBuffer(instruction, memory, false, true);
+        if (memory.d16) throw MslNotYet("D16 formatted buffer access");
+        formatsBuffers = true;
+        const auto name = Name(instruction);
+        const auto prefix = name + "_";
+        Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        Line(BufferSetup(instruction, memory, prefix));
+        Line("if (" + prefix + "d.valid) {");
+        ++indent;
+        if (memory.typed) {
+            const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
+            if (info.type == SpirvFormatComponentType::Unknown) throw std::runtime_error("MSL emitter: a typed buffer access has an invalid format");
+            FormattedComponents(instruction, memory, info, components, prefix, prefix, name);
+        } else {
+            constexpr auto count = static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float);
+            Line("switch (extract_bits(" + prefix + "word3, 12u, 7u)) {");
+            for (std::uint32_t index = 1; index <= count; ++index) {
+                Line("case " + Decimal(index) + "u: {");
+                ++indent;
+                FormattedComponents(instruction, memory, GetFormatInfo(static_cast<IrBufferFormat>(index)), components, prefix, prefix + "f" + Decimal(index) + "_", name);
+                Line("break;");
+                --indent;
+                Line("}");
+            }
+            Line("default: break;");
+            Line("}");
+        }
+        --indent;
+        Line("}");
+        --indent;
         Line("}");
     }
 
@@ -3090,6 +3250,27 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::FPFma16x2:
             if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityFMAKHR)) == target.supportedCapabilities.end()) throw MslNotYet("packed f16 fma without FMAKHR");
             return Define(instruction, "as_type<uint>(fma(as_type<half2>(" + a(0) + "), as_type<half2>(" + a(1) + "), as_type<half2>(" + a(2) + ")))");
+        case IrOpcode::LoadVectorWindow:
+        case IrOpcode::StoreVectorWindow: {
+            const auto size = program.Metadata().vectorWindowSize;
+            if (size == 0u) throw std::runtime_error("MSL emitter: a vector window access in a program without a window");
+            usesWindow = true;
+            const auto window = "aps5_window_h" + Decimal(half);
+            const IrValue* index = instruction.Argument(0)->Resolve();
+            if (index->HasImmediate() && index->ImmediateU32() < size) {
+                const auto element = window + "[" + Decimal(index->ImmediateU32()) + "]";
+                if (instruction.Opcode() == IrOpcode::LoadVectorWindow) return Define(instruction, element);
+                Line(element + " = " + a(1) + ";");
+                return;
+            }
+            const auto at = a(0);
+            if (instruction.Opcode() == IrOpcode::LoadVectorWindow) return Define(instruction, "(" + at + " < " + Hex(size) + " ? " + window + "[" + at + "] : 0u)");
+            Line("if (" + at + " < " + Hex(size) + ") " + window + "[" + at + "] = " + a(1) + ";");
+            return;
+        }
+        case IrOpcode::FPCmpClass32: return Define(instruction, "aps5_class(" + a(0) + ", " + a(1) + ")");
+        case IrOpcode::FPRecipSqrt32: return Define(instruction, "rsqrt(" + a(0) + ")");
+        case IrOpcode::FPSqrt: return Define(instruction, "sqrt(" + a(0) + ")");
         case IrOpcode::FPMedTri32: return Define(instruction, "aps5_med3(" + a(0) + ", " + a(1) + ", " + a(2) + ")");
         case IrOpcode::BitCastF16U16:
         case IrOpcode::BitCastU16F16: return Define(instruction, a(0));
@@ -3168,6 +3349,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::AddressAtomicAnd32:
         case IrOpcode::AddressAtomicOr32:
         case IrOpcode::AddressAtomicXor32: return AddressAtomic(instruction);
+        case IrOpcode::LoadBufferU8:
+        case IrOpcode::LoadBufferU16:
         case IrOpcode::LoadBufferU32: return BufferLoad(instruction, 1u);
         case IrOpcode::LoadBufferU32x2: return BufferLoad(instruction, 2u);
         case IrOpcode::LoadBufferU32x3: return BufferLoad(instruction, 3u);

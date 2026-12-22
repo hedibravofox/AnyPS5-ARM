@@ -438,6 +438,8 @@ llvm::Value* Lifter::Impl::ReadRegister(unsigned reg) {
         return ReadPart(r.index, r.bits, r.shift);
     case Register::Vector:
         return builder.CreateLoad(Int(r.bits), Field(StateLayout::Ymm + r.index * 32));
+    case Register::Mmx:
+        return ReadMmx(r.index);
     default:
         throw Unsupported{std::string("register operand ") + (cs_reg_name(capstone, reg) ? cs_reg_name(capstone, reg) : "?")};
     }
@@ -453,6 +455,9 @@ void Lifter::Impl::WriteRegister(unsigned reg, llvm::Value* value, bool vex) {
     case Register::Vector:
         builder.CreateStore(Resize(value, r.bits), Field(StateLayout::Ymm + r.index * 32));
         if (vex && r.bits == 128) builder.CreateStore(Const(128, 0), Field(StateLayout::Ymm + r.index * 32 + 16));
+        return;
+    case Register::Mmx:
+        WriteMmx(r.index, Resize(value, 64));
         return;
     default:
         throw Unsupported{std::string("register operand ") + (cs_reg_name(capstone, reg) ? cs_reg_name(capstone, reg) : "?")};
@@ -1313,7 +1318,7 @@ void Lifter::Impl::EmitPoll(std::uint64_t address) {
 void Lifter::Impl::Emit(const Instruction& instruction) {
     const auto id = instruction.id;
     const auto& x86 = instruction.x86;
-    if (EmitX87(instruction) || EmitStringCompare(instruction)) return;
+    if (EmitX87(instruction) || EmitMmx(instruction) || EmitStringCompare(instruction)) return;
     const bool loop = id == X86_INS_LOOP || id == X86_INS_LOOPE || id == X86_INS_LOOPNE;
     if (const auto condition = ConditionOf(id); condition != Condition::None || loop || id == X86_INS_XBEGIN) {
         if (IsConditionalJump(id)) {

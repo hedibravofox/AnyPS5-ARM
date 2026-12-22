@@ -19,9 +19,21 @@ llvm::Value* Lifter::Impl::X87Top() {
     return builder.CreateLoad(builder.getInt32Ty(), Field(StateLayout::X87Top));
 }
 
+llvm::Value* Lifter::Impl::X87Physical(llvm::Value* top, unsigned index) {
+    return builder.CreateZExt(builder.CreateAnd(builder.CreateAdd(top, builder.getInt32(index)), builder.getInt32(7)), builder.getInt64Ty());
+}
+
 llvm::Value* Lifter::Impl::X87Slot(llvm::Value* top, unsigned index) {
-    auto* physical = builder.CreateAnd(builder.CreateAdd(top, builder.getInt32(index)), builder.getInt32(7));
-    return builder.CreateInBoundsGEP(builder.getDoubleTy(), Field(StateLayout::St), builder.CreateZExt(physical, builder.getInt64Ty()));
+    return builder.CreateInBoundsGEP(builder.getDoubleTy(), Field(StateLayout::St), X87Physical(top, index));
+}
+
+llvm::Value* Lifter::Impl::X87MmxTag(llvm::Value* top, unsigned index) {
+    return builder.CreateInBoundsGEP(builder.getInt8Ty(), Field(StateLayout::Mmx), X87Physical(top, index));
+}
+
+void Lifter::Impl::X87Write(llvm::Value* top, unsigned index, llvm::Value* value) {
+    builder.CreateStore(value, X87Slot(top, index));
+    builder.CreateStore(builder.getInt8(0), X87MmxTag(top, index));
 }
 
 llvm::Value* Lifter::Impl::St(unsigned index) {
@@ -29,13 +41,13 @@ llvm::Value* Lifter::Impl::St(unsigned index) {
 }
 
 void Lifter::Impl::SetSt(unsigned index, llvm::Value* value) {
-    builder.CreateStore(value, X87Slot(X87Top(), index));
+    X87Write(X87Top(), index, value);
 }
 
 void Lifter::Impl::X87Push(llvm::Value* value) {
     auto* top = builder.CreateAnd(builder.CreateSub(X87Top(), builder.getInt32(1)), builder.getInt32(7));
     builder.CreateStore(top, Field(StateLayout::X87Top));
-    builder.CreateStore(value, X87Slot(top, 0));
+    X87Write(top, 0, value);
 }
 
 void Lifter::Impl::X87Pop() {
@@ -135,7 +147,9 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
             Store(builder.getInt32(0xFFFF), offset(28));
             for (unsigned i = 0; i < 8; ++i) {
                 Store(builder.getInt64(0), offset(40 + 16 * i));
-                X87StoreReal(offset(32 + 16 * i), 10, St(i));
+                auto callee = module->getOrInsertFunction("aps5_fxsave_slot", llvm::FunctionType::get(builder.getVoidTy(), {builder.getPtrTy(), builder.getDoubleTy(), builder.getInt8Ty()}, false));
+                auto* top = X87Top();
+                builder.CreateCall(callee, {Pointer(offset(32 + 16 * i)), builder.CreateLoad(f64, X87Slot(top, i)), builder.CreateLoad(builder.getInt8Ty(), X87MmxTag(top, i))});
             }
             for (unsigned i = 0; i < 16; ++i) Store(builder.CreateLoad(Int(128), Field(StateLayout::Ymm + i * 32)), offset(160 + 16 * i));
         } else {
@@ -144,7 +158,11 @@ bool Lifter::Impl::EmitX87(const Instruction& instruction) {
             builder.CreateStore(fsw, Field(StateLayout::Fsw));
             builder.CreateStore(builder.CreateAnd(builder.CreateZExt(builder.CreateLShr(fsw, 11), builder.getInt32Ty()), builder.getInt32(7)), Field(StateLayout::X87Top));
             SetMxcsr(Load(builder.getInt32Ty(), offset(24)));
-            for (unsigned i = 0; i < 8; ++i) SetSt(i, X87LoadReal(offset(32 + 16 * i), 10));
+            auto callee = module->getOrInsertFunction("aps5_fxrstor_slot", llvm::FunctionType::get(builder.getVoidTy(), {builder.getPtrTy(), builder.getPtrTy(), builder.getPtrTy()}, false));
+            for (unsigned i = 0; i < 8; ++i) {
+                auto* top = X87Top();
+                builder.CreateCall(callee, {Pointer(offset(32 + 16 * i)), X87Slot(top, i), X87MmxTag(top, i)});
+            }
             for (unsigned i = 0; i < 16; ++i) builder.CreateStore(Load(Int(128), offset(160 + 16 * i)), Field(StateLayout::Ymm + i * 32));
         }
         return true;

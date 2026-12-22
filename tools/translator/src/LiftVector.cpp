@@ -39,7 +39,7 @@ llvm::Value* Lifter::Impl::Flat(llvm::Value* vector) {
 // pick returns -1 for a zero element.
 llvm::Value* Lifter::Impl::LaneShuffle(llvm::Value* a, llvm::Value* b, unsigned elementBits, const std::function<int(unsigned, unsigned)>& pick) {
     const auto bits = static_cast<unsigned>(a->getType()->getPrimitiveSizeInBits().getFixedValue());
-    const unsigned count = bits / elementBits, perLane = 128 / elementBits;
+    const unsigned count = bits / elementBits, perLane = std::min(bits, 128u) / elementBits;
     std::vector<int> mask;
     std::vector<llvm::Constant*> keep;
     bool zeroes = false;
@@ -248,7 +248,7 @@ bool Lifter::Impl::EmitVectorInteger(const Instruction& instruction) {
         auto* a = saturate(first());
         auto* b = saturate(second());
         const unsigned half = llvm::cast<llvm::FixedVectorType>(a->getType())->getNumElements();
-        const unsigned perLane = 128 / to, laneHalf = perLane / 2;
+        const unsigned perLane = std::min(half * 2, 128 / to), laneHalf = perLane / 2;
         std::vector<int> mask;
         for (unsigned i = 0; i < half * 2; ++i) {
             const unsigned lane = i / perLane, j = i % perLane;
@@ -271,7 +271,9 @@ bool Lifter::Impl::EmitVectorInteger(const Instruction& instruction) {
             high = op[5] == 'h';
             bits = op.back() == 's' ? 32 : 64;
         }
-        write(LaneShuffle(first(), second(), bits, [high](unsigned j, unsigned perLane) {
+        auto* a = first();
+        auto* b = Resize(second(), static_cast<unsigned>(a->getType()->getIntegerBitWidth()));
+        write(LaneShuffle(a, b, bits, [high](unsigned j, unsigned perLane) {
             const unsigned source = j / 2 + (high ? perLane / 2 : 0);
             return static_cast<int>(j % 2 == 0 ? source : perLane + source);
         }));
@@ -312,7 +314,7 @@ bool Lifter::Impl::EmitVectorInteger(const Instruction& instruction) {
     if (op == "palignr") {
         const auto shift = static_cast<unsigned>(Immediate(instruction));
         // Bytes of b (low) then a (high), shifted right by the immediate within each 128-bit lane.
-        write(LaneShuffle(second(), first(), 8, [shift](unsigned j, unsigned) { return j + shift < 32 ? static_cast<int>(j + shift) : -1; }));
+        write(LaneShuffle(second(), first(), 8, [shift](unsigned j, unsigned perLane) { return j + shift < 2 * perLane ? static_cast<int>(j + shift) : -1; }));
         return true;
     }
     if (op == "pslldq" || op == "psrldq") {

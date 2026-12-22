@@ -66,7 +66,7 @@ struct Instruction {
 };
 
 struct Register {
-    enum Kind { Invalid, Gpr, Vector, Rip } kind = Invalid;
+    enum Kind { Invalid, Gpr, Vector, Mmx, Rip } kind = Invalid;
     unsigned index = 0;
     unsigned bits = 0;
     unsigned shift = 0;
@@ -93,6 +93,7 @@ inline Register RegisterOf(unsigned reg) {
     }
     if (reg >= X86_REG_XMM0 && reg <= X86_REG_XMM15) return {Register::Vector, reg - X86_REG_XMM0, 128, 0};
     if (reg >= X86_REG_YMM0 && reg <= X86_REG_YMM15) return {Register::Vector, reg - X86_REG_YMM0, 256, 0};
+    if (reg >= X86_REG_MM0 && reg <= X86_REG_MM7) return {Register::Mmx, reg - X86_REG_MM0, 64, 0};
     if (reg == X86_REG_RIP) return {Register::Rip, 0, 64, 0};
     return {};
 }
@@ -484,6 +485,9 @@ struct Lifter::Impl {
     bool EmitCrypto(const Instruction& instruction);
     bool EmitBits(const Instruction& instruction);          // LiftBits.cpp
     bool EmitX87(const Instruction& instruction);
+    bool EmitMmx(const Instruction& instruction);
+    llvm::Value* ReadMmx(unsigned index);
+    void WriteMmx(unsigned index, llvm::Value* value);
     llvm::AllocaInst* EntryAlloca(llvm::Type* type) {
         llvm::IRBuilder<> entry(&current->getEntryBlock(), current->getEntryBlock().begin());
         return entry.CreateAlloca(type);
@@ -493,6 +497,9 @@ struct Lifter::Impl {
     llvm::Value* X87Slot(llvm::Value* top, unsigned index);
     llvm::Value* St(unsigned index);
     void SetSt(unsigned index, llvm::Value* value);
+    llvm::Value* X87Physical(llvm::Value* top, unsigned index);
+    llvm::Value* X87MmxTag(llvm::Value* top, unsigned index);
+    void X87Write(llvm::Value* top, unsigned index, llvm::Value* value);
     void X87Push(llvm::Value* value);
     void X87Pop();
     void X87Conditions(llvm::Value* c0, llvm::Value* c1, llvm::Value* c2, llvm::Value* c3);

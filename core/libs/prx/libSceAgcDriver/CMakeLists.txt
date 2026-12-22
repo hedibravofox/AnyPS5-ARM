@@ -705,13 +705,14 @@ if(APPLE)
     set(agcMetalSources
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalDevice.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalPipelineArchive.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPipelines.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanCommands.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
-    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${agcMetalSources})
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${agcMetalSources})
     file(GLOB agcMslTranslationInputs CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.cpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.hpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.h)
     list(APPEND agcMslTranslationInputs
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp

@@ -17,7 +17,9 @@ REGISTRATION = importlib.util.module_from_spec(REGISTRATION_SPEC)
 REGISTRATION_SPEC.loader.exec_module(REGISTRATION)
 
 FULL = re.compile(r"^CMakeLists\.txt$|^core/libs/CMakeLists\.txt$|^\.github/workflows/build\.yml$"
+                  r"|^\.github/workflows/anytogether-ci\.yml$|^\.github/anytogether-ci/"
                   r"|^3rdparty/|^cmake/|^\.gitmodules$|^tools/select_tests\.py$")
+ENGINE = re.compile(r"^core/(?!.*\.md$)")
 LOCAL = re.compile(r"(^|/)CMakeLists\.txt$|\.cmake$")
 BATCH = 20000
 CTEST_INDEX_PREFIX = "0,0,0,"
@@ -315,12 +317,17 @@ def dump(build, out):
     print(f"{len(tests)} tests, {len(closures)} build targets, {len(deps)} objects with header deps")
 
 
-def select(graph, changed, reasons=None):
+def select(graph, changed, reasons=None, only_reached=None):
     full = [f for f in changed if FULL.search(f)]
     if full:
         return None, full
     tests, closures = graph["tests"], {t: set(f) for t, f in graph["closures"].items()}
     known = set().union(*closures.values(), *(t["arguments"] for t in tests.values()))
+    mapped = known.union(*(t["registered"] for t in tests.values()))
+    unmapped = [f for f in changed if ENGINE.search(f) and f not in mapped
+                and not any(path.startswith(f.rpartition("/")[0] + "/") for path in mapped)]
+    if unmapped:
+        return None, unmapped
     files = set(changed)
     dirs = tuple(f.rpartition("/")[0] + "/" for f in changed if "/" in f and (LOCAL.search(f) or f not in known))
     affected = {target for target, scope in closures.items()
@@ -328,7 +335,8 @@ def select(graph, changed, reasons=None):
     picked = set()
     for name, test in tests.items():
         arguments, registered = set(test["arguments"]), set(test["registered"])
-        if (test["target"] is None or test["target"] in affected
+        unknown = test["target"] is None and not (only_reached and only_reached.search(name))
+        if (unknown or test["target"] in affected
                 or not files.isdisjoint(registered) or not files.isdisjoint(arguments)
                 or (dirs and any(path.startswith(dirs) for path in arguments | registered))):
             picked.add(name)
@@ -377,6 +385,14 @@ def ctest_index_file(indices):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "indices.txt"
         path.write_text(indices + "\n", encoding="utf-8")
+        yield str(path)
+
+
+@contextmanager
+def ctest_name_file(names):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "names.txt"
+        path.write_text("".join(name + "\n" for name in names), encoding="utf-8")
         yield str(path)
 
 
@@ -434,6 +450,8 @@ def main(argv=None):
     s.add_argument("build")
     s.add_argument("graph")
     s.add_argument("changed", help="file with newline-separated or Git -z NUL-separated changed paths")
+    s.add_argument("--only-reached", type=re.compile, metavar="REGEX",
+                   help="tests without a build executable whose name matches are selected only if the change touches their inputs")
     e = sub.add_parser("explain", help="explain saved-graph selections without a configured build; CTest may add fixtures")
     e.add_argument("graph", type=Path)
     e.add_argument("changed", type=Path, help="file with newline-separated or Git -z NUL-separated changed paths")
@@ -475,7 +493,8 @@ def main(argv=None):
                 names = [test["name"] for test in listing["tests"]]
                 if collections.Counter(names) != collections.Counter(selection.values()):
                     parser.error(f"{selected}: CTest registration changed. Run select again and rebuild the selected targets")
-            return subprocess.run([*command, *args.arguments, "-I", index_file]).returncode
+        with ctest_name_file(selection.values()) as name_file:
+            return subprocess.run([*command, *args.arguments, "--tests-from-file", name_file]).returncode
     if args.command == "explain":
         try:
             graph = load_graph(args.graph)
@@ -519,7 +538,7 @@ def main(argv=None):
         changed = changed_paths(args.changed)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    picked, full = select(graph, changed)
+    picked, full = select(graph, changed, only_reached=args.only_reached)
     if picked is None:
         print(f"full run: {', '.join(full[:5])}")
         return 0

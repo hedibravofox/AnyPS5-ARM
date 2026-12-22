@@ -1,21 +1,20 @@
 #!/bin/sh
 # Builds AnyPS5.app, the converter that turns a game dump into a Mac app without the command line.
 #
-#     tools/macos/build_converter_app.sh <build dir> <Vulkan SDK macOS dir> <output dir>
+#     tools/macos/build_converter_app.sh <build dir> <output dir>
 #
-# The build dir is a finished `ninja all libs` build (relinker and prx libraries); the Vulkan SDK
-# provides the loader and MoltenVK that every converted title carries.
+# The build dir is a finished `ninja all libs` build (relinker and prx libraries), which every
+# converted title carries.
 set -eu
 
-if [ $# -ne 3 ]; then
-    echo "usage: $0 <build dir> <Vulkan SDK macOS dir> <output dir>" >&2
+if [ $# -ne 2 ]; then
+    echo "usage: $0 <build dir> <output dir>" >&2
     exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 build="$(cd "$1" && pwd)"
-vulkan="$(cd "$2" && pwd)"
-mkdir -p "$3"
-output="$(cd "$3" && pwd)"
+mkdir -p "$2"
+output="$(cd "$2" && pwd)"
 source="$root/tools/macos/converter"
 app="$output/AnyPS5.app"
 version="$(git -C "$root" describe --tags --always 2>/dev/null | sed "s/^v//" || echo 0.0.0)"
@@ -24,14 +23,11 @@ swift build --package-path "$source" -c release --arch arm64 --arch x86_64
 binary="$(swift build --package-path "$source" -c release --arch arm64 --arch x86_64 --show-bin-path)/AnyPS5"
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/toolkit/libs" "$app/Contents/Resources/toolkit/vulkan" "$app/Contents/Resources/licenses"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/toolkit/libs" "$app/Contents/Resources/licenses"
 cp "$binary" "$app/Contents/MacOS/AnyPS5"
 cp "$build/core/relinker/relinker" "$app/Contents/Resources/toolkit/relinker"
 cp "$build"/core/libs/libs/*.prx "$build/core/libs/libs/libmimalloc.dylib" "$app/Contents/Resources/toolkit/libs/"
-cp -L "$vulkan/lib/libvulkan.1.dylib" "$vulkan/lib/libMoltenVK.dylib" "$app/Contents/Resources/toolkit/vulkan/"
-sed 's#"library_path": "[^"]*"#"library_path": "../../../MacOS/libs/libMoltenVK.dylib"#' "$vulkan/share/vulkan/icd.d/MoltenVK_icd.json" > "$app/Contents/Resources/toolkit/vulkan/MoltenVK_icd.json"
 cp "$root/LICENSE" "$app/Contents/Resources/licenses/AnyPS5-LICENSE.txt"
-cp "$vulkan/../Licenses/LICENSE.txt" "$app/Contents/Resources/licenses/VulkanSDK-LICENSE.txt"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT

@@ -262,8 +262,6 @@ def check_export_list(patcher, directory):
 
 def check_refusals(patcher, directory):
     growing = [("_ab", 0, 0x100), ("_cd", 0, 0x108)]
-    result, _ = patch(patcher, directory, "signed.dylib", build_dylib(growing, [], signed=True))
-    assert result.returncode != 0 and "signed Mach-O images cannot grow linkedit data" in result.stdout + result.stderr, (result.stdout, result.stderr)
     image = bytearray(build_dylib(growing, [], signed=True))
     struct.pack_into("<I", image, 16, struct.unpack_from("<I", image, 16)[0] - 1)
     original = bytes(image)
@@ -274,8 +272,35 @@ def check_refusals(patcher, directory):
     check_chained_fixups_bounds(patcher, directory)
     result, _ = patch(patcher, directory, "opcodes.dylib", build_dylib([("_puts_nid_postfix", 0, 0x100)], [], bind_opcodes=True))
     assert result.returncode != 0 and "bind opcodes are not supported" in result.stdout + result.stderr, (result.stdout, result.stderr)
-    result, _ = patch(patcher, directory, "signed-short.dylib", build_dylib([("_puts_nid_postfix", 0, 0x100)], [("_sceXy", 1)], signed=True))
-    assert result.returncode != 0 and "signed Mach-O images cannot grow linkedit data" in result.stdout + result.stderr, (result.stdout, result.stderr)
+
+
+def verified(path):
+    return subprocess.run(["codesign", "--verify", str(path)], capture_output=True, text=True).returncode == 0
+
+
+def check_signed(patcher, directory):
+    if sys.platform != "darwin":
+        return
+    result, path = patch(patcher, directory, "signed.dylib", build_dylib([("_ab", 0, 0x100), ("_cd", 0, 0x108)], [], signed=True))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    data = path.read_bytes()
+    assert exports_of(data) == {"_" + nid("ab"): (0, 0x100), "_" + nid("cd"): (0, 0x108)}, exports_of(data)
+    assert LC_CODE_SIGNATURE in command_fields(data) and verified(path)
+    source = Path(directory) / "library.c"
+    source.write_text("int ab_nid_postfix(void) { return 1; }\nint sceKernelFoo(void) { return 2; }\n")
+    library = Path(directory) / "libkernel.prx"
+    subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", "-install_name", "@rpath/libkernel.prx", str(source), "-o", str(library)], check=True)
+    assert verified(library)
+    program = Path(directory) / "program.c"
+    program.write_text("int sceKernelFoo(void);\nint main(void) { return sceKernelFoo(); }\n")
+    executable = Path(directory) / "program"
+    subprocess.run(["clang", "-arch", "arm64", str(program), str(library), "-o", str(executable)], check=True)
+    result = subprocess.run([str(patcher), "libkernel", str(library)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "_" + nid("ab") in exports_of(library.read_bytes()) and verified(library)
+    result = subprocess.run([str(patcher), "--exec", str(executable)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert ("_" + nid("sceKernelFoo"), 1) in chained_imports(executable.read_bytes()) and verified(executable)
 
 
 def chain_trie(depth):
@@ -358,6 +383,7 @@ def main():
         check_preserved(patcher, directory)
         check_export_list(patcher, directory)
         check_refusals(patcher, directory)
+        check_signed(patcher, directory)
         check_deep_trie(patcher, directory)
     print("NID patcher Mach-O tests passed")
 

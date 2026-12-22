@@ -116,6 +116,10 @@ std::uint32_t ImageVectorType(SpirvEmitterState& state, IrTextureNumericClass nu
     return state.module.Type(spv::OpTypeVector, ImageScalarType(state, numericClass), components);
 }
 
+bool SingleSampleImage(const SpirvEmitterState& state, const ImageResource& image) {
+    return state.singleSampleImages && image.resourceClass == ImageResourceClass::Storage && !image.targetMerge;
+}
+
 std::uint32_t ImageType(SpirvEmitterState& state, const ImageResource& image) {
     std::uint32_t sampled = 0;
     std::uint32_t format = spv::ImageFormatUnknown;
@@ -140,7 +144,7 @@ std::uint32_t ImageType(SpirvEmitterState& state, const ImageResource& image) {
         FailEmit("invalid image resource class");
     }
     const auto& info = RdnaImageDimensionInfoFor(image.dimension);
-    const auto multisampled = state.singleSampleImages && !image.targetMerge ? 0u : info.multisampled;
+    const auto multisampled = SingleSampleImage(state, image) ? 0u : info.multisampled;
     if (multisampled != 0u) {
         if (sampled == 2u) {
             if (std::ranges::find(state.supportedCapabilities, spv::CapabilityStorageImageMultisample) == state.supportedCapabilities.end()) FailEmit("storage image multisampling is unavailable on the target device");
@@ -291,7 +295,7 @@ void EmitStorageImageWrite(SpirvEmitterState& state, std::uint32_t resource, std
     };
     if (RdnaImageDimensionInfoFor(image.dimension).multisampled != 0u) {
         if (sample == 0u || image.mipMode == ImageMipMode::DynamicStorage) FailEmit("multisampled storage image requires a sample and cannot have mip levels");
-        if (state.singleSampleImages) state.module.AddFunction(spv::OpImageWrite, loadAt(arrayIndex), coord, texel);
+        if (SingleSampleImage(state, image)) state.module.AddFunction(spv::OpImageWrite, loadAt(arrayIndex), coord, texel);
         else state.module.AddFunction(spv::OpImageWrite, loadAt(arrayIndex), coord, texel, spv::ImageOperandsSampleMask, sample);
         return;
     }

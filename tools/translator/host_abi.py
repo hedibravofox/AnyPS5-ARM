@@ -17,8 +17,11 @@ argument and each side is laid out in registers and stack slots.
   marshal function that builds the arm64 registers and stack from the guest's state, and a result
   function that writes the arm64 result back where the guest expects it. aps5_abi_exports lists
   them by NID.
-- Exports the plans cannot express (80-bit long double, a floating-point aggregate on the arm64
-  stack, arguments the two sides do not pair) are written to the report."""
+- An 80-bit long double, which the console passes in stack memory and returns in st0 and st1, is
+  a double on arm64: the plan converts each one in an argument, alone or inside a structure, and
+  pushes a returned one onto the guest's x87 stack.
+- Exports the plans cannot express (a floating-point aggregate on the arm64 stack, arguments the
+  two sides do not pair, a long double inside a hidden result) are written to the report."""
 import argparse
 import concurrent.futures
 import json
@@ -36,6 +39,7 @@ from nid import nid
 DEFINE = re.compile(r'^define (?P<attributes>[^@]*)@"?(?P<name>[\w.$]+)"?\((?P<parameters>.*)\)[^)]*\{$')
 TYPE_DEFINITION = re.compile(r'^(?P<name>%[\w.$:"<>, *&()\-]+?) = type (?P<body>.*)$')
 LOCAL = {"internal", "private", "hidden", "linkonce", "linkonce_odr", "weak", "weak_odr", "available_externally"}
+EXTENDED = {("scalar", "x86_fp80")}
 RESULT = re.compile(r"(\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\S+)\s*$")
 COERCED = re.compile(r"^(?P<base>.*)\.coerce(?P<index>\d?)\d*$")
 
@@ -44,6 +48,8 @@ ARGUMENT_GPRS = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
 RSP_OFFSET = 32
 XMM_OFFSET = 160
 XMM_STRIDE = 32
+ST_OFFSET = 688
+X87_TOP_OFFSET = 752
 
 
 class Unsupported(Exception):
@@ -152,6 +158,16 @@ class Types:
             yield from self.flatten(member, base + offset)
             offset += size
 
+    def narrowed(self, kind):
+        kind = self.resolve(kind)
+        if kind == ("scalar", "x86_fp80"):
+            return ("scalar", "double")
+        if kind[0] in ("array", "vector"):
+            return (kind[0], kind[1], self.narrowed(kind[2]))
+        if kind[0] == "struct":
+            return ("struct", kind[1], tuple(self.narrowed(member) for member in kind[2]))
+        return kind
+
     def floating(self, kind):
         kind = self.resolve(kind)
         return (kind[0] == "scalar" and kind[1] in ("float", "double", "half")) or kind[0] == "vector"
@@ -233,6 +249,9 @@ def x86_groups(types, function):
     groups, sret = [], False
     for item in function["parameters"]:
         if item["sret"]:
+            stored = re.search(r"sret\(([^)]*)\)", item["text"])
+            if stored and any(piece in EXTENDED for _, piece in types.flatten(types.of(stored.group(1)))):
+                raise Unsupported("80-bit long double in a hidden result")
             sret = True
             continue
         coerced = COERCED.match(item["name"])
@@ -242,14 +261,25 @@ def x86_groups(types, function):
             groups[-1]["pieces"].append((8, types.of(" ".join(item["type"]))))
             continue
         if item["byval"]:
-            if any(piece == ("scalar", "x86_fp80") for _, piece in types.flatten(types.of(item["byval"]))):
-                raise Unsupported("80-bit long double argument")
-            size, align = types.layout(types.of(item["byval"]))
-            groups.append({"kind": "memory", "size": size, "align": max(align, item["align"], 8)})
+            stored = types.of(item["byval"])
+            pieces = list(types.flatten(stored))
+            if any(piece == ("scalar", "fp128") for _, piece in pieces):
+                raise Unsupported("128-bit floating-point argument")
+            size, align = types.layout(stored)
+            group = {"kind": "memory", "size": size, "align": max(align, item["align"], 8), "convert": None}
+            if any(piece in EXTENDED for _, piece in pieces):
+                narrowed = types.narrowed(stored)
+                group["convert"] = pieces
+                group["host_pieces"] = [(offset, types.layout(piece)[0], piece) for offset, piece in types.flatten(narrowed)]
+                group["host_size"] = types.layout(narrowed)[0]
+            groups.append(group)
             continue
         kind = types.of(" ".join(item["type"]))
-        if kind == ("scalar", "x86_fp80") or kind == ("scalar", "fp128"):
-            raise Unsupported("80-bit long double argument")
+        if kind == ("scalar", "fp128"):
+            raise Unsupported("128-bit floating-point argument")
+        if kind == ("scalar", "x86_fp80"):
+            groups.append({"kind": "memory", "size": 16, "align": 16, "convert": [(0, kind)], "host_pieces": [(0, 8, ("scalar", "double"))], "host_size": 8})
+            continue
         if kind == ("scalar", "i128"):
             groups.append({"kind": "registers", "pieces": [(0, ("scalar", "i64")), (8, ("scalar", "i64"))], "aggregate": False})
             continue
@@ -299,8 +329,12 @@ def arm64_groups(types, function, x86):
     for item, guest in zip(parameters, x86):
         kind = types.of(" ".join(item["type"]))
         if guest["kind"] == "memory" and kind == ("scalar", "ptr"):
+            if guest.get("convert"):
+                raise Unsupported("an 80-bit long double aggregate that arm64 passes as a pointer to a copy")
             groups.append({"kind": "indirect"})
             continue
+        if guest.get("convert") and types.layout(kind)[0] != guest["host_size"]:
+            raise Unsupported("an 80-bit long double argument whose arm64 size differs from its members as doubles")
         homogeneous = types.homogeneous(kind) if kind[0] in ("array", "struct", "named") else None
         if homogeneous:
             groups.append({"kind": "vector", "pieces": homogeneous, "aggregate": True})
@@ -366,8 +400,13 @@ def x86_result(types, function, sret):
     if text == "void":
         return ("none", None)
     kind = types.of(text)
-    if any(piece in (("scalar", "x86_fp80"), ("scalar", "fp128")) for _, piece in types.flatten(kind)):
-        raise Unsupported("80-bit long double result")
+    pieces = list(types.flatten(kind))
+    if any(piece == ("scalar", "fp128") for _, piece in pieces):
+        raise Unsupported("128-bit floating-point result")
+    if any(piece in EXTENDED for _, piece in pieces):
+        if len(pieces) > 2 or any(piece not in EXTENDED for _, piece in pieces):
+            raise Unsupported("an x86-64 result mixing 80-bit long double with other members")
+        return ("x87", [(offset, 8, ("x87", index)) for index, (offset, _) in enumerate(pieces)])
     members = list(kind[2]) if kind[0] == "struct" else [("scalar", "i64")] * 2 if kind == ("scalar", "i128") else [kind]
     if len(members) > 2:
         raise Unsupported(f"x86-64 result {text}")
@@ -489,7 +528,16 @@ def emit(out, key, entry):
             raise Unsupported("an arm64 copy of an aggregate passed in x86-64 registers")
         base = scratch
         scratch += (max(guest.get("size", 16), 16) + 15) // 16 * 16
-        if guest["kind"] == "memory":
+        if guest["kind"] == "memory" and guest.get("convert"):
+            converted = scratch
+            scratch += (max(guest["size"], 16) + 15) // 16 * 16
+            lines.append(f"    memcpy(t + {converted}, a + {guest['at'][1]}, {guest['size']});")
+            for (guest_offset, piece), (host_offset, size, _) in zip(guest["convert"], guest["host_pieces"]):
+                if piece == ("scalar", "x86_fp80"):
+                    lines.append(f"    {{ double d = aps5_x87_load80(t + {converted + guest_offset}); memcpy(t + {base + host_offset}, &d, 8); }}")
+                else:
+                    lines.append(f"    memcpy(t + {base + host_offset}, t + {converted + guest_offset}, {size});")
+        elif guest["kind"] == "memory":
             lines.append(f"    memcpy(t + {base}, a + {guest['at'][1]}, {guest['size']});")
         else:
             for offset, size, location in guest["at"][1]:
@@ -516,6 +564,15 @@ def emit(out, key, entry):
         lines.append("    memcpy(s, &f->guestResult, 8);")
     elif guest_kind == "memory":
         lines.append("    memcpy(s, &f->guestResult, 8);")
+    elif guest_kind == "x87":
+        if host_kind != "registers" or len(host_places) != len(guest_places) or any(location[0] != "v" or size != 8 for _, size, location in host_places):
+            raise Unsupported("an 80-bit long double result that arm64 does not return as doubles")
+        lines.append(f"    unsigned top = 0;")
+        lines.append(f"    memcpy(&top, s + {X87_TOP_OFFSET}, 4);")
+        for _, _, location in reversed(host_places):
+            lines.append("    top = (top - 1) & 7;")
+            lines.append(f"    memcpy(s + {ST_OFFSET} + 8 * top, f->v[{location[1]}], 8);")
+        lines.append(f"    memcpy(s + {X87_TOP_OFFSET}, &top, 4);")
     elif guest_kind == "registers":
         lines.append("    unsigned char t[32] = {0};")
         for offset, size, location in host_places:
@@ -576,6 +633,8 @@ struct Aps5HostFrame {
     unsigned char stack[512];
     unsigned char scratch[1024];
 };
+
+double aps5_x87_load80(const unsigned char* memory);
 
 struct Aps5AbiExport {
     const char* nid;

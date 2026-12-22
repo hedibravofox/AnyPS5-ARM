@@ -2,7 +2,7 @@ import AnyPS5Core
 import AppKit
 import SwiftUI
 
-/// The engine picker: which AnyPS5 toolkit (relinker, system libraries, MoltenVK, patches)
+/// The engine picker: which AnyPS5 toolkit (relinker, system libraries, patches)
 /// unlocks the games. The one inside the app, one downloaded from a release, or a folder the
 /// user built; a default for every game and a choice per game. A game unlocked with another
 /// engine than its own offers Update and Play.

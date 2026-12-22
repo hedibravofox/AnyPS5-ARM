@@ -9,7 +9,6 @@
 
 namespace AgcDriver::Metal {
 
-bool VulkanOnMetalSelected();
 PFN_vkGetInstanceProcAddr VulkanOnMetalInstanceProcAddr();
 std::vector<std::string> VulkanOnMetalImplementedEntryPoints();
 VkSurfaceKHR VulkanOnMetalSurface(VkInstance instance, void* layer);
@@ -40,6 +39,16 @@ struct ImageShape {
 };
 
 bool VulkanOnMetalImageShape(VkImage image, ImageShape& shape);
+
+struct ViewImage {
+    VkImage image = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageSubresourceRange range{};
+    VkExtent3D extent{};
+    std::uint32_t samples = 1;
+};
+
+bool VulkanOnMetalViewImage(VkImageView view, ViewImage& found);
 
 }
 

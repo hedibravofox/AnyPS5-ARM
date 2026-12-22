@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/InlineList.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libc/include/RunReport.hpp"
@@ -1804,6 +1805,10 @@ std::optional<ProvokingRewrite> rewriteLastProvokingVertex(const Context& contex
     // The barycentric patch stages (upstream's LastVertexPatches) take the provoking vertex themselves.
     if (BarycentricPatches(state, shaders)) return std::nullopt;
     if (!ReadsProvokingVertex(shaders) || draw.indexCount == 0 || draw.instanceCount == 0) return std::nullopt;
+    for (const auto& shader : shaders) {
+        if (shader.stage != ShaderRecompiler::ShaderStage::Fragment || shader.program == nullptr) continue;
+        Require(std::none_of(shader.program->fragmentParameters.begin(), shader.program->fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& parameter) { return parameter.flat && parameter.custom; }), "last provoking vertex is unsupported for a pass-through input read only at P0, which takes the first vertex's value as a flat input");
+    }
     std::vector<std::uint32_t> source(draw.indexCount);
     std::optional<std::uint32_t> restart;
     if (draw.indexed) {
@@ -3117,6 +3122,37 @@ struct StagedWrite {
     VkRect2D area{};
 };
 
+std::shared_ptr<VerifiedDraw> MakeVerifiedDraw(const Context& context, std::span<const VkImageView> views, VkFormat depthFormat, const State& state, std::span<const CompiledShader> shaders, const ShaderResources& resources) {
+    auto verified = std::make_shared<VerifiedDraw>();
+    verified->context = context;
+    verified->attachments.assign(views.begin(), views.end());
+    verified->depthFormat = depthFormat;
+    verified->extent = state.renderExtent;
+    verified->scissor = state.scissor;
+    verified->layers = state.renderLayers;
+    verified->samples = state.samples;
+    for (const auto& shader : shaders) {
+        if (shader.program != nullptr) verified->variants.push_back(shader.program->variantId);
+    }
+    verified->writes = resources.GpuWrites();
+    for (const auto& [image, written] : resources.StorageImages()) {
+        if (written) verified->storageImages.push_back(image);
+    }
+    return verified;
+}
+
+const char* DrawVerifySkip(const State& state, std::span<const CompiledShader> shaders, bool indirect, bool mesh, bool resolves, bool setup) {
+    static const bool drawTimes = std::getenv("APS5_PROFILE_GPU_DRAWS") != nullptr;
+    if (indirect) return "indirect";
+    if (mesh || state.stages.mesh.has_value()) return "mesh";
+    if (state.stages.tessellation.has_value() || state.tessellationCapture != nullptr) return "tessellated";
+    if (state.renderLayers != 1u) return "multiview";
+    if (resolves) return "pass with resolve";
+    if (setup || PixelFunctionLdsSubgroup(shaders) != 0u) return "pass setup";
+    if (DrawFaultTokens() || (drawTimes && Recorder::GpuTimingEnabled())) return "per-draw records";
+    return nullptr;
+}
+
 struct BorrowedDraw {
     BorrowedDraw(const std::shared_ptr<ShaderResources>& resources, const std::shared_ptr<Pipeline>& pipeline, const std::shared_ptr<Framebuffer>& framebuffer) : resources(resources), pipeline(pipeline), framebuffer(framebuffer) {}
     BorrowedDraw(const BorrowedDraw&) = delete;
@@ -3570,7 +3606,14 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     resources.RequireGuestBuffers();
     if (UsesMeshWindow(shaders)) PrepareMeshWindow(context);
     const bool parallelThis = ParallelAtlasEnabled() && !DrawFaultTokens() && state.depth.has_value() && !state.hasColorTarget && state.samples == 1u && !state.rasterizerDiscard && record.pipeline->DynamicRendering() && !record.pipeline->BindsColor() && !recorder->CountingSamples() && !gpuIndirect && !meshIndirect && !captured && inputs.emulatedMesh == nullptr;
-    const auto start = recorder->StartDrawPass(passKey, inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || inputs.emulatedMesh != nullptr || !record.staged.empty() || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
+    const auto* drawVerifier = InstalledDrawVerifier();
+    const char* verifySkip = nullptr;
+    if (drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE) {
+        verifySkip = parallelThis ? "parallel" : !record.stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, !record.proxies.empty() || !record.reordered.empty() || record.depthLocations || !record.multisampleImages.empty(), !record.staged.empty() || capture);
+        if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
+    }
+    const bool verifyThis = drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE && verifySkip == nullptr;
+    const auto start = recorder->StartDrawPass(passKey, verifyThis || inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || inputs.emulatedMesh != nullptr || !record.staged.empty() || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
     if (record.spaceKeep != nullptr) *record.spaceKeep = reserveSpaceKeep(*recorder, resources);
     for (const auto& target : record.multisampleTargets) KeepMultisampleTarget_nid_no_patch(target);
     const bool continued = start.continued;
@@ -3717,6 +3760,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         recordDrawCommands(context, cb, state, draw, inputs, record.indirect, argumentBuffer, argumentOffset, trace, subdraw);
     }
     };
+    std::shared_ptr<VerifiedDraw> verified;
     if (parallelThis) {
         if (!continued) recordPassOpen(recording, true);
         auto& pool = DeviceRecordingPool(context);
@@ -3735,6 +3779,21 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         recording.ExecuteCommands(context, 1, &result.commands);
         recorder->Keep(std::move(result.release));
     } else {
+        if (verifyThis) {
+            verified = MakeVerifiedDraw(context, record.framebuffer->Views(), record.pipeline->DepthFormat(), state, shaders, resources);
+            if (drawVerifier->before(*verified, *recorder)) {
+                recordPassOpen(recording, false);
+                record.pipeline->BindTwin(recording);
+                recordBody(recording);
+                recorder->LeaveRenderPassOpen(passKey, Recorder::NoTiming, fenced, passAccess);
+                recorder->ClosePass(PassBreak::Verify);
+                drawVerifier->between(*verified, *recorder);
+                const auto again = recorder->StartDrawPass(passKey, true, fenced, passAccess);
+                Require(!again.continued, "the verified draw's second run continued a render pass");
+            } else {
+                verified.reset();
+            }
+        }
         recordPassOpen(recording, false);
         recordBody(recording);
     }
@@ -3771,6 +3830,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         };
     }
     recorder->LeaveRenderPassOpen(passKey, drawTiming, fenced, passAccess, std::move(storeProxies), parallelThis);
+    if (verified != nullptr) recorder->AfterRenderPass([verified, drawVerifier](Recorder& after) { drawVerifier->after(*verified, after); });
     timer.phase(PhaseRecord);
     keepRecordedDraw(*recorder, record.resources, record.pipeline, record.framebuffer, inputs, record.targets, record.targetSlices, state.scissor, std::move(scratch), std::move(checkRecords), record.listed, record.completion, outcome, drawUse, record.spaceKeep != nullptr && *record.spaceKeep != nullptr ? record.spaceKeep->get() : nullptr, drawBindings.get());
     timer.phase(PhaseKeep);
@@ -5321,9 +5381,30 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     std::vector<std::shared_ptr<void>> reorderKept;
     RecordSampleOrder(context, recording, reorderPass, reordered, true, reorderKept);
     APS5_LOG_OUT_DEBUG("Beginning pipeline renderExtent=%ux%u", state.renderExtent.width, state.renderExtent.height);
+    const auto* drawVerifier = recorded ? InstalledDrawVerifier() : nullptr;
+    std::shared_ptr<VerifiedDraw> verified;
+    if (drawVerifier != nullptr && pipeline->Twin() != VK_NULL_HANDLE) {
+        const bool proxied = std::ranges::any_of(targets, [](const auto& binding) { return binding.proxied; });
+        const char* verifySkip = !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, proxied || !reordered.empty() || depthLocations.has_value(), false);
+        if (verifySkip == nullptr) verified = MakeVerifiedDraw(context, framebuffer->Views(), pipeline->DepthFormat(), state, shaders, *resources);
+        else if (drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
+    }
+    const auto drawUse = recorded ? resources->BeginDrawUse(*recorder) : nullptr;
+    if (verified != nullptr && drawVerifier->before(*verified, *recorder)) {
+        pipeline->Begin(recording, *framebuffer, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
+        pipeline->BindTwin(recording);
+        resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
+        pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
+        std::uint32_t twinSubdraw = 0;
+        recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, twinSubdraw);
+        recorder->EndPassSamples();
+        EndRenderPass(context, commands);
+        drawVerifier->between(*verified, *recorder);
+    } else {
+        verified.reset();
+    }
     pipeline->Begin(recording, *framebuffer, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
     APS5_LOG_CHARS_OUT_DEBUG("Pipeline Begin OK");
-    const auto drawUse = recorded ? resources->BeginDrawUse(*recorder) : nullptr;
     resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
     if (pixelLdsSubgroup != 0u) BindPixelFunctionLds(context, commands, pipeline->Layout());
     if (UsesMeshWindow(shaders)) BindMeshWindow(context, commands, pipeline->Layout());
@@ -5365,6 +5446,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     if (recorded) {
         for (auto& object : reorderKept) recorder->Keep(std::move(object));
     }
+    if (verified != nullptr) drawVerifier->after(*verified, *recorder);
     APS5_LOG_CHARS_OUT_DEBUG("Render pass ended");
     for (auto& binding : targets) {
         if (binding.proxied) {

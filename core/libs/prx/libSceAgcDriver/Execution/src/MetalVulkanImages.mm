@@ -235,8 +235,12 @@ VkResult VKAPI_CALL CreateSampler(VkDevice device, const VkSamplerCreateInfo* in
     descriptor.sAddressMode = AddressOf(info->addressModeU);
     descriptor.tAddressMode = AddressOf(info->addressModeV);
     descriptor.rAddressMode = AddressOf(info->addressModeW);
-    descriptor.lodMinClamp = info->minLod;
-    descriptor.lodMaxClamp = info->maxLod;
+    const auto lodClamp = [&](float lod) {
+        constexpr float smallestNonZeroLod = 1.0f / 64.0f;
+        return info->mipmapMode == VK_SAMPLER_MIPMAP_MODE_NEAREST && lod > 0.0f && lod < smallestNonZeroLod ? smallestNonZeroLod : lod;
+    };
+    descriptor.lodMinClamp = lodClamp(info->minLod);
+    descriptor.lodMaxClamp = lodClamp(info->maxLod);
     descriptor.maxAnisotropy = info->anisotropyEnable ? static_cast<NSUInteger>(std::clamp(info->maxAnisotropy, 1.0f, 16.0f)) : 1u;
     descriptor.normalizedCoordinates = info->unnormalizedCoordinates ? NO : YES;
     descriptor.compareFunction = info->compareEnable ? CompareOf(info->compareOp) : MTLCompareFunctionNever;
@@ -281,6 +285,18 @@ VkResult VKAPI_CALL GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice phys
 
 std::uint64_t TextureDescriptor(VkImageView view) {
     return view == VK_NULL_HANDLE ? 0 : As<ImageView>(view)->texture.gpuResourceID._impl;
+}
+
+bool VulkanOnMetalViewImage(VkImageView view, ViewImage& found) {
+    if (view == VK_NULL_HANDLE) return false;
+    const auto* object = As<ImageView>(view);
+    if (object->image == nullptr) return false;
+    found.image = To<VkImage>(object->image);
+    found.format = object->format;
+    found.range = object->range;
+    found.extent = object->image->extent;
+    found.samples = object->image->texture != nil ? static_cast<std::uint32_t>(object->image->texture.sampleCount) : 1u;
+    return true;
 }
 
 std::uint64_t SamplerDescriptor(VkSampler sampler) {

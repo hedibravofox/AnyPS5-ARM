@@ -107,6 +107,7 @@ struct Aps5VariadicExport {
 
 void aps5_host_call_frame(Aps5HostFrame* frame, std::uint64_t target);
 void aps5_enter();
+void aps5_set_mxcsr(std::uint32_t mxcsr);
 }
 
 namespace {
@@ -800,13 +801,26 @@ bool aps5_guest_unwind_host_frame(std::uint64_t* registers) {
     throw GuestUnwind {registers[7], registers[16]};
 }
 
-std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp) {
+std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp, std::uint64_t frameTop) {
     const auto* thrown = static_cast<const GuestUnwind*>(abi::__cxa_begin_catch(exception));
     const auto* type = abi::__cxa_current_exception_type();
-    if (type == nullptr || *type != typeid(GuestUnwind) || thrown->rsp != rsp) abi::__cxa_rethrow();
+    if (type == nullptr || *type != typeid(GuestUnwind) || thrown->rsp < rsp || thrown->rsp >= frameTop) abi::__cxa_rethrow();
     const auto pc = thrown->pc;
     abi::__cxa_end_catch();
     return pc;
+}
+
+void aps5_guest_fp_control(std::uint32_t* mxcsr, std::uint16_t* fcw) {
+    const auto* state = bridgedState != nullptr ? bridgedState : ThreadState();
+    *mxcsr = state->mxcsr;
+    *fcw = state->fcw;
+}
+
+void aps5_guest_set_fp_control(std::uint32_t mxcsr, std::uint16_t fcw) {
+    auto* state = bridgedState != nullptr ? bridgedState : ThreadState();
+    state->mxcsr = mxcsr;
+    state->fcw = fcw;
+    aps5_set_mxcsr(mxcsr);
 }
 
 // For the host libraries' variadic exports: a System V va_list over the arguments of the guest call

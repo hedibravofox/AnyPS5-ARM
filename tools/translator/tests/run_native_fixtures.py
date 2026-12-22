@@ -118,6 +118,7 @@ def main():
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
         cases.append(("hidden-result", compiled("hidden_result_smoke.c"), 0, ""))
         cases.append(("host-abi", compiled("abi_smoke.c"), 0, "", abi_library))
+        cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))

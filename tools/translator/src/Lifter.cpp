@@ -12,6 +12,31 @@ namespace Translator {
 Lifter::Impl::Impl(const Elf& elf, llvm::LLVMContext& context) : elf(elf), context(context), builder(context), imageBegin(elf.ImageBegin()) {
     if (cs_open(CS_ARCH_X86, CS_MODE_64, &capstone) != CS_ERR_OK) throw std::runtime_error("cannot open capstone");
     cs_option(capstone, CS_OPT_DETAIL, CS_OPT_ON);
+    static const std::set<std::string> returnsTwice = {"gNQ1V2vfXDE", "sjpkrhugvVI", "aRo9AhFUXcM", "dar03AOn+nM"};
+    for (const auto& relocation : elf.Relocations()) {
+        if (relocation.type != RelocationGlobDat && relocation.type != RelocationJumpSlot && relocation.type != RelocationAbsolute64) continue;
+        if (relocation.symbol == 0 || relocation.symbol >= elf.Symbols().size()) continue;
+        const auto& symbol = elf.Symbols()[relocation.symbol];
+        if (symbol.section == 0 && returnsTwice.count(symbol.name.substr(0, symbol.name.find('#'))) != 0) returnsTwiceSlots.insert(relocation.offset);
+    }
+}
+
+std::optional<std::uint64_t> Lifter::Impl::SlotOf(const Instruction& instruction) const {
+    if (instruction.x86.op_count != 1 || !instruction.Memory(0)) return std::nullopt;
+    const auto& memory = instruction.Op(0).mem;
+    if (memory.base != X86_REG_RIP || memory.index != X86_REG_INVALID) return std::nullopt;
+    return instruction.Next() + static_cast<std::uint64_t>(memory.disp);
+}
+
+bool Lifter::Impl::CallsReturnsTwice(const Instruction& instruction) const {
+    if (instruction.id != X86_INS_CALL || returnsTwiceSlots.empty()) return false;
+    if (const auto slot = SlotOf(instruction)) return returnsTwiceSlots.count(*slot) != 0;
+    const auto target = instruction.DirectTarget();
+    if (!target || !elf.InExecutable(*target)) return false;
+    const auto& stub = Decode(*target);
+    if (stub.id != X86_INS_JMP) return false;
+    const auto slot = SlotOf(stub);
+    return slot && returnsTwiceSlots.count(*slot) != 0;
 }
 
 const Instruction& Lifter::Impl::Decode(std::uint64_t address) const {
@@ -589,9 +614,12 @@ void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llv
         builder.SetInsertPoint(unwound);
         auto* pad = builder.CreateLandingPad(llvm::StructType::get(context, {builder.getPtrTy(), builder.getInt32Ty()}), 1);
         pad->addClause(llvm::ConstantPointerNull::get(builder.getPtrTy()));
-        auto* landing = builder.CreateCall(unwindCatchRuntime, {builder.CreateExtractValue(pad, 0), rspAfter});
+        auto* landing = builder.CreateCall(unwindCatchRuntime, {builder.CreateExtractValue(pad, 0), rspAfter, frameTop});
         std::vector<std::uint64_t> destinations;
         if (const auto own = LandingPadOf(returnAddress)) destinations.push_back(*own);
+        for (const auto resumed : returnsTwiceReturns) {
+            if (std::find(destinations.begin(), destinations.end(), resumed) == destinations.end()) destinations.push_back(resumed);
+        }
         JumpSwitch(landing, destinations);
     }
     builder.SetInsertPoint(returned);
@@ -1359,7 +1387,12 @@ void Lifter::Impl::Discard(llvm::BasicBlock* block, std::size_t keepBlocks) {
 void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats) {
     current = lifted.at(entry);
     currentEntry = entry;
-    unwinds = landingPadFunctions.count(entry) != 0;
+    returnsTwiceReturns.clear();
+    for (const auto address : addresses) {
+        const auto& instruction = Decode(address);
+        if (CallsReturnsTwice(instruction) && addresses.count(instruction.Next()) != 0) returnsTwiceReturns.push_back(instruction.Next());
+    }
+    unwinds = landingPadFunctions.count(entry) != 0 || !returnsTwiceReturns.empty();
     if (unwinds) current->setPersonalityFn(personality);
     state = current->getArg(0);
     blocks.clear();
@@ -1385,6 +1418,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     functionSetsFrame = SetsFramePointer(addresses);
     if (ordering == Ordering::Branch) FindBranchLoads(addresses);
     builder.SetInsertPoint(prologue);
+    frameTop = unwinds ? builder.CreateAdd(Gpr64(Rsp), builder.getInt64(8)) : nullptr;
     localFlags = nullptr;
     if (localFlagsEnabled) {
         localFlags = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 8), nullptr, "flags");
@@ -2116,7 +2150,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& builder = lifter.builder;
     auto* ptr = builder.getPtrTy();
     lifter.callRuntime = module->getOrInsertFunction("aps5_call", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
-    lifter.unwindCatchRuntime = module->getOrInsertFunction("aps5_guest_unwind_catch", llvm::FunctionType::get(builder.getInt64Ty(), {ptr, builder.getInt64Ty()}, false));
+    lifter.unwindCatchRuntime = module->getOrInsertFunction("aps5_guest_unwind_catch", llvm::FunctionType::get(builder.getInt64Ty(), {ptr, builder.getInt64Ty(), builder.getInt64Ty()}, false));
     lifter.personality = llvm::cast<llvm::Function>(module->getOrInsertFunction("__gxx_personality_v0", llvm::FunctionType::get(builder.getInt32Ty(), true)).getCallee());
     lifter.cpuidRuntime = module->getOrInsertFunction("aps5_cpuid", llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false));
     for (auto* callee : {&lifter.trapRuntime, &lifter.unsupportedRuntime}) {

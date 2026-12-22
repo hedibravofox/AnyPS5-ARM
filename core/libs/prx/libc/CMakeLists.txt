@@ -106,6 +106,7 @@ target_sources(libc PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Math.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/MathGamma.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/MathExact.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/X87Math.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/ComplexLog.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/VersionedExtendedPrecision.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Bessel.cpp
@@ -275,6 +276,10 @@ target_include_directories(libc PRIVATE
 )
 
 target_link_libraries(libc PRIVATE zarchive)
+if(TARGET softfloat)
+    target_link_libraries(libc PUBLIC softfloat)
+    target_compile_options(libc PUBLIC $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-return-type-c-linkage>)
+endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(libc PRIVATE -ffp-contract=off $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fno-slp-vectorize>)
@@ -704,6 +709,11 @@ if(BUILD_TESTING)
     target_link_libraries(guest_lgamma_poles_tests PRIVATE libc)
     add_test(NAME guest_lgamma_poles COMMAND guest_lgamma_poles_tests)
     set_tests_properties(guest_lgamma_poles PROPERTIES TIMEOUT 30)
+    add_test_executable(x87_long_double_tests ${LIBS_INCLUDE_DIR}/tests/X87LongDouble.cpp)
+    target_include_directories(x87_long_double_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    target_link_libraries(x87_long_double_tests PRIVATE libc)
+    add_test(NAME x87_long_double COMMAND x87_long_double_tests)
+    set_tests_properties(x87_long_double PROPERTIES TIMEOUT 30)
     add_test_executable(guest_math_tests ${LIBS_INCLUDE_DIR}/tests/GuestMath.cpp)
     target_include_directories(guest_math_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_math_tests PRIVATE libc)

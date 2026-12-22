@@ -17,7 +17,9 @@ REGISTRATION = importlib.util.module_from_spec(REGISTRATION_SPEC)
 REGISTRATION_SPEC.loader.exec_module(REGISTRATION)
 
 FULL = re.compile(r"^CMakeLists\.txt$|^core/libs/CMakeLists\.txt$|^\.github/workflows/build\.yml$"
+                  r"|^\.github/workflows/anytogether-ci\.yml$|^\.github/anytogether-ci/"
                   r"|^3rdparty/|^cmake/|^\.gitmodules$|^tools/select_tests\.py$")
+ENGINE = re.compile(r"^core/(?!.*\.md$)")
 LOCAL = re.compile(r"(^|/)CMakeLists\.txt$|\.cmake$")
 BATCH = 20000
 CTEST_INDEX_PREFIX = "0,0,0,"
@@ -321,6 +323,11 @@ def select(graph, changed, reasons=None):
         return None, full
     tests, closures = graph["tests"], {t: set(f) for t, f in graph["closures"].items()}
     known = set().union(*closures.values(), *(t["arguments"] for t in tests.values()))
+    mapped = known.union(*(t["registered"] for t in tests.values()))
+    unmapped = [f for f in changed if ENGINE.search(f) and f not in mapped
+                and not any(path.startswith(f.rpartition("/")[0] + "/") for path in mapped)]
+    if unmapped:
+        return None, unmapped
     files = set(changed)
     dirs = tuple(f.rpartition("/")[0] + "/" for f in changed if "/" in f and (LOCAL.search(f) or f not in known))
     affected = {target for target, scope in closures.items()
@@ -377,6 +384,14 @@ def ctest_index_file(indices):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "indices.txt"
         path.write_text(indices + "\n", encoding="utf-8")
+        yield str(path)
+
+
+@contextmanager
+def ctest_name_file(names):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "names.txt"
+        path.write_text("".join(name + "\n" for name in names), encoding="utf-8")
         yield str(path)
 
 
@@ -475,7 +490,8 @@ def main(argv=None):
                 names = [test["name"] for test in listing["tests"]]
                 if collections.Counter(names) != collections.Counter(selection.values()):
                     parser.error(f"{selected}: CTest registration changed. Run select again and rebuild the selected targets")
-            return subprocess.run([*command, *args.arguments, "-I", index_file]).returncode
+        with ctest_name_file(selection.values()) as name_file:
+            return subprocess.run([*command, *args.arguments, "--tests-from-file", name_file]).returncode
     if args.command == "explain":
         try:
             graph = load_graph(args.graph)

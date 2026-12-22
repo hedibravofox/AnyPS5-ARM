@@ -5416,11 +5416,13 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     target.deviceScopeLdsMemoryBarriers = !state->workgroupScopeFences;
     target.ldsLockFences = state->ldsLockFences;
     target.coherentBufferAtomics = state->coherentBufferAtomics;
+#ifdef __APPLE__
     static const bool mslModules = [] {
         const char* backend = std::getenv("APS5_SHADER_BACKEND");
         return backend != nullptr && std::string_view(backend) == "msl";
     }();
-    target.mslModules = mslModules && Metal::VulkanOnMetalSelected();
+    target.mslModules = mslModules;
+#endif
     target.laneOrderedLdsAtomics = state->laneOrderedLdsAtomics;
     target.deviceAtomicWorkgroupMemoryBarriers = state->deviceAtomicWorkgroupMemoryBarriers;
     target.meshWindowBuffer = state->driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY && std::getenv("APS5_NO_MESH_WINDOW_BUFFER") == nullptr;

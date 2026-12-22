@@ -1,27 +1,22 @@
 """Packages a title relinked with `relinker --macos` as a macOS application bundle.
 
-    python3 tools/package_macos_app.py --relinked <dir> [--game <dir>] --libs <dir> --vulkan <dir> [--input-config <file>] [--no-game-patches] <Title.app>
+    python3 tools/package_macos_app.py --relinked <dir> [--game <dir>] --libs <dir> [--input-config <file>] [--no-game-patches] <Title.app>
 
 --relinked is the relinker's output directory: the executable (eboot) and the app0/sce_module guest
 modules it wrote. --game is the title's own folder (sce_sys and its data), copied as app0 under the
-relinked modules. --libs is the patched prx directory (build/core/libs/libs) and --vulkan the macOS
-directory of a Vulkan SDK, whose loader and MoltenVK go into the bundle. The title's patches in
+relinked modules. --libs is the patched prx directory (build/core/libs/libs). The graphics driver
+draws through Metal, so the bundle carries no Vulkan loader. The title's patches in
 tools/macos/patches (see tools/macos/game_patches.py) are applied to the bundled eboot unless
---no-game-patches is given, and the bundled MoltenVK gets the patch in tools/macos/moltenvk_patches.py.
-With that patch the launcher lets MoltenVK encode submissions on its own queue
-(MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0): its per-encoder walk over every device-address buffer, which
-raced the driver freeing finished batches' buffers, is gone, and vkQueueSubmit no longer encodes
-whole batches on the driver's thread. A title whose patches set its output resolution asks for it when it starts
+--no-game-patches is given. A title whose patches set its output resolution asks for it when it starts
 (APS5_RESOLUTION=WIDTHxHEIGHT answers in advance).
 
-The bundle runs without the SDK or environment variables:
+The bundle runs without environment variables:
 
     Contents/MacOS/launch           enters the game folder (AnyPS5 maps /app0 under the working
                                     directory) and starts eboot
-    Contents/MacOS/eboot, libs/     the title, the prx libraries, libvulkan and MoltenVK
+    Contents/MacOS/eboot, libs/     the title and the prx libraries
     Contents/MacOS/app0             a link to the game folder, where eboot loads its guest modules
     Contents/Resources/game/app0    the title's files
-    Contents/Resources/vulkan/icd.d MoltenVK's driver manifest
 
 The shader cache goes to ~/Library/Caches/<bundle id> and the output to ~/Library/Logs/AnyPS5."""
 import argparse
@@ -35,12 +30,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "macos"))
 import game_patches
-import moltenvk_patches
 
 LAUNCHER = """#!/bin/sh
 # Starts the title from its game folder: AnyPS5 maps /app0 under the working directory.
 here="$(cd "$(dirname "$0")" && pwd)"
-export VK_DRIVER_FILES="${{VK_DRIVER_FILES:-$here/../Resources/vulkan/icd.d/MoltenVK_icd.json}}"
 export ANYPS5_SHADER_CACHE_DIR="${{ANYPS5_SHADER_CACHE_DIR:-$HOME/Library/Caches/{identifier}/shader_cache}}"
 mkdir -p "$ANYPS5_SHADER_CACHE_DIR" "$HOME/Library/Logs/AnyPS5"
 cd "$here/../Resources/game" || exit 1
@@ -72,9 +65,6 @@ if [ -f "$resolution_file" ]; then
 fi
 """
 
-ASYNC_SUBMITS = """export MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS="${MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS:-0}"
-"""
-
 START = """exec "$here/eboot" "$@" >> "$HOME/Library/Logs/AnyPS5/{title_id}.log" 2>&1
 """
 
@@ -104,7 +94,7 @@ def make_icon(png, resources):
     return "AppIcon"
 
 
-def package(relinked, game, libs, vulkan, input_config, bundle, patch=True):
+def package(relinked, game, libs, input_config, bundle, patch=True):
     executable = relinked / "eboot"
     if not executable.is_file():
         raise RuntimeError(f"No relinked executable: {executable}")
@@ -139,25 +129,11 @@ def package(relinked, game, libs, vulkan, input_config, bundle, patch=True):
         raise RuntimeError(f"No prx libraries in {libs}")
     for library in libraries:
         shutil.copy2(library, macos / "libs" / library.name)
-    # libSceAgcDriver opens libvulkan.1.dylib through its @loader_path rpath, so both go into libs.
-    for name_in_sdk in ("libvulkan.1.dylib", "libMoltenVK.dylib"):
-        source = (vulkan / "lib" / name_in_sdk).resolve()
-        if not source.is_file():
-            raise RuntimeError(f"Missing {name_in_sdk} in {vulkan / 'lib'}")
-        shutil.copy2(source, macos / "libs" / name_in_sdk)
-    moltenvk_state = moltenvk_patches.apply(macos / "libs" / "libMoltenVK.dylib") if patch else "skipped: --no-game-patches"
-    print(f"libMoltenVK.dylib: {moltenvk_state}")
-    manifest = json.loads((vulkan / "share" / "vulkan" / "icd.d" / "MoltenVK_icd.json").read_text())
-    manifest["ICD"]["library_path"] = "../../../MacOS/libs/libMoltenVK.dylib"
-    (resources / "vulkan" / "icd.d").mkdir(parents=True)
-    (resources / "vulkan" / "icd.d" / "MoltenVK_icd.json").write_text(json.dumps(manifest, indent=4) + "\n")
     # SDL looks for anyps5-input.ini in the bundle's Resources.
     if input_config is not None:
         shutil.copy2(input_config, resources / "anyps5-input.ini")
 
     script = LAUNCHER.format(identifier=identifier, title_id=title_id)
-    if not moltenvk_state.startswith("skipped"):
-        script += ASYNC_SUBMITS
     fields = game_patches.resolution_fields(macos / "eboot", title_id) if patch else None
     if fields is not None:
         game_patches.set_resolution(macos / "eboot", fields, fields["default"])
@@ -192,12 +168,11 @@ def main():
     parser.add_argument("--relinked", required=True, type=Path)
     parser.add_argument("--game", type=Path)
     parser.add_argument("--libs", required=True, type=Path)
-    parser.add_argument("--vulkan", required=True, type=Path)
     parser.add_argument("--input-config", type=Path)
-    parser.add_argument("--no-game-patches", action="store_true", help="leave the relinked eboot and the bundled MoltenVK unpatched")
+    parser.add_argument("--no-game-patches", action="store_true", help="leave the relinked eboot unpatched")
     parser.add_argument("bundle", type=Path)
     arguments = parser.parse_args()
-    name, identifier = package(arguments.relinked, arguments.game, arguments.libs, arguments.vulkan, arguments.input_config, arguments.bundle, not arguments.no_game_patches)
+    name, identifier = package(arguments.relinked, arguments.game, arguments.libs, arguments.input_config, arguments.bundle, not arguments.no_game_patches)
     print(f"{arguments.bundle}: {name} ({identifier})")
 
 

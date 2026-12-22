@@ -999,6 +999,7 @@ private:
     bool usesLane = false;
     bool usesOrigin = false;
     bool singleLaneHost = false;
+    const char* waveLdsBarrier = nullptr;
 
     void CheckProgram() {
         if (program.Resources().stage != IrShaderStage::Compute || target.meshAsCompute) throw MslNotYet("stage other than compute");
@@ -1008,7 +1009,6 @@ private:
         faults = program.Info().usesDma || program.Info().usesFaultBuffer;
         faultBuffer = HasDescriptor(RuntimeAbi::Binding::FaultBuffer);
         if (faultBuffer) UseBinding(RuntimeAbi::Binding::FaultBuffer, 0u);
-        masksWrites = faults && WaveOperations();
         if (program.Info().usesDma) {
             if (!HasDescriptor(RuntimeAbi::Binding::BdaPagetable) || !HasDescriptor(RuntimeAbi::Binding::FaultBuffer)) throw std::runtime_error("MSL emitter: BDA access without a page table and a fault buffer");
             if (target.bdaAbiVersion != BdaAbi::Version) throw std::runtime_error("MSL emitter: unsupported BDA ABI version");
@@ -1031,6 +1031,8 @@ private:
             const auto total = workgroup[0] * workgroup[1] * workgroup[2];
             hostWorkgroup = {(total + 63u) / 64u * 32u, 1u, 1u};
         }
+        waveLdsBarrier = WaveLdsBarrier();
+        masksWrites = faults && (WaveOperations() || waveLdsBarrier != nullptr);
         for (std::size_t index = 0; index < order.size(); ++index) {
             const auto kind = blocks[index].terminator.kind;
             if (kind != TerminatorKind::Branch && kind != TerminatorKind::ConditionalBranch && kind != TerminatorKind::Return) throw MslNotYet("indirect or unsupported branch");
@@ -1209,8 +1211,26 @@ private:
     void EmitBlockInstructions(std::size_t index) {
         if (!emittedBlocks.insert(index).second) throw MslNotYet("a block reached outside its construct");
         inContinue = IsContinueTarget(program.Metadata().blockInfo[index].id);
+        bool ldsWritten = true;
+        bool ldsRead = false;
         for (const IrValue* instruction : program.BlockOrder()[index]->Instructions()) {
             if (instruction->Opcode() == IrOpcode::Phi) continue;
+            if (waveLdsBarrier != nullptr) {
+                const auto access = SharedAccessOf(instruction->Opcode());
+                if (instruction->Opcode() == IrOpcode::Barrier) {
+                    ldsWritten = false;
+                    ldsRead = false;
+                } else if (access != SharedAccess::None) {
+                    const bool writes = access != SharedAccess::Read;
+                    if (ldsWritten || (writes && ldsRead)) {
+                        Line(waveLdsBarrier);
+                        ldsWritten = false;
+                        ldsRead = false;
+                    }
+                    ldsWritten |= writes;
+                    ldsRead |= access != SharedAccess::Write;
+                }
+            }
             if (Shared(*instruction)) {
                 EmitGuarded(*instruction);
                 continue;
@@ -3123,7 +3143,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     bool LaneOrderedShared(const IrValue& instruction) const {
         const auto opcode = instruction.Opcode();
-        const bool serialized = (opcode == IrOpcode::SharedAtomicFMin32 || opcode == IrOpcode::SharedAtomicFMax32) && WaveLdsBarrier() != nullptr;
+        const bool serialized = (opcode == IrOpcode::SharedAtomicFMin32 || opcode == IrOpcode::SharedAtomicFMax32) && waveLdsBarrier != nullptr;
         return (SharedReduction(opcode).has_value() || serialized) && target.laneOrderedLdsAtomics && instruction.HasUses() && !singleLaneHost;
     }
 
@@ -3198,7 +3218,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             --indent;
             Line("}");
         }
-        Line(WaveLdsBarrier());
+        Line(waveLdsBarrier);
         --indent;
         Line("}");
     }

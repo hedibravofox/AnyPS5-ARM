@@ -10,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 inline bool MakeBufferThroughProcs(PFN_vkGetDeviceProcAddr proc, VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, std::uint32_t hostVisibleTypes, AgcDriver::Metal::MadeBuffer& made, VkResult& result) {
     const auto function = [&]<typename TFunction>(const char* name) { return reinterpret_cast<TFunction>(proc(device, name)); };
@@ -106,10 +107,17 @@ inline std::atomic<PFN_vkGetDeviceProcAddr>& MockNativeProc() {
 }
 
 struct MockNativeProcScope {
-    explicit MockNativeProcScope(PFN_vkGetDeviceProcAddr proc) { MockNativeProc().store(proc); }
-    ~MockNativeProcScope() { MockNativeProc().store(nullptr); }
+    explicit MockNativeProcScope(PFN_vkGetDeviceProcAddr proc) : previous(MockNativeProc().exchange(proc)) {}
+    ~MockNativeProcScope() { MockNativeProc().store(previous); }
+    PFN_vkGetDeviceProcAddr previous;
     MockNativeProcScope(const MockNativeProcScope&) = delete;
     MockNativeProcScope& operator=(const MockNativeProcScope&) = delete;
+};
+
+struct MockProcScope {
+    explicit MockProcScope(PFN_vkGetDeviceProcAddr proc) : commands(proc), natives(proc) {}
+    MockCommandProcScope commands;
+    MockNativeProcScope natives;
 };
 
 inline constexpr std::uintptr_t UndefinedImportHandle = 0xdeadbeef;
@@ -177,6 +185,43 @@ TFunction MockCommand(PFN_vkGetDeviceProcAddr fallback, const char* name) {
     return found;
 }
 
+inline bool& InRoutedCommand() {
+    thread_local bool inside = false;
+    return inside;
+}
+
+struct RoutedCommandGuard {
+    RoutedCommandGuard() { InRoutedCommand() = true; }
+    ~RoutedCommandGuard() { InRoutedCommand() = false; }
+    RoutedCommandGuard(const RoutedCommandGuard&) = delete;
+    RoutedCommandGuard& operator=(const RoutedCommandGuard&) = delete;
+};
+
+struct NativeBufferRoute {
+    PFN_vkGetDeviceProcAddr proc = nullptr;
+    std::uint32_t hostVisibleTypes = 0;
+};
+
+inline NativeBufferRoute& RoutedNativeBuffers() {
+    static NativeBufferRoute route;
+    return route;
+}
+
+struct MockNativeBufferScope {
+    MockNativeBufferScope(PFN_vkGetDeviceProcAddr proc, std::uint32_t hostVisibleTypes) : previous(std::exchange(RoutedNativeBuffers(), {proc, hostVisibleTypes})) {}
+    ~MockNativeBufferScope() { RoutedNativeBuffers() = previous; }
+    MockNativeBufferScope(const MockNativeBufferScope&) = delete;
+    MockNativeBufferScope& operator=(const MockNativeBufferScope&) = delete;
+    NativeBufferRoute previous;
+};
+
+inline bool NativeBufferRouted(VkDevice device, MockBufferDevice& mock) {
+    const auto route = RoutedNativeBuffers();
+    if (route.proc == nullptr || reinterpret_cast<std::uintptr_t>(device) < (std::uintptr_t{1} << 32u)) return false;
+    mock = {route.proc, route.hostVisibleTypes};
+    return true;
+}
+
 template<typename TFunction>
 TFunction CachedMockFunction(PFN_vkGetDeviceProcAddr proc, VkDevice device, const char* name) {
     static std::mutex mutex;
@@ -188,6 +233,7 @@ TFunction CachedMockFunction(PFN_vkGetDeviceProcAddr proc, VkDevice device, cons
 
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes>
 MockBufferDevice MockDeviceOf(VkDevice device) {
+    if (MockBufferDevice route; NativeBufferRouted(device, route)) return route;
     MockBufferDevice mock{IsMockHandle(device) ? Proc : nullptr, HostVisibleTypes};
     {
         auto& devices = RegisteredMockBufferDevices();
@@ -286,63 +332,75 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
             return true;
         },
         .memoryBarrier = +[](VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             const VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, sourceAccess, destinationAccess};
             MockCommand<PFN_vkCmdPipelineBarrier>(Proc, "vkCmdPipelineBarrier")(commands, sourceStages, destinationStages, 0, 1, &barrier, 0, nullptr, 0, nullptr);
             return true;
         },
         .copyBuffer = +[](VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdCopyBuffer>(Proc, "vkCmdCopyBuffer")(commands, source, destination, static_cast<std::uint32_t>(copies.size()), copies.data());
             return true;
         },
         .fillBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdFillBuffer>(Proc, "vkCmdFillBuffer")(commands, destination, offset, bytes, word);
             return true;
         },
         .pipelineBarrier = +[](VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, std::span<const VkMemoryBarrier> memory, std::span<const VkBufferMemoryBarrier> buffers, std::span<const VkImageMemoryBarrier> images) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdPipelineBarrier>(Proc, "vkCmdPipelineBarrier")(commands, sourceStages, destinationStages, 0, static_cast<std::uint32_t>(memory.size()), memory.data(), static_cast<std::uint32_t>(buffers.size()), buffers.data(), static_cast<std::uint32_t>(images.size()), images.data());
             return true;
         },
         .copyBufferToImage = +[](VkCommandBuffer commands, VkBuffer source, VkImage destination, std::span<const VkBufferImageCopy> regions) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdCopyBufferToImage>(Proc, "vkCmdCopyBufferToImage")(commands, source, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
             return true;
         },
         .copyImageToBuffer = +[](VkCommandBuffer commands, VkImage source, VkBuffer destination, std::span<const VkBufferImageCopy> regions) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdCopyImageToBuffer>(Proc, "vkCmdCopyImageToBuffer")(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, static_cast<std::uint32_t>(regions.size()), regions.data());
             return true;
         },
         .copyImage = +[](VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageCopy> regions) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdCopyImage>(Proc, "vkCmdCopyImage")(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
             return true;
         },
         .blitImage = +[](VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageBlit> regions, VkFilter filter) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdBlitImage>(Proc, "vkCmdBlitImage")(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data(), filter);
             return true;
         },
         .resolveImage = +[](VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageResolve> regions) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdResolveImage>(Proc, "vkCmdResolveImage")(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
             return true;
         },
         .clearColorImage = +[](VkCommandBuffer commands, VkImage image, const VkClearColorValue& color, std::span<const VkImageSubresourceRange> ranges) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdClearColorImage>(Proc, "vkCmdClearColorImage")(commands, image, VK_IMAGE_LAYOUT_GENERAL, &color, static_cast<std::uint32_t>(ranges.size()), ranges.data());
             return true;
         },
         .clearDepthStencilImage = +[](VkCommandBuffer commands, VkImage image, const VkClearDepthStencilValue& value, std::span<const VkImageSubresourceRange> ranges) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdClearDepthStencilImage>(Proc, "vkCmdClearDepthStencilImage")(commands, image, VK_IMAGE_LAYOUT_GENERAL, &value, static_cast<std::uint32_t>(ranges.size()), ranges.data());
             return true;
         },
         .updateBuffer = +[](VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) {
-            if (!RoutedCommands(commands)) return false;
+            if (!RoutedCommands(commands) || InRoutedCommand()) return false;
+            const RoutedCommandGuard routing;
             MockCommand<PFN_vkCmdUpdateBuffer>(Proc, "vkCmdUpdateBuffer")(commands, destination, offset, bytes.size(), bytes.data());
             return true;
         },

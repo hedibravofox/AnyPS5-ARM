@@ -3,6 +3,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #endif
 #include <cstring>
 #include <mutex>
@@ -88,7 +89,14 @@ VKAPI_ATTR void VKAPI_CALL deferredFreeMemory(VkDevice device, VkDeviceMemory me
 
 #ifdef __APPLE__
 VKAPI_ATTR void VKAPI_CALL deferringNativeFreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
-    if (memory == VK_NULL_HANDLE || defer(device, memory, &Deferred::memory)) return;
+    if (memory == VK_NULL_HANDLE) return;
+    if (const auto* hooks = Metal::ActiveTestHooks(); hooks != nullptr && hooks->deviceFunction != nullptr) {
+        if (const auto routed = reinterpret_cast<PFN_vkFreeMemory>(hooks->deviceFunction(device, "vkFreeMemory"))) {
+            MemoryAccounting::Free(routed, device, memory, allocator);
+            return;
+        }
+    }
+    if (defer(device, memory, &Deferred::memory)) return;
     static const auto free = reinterpret_cast<PFN_vkFreeMemory>(Metal::NativeDeviceFunction("vkFreeMemory"));
     MemoryAccounting::Free(free, device, memory, allocator);
 }

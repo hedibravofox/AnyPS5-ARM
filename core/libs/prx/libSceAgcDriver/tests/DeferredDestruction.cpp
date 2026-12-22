@@ -222,6 +222,13 @@ void AccountingUntilFree() {
     inspectFree = true;
     const auto device = Handle<VkDevice>(0x110);
     const auto proc = DeferDestructionToIdle(device, mockProc);
+#ifdef __APPLE__
+    static PFN_vkGetDeviceProcAddr deferringProc = nullptr;
+    deferringProc = proc;
+    const MockNativeProcScope deferring(+[](VkDevice device, const char* name) -> PFN_vkVoidFunction {
+        return std::strcmp(name, "vkFreeMemory") == 0 ? deferringProc(device, name) : mockProc(device, name);
+    });
+#endif
     const auto context = ContextFor(device, proc);
     SubmitBusy(context);
     VkPhysicalDeviceMemoryProperties properties{};

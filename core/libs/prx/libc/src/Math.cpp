@@ -584,7 +584,7 @@ float APS5_VABI asinf_nid_postfix(float x) {
             return static_cast<float>(x * pio2);
         }
         _Feraise_nid_postfix(0x01);
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (ix < 0x3f000000) {
         const volatile float biased = 1.0e30f + x;
@@ -809,7 +809,7 @@ static bool Log9Reduce(float& x, std::int32_t& k, float& special) {
         }
         if (hx < 0) {
             _Feraise_nid_postfix(0x01);
-            special = (x - x) / zero;
+            special = GuestCpu::GeneratedNan((x - x) / zero, x);
             return false;
         }
         k -= 25;
@@ -1312,7 +1312,7 @@ double APS5_VABI asin_nid_postfix(double x) {
             return x * pio2_hi + x * pio2_lo;
         }
         _Feraise_nid_postfix(0x01);
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (ix < 0x3fe00000) {
         if (ix < 0x3e500000) {
@@ -1359,7 +1359,7 @@ double APS5_VABI acos_nid_postfix(double x) {
             return hx > 0 ? 0.0 : pi + 2.0 * pio2_lo;
         }
         _Feraise_nid_postfix(0x01);
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (ix < 0x3fe00000) {
         if (ix <= 0x3c600000) {
@@ -1456,7 +1456,7 @@ long double APS5_VABI acosl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EX
         if (exponent == 0x3fff && (parts.mantissa & 0x7fffffffffffffffull) == 0) return negative ? SumAtCallerPrecision(Pi, 2.0L * HalfPiLow) : 0.0L;
         std::feraiseexcept(FE_INVALID);
         errno = EDOM;
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (exponent < 0x3ffe) {
         if (exponent < 0x3fff - 65) return SumAtCallerPrecision(HalfPiHigh, HalfPiLow);
@@ -1658,7 +1658,7 @@ long double APS5_VABI asinl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EX
         if (exponent == 0x3fff && (parts.mantissa & 0x7fffffffffffffffull) == 0) return x * HalfPiHigh + x * HalfPiLow;
         std::feraiseexcept(FE_INVALID);
         errno = EDOM;
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (exponent < 0x3ffe) {
         if (exponent < 0x3fff - 32 && 1.0e300L + x > 1.0L) return x;
@@ -1852,7 +1852,7 @@ double APS5_VABI log_nid_postfix(double x) {
         }
         if (hx < 0) {
             _Feraise_nid_postfix(0x01);
-            return (x - x) / 0.0;
+            return GuestCpu::GeneratedNan((x - x) / 0.0, x);
         }
         k -= 54;
         x *= two54;
@@ -1928,7 +1928,7 @@ double APS5_VABI log1p_nid_postfix(double x) {
                 return -std::numeric_limits<double>::infinity();
             }
             _Feraise_nid_postfix(0x01);
-            return (x - x) / (x - x);
+            return GuestCpu::GeneratedNan((x - x) / (x - x), x);
         }
         if (ax < 0x3e200000) {
             if (two54 + x > 0.0 && ax < 0x3c900000) {
@@ -2627,7 +2627,7 @@ static int TrigfRemPio2(float x, double* y) {
         return n;
     }
     if (ix >= 0x7f800000) {
-        *y = x - x;
+        *y = GuestCpu::GeneratedNan(x - x, x);
         return 0;
     }
     const std::int32_t e0 = (ix >> 23) - 150;
@@ -2675,7 +2675,7 @@ float APS5_VABI sinf_nid_postfix(float x) {
     }
     if (ix >= 0x7f800000) {
         if (ix == 0x7f800000) errno = EDOM;
-        return x - x;
+        return GuestCpu::GeneratedNan(x - x, x);
     }
     const int n = TrigfRemPio2(x, &y);
     switch (n & 3) {
@@ -2708,7 +2708,7 @@ float APS5_VABI cosf_nid_postfix(float x) {
     }
     if (ix >= 0x7f800000) {
         if (ix == 0x7f800000) errno = EDOM;
-        return x - x;
+        return GuestCpu::GeneratedNan(x - x, x);
     }
     const int n = TrigfRemPio2(x, &y);
     switch (n & 3) {
@@ -2752,7 +2752,7 @@ float APS5_VABI tanf_nid_postfix(float x) {
     }
     if (ix >= 0x7f800000) {
         if (ix == 0x7f800000) errno = EDOM;
-        return x - x;
+        return GuestCpu::GeneratedNan(x - x, x);
     }
     const int n = TrigfRemPio2(x, &y);
     return TrigfKernelTan(y, 1 - ((n & 1) << 1));
@@ -2854,7 +2854,7 @@ static int RemPio2(double x, double* y) {
         return n;
     }
     if (ix >= 0x7ff00000) {
-        y[0] = y[1] = x - x;
+        y[0] = y[1] = GuestCpu::GeneratedNan(x - x, x);
         return 0;
     }
     const std::uint32_t low = static_cast<std::uint32_t>(std::bit_cast<std::uint64_t>(x));
@@ -3132,7 +3132,7 @@ static constexpr double TrigLongPio4 = 0.78539816339744830962;
 static long double SinlMsun(long double x) {
     const int exponent = ExtendedExponent(x);
     if (exponent == 0) return x;
-    if (exponent == 0x7fff) return (x - x) / (x - x);
+    if (exponent == 0x7fff) return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     const long double magnitude = std::fabs(x);
     if (magnitude < TrigLongPio4) {
         const long double result = KernelSinl(magnitude, 0, 0);
@@ -3149,7 +3149,7 @@ static long double SinlMsun(long double x) {
 static long double CoslMsun(long double x) {
     const int exponent = ExtendedExponent(x);
     if (exponent == 0) return 1.0;
-    if (exponent == 0x7fff) return (x - x) / (x - x);
+    if (exponent == 0x7fff) return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     const long double magnitude = std::fabs(x);
     if (magnitude < TrigLongPio4) return KernelCosl(magnitude, 0);
     long double y[2];
@@ -3163,7 +3163,7 @@ static long double CoslMsun(long double x) {
 static long double TanlMsun(long double x) {
     const int exponent = ExtendedExponent(x);
     if (exponent == 0) return x;
-    if (exponent == 0x7fff) return (x - x) / (x - x);
+    if (exponent == 0x7fff) return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     const long double magnitude = std::fabs(x);
     if (magnitude < TrigLongPio4) {
         const long double result = KernelTanl(magnitude, 0, 0);
@@ -3631,7 +3631,7 @@ double APS5_VABI sin_nid_postfix(double x) {
         if (ix == 0x7ff00000) {
             errno = EDOM;
         }
-        return x - x;
+        return GuestCpu::GeneratedNan(x - x, x);
     }
     double y[2];
     switch (RemPio2(x, y) & 3) {
@@ -3665,7 +3665,7 @@ double APS5_VABI cos_nid_postfix(double x) {
         if (ix == 0x7ff00000) {
             errno = EDOM;
         }
-        return x - x;
+        return GuestCpu::GeneratedNan(x - x, x);
     }
     double y[2];
     switch (RemPio2(x, y) & 3) {
@@ -3698,7 +3698,7 @@ double APS5_VABI tan_nid_postfix(double x) {
         if (ix == 0x7ff00000) {
             errno = EDOM;
         }
-        return x - x;
+        return GuestCpu::GeneratedNan(x - x, x);
     }
     double y[2];
     const int n = RemPio2(x, y);
@@ -3897,7 +3897,7 @@ double APS5_VABI acosh_nid_postfix(double x) {
     const std::uint32_t lx = static_cast<std::uint32_t>(bits);
     if (hx < 0x3ff00000) {
         if (!std::isnan(x) || std::signbit(x)) _Feraise_nid_postfix(0x01);
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (hx >= 0x41b00000) {
         if (hx >= 0x7ff00000) return x + x;
@@ -3918,7 +3918,7 @@ float APS5_VABI acoshf_nid_postfix(float x) {
     if ((bits & 0x80000000u) != 0 || magnitude < 0x3f800000u) {
         _Feraise_nid_postfix(0x01);
         errno = EDOM;
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (magnitude >= 0x7f800000u) return x + x;
     if (magnitude == 0x3f800000u) return 0.0f;
@@ -3952,7 +3952,7 @@ double APS5_VABI atanh_nid_postfix(double x) {
     if ((static_cast<std::uint32_t>(ix) | ((lx | (0u - lx)) >> 31)) > 0x3ff00000u) {
         _Feraise_nid_postfix(0x01);
         errno = EDOM;
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (ix == 0x3ff00000) {
         _Feraise_nid_postfix(0x04);
@@ -3978,7 +3978,7 @@ float APS5_VABI atanhf_nid_postfix(float x) {
     if (magnitude > 0x3f800000u) {
         std::feraiseexcept(FE_INVALID);
         errno = EDOM;
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (magnitude == 0x3f800000u) {
         errno = ERANGE;
@@ -4022,8 +4022,8 @@ void APS5_VABI sincos_nid_postfix(double x, double* sinp, double* cosp) {
         if (ix == 0x7ff00000) {
             errno = EDOM;
         }
-        *sinp = x - x;
-        *cosp = x - x;
+        *sinp = GuestCpu::GeneratedNan(x - x, x);
+        *cosp = GuestCpu::GeneratedNan(x - x, x);
         return;
     }
     double y[2];
@@ -4263,7 +4263,7 @@ float APS5_VABI powf_nid_postfix(float x, float y) {
         }
     }
     if (iy == 0x7f800000) {
-        if (ix == 0x3f800000) return y - y;
+        if (ix == 0x3f800000) return GuestCpu::GeneratedNan(y - y, y);
         else if (ix > 0x3f800000) return hy >= 0 ? y : zero;
         else return hy < 0 ? -y : zero;
     }
@@ -4279,7 +4279,7 @@ float APS5_VABI powf_nid_postfix(float x, float y) {
         if (hx < 0) {
             if (((ix - 0x3f800000) | yisint) == 0) {
                 errno = EDOM;
-                z = (z - z) / (z - z);
+                z = GuestCpu::GeneratedNan((z - z) / (z - z), z);
             }
             else if (yisint == 1) z = -z;
         }
@@ -4288,7 +4288,7 @@ float APS5_VABI powf_nid_postfix(float x, float y) {
     n = static_cast<std::int32_t>((static_cast<std::uint32_t>(hx) >> 31) - 1);
     if ((n | yisint) == 0) {
         errno = EDOM;
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     sn = one;
     if ((n | (yisint - 1)) == 0) sn = -one;
@@ -4467,7 +4467,7 @@ double APS5_VABI pow_nid_postfix(double x, double y) {
     if (ly == 0) {
         if (iy == 0x7ff00000) {
             if (((ix - 0x3ff00000) | static_cast<std::int32_t>(lx)) == 0) {
-                return y - y;
+                return GuestCpu::GeneratedNan(y - y, y);
             }
             if (ix >= 0x3ff00000) {
                 return hy >= 0 ? y : 0.0;
@@ -4491,7 +4491,7 @@ double APS5_VABI pow_nid_postfix(double x, double y) {
         if (hx < 0) {
             if (((ix - 0x3ff00000) | yisint) == 0) {
                 errno = EDOM;
-                z = (z - z) / (z - z);
+                z = GuestCpu::GeneratedNan((z - z) / (z - z), z);
             } else if (yisint == 1) {
                 z = -z;
             }
@@ -4501,7 +4501,7 @@ double APS5_VABI pow_nid_postfix(double x, double y) {
     std::int32_t n = static_cast<std::int32_t>((static_cast<std::uint32_t>(hx) >> 31) - 1);
     if ((n | yisint) == 0) {
         errno = EDOM;
-        return (x - x) / (x - x);
+        return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     double s = 1.0;
     if ((n | (yisint - 1)) == 0) s = -1.0;
@@ -4659,7 +4659,7 @@ static float LogfMsun(float x, bool fused) {
         }
         if (ix < 0) {
             errno = EDOM;
-            return (x - x) / 0.0f;
+            return GuestCpu::GeneratedNan((x - x) / 0.0f, x);
         }
         k -= 25;
         x *= two25;
@@ -4789,7 +4789,7 @@ double APS5_VABI log10_nid_postfix(double x) {
         }
         if (hx < 0) {
             _Feraise_nid_postfix(0x01);
-            return (x - x) / zero;
+            return GuestCpu::GeneratedNan((x - x) / zero, x);
         }
         k -= 54;
         x *= two54;
@@ -4828,7 +4828,7 @@ double APS5_VABI log2_nid_postfix(double x) {
         }
         if (hx < 0) {
             _Feraise_nid_postfix(0x01);
-            return (x - x) / zero;
+            return GuestCpu::GeneratedNan((x - x) / zero, x);
         }
         k -= 54;
         x *= two54;

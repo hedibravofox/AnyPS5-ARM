@@ -68,9 +68,7 @@
 
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/ExtendedPrecisionParts.hpp"
-#if defined(__aarch64__)
 #include "prx/libc/include/GuestCpu.hpp"
-#endif
 
 namespace {
 
@@ -694,8 +692,9 @@ TFloat LanczosLogGamma(TFloat x, TLogarithm logarithm, TCoefficient series, TCoe
     const TFloat half = x + static_cast<TFloat>(0.5);
     TFloat rest;
     if constexpr (sizeof(TFloat) > sizeof(double)) rest = shifted - half * logShifted;
-    else rest = std::fma(-half, logShifted, shifted);
-    return logarithm(sum * root / x) - rest;
+    else rest = GuestCpu::GeneratedNan(std::fma(-half, logShifted, shifted), half, logShifted, shifted);
+    const TFloat logarithmOfSeries = logarithm(sum * root / x);
+    return GuestCpu::GeneratedNan(logarithmOfSeries - rest, logarithmOfSeries, rest);
 }
 
 /* Adapted from FreeBSD release/9.0.0 lib/msun/src/s_fmal.c: https://github.com/freebsd/freebsd-src/blob/release/9.0.0/lib/msun/src/s_fmal.c */
@@ -1016,7 +1015,7 @@ double APS5_VABI scalb_nid_postfix(double x, double exponent) {
     ErrnoGuard guard;
     if (std::isnan(x) || std::isnan(exponent)) return x * exponent;
     if (std::isinf(exponent)) return exponent > 0 ? x * exponent : x / -exponent;
-    if (std::rint(exponent) != exponent) return (exponent - exponent) / (exponent - exponent);
+    if (std::rint(exponent) != exponent) return GuestCpu::GeneratedNan((exponent - exponent) / (exponent - exponent), exponent);
     if (exponent > 65000.0) return std::scalbn(x, 65000);
     if (exponent < -65000.0) return std::scalbn(x, -65000);
     return std::scalbn(x, static_cast<int>(exponent));
@@ -1026,7 +1025,7 @@ float APS5_VABI scalbf_nid_postfix(float x, float exponent) {
     ErrnoGuard guard;
     if (std::isnan(x) || std::isnan(exponent)) return x * exponent;
     if (std::isinf(exponent)) return exponent > 0 ? x * exponent : x / -exponent;
-    if (std::rint(exponent) != exponent) return (exponent - exponent) / (exponent - exponent);
+    if (std::rint(exponent) != exponent) return GuestCpu::GeneratedNan((exponent - exponent) / (exponent - exponent), exponent);
     if (exponent > 65000.0f) return std::scalbn(x, 65000);
     if (exponent < -65000.0f) return std::scalbn(x, -65000);
     return std::scalbn(x, static_cast<int>(exponent));

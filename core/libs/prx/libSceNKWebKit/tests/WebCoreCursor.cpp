@@ -2,6 +2,7 @@
 #include "prx/libSceNKWebKit/libSceNKWebKit.hpp"
 
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -86,10 +87,10 @@ struct FakeImageState {
 
 static FakeImageState* CurrentImageState = nullptr;
 
-static WebCore::FloatSize APS5_VABI FakeSize(const void*, ImageOrientation orientation) {
+static double APS5_VABI FakeSize(const void*, ImageOrientation orientation) {
     CurrentImageState->sizeCalls += 1;
     CurrentImageState->lastOrientation = orientation.orientation;
-    return CurrentImageState->size;
+    return std::bit_cast<double>(CurrentImageState->size);
 }
 
 static OptionalIntPoint APS5_VABI FakeHotSpot(const void*) {

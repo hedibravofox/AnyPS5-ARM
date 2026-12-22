@@ -215,8 +215,17 @@ TFloat Negate(TFloat value) {
 }
 
 template<typename TFloat>
+TFloat Quieted(TFloat value) {
+    using Format = FloatFormat<TFloat>;
+    using Rep = typename Format::Rep;
+    return std::bit_cast<TFloat>(static_cast<Rep>(std::bit_cast<Rep>(value) | (static_cast<Rep>(1) << (Format::SignificandBits - 1))));
+}
+
+template<typename TFloat>
 TFloat GeneratedNan(TFloat result, TFloat a, TFloat b) {
-    return IsNan(result) && !IsNan(a) && !IsNan(b) ? QuietNan<TFloat>() : result;
+    if (IsNan(a)) return Quieted(a);
+    if (IsNan(b)) return Quieted(b);
+    return IsNan(result) ? QuietNan<TFloat>() : result;
 }
 
 #if defined(__x86_64__)

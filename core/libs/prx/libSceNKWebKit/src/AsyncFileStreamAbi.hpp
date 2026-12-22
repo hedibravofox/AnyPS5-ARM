@@ -61,7 +61,7 @@ struct FileStreamOperationCallable;
 struct FileStreamOperationCallableVtable {
     void (APS5_VABI* completeDestructor)(FileStreamOperationCallable* self);
     void (APS5_VABI* deletingDestructor)(FileStreamOperationCallable* self);
-    FileStreamClientFunction (APS5_VABI* call)(FileStreamOperationCallable* self, FileStream* stream);
+    void (APS5_VABI* call)(FileStreamClientFunction* result, FileStreamOperationCallable* self, FileStream* stream);
 };
 
 struct FileStreamOperationCallable {

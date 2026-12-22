@@ -44,6 +44,7 @@
 #include <cerrno>
 #include <csetjmp>
 #include <csignal>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -418,7 +419,29 @@ static bool HostStackLimits(std::uintptr_t* low, std::uintptr_t* high) {
     return *high > *low;
 }
 
-static void SetStackFromHost(PthreadPrivate* thread) {
+static bool TranslatedGuestStack(std::size_t requestedBytes, std::uintptr_t* low, std::size_t* size) {
+#if defined(__aarch64__)
+    using GuestThreadStackFunction = void (*)(std::size_t, std::uintptr_t*, std::size_t*);
+    static const auto query = reinterpret_cast<GuestThreadStackFunction>(dlsym(RTLD_DEFAULT, "aps5_guest_thread_stack"));
+    if (query == nullptr) return false;
+    query(requestedBytes, low, size);
+    return true;
+#else
+    (void)requestedBytes;
+    (void)low;
+    (void)size;
+    return false;
+#endif
+}
+
+static void SetAdoptedStack(PthreadPrivate* thread) {
+    std::uintptr_t guestLow = 0;
+    std::size_t guestSize = 0;
+    if (TranslatedGuestStack(0, &guestLow, &guestSize)) {
+        thread->stackAddress = reinterpret_cast<void*>(guestLow);
+        thread->stackSize = guestSize;
+        return;
+    }
     std::uintptr_t low = 0;
     std::uintptr_t high = 0;
     if (!HostStackLimits(&low, &high)) throw std::runtime_error("Cannot query the host thread stack");
@@ -1208,15 +1231,19 @@ struct NativeThreadArgs {
 };
 
 static void* StartNativeThread(void* opaque) {
+    std::unique_ptr<NativeThreadArgs> args(static_cast<NativeThreadArgs*>(opaque));
+    auto* self = args->guest->self;
+    std::uintptr_t guestLow = 0;
+    std::size_t guestSize = 0;
+    const bool translated = TranslatedGuestStack(self->stackSize, &guestLow, &guestSize);
     std::uint32_t incomingMxcsr = 0;
 #if defined(__aarch64__)
     incomingMxcsr = GuestCpu::Mxcsr();
 #else
     asm volatile("stmxcsr %0" : "=m"(incomingMxcsr));
 #endif
-    std::unique_ptr<NativeThreadArgs> args(static_cast<NativeThreadArgs*>(opaque));
-    auto* self = args->guest->self;
     self->hostMxcsr = incomingMxcsr;
+    std::uintptr_t hostStackEnd = 0;
     try {
         std::uintptr_t low = 0;
         std::uintptr_t high = 0;
@@ -1224,6 +1251,11 @@ static void* StartNativeThread(void* opaque) {
         if (!HostStackLimits(&low, &high) || high - low < reserve + self->stackSize + PS5_PAGE_SIZE - 1)
             throw std::runtime_error("Cannot query guest thread stack");
         self->stackAddress = reinterpret_cast<void*>((high - reserve - self->stackSize) & ~std::uintptr_t{PS5_PAGE_SIZE - 1});
+        hostStackEnd = reinterpret_cast<std::uintptr_t>(self->stackAddress) + self->stackSize;
+        if (translated) {
+            self->stackAddress = reinterpret_cast<void*>(guestLow);
+            self->stackSize = guestSize;
+        }
         self->threadId = std::this_thread::get_id();
 #if defined(__linux__)
         self->hostTid = static_cast<int>(gettid());
@@ -1245,9 +1277,8 @@ static void* StartNativeThread(void* opaque) {
             ReleaseThread(self);
         }
     } guard{self};
-    const auto stackEnd = reinterpret_cast<std::uintptr_t>(self->stackAddress) + self->stackSize;
-    if (const auto frame = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)); frame > stackEnd)
-        static_cast<volatile unsigned char*>(alloca(frame - stackEnd))[0] = 0;
+    if (const auto frame = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)); frame > hostStackEnd)
+        static_cast<volatile unsigned char*>(alloca(frame - hostStackEnd))[0] = 0;
     std::jmp_buf exitJump;
     if (_setjmp(exitJump) == 0) {
         threadExitJump = &exitJump;
@@ -1491,7 +1522,7 @@ Pthread APS5_VABI scePthreadSelf() {
 #ifdef __linux__
         adoptedThread->hostTid = static_cast<int>(gettid());
 #endif
-        SetStackFromHost(adoptedThread.get());
+        SetAdoptedStack(adoptedThread.get());
         CurrentGuestState().current = adoptedThread.get();
     }
     return CurrentGuestState().current;

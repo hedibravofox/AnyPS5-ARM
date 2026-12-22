@@ -3830,7 +3830,10 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         };
     }
     recorder->LeaveRenderPassOpen(passKey, drawTiming, fenced, passAccess, std::move(storeProxies), parallelThis);
-    if (verified != nullptr) recorder->AfterRenderPass([verified, drawVerifier](Recorder& after) { drawVerifier->after(*verified, after); });
+    if (verified != nullptr) {
+        recorder->ClosePass(PassBreak::Verify);
+        drawVerifier->after(*verified, *recorder);
+    }
     timer.phase(PhaseRecord);
     keepRecordedDraw(*recorder, record.resources, record.pipeline, record.framebuffer, inputs, record.targets, record.targetSlices, state.scissor, std::move(scratch), std::move(checkRecords), record.listed, record.completion, outcome, drawUse, record.spaceKeep != nullptr && *record.spaceKeep != nullptr ? record.spaceKeep->get() : nullptr, drawBindings.get());
     timer.phase(PhaseKeep);

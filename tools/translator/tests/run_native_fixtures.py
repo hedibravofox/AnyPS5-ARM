@@ -8,6 +8,7 @@ FIXTURES = HERE.parents[2] / "core/relinker/relinker/tests/macos"
 sys.path.insert(0, str(FIXTURES))
 
 import guesttools
+from nid import nid
 from import_fixture import fixture as import_fixture
 
 
@@ -42,10 +43,24 @@ def host_reference(source, flags, work):
     return executed.returncode, executed.stdout.strip()
 
 
+def host_abi(work, name, *selection):
+    table = work / f"{name}.c"
+    subprocess.run([sys.executable, str(HERE.parent / "host_abi.py"), str(table), *selection], check=True)
+    subprocess.run(["clang", "-arch", "arm64", "-c", str(table), "-o", str(work / f"{name}.o")], check=True)
+    return work / f"{name}.o"
+
+
+def abi_library(directory):
+    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix"]
+    aliases = [flag for name in names for flag in ("-Wl,-alias,_" + name + ",_" + nid(name),)]
+    subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", str(HERE / "abi_library.c"), *aliases, "-install_name", "@rpath/libabi.prx", "-o", str(directory / "libs" / "libabi.prx")], check=True)
+    return ["libabi.prx"]
+
+
 EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"]}
 
 
-def translate_and_run(build, libraries, directory, expected_exit, expected_output, extra=()):
+def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):
     translated = subprocess.run([str(build / "aps5-translator"), str(directory / "eboot.elf"), str(directory / "guest.o")], capture_output=True, text=True)
     if translated.returncode != 0:
         return f"translation failed: {translated.stderr.strip()}"
@@ -53,7 +68,9 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
     (directory / "libs").mkdir()
     for library in ["libc.prx", *extra]:
         shutil.copy2(libraries / library, directory / "libs" / library)
-    subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(build / "libaps5-translator-runtime.a"), *[str(directory / "libs" / library) for library in ["libc.prx", *extra]],
+    built = host(directory) if host else []
+    subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(table), str(build / "libaps5-translator-runtime.a"),
+                    *[str(directory / "libs" / library) for library in ["libc.prx", *extra, *built]],
                     "-Wl,-rpath,@executable_path/libs", "-o", str(directory / "eboot")], check=True)
     executed = subprocess.run([str(directory / "eboot")], capture_output=True, text=True, timeout=60, cwd=directory)
     if executed.returncode != expected_exit or executed.stdout.strip() != expected_output:
@@ -103,6 +120,8 @@ def main():
         cases.append(("jump-table-tail-call", compiled("jump_table_tail_call_smoke.c"), 15, ""))
         cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
         cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
+        cases.append(("hidden-result", compiled("hidden_result_smoke.c"), 0, ""))
+        cases.append(("host-abi", compiled("abi_smoke.c"), 0, "", abi_library))
         cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
         cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
         cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
@@ -112,15 +131,18 @@ def main():
         expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
         if expected is not None:
             cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
+    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc"),
+              abi_library: host_abi(work, "host_abi_fixture", "--sources", str(HERE / "abi_library.c"))}
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)
     print("FAIL state-addresses: " + checked.stderr.strip() if failures else "PASS state-addresses")
-    for name, build_fixture, expected_exit, expected_output in cases:
+    for name, build_fixture, expected_exit, expected_output, *host in cases:
+        host = host[0] if host else None
         directory = work / name
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
         build_fixture(directory)
-        error = translate_and_run(build, libraries, directory, expected_exit, expected_output, EXTRA_LIBRARIES.get(name, ()))
+        error = translate_and_run(build, libraries, directory, expected_exit, expected_output, tables[host], host, EXTRA_LIBRARIES.get(name, ()))
         if error is None and name in PROVEN_SWITCHES:
             error = switch_error(build, directory, name)
         print(f"{'PASS' if error is None else 'FAIL'} {name}" + ("" if error is None else f": {error}"))

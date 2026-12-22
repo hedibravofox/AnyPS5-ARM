@@ -1,5 +1,7 @@
 #include "prx/libSceAvPlayer.native/include/Api.hpp"
 #include "prx/libSceAvPlayer/include/Api.hpp"
+#include "prx/libc/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <array>
 #include <atomic>
 #include <cstdarg>
@@ -22,17 +24,14 @@ static int APS5_VABI CaptureLog(void* user_data, const char* format, VaList* arg
     CapturedLog* log = static_cast<CapturedLog*>(user_data);
     log->userData = user_data;
     ++log->calls;
-    std::va_list copy;
-    va_copy(copy, *reinterpret_cast<std::va_list*>(arguments));
-    std::vsnprintf(log->message, sizeof(log->message), format, copy);
-    va_end(copy);
+    vsnprintf_nid_postfix(log->message, sizeof(log->message), format, arguments);
     return 42;
 }
 
 static int APS5_VABI PrintFormatted(const char* format, ...) {
     std::va_list arguments;
     va_start(arguments, format);
-    const int result = sceAvPlayerVprintf(format, reinterpret_cast<VaList*>(arguments));
+    const int result = sceAvPlayerVprintf(format, LibcDetail::GuestArgumentList(arguments));
     va_end(arguments);
     return result;
 }

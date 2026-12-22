@@ -1,7 +1,9 @@
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("fork_progress", Path(__file__).resolve().parents[1] / "fork_progress.py")
 fork_progress = importlib.util.module_from_spec(SPEC)
@@ -43,6 +45,35 @@ class ForkProgressTests(unittest.TestCase):
         self.assertEqual(states, {"libc": ("direct", []), "libkernel": ("progress", [7]), "libSceAudio": ("original", [])})
         self.assertEqual((area["converted"], area["total"]), (1, 3))
         self.assertIn("libc_.*", area["note"])
+
+    def test_a_job_without_a_target_list_builds_every_library_natively(self):
+        workflow = "jobs:\n  engine-macos:\n    strategy:\n      matrix:\n        include:\n          - name: " + fork_progress.ARM64_JOB + "\n"
+        directory, root = tree({
+            ".github/workflows/anytogether-ci.yml": workflow,
+            "core/libs/prx/libc/CMakeLists.txt": "",
+            "core/libs/prx/libkernel/CMakeLists.txt": "",
+        })
+        with directory:
+            area = fork_progress.native(root, {"libkernel": [7]})
+            tools = fork_progress.tools(root, {"passed": 3, "total": 4, "commit": "abc"})
+        self.assertEqual((area["converted"], area["total"], area["waiting"]), (2, 2, 0))
+        self.assertEqual([row["name"] for row in tools["rows"]], ["Tests on arm64"])
+        self.assertEqual(fork_progress.arm64_targets("env:\n  ARM64_TARGETS: relinker libc\n    name: " + fork_progress.ARM64_JOB, {"libkernel"}), {"relinker", "libc"})
+        self.assertEqual(fork_progress.arm64_targets("", {"libc"}), set())
+
+    def test_the_arm64_test_count_comes_from_the_newest_full_run(self):
+        runs = {"schedule": [{"databaseId": 1, "headSha": "a" * 40, "url": "u1", "createdAt": "2026-12-22T03:41:00Z"}],
+                "workflow_dispatch": [{"databaseId": 2, "headSha": "b" * 40, "url": "u2", "createdAt": "2026-12-22T20:00:00Z"}]}
+
+        def gh(*args):
+            if args[:2] == ("run", "list"):
+                return json.dumps(runs[args[args.index("--event") + 1]])
+            if args[:2] == ("run", "view"):
+                return json.dumps({"jobs": [{"name": fork_progress.ARM64_JOB, "conclusion": "success", "databaseId": 9}]})
+            return "99% tests passed, 1 tests failed out of 100\n"
+
+        with mock.patch.object(fork_progress, "gh", gh):
+            self.assertEqual(fork_progress.arm64_test_run("o/r"), {"passed": 99, "total": 100, "commit": "b" * 11, "url": "u2"})
 
     def test_graphics_counts_vulkan_and_direct_metal_calls_outside_the_layer(self):
         directory, root = tree({
@@ -100,9 +131,10 @@ class ForkProgressTests(unittest.TestCase):
         self.assertIsNone(area["total"])
         self.assertEqual(len(without["rows"]), 2)
 
-    def test_ctest_summary_reads_the_last_summary_line(self):
+    def test_ctest_summary_adds_every_summary_line(self):
         log = "x 90% tests passed, 1 tests failed out of 10\ny 100% tests passed, 0 tests failed out of 22\n"
-        self.assertEqual(fork_progress.ctest_summary(log), {"passed": 22, "total": 22})
+        self.assertEqual(fork_progress.ctest_summary(log), {"passed": 31, "total": 32})
+        self.assertEqual(fork_progress.ctest_summary("100% tests passed out of 411\n"), {"passed": 411, "total": 411})
         self.assertIsNone(fork_progress.ctest_summary("no summary"))
 
     def test_port_labels_read_the_labels_of_open_pull_requests_only(self):

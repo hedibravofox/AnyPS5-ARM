@@ -2,7 +2,7 @@
 
 # Roadmap
 
-Where AnyPS5-ARM is heading on Apple silicon Macs, in order. Today titles run under Rosetta 2 (x86-64 guest and host code) with the PS5 graphics driver on Metal through MoltenVK. Game by game status is in the [game status notebook](games/README.md), the Rosetta port itself in [MACOS_PORT.md](dev/MACOS_PORT.md).
+Where AnyPS5-ARM is heading on Apple silicon Macs, in order. Today titles run under Rosetta 2 (x86-64 guest and host code) with the PS5 graphics driver on Metal through MoltenVK. Game by game status on the native engine is in the [compatibility list](user/COMPATIBILITY.md), the Rosetta port itself in [MACOS_PORT.md](dev/MACOS_PORT.md).
 
 Last updated: 15 October 2026.
 
@@ -38,7 +38,7 @@ The driver code runs translated by Rosetta, like the game. The libraries also bu
 | 🟡 | **Quake II / Quake III** | Quake II in game; Quake III needs its data files. |
 | 🟡 | **Minecraft** (`PPSA17221`) | Menus at 60 FPS, reaches a world. Next: the open file limit that crashes it ~20 s in, then the frame rate in the world (~7-8). |
 | 🔴 | **GTA III – Definitive Edition** (`PPSA03527`) | Retry on current main. |
-| ⏭️ | **More titles** | Each new title gets a page in the [notebook](games/README.md). |
+| ⏭️ | **More titles** | Each new title gets a row in the [compatibility list](user/COMPATIBILITY.md). |
 
 ## 4. The AnyPS5 app and releases ⏭️
 

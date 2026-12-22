@@ -1,4 +1,5 @@
 #include "prx/libSceFios2/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "Runtime.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/General.hpp"
@@ -167,10 +168,9 @@ std::int64_t APS5_VABI sceFiosPrintTimeStamps() {
 }
 
 int APS5_VABI sceFiosPrintf(const char* format, ...) {
-    std::va_list args;
-    va_start(args, format);
-    const int result = Vprintf(format, reinterpret_cast<VaList*>(args));
-    va_end(args);
+    APS5_VA_BEGIN(format);
+    const int result = Vprintf(format, APS5_VA_GUEST());
+    APS5_VA_END();
     return result;
 }
 

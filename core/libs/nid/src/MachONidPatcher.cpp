@@ -553,6 +553,40 @@ std::vector<MachOExport> ReadMachOExports(const std::vector<std::uint8_t>& binar
     return ParseTrie(binary, Read<std::uint32_t>(binary, location->OffsetField), Read<std::uint32_t>(binary, location->SizeField));
 }
 
+bool MachONidPatcher::RemoveSignature(std::vector<std::uint8_t>& binary) const {
+    const auto image = ParseImage(binary);
+    std::optional<std::size_t> signature;
+    std::optional<std::size_t> linkedit;
+    for (const auto offset : image.Commands) {
+        const auto cmd = Read<LoadCommand>(binary, offset).Cmd;
+        if (cmd == kLcCodeSignature) {
+            if (signature) throw std::runtime_error("Mach-O image has more than one code signature");
+            signature = offset;
+        }
+        if (cmd != kLcSegment64) continue;
+        const auto segment = Read<SegmentCommand64>(binary, offset);
+        if (std::strncmp(segment.Name, "__LINKEDIT", sizeof(segment.Name)) == 0) linkedit = offset;
+    }
+    if (!signature) return false;
+    if (!linkedit) throw std::runtime_error("Mach-O image has no __LINKEDIT segment");
+    const auto data = Read<LinkeditDataCommand>(binary, *signature);
+    auto segment = Read<SegmentCommand64>(binary, *linkedit);
+    if (segment.FileOffset > binary.size() || segment.FileSize != binary.size() - segment.FileOffset) throw std::runtime_error("__LINKEDIT does not end the file");
+    if (data.DataOffset < segment.FileOffset || std::size_t{data.DataOffset} + data.DataSize != binary.size()) throw std::runtime_error("the code signature does not end the file");
+    binary.resize(data.DataOffset);
+    segment.FileSize = binary.size() - segment.FileOffset;
+    Write(binary, *linkedit, segment);
+    const auto size = Read<LoadCommand>(binary, *signature).Size;
+    const auto commandsEnd = sizeof(MachHeader64) + image.Header.CommandBytes;
+    std::copy(binary.begin() + static_cast<std::ptrdiff_t>(*signature + size), binary.begin() + static_cast<std::ptrdiff_t>(commandsEnd), binary.begin() + static_cast<std::ptrdiff_t>(*signature));
+    std::fill(binary.begin() + static_cast<std::ptrdiff_t>(commandsEnd - size), binary.begin() + static_cast<std::ptrdiff_t>(commandsEnd), 0);
+    auto header = image.Header;
+    header.CommandCount -= 1;
+    header.CommandBytes -= size;
+    Write(binary, 0, header);
+    return true;
+}
+
 void MachONidPatcher::PatchNids(std::vector<std::uint8_t>& binary, const std::string& libraryName, const std::unordered_set<std::string>& excludedExports, const PatchOptions& options) const {
     const auto image = ParseImage(binary);
     if (options.executable) {

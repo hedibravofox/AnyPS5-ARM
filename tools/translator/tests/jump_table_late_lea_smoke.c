@@ -1,0 +1,48 @@
+void exit(int code);
+int Dispatch(long which, long index);
+__asm__(
+    ".intel_syntax noprefix\n"
+    ".text\n"
+    ".globl Dispatch\n"
+    "Dispatch:\n"
+    "    test rdi, rdi\n"
+    "    jnz DispatchSecond\n"
+    "    lea rcx, [rip + DispatchFirstTable]\n"
+    "    movsxd rdx, dword ptr [rcx + rsi * 4]\n"
+    "    add rdx, rcx\n"
+    "    jmp rdx\n"
+    "DispatchFirstA:\n"
+    "    mov eax, 3\n"
+    "    ret\n"
+    "DispatchFirstB:\n"
+    "    mov eax, 4\n"
+    "    ret\n"
+    "DispatchSecond:\n"
+    "    cmp rsi, 1\n"
+    "    ja DispatchSecondDefault\n"
+    "    lea rdi, [rip + DispatchSecondTable]\n"
+    "    movsxd rax, dword ptr [rdi + rsi * 4]\n"
+    "    add rax, rdi\n"
+    "    jmp rax\n"
+    "    .byte 0xcc, 0xcc, 0xcc, 0xcc, 0xcc\n"
+    "DispatchSecondA:\n"
+    "    mov eax, 11\n"
+    "    ret\n"
+    "DispatchSecondB:\n"
+    "    mov eax, 22\n"
+    "    ret\n"
+    "DispatchSecondDefault:\n"
+    "    mov eax, 99\n"
+    "    ret\n"
+    ".section .rodata\n"
+    ".p2align 2\n"
+    "DispatchFirstTable:\n"
+    "    .long DispatchFirstA - DispatchFirstTable, DispatchFirstB - DispatchFirstTable\n"
+    "DispatchSecondTable:\n"
+    "    .long DispatchSecondA - DispatchSecondTable, DispatchSecondB - DispatchSecondTable\n"
+    ".text\n"
+    ".att_syntax prefix\n");
+void _start(void* block) {
+    (void)block;
+    exit(Dispatch(0, 0) + Dispatch(0, 1) + Dispatch(1, 0) + Dispatch(1, 1));
+}

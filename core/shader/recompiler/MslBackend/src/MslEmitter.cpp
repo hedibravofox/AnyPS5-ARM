@@ -4584,6 +4584,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
     static bool BufferAtomicOpcode(IrOpcode opcode) {
         switch (opcode) {
         case IrOpcode::BufferAtomicCmpSwap32:
+        case IrOpcode::BufferAtomicSwap64:
+        case IrOpcode::BufferAtomicCmpSwap64:
+        case IrOpcode::BufferAtomicIAdd64:
+        case IrOpcode::BufferAtomicISub64:
+        case IrOpcode::BufferAtomicSMin64:
+        case IrOpcode::BufferAtomicUMin64:
+        case IrOpcode::BufferAtomicSMax64:
+        case IrOpcode::BufferAtomicUMax64:
+        case IrOpcode::BufferAtomicAnd64:
+        case IrOpcode::BufferAtomicOr64:
+        case IrOpcode::BufferAtomicXor64:
         case IrOpcode::BufferAtomicSwap32:
         case IrOpcode::BufferAtomicIAdd32:
         case IrOpcode::BufferAtomicISub32:
@@ -4693,6 +4704,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
         case IrOpcode::BufferAtomicCmpSwap32:
+        case IrOpcode::BufferAtomicSwap64:
+        case IrOpcode::BufferAtomicCmpSwap64:
+        case IrOpcode::BufferAtomicIAdd64:
+        case IrOpcode::BufferAtomicISub64:
+        case IrOpcode::BufferAtomicSMin64:
+        case IrOpcode::BufferAtomicUMin64:
+        case IrOpcode::BufferAtomicSMax64:
+        case IrOpcode::BufferAtomicUMax64:
+        case IrOpcode::BufferAtomicAnd64:
+        case IrOpcode::BufferAtomicOr64:
+        case IrOpcode::BufferAtomicXor64:
         case IrOpcode::BufferAtomicSwap32:
         case IrOpcode::BufferAtomicIAdd32:
         case IrOpcode::BufferAtomicISub32:
@@ -5459,6 +5481,96 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
+    std::string Next64(const IrValue& instruction, const std::string& old, const std::string& value) {
+        const auto signedPick = [&](const char* function) { return "as_type<ulong>(" + std::string(function) + "(as_type<long>(" + old + "), as_type<long>(" + value + ")))"; };
+        switch (instruction.Opcode()) {
+        case IrOpcode::BufferAtomicSwap64: return value;
+        case IrOpcode::BufferAtomicCmpSwap64: return "(" + old + " == " + value + " ? as_type<ulong>(" + Arg(instruction, instruction.ArgumentCount() - 3u) + ") : " + old + ")";
+        case IrOpcode::BufferAtomicIAdd64: return "(" + old + " + " + value + ")";
+        case IrOpcode::BufferAtomicISub64: return "(" + old + " - " + value + ")";
+        case IrOpcode::BufferAtomicUMin64: return "min(" + old + ", " + value + ")";
+        case IrOpcode::BufferAtomicUMax64: return "max(" + old + ", " + value + ")";
+        case IrOpcode::BufferAtomicSMin64: return signedPick("min");
+        case IrOpcode::BufferAtomicSMax64: return signedPick("max");
+        case IrOpcode::BufferAtomicAnd64: return "(" + old + " & " + value + ")";
+        case IrOpcode::BufferAtomicOr64: return "(" + old + " | " + value + ")";
+        case IrOpcode::BufferAtomicXor64: return "(" + old + " ^ " + value + ")";
+        default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
+        }
+    }
+
+    void BufferAtomic64(const IrValue& instruction) {
+        const auto& memory = Memory(instruction);
+        CheckBuffer(instruction, memory);
+        if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityInt64Atomics)) != target.supportedCapabilities.end()) throw MslNotYet("64-bit buffer atomics on a target with 64-bit atomics");
+        if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: a 64-bit buffer atomic without a fault buffer");
+        const auto requirements = AnalyzeProgramRequirements(program);
+        const bool split = !requirements.bufferInt64AtomicsExact;
+        if (split && !IsSplittableBufferAtomic64(&instruction)) throw std::runtime_error("MSL emitter: a 64-bit buffer atomic that cannot be split in a program without exact 64-bit atomics");
+        const IrValue& handle = *instruction.Argument(0)->Resolve();
+        const auto name = Name(instruction);
+        const auto prefix = name + "_";
+        const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
+        const auto baseHigh = GcnGuestShaders() ? "(" + Arg(handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(handle, 1);
+        const auto faultState = dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
+        if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = uint2(0u);");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        Line(BufferSetup(instruction, memory, prefix));
+        Line("const uint2 " + prefix + "a = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset) + ", " + Arg(instruction, 3) + ", 8u);");
+        Line("if (" + prefix + "a.y != 0u) {");
+        ++indent;
+        Line("const uint " + prefix + "byte = " + prefix + "a.x + " + prefix + "b.byteOffset;");
+        Line("const uint " + prefix + "i = " + prefix + "byte >> 2u;");
+        Line("const ulong " + prefix + "g = (ulong(" + Arg(handle, 0) + ") | (ulong(extract_bits(" + baseHigh + ", 0u, 16u)) << 32u)) + ulong(" + prefix + "a.x);");
+        Line("if ((" + prefix + "byte & 7u) != 0u) {");
+        Line("    aps5_bda_fault(" + faultState + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + prefix + "g, 8u, " + Pc(instruction) + ");");
+        Line("    aps5_stop = true;");
+        Line("} else if (" + prefix + "i + 1u < " + prefix + "b.length) {");
+        ++indent;
+        Line("device atomic_uint* const " + prefix + "lo = reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i);");
+        Line("device atomic_uint* const " + prefix + "hi = reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i + 1u);");
+        const auto fence = std::string("atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);";
+        if (split) {
+            const char* function = instruction.Opcode() == IrOpcode::BufferAtomicOr64 ? "atomic_fetch_or_explicit" : instruction.Opcode() == IrOpcode::BufferAtomicAnd64 ? "atomic_fetch_and_explicit" : "atomic_fetch_xor_explicit";
+            Line(std::string(function) + "(" + prefix + "lo, " + value + ".x, memory_order_relaxed);");
+            Line(std::string(function) + "(" + prefix + "hi, " + value + ".y, memory_order_relaxed);");
+            if (!AtomicBarrierDisabled()) Line(fence);
+        } else {
+            for (std::uint32_t word = 0; word < PipelineSpecialization::AtomicLockTableWords; ++word) dispatchSpecs.emplace(PipelineSpecialization::AtomicLockTableBase + word, 0u);
+            Line("const ulong " + prefix + "q = " + prefix + "g >> 3u;");
+            Line("uint " + prefix + "h = (uint(" + prefix + "q) * 0x9e3779b1u) ^ (uint(" + prefix + "q >> 32u) * 0x85ebca77u);");
+            Line(prefix + "h ^= " + prefix + "h >> 16u;");
+            Line("device atomic_uint* const " + prefix + "lock = reinterpret_cast<device atomic_uint*>((ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase) + ") | (ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase + 1u) + ") << 32u)) + (ulong(" + prefix + "h & " + Hex(RuntimeAbi::AtomicLockCount - 1u) + ") << 2u));");
+            Line("const ulong " + prefix + "v = as_type<ulong>(" + value + ");");
+            Line("bool " + prefix + "done = false;");
+            Line("while (!" + prefix + "done) {");
+            Line("    if (simd_is_first()) {");
+            Line("        uint " + prefix + "free = 0u;");
+            Line("        if (atomic_compare_exchange_weak_explicit(" + prefix + "lock, &" + prefix + "free, 1u, memory_order_relaxed, memory_order_relaxed)) {");
+            Line("            atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);");
+            Line("            const ulong " + prefix + "o = as_type<ulong>(uint2(atomic_load_explicit(" + prefix + "lo, memory_order_relaxed), atomic_load_explicit(" + prefix + "hi, memory_order_relaxed)));");
+            Line("            const uint2 " + prefix + "n = as_type<uint2>(" + Next64(instruction, prefix + "o", prefix + "v") + ");");
+            Line("            atomic_store_explicit(" + prefix + "lo, " + prefix + "n.x, memory_order_relaxed);");
+            Line("            atomic_store_explicit(" + prefix + "hi, " + prefix + "n.y, memory_order_relaxed);");
+            Line("            atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);");
+            Line("            atomic_exchange_explicit(" + prefix + "lock, 0u, memory_order_relaxed);");
+            if (instruction.Type() != IrType::Void) Line("            " + name + " = as_type<uint2>(" + prefix + "o);");
+            Line("            " + prefix + "done = true;");
+            Line("        }");
+            Line("    }");
+            Line("}");
+        }
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        StopCheckpoint();
+        --indent;
+        Line("}");
+        FoldStop(instruction);
+    }
+
     void BufferAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
         if (memory.gpuDescriptor) return GpuBufferAtomic(instruction, memory);
@@ -5831,6 +5943,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicFMin32:
         case IrOpcode::BufferAtomicFMax32:
         case IrOpcode::BufferAtomicCmpSwap32: return BufferAtomic(instruction);
+        case IrOpcode::BufferAtomicSwap64:
+        case IrOpcode::BufferAtomicCmpSwap64:
+        case IrOpcode::BufferAtomicIAdd64:
+        case IrOpcode::BufferAtomicISub64:
+        case IrOpcode::BufferAtomicSMin64:
+        case IrOpcode::BufferAtomicUMin64:
+        case IrOpcode::BufferAtomicSMax64:
+        case IrOpcode::BufferAtomicUMax64:
+        case IrOpcode::BufferAtomicAnd64:
+        case IrOpcode::BufferAtomicOr64:
+        case IrOpcode::BufferAtomicXor64: return BufferAtomic64(instruction);
         case IrOpcode::StoreBufferU32x2: return BufferStore(instruction, 2u);
         case IrOpcode::StoreBufferU32x3: return BufferStore(instruction, 3u);
         case IrOpcode::StoreBufferU32x4: return BufferStore(instruction, 4u);

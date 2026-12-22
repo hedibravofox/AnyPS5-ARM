@@ -81,6 +81,31 @@ __attribute__((weak)) extern const std::uint64_t aps5_guest_module_count = 0;
 
 void aps5_host_bridge(GuestState* state, std::uint64_t target);
 void aps5_host_bridge_stack(GuestState* state, std::uint64_t target, const void* stack, std::uint64_t bytes);
+void aps5_host_bridge_result(GuestState* state, std::uint64_t target);
+
+struct Aps5HostFrame {
+    std::uint64_t x[9];
+    std::uint64_t padding;
+    std::uint8_t v[8][16];
+    std::uint64_t stackBytes;
+    std::uint64_t guestResult;
+    std::uint8_t stack[512];
+    std::uint8_t scratch[1024];
+};
+
+struct Aps5AbiExport {
+    const char* nid;
+    void (*marshal)(const GuestState* state, Aps5HostFrame* frame);
+    void (*result)(GuestState* state, const Aps5HostFrame* frame);
+};
+
+struct Aps5VariadicExport {
+    const char* nid;
+    unsigned fixedGp;
+    unsigned fixedFp;
+};
+
+void aps5_host_call_frame(Aps5HostFrame* frame, std::uint64_t target);
 void aps5_enter();
 void aps5_set_mxcsr(std::uint32_t mxcsr);
 }
@@ -95,6 +120,17 @@ thread_local GuestState* threadState = nullptr;
 thread_local GuestState* ownState = nullptr;
 // The state of the guest call into the host that is running on this thread, for variadic exports.
 thread_local GuestState* bridgedState = nullptr;
+thread_local std::uint64_t hostCallBoundary = 0;
+
+constexpr std::uint64_t VariadicCallMark = 0x4150533556415247ull;
+
+struct VariadicCall {
+    const GuestState* state;
+    unsigned fixedGp;
+    unsigned fixedFp;
+};
+
+thread_local const VariadicCall* variadicCall = nullptr;
 
 struct sigaction previousBus {}, previousSegv {};
 // APS5_NATIVE_TRACE: report each redirected host call into guest code.
@@ -564,16 +600,37 @@ constexpr WideExport WideExports[] = {
 #include "WideExports.inc"
 };
 
-const WideExport* WideLayout(std::uint64_t target) {
+static_assert(offsetof(Aps5HostFrame, v) == 80 && offsetof(Aps5HostFrame, stackBytes) == 208 && offsetof(Aps5HostFrame, stack) == 224);
+
+struct HostLayout {
+    const WideExport* wide = nullptr;
+    bool hiddenResult = false;
+    const Aps5AbiExport* plan = nullptr;
+    const Aps5VariadicExport* variadic = nullptr;
+};
+
+const HostLayout* FindHostLayout(std::uint64_t target) {
     static const auto layouts = [] {
-        auto* map = new std::unordered_map<std::uint64_t, const WideExport*>();
+        auto* map = new std::unordered_map<std::uint64_t, HostLayout>();
         for (const auto& row : WideExports) {
-            if (void* address = dlsym(RTLD_DEFAULT, row.nid)) (*map)[reinterpret_cast<std::uint64_t>(address)] = &row;
+            if (void* address = dlsym(RTLD_DEFAULT, row.nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].wide = &row;
+        }
+        const auto* table = static_cast<const char* const*>(dlsym(RTLD_MAIN_ONLY, "aps5_hidden_result_exports"));
+        for (const char* const* nid = table; nid != nullptr && *nid != nullptr; ++nid) {
+            if (void* address = dlsym(RTLD_DEFAULT, *nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].hiddenResult = true;
+        }
+        const auto* plans = static_cast<const Aps5AbiExport*>(dlsym(RTLD_MAIN_ONLY, "aps5_abi_exports"));
+        for (const auto* plan = plans; plan != nullptr && plan->nid != nullptr; ++plan) {
+            if (void* address = dlsym(RTLD_DEFAULT, plan->nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].plan = plan;
+        }
+        const auto* variadic = static_cast<const Aps5VariadicExport*>(dlsym(RTLD_MAIN_ONLY, "aps5_variadic_exports"));
+        for (const auto* row = variadic; row != nullptr && row->nid != nullptr; ++row) {
+            if (void* address = dlsym(RTLD_DEFAULT, row->nid)) (*map)[reinterpret_cast<std::uint64_t>(address)].variadic = row;
         }
         return map;
     }();
     const auto found = layouts->find(target);
-    return found == layouts->end() ? nullptr : found->second;
+    return found == layouts->end() ? nullptr : &found->second;
 }
 
 void BridgeWide(GuestState* state, std::uint64_t target, const WideExport& layout) {
@@ -588,6 +645,17 @@ void BridgeWide(GuestState* state, std::uint64_t target, const WideExport& layou
         offset += size;
     }
     aps5_host_bridge_stack(state, target, packed, (offset + 15) & ~std::uint64_t(15));
+}
+
+void BridgeVariadic(GuestState* state, std::uint64_t target, const Aps5VariadicExport& layout) {
+    const VariadicCall call {state, layout.fixedGp, layout.fixedFp};
+    struct Restore {
+        const VariadicCall* outer;
+        ~Restore() { variadicCall = outer; }
+    } restore {variadicCall};
+    variadicCall = &call;
+    alignas(16) const std::uint64_t marked[2] = {VariadicCallMark, reinterpret_cast<std::uint64_t>(&call)};
+    aps5_host_bridge_stack(state, target, marked, sizeof(marked));
 }
 
 void* aps5_host_callable(const void* pointer) {
@@ -649,11 +717,26 @@ void aps5_call(GuestState* state, std::uint64_t target) {
     }
     struct Bridged {
         GuestState* outer;
-        ~Bridged() { bridgedState = outer; }
-    } bridged {bridgedState};
+        std::uint64_t outerBoundary;
+        ~Bridged() {
+            bridgedState = outer;
+            hostCallBoundary = outerBoundary;
+        }
+    } bridged {bridgedState, hostCallBoundary};
     bridgedState = state;
-    if (const auto* layout = WideLayout(target)) BridgeWide(state, target, *layout);
-    else aps5_host_bridge(state, target);
+    hostCallBoundary = reinterpret_cast<std::uint64_t>(__builtin_frame_address(0));
+    const auto* layout = FindHostLayout(target);
+    if (layout == nullptr) aps5_host_bridge(state, target);
+    else if (layout->variadic != nullptr) BridgeVariadic(state, target, *layout->variadic);
+    else if (layout->plan != nullptr) {
+        Aps5HostFrame frame {};
+        layout->plan->marshal(state, &frame);
+        aps5_host_call_frame(&frame, target);
+        layout->plan->result(state, &frame);
+    }
+    else if (layout->hiddenResult && layout->wide != nullptr) Fail("hidden result with stack arguments past the eighth for", target);
+    else if (layout->hiddenResult) aps5_host_bridge_result(state, target);
+    else BridgeWide(state, target, *layout->wide);
     if (callLog != nullptr) LogCall(state, target, callReturn, callArguments);
     state->gpr[Rsp] += 8;
 }
@@ -693,6 +776,10 @@ struct GuestUnwind {
 };
 
 constexpr unsigned DwarfRegisters[16] = {Rax, Rdx, Rcx, Rbx, Rsi, Rdi, Rbp, Rsp, R8, R9, R10, R11, R12, R13, R14, R15};
+
+std::uint64_t aps5_host_call_boundary() {
+    return hostCallBoundary;
+}
 
 bool aps5_guest_unwind_capture(std::uint64_t* registers) {
     const auto* state = bridgedState;
@@ -780,9 +867,9 @@ void aps5_guest_fiber_destroy(void* handle) {
 // For the host libraries' variadic exports: a System V va_list over the arguments of the guest call
 // running on this thread, after fixedGp integer and fixedFp vector named arguments. saveArea is 176
 // bytes the caller keeps alive while it reads the list.
-int aps5_guest_va_start(GuestVaList* list, void* saveArea, unsigned fixedGp, unsigned fixedFp) {
-    const auto* state = bridgedState;
-    if (state == nullptr) return -1;
+namespace {
+
+void FillGuestVaList(const GuestState* state, GuestVaList* list, void* saveArea, unsigned fixedGp, unsigned fixedFp) {
     static constexpr unsigned arguments[] = {Rdi, Rsi, Rdx, Rcx, R8, R9};
     auto* area = static_cast<std::uint8_t*>(saveArea);
     for (unsigned i = 0; i < 6; ++i) std::memcpy(area + i * 8, &state->gpr[arguments[i]], 8);
@@ -791,6 +878,24 @@ int aps5_guest_va_start(GuestVaList* list, void* saveArea, unsigned fixedGp, uns
     list->fpOffset = 48 + fixedFp * 16;
     list->overflowArea = reinterpret_cast<void*>(state->gpr[Rsp] + 8);
     list->registerSaveArea = area;
+}
+
+}
+
+int aps5_guest_va_start(GuestVaList* list, void* saveArea, unsigned fixedGp, unsigned fixedFp) {
+    const auto* state = bridgedState;
+    if (state == nullptr) return -1;
+    FillGuestVaList(state, list, saveArea, fixedGp, fixedFp);
+    return 0;
+}
+
+int aps5_guest_va_list(const void* hostArguments, GuestVaList* list, void* saveArea) {
+    const auto* call = variadicCall;
+    if (call == nullptr || hostArguments == nullptr) return -1;
+    std::uint64_t marked[2];
+    std::memcpy(marked, hostArguments, sizeof(marked));
+    if (marked[0] != VariadicCallMark || marked[1] != reinterpret_cast<std::uint64_t>(call)) return -1;
+    FillGuestVaList(call->state, list, saveArea, call->fixedGp, call->fixedFp);
     return 0;
 }
 

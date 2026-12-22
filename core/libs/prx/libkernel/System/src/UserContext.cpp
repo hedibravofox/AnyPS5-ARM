@@ -110,7 +110,12 @@ struct Coroutine {
     void* hostSp = nullptr;
     void* guestState = nullptr;
     pthread_t thread {};
+    bool finished = false;
     GuestContext pending {};
+
+    bool Contains(std::uintptr_t rsp) const { return !finished && rsp > low && rsp <= high; }
+    bool Within(std::uintptr_t begin, std::uintptr_t end) const { return !finished && high > begin && high <= end && (low >= begin || low == 0); }
+    bool Overlaps(std::uintptr_t begin, std::uintptr_t end) const { return !finished && (low == 0 ? Within(begin, end) : low < end && begin < high); }
 };
 
 std::mutex coroutinesLock;
@@ -121,21 +126,44 @@ thread_local Coroutine* currentCoroutine = nullptr;
 Coroutine* Current() {
     if (currentCoroutine == nullptr) {
         rootCoroutine.thread = pthread_self();
+        using ThreadStack = void (*)(std::size_t, std::uintptr_t*, std::size_t*);
+        static const auto threadStack = reinterpret_cast<ThreadStack>(dlsym(RTLD_DEFAULT, "aps5_guest_thread_stack"));
+        if (threadStack != nullptr) {
+            std::size_t bytes = 0;
+            threadStack(0, &rootCoroutine.low, &bytes);
+            rootCoroutine.high = rootCoroutine.low + bytes;
+        }
         currentCoroutine = &rootCoroutine;
     }
     return currentCoroutine;
 }
 
+Coroutine* Innermost(std::uintptr_t rsp) {
+    Current();
+    Coroutine* found = rootCoroutine.Contains(rsp) ? &rootCoroutine : nullptr;
+    for (auto* coroutine : coroutines) {
+        if (pthread_equal(coroutine->thread, pthread_self()) && coroutine->Contains(rsp) && (found == nullptr || coroutine->high < found->high)) found = coroutine;
+    }
+    return found;
+}
+
+void FinishWithin(std::uintptr_t low, std::uintptr_t high, const Coroutine* kept) {
+    for (auto* coroutine : coroutines) {
+        if (coroutine != kept && pthread_equal(coroutine->thread, pthread_self()) && coroutine->Within(low, high)) coroutine->finished = true;
+    }
+}
+
 Coroutine* Owner(std::uintptr_t rsp) {
     std::lock_guard<std::mutex> guard(coroutinesLock);
-    for (auto* coroutine : coroutines) {
-        if (rsp > coroutine->low && rsp <= coroutine->high) {
-            if (!pthread_equal(coroutine->thread, pthread_self())) NotImplemented_nid_no_patch("setcontext: a context on a stack that another thread's context started");
-            return coroutine;
+    auto* owner = Innermost(rsp);
+    if (owner == nullptr) {
+        for (const auto* coroutine : coroutines) {
+            if (coroutine->low != 0 && coroutine->Contains(rsp)) NotImplemented_nid_no_patch("setcontext: a context on a stack that another thread's context started");
         }
+        return &rootCoroutine;
     }
-    Current();
-    return &rootCoroutine;
+    if (owner->low != 0) FinishWithin(owner->low, rsp, owner);
+    return owner;
 }
 
 }
@@ -204,20 +232,27 @@ void* InitialFrame(Coroutine* coroutine) {
 }
 
 Coroutine* StartCoroutine(const GuestContext& target, const UserUcontext& context) {
-    const auto low = reinterpret_cast<std::uintptr_t>(context.stackPointer);
-    if (low == 0 || context.stackSize == 0) NotImplemented_nid_no_patch("setcontext: a context that starts a function and has no uc_stack");
-    const auto high = low + context.stackSize;
     const auto rsp = target.gpr[Rsp];
-    if (rsp <= low || rsp > high) NotImplemented_nid_no_patch("setcontext: a context that starts a function with its rsp outside its uc_stack");
+    auto low = reinterpret_cast<std::uintptr_t>(context.stackPointer);
+    auto high = low + context.stackSize;
     std::lock_guard<std::mutex> guard(coroutinesLock);
-    Coroutine* coroutine = nullptr;
-    for (auto* existing : coroutines) {
-        if (existing->low < high && low < existing->high) {
+    if (low == 0 || context.stackSize == 0) {
+        const auto* enclosing = Innermost(rsp);
+        low = enclosing != nullptr ? enclosing->low : 0;
+        high = rsp;
+        FinishWithin(low != 0 ? low : rsp - 1, high, nullptr);
+    } else {
+        if (rsp <= low || rsp > high) NotImplemented_nid_no_patch("setcontext: a context that starts a function with its rsp outside its uc_stack");
+        for (auto* existing : coroutines) {
+            if (!existing->Overlaps(low, high)) continue;
             if (existing == currentCoroutine) NotImplemented_nid_no_patch("setcontext: starting a context on the stack the caller runs on");
             if (!pthread_equal(existing->thread, pthread_self())) NotImplemented_nid_no_patch("setcontext: starting a context on a stack that another thread's context started");
-            coroutine = existing;
-            break;
+            existing->finished = true;
         }
+    }
+    Coroutine* coroutine = nullptr;
+    for (auto* existing : coroutines) {
+        if (existing->finished && existing != currentCoroutine && pthread_equal(existing->thread, pthread_self())) coroutine = existing;
     }
     if (coroutine == nullptr) {
         coroutine = new Coroutine();
@@ -226,6 +261,7 @@ Coroutine* StartCoroutine(const GuestContext& target, const UserUcontext& contex
         coroutine->hostStack = stack;
         coroutines.push_back(coroutine);
     }
+    coroutine->finished = false;
     coroutine->low = low;
     coroutine->high = high;
     coroutine->thread = pthread_self();

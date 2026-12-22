@@ -4,6 +4,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
+#include <string_view>
 #endif
 
 namespace AgcDriver::Graphics {
@@ -12,6 +14,7 @@ template<typename TFunction>
 TFunction NativeFunction(const Context& context, const char* name) {
 #ifdef __APPLE__
     static_cast<void>(context);
+    if (std::string_view(name) == "vkFreeMemory") return reinterpret_cast<TFunction>(DeferringNativeFreeMemory());
     return reinterpret_cast<TFunction>(Metal::NativeDeviceFunction(name));
 #else
     return context.Function<TFunction>(name);

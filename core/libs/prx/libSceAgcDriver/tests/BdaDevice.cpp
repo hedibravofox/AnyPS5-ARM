@@ -7,6 +7,12 @@
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
+#include <unistd.h>
+#include <chrono>
 #include "execution/FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #include <algorithm>
@@ -227,13 +233,147 @@ extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
 }
 #endif
 
+#ifdef __APPLE__
+void RunMetalDeferredFreeTests(const AgcDriver::Graphics::Context& context) {
+    using namespace AgcDriver::Graphics;
+    const auto allocate = [&](VkBuffer& buffer, VkDeviceMemory& memory) {
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = 4096;
+        allocation.memoryTypeIndex = 0;
+        Require(AllocateBuffer(context, allocation, 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "deferred free test", &buffer, &memory, nullptr) == VK_SUCCESS, "a Metal buffer for the deferred free test was not made");
+    };
+    Require(DeferDestructionToIdle(context.device, context.deviceProc) != nullptr, "deferred destruction was not set up for the Metal device");
+    Require(DeferredObjects(context.device) == 0, "a new deferred destruction registry held objects");
+    const auto check = [](VkResult result, const char* what) { Require(result == VK_SUCCESS, std::string("deferred free test: ") + what + " failed with Vulkan result " + std::to_string(result)); };
+    VkSemaphoreTypeCreateInfo timelineType{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    timelineType.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    semaphoreInfo.pNext = &timelineType;
+    VkSemaphore gate = VK_NULL_HANDLE;
+    check(context.Function<PFN_vkCreateSemaphore>("vkCreateSemaphore")(context.device, &semaphoreInfo, nullptr, &gate), "vkCreateSemaphore");
+    VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence = VK_NULL_HANDLE;
+    check(context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &fenceInfo, nullptr, &fence), "vkCreateFence");
+    VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    commandInfo.commandPool = context.pool;
+    commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandInfo.commandBufferCount = 1;
+    VkCommandBuffer commands = VK_NULL_HANDLE;
+    check(context.Function<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(context.device, &commandInfo, &commands), "vkAllocateCommandBuffers");
+
+    VkBuffer device = VK_NULL_HANDLE;
+    VkDeviceMemory deviceMemory = VK_NULL_HANDLE;
+    allocate(device, deviceMemory);
+    const auto page = static_cast<std::size_t>(getpagesize());
+    std::vector<std::byte> host(page * 2);
+    auto* hostPage = reinterpret_cast<std::byte*>((reinterpret_cast<std::uintptr_t>(host.data()) + page - 1) & ~(static_cast<std::uintptr_t>(page) - 1));
+    std::uint32_t hostType = context.memory.memoryTypeCount;
+    for (std::uint32_t type = 0; type < context.memory.memoryTypeCount; ++type) {
+        if ((context.memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
+            hostType = type;
+            break;
+        }
+    }
+    Require(hostType < context.memory.memoryTypeCount, "the Metal device has no host-visible memory type");
+    AgcDriver::Metal::MadeBuffer import;
+    check(AgcDriver::Metal::ImportHostBuffer(context.device, hostPage, page, VK_BUFFER_USAGE_TRANSFER_DST_BIT, hostType, import), "Metal::ImportHostBuffer");
+    MemoryAccounting::Record(context.device, import.memory, VkMemoryAllocateInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, page, hostType}, context.memory, "deferred free test import");
+
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check(context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands, &begin), "vkBeginCommandBuffer");
+    FillBuffer(context, commands, device, 0, 4096, 0x5a5a5a5au);
+    FillBuffer(context, commands, import.buffer, 0, page, 0xc3c3c3c3u);
+    check(context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
+    const std::uint64_t gateValue = 1;
+    VkTimelineSemaphoreSubmitInfo timeline{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    timeline.waitSemaphoreValueCount = 1;
+    timeline.pWaitSemaphoreValues = &gateValue;
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.pNext = &timeline;
+    submit.waitSemaphoreCount = 1;
+    submit.pWaitSemaphores = &gate;
+    submit.pWaitDstStageMask = &waitStage;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &commands;
+    const auto tracked = TrackSubmissionsForDeferredDestruction();
+    struct GateOpen {
+        const AgcDriver::Graphics::Context& context;
+        VkSemaphore gate;
+        std::uint64_t value;
+        VkFence fence;
+        bool open = false;
+        void Open() {
+            if (open) return;
+            open = true;
+            VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+            signal.semaphore = gate;
+            signal.value = value;
+            Require(context.Function<PFN_vkSignalSemaphore>("vkSignalSemaphore")(context.device, &signal) == VK_SUCCESS, "deferred free test: vkSignalSemaphore failed");
+            Require(context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &fence, VK_TRUE, 10'000'000'000ull) == VK_SUCCESS, "deferred free test: the gated command buffer did not finish");
+        }
+        ~GateOpen() {
+            try {
+                Open();
+            } catch (...) {
+            }
+        }
+    } gateOpen{context, gate, gateValue, fence};
+    check(reinterpret_cast<PFN_vkQueueSubmit>(tracked(context.device, "vkQueueSubmit"))(context.queue, 1, &submit, fence), "vkQueueSubmit");
+
+    ReleaseBuffer(context.device, nullptr, device);
+    ReleaseMemory(context, deviceMemory);
+    ReleaseBuffer(context.device, nullptr, import.buffer);
+    ReleaseMemory(context.device, nullptr, import.memory);
+    Require(DeferredObjects(context.device) == 4, "a Metal buffer, its memory or a host import freed while a command buffer using it was in flight was not deferred");
+    const auto fenceStatus = context.Function<PFN_vkGetFenceStatus>("vkGetFenceStatus");
+    Require(fenceStatus(context.device, fence) == VK_NOT_READY, "the gated command buffer finished before its semaphore was signaled");
+    DestroyDeferredAtIdle(context);
+    Require(DeferredObjects(context.device) == 4, "objects used by a command buffer in flight were destroyed before it completed");
+
+    gateOpen.Open();
+    DestroyDeferredAtIdle(context);
+    Require(DeferredObjects(context.device) == 0, "objects freed while a command buffer was in flight were not destroyed after it completed");
+    for (std::size_t index = 0; index < page; ++index) Require(hostPage[index] == std::byte{0xc3}, "the in-flight fill into a released host import did not land");
+
+    VkBuffer first = VK_NULL_HANDLE;
+    VkDeviceMemory firstMemory = VK_NULL_HANDLE;
+    allocate(first, firstMemory);
+    ReleaseBuffer(context.device, nullptr, first);
+    ReleaseMemory(context, firstMemory);
+    Require(DeferredObjects(context.device) == 2, "a Metal buffer or its memory released through the engine helpers was destroyed before the queue was idle");
+    VkBuffer second = VK_NULL_HANDLE;
+    VkDeviceMemory secondMemory = VK_NULL_HANDLE;
+    allocate(second, secondMemory);
+    DestroyBuffer(context, second);
+    MemoryAccounting::Free(context, secondMemory);
+    Require(DeferredObjects(context.device) == 4, "a Metal buffer or memory freed through the context was destroyed before the queue was idle");
+    VkBuffer third = VK_NULL_HANDLE;
+    VkDeviceMemory thirdMemory = VK_NULL_HANDLE;
+    allocate(third, thirdMemory);
+    ReleaseBuffer(context.device, nullptr, third);
+    NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory")(context.device, thirdMemory, nullptr);
+    Require(DeferredObjects(context.device) == 6, "Metal memory freed through the native vkFreeMemory was destroyed before the queue was idle");
+    DestroyDeferredAtIdle(context, std::chrono::steady_clock::now() + std::chrono::hours(1));
+    Require(DeferredObjects(context.device) == 0, "deferred Metal buffers and memory were not destroyed once the queue was idle");
+
+    reinterpret_cast<PFN_vkDestroyFence>(tracked(context.device, "vkDestroyFence"))(context.device, fence, nullptr);
+    context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 1, &commands);
+    context.Function<PFN_vkDestroySemaphore>("vkDestroySemaphore")(context.device, gate, nullptr);
+    DestroyDeferredObjects(context.device);
+    std::cout << "Metal deferred frees passed\n";
+}
+#endif
+
 int main(int argc, char** argv) {
     try {
         deviceSelectionTests();
         if (argc == 2 && std::string_view(argv[1]) == "--device-selection-cpu") return 0;
         RunBdaContractTests();
         const bool importFailures = argc == 2 && std::strcmp(argv[1], "--host-import-failures") == 0;
-        if (argc == 2 && !importFailures) {
+        const bool deferredFrees = argc == 2 && std::strcmp(argv[1], "--metal-deferred-frees") == 0;
+        if (argc == 2 && !importFailures && !deferredFrees) {
             const auto shader = MakeBdaTestShader(0x7fff12340000ULL, 32);
             std::ofstream file(argv[1], std::ios::binary);
             file.write(reinterpret_cast<const char*>(shader.data()), static_cast<std::streamsize>(shader.size() * sizeof(std::uint32_t)));
@@ -247,6 +387,15 @@ int main(int argc, char** argv) {
             if (!canSkipVulkanFailure(std::getenv("ANYPS5_GPU"), std::getenv("ANYPS5_REQUIRE_VULKAN"))) throw;
             std::cout << "skipped, no usable Vulkan device: " << error.what() << '\n';
             return 77;
+        }
+        if (deferredFrees) {
+#ifdef __APPLE__
+            RunMetalDeferredFreeTests(device->GetContext());
+            return 0;
+#else
+            std::cout << "skipped, the Metal deferred free test runs on macOS\n";
+            return 77;
+#endif
         }
         if (importFailures) {
             if (device->GetContext().hostImportAlignment == 0) {

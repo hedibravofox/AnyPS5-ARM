@@ -2,6 +2,7 @@
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_GRAPHICS_INCLUDE_BUFFERHANDLES_HPP
 
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
@@ -11,6 +12,7 @@ namespace AgcDriver::Graphics {
 
 inline void DestroyBuffer(const Context& context, VkBuffer buffer) {
 #ifdef __APPLE__
+    if (DeferBufferDestruction(context.device, buffer)) return;
     Metal::DestroyBuffer(context.device, buffer);
 #else
     context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")(context.device, buffer, nullptr);
@@ -20,6 +22,7 @@ inline void DestroyBuffer(const Context& context, VkBuffer buffer) {
 inline void ReleaseBuffer(VkDevice device, PFN_vkDestroyBuffer destroyBuffer, VkBuffer buffer) {
 #ifdef __APPLE__
     static_cast<void>(destroyBuffer);
+    if (DeferBufferDestruction(device, buffer)) return;
     Metal::DestroyBuffer(device, buffer);
 #else
     destroyBuffer(device, buffer, nullptr);
@@ -29,6 +32,7 @@ inline void ReleaseBuffer(VkDevice device, PFN_vkDestroyBuffer destroyBuffer, Vk
 inline void ReleaseMemory(VkDevice device, PFN_vkFreeMemory freeMemory, VkDeviceMemory memory) {
 #ifdef __APPLE__
     static_cast<void>(freeMemory);
+    if (DeferMemoryFree(device, memory)) return;
     MemoryAccounting::Forget(device, memory);
     Metal::FreeMemory(device, memory);
 #else

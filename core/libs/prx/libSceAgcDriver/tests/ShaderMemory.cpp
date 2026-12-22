@@ -65,6 +65,7 @@
 #include <utility>
 #include <vector>
 #include <sys/mman.h>
+#include <unistd.h>
 
 namespace {
 
@@ -3987,9 +3988,13 @@ AgcDriver::ShaderMemory::PendingWrite NoPendingSpan(std::uint64_t, std::size_t, 
     return AgcDriver::ShaderMemory::PendingWrite::None;
 }
 
+std::size_t HostPageBytes() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
+
 void ProtectTablePage(std::uintptr_t page, std::uint32_t protection) {
-    GuestArena::GuestArenaSetProtection_nid_postfix(page, 4096u, protection);
-    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(page, 4096u);
+    GuestArena::GuestArenaSetProtection_nid_postfix(page, HostPageBytes(), protection);
+    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(page, HostPageBytes());
 }
 
 void verifyRegionMerge(bool strided = false, bool benchmark = false) {
@@ -4660,8 +4665,10 @@ void verifyTableSnapshotReuse() {
     const auto kept = capture(smallRequests.back(), smallTables.back(), smallBytes, nullptr);
     require(evicted.reuse.unwritten == 0u && evicted.reuse.compared == 0u && kept.reuse.compared == 1u, "table snapshot reuse: the memo kept more than 16 columns");
 
-    constexpr std::uint32_t PagedRecords = 512;
-    constexpr std::size_t PagedBytes = PagedRecords * 32u;
+    const std::size_t PagedBytes = 4u * HostPageBytes();
+    const auto PagedRecords = static_cast<std::uint32_t>(PagedBytes / 32u);
+    const auto HiddenFirst = static_cast<std::uint32_t>(HostPageBytes() / 32u);
+    const auto HiddenLast = 2u * HiddenFirst - 1u;
     auto* paged = AllocateWatchedTable(PagedBytes);
     fill(paged, PagedRecords);
     alignas(4096) static TableGuest pagedGuest;
@@ -4671,13 +4678,13 @@ void verifyTableSnapshotReuse() {
     const auto pagedFresh = capture(pagedRequest, paged, PagedBytes, nullptr);
     const auto pagedReused = capture(pagedRequest, paged, PagedBytes, nullptr);
     require(pagedFresh.reuse.columns == 1u && sharesColumn(pagedReused, pagedFresh) && heldRecords(pagedReused, paged, PagedRecords), "table snapshot reuse: an unchanged paged table did not share its column");
-    const auto hidden = reinterpret_cast<std::uintptr_t>(paged) + 4096u;
+    const auto hidden = reinterpret_cast<std::uintptr_t>(paged) + HostPageBytes();
     ProtectTablePage(hidden, 0x01u);
     const auto pagedUnmapped = capture(pagedRequest, paged, PagedBytes, nullptr);
     ProtectTablePage(hidden, 0x04u);
     const auto unmappedCode = Abi::PoisonCode(static_cast<std::uint32_t>(Abi::PoisonReason::Unmapped));
     const auto& hiddenCodes = pagedUnmapped.tables.tables.at(0).codes;
-    require(pagedUnmapped.reuse.unwritten == 0u && pagedUnmapped.reuse.shared == 0u && pagedUnmapped.reuse.columns == 1u && pagedUnmapped.supplied.shared == 0u && hiddenCodes.at(127u) != unmappedCode && hiddenCodes.at(128u) == unmappedCode && hiddenCodes.at(255u) == unmappedCode && hiddenCodes.at(256u) != unmappedCode, "table snapshot reuse: the records of an unmapped page were not read again as Unmapped poison");
+    require(pagedUnmapped.reuse.unwritten == 0u && pagedUnmapped.reuse.shared == 0u && pagedUnmapped.reuse.columns == 1u && pagedUnmapped.supplied.shared == 0u && hiddenCodes.at(HiddenFirst - 1u) != unmappedCode && hiddenCodes.at(HiddenFirst) == unmappedCode && hiddenCodes.at(HiddenLast) == unmappedCode && hiddenCodes.at(HiddenLast + 1u) != unmappedCode, "table snapshot reuse: the records of an unmapped page were not read again as Unmapped poison");
     require(heldRecords(pagedReused, paged, PagedRecords) && sharesColumn(pagedReused, pagedFresh), "table snapshot reuse: unmapping a page changed the column read before it");
     const auto pagedBack = capture(pagedRequest, paged, PagedBytes, nullptr);
     require(pagedBack.reuse.unwritten == 0u && pagedBack.reuse.compared == 1u && sharesColumn(pagedBack, pagedFresh) && heldRecords(pagedBack, paged, PagedRecords), "table snapshot reuse: the column read before a page was unmapped was not compared and shared once the page came back");

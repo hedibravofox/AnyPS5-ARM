@@ -75,13 +75,9 @@ arm64   unwind_(cursor(_[gs]et_(float_)?register)?|callback_abi_(backtrace|force
 # Native arm64 build: AGC tests that pass in the x86-64 build under Rosetta on the same Mac. Causes not known yet
 # (docs/dev/debt/libSceAgcDriver.md); remove a line once its test passes.
 arm64   agc_driver_compute_fs_table_calls                    Bus error natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_cache                         Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_memory_float_atomic_modes                 Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipeline_journal                          Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipelined_flush_read_order                Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_snapshot_page_digest                      Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_unregistered_label_on_gpu                 Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_display_buffer_dcc                               Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_msaa_dcc_clear_2                          Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_msaa_dcc_clear_4                          Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_msaa_dcc_clear_8                          Fails natively (full run of 2026-12-22); cause not known yet.
@@ -98,13 +94,7 @@ arm64   agc_driver_native_depth_bare_publication             Fails natively (ful
 arm64   agc_driver_pipelined_flush_read_order_draw_pipeline  Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipelined_flush_read_order_plan_verify    Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_host_import_lifetime                      Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_cpu_label_wake                            Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver                                           Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_draw_pipeline_trace_disabled              Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_linked_code_dependencies_recover_watched         Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_linked_code_dependencies_recover_stamp           Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_shader_table_snapshot_reuse                      Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_shader_table_snapshot_reuse_unmasked             Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_write_tracking                                   Fails natively (full run of 2026-12-22); cause not known yet.
 
 # GitHub's hosted runners.

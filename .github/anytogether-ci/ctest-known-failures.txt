@@ -89,9 +89,6 @@ arm64   agc_driver_cmask_fast_clear                          Fails natively (ful
 arm64   agc_driver_depth_plane_cpu_write_after_page_unwatch  Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_graphics_profile_draw                            Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_graphics                                  Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_packed_guards                 Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_packed_isolated               Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_packed_rejected               Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_native_depth_publication                  Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_native_depth_publication_without_htile    Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_native_depth_bare_publication             Fails natively (full run of 2026-12-22); cause not known yet.

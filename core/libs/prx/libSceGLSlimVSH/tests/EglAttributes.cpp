@@ -3,6 +3,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <sys/mman.h>
+#include <unistd.h>
+
+static std::size_t PageSize() { return static_cast<std::size_t>(getpagesize()); }
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -14,16 +17,16 @@ static void Check(bool value, int line) {
 #define Require(value) Check((value), __LINE__)
 
 static char* MapPageBeforeHole() {
-    void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<char*>(mapped);
-    Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
+    Require(mprotect(pages + PageSize(), PageSize(), PROT_NONE) == 0);
     return pages;
 }
 
 template <std::size_t Count>
 static const EGLint* AtPageEnd(char* pages, const EGLint (&words)[Count]) {
-    auto* list = reinterpret_cast<EGLint*>(pages + 4096) - Count;
+    auto* list = reinterpret_cast<EGLint*>(pages + PageSize()) - Count;
     std::memcpy(list, words, sizeof(words));
     return list;
 }
@@ -70,6 +73,6 @@ int main() {
 
     Require(eglDestroySurface_nid_postfix(display, surface) == 1);
     Require(eglDestroyContext_nid_postfix(display, context) == 1);
-    munmap(pages, 8192);
+    munmap(pages, 2 * PageSize());
     return 0;
 }

@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <unistd.h>
+
+static std::size_t PageSize() { return static_cast<std::size_t>(getpagesize()); }
 
 using Jsc::WtfAbi::StringImpl;
 using Jsc::WtfAbi::StringView;
@@ -333,15 +336,15 @@ void TestDefaultWritingDirection() {
 }
 
 unsigned char* MapGuardedPages() {
-    void* mapped = mmap(nullptr, 2 * 4096, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     Check(mapped != MAP_FAILED, __LINE__);
     auto* pages = static_cast<unsigned char*>(mapped);
-    Check(mprotect(pages + 4096, 4096, PROT_NONE) == 0, __LINE__);
+    Check(mprotect(pages + PageSize(), PageSize(), PROT_NONE) == 0, __LINE__);
     return pages;
 }
 
 void UnmapGuardedPages(unsigned char* pages) {
-    Check(munmap(pages, 2 * 4096) == 0, __LINE__);
+    Check(munmap(pages, 2 * PageSize()) == 0, __LINE__);
 }
 
 template<typename Function> bool RejectsKeepingErrno(Function function) {
@@ -357,7 +360,7 @@ void TestProtocolIsGuestPointers() {
     Check(!_ZN3WTF10protocolIsENS_10StringViewEPKc(StringView{unmapped, 0, true}, unmapped), __LINE__);
 
     unsigned char* pages = MapGuardedPages();
-    char* end = reinterpret_cast<char*>(pages + 4096);
+    char* end = reinterpret_cast<char*>(pages + PageSize());
     std::memcpy(end - 5, "http", 5);
     Check(_ZN3WTF10protocolIsENS_10StringViewEPKc(View("HTTP://a"), end - 5), __LINE__);
     std::memcpy(end - 2, "ht", 2);

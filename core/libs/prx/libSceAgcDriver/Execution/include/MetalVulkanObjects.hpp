@@ -3,6 +3,7 @@
 
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
 
@@ -59,6 +60,7 @@ struct Device {
     id<MTLDevice> metal = nil;
     id<MTLCommandQueue> commands = nil;
     id<MTLResidencySet> residency = nil;
+    PipelineArchive pipelines;
     std::unique_ptr<Queue> queue;
     std::mutex residencyMutex;
     std::mutex libraryMutex;
@@ -312,6 +314,8 @@ struct Pipeline {
     NSUInteger patchStride = 0;
     NSUInteger controlGroup = 0;
     NSUInteger factorBytes = 0;
+    bool drawStores = true;
+    bool tessellationStores = true;
 };
 
 enum DynamicBit : std::uint32_t {

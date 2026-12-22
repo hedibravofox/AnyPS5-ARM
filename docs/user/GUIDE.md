@@ -41,7 +41,7 @@ It runs with the default settings now. A few letters of its font are missing (gl
 
 ### Compatibility
 
-The [compatibility list](COMPATIBILITY.md) has every game tested on macOS, its status and its frame rate. Players' own reports, for macOS, Windows and Linux, are on the [community compatibility list](https://anytogether.net/compatibility) (see [How did it run?](#anytogether)).
+The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's native arm64 engine, their state and frame rate. Players' own reports, for macOS, Windows and Linux, are on the [community compatibility list](https://anytogether.net/compatibility) (see [How did it run?](#anytogether)).
 
 ### Status
 
@@ -178,7 +178,6 @@ AnyPS5-ARM is the macOS port of [AnyPS5](https://github.com/boykopovar/AnyPS5). 
 - Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
 - Xcode command-line tools: `xcode-select --install`
 - CMake and Ninja: `brew install cmake ninja`
-- The [Vulkan SDK for macOS](https://vulkan.lunarg.com/sdk/home#mac), which provides the Vulkan loader and MoltenVK
 - A **decrypted dump of a game you own**. It needs a plain ELF executable; a signed SELF does not work.
 
 #### 1. Build
@@ -224,13 +223,12 @@ python3 tools/package_macos_app.py \
     --relinked out \
     --game MyGame \
     --libs build-mac/core/libs/libs \
-    --vulkan ~/VulkanSDK/<version>/macOS \
     "My Game.app"
 ```
 
-The bundle contains everything it needs: the game, the system libraries, the Vulkan loader and MoltenVK. Its name and icon come from `sce_sys/param.json` and `icon0.png`. You can move it to `/Applications` and start it from Finder or Launchpad. The app is not signed: if macOS refuses to open it, right-click it and choose **Open** once.
+The bundle contains everything it needs: the game and the system libraries. Its name and icon come from `sce_sys/param.json` and `icon0.png`. You can move it to `/Applications` and start it from Finder or Launchpad. The app is not signed: if macOS refuses to open it, right-click it and choose **Open** once.
 
-To build AnyPS5.app itself from this build, run `tools/macos/build_launcher_app.sh build-mac ~/VulkanSDK/<version>/macOS dist`. `AnyPS5.app/Contents/MacOS/AnyPS5 --render-preview <folder> <games folder>` draws its screens into PNG files without opening a window.
+To build AnyPS5.app itself from this build, run `tools/macos/build_launcher_app.sh build-mac dist`. `AnyPS5.app/Contents/MacOS/AnyPS5 --render-preview <folder> <games folder>` draws its screens into PNG files without opening a window.
 
 #### 4. Play
 
@@ -321,7 +319,7 @@ Artık varsayılan ayarlarla çalışıyor. Yazı tipinin bazı harfleri eksik (
 
 ### Uyumluluk
 
-[Uyumluluk listesi](COMPATIBILITY.md#türkçe), macOS'ta test edilen her oyunu, durumunu ve FPS'ini gösterir. Oyuncuların macOS, Windows ve Linux için gönderdiği raporlar [topluluk uyumluluk listesinde](https://anytogether.net/compatibility) toplanır (bkz. [Nasıl çalıştı?](#anytogether-1)).
+[Uyumluluk listesi](COMPATIBILITY.md#türkçe), bu fork'un yerel arm64 motorunda test edilen oyunları, durumlarını ve FPS'lerini gösterir. Oyuncuların macOS, Windows ve Linux için gönderdiği raporlar [topluluk uyumluluk listesinde](https://anytogether.net/compatibility) toplanır (bkz. [Nasıl çalıştı?](#anytogether-1)).
 
 ### Durum
 
@@ -443,7 +441,6 @@ AnyPS5-ARM, [AnyPS5](https://github.com/boykopovar/AnyPS5)'in macOS sürümüdü
 - Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
 - Xcode komut satırı araçları: `xcode-select --install`
 - CMake ve Ninja: `brew install cmake ninja`
-- [macOS için Vulkan SDK](https://vulkan.lunarg.com/sdk/home#mac); Vulkan yükleyicisini ve MoltenVK'yi sağlar
 - **Sahip olduğun bir oyunun şifresi çözülmüş dump'ı.** Çalıştırılabilir dosya düz bir ELF olmalı; imzalı SELF çalışmaz.
 
 #### 1. Derleme
@@ -489,13 +486,12 @@ python3 tools/package_macos_app.py \
     --relinked out \
     --game MyGame \
     --libs build-mac/core/libs/libs \
-    --vulkan ~/VulkanSDK/<sürüm>/macOS \
     "My Game.app"
 ```
 
-Paket, çalışmak için gereken her şeyi içerir: oyun, sistem kütüphaneleri, Vulkan yükleyicisi ve MoltenVK. Adı ve simgesi `sce_sys/param.json` ile `icon0.png`'den alınır. Uygulamayı `/Applications` klasörüne taşıyıp Finder'dan ya da Launchpad'den açabilirsin. Uygulama imzasız: macOS açmayı reddederse, uygulamaya sağ tıklayıp bir kere **Aç**'ı seç.
+Paket, çalışmak için gereken her şeyi içerir: oyun ve sistem kütüphaneleri. Adı ve simgesi `sce_sys/param.json` ile `icon0.png`'den alınır. Uygulamayı `/Applications` klasörüne taşıyıp Finder'dan ya da Launchpad'den açabilirsin. Uygulama imzasız: macOS açmayı reddederse, uygulamaya sağ tıklayıp bir kere **Aç**'ı seç.
 
-AnyPS5.app'in kendisini bu derlemeden üretmek için `tools/macos/build_launcher_app.sh build-mac ~/VulkanSDK/<sürüm>/macOS dist` çalıştır. `AnyPS5.app/Contents/MacOS/AnyPS5 --render-preview <klasör> <oyun klasörü>` ekranlarını pencere açmadan PNG dosyalarına çizer.
+AnyPS5.app'in kendisini bu derlemeden üretmek için `tools/macos/build_launcher_app.sh build-mac dist` çalıştır. `AnyPS5.app/Contents/MacOS/AnyPS5 --render-preview <klasör> <oyun klasörü>` ekranlarını pencere açmadan PNG dosyalarına çizer.
 
 #### 4. Oynama
 

@@ -4,6 +4,7 @@
 
 #include "SceTypes.hpp"
 #include <cstdint>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 
@@ -35,30 +36,30 @@ float* APS5_VABI _FXp_setw_nid_postfix(float* p, int n, float x);
 float* APS5_VABI _FXp_sqrtx_nid_postfix(float* p, int n, float* scratch);
 float* APS5_VABI _FXp_subx_nid_postfix(float* p, int n, const float* q, int m);
 double APS5_VABI _Hypot_nid_postfix(double x, double y, int* exponent);
-long double APS5_VABI _LAtan_nid_postfix(long double x, int flags);
-long double APS5_VABI _LDtento_nid_postfix(long double* value, std::int64_t power, int* error);
-long double APS5_VABI _LErfc_nid_postfix(long double x);
-long double APS5_VABI _LHypot_nid_postfix(long double x, long double y, int* exponent);
-long double APS5_VABI _LLogpoly_nid_postfix(long double w);
-long double APS5_VABI _LPow_nid_postfix(long double x, long double y, short* exponent);
-unsigned int APS5_VABI _LQuad_nid_postfix(long double* px, int retcode);
-unsigned int APS5_VABI _LQuadph_nid_postfix(long double* px, long double phase);
-long double APS5_VABI _LRint_nid_postfix(long double x);
-long double APS5_VABI _LSincos_nid_postfix(long double x, long double* cosine);
-long double APS5_VABI _LTan_nid_postfix(long double x, int quadrants);
-long double APS5_VABI _LTgamma_nid_postfix(long double x);
-long double* APS5_VABI _LXp_addh_nid_postfix(long double* p, int n, long double x);
-long double* APS5_VABI _LXp_addx_nid_postfix(long double* p, int n, const long double* q, int m);
-long double APS5_VABI _LXp_getw_nid_postfix(const long double* p, int n);
-long double* APS5_VABI _LXp_invx_nid_postfix(long double* p, int n, long double* scratch);
-long double* APS5_VABI _LXp_ldexpx_nid_postfix(long double* p, int n, int scale);
-long double* APS5_VABI _LXp_movx_nid_postfix(long double* p, int n, const long double* q);
-long double* APS5_VABI _LXp_mulh_nid_postfix(long double* p, int n, long double x);
-long double* APS5_VABI _LXp_mulx_nid_postfix(long double* p, int n, const long double* q, int m, long double* scratch);
-long double* APS5_VABI _LXp_setn_nid_postfix(long double* p, int n, std::int64_t x);
-long double* APS5_VABI _LXp_setw_nid_postfix(long double* p, int n, long double x);
-long double* APS5_VABI _LXp_sqrtx_nid_postfix(long double* p, int n, long double* scratch);
-long double* APS5_VABI _LXp_subx_nid_postfix(long double* p, int n, const long double* q, int m);
+X87LongDouble APS5_VABI _LAtan_nid_postfix(X87LongDouble x, int flags);
+X87LongDouble APS5_VABI _LDtento_nid_postfix(X87LongDouble* value, std::int64_t power, int* error);
+X87LongDouble APS5_VABI _LErfc_nid_postfix(X87LongDouble x);
+X87LongDouble APS5_VABI _LHypot_nid_postfix(X87LongDouble x, X87LongDouble y, int* exponent);
+X87LongDouble APS5_VABI _LLogpoly_nid_postfix(X87LongDouble w);
+X87LongDouble APS5_VABI _LPow_nid_postfix(X87LongDouble x, X87LongDouble y, short* exponent);
+unsigned int APS5_VABI _LQuad_nid_postfix(X87LongDouble* px, int retcode);
+unsigned int APS5_VABI _LQuadph_nid_postfix(X87LongDouble* px, X87LongDouble phase);
+X87LongDouble APS5_VABI _LRint_nid_postfix(X87LongDouble x);
+X87LongDouble APS5_VABI _LSincos_nid_postfix(X87LongDouble x, X87LongDouble* cosine);
+X87LongDouble APS5_VABI _LTan_nid_postfix(X87LongDouble x, int quadrants);
+X87LongDouble APS5_VABI _LTgamma_nid_postfix(X87LongDouble x);
+X87LongDouble* APS5_VABI _LXp_addh_nid_postfix(X87LongDouble* p, int n, X87LongDouble x);
+X87LongDouble* APS5_VABI _LXp_addx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q, int m);
+X87LongDouble APS5_VABI _LXp_getw_nid_postfix(const X87LongDouble* p, int n);
+X87LongDouble* APS5_VABI _LXp_invx_nid_postfix(X87LongDouble* p, int n, X87LongDouble* scratch);
+X87LongDouble* APS5_VABI _LXp_ldexpx_nid_postfix(X87LongDouble* p, int n, int scale);
+X87LongDouble* APS5_VABI _LXp_movx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q);
+X87LongDouble* APS5_VABI _LXp_mulh_nid_postfix(X87LongDouble* p, int n, X87LongDouble x);
+X87LongDouble* APS5_VABI _LXp_mulx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q, int m, X87LongDouble* scratch);
+X87LongDouble* APS5_VABI _LXp_setn_nid_postfix(X87LongDouble* p, int n, std::int64_t x);
+X87LongDouble* APS5_VABI _LXp_setw_nid_postfix(X87LongDouble* p, int n, X87LongDouble x);
+X87LongDouble* APS5_VABI _LXp_sqrtx_nid_postfix(X87LongDouble* p, int n, X87LongDouble* scratch);
+X87LongDouble* APS5_VABI _LXp_subx_nid_postfix(X87LongDouble* p, int n, const X87LongDouble* q, int m);
 double APS5_VABI _Logpoly_nid_postfix(double w);
 int APS5_VABI _Nnl_nid_postfix();
 double APS5_VABI _Pow_nid_postfix(double x, double y, short* exponent);
@@ -82,6 +83,6 @@ double* APS5_VABI _Xp_invx_nid_postfix(double* p, int n, double* ptemp4);
 double* APS5_VABI _Xp_sqrtx_nid_postfix(double* p, int n, double* ptemp4);
 float APS5_VABI _ZSt8_XLgammaf_nid_postfix(float x);
 double APS5_VABI _ZSt8_XLgammad_nid_postfix(double x);
-long double APS5_VABI _ZSt8_XLgammae_nid_postfix(long double x);
+X87LongDouble APS5_VABI _ZSt8_XLgammae_nid_postfix(X87LongDouble x);
 
 }

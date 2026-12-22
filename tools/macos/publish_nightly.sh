@@ -21,7 +21,6 @@
 #
 # Environment:
 #   ANYPS5_BUILD          the engine's CMake build folder (default: build-mac)
-#   ANYPS5_VULKAN_SDK     the Vulkan SDK's macOS folder (default: ~/VulkanSDK/1.4.363.0/macOS)
 #   ANYPS5_NIGHTLY_OUT    where the files are made (default: build-nightly/<tag>)
 #   ANYPS5_SKIP_ENGINE=1  use the build folder as it is, without running ninja
 #   ANYPS5_SKIP_PHONE=1   publish without the phone app
@@ -110,17 +109,16 @@ git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
 
 # 3. The files.
 build="${ANYPS5_BUILD:-build-mac}"
-vulkan="${ANYPS5_VULKAN_SDK:-$HOME/VulkanSDK/1.4.363.0/macOS}"
 out="${ANYPS5_NIGHTLY_OUT:-$root/build-nightly/$tag}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 [ "${ANYPS5_SKIP_ENGINE:-0}" = 1 ] || ninja -C "$build" all libs
-"$root/tools/macos/build_launcher_app.sh" "$build" "$vulkan" "$out"
+"$root/tools/macos/build_launcher_app.sh" "$build" "$out"
 built="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$out/AnyPS5.app/Contents/Info.plist")"
 [ "$built" = "$version" ] || { echo "publish_nightly: the app says $built, not $version" >&2; exit 1; }
 rm -f "$out/AnyPS5-macOS.zip"
 ditto -c -k --keepParent "$out/AnyPS5.app" "$out/AnyPS5-macOS.zip"
-"$root/tools/macos/package_toolkit.sh" "$build" "$vulkan" "$out"
+"$root/tools/macos/package_toolkit.sh" "$build" "$out"
 files="$out/AnyPS5-macOS.zip $out/AnyPS5-toolkit-macos-$version.zip $out/AnyPS5-toolkit-macos-$version.zip.sha256"
 if [ "${ANYPS5_SKIP_PHONE:-0}" != 1 ]; then
     (cd "$root/mobile" && flutter build apk --release && flutter build ios --release --no-codesign)

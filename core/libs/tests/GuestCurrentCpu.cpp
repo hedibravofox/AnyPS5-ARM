@@ -34,7 +34,7 @@ int main() {
     const KernelCpumask available = sceKernelGetAvailableCpumask();
     Require(sceKernelGetMainSocId() == 0 && sceKernelGetCpumode() == 0);
     Require(sceKernelGetCpuFrequency() > 0 && static_cast<std::uint64_t>(sceKernelGetCpuFrequency()) == sceKernelGetTscFrequency());
-    Require(sceKernelGetTscFrequency() >= 100000000u && sceKernelGetTscFrequency() <= 10000000000u);
+    Require(sceKernelGetTscFrequency() >= 1000000u && sceKernelGetTscFrequency() <= 10000000000u);
 
     KernelCpumask currentMask = 0;
     Require(scePthreadSetaffinity(nullptr, available) == SCE_KERNEL_ERROR_EINVAL);

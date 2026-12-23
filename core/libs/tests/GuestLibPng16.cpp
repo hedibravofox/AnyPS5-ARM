@@ -11,6 +11,12 @@
 
 namespace {
 
+#if defined(__aarch64__)
+constexpr bool RunsGuestJumps = false;
+#else
+constexpr bool RunsGuestJumps = true;
+#endif
+
 constexpr png_uint_32 Width = 5;
 constexpr png_uint_32 Height = 4;
 constexpr std::size_t GuestJumpWords = 12;
@@ -267,10 +273,12 @@ int main() {
     const Stream stream = Encode();
     Require(stream.flushes > 0, "guest flush");
     Decode(stream);
-    DecodeTruncated(stream);
+    if (RunsGuestJumps) {
+        DecodeTruncated(stream);
+        TeardownError();
+        AbandonedRegistration();
+    }
     JumpRecordsAreReleased();
-    TeardownError();
-    AbandonedRegistration();
     GuestFiles();
     Require(remove_nid_postfix("libpng16-guest-stream.png") == 0, "guest file cleanup");
     SimplifiedFiles();

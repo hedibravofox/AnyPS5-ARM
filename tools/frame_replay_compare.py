@@ -18,7 +18,7 @@ import vulkan_validation_gate as processes
 
 
 ARMS = ("baseline", "candidate")
-FORCED = {"ANYPS5_REQUIRE_VULKAN": "1", "ANYPS5_HOST_REPORT": "1"}
+FORCED = {"ANYPS5_REQUIRE_METAL": "1", "ANYPS5_HOST_REPORT": "1"}
 LIMITS = {"trials": (1, 20, 3), "warmups": (0, 5, 1), "timeout": (0.1, 3600, 120),
           "log_mib": (1, evidence.MAX_LOG_BYTES // (1024 * 1024), 16)}
 NOTES = [

@@ -223,7 +223,7 @@ jobs:
           if [ "${GPU_SET:-all}" = selected ]; then run=(python3 tools/select_tests.py ctest build); fi
           "${run[@]}" --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
         env:
-          ANYPS5_REQUIRE_VULKAN: 1
+          ANYPS5_REQUIRE_METAL: 1
       - name: Run the on-screen window tests
         if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && env.RUN_LOCK_HELD == '1' }}
         timeout-minutes: 60
@@ -231,7 +231,7 @@ jobs:
           set -o pipefail
           ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$WINDOW_TESTS" -E "$WINDOW_EXCLUDE" --output-on-failure --output-junit ctest-window.xml | tail -400
         env:
-          ANYPS5_REQUIRE_VULKAN: 1
+          ANYPS5_REQUIRE_METAL: 1
       - name: Release the Mac's run lock
         if: always() && env.RUN_LOCK_HELD == '1'
         run: |

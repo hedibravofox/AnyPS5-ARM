@@ -297,7 +297,7 @@ class FixtureTests(unittest.TestCase):
         source = self.root / name
         source.mkdir()
         program = 'import os, sys\nfrom pathlib import Path\n'
-        program += 'assert os.environ["ANYPS5_REQUIRE_VULKAN"] == "1"\n'
+        program += 'assert os.environ["ANYPS5_REQUIRE_METAL"] == "1"\n'
         program += 'assert os.environ["ANYPS5_NO_SHADER_CACHE"] == "1"\n'
         program += 'assert os.environ["VK_INSTANCE_LAYERS"] == "VK_LAYER_KHRONOS_validation"\n'
         program += 'assert os.environ["VK_LOADER_DEBUG"] == "layer"\n'
@@ -481,7 +481,7 @@ class AttributionTests(FixtureTests):
 
 class SetupTests(FixtureTests):
     def test_test_properties_cannot_disable_required_validation(self):
-        code, report = self.execute(self.source("base"), self.source("head", property_text='ENVIRONMENT "ANYPS5_REQUIRE_VULKAN=0"'))
+        code, report = self.execute(self.source("base"), self.source("head", property_text='ENVIRONMENT "ANYPS5_REQUIRE_METAL=0"'))
         self.assertEqual(code, 2, report)
         self.assertIn("overrides required environment", report["error"])
 
@@ -491,7 +491,7 @@ class SetupTests(FixtureTests):
         self.assertIn("overrides required environment", report["error"])
 
     def test_mixed_case_environment_follows_host_semantics(self):
-        properties = 'ENVIRONMENT "anyps5_no_shader_cache=1;anyps5_require_vulkan=0"'
+        properties = 'ENVIRONMENT "anyps5_no_shader_cache=1;anyps5_require_metal=0"'
         code, report = self.execute(self.source("base"), self.source("head", property_text=properties), "--repeat", "1")
         self.assertEqual(code, 0, report)
 

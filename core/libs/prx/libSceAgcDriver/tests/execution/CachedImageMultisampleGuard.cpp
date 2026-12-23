@@ -324,7 +324,7 @@ int main() {
         if (!device) return VulkanTestSkipped;
         const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
         if (!AgcDriver::GuestMemory::WriteWatched() || (context.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT) == 0) {
-            Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "cached image guard tests require write tracking and 4x color targets");
+            Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "cached image guard tests require write tracking and 4x color targets");
             std::puts("skipped, cached image guard tests require write tracking and 4x color targets");
             return VulkanTestSkipped;
         }

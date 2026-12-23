@@ -5690,7 +5690,7 @@ int CheckD32ClearPublication() {
     std::unique_ptr<Device> device;
     try { device = std::make_unique<Device>(false, true); }
     catch (const std::exception& error) {
-        if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+        if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
         std::printf("skipped, no usable Vulkan device: %s\n", error.what());
         return VulkanTestSkipped;
     }
@@ -6228,7 +6228,7 @@ int main(int argc, char** argv) {
         std::unique_ptr<Device> device;
         try { device = std::make_unique<Device>(false, argc == 2 && std::string_view(argv[1]) == "--colour-over-owner"); }
         catch (const std::exception& error) {
-            if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+            if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return VulkanTestSkipped;
         }

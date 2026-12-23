@@ -13,7 +13,7 @@ execute_process(
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 20
 )
 file(WRITE "${runDirectory}/normal.log" "${output}\n${error}")
-if(result STREQUAL "77" AND NOT DEFINED ENV{ANYPS5_REQUIRE_VULKAN})
+if(result STREQUAL "77" AND NOT DEFINED ENV{ANYPS5_REQUIRE_METAL})
     message(STATUS "compute pipeline capture run: skipped, no usable Vulkan device")
     file(REMOVE_RECURSE "${runDirectory}")
     return()
@@ -22,7 +22,7 @@ if(NOT result STREQUAL "0" OR NOT output MATCHES "branch past endpgm tests passe
     message(FATAL_ERROR "Normal compute fixture failed: ${result}\n${output}\n${error}")
 endif()
 execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env "ANYPS5_REQUIRE_VULKAN=1" "ANYPS5_NO_SHADER_CACHE=1" "APS5_PIPELINE_STATS=0" "APS5_DUMP_COMPUTE_PIPELINES=${captureDirectory}" "APS5_DUMP_COMPUTE_MIN_WORDS=0" "${FIXTURE}"
+        COMMAND "${CMAKE_COMMAND}" -E env "ANYPS5_REQUIRE_METAL=1" "ANYPS5_NO_SHADER_CACHE=1" "APS5_PIPELINE_STATS=0" "APS5_DUMP_COMPUTE_PIPELINES=${captureDirectory}" "APS5_DUMP_COMPUTE_MIN_WORDS=0" "${FIXTURE}"
         WORKING_DIRECTORY "${runDirectory}"
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 20
 )

@@ -391,7 +391,7 @@ int main(int argc, char** argv) {
         try {
             device = std::make_unique<Device>(importFailures);
         } catch (const std::exception& error) {
-            if (!canSkipVulkanFailure(std::getenv("ANYPS5_GPU"), std::getenv("ANYPS5_REQUIRE_VULKAN"))) throw;
+            if (!canSkipVulkanFailure(std::getenv("ANYPS5_GPU"), std::getenv("ANYPS5_REQUIRE_METAL"))) throw;
             std::cout << "skipped, no usable Vulkan device: " << error.what() << '\n';
             return 77;
         }

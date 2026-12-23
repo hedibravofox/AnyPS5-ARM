@@ -715,6 +715,9 @@ int APS5_VABI CursorStep(_Unwind_Context* context, bool) {
     _Unwind_Context current = *context;
     _Unwind_Context caller;
     if (!LibcUnwind::GetRules(current, frame, rules) || !LibcUnwind::Caller(current, frame, rules, caller)) return CursorBadFrame;
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (!LibcStepGuestHostFrame(caller.registers)) return CursorBadFrame;
+#endif
     if (caller.registers[16] && !LibcUnwind::Moved(current, caller)) return CursorStepEnd;
     CursorDescribe(caller);
     *context = caller;

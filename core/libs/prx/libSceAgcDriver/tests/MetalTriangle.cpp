@@ -422,7 +422,7 @@ bool CompareWithVulkan(const Programs& programs, const std::vector<std::byte>& m
     try {
         device = std::make_unique<AgcDriver::VulkanDevice>();
     } catch (const AgcDriver::VulkanUnavailable& error) {
-        if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+        if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
         std::printf("Vulkan comparison skipped, no usable Vulkan device: %s\n", error.what());
         return false;
     }

@@ -456,7 +456,7 @@ int main(int argc, char** argv) {
         try {
             device = std::make_unique<Device>(!restrictedDepth);
         } catch (const std::exception& error) {
-            if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+            if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return VulkanTestSkipped;
         }

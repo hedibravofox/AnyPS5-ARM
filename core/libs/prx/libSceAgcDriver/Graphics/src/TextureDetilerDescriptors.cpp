@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
@@ -28,7 +29,7 @@ void TextureDetiler::EndStandaloneBatch() {
 }
 
 void TextureDetiler::resetRing(DescriptorRing& ring, const char* resetWhat) {
-    for (const auto pool : ring.pools) Check(context.Function<PFN_vkResetDescriptorPool>("vkResetDescriptorPool")(context.device, pool, 0), resetWhat);
+    for (const auto pool : ring.pools) Check(NativeFunction<PFN_vkResetDescriptorPool>(context, "vkResetDescriptorPool")(context.device, pool, 0), resetWhat);
     std::fill(ring.serials.begin(), ring.serials.end(), std::uint64_t{0});
     std::fill(ring.standaloneUsers.begin(), ring.standaloneUsers.end(), false);
     ring.current = 0;
@@ -53,7 +54,7 @@ VkDescriptorSet TextureDetiler::allocateFrom(DescriptorRing& ring, VkDescriptorS
             }
         }
         if (next < ring.pools.size()) {
-            Check(context.Function<PFN_vkResetDescriptorPool>("vkResetDescriptorPool")(context.device, ring.pools[next], 0), resetWhat);
+            Check(NativeFunction<PFN_vkResetDescriptorPool>(context, "vkResetDescriptorPool")(context.device, ring.pools[next], 0), resetWhat);
             ring.standaloneUsers[next] = false;
         } else {
             VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -64,7 +65,7 @@ VkDescriptorSet TextureDetiler::allocateFrom(DescriptorRing& ring, VkDescriptorS
             ring.serials.reserve(ring.serials.size() + 1);
             ring.standaloneUsers.reserve(ring.standaloneUsers.size() + 1);
             VkDescriptorPool pool = VK_NULL_HANDLE;
-            Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &info, nullptr, &pool), createWhat);
+            Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &info, nullptr, &pool), createWhat);
             ring.pools.push_back(pool);
             ring.serials.push_back(0);
             ring.standaloneUsers.push_back(false);
@@ -77,7 +78,7 @@ VkDescriptorSet TextureDetiler::allocateFrom(DescriptorRing& ring, VkDescriptorS
     allocation.descriptorSetCount = 1;
     allocation.pSetLayouts = &layout;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    Check(context.Resolved(&DeviceFunctions::allocateDescriptorSets, "vkAllocateDescriptorSets")(context.device, &allocation, &set), allocateWhat);
+    Check(NativeResolved(context, &DeviceFunctions::allocateDescriptorSets, "vkAllocateDescriptorSets")(context.device, &allocation, &set), allocateWhat);
     ++ring.used;
     if (standalone) ring.standaloneUsers[ring.current] = true;
     if (recorder != nullptr) {

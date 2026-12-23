@@ -26,13 +26,13 @@ auto RunPair(const X87LongDouble left, const X87LongDouble right, const Operatio
 X87LongDouble FromDouble(const double value) {
     float64_t bits;
     std::memcpy(&bits, &value, sizeof(bits));
-    return X87SoftFloat::FromBits(Run(false, [bits] { return f64_to_extF80(bits); }));
+    return X87SoftFloat::FromBits(Run(GuestCpu::IsSubnormalBits(value), [bits] { return f64_to_extF80(bits); }));
 }
 
 X87LongDouble FromFloat(const float value) {
     float32_t bits;
     std::memcpy(&bits, &value, sizeof(bits));
-    return X87SoftFloat::FromBits(Run(false, [bits] { return f32_to_extF80(bits); }));
+    return X87SoftFloat::FromBits(Run(GuestCpu::IsSubnormalBits(value), [bits] { return f32_to_extF80(bits); }));
 }
 
 double ToDouble(const X87LongDouble value) {

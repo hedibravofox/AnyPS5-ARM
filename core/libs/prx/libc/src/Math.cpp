@@ -561,7 +561,7 @@ float APS5_VABI fmodf_nid_postfix(float x, float y) {
         if (ix > 0x7f800000u) {
             return x + x;
         }
-        return (x * y) / (x * y);
+        return GuestCpu::GeneratedNan((x * y) / (x * y), x, y);
     }
     const int saved_errno = errno;
     const float result = X87Math::fmod(x, y);
@@ -586,7 +586,7 @@ float APS5_VABI asinf_nid_postfix(float x) {
         return GuestCpu::GeneratedNan((x - x) / (x - x), x);
     }
     if (ix < 0x3f000000) {
-        const volatile float biased = 1.0e30f + x;
+        const volatile float biased = GuestCpu::SseArithmetic([](const float a, const float b) { return a + b; }, 1.0e30f, x);
         if (ix < 0x39800000 && biased > 1.0f) {
             return x;
         }
@@ -1159,11 +1159,21 @@ double APS5_VABI ldexp_nid_postfix(double x, int exponent) {
     else if (code == 1) _Feraise_nid_postfix(0x08);
     return x;
 }
-double APS5_VABI scalbn_nid_postfix(double x, int exponent) {
+extern "C++" {
+template<typename T>
+static T ScaleInX87(const T x, const int exponent) {
+#if defined(__aarch64__)
+    return static_cast<T>(X87Math::scalbn(X87LongDouble(x), exponent));
+#else
     return GuestCpu::X87Scale(x, exponent);
+#endif
+}
+}
+double APS5_VABI scalbn_nid_postfix(double x, int exponent) {
+    return ScaleInX87(x, exponent);
 }
 float APS5_VABI scalbnf_nid_postfix(float x, int exponent) {
-    return GuestCpu::X87Scale(x, exponent);
+    return ScaleInX87(x, exponent);
 }
 X87LongDouble APS5_VABI scalbnl_nid_postfix(X87LongDouble x, int exponent) {
     const int saved_errno = errno;
@@ -4060,7 +4070,7 @@ float APS5_VABI atanf_nid_postfix(float x) {
     }
     int id = -1;
     if (ix < 0x3ee00000) {
-        const volatile float biased = 1.0e30f + x;
+        const volatile float biased = GuestCpu::SseArithmetic([](const float a, const float b) { return a + b; }, 1.0e30f, x);
         if (ix < 0x39800000 && biased > 1.0f) {
             return x;
         }
@@ -5354,7 +5364,7 @@ double APS5_VABI fmod_nid_postfix(double x, double y) {
         if (ix > 0x7ff0000000000000ull) {
             return x + x;
         }
-        return (x * y) / (x * y);
+        return GuestCpu::GeneratedNan((x * y) / (x * y), x, y);
     }
     const int saved_errno = errno;
     const double result = X87Math::fmod(x, y);
@@ -5451,13 +5461,14 @@ float APS5_VABI nextafterf_nid_postfix(float x, float y) {
         (void)sum;
         return std::bit_cast<float>(((ux & 0x7fffffffu) > 0x7f800000u ? ux : uy) | 0x00400000u);
     }
-    if (x == y) {
+    if (GuestCpu::SseEqual(x, y)) {
         return y;
     }
     if ((ux & 0x7fffffffu) == 0) {
-        const volatile float smallest = std::bit_cast<float>((uy & 0x80000000u) | 1u);
-        volatile float product = smallest * smallest;
-        return product == smallest ? product : smallest;
+        volatile float minimum = std::bit_cast<float>((uy & 0x80000000u) | 1u);
+        const float smallest = minimum;
+        const float product = GuestCpu::SseArithmetic([](const float a, const float b) { return a * b; }, smallest, smallest);
+        return GuestCpu::SseEqual(product, smallest) ? product : smallest;
     }
     const bool towardZero = ((ux ^ uy) & 0x80000000u) != 0 || ux > uy;
     const std::uint32_t next = towardZero ? ux - 1 : ux + 1;
@@ -5467,8 +5478,8 @@ float APS5_VABI nextafterf_nid_postfix(float x, float y) {
         return x + x;
     }
     if (exponent == 0) {
-        volatile float product = x * x;
-        if (product != x) _Feraise_nid_postfix(0x10);
+        const float product = GuestCpu::SseArithmetic([](const float a, const float b) { return a * b; }, x, x);
+        if (!GuestCpu::SseEqual(product, x)) _Feraise_nid_postfix(0x10);
     }
     return std::bit_cast<float>(next);
 }
@@ -5480,13 +5491,14 @@ double APS5_VABI nextafter_nid_postfix(double x, double y) {
         (void)sum;
         return std::bit_cast<double>(((ux & 0x7fffffffffffffffull) > 0x7ff0000000000000ull ? ux : uy) | 0x0008000000000000ull);
     }
-    if (x == y) {
+    if (GuestCpu::SseEqual(x, y)) {
         return y;
     }
     if ((ux & 0x7fffffffffffffffull) == 0) {
-        const volatile double smallest = std::bit_cast<double>((uy & 0x8000000000000000ull) | 1u);
-        volatile double product = smallest * smallest;
-        return product == smallest ? product : smallest;
+        volatile double minimum = std::bit_cast<double>((uy & 0x8000000000000000ull) | 1u);
+        const double smallest = minimum;
+        const double product = GuestCpu::SseArithmetic([](const double a, const double b) { return a * b; }, smallest, smallest);
+        return GuestCpu::SseEqual(product, smallest) ? product : smallest;
     }
     const bool towardZero = ((ux ^ uy) & 0x8000000000000000ull) != 0 || ux > uy;
     const std::uint64_t next = towardZero ? ux - 1 : ux + 1;
@@ -5496,8 +5508,8 @@ double APS5_VABI nextafter_nid_postfix(double x, double y) {
         return x + x;
     }
     if (exponent == 0) {
-        volatile double product = x * x;
-        if (product != x) _Feraise_nid_postfix(0x10);
+        const double product = GuestCpu::SseArithmetic([](const double a, const double b) { return a * b; }, x, x);
+        if (!GuestCpu::SseEqual(product, x)) _Feraise_nid_postfix(0x10);
     }
     return std::bit_cast<double>(next);
 }
@@ -5698,7 +5710,7 @@ float APS5_VABI tanhf_nid_postfix(float x) {
         return one / x - one;
     }
     if (ix < 0x41100000) {
-        const volatile float biased = 1.0e30f + x;
+        const volatile float biased = GuestCpu::SseArithmetic([](const float a, const float b) { return a + b; }, 1.0e30f, x);
         if (ix < 0x39800000 && biased > one) return x;
         if (ix >= 0x3f800000) {
             t = Expm1f(two * X87Math::fabs(x));

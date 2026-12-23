@@ -47,8 +47,9 @@ std::uint_fast8_t CurrentMode() {
     return Modes[(GuestCpu::X87Control() >> 10) & 3u];
 }
 
-X87LongDouble Pack(const bool negative, const int exponent, const std::uint64_t significand, const std::uint64_t extra) {
+X87LongDouble Pack(const bool negative, const int exponent, const std::uint64_t significand, const std::uint64_t extra, const bool fullPrecision = false) {
     X87SoftFloat::Prepare();
+    if (fullPrecision) extF80_roundingPrecision = 80;
     const auto bits = softfloat_normRoundPackToExtF80(negative, exponent, significand, extra, extF80_roundingPrecision);
     X87SoftFloat::Publish();
     return X87SoftFloat::FromBits(bits);
@@ -511,7 +512,8 @@ X87LongDouble scalbn(const X87LongDouble x, const int exponent) {
     if (x.mantissa == 0) return x;
     const Parts parts = Normalized(x);
     const int clamped = exponent > 70000 ? 70000 : (exponent < -70000 ? -70000 : exponent);
-    return Pack(parts.negative, parts.exponent + clamped, parts.significand, 0);
+    RaiseDenormal(x, x);
+    return Pack(parts.negative, parts.exponent + clamped, parts.significand, 0, true);
 }
 
 X87LongDouble ldexp(const X87LongDouble x, const int exponent) { return scalbn(x, exponent); }

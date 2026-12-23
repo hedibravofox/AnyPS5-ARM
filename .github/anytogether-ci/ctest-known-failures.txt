@@ -69,6 +69,7 @@ arm64   guest_signals                   Calls getcontext from host code; on arm6
 arm64   guest_signal_handler_mask       Calls libc's setjmp from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libkernel).
 arm64   guest_pthread_create_suspended  Its last check raises an exception on a thread that runs host code; on arm64 the handler's registers come from translated code (debt: port-arm64-libkernel).
 arm64   guest_jit_shared_memory         Writes x86 machine code and runs it (debt: port-arm64-libkernel).
+arm64   guest_math_tgammal_precision  Wants more than the 53 bits that tgammal has on arm64 (debt: port-arm64-libc-tests).
 arm64   guest_libpng16                  Calls libc's setjmp from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libpng).
 arm64   guest_webrtc_crop_and_scale     libyuv's NEON box filter rounds differently from the SSSE3 one the checksum was recorded with (debt: port-arm64-webrtc).
 arm64   unwind_(cursor(_[gs]et_(float_)?register)?|callback_abi_(backtrace|forced_unwind)|enclosing_function)  Drive libc's unwinder over host frames; on arm64 it steps only translated guest frames (debt: port-arm64-libc-tests).

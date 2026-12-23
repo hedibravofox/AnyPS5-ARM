@@ -36,6 +36,9 @@ inline T GeneratedNan(const T result, const Operands...) { return result; }
 template<typename Operation, typename... Operands>
 inline auto SseArithmetic(const Operation operation, const Operands... operands) { return operation(operands...); }
 
+template<typename T>
+inline bool SseEqual(const T first, const T second) { return first == second; }
+
 inline std::uint32_t Mxcsr() { return _mm_getcsr(); }
 inline void SetMxcsr(const std::uint32_t value) { _mm_setcsr(value); }
 
@@ -343,6 +346,24 @@ inline auto SseArithmetic(const Operation operation, Operands... operands) {
         SetFpsr(Fpsr() | FpsrUnderflow | FpsrInexact);
     }
     return GeneratedNan(result, operands...);
+}
+
+template<typename T>
+inline bool SseEqual(T first, T second) {
+    if (DenormalsAreZero()) {
+        if (IsSubnormalBits(first)) first = SignedZero(first);
+        if (IsSubnormalBits(second)) second = SignedZero(second);
+    } else if ((IsSubnormalBits(first) || IsSubnormalBits(second)) && !IsNanBits(first) && !IsNanBits(second)) {
+        RaiseDenormalOperand();
+    }
+    const auto fpcr = Fpcr();
+    if ((fpcr & FpcrFlushToZero) != 0) SetFpcr(fpcr & ~FpcrFlushToZero);
+    Materialize(first);
+    Materialize(second);
+    bool equal = first == second;
+    asm volatile("" : "+r"(equal));
+    if ((fpcr & FpcrFlushToZero) != 0) SetFpcr(fpcr);
+    return equal;
 }
 
 inline std::uint32_t Mxcsr() {

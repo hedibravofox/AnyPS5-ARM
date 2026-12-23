@@ -23,13 +23,15 @@ public struct UnlockSpace: Equatable, Sendable {
     public var clones: Bool
     /// The size of the relinker's kept output this unlock reuses, nil when it relinks.
     public var keptRelink: Int64?
+    public var native: Bool
 
-    public init(executables: Int64, libraries: Int64 = 0, copied: Int64 = 0, clones: Bool, keptRelink: Int64? = nil) {
+    public init(executables: Int64, libraries: Int64 = 0, copied: Int64 = 0, clones: Bool, keptRelink: Int64? = nil, native: Bool = false) {
         self.executables = executables
         self.libraries = libraries
         self.copied = copied
         self.clones = clones
         self.keptRelink = keptRelink
+        self.native = native
     }
 
     /// Part of the room is the game's files, copied.
@@ -38,7 +40,9 @@ public struct UnlockSpace: Equatable, Sendable {
     /// The bytes the drive must have free.
     public var needed: Int64 {
         let binaries: Int64
-        if let keptRelink {
+        if native {
+            binaries = executables * (clones ? 14 : 18)
+        } else if let keptRelink {
             binaries = clones ? 0 : keptRelink
         } else {
             let unwrapped = executables * 2

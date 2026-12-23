@@ -15,7 +15,7 @@ std::vector<std::uint32_t> PackMslModule(const ShaderTranslation& shader);
 ShaderTranslation UnpackMslModule(std::span<const std::uint32_t> words);
 std::string MslModuleSettings(const ShaderRequest& request);
 std::string MslModuleResources(const ShaderRequest& request);
-ShaderTranslation MslModuleTranslation(const ShaderRequest& request);
+ShaderTranslation MslModuleTranslation(const ShaderRequest& request, bool guardSlots = false);
 bool StageStoresMemory(std::span<const std::uint32_t> words);
 bool DrawsHoistPast(VkPipeline pipeline);
 

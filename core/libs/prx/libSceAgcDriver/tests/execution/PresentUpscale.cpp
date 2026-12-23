@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/DisplayBuffer.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalDriver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Presentation.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
@@ -95,6 +96,7 @@ bool headlessDriver(VkDriverId driver) {
         case VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA:
         case VK_DRIVER_ID_MESA_LLVMPIPE:
         case VK_DRIVER_ID_MOLTENVK:
+        case AgcDriver::MetalDriverId:
         case VK_DRIVER_ID_MESA_VENUS:
         case VK_DRIVER_ID_MESA_NVK:
         case VK_DRIVER_ID_MESA_HONEYKRISP:

@@ -209,11 +209,6 @@ if(ANYPS5_BUILD_FUZZERS)
     endif()
 endif()
 
-if(ANYPS5_BUILD_WASM)
-    target_compile_options(relinker_core PRIVATE -fexceptions)
-    add_subdirectory(wasm)
-endif()
-
 if(NOT ANYPS5_RELINKER_CLI)
     return()
 endif()

@@ -40,7 +40,7 @@ python3 tools/package_native_title.py check "My Game.app"
 
 1. **`prepare`** finds `eboot.bin` and every module of the game, unwraps them and lists them in `work/title.json`.
 2. **`translate`** translates them, four at a time unless `--jobs` says otherwise. A large game takes long and needs several GB in `work`. The step continues where it stopped.
-3. **`link`** binds everything into one arm64 program. It reads the engine build that holds `--libs`, so keep that build folder; for libraries copied elsewhere, name the build with `--build`. Imports that no arm64 library provides are listed in `work/link/stubbed.txt`; each stops the game with its name if it is ever called.
+3. **`link`** binds everything into one arm64 program. It reads the engine build that holds `--libs`, so keep that build folder; for libraries copied elsewhere, name the build with `--build`, or let `package_native_title.py host-abi` write the calling tables once and pass that file with `--host-abi`. Imports that no arm64 library provides are listed in `work/link/stubbed.txt`; each stops the game with its name if it is ever called.
 4. **`bundle`** writes the `.app`. It links to the dump for the game's data; `--copy-game` copies the data into the app instead.
 5. **`check`** reads the app back: every file is arm64 and signed, and every import has an export.
 

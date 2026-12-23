@@ -211,7 +211,7 @@ class CiGateTests(unittest.TestCase):
 
     def test_repository_workflows_pass(self):
         files = {path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.glob("*.y*ml")}
-        self.assertIn("build.yml", files)
+        self.assertIn("anytogether-ci.yml", files)
         result = run_checker(files)
         self.assertNotIn("ci-gate", result.stdout, result.stdout + result.stderr)
 

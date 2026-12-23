@@ -117,6 +117,44 @@ final class SavesSurviveModelTests: XCTestCase {
 
     // MARK: Rebuilds
 
+    func testAnOlderCopyIsNeitherRebuiltOnItsOwnNorSyncedAfterANativeOneIsMade() throws {
+        let (model, game, folder) = try launcher(engine: current)
+        let root = try XCTUnwrap(model.root(of: game))
+        let toolkit = try engine(version: current)
+        try write("translator", to: toolkit.translator.appendingPathComponent("aps5-translator"))
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: toolkit.translator.appendingPathComponent("aps5-translator").path)
+        try write("tables", to: toolkit.callingTables)
+        try write("script", to: toolkit.nativeScript)
+        model.previewEngines(installed: [], catalogue: [], checked: nil, custom: toolkit)
+        XCTAssertEqual(model.state(of: game), .installed(outdated: false))
+        XCTAssertFalse(model.needsRebuild(game))
+        XCTAssertFalse(model.outdatedGames.contains { $0.id == game.id })
+        XCTAssertTrue(model.olderKind(game))
+        model.open(.gameSettings)
+        XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "makeNative" }, true)
+        XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "reinstall" }, false)
+
+        let native = Installer.bundle(for: game, root: root, kind: .native)
+        try write("eboot", to: native.appendingPathComponent("Contents/MacOS/eboot"))
+        try write(#"{"source":"\#(game.folder.path)","titleID":"\#(game.titleID)","toolkit":"\#(current)","date":"2026-12-23T00:00:00Z","kind":"native"}"#,
+                  to: native.appendingPathComponent("Contents/Resources/anyps5-install.json"))
+        model.preview(games: model.games, root: root)
+        XCTAssertEqual(model.copyKind(of: game), .native)
+        XCTAssertFalse(model.olderKind(game))
+        XCTAssertEqual(model.state(of: game), .installed(outdated: false))
+        model.preferences.saveSync = true
+        model.preferences.syncFolder = root.appendingPathComponent("Sync").path
+        XCTAssertNil(model.saveSync(for: game))
+        XCTAssertNil(model.cloudSave(for: game))
+        XCTAssertEqual(model.panelCategories().first?.rows.contains { $0.id == "nativeSaves" }, true)
+        assertPlayed(folder)
+        model.uninstall(game)
+        XCTAssertFalse(fm.fileExists(atPath: native.path))
+        XCTAssertEqual(model.copyKind(of: game), .rosetta)
+        assertPlayed(folder)
+        XCTAssertNotNil(model.saveSync(for: game))
+    }
+
     func testACopyMadeByAnotherEngineIsRebuiltBeforeItStartsWithTheSavesInTheNewOne() async throws {
         let (model, game, folder) = try launcher(engine: current)
         XCTAssertEqual(model.state(of: game), .installed(outdated: true))

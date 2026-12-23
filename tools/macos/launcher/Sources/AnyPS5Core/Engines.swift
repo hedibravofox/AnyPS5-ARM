@@ -58,7 +58,8 @@ extension Toolkit {
     }
 
     /// What the build script writes after the release version: the first 12 hex digits of the
-    /// sha256 of the relinker, the libraries and the patches, one after the other.
+    /// sha256 of the relinker, the libraries, the patches and, when the folder has them, the
+    /// translator, the calling tables and the scripts, one after the other.
     static func fingerprint(of root: URL) -> String? {
         let fileManager = FileManager.default
         let relinker = root.appendingPathComponent("relinker")
@@ -68,7 +69,10 @@ extension Toolkit {
                 .filter { $0.hasSuffix(suffix) }.sorted().map { root.appendingPathComponent(folder).appendingPathComponent($0) }
         }
         var hasher = SHA256()
-        for file in [relinker] + files("libs", ".prx") + files("patches", ".json") {
+        let translator = root.appendingPathComponent("translator/aps5-translator")
+        let native = !fileManager.fileExists(atPath: translator.path) ? [] : [translator] + files("translator", ".a") + files("translator/lib", "")
+            + [root.appendingPathComponent("host_abi.c")] + files("scripts", ".py") + files("scripts/macos", ".py") + files("scripts/translator", ".py")
+        for file in [relinker] + files("libs", ".prx") + files("patches", ".json") + native {
             guard (try? FileDigest.update(&hasher, with: file)) != nil else { return nil }
         }
         return String(FileDigest.hex(hasher.finalize()).prefix(12))
@@ -143,7 +147,6 @@ public enum ToolkitVerifier {
 
 /// The toolkits attached to the launcher's GitHub releases (AnyPS5-toolkit-macos-<release>.zip).
 public enum EngineCatalogue {
-    public static let releasesURL = URL(string: "https://api.github.com/repos/AnyTogether/AnyPS5-ARM/releases?per_page=40")!
     public static let assetPrefix = "AnyPS5-toolkit-macos-"
 
     public struct Entry: Codable, Equatable, Sendable, Identifiable {
@@ -241,8 +244,9 @@ public enum EngineCatalogue {
     }
 
     /// GitHub's list of releases, never a cache; nil without an answer.
-    public static func fetch(session: URLSession = .shared) async -> [Entry]? {
-        var request = URLRequest(url: releasesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+    public static func fetch(repository: String? = ReleaseSource.repository, session: URLSession = .shared) async -> [Entry]? {
+        guard let url = repository.flatMap({ ReleaseSource.releases(of: $0, count: 40) }) else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return entries(from: data)

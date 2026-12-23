@@ -17,6 +17,7 @@ constexpr Case Cases[]{
     {VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, true},
     {VK_DRIVER_ID_MESA_LLVMPIPE, true},
     {VK_DRIVER_ID_MOLTENVK, false},
+    {AgcDriver::MetalDriverId, false},
 };
 
 }

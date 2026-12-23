@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,19 @@ alignas(256) constexpr std::array<std::uint32_t, 123> Code{
     0xe0701014, 0x80010f03, 0xe0701018, 0x80011003, 0xe070101c, 0x80011103, 0xe0701020, 0x80011203,
     0xe0701024, 0x80011303, 0xe0701028, 0x80011403, 0xe070102c, 0x80011503, 0xe0701030, 0x80011603,
     0xe0701034, 0x80011703, 0xbf810000,
+};
+
+alignas(256) constexpr std::array<std::uint32_t, 80> WordCode{
+    0x34020084, 0x34060086, 0xe0301000, 0x80000401, 0xe0301008, 0x80000601, 0xe030100c, 0x80000701,
+    0xbf8c3f70, 0xe0701000, 0x80010403, 0xbf8c3f70, 0x7e500306, 0x7e520307, 0xe0f85000, 0x80012803,
+    0xbf8c3f70, 0x7e140328, 0xe030d000, 0x80010b03, 0xbf8c3f70, 0xe0701008, 0x80010403, 0xbf8c3f70,
+    0x7e500306, 0xe0fc5008, 0x80012803, 0xbf8c3f70, 0xe030d008, 0x80010c03, 0xbf8c3f70, 0xe0701010,
+    0x80010403, 0xbf8c3f70, 0x7e500306, 0xe1005010, 0x80012803, 0xbf8c3f70, 0xe030d010, 0x80010d03,
+    0xbf8c3f70, 0xe0701018, 0x80010403, 0xbf8c3f70, 0x7e500306, 0xe0f05018, 0x80012803, 0xbf8c3f70,
+    0x7e1c0328, 0xe030d018, 0x80010f03, 0xbf8c3f70, 0xe0701020, 0x80010403, 0xbf8c3f70, 0x7e500306,
+    0xe0f45020, 0x80012803, 0xbf8c3f70, 0x7e200328, 0xe030d020, 0x80011103, 0xbf8c3f70, 0xe0701000,
+    0x80010a03, 0xe0701004, 0x80010b03, 0xe0701008, 0x80010c03, 0xe070100c, 0x80010d03, 0xe0701010,
+    0x80010e03, 0xe0701014, 0x80010f03, 0xe0701018, 0x80011003, 0xe070101c, 0x80011103, 0xbf810000,
 };
 
 constexpr const char* Names[14] = {"fcmpswap_ret0", "fcmpswap_mem0", "fmin_mem0", "fmax_mem0", "fcmpswap_x2_ret0", "fcmpswap_x2_ret1", "fcmpswap_x2_mem0", "fcmpswap_x2_mem1", "fmin_x2_ret0", "fmin_x2_ret1", "fmin_x2_mem0", "fmin_x2_mem1", "fmax_x2_mem0", "fmax_x2_mem1"};
@@ -121,7 +135,7 @@ void Expect(std::uint32_t tid, std::uint32_t actual, std::uint32_t expected, con
     Require(actual == expected, std::string("buffer atomics float: lane ") + std::to_string(tid) + " " + name + " is " + Hex(actual) + ", expected " + Hex(expected));
 }
 
-void Run(AgcDriver::VulkanDevice& device) {
+void Run(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code) {
     for (std::uint32_t tid = 0; tid < Threads; ++tid) Fill(tid, &Input[tid * Inputs]);
     Output.fill(0xdeadbeefu);
     std::vector<std::uint32_t> userData(8, 0u);
@@ -129,7 +143,6 @@ void Run(AgcDriver::VulkanDevice& device) {
     const auto output = BufferDescriptor(Output.data(), static_cast<std::uint32_t>(Output.size() * 4u));
     std::copy(input.begin(), input.end(), userData.begin());
     std::copy(output.begin(), output.end(), userData.begin() + 4);
-    const std::span<const std::uint32_t> code(Code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0u, {false, false, false}, false, 1};
     ShaderRecompiler::RecompileRequest request{
@@ -153,17 +166,32 @@ void Check() {
     }
 }
 
+void CheckWords() {
+    for (std::uint32_t tid = 0; tid < Threads; ++tid) {
+        const auto old = Input[tid * Inputs];
+        const auto value = Input[tid * Inputs + 2u];
+        const std::uint32_t* out = &Output[tid * Results];
+        for (std::uint32_t index = 0; index < 4; ++index) Expect(tid, out[index], Expected[tid][index], Names[index]);
+        Expect(tid, out[4], old, "inc_ret0");
+        Expect(tid, out[5], old >= value ? 0u : old + 1u, "inc_mem0");
+        Expect(tid, out[6], old, "dec_ret0");
+        Expect(tid, out[7], old == 0u || old > value ? value : old - 1u, "dec_mem0");
+    }
+}
+
 }
 
 int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
+        Run(*device, WordCode);
+        CheckWords();
         if (!TargetHasCapability(device->Target(), spv::CapabilityInt64Atomics)) {
-            std::puts("skipped, the device has no shaderBufferInt64Atomics");
-            return VulkanTestSkipped;
+            std::puts("buffer atomics float tests passed without the 64-bit program, the device has no shaderBufferInt64Atomics");
+            return 0;
         }
-        Run(*device);
+        Run(*device, Code);
         Check();
         std::puts("buffer atomics float tests passed");
         return 0;

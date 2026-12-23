@@ -31,7 +31,7 @@ constexpr std::uint32_t MaskedExecLo = 0x55555555u;
 constexpr std::uint32_t Untouched = 0xdeadbeefu;
 constexpr std::uint32_t SharedPartial = 0x800186a0u;
 constexpr std::uint32_t SharedExhausted = 1000u;
-constexpr std::size_t BlockBytes = 4096;
+constexpr std::size_t BlockBytes = 0x10000u;
 constexpr std::uint8_t Fill = 0xcd;
 alignas(256) std::array<std::uint32_t, Threads * Inputs> Input{};
 alignas(256) std::array<std::uint32_t, Threads * Results> Output{};
@@ -263,7 +263,9 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
+#ifndef __APPLE__
         if (SkipWithoutSharedMemoryStores()) return VulkanTestSkipped;
+#endif
         if (SkipOnLlvmpipe(*device, "global atomic csub without glc: wave64 byte 644 is 146, expected 0 on subgroup size 8")) return VulkanTestSkipped;
         GuestBlock guest;
         Run(*device, guest, 32);

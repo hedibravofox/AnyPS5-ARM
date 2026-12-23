@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,15 @@ alignas(256) constexpr std::array<std::uint32_t, 129> GlobalAtomicsFloatCode{
     0x02020608, 0x7e3e0209, 0x503e3e80, 0xdd750000, 0x147d0a1e, 0xbf8c0070, 0xe0741000, 0x80011406,
     0xbf810000
 };
+
+constexpr std::size_t NarrowCodeWords = 50;
+
+alignas(256) constexpr auto NarrowAtomicsFloatCode = [] {
+    std::array<std::uint32_t, NarrowCodeWords + 1u> code{};
+    std::copy_n(GlobalAtomicsFloatCode.begin(), NarrowCodeWords, code.begin());
+    code.back() = GlobalAtomicsFloatCode.back();
+    return code;
+}();
 
 struct Row {
     std::uint32_t op;
@@ -625,9 +635,9 @@ std::vector<std::uint8_t> Initial() {
     return image;
 }
 
-std::vector<std::uint8_t> Expected() {
+std::vector<std::uint8_t> Expected(std::uint32_t ops) {
     auto image = Initial();
-    for (std::uint32_t op = 0; op < OpCount; ++op) {
+    for (std::uint32_t op = 0; op < ops; ++op) {
         for (std::uint32_t tid = 0; tid < Threads; ++tid) {
             Put(image, op * OpStride + tid * 8u, RowOf(op, tid).final, OpBytes(op));
         }
@@ -655,7 +665,7 @@ void FillInput() {
     }
 }
 
-void Dispatch(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, const std::uint8_t* base) {
+void Dispatch(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> code, std::uint32_t waveSize, const std::uint8_t* base) {
     const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(base));
     std::vector<std::uint32_t> userData(10, 0u);
     const auto input = BufferDescriptor(Input.data(), static_cast<std::uint32_t>(Input.size() * 4u));
@@ -664,7 +674,6 @@ void Dispatch(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, const std
     std::copy(output.begin(), output.end(), userData.begin() + 4);
     userData[8] = static_cast<std::uint32_t>(address);
     userData[9] = static_cast<std::uint32_t>(address >> 32u);
-    const std::span<const std::uint32_t> code(GlobalAtomicsFloatCode);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const ShaderRecompiler::ShaderComputeStageInfo compute{{Threads, 1, 1}, 0, {false, false, false}, false, 1};
     ShaderRecompiler::RecompileRequest request{
@@ -680,14 +689,14 @@ void Dispatch(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, const std
     device.WaitIdle();
 }
 
-void RunAtomics(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::uint32_t waveSize) {
+void RunAtomics(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::span<const std::uint32_t> code, std::uint32_t ops, std::uint32_t waveSize) {
     const auto initial = Initial();
     std::memcpy(guest.Data(), initial.data(), BlockBytes);
     FillInput();
     Output.fill(Sentinel);
-    Dispatch(device, waveSize, guest.Data());
-    const auto wave = "global float atomics: wave" + std::to_string(waveSize) + " ";
-    for (std::uint32_t op = 0; op < OpCount; ++op) {
+    Dispatch(device, code, waveSize, guest.Data());
+    const auto wave = "global float atomics: " + std::to_string(ops) + " operations, wave" + std::to_string(waveSize) + " ";
+    for (std::uint32_t op = 0; op < ops; ++op) {
         for (std::uint32_t tid = 0; tid < Threads; ++tid) {
             const auto& row = RowOf(op, tid);
             const auto* words = &Output[(op * Threads + tid) * 2u];
@@ -695,8 +704,11 @@ void RunAtomics(AgcDriver::VulkanDevice& device, GuestBlock& guest, std::uint32_
             Require(returned == row.memory, wave + "op " + std::to_string(op) + " lane " + std::to_string(tid) + " returned " + Hex(returned) + ", expected " + Hex(row.memory));
         }
     }
-    const auto expected = Expected();
-    for (std::uint32_t op = 0; op < OpCount; ++op) {
+    for (std::size_t word = static_cast<std::size_t>(ops) * Threads * 2u; word < Output.size(); ++word) {
+        Require(Output[word] == Sentinel, wave + "result word " + std::to_string(word) + " was written");
+    }
+    const auto expected = Expected(ops);
+    for (std::uint32_t op = 0; op < ops; ++op) {
         for (std::uint32_t tid = 0; tid < Threads; ++tid) {
             const auto offset = op * OpStride + tid * 8u;
             std::uint64_t actual = 0;
@@ -715,7 +727,7 @@ void RunReadOnly(AgcDriver::VulkanDevice& device, GuestBlock& guest) {
     const auto initial = Initial();
     std::memcpy(guest.Data(), initial.data(), BlockBytes);
     FillInput();
-    Dispatch(device, 32, guest.Data());
+    Dispatch(device, GlobalAtomicsFloatCode, 32, guest.Data());
     for (std::uint32_t offset = 0; offset < BlockBytes; ++offset) {
         Require(guest.Data()[offset] == initial[offset], "global float atomics: an atomic into a read-only range changed byte " + std::to_string(offset));
     }
@@ -729,8 +741,10 @@ int main() {
         if (!device) return VulkanTestSkipped;
         GuestBlock writable(true);
         GuestBlock readOnly(false);
-        RunAtomics(*device, writable, 32);
-        RunAtomics(*device, writable, 64);
+        for (const std::uint32_t waveSize : {32u, 64u}) {
+            RunAtomics(*device, writable, NarrowAtomicsFloatCode, NarrowOps, waveSize);
+            RunAtomics(*device, writable, GlobalAtomicsFloatCode, OpCount, waveSize);
+        }
         RunReadOnly(*device, readOnly);
         std::puts("global float atomics tests passed");
         return 0;

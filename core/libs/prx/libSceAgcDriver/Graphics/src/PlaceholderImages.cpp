@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PlaceholderImages.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -36,20 +38,20 @@ PlaceholderImages::PlaceholderImages(const Context& context) : context(context) 
             info.usage = shape->usage;
             info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &image.image), "vkCreateImage placeholder");
+            Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &image.image), "vkCreateImage placeholder");
             VkMemoryRequirements requirements{};
-            context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, image.image, &requirements);
+            NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, image.image, &requirements);
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             Check(MemoryAccounting::Allocate(context, allocation, "placeholder image", &image.memory), "vkAllocateMemory placeholder");
-            Check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, image.image, image.memory, 0), "vkBindImageMemory placeholder");
+            Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image.image, image.memory, 0), "vkBindImageMemory placeholder");
             VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
             viewInfo.image = image.image;
             viewInfo.viewType = shape->viewType;
             viewInfo.format = shape->format;
             viewInfo.subresourceRange = {shape->aspect, 0, 1, 0, 1};
-            Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &image.view), "vkCreateImageView placeholder");
+            Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &image.view), "vkCreateImageView placeholder");
             VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
             barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -63,16 +65,16 @@ PlaceholderImages::PlaceholderImages(const Context& context) : context(context) 
         if (toClear.empty()) return;
         CommandBatch batch(context);
         const auto commands = batch.Handle();
-        const auto pipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+        const auto pipelineBarrier = PipelineBarrierFunction(context);
         pipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, static_cast<std::uint32_t>(toClear.size()), toClear.data());
         std::vector<VkImageMemoryBarrier> toGeneral;
         for (const auto& barrier : toClear) {
             if (barrier.subresourceRange.aspectMask == VK_IMAGE_ASPECT_DEPTH_BIT) {
                 const VkClearDepthStencilValue zero{0.0f, 0};
-                context.Function<PFN_vkCmdClearDepthStencilImage>("vkCmdClearDepthStencilImage")(commands, barrier.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barrier.subresourceRange);
+                ClearDepthStencilImage(context, commands, barrier.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barrier.subresourceRange);
             } else {
                 const VkClearColorValue zero{};
-                context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(commands, barrier.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barrier.subresourceRange);
+                ClearColorImage(context, commands, barrier.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barrier.subresourceRange);
             }
             auto general = barrier;
             general.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -95,8 +97,8 @@ PlaceholderImages::~PlaceholderImages() {
 
 void PlaceholderImages::release() noexcept {
     for (auto& image : images) {
-        if (image.view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, image.view, nullptr);
-        if (image.image) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image.image, nullptr);
+        if (image.view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, image.view, nullptr);
+        if (image.image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image.image, nullptr);
         if (image.memory) MemoryAccounting::Free(context, image.memory);
         image = {};
     }

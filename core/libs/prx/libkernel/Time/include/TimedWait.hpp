@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,14 @@ bool AcquireUntil(const void* key, std::uint64_t deadlineNanos, TTryLock tryLock
     return tryLockFor(RemainingMicros(deadlineNanos));
 }
 
+struct HostErrnoKept {
+    int saved = errno;
+    HostErrnoKept() = default;
+    HostErrnoKept(const HostErrnoKept&) = delete;
+    HostErrnoKept& operator=(const HostErrnoKept&) = delete;
+    ~HostErrnoKept() { errno = saved; }
+};
+
 class Condition {
 public:
     Condition() = default;
@@ -60,12 +69,14 @@ public:
     template <class TLock>
     void Wait(TLock& lock) {
         CoarseWaiter registered{coarseWaiters};
+        const HostErrnoKept kept;
         coarse.wait(lock);
     }
 
     template <class TLock>
     bool WaitUntil(TLock& lock, std::uint64_t deadlineNanos) {
         CoarseWaiter registered{coarseWaiters};
+        const HostErrnoKept kept;
         return coarse.wait_for(lock, std::chrono::microseconds(RemainingMicros(deadlineNanos))) == std::cv_status::no_timeout;
     }
 

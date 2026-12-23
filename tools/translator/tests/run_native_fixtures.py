@@ -9,15 +9,18 @@ reference is built without optimization.
 
 The run ends with "Native fixtures: <passed>/<run>", which the translator's CI job and the fork's
 progress page read."""
-import os, pathlib, re, shutil, subprocess, sys, tempfile
+import argparse, contextlib, io, json, os, pathlib, re, shutil, subprocess, sys, tempfile
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 FIXTURES = HERE.parents[2] / "core/relinker/relinker/tests/macos"
 sys.path.insert(0, str(FIXTURES))
+sys.path.insert(0, str(HERE.parents[1]))
 
 import guesttools
 from nid import nid
 from import_fixture import fixture as import_fixture
+import package_native_title
 
 
 VECTOR_FLAGS = ["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mlzcnt", "-mpopcnt"]
@@ -81,6 +84,34 @@ def module_unwind(directory):
 
 
 LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND}
+PACKAGED = {"module-start-packaged": MODULE_START}
+
+
+def package(build, libraries, directory, table):
+    """Translates and links the fixture with the steps that package a title; `table` stands for the
+    host call plans, which take minutes to write for the whole engine."""
+    work, engine_run = directory / "package", package_native_title.run
+    (work / "inputs").mkdir(parents=True)
+    modules = [{"name": name, "elf": f"{name}.elf"} for name in ("eboot", *PACKAGED[directory.name])]
+    for module in modules:
+        shutil.copy2(directory / module["elf"], work / "inputs")
+    (work / "title.json").write_text(json.dumps({"titleId": "FIXTURE", "modules": modules}))
+
+    def run(*command, **options):
+        if any(str(part).endswith("host_abi.py") for part in command):
+            return shutil.copy2(table.with_suffix(".c"), command[2])
+        return engine_run(*command, **options)
+
+    steps = io.StringIO()
+    with mock.patch.object(package_native_title, "run", run), contextlib.redirect_stdout(steps):
+        if package_native_title.translate(argparse.Namespace(work=work, translator=build, jobs=2, shards=2, min_free_gb=1)) != 0:
+            return f"translation failed: {steps.getvalue()[-300:]}"
+        try:
+            package_native_title.link(argparse.Namespace(work=work, libs=directory / "libs", translator=build, build=libraries.resolve().parents[2], incomplete=False))
+        except (package_native_title.Failure, subprocess.CalledProcessError) as error:
+            return f"link failed: {error}"
+    shutil.copy2(work / "link" / "eboot", directory / "eboot")
+    return None
 
 
 def link_modules(build, directory, table):
@@ -115,7 +146,7 @@ def abi_library(directory):
 LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
 SIGNAL_FIXTURES = ["signal-sets", "underscore-jumps", "signal-context", "signal-handler-mask", "raise-exception", "raise-exception-posix", "raise-in-callback"]
 EXTRA_LIBRARIES = {**{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in ("signals", *(f"signals-reject-{kind}" for kind in range(3)))}, **{name: ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"] for name in ("user-context", "user-context-exit")}, "routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
-                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
+                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "module-start-packaged": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):
@@ -129,6 +160,9 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
     built = host(directory) if host else []
     if directory.name in LINKED_MODULES:
         if (error := link_modules(build, directory, table)) is not None:
+            return error
+    elif directory.name in PACKAGED:
+        if (error := package(build, libraries, directory, table)) is not None:
             return error
     else:
         subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(table), str(build / "libaps5-translator-runtime.a"),
@@ -190,6 +224,7 @@ def main():
     cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
     cases.append(("thread-stack", compiled("thread_stack_smoke.c"), 0, ""))
     cases.append(("module-start", module_start, 0, ""))
+    cases.append(("module-start-packaged", module_start, 0, ""))
     cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
     cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
     cases.append(("module-unwind", module_unwind, 0, ""))

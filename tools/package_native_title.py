@@ -50,7 +50,9 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS / "macos"))
+sys.path.insert(0, str(TOOLS / "translator"))
 import game_patches
+import link_native
 import minimum_macos
 import package_macos_app
 
@@ -486,11 +488,7 @@ def link(arguments):
     (out / "thunks.s").write_text("\t.text\n" + "".join(THUNK.format(index=index, name=name[1:], symbol=name, library=library) for index, (name, library) in enumerate(sorted(thunks.items()))))
     (out / "resolver.c").write_text(RESOLVER)
     records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
-    with (out / "modules.c").open("w") as source:
-        source.write("".join(f"extern const char {name}[];\n" for name in records))
-        if records:
-            source.write("const void* const aps5_guest_modules[] = {" + ", ".join(records) + "};\n")
-        source.write(f"const unsigned long long aps5_guest_module_count = {len(records)};\n")
+    (out / "modules.c").write_text(link_native.module_table(records))
     print(f"{len(records)} guest modules beside the program: {' '.join(name[len('aps5_record_'):] for name in records) or 'none'}")
     start, size = GUEST_WINDOW
     (out / "window.s").write_text(f"\t.zerofill __APS5WIN,__window,_aps5_guest_window,{size:#x},14\n")

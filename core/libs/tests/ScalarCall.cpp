@@ -262,10 +262,25 @@ static void CheckRetargetedConstantTableCall() {
     const auto patched = RetargetTableCallPointer(caller, program, calls[0], 0xee0040000ull);
     Require(patched.has_value());
     Require(patched->size() == caller.size());
-    Require((*patched)[1] == 0xe0040000u && (*patched)[2] == 0xbeeb038eu);
-    const auto retargeted = FindTableCalls(RdnaInstructionDecoder{}.Decode(*patched), swappc);
-    Require(retargeted.size() == 1u && retargeted[0].constantPointer == std::optional<std::uint64_t>(0xee0040000ull));
-    Require(!RetargetTableCallPointer(caller, program, calls[0], 0x000000ff00000000ull).has_value());
+    Require((*patched)[1] == 0xe0040000u && (*patched)[2] == 0xb06b000eu);
+    for (const std::uint64_t address : {0xee0040000ull, 0x4100040000ull, 0xfb80040000ull, 0x7fff12340000ull}) {
+        const auto moved = RetargetTableCallPointer(caller, program, calls[0], address);
+        Require(moved.has_value() && moved->size() == caller.size());
+        Require(std::equal(caller.begin() + 3, caller.end(), moved->begin() + 3));
+        const auto movedProgram = RdnaInstructionDecoder{}.Decode(*moved);
+        const auto retargeted = FindTableCalls(movedProgram, swappc);
+        Require(retargeted.size() == 1u && retargeted[0].constantPointer == std::optional<std::uint64_t>(address));
+        Require(RetargetTableCallPointer(*moved, movedProgram, retargeted[0], 0xee0040000ull) == patched);
+    }
+    Require(!RetargetTableCallPointer(caller, program, calls[0], 0x800000040000ull).has_value());
+    auto wideHigh = caller;
+    wideHigh[2] = 0xbeeb03ffu;
+    wideHigh.insert(wideHigh.begin() + 3, 0xfu);
+    const auto wideProgram = RdnaInstructionDecoder{}.Decode(wideHigh);
+    const auto wideCalls = FindTableCalls(wideProgram, swappc);
+    Require(wideCalls.size() == 1u && wideCalls[0].constantPointer == std::optional<std::uint64_t>(0xfe0040000ull));
+    const auto wide = RetargetTableCallPointer(wideHigh, wideProgram, wideCalls[0], 0x800000040000ull);
+    Require(wide.has_value() && (*wide)[3] == 0x8000u);
 }
 
 static void CheckUserDataDescriptorTableCall() {

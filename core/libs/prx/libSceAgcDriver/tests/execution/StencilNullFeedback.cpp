@@ -1,3 +1,4 @@
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
@@ -20,6 +21,12 @@
 #include <vector>
 #if ANYPS5_ENABLE_SPIRV_TOOLS
 #include <spirv-tools/libspirv.hpp>
+#endif
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
 #endif
 
 namespace AgcDriver {
@@ -51,8 +58,16 @@ struct BindTrace {
         Require(functions != nullptr, "native pipeline bind table is unavailable");
         NativeBind = reinterpret_cast<PFN_vkCmdBindPipeline>(context.deviceProc(context.device, "vkCmdBindPipeline"));
         functions->cmdBindPipeline = CountBind;
+#ifdef __APPLE__
+        ObservedFunctions().store(functions);
+#endif
     }
-    ~BindTrace() { functions->cmdBindPipeline = NativeBind; }
+    ~BindTrace() {
+#ifdef __APPLE__
+        ObservedFunctions().store(nullptr);
+#endif
+        functions->cmdBindPipeline = NativeBind;
+    }
 };
 
 constexpr std::uint32_t Width = 64;

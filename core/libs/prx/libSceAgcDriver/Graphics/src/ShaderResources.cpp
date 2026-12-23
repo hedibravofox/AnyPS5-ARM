@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTimer.hpp"
@@ -2557,7 +2559,7 @@ VkDescriptorSetLayout CreateSetLayout(const Context& context, std::span<const Vk
     info.bindingCount = static_cast<std::uint32_t>(bindings.size());
     info.pBindings = bindings.data();
     VkDescriptorSetLayout layout = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &layout), "vkCreateDescriptorSetLayout");
+    Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &layout), "vkCreateDescriptorSetLayout");
     return layout;
 }
 
@@ -2576,7 +2578,7 @@ VkDescriptorPool CreateSetPool(const Context& context, std::span<const VkDescrip
     info.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
     info.pPoolSizes = sizes.data();
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &info, nullptr, &pool), "vkCreateDescriptorPool");
+    Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &info, nullptr, &pool), "vkCreateDescriptorPool");
     return pool;
 }
 
@@ -3118,7 +3120,7 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
             allocation.descriptorSetCount = 1;
             allocation.pSetLayouts = &layout;
             VkDescriptorSet set = VK_NULL_HANDLE;
-            Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocation, &set), "vkAllocateDescriptorSets");
+            Check(NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets")(context.device, &allocation, &set), "vkAllocateDescriptorSets");
             return set;
         };
         const auto createLayout = [&](const std::vector<std::uint32_t>& key, const std::vector<VkDescriptorSetLayoutBinding>& description, const std::vector<VkDescriptorBindingFlags>& flags, bool& owns) {
@@ -3186,7 +3188,7 @@ void ShaderResources::buildPrepare(std::span<const CompiledShader> shaders, cons
                 allocation.descriptorPool = pool;
                 allocation.descriptorSetCount = 1;
                 allocation.pSetLayouts = &_layout;
-                Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocation, &_set), "vkAllocateDescriptorSets");
+                Check(NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets")(context.device, &allocation, &_set), "vkAllocateDescriptorSets");
             }
         }
         writeOnlyRanges.clear();
@@ -3468,7 +3470,7 @@ void ShaderResources::buildComplete() {
                 writes.push_back(write);
             }
             if (keptWrites.empty()) {
-                context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+                NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
             } else {
                 std::vector<VkWriteDescriptorSet> made;
                 made.reserve(writes.size());
@@ -3480,7 +3482,7 @@ void ShaderResources::buildComplete() {
                     }
                     made.push_back(writes[index]);
                 }
-                if (!made.empty()) context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(made.size()), made.data(), 0, nullptr);
+                if (!made.empty()) NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(made.size()), made.data(), 0, nullptr);
             }
             for (auto& table : tableWrites) table.written = table.recorded;
         }
@@ -5928,7 +5930,7 @@ std::size_t KeptSets() {
 
 }
 
-DescriptorCache::DescriptorCache(const Context& context) : context(context), destroyLayout(context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")), destroyPool(context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")), resetPool(context.Function<PFN_vkResetDescriptorPool>("vkResetDescriptorPool")), freeDescriptorSets(context.individuallyFreeDescriptorSets ? context.Function<PFN_vkFreeDescriptorSets>("vkFreeDescriptorSets") : nullptr) {
+DescriptorCache::DescriptorCache(const Context& context) : context(context), destroyLayout(NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")), destroyPool(NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")), resetPool(NativeFunction<PFN_vkResetDescriptorPool>(context, "vkResetDescriptorPool")), freeDescriptorSets(context.individuallyFreeDescriptorSets ? NativeFunction<PFN_vkFreeDescriptorSets>(context, "vkFreeDescriptorSets") : nullptr) {
     kept.reserve(KeptSets() + 1u);
 }
 
@@ -5997,7 +5999,7 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
         if (capacity == ChainPoolSizes.end() || size.descriptorCount > capacity->descriptorCount) fits = false;
     }
     std::lock_guard lock(mutex);
-    const auto allocate = context.Resolved(&DeviceFunctions::allocateDescriptorSets, "vkAllocateDescriptorSets");
+    const auto allocate = NativeResolved(context, &DeviceFunctions::allocateDescriptorSets, "vkAllocateDescriptorSets");
     const std::uint32_t variable = variableCount.value_or(0u);
     VkDescriptorSetVariableDescriptorCountAllocateInfoEXT variableInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO_EXT};
     variableInfo.descriptorSetCount = 1;
@@ -6055,7 +6057,7 @@ DescriptorCache::SetAllocation DescriptorCache::Allocate(VkDescriptorSetLayout l
     poolInfo.pPoolSizes = ChainPoolCreateSizes.data();
     chain.reserve(chain.size() + 1);
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
+    Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
     chain.push_back({pool});
     ++stats.pools;
     allocation.descriptorPool = pool;
@@ -7966,11 +7968,11 @@ void ShaderResources::release() noexcept {
     // A set from the cache's pool chain goes back to it; a dedicated pool dies with its set.
     std::shared_ptr<const std::vector<std::weak_ptr<Texture>>> held;
     if (cacheAllocation.pool && context.descriptorCache != nullptr) context.descriptorCache->Free(cacheAllocation, keptTable(0, held));
-    if (pool) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
-    if (_layout && ownsLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, _layout, nullptr);
+    if (pool) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
+    if (_layout && ownsLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, _layout, nullptr);
     if (fragment.cacheAllocation.pool && context.descriptorCache != nullptr) context.descriptorCache->Free(fragment.cacheAllocation, keptTable(1, held));
-    if (fragment.pool) context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, fragment.pool, nullptr);
-    if (fragment.layout && fragment.ownsLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, fragment.layout, nullptr);
+    if (fragment.pool) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, fragment.pool, nullptr);
+    if (fragment.layout && fragment.ownsLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, fragment.layout, nullptr);
     cacheAllocation = {};
     pool = VK_NULL_HANDLE;
     _set = VK_NULL_HANDLE;
@@ -8596,7 +8598,7 @@ std::size_t ShaderResources::writeDrawSets(DrawBindings& result, const BdaResour
         }
     }
     Require(nextWrite == writes.end(), "draw snapshot writes disagree with their descriptor bindings");
-    context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
     if (sliced) {
         VerifyArgumentSlice(result.slices[0], result.allocation.set);
         VerifyArgumentSlice(result.slices[1], result.fragmentAllocation.set);
@@ -8651,7 +8653,7 @@ void ShaderResources::BindDrawBindings(VkCommandBuffer commands, VkPipelineBindP
             continue;
         }
 #endif
-        if (sets[index] != VK_NULL_HANDLE) context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, indices[index], 1, &sets[index], 0, nullptr);
+        if (sets[index] != VK_NULL_HANDLE) RecordBindDescriptorSets(context, commands, bindPoint, layout, indices[index], 1, &sets[index], 0, nullptr);
     }
 }
 
@@ -8670,7 +8672,7 @@ void ShaderResources::prepareFaultSlot() const {
         write.pBufferInfo = &descriptorBuffers[fault.buffer];
         writes.push_back(write);
     }
-    if (!writes.empty()) context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    if (!writes.empty()) NativeResolved(context, &DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")(context.device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
 void ShaderResources::requireGuestBuffers(std::span<const MovedBuffer> moved) const {
@@ -8688,8 +8690,8 @@ void ShaderResources::requireGuestBuffers(std::span<const MovedBuffer> moved) co
 void ShaderResources::Bind(VkCommandBuffer commands, VkPipelineBindPoint bindPoint, VkPipelineLayout layout) const {
     requireGuestBuffers();
     prepareFaultSlot();
-    if (_set != VK_NULL_HANDLE) context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, 0, 1, &_set, 0, nullptr);
-    if (fragment.set != VK_NULL_HANDLE) context.Resolved(&DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, bindPoint, layout, ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet, 1, &fragment.set, 0, nullptr);
+    if (_set != VK_NULL_HANDLE) RecordBindDescriptorSets(context, commands, bindPoint, layout, 0, 1, &_set, 0, nullptr);
+    if (fragment.set != VK_NULL_HANDLE) RecordBindDescriptorSets(context, commands, bindPoint, layout, ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet, 1, &fragment.set, 0, nullptr);
 }
 
 namespace {

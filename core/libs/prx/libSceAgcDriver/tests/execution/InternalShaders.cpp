@@ -6,14 +6,21 @@
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GpuColorTransfer.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
+#include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_msl.h"
@@ -239,14 +246,42 @@ void repack(const Context& context) {
 
 class PushProgram {
 public:
-    PushProgram(const Context& context, const char* language, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes) : context(context), pushBytes(pushBytes) {
+    PushProgram(const Context& context, const char* language, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes, std::array<std::uint32_t, 3> workgroup = {1, 1, 1}, const std::vector<std::vector<VkDescriptorType>>& bindings = {}) : context(context), pushBytes(pushBytes) {
         select(language);
+        std::vector<VkDescriptorPoolSize> sizes;
+        for (const auto& set : bindings) {
+            std::vector<VkDescriptorSetLayoutBinding> entries;
+            for (const auto type : set) {
+                entries.push_back({static_cast<std::uint32_t>(entries.size()), type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+                sizes.push_back({type, 1});
+            }
+            VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            info.bindingCount = static_cast<std::uint32_t>(entries.size());
+            info.pBindings = entries.data();
+            Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &setLayouts.emplace_back()), "vkCreateDescriptorSetLayout");
+        }
+        if (!setLayouts.empty()) {
+            const auto count = static_cast<std::uint32_t>(setLayouts.size());
+            VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            poolInfo.maxSets = count;
+            poolInfo.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
+            poolInfo.pPoolSizes = sizes.data();
+            Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
+            VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            allocation.descriptorPool = pool;
+            allocation.descriptorSetCount = count;
+            allocation.pSetLayouts = setLayouts.data();
+            sets.resize(count);
+            Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocation, sets.data()), "vkAllocateDescriptorSets");
+        }
         const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes};
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.setLayoutCount = static_cast<std::uint32_t>(setLayouts.size());
+        layoutInfo.pSetLayouts = setLayouts.data();
         layoutInfo.pushConstantRangeCount = 1;
         layoutInfo.pPushConstantRanges = &push;
         Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
-        const auto module = CreateInternalShader(context, msl, {1, 1, 1}, spirv, "vkCreateShaderModule");
+        const auto module = CreateInternalShader(context, msl, workgroup, spirv, "vkCreateShaderModule");
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
         info.layout = layout;
@@ -257,17 +292,34 @@ public:
     ~PushProgram() {
         context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
         context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
+        context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
+        for (const auto set : setLayouts) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, set, nullptr);
     }
     PushProgram(const PushProgram&) = delete;
     PushProgram& operator=(const PushProgram&) = delete;
 
-    Words Run(Buffer& memory, const Words& before, const Words& push) const {
+    void Bind(std::uint32_t set, std::uint32_t binding, VkDescriptorType type, VkImageView view) const {
+        const VkDescriptorImageInfo image{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+        write(set, binding, type, &image, nullptr);
+    }
+
+    void Bind(std::uint32_t set, std::uint32_t binding, const Buffer& buffer) const {
+        const VkDescriptorBufferInfo info{buffer.Handle(), 0, VK_WHOLE_SIZE};
+        write(set, binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &info);
+    }
+
+    void Record(VkCommandBuffer commands, const Words& push, std::array<std::uint32_t, 3> groups) const {
         Require(push.size() * 4u == pushBytes, "the push data has the wrong size");
+        context.BindComputePipeline(commands, pipeline);
+        if (!sets.empty()) context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
+        context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes, push.data());
+        context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(commands, groups[0], groups[1], groups[2]);
+    }
+
+    Words Run(Buffer& memory, const Words& before, const Words& push) const {
         std::memcpy(memory.Bytes().data(), before.data(), before.size() * 4u);
         CommandBatch batch(context);
-        context.BindComputePipeline(batch.Handle(), pipeline);
-        context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(batch.Handle(), layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes, push.data());
-        context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(batch.Handle(), 1, 1, 1);
+        Record(batch.Handle(), push, {1, 1, 1});
         submit(context, batch);
         Words result(before.size());
         std::memcpy(result.data(), memory.Bytes().data(), result.size() * 4u);
@@ -275,8 +327,16 @@ public:
     }
 
 private:
+    void write(std::uint32_t set, std::uint32_t binding, VkDescriptorType type, const VkDescriptorImageInfo* image, const VkDescriptorBufferInfo* buffer) const {
+        const VkWriteDescriptorSet info{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[set], binding, 0, 1, type, image, buffer, nullptr};
+        context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1, &info, 0, nullptr);
+    }
+
     const Context& context;
     std::uint32_t pushBytes;
+    std::vector<VkDescriptorSetLayout> setLayouts;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sets;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
@@ -524,7 +584,7 @@ private:
     VkDeviceMemory memory = VK_NULL_HANDLE;
 };
 
-void transition(const Context& context, VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to) {
+void transition(const Context& context, VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT) {
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -532,7 +592,7 @@ void transition(const Context& context, VkCommandBuffer commands, VkImage image,
     barrier.newLayout = to;
     barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barrier.subresourceRange = {aspect, 0, 1, 0, 1};
     context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
@@ -606,12 +666,12 @@ void performanceOverlay(const Context& context) {
     }
 }
 
-void copyImage(const Context& context, VkCommandBuffer commands, const Buffer& buffer, const Target& image, VkExtent2D extent, bool upload) {
+void copyImage(const Context& context, VkCommandBuffer commands, const Buffer& buffer, const Target& image, VkExtent2D extent, bool upload, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED) {
     VkBufferImageCopy copy{};
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageSubresource = {aspect, 0, 0, 1};
     copy.imageExtent = {extent.width, extent.height, 1};
-    if (upload) context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, buffer.Handle(), image.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    else context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, image.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.Handle(), 1, &copy);
+    if (upload) context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, buffer.Handle(), image.Handle(), layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : layout, 1, &copy);
+    else context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, image.Handle(), layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : layout, buffer.Handle(), 1, &copy);
 }
 
 Words picture(Random& random, VkExtent2D extent) {
@@ -956,6 +1016,208 @@ void colorTransfer(const Context& context) {
     }
 }
 
+class View {
+public:
+    View(const Context& context, VkImage image, VkFormat format, VkImageAspectFlags aspect) : context(context) {
+        VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        info.image = image;
+        info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        info.format = format;
+        info.subresourceRange = {aspect, 0, 1, 0, 1};
+        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &view), "vkCreateImageView");
+    }
+    ~View() { context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr); }
+    View(const View&) = delete;
+    View& operator=(const View&) = delete;
+    VkImageView Handle() const { return view; }
+
+private:
+    const Context& context;
+    VkImageView view = VK_NULL_HANDLE;
+};
+
+void depthToStorage(const Context& context) {
+    constexpr VkExtent2D Extent{67, 45};
+    constexpr std::size_t Texels = Extent.width * Extent.height;
+    constexpr std::array<VkRect2D, 3> rects{{{{0, 0}, Extent}, {{5, 9}, {20, 17}}, {{63, 40}, {4, 5}}}};
+    Random random(0x5be0cd19u);
+    Words depths(Texels);
+    for (auto& depth : depths) depth = std::bit_cast<std::uint32_t>(static_cast<float>(random.Next() >> 8u) / 16777215.0f);
+    depths[0] = 0u;
+    depths[1] = 0x3f800000u;
+    for (std::size_t index = 0; index < rects.size(); ++index) {
+        const auto& rect = rects[index];
+        const auto run = [&](const char* language) {
+            const PushProgram program(context, language, DEPTH_TO_STORAGE_MSL, DEPTH_TO_STORAGE_SPV, 16, {8, 8, 1}, {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+            Target source(context, VK_FORMAT_D32_SFLOAT, Extent, CopyUsage | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            Target target(context, VK_FORMAT_R32_UINT, Extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
+            const View from(context, source.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
+            const View to(context, target.Handle(), VK_FORMAT_R32_UINT, VK_IMAGE_ASPECT_COLOR_BIT);
+            Buffer input(context, Texels * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            Buffer output(context, Texels * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(input.Bytes().data(), depths.data(), Texels * 4u);
+            std::memset(output.Bytes().data(), 0xcd, Texels * 4u);
+            program.Bind(0, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, from.Handle());
+            program.Bind(0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, to.Handle());
+            CommandBatch batch(context);
+            const auto commands = batch.Handle();
+            transition(context, commands, source.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, input, source, Extent, true, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, output, target, Extent, true, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            transition(context, commands, source.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            program.Record(commands, {static_cast<std::uint32_t>(rect.offset.x), static_cast<std::uint32_t>(rect.offset.y), rect.extent.width, rect.extent.height}, {(rect.extent.width + 7u) / 8u, (rect.extent.height + 7u) / 8u, 1u});
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, output, target, Extent, false, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            submit(context, batch);
+            Words result(Texels);
+            std::memcpy(result.data(), output.Bytes().data(), Texels * 4u);
+            return result;
+        };
+        const auto what = "depth to storage case " + std::to_string(index);
+        const auto msl = run("msl");
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        Words want(Texels, Sentinel);
+        for (std::uint32_t y = 0; y < rect.extent.height; ++y) {
+            for (std::uint32_t x = 0; x < rect.extent.width; ++x) {
+                const auto at = (static_cast<std::size_t>(rect.offset.y) + y) * Extent.width + static_cast<std::size_t>(rect.offset.x) + x;
+                want[at] = depths[at];
+            }
+        }
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
+Words clearedDepth(const Context& context, const char* language, VkExtent2D extent, VkRect2D rect, float background, float depth) {
+    select(language);
+    const auto texels = static_cast<std::size_t>(extent.width) * extent.height;
+    Target target(context, VK_FORMAT_D32_SFLOAT, extent, CopyUsage | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    const View view(context, target.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    Buffer output(context, texels * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    VkAttachmentDescription attachment{};
+    attachment.format = VK_FORMAT_D32_SFLOAT;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+    const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_GENERAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.pDepthStencilAttachment = &reference;
+    VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    passInfo.attachmentCount = 1;
+    passInfo.pAttachments = &attachment;
+    passInfo.subpassCount = 1;
+    passInfo.pSubpasses = &subpass;
+    VkRenderPass pass = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass");
+    const auto attached = view.Handle();
+    VkFramebufferCreateInfo frameInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    frameInfo.renderPass = pass;
+    frameInfo.attachmentCount = 1;
+    frameInfo.pAttachments = &attached;
+    frameInfo.width = extent.width;
+    frameInfo.height = extent.height;
+    frameInfo.layers = 1;
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &frameInfo, nullptr, &framebuffer), "vkCreateFramebuffer");
+    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &push;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
+    const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule");
+    const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, HTILE_CLEAR_APPLY_SPV, "vkCreateShaderModule");
+    const std::array<VkPipelineShaderStageCreateInfo, 2> stages{{
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr}}};
+    const VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    const VkViewport area{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1;
+    viewport.pViewports = &area;
+    viewport.scissorCount = 1;
+    viewport.pScissors = &rect;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depthState{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depthState.depthTestEnable = VK_TRUE;
+    depthState.depthWriteEnable = VK_TRUE;
+    depthState.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.stageCount = static_cast<std::uint32_t>(stages.size());
+    info.pStages = stages.data();
+    info.pVertexInputState = &input;
+    info.pInputAssemblyState = &assembly;
+    info.pViewportState = &viewport;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &multisample;
+    info.pDepthStencilState = &depthState;
+    info.layout = layout;
+    info.renderPass = pass;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "vkCreateGraphicsPipelines");
+    {
+        CommandBatch batch(context);
+        const auto commands = batch.Handle();
+        VkClearValue clear{};
+        clear.depthStencil.depth = background;
+        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        begin.renderPass = pass;
+        begin.framebuffer = framebuffer;
+        begin.renderArea = {{0, 0}, extent};
+        begin.clearValueCount = 1;
+        begin.pClearValues = &clear;
+        context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        CommandState recording;
+        recording.Begin(commands);
+        recording.BindPipeline(context, pipeline, 0);
+        context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &depth);
+        context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3, 1, 0, 0);
+        context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+        transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+        copyImage(context, commands, output, target, extent, false, VK_IMAGE_ASPECT_DEPTH_BIT);
+        submit(context, batch);
+    }
+    context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
+    context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, fragment, nullptr);
+    context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, vertex, nullptr);
+    context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
+    context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
+    context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
+    Words result(texels);
+    std::memcpy(result.data(), output.Bytes().data(), texels * 4u);
+    return result;
+}
+
+void htileClear(const Context& context) {
+    constexpr VkExtent2D Extent{67, 45};
+    constexpr std::size_t Texels = Extent.width * Extent.height;
+    constexpr VkRect2D Rect{{5, 9}, {40, 30}};
+    constexpr std::array<float, 5> depths{0.0f, 1.0f, 0.5f, 0.1f, 0.33333334f};
+    constexpr float Background = 0.75f;
+    for (const auto depth : depths) {
+        const auto what = "HTILE clear to " + std::to_string(depth);
+        const auto msl = clearedDepth(context, "msl", Extent, Rect, Background, depth);
+        same(msl, clearedDepth(context, "spirv", Extent, Rect, Background, depth), what + ", MSL against SPIR-V");
+        Words want(Texels, std::bit_cast<std::uint32_t>(Background));
+        for (std::uint32_t y = 0; y < Rect.extent.height; ++y) {
+            for (std::uint32_t x = 0; x < Rect.extent.width; ++x) want[(static_cast<std::size_t>(Rect.offset.y) + y) * Extent.width + static_cast<std::size_t>(Rect.offset.x) + x] = std::bit_cast<std::uint32_t>(depth);
+        }
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
 }
 
 int main() {
@@ -976,6 +1238,8 @@ int main() {
             presentationUpscaler(context);
             frameGeneration(context);
             colorTransfer(context);
+            depthToStorage(context);
+            htileClear(context);
             device->WaitIdle();
         }
         device.reset();

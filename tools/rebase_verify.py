@@ -7,7 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-CANDIDATES = ("upstream/main", "origin/main", "main")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import base_ref
+
 NO_NEWLINE = "\\ No newline at end of file"
 
 
@@ -23,11 +25,7 @@ def git(root, *arguments, raw=False):
 def default_onto(root, name=None):
     if name:
         return name
-    for candidate in CANDIDATES:
-        if subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{candidate}^0"],
-                          capture_output=True).returncode == 0:
-            return candidate
-    raise ValueError(f"no base branch found ({', '.join(CANDIDATES)}); fetch the upstream remote or pass --onto")
+    return base_ref.resolve(root)
 
 
 def people(root, base, tip):
@@ -234,7 +232,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="check that a rebased branch kept its added and deleted lines, Git-classified binary contents, file modes, authors and commits")
     parser.add_argument("old", help="the branch or commit before the rebase")
     parser.add_argument("new", help="the branch or commit after the rebase")
-    parser.add_argument("--onto", help="the branch the new commits sit on (default: upstream/main, then origin/main, then main)")
+    parser.add_argument("--onto", help="the branch the new commits sit on (default: this fork's main: the remote for hedibravofox/AnyPS5-ARM-native, then origin/main, then main)")
     parser.add_argument("--repo", type=Path, default=Path("."), help="the repository to check (default: the current directory)")
     args = parser.parse_args(argv)
     try:

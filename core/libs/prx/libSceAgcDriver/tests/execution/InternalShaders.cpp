@@ -13,6 +13,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/TextureSwizzleEquations.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_spv.h"
@@ -54,6 +55,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace AgcDriver {
@@ -1914,36 +1916,157 @@ void multisampleCopies(const Context& context) {
     }
 }
 
+Words detiled(const Context& context, TextureDetiler& detiler, TextureTileMode mode, std::uint32_t bytes, const TileMipLayout& mip, const DetileWindow& window, const Words& source) {
+    constexpr std::uint32_t Slice = 5;
+    constexpr std::size_t Offset = 28;
+    constexpr VkImageUsageFlags usage = CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT;
+    const VkExtent2D extent{mip.width, mip.height};
+    const auto format = TextureDetiler::ImageElementFormat(bytes);
+    const auto words = [](std::uint64_t size) { return static_cast<std::size_t>(size + 3u) / 4u; };
+    const auto tiledWords = words(mip.tiledSize) + Offset / 4u;
+    const auto linearWords = words(mip.linearSize) + Offset / 4u;
+    const auto pictureWords = words(std::uint64_t{mip.width} * mip.height * bytes);
+    Require(source.size() >= std::max({tiledWords, linearWords, pictureWords}), "the detile source is too small");
+    const auto filled = [&](std::size_t size, bool random) {
+        auto buffer = std::make_unique<Buffer>(context, size * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (random) std::memcpy(buffer->Bytes().data(), source.data(), size * 4u);
+        else std::memset(buffer->Bytes().data(), 0xcd, size * 4u);
+        return buffer;
+    };
+    const auto tiled = filled(tiledWords, true);
+    const auto linear = filled(linearWords, true);
+    const auto picture = filled(pictureWords, true);
+    const std::array<std::unique_ptr<Buffer>, 4> outputs{filled(linearWords, false), filled(tiledWords, false), filled(pictureWords, false), filled(tiledWords, false)};
+    const Target detiledImage(context, format, extent, usage);
+    const Target pictureImage(context, format, extent, usage);
+    const View detiledView(context, detiledImage.Handle(), format, VK_IMAGE_ASPECT_COLOR_BIT);
+    const View pictureView(context, pictureImage.Handle(), format, VK_IMAGE_ASPECT_COLOR_BIT);
+    CommandBatch batch(context);
+    const auto commands = batch.Handle();
+    detiler.BeginBatch();
+    for (const auto* image : {&detiledImage, &pictureImage}) {
+        transition(context, commands, image->Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        copyImage(context, commands, *picture, *image, extent, true, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+        transition(context, commands, image->Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+    }
+    const auto from = Offset + window.tiledBase;
+    auto back = window;
+    back.singleBlocks = false;
+    detiler.Dispatch(commands, mode, bytes, tiled->Handle(), from, outputs[0]->Handle(), Offset, mip, false, Slice, false, window);
+    detiler.Dispatch(commands, mode, bytes, linear->Handle(), Offset, outputs[1]->Handle(), from, mip, true, Slice, false, back);
+    detiler.DispatchImage(commands, mode, bytes, tiled->Handle(), from, detiledView.Handle(), mip, false, Slice, window);
+    detiler.DispatchImage(commands, mode, bytes, outputs[3]->Handle(), from, pictureView.Handle(), mip, true, Slice, back);
+    transition(context, commands, detiledImage.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+    copyImage(context, commands, *outputs[2], detiledImage, extent, false, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+    submit(context, batch);
+    Words result;
+    for (const auto& output : outputs) {
+        const auto* data = reinterpret_cast<const std::uint32_t*>(output->Bytes().data());
+        result.insert(result.end(), data, data + output->Bytes().size() / 4u);
+    }
+    return result;
+}
+
+void textureDetile(Context context, std::span<const TextureTileMode> modes) {
+    using enum TextureTileMode;
+    context.detileWordGroupsFaulty = false;
+    constexpr std::array<std::uint32_t, 5> gcnFormats{1u, 7u, 20u, 62u, 75u};
+    Random random(0x5be0cd19u);
+    const auto source = randomWords(random, std::size_t{1} << 20u);
+    select("msl");
+    TextureDetiler msl(context);
+    select("spirv");
+    TextureDetiler spirv(context);
+    for (const auto mode : modes) {
+        Words all;
+        const auto what = "detile mode " + std::to_string(static_cast<int>(mode));
+        for (std::uint32_t bytes = 1; bytes <= 16u; bytes *= 2u) {
+            const bool gcn = IsGcnTiled(mode);
+            if (const auto equation = EquationSwizzleMode(mode); equation != 0u && FindTextureSwizzleEquation(equation, bytes) == nullptr) continue;
+            std::vector<TileMipLayout> mips;
+            std::uint32_t block = 0;
+            if (gcn) {
+                const auto geometry = GcnTiling(mode, bytes);
+                block = geometry.blockBytes;
+                mips = ComputeGcnMipLayout(mode, gcnFormats[std::countr_zero(bytes)], geometry.blockWidth * 2u, geometry.blockHeight * 2u, geometry.blockWidth * 2u, false, 1u);
+            } else if (mode == kLinear) {
+                block = 256;
+                mips = ComputeElementMipLayout(mode, bytes, 93, 41, 1);
+            } else {
+                const auto shape = ThinBlockLayout(mode, bytes);
+                block = shape[0];
+                mips = ComputeElementMipLayout(mode, bytes, shape[1] + shape[1] / 2u + 3u, shape[2] + 5u, 4);
+            }
+            std::vector<TileMipLayout> levels{mips.front()};
+            if (const auto tail = std::find_if(mips.begin(), mips.end(), [](const auto& mip) { return mip.tail; }); tail != mips.end()) levels.push_back(*tail);
+            for (const auto& mip : levels) {
+                std::vector<DetileWindow> windows(1);
+                windows.front().pipeBankXor = !gcn && block > 256u ? 0x300u : 0u;
+                const auto size = static_cast<std::uint32_t>(mip.tiledSize);
+                DetileWindow part{};
+                part.tiledBase = size / 4u / 256u * 256u;
+                part.rangeBegin = part.tiledBase + 48u;
+                part.rangeEnd = size - size / 8u / 16u * 16u;
+                part.columnBegin = 3;
+                part.rowBegin = 1;
+                part.singleBlocks = true;
+                if (part.rangeBegin < part.rangeEnd) windows.push_back(part);
+                for (const auto& window : windows) {
+                    const auto name = what + " at " + std::to_string(bytes) + " bytes, " + std::to_string(mip.width) + "x" + std::to_string(mip.height) + (window.singleBlocks ? ", part" : "");
+                    select("msl");
+                    const auto result = detiled(context, msl, mode, bytes, mip, window, source);
+                    select("spirv");
+                    same(result, detiled(context, spirv, mode, bytes, mip, window, source), name + ", MSL against SPIR-V");
+                    all.insert(all.end(), result.begin(), result.end());
+                }
+            }
+        }
+        matchesRecording(all, what, Lane::Byte);
+    }
+}
+
 }
 
 int main(int argc, char** argv) {
     recordOutputs = argc == 2 && std::string_view(argv[1]) == "record";
+    using enum TextureTileMode;
+    constexpr std::array plainModes{kLinear, kStandard256B, kStandard4KB, kStandard64KB, kD256B, kD4KB, kD64KB};
+    constexpr std::array xorModes{kZ64KBX, kS64KBX, kD64KBX, kR64KBX, kS64KBT, kD64KBT, kS4KBX, kD4KBX};
+    constexpr std::array gcnModes{kGcnThin1D, kGcnDisplay2D, kGcnThin2D, kGcnDepth2D64, kGcnThin2DPrt};
+    const std::array<std::pair<std::string_view, std::span<const TextureTileMode>>, 3> detileParts{{{"detile-plain", plainModes}, {"detile-xor", xorModes}, {"detile-gcn", gcnModes}}};
+    const auto isPart = [&](const auto& part) { return argc == 2 && part.first == argv[1]; };
+    const bool detileOnly = std::any_of(detileParts.begin(), detileParts.end(), isPart);
     try {
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         {
             auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
-            bc1Decode(context);
-            repack(context);
-            dispatchArguments(context);
-            meshArguments(context);
-            sampleCounter(context);
-            sampleDumps(context);
-            performanceOverlay(context);
-            fsr1Upscaler(context);
-            presentationPass(context);
-            presentationUpscaler(context);
-            frameGeneration(context);
-            colorTransfer(context);
-            depthConvert(context);
-            depthToStorage(context);
-            htileClear(context);
-            cmaskClear(context);
-            htileCheck(context);
-            stagingCopyBack(context);
-            storePageGather(context);
-            splitSelect(context);
-            multisampleCopies(context);
+            if (!detileOnly) {
+                bc1Decode(context);
+                repack(context);
+                dispatchArguments(context);
+                meshArguments(context);
+                sampleCounter(context);
+                sampleDumps(context);
+                performanceOverlay(context);
+                fsr1Upscaler(context);
+                presentationPass(context);
+                presentationUpscaler(context);
+                frameGeneration(context);
+                colorTransfer(context);
+                depthConvert(context);
+                depthToStorage(context);
+                htileClear(context);
+                cmaskClear(context);
+                htileCheck(context);
+                stagingCopyBack(context);
+                storePageGather(context);
+                splitSelect(context);
+                multisampleCopies(context);
+            }
+            for (const auto& part : detileParts) {
+                if (recordOutputs || isPart(part)) textureDetile(context, part.second);
+            }
             device->WaitIdle();
         }
         device.reset();

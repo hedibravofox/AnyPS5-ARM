@@ -1,54 +1,54 @@
 # Architecture
 
-How a PS5 executable becomes a native Linux or macOS program. Nothing is emulated: the converted executable runs as a normal process and calls native implementations of the system libraries.
+How a PS5 executable becomes a native arm64 macOS program. Nothing is emulated: the game's code is translated once, when the app is made, and the program runs as a normal process that calls native implementations of the system libraries.
 
 ## Overview
 
 ```mermaid
 flowchart LR
     subgraph input["PS5 game"]
-        elf["input.elf"]
-        mods["sce_module/*"]
+        eboot["eboot.bin"]
+        mods["its modules (*.prx)"]
     end
 
-    subgraph relinker["relinker (core/relinker)"]
+    subgraph package["package_native_title.py (tools)"]
         direction TB
-        intel["--to-intel:<br/>lower AMD-only instructions<br/>(codegen)"]
-        pipeline["RelinkerPipeline:<br/>read imports by NID,<br/>check syscalls, filter unused NIDs,<br/>build SysV dynamic section"]
-        guest["GuestModuleBuilder:<br/>convert bundled modules"]
-        patcher["LinuxElfPatcher"]
-        intel -.-> pipeline --> guest --> patcher
+        prepare["prepare:<br/>unwrap to ELF,<br/>apply patches"]
+        translate["translate:<br/>aps5-translator,<br/>x86-64 to arm64 objects"]
+        link["link:<br/>bind imports by NID,<br/>add the runtime"]
+        bundle["bundle:<br/>write and sign the app"]
+        prepare --> translate --> link --> bundle
     end
 
     subgraph build["build (core/libs)"]
         direction TB
-        prx["core/libs/prx/*<br/>shared libraries"]
+        prx["core/libs/prx/*<br/>arm64 libraries"]
         nid["nid_patcher:<br/>rename exports to their NIDs"]
         prx --> nid
     end
 
-    subgraph out["Native program"]
-        app["app.elf"]
-        app0["app0/sce_module/*"]
-        libs["libs/*.prx"]
-    end
+    app["My Game.app"]
 
-    elf --> intel
-    mods --> guest
-    patcher --> app
-    guest --> app0
-    nid --> libs
-    app -- "OS loader binds imports by NID" --> libs
-    app0 -- "OS loader binds imports by NID" --> libs
+    eboot --> prepare
+    mods --> prepare
+    nid --> link
+    nid --> bundle
+    bundle --> app
 ```
 
-- `Conversion::Convert` in [`Conversion.cpp`](../../core/relinker/relinker/src/pipeline/Conversion.cpp), called from [`core/relinker/main.cpp`](../../core/relinker/main.cpp), runs the steps in this order. `--to-intel` is optional, see [USAGE.md](../user/USAGE.md).
+- [`package_native_title.py`](../../tools/package_native_title.py) runs the steps; [native mode](../user/NATIVE.md) shows the commands. [NATIVE_ARM64.md](NATIVE_ARM64.md) describes the translator and the runtime that joins guest and host code.
 - Each library in [`core/libs/prx`](../../core/libs/prx) builds as a shared library. After the build, `nid_patcher` ([`core/libs/nid`](../../core/libs/nid)) renames exports through [`NidResolver.cpp`](../../core/libs/nid/src/NidResolver.cpp): an export whose name with a trailing `_nid_postfix` removed is in the `--preserve-exports` reference or the `--preserve-export-list` input keeps its name: reference-library names are normalized the same way, so a reference export `foo_nid_postfix` preserves that export, while a literal list entry for `foo_nid_postfix` matches neither `foo` nor `foo_nid_postfix` and both are hashed; an export named `<nid>_nid_no_patch_cut` becomes `<nid>`, a name ending in `_nid_no_patch` or starting with `SDL_` keeps its literal name, and any other name is renamed to the NID computed from the name after a trailing `_nid_postfix` and then a trailing `_nid_disambig<digits>` are removed; when both `X` and `X_nid_postfix` are exported and `X` ends in neither suffix, the bare `X` keeps its literal name. `APS5_EXPORT("<nid>", func)` emits the `<nid>_nid_no_patch_cut` alias for `func`, which is how a function whose name does not hash to its NID - placeholders, `_nid_postfix` members, data whose NID carries characters an identifier cannot - gets an export under the real NID. Two exports that patch to the same name fail the build with `duplicate patched export name`; the ELF patcher allows them only when both have the same symbol value and section, and the Mach-O patcher allows a local export and a re-export of that name, keeping the local export. Every other library keeps the names libc exports; it reads them from `libc.exports`, which `nid_patcher --write-export-list` rewrites only when that list changes. A source edit that keeps the exports therefore relinks and re-patches only its own library.
-- On Linux, bundled modules come before AnyPS5's libraries when an import is looked up. [`GuestModuleBuilder.cpp`](../../core/relinker/relinker/src/guest/GuestModuleBuilder.cpp) lists the guest modules loaded at startup before every host library in the executable's `DT_NEEDED`, `libSceLibcInternal.prx` included. A title that ships its own `libc.prx`, `libSceJobManager.prx` or other module therefore runs that module's code for the imports that name its library and that it exports, and the host library serves the rest.
+
+### The relinker
+
+The relinker ([`core/relinker`](../../core/relinker)) is the older route: it keeps the game's x86-64 code and writes an x86-64 program for Linux or macOS. Such a program cannot load this fork's arm64 libraries. Its parsers and import checks are still used by tools such as [`audit_dump.py`](../../tools/audit_dump.py). The [entry registers](#main-module-entry-registers) and [game patches](#game-patches) sections describe the relinker.
+
+- `Conversion::Convert` in [`Conversion.cpp`](../../core/relinker/relinker/src/pipeline/Conversion.cpp), called from [`core/relinker/main.cpp`](../../core/relinker/main.cpp), runs its steps in order: lower instructions that the host lacks (`--to-intel`, optional), read the imports by NID, check system calls, convert the bundled modules, write the output. Options: [USAGE.md](../user/USAGE.md).
+- In Linux output, bundled modules come before AnyPS5's libraries when an import is looked up. [`GuestModuleBuilder.cpp`](../../core/relinker/relinker/src/guest/GuestModuleBuilder.cpp) lists the guest modules loaded at startup before every host library in the executable's `DT_NEEDED`, `libSceLibcInternal.prx` included. A title that ships its own `libc.prx`, `libSceJobManager.prx` or other module therefore runs that module's code for the imports that name its library and that it exports, and the host library serves the rest.
 
 ## Main-module entry registers
 
-The host stubs that transfer control to the guest `e_entry` are not the same on every platform, and the console's register contract at that point is not measured here (#9048). What the stubs establish today:
+The relinker's host stubs that transfer control to the guest `e_entry` are not the same on every platform, and the console's register contract at that point is not measured here (#9048). What the stubs establish today:
 
 | Host | Source | `rdi` | `rsi` | `rdx` | `rbp` | Return from entry |
 |---|---|---|---|---|---|---|
@@ -61,19 +61,17 @@ On Linux the argument block is the process stack itself (`mov rdi, rsp`).
 
 [`GamePatch.cpp`](../../core/relinker/relinker/src/patching/GamePatch.cpp) parses the patch file, a strict subset of TOML. `Conversion::Convert` applies the entries of its own target to the executable bytes right after reading them, and to each bundled module before `GuestModuleBuilder` reads it, so every later stage sees patched bytes. Entry virtual addresses are translated through the `PT_LOAD` segments, and a range may not touch the ELF header or program header table, which the output writers rewrite. The patched file ranges are then checked against every in-place writer: the `--to-intel` reports and trampoline sites, `RelinkPatch` records and syscall trap ranges. The patched virtual address ranges are checked against the 8-byte targets of the `RelaData` and `RelaPltData` relocations, which the loader or the output writers overwrite. `main.cpp` builds the manifest text before it writes any output. `main.cpp` matches targets after the conversions, aggregates the applied records into `<output-stem>.patches.toml`, and runs `--verify-patches` through `GamePatch::VerifyPatches`, which reads only bytes.
 
-## macOS and Linux allocator
+## Allocator
 
-On macOS and Linux, a relinked game run with `APS5_MIMALLOC` set (to any value) allocates through [mimalloc](../../3rdparty/mimalloc) instead of the system allocator: its libraries, the C and C++ runtime and the system libraries and frameworks they call, the Vulkan driver among them. Without the variable the game keeps the system allocator.
+A game run with `APS5_MIMALLOC` enabled allocates through [mimalloc](../../3rdparty/mimalloc) instead of the system allocator: its libraries, the C and C++ runtime and the system libraries and frameworks they call. Without the variable the game keeps the system allocator.
 
-- The build copies `libmimalloc.dylib` (macOS) or `libmimalloc.so` (Linux) beside the libraries ([`core/libs/CMakeLists.txt`](../../core/libs/CMakeLists.txt)). It keeps mimalloc's defaults: it interposes the C allocation functions and `operator new` and `operator delete`, on macOS also the default malloc zone and on Linux also glibc's `__libc_malloc` family. `mi_free` checks the pointers it gets.
-  - On Linux, glibc's `malloc_trim`, which the shader registry calls, then has nothing to trim; mimalloc returns freed memory to the system itself.
-  - A Linux build with `ANYPS5_ENABLE_ASAN` or `ANYPS5_ENABLE_TSAN` has no mimalloc: the sanitizer's runtime replaces the allocation functions itself and has to be the first library loaded.
-- The dynamic linker binds the allocation functions to mimalloc only when it loads mimalloc at launch, from `DYLD_INSERT_LIBRARIES` (macOS) or `LD_PRELOAD` (Linux). When `APS5_MIMALLOC` is set and mimalloc is not loaded, a constructor in libkernel ([`MimallocRestart.cpp`](../../core/libs/prx/libkernel/System/src/MimallocRestart.cpp)) puts the mimalloc library beside libkernel first in that variable, sets `APS5_MIMALLOC_RESTARTED` and runs the same executable again with `execv`, with the same arguments and the same process ID. On Linux the executable is the target of `/proc/self/exe` and the arguments are those of `/proc/self/cmdline`, so a title started through `ld.so` starts through it again. The restarted process removes `APS5_MIMALLOC_RESTARTED` from its environment.
+- The build copies `libmimalloc.dylib` beside the libraries ([`core/libs/CMakeLists.txt`](../../core/libs/CMakeLists.txt)). It keeps mimalloc's defaults: it interposes the C allocation functions, `operator new` and `operator delete`, and the default malloc zone. `mi_free` checks the pointers it gets.
+- The dynamic linker binds the allocation functions to mimalloc only when it loads mimalloc at launch, from `DYLD_INSERT_LIBRARIES`. When `APS5_MIMALLOC` is set and mimalloc is not loaded, a constructor in libkernel ([`MimallocRestart.cpp`](../../core/libs/prx/libkernel/System/src/MimallocRestart.cpp)) puts the mimalloc library beside libkernel first in that variable, sets `APS5_MIMALLOC_RESTARTED` and runs the same executable again with `execv`, with the same arguments and the same process ID. The restarted process removes `APS5_MIMALLOC_RESTARTED` from its environment.
   - The constructor has priority 101, so it runs before libkernel's other initializers, which have no priority, and none of their work is done twice or carried into the restarted process. It calls only the host C and C++ runtimes and libc, separate libraries that libkernel depends on, so they have initialized before it.
   - libc's `ANYPS5_LOG_FILE` copy has taken the standard streams by then. libkernel gives them back before `execv`, as LoadExec does, and the restarted process starts the copy again.
   - Without the mimalloc library beside libkernel the title does not restart and keeps the system allocator.
-  - The variable cannot list a path that has its separator, a colon (and on Linux a space): the title prints one line and keeps the system allocator.
-  - When the dynamic linker ignores the variable, as for an executable with the hardened runtime on macOS or one that runs in secure-execution mode on Linux (set-user-ID or with file capabilities), the restarted process prints one line and keeps the system allocator instead of restarting again.
+  - The variable cannot list a path that has its separator, a colon: the title prints one line and keeps the system allocator.
+  - When the dynamic linker ignores the variable, as for an executable with the hardened runtime, the restarted process prints one line and keeps the system allocator instead of restarting again.
   - The variable stays set, so a process the title starts also allocates through mimalloc.
 - mimalloc asks for its arenas at addresses from 2 TiB up, above the guest arena's range; the few blocks it maps without that hint come from the system like any other host mapping. Guest code allocates through libc's guest heap.
 
@@ -111,10 +109,13 @@ flowchart LR
         dec["RdnaDecoder"] --> cf["ControlFlow:<br/>graph + structurize"]
         cf --> tr["Translation:<br/>RDNA to IR"]
         tr --> opt["Optimization:<br/>SSA, resources,<br/>bindings"]
-        opt --> spv["SpirvBackend:<br/>emit SPIR-V"]
+        opt --> msl["MslBackend:<br/>emit Metal's language"]
+        opt -. "operations MSL<br/>lacks so far" .-> spv["SpirvBackend:<br/>emit SPIR-V"]
     end
 
-    spv --> vk["libSceAgcDriver/Graphics:<br/>Vulkan pipeline"]
+    spv -- "SPIRV-Cross" --> vk
+    msl --> vk["libSceAgcDriver/Graphics:<br/>pipeline"]
+    vk --> metal["Execution/MetalVulkan:<br/>Vulkan subset on Metal"]
 ```
 
 - [`Recompiler.cpp`](../../core/shader/recompiler/Recompiler.cpp) runs the stages in this order. With `ANYPS5_ENABLE_SPIRV_TOOLS`, the SPIR-V is also validated and optimized with SPIRV-Tools.
@@ -135,13 +136,12 @@ flowchart LR
 - A stage that `sceAgcDriverResolve*Abi` cannot prepare for the state the title creates its pipeline with (a compute shader that calls user-data pointers, a descriptor the resource plan rejects) is left to its first use like a stage deferred at registration: `ResolveShaderAbi` and `PrepareGraphicsStages` catch the failure inside their own preparation transaction, so the `ShaderPreparationScope` the title's call runs in still commits, log it once per shader, mark the shader deferred and record the ABI key, so a repeated call prepares nothing; `ResolvePreparedGraphics` skips a deferred stage's rectangles until a draw has prepared it. A draw or dispatch that cannot prepare the stage either fails as before. Driver failures and `ProcessShutdown` still propagate from the ABI call. A stage whose registration preparation stored a failure is logged once with that reason and marked deferred (`DeferFailedRegistration`); the draw or dispatch that uses the stage rethrows the stored failure.
 - A compute shader whose `s_swappc_b64` calls a user-data pointer cannot be linked at registration, because the callee's address is only known at dispatch. `InvocationFor` in [`ShaderRegistry.cpp`](../../core/libs/prx/libSceAgcDriver/Execution/src/Driver/Shaders/ShaderRegistry.cpp) reads each callee from guest memory, appends one copy per call after the caller (`LinkUserDataCalls`) and prepares that linked code, so a different callee gets its own prepared entry.
 - A draw's `Graphics::Pipeline` comes from `CachedPipeline`. When the device has `VK_EXT_graphics_pipeline_library` with fast linking, `VK_EXT_extended_dynamic_state` and `VK_KHR_dynamic_rendering`, draws render with `vkCmdBeginRenderingKHR` instead of render passes and the pipeline is linked from four libraries (vertex input, pre-rasterization shaders, fragment shader, fragment output) kept per device in [`PipelineLibrary.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/PipelineLibrary.cpp). A library built for one pipeline is reused by the next: another blend, vertex layout or target format builds only that part (the shader libraries name no attachment format), and cull mode, front face, depth and stencil state are dynamic, so changing them only links. The fast link is what the draw waits for; a background thread then links the same libraries with link-time optimization and the pipeline binds that one from the next draw on. Push constants then use a 256-byte block with a 128-byte slot per side: the pre-rasterization stages stack from byte 0, the pixel shader always starts at byte 128 (`StagePushOffset`), so its library does not depend on how much push data its vertex shader uses. Pipelines with per-face depth bias, a separate alpha blend into an 8_8 target with the alternate component order (both draw twice), rect lists, geometry shaders, barycentrics emulated through generated tessellation stages, tessellation on a driver without a usable tessellation pipeline cache (MoltenVK, `TessellationPipelineCacheUsable`), a pixel shader with a fragment shader interlock or with its LDS array in a storage buffer (`RecompileResult::functionLdsBuffer`), or a stage with an empty `RecompileResult::Identity`, and every pipeline under `APS5_PIPELINE_STATS=1`, are created whole (`libraryKeys` in [`Pipeline.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/Pipeline.cpp)), still with dynamic rendering; devices without the extensions (or with `APS5_NO_GPL=1`) keep render passes and whole pipelines.
-- A storage or sampled view of a thin array whose whole surface has more layers than the device's `maxImageArrayLayers` (2048 on NVIDIA; a PS5 array may hold up to 8192) is served from its viewed slices alone: `ArrayLayerWindow` in [`TextureTiling.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/TextureTiling.cpp) describes them as an array of their own starting at the first viewed slice, which is exact because a non-XOR swizzle does not depend on the slice index. A 3D volume is not an array (its depth is bounded by `maxImageDimension3D`) and a 2D image is one layer whatever its last array field holds; both pass unchanged. A view whose slices alone exceed the limit, a view of an XOR swizzle that mixes in the slice index, and any other image past the limit throw; a sampled lookup (`cachedTexture`) throws before it reads or snapshots the surface.
+- A storage or sampled view of a thin array whose whole surface has more layers than the device's `maxImageArrayLayers` (2048 on the Metal driver; a PS5 array may hold up to 8192) is served from its viewed slices alone: `ArrayLayerWindow` in [`TextureTiling.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/TextureTiling.cpp) describes them as an array of their own starting at the first viewed slice, which is exact because a non-XOR swizzle does not depend on the slice index. A 3D volume is not an array (its depth is bounded by `maxImageDimension3D`) and a 2D image is one layer whatever its last array field holds; both pass unchanged. A view whose slices alone exceed the limit, a view of an XOR swizzle that mixes in the slice index, and any other image past the limit throw; a sampled lookup (`cachedTexture`) throws before it reads or snapshots the surface.
 - A draw whose `PA_SC_AA_CONFIG` selects 2, 4 or 8 samples renders into host-only multisampled images. [`MultisampleTarget.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/MultisampleTarget.cpp) keeps one image per device, surface address, format, extent and sample count (`MultisampleTargetView`); the pipeline, render pass and library keys carry `State::samples`, and a multisampled depth target is a multisampled depth surface. The guest sample planes and FMASK are never read or written, so the registry also guards the target's guest range: a CPU read (`GuestMemory::SetReadGuard`), a DMA copy, and a sampled or storage image read of it throw. A `CB_COLOR_CONTROL` resolve mode over a multisampled CB0 runs as a render pass whose resolve attachment is CB1's resident image (`ResolveMultisampleTarget`). A zero fill of the target's CMASK (`NoteColorMetadataFill`, from fill kernels and CP DMA fills) clears the image at its next use.
 - A texture over a depth surface samples the depth image itself when it views one 2D slice of the plane's own format (`DepthSurfaceTexture` in [`DepthSurface.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/DepthSurface.cpp)). A view of several slices (a 2D array or a cube) or an integer view of a D16 plane is served by a `DepthPlaneCopy`, an image the slices are copied into at every use: from the depth surface bound at each slice's address, else from guest memory. Such a texture is never kept in the resource templates (`RefreshedPerUse`).
 - Guest memory reaches the GPU through host imports (`VK_EXT_external_memory_host`) where the driver accepts them, and through copies otherwise ([`GuestBufferMemory.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/GuestBufferMemory.cpp)). A registered range larger than the import window (64 MiB) is imported per window for buffer and fill accesses and whole for an address-based build. Live imports stay under a budget, with the least recently used import retired first (see [libSceAgcDriver technical debt](debt/libSceAgcDriver.md), Host import windows and budget).
 - A guest protect or unmap that overlaps a plain host-pointer import retires the whole import before changing the guest range (`WaitForLeasesAndImports` in [`GuestBufferMemory.cpp`](../../core/libs/prx/libSceAgcDriver/Graphics/src/GuestBufferMemory.cpp)). Later accesses import surviving registered ranges again; imports never keep the pages across a cut pinned in a trimmed state. `GuestAllocations::Range::backingSerial` distinguishes the original pages from replacements: untouched pieces of a split keep their serial, newly mapped or protected pieces get a fresh one, and every span passed to `RequireUnpinned` (including the other mappings of remapped direct memory and the resident runs touched by a 2 MiB unmap or remap) gets a fresh serial when the mutation ends.
-- A draw binds its vertex and index ranges in place from a host import, except with NVIDIA's Windows driver, which reads a host import of guest memory far slower than a buffer it allocated (Astro Bot at Crash Site on an RTX 5070 Ti: 164 against 45 ms of draws per frame), so they are copied there (`DrawInputsInPlaceUsable`, `Context::drawInputsInPlace`). They are also copied with AMD's Windows driver on a discrete GPU, where copying them measured faster overall (Astro Bot's hub on an RX 9070 XT: 140 ms per frame in place against 122 ms copied); slow host-import reads are the likely cause there too, but that was not measured separately. A copy costs the committer a write collect, a buffer and a read whatever its size, so a range the draw fetches little of is still bound in place there: a vertex range whose draw reads at most `DrawInputsInPlaceBelow` bytes from its lowest vertex, and an index range of at most that size (`Context::drawInputsInPlaceBelow`, `APS5_DRAW_INPUTS_IN_PLACE_BELOW`), when the draw reads it at most `InPlaceDrawInputMaxReads` (512) times, its index count times its instances. Each of those reads costs the GPU there: Astroneer's small inputs, about half of them read more than 512 times, took its GPU time from 41 to 68 ms per frame in place, and 42 ms with the limit. An indirect draw's counts are not known when its inputs are bound, so they are copied. `APS5_DRAW_INPUTS_IN_PLACE=1` binds them in place and `APS5_NO_DRAW_INPUTS_IN_PLACE=1` copies them on any device; the second wins.
-- On Linux a settle queue (`Context::settleQueue`) is made when the device imports dma-buf memory, and every dma-buf import of 1 MiB or more is settled right after it is made: the kernel maps an import's pages for the GPU at the first submission that uses it, which took about 2 s for a 3 GiB import on RADV and held up the title's frame. The import's buffer is shared with the settle queue's family instead of aliased, since a sparse import is bound to many memory objects.
+- A draw binds its vertex and index ranges in place from a host import (`DrawInputsInPlaceUsable`, `Context::drawInputsInPlace`). `APS5_NO_DRAW_INPUTS_IN_PLACE=1` copies them instead.
 
 ### Log output
 
@@ -208,7 +208,7 @@ The register layout and instruction contract follow [AMD RDNA2 ISA sections 5.8 
 
 ### Hardware f32 denormal flush
 
-A device with `shaderDenormFlushToZeroFloat32` and an f32 denormal behaviour independent of the other widths, and MoltenVK, KosmicKrisp and NVIDIA's proprietary driver, which declare no f32 flush, run a probe when the device is created (`ProbeFloat32FlushToZero`): the three programs in [`FloatFlushProbe.cpp`](../../core/libs/prx/libSceAgcDriver/Execution/src/FloatFlushProbe.cpp) (one mixed module with every flushing instruction, and the tiny-product programs), with no float mode, with `IEEE_MODE` off and with it on, each compiled twice, with the emulated flush and with `DenormFlushToZero 32` declared (on a device that declares no f32 flush, with no execution mode, so the driver's default f32 denormal handling is what is measured). The results are compared bit for bit, NaN results included; with `APS5_FAST_F32`, any two NaN results count as a match. When every result matches, `SpirvTarget::float32FlushToZero` is set: every module declares the mode where the device has it, and `v_add_f32`, `v_sub_f32`, `v_subrev_f32`, `v_mul_f32`, the fused `v_fma_f32`, `v_fmac_f32`, `v_fmamk_f32` and `v_fmaak_f32` drop their software flush in the default rounding mode, and `v_floor_f32` and `v_ceil_f32` drop it only where the device declares the mode (NVIDIA's default handling does not flush their inputs). VOP3P forms, the other rounding modes and the other instructions keep the emulation. On KosmicKrisp (`Float32FlushControl::computeOnly`) only `VulkanDevice::ComputeTarget` carries the flag, so graphics stages keep the emulated flush. `APS5_NO_HW_F32_FLUSH` skips the probe.
+The Metal driver declares no f32 flush that is independent of the other widths, so a probe measures what the GPU does when the device is created (`ProbeFloat32FlushToZero`; `Float32FlushControlFor` selects it by the driver ID, which is MoltenVK's for the Metal driver): the three programs in [`FloatFlushProbe.cpp`](../../core/libs/prx/libSceAgcDriver/Execution/src/FloatFlushProbe.cpp) (one mixed module with every flushing instruction, and the tiny-product programs), with no float mode, with `IEEE_MODE` off and with it on, each compiled twice, with the emulated flush and with no execution mode, so the default f32 denormal handling is what is measured. The results are compared bit for bit, NaN results included; with `APS5_FAST_F32`, any two NaN results count as a match. When every result matches, `SpirvTarget::float32FlushToZero` is set: every module declares the mode where the device has it, and `v_add_f32`, `v_sub_f32`, `v_subrev_f32`, `v_mul_f32`, the fused `v_fma_f32`, `v_fmac_f32`, `v_fmamk_f32` and `v_fmaak_f32` drop their software flush in the default rounding mode, and `v_floor_f32` and `v_ceil_f32` drop it only where the device declares the mode. VOP3P forms, the other rounding modes and the other instructions keep the emulation. `APS5_NO_HW_F32_FLUSH` skips the probe.
 
 ### Hardware f32 denormal preserve
 

@@ -1,6 +1,9 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 
 #include "ShaderCacheDirectory.hpp"
+#include "prx/libkernel/Time/include/Time.hpp"
+
+#include <pthread.h>
 
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -20,6 +23,7 @@
 #include <ctime>
 #include <string>
 #include <system_error>
+#include <shared_mutex>
 
 namespace AgcDriver::Metal {
 
@@ -60,9 +64,19 @@ std::set<std::string> GpuArchiverFolders(const std::filesystem::path& directory)
     return folders;
 }
 
-std::mutex& GpuArchiverWatch() {
-    static std::mutex watch;
-    return watch;
+struct ArchiverGate {
+    std::mutex turnstile;
+    std::shared_mutex steps;
+    std::mutex state;
+    bool started = false;
+    std::set<std::string> seen;
+    std::vector<std::filesystem::path> fromAdds;
+    std::size_t archives = 0;
+};
+
+ArchiverGate& Gate() {
+    static ArchiverGate gate;
+    return gate;
 }
 
 constexpr std::string_view JournalPrefix = ".aps5-owned-";
@@ -93,11 +107,6 @@ std::vector<std::string> JournalEntries(const std::filesystem::path& journal) {
 }
 
 void WriteJournal(const std::filesystem::path& journal, const std::vector<std::string>& entries) {
-    std::error_code failed;
-    if (entries.empty()) {
-        std::filesystem::remove(journal, failed);
-        return;
-    }
     std::ofstream out(journal, std::ios::trunc);
     for (const auto& entry : entries) out << entry << '\n';
 }
@@ -153,9 +162,82 @@ void GpuArchiverUnlock(int descriptor) {
     if (descriptor >= 0) flock(descriptor, LOCK_UN);
 }
 
+bool OwnGameFolder() {
+    NSString* bundle = NSBundle.mainBundle.bundleIdentifier;
+    return bundle.length != 0 && [bundle hasPrefix:@"org.anyps5."];
 }
 
-GpuArchiverClaim::GpuArchiverClaim() : watch(GpuArchiverWatch()), directory(GpuArchiverDirectory()) {
+bool Alone(const std::filesystem::path& directory) {
+    const auto own = OwnJournal(directory).filename().string();
+    std::error_code failed;
+    for (std::filesystem::directory_iterator it(directory, failed), end; !failed && it != end; it.increment(failed)) {
+        const auto name = it->path().filename().string();
+        if (name.starts_with(JournalPrefix) && name != own && !JournalAbandoned(name)) return false;
+    }
+    return true;
+}
+
+void SweepBetweenSteps(const std::filesystem::path& directory, const std::set<std::string>& now) {
+    auto& gate = Gate();
+    std::lock_guard lock(gate.state);
+    const auto journal = OwnJournal(directory);
+    if (!gate.started) {
+        gate.started = true;
+        gate.seen = now;
+        if (!std::filesystem::exists(journal)) WriteJournal(journal, {});
+        return;
+    }
+    std::vector<std::string> newcomers;
+    std::set_difference(now.begin(), now.end(), gate.seen.begin(), gate.seen.end(), std::back_inserter(newcomers));
+    gate.seen = now;
+    if (newcomers.empty() || gate.archives == 0 || !OwnGameFolder() || !Alone(directory)) return;
+    auto entries = JournalEntries(journal);
+    entries.insert(entries.end(), newcomers.begin(), newcomers.end());
+    WriteJournal(journal, entries);
+    for (const auto& name : newcomers) gate.fromAdds.push_back(directory / name);
+}
+
+void ForgetEmptyJournal() {
+    const auto directory = GpuArchiverDirectory();
+    if (directory.empty()) return;
+    const std::lock_guard turn(Gate().turnstile);
+    const std::lock_guard exclusive(Gate().steps);
+    const auto descriptor = GpuArchiverLock(directory);
+    const auto journal = OwnJournal(directory);
+    std::error_code failed;
+    if (JournalEntries(journal).empty()) std::filesystem::remove(journal, failed);
+    {
+        std::lock_guard lock(Gate().state);
+        Gate().started = false;
+    }
+    GpuArchiverUnlock(descriptor);
+}
+
+void NoteSeen(const std::filesystem::path& directory) {
+    const auto now = GpuArchiverFolders(directory);
+    std::lock_guard lock(Gate().state);
+    Gate().seen = now;
+}
+
+}
+
+std::vector<std::filesystem::path> RecordedArchiverFolders(PipelineArchive& owner) {
+    std::vector<std::filesystem::path> folders;
+    {
+        std::lock_guard lock(owner.recorded);
+        folders = owner.archivers;
+    }
+    std::lock_guard lock(Gate().state);
+    folders.insert(folders.end(), Gate().fromAdds.begin(), Gate().fromAdds.end());
+    return folders;
+}
+
+GpuArchiverShare::GpuArchiverShare() {
+    { std::lock_guard pass(Gate().turnstile); }
+    shared = std::shared_lock(Gate().steps);
+}
+
+GpuArchiverClaim::GpuArchiverClaim() : turn(Gate().turnstile), exclusive(Gate().steps), directory(GpuArchiverDirectory()) {
     if (directory.empty()) return;
     descriptor = GpuArchiverLock(directory);
     if (descriptor < 0) {
@@ -163,9 +245,11 @@ GpuArchiverClaim::GpuArchiverClaim() : watch(GpuArchiverWatch()), directory(GpuA
         return;
     }
     before = GpuArchiverFolders(directory);
+    SweepBetweenSteps(directory, before);
 }
 
 GpuArchiverClaim::~GpuArchiverClaim() {
+    if (!directory.empty()) NoteSeen(directory);
     GpuArchiverUnlock(descriptor);
 }
 
@@ -193,7 +277,8 @@ std::vector<std::filesystem::path> GpuArchiverClaim::Take() {
 
 void ReleaseGpuArchiverFolders(const std::vector<std::filesystem::path>& folders) {
     if (folders.empty()) return;
-    const std::lock_guard watch(GpuArchiverWatch());
+    const std::lock_guard turn(Gate().turnstile);
+    const std::lock_guard exclusive(Gate().steps);
     const auto directory = folders.front().parent_path();
     const auto descriptor = GpuArchiverLock(directory);
     std::error_code failed;
@@ -204,26 +289,39 @@ void ReleaseGpuArchiverFolders(const std::vector<std::filesystem::path>& folders
         std::erase(entries, folder.filename().string());
     }
     WriteJournal(journal, entries);
+    {
+        std::lock_guard lock(Gate().state);
+        for (const auto& folder : folders) Gate().seen.erase(folder.filename().string());
+    }
     GpuArchiverUnlock(descriptor);
 }
 
 namespace {
 
-constexpr auto SaveInterval = std::chrono::seconds(30);
-constexpr std::size_t MaxSegments = 8;
+constexpr auto FirstSaveInterval = std::chrono::seconds(30);
+constexpr auto LongestSaveInterval = std::chrono::seconds(480);
 
 template <typename TStep>
 auto WatchingArchiver(PipelineArchive& owner, TStep&& step) {
-    if (owner.archiverSettled.load(std::memory_order_acquire)) return step();
     GpuArchiverClaim claim;
-    if (owner.archiverSettled.load(std::memory_order_relaxed)) return step();
     const auto result = step();
     const auto created = claim.Take();
     if (!created.empty()) {
+        std::lock_guard lock(owner.recorded);
         owner.archivers.insert(owner.archivers.end(), created.begin(), created.end());
-        owner.archiverSettled.store(true, std::memory_order_release);
     }
     return result;
+}
+
+template <typename TAdd>
+bool SharedAdd(TAdd&& add) {
+    GpuArchiverShare share;
+    return add();
+}
+
+std::filesystem::path OwnSegmentPath(const std::filesystem::path& directory) {
+    static std::atomic<unsigned> opened{0};
+    return directory / (std::to_string(static_cast<long long>(std::time(nullptr))) + "-" + std::to_string(getpid()) + "-" + std::to_string(opened.fetch_add(1)) + ".metallib");
 }
 
 NSURL* UrlOf(const std::filesystem::path& path) {
@@ -238,7 +336,7 @@ void Report(const char* what, const std::filesystem::path& path, NSError* error)
 bool NoteAdded(PipelineArchive& owner) {
     std::lock_guard lock(owner.mutex);
     ++owner.unsaved;
-    return std::chrono::steady_clock::now() - owner.saved >= SaveInterval;
+    return std::chrono::steady_clock::now() - owner.saved >= owner.interval;
 }
 
 template <typename TState, typename TBuild, typename TAdd>
@@ -248,9 +346,7 @@ TState Archived(PipelineArchive& owner, TBuild&& build, TAdd&& add) {
     {
         std::shared_lock shared(owner.use);
         state = build(MTLPipelineOptionFailOnBinaryArchiveMiss);
-        if (state != nil) {
-            if (owner.compacting && WatchingArchiver(owner, add)) due = NoteAdded(owner);
-        } else if (WatchingArchiver(owner, add)) {
+        if (state == nil && SharedAdd(add)) {
             due = NoteAdded(owner);
             state = build(MTLPipelineOptionFailOnBinaryArchiveMiss);
         }
@@ -265,6 +361,16 @@ PipelineArchive::~PipelineArchive() {
     own = nil;
     lookup = nil;
     ReleaseGpuArchiverFolders(archivers);
+    if (!counted) return;
+    std::vector<std::filesystem::path> fromAdds;
+    {
+        GpuArchiverClaim last;
+        std::lock_guard lock(Gate().state);
+        if (--Gate().archives != 0) return;
+        fromAdds.swap(Gate().fromAdds);
+    }
+    ReleaseGpuArchiverFolders(fromAdds);
+    ForgetEmptyJournal();
 }
 
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device) {
@@ -283,6 +389,11 @@ void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std
         if (it->path().extension() == ".metallib") segments.push_back(it->path());
     }
     std::sort(segments.begin(), segments.end());
+    if (segments.size() > PipelineArchiveSegments) {
+        const auto dropped = segments.size() - PipelineArchiveSegments;
+        for (std::size_t segment = 0; segment < dropped; ++segment) std::filesystem::remove(segments[segment], failed);
+        segments.erase(segments.begin(), segments.begin() + static_cast<std::ptrdiff_t>(dropped));
+    }
     NSMutableArray<id<MTLBinaryArchive>>* lookup = [NSMutableArray array];
     for (const auto& segment : segments) {
         MTLBinaryArchiveDescriptor* descriptor = [MTLBinaryArchiveDescriptor new];
@@ -303,9 +414,44 @@ void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std
     }
     [lookup addObject:owner.own];
     owner.lookup = lookup;
-    owner.compacting = owner.loaded.size() > MaxSegments;
-    static std::atomic<unsigned> opened{0};
-    owner.ownPath = directory / (std::to_string(static_cast<long long>(std::time(nullptr))) + "-" + std::to_string(getpid()) + "-" + std::to_string(opened.fetch_add(1)) + ".metallib");
+    {
+        GpuArchiverClaim start;
+        std::lock_guard lock(Gate().state);
+        ++Gate().archives;
+        owner.counted = true;
+    }
+    owner.interval = FirstSaveInterval;
+    owner.ownPath = OwnSegmentPath(directory);
+}
+
+namespace {
+
+void NoteSave(PipelineArchive& owner, PipelineArchiveSave& record, std::chrono::steady_clock::time_point begun) {
+    record.durationUs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begun).count());
+    ++owner.saves;
+    std::fprintf(stderr, "[metal-archive] save start_us=%llu ms=%.1f pipelines=%llu bytes=%llu thread=%llu result=%s\n", static_cast<unsigned long long>(record.startUs), static_cast<double>(record.durationUs) / 1000.0, static_cast<unsigned long long>(record.pipelines), static_cast<unsigned long long>(record.bytes), static_cast<unsigned long long>(record.thread), record.written ? "ok" : record.error.c_str());
+    owner.lastSave = record;
+}
+
+void StartNewArchive(PipelineArchive& owner, bool keepOld) {
+    NSMutableArray<id<MTLBinaryArchive>>* lookup = [NSMutableArray array];
+    for (id<MTLBinaryArchive> archive in owner.lookup)
+        if (keepOld || archive != owner.own) [lookup addObject:archive];
+    id<MTLDevice> device = owner.own.device;
+    owner.own = nil;
+    owner.unsaved = 0;
+    owner.ownPath = OwnSegmentPath(owner.ownPath.parent_path());
+    NSError* error = nil;
+    owner.own = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&error];
+    if (owner.own == nil) {
+        Report("cannot make a new archive for", owner.ownPath.parent_path(), error);
+        owner.lookup = nil;
+        return;
+    }
+    [lookup addObject:owner.own];
+    owner.lookup = lookup;
+}
+
 }
 
 bool SavePipelineArchive(PipelineArchive& owner) {
@@ -313,6 +459,11 @@ bool SavePipelineArchive(PipelineArchive& owner) {
     std::lock_guard lock(owner.mutex);
     owner.saved = std::chrono::steady_clock::now();
     if (owner.own == nil || owner.unsaved == 0) return true;
+    PipelineArchiveSave record;
+    record.startUs = sceKernelGetProcessTime();
+    record.pipelines = owner.unsaved;
+    pthread_threadid_np(nullptr, &record.thread);
+    const auto begun = std::chrono::steady_clock::now();
     std::error_code failed;
     std::filesystem::create_directories(owner.ownPath.parent_path(), failed);
     auto temporary = owner.ownPath;
@@ -321,19 +472,24 @@ bool SavePipelineArchive(PipelineArchive& owner) {
     if (!WatchingArchiver(owner, [&] { return static_cast<bool>([owner.own serializeToURL:UrlOf(temporary) error:&error]); })) {
         Report("cannot write", temporary, error);
         std::filesystem::remove(temporary, failed);
+        record.error = error != nil ? error.localizedDescription.UTF8String : "unknown error";
+        NoteSave(owner, record, begun);
+        StartNewArchive(owner, false);
         return false;
     }
     std::filesystem::rename(temporary, owner.ownPath, failed);
-    if (failed) {
+    const bool renamed = !failed;
+    if (renamed) {
+        record.written = true;
+        record.bytes = std::filesystem::file_size(owner.ownPath, failed);
+    } else {
+        record.error = "cannot rename: " + failed.message();
         std::filesystem::remove(temporary, failed);
-        return false;
     }
-    owner.unsaved = 0;
-    if (owner.compacting && !owner.pruned) {
-        for (const auto& segment : owner.loaded) std::filesystem::remove(segment, failed);
-        owner.pruned = true;
-    }
-    return true;
+    NoteSave(owner, record, begun);
+    owner.interval = std::min<std::chrono::steady_clock::duration>(owner.interval * 2, LongestSaveInterval);
+    StartNewArchive(owner, true);
+    return renamed;
 }
 
 id<MTLRenderPipelineState> ArchivedRenderPipeline(PipelineArchive& owner, id<MTLDevice> device, MTLRenderPipelineDescriptor* descriptor, MTLPipelineOption options, MTLAutoreleasedRenderPipelineReflection* reflection, NSError** error) {

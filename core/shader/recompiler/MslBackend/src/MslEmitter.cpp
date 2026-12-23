@@ -6968,12 +6968,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "#define APS5_BUFFER_" + suffix + "(element) (static_cast<device uint*>(nullptr))\n";
             text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) 0u\n";
             text += "#endif\n";
-            slots = "APS5_MAX(" + slots + ", APS5_END_" + suffix + ")";
+            slots = "aps5_max(" + slots + ", APS5_END_" + suffix + ")";
         }
         text += "#ifdef APS5_SIZE_SLOT_0\n#define APS5_END_SIZES_0 (APS5_SIZE_SLOT_0 + 1u)\n#else\n#define APS5_END_SIZES_0 0u\n#endif\n";
-        text += "#define APS5_MAX(a, b) ((a) > (b) ? (a) : (b))\n";
+        text += "constexpr uint aps5_max(uint a, uint b) { return a > b ? a : b; }\n";
         for (const auto& [number, type] : imageKinds) text += "struct aps5_image_0_" + Decimal(number) + " {\n    " + type + " t [[id(0)]];\n};\n";
-        text += "struct aps5_set0_slots {\n    device uint* slot [[id(0)]] [APS5_MAX(" + slots + ", APS5_END_SIZES_0)];\n};\n";
+        text += "struct aps5_set0_slots {\n    device uint* slot [[id(0)]] [aps5_max(" + slots + ", APS5_END_SIZES_0)];\n};\n";
         return text + "\n";
     }
 

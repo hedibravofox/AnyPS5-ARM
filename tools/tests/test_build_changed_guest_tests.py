@@ -324,6 +324,7 @@ class Main(unittest.TestCase):
         listing = json.dumps({"tests": [
             {"name": "guest_pad", "command": ["C:/b/tests/guest_pad_tests.exe"]},
             {"name": "public_headers", "command": ["C:/python.exe", "test_public_headers.py"]},
+            {"name": "public_headers_list", "command": ["C:/python.exe", "test_public_headers.py"]},
             {"name": "public_headers_compile_0", "command": ["C:/python.exe", "test_public_headers.py"]},
             {"name": "public_headers_compile_63", "command": ["C:/python.exe", "test_public_headers.py"]},
             {"name": "public_headers_manifest_other", "command": ["C:/python.exe", "x.py"]},
@@ -335,7 +336,7 @@ class Main(unittest.TestCase):
             return run_result(listing if "--show-only=json-v1" in cmd else "")
         with mock.patch.object(build_changed_guest_tests.subprocess, "run", side_effect=execute):
             self.assertEqual(self.main(build, ["core/libs/prx/libSceXml/include/Xml.hpp"]), 0)
-        self.assertEqual(selections, ["0,0,0,1,2,3,4\n"])
+        self.assertEqual(selections, ["0,0,0,1,2,3,4,5\n"])
 
     def test_selects_guest_sources_in_git_nul_delimited_paths(self):
         source = "core/libs/tests/Café.cpp"

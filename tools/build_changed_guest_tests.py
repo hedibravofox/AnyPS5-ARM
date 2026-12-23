@@ -21,7 +21,7 @@ BROAD_CHANGES = {
     "tools/build_changed_guest_tests.py",
 }
 LIBRARY_LOAD_TEST = "patched_libraries_tests"
-PUBLIC_HEADER_TESTS = re.compile(r"^public_headers(_compile_\d+)?$")
+PUBLIC_HEADER_TESTS = re.compile(r"^public_headers(_list|_compile_\d+)?$")
 NID_TESTS = re.compile(r"^nid_")
 PUBLIC_HEADER_INPUTS = {"core/libs/tests/test_public_headers.py", "tools/nid_names.py"}
 HEADER_SUFFIXES = (".h", ".hpp", ".hh", ".inl")

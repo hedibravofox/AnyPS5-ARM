@@ -12,17 +12,6 @@
 #include <stdexcept>
 #include <string_view>
 
-extern "C" {
-int APS5_VABI sceAgcDriverGetShaderDebuggingStatus(void);
-int APS5_VABI sceAgcDriverSetValidationErrorOutputFrequency(std::uint32_t);
-int APS5_VABI sceAgcDriverSetSubmitValidationMode(std::uint32_t);
-int APS5_VABI sceAgcDriverGetSubmitValidationMode(std::uint32_t*);
-int APS5_VABI sceAgcDriverSetSubmitValidationConfig(const void*);
-int APS5_VABI sceAgcDriverGetSubmitValidationConfig(void*);
-int APS5_VABI sceAgcDriverRequestCaptureStart(const char*);
-int APS5_VABI sceAgcDriverRequestCaptureStop(void);
-int APS5_VABI sceAgcDriverTriggerCapture(void);
-}
 #include <sys/mman.h>
 #include <unistd.h>
 

@@ -164,6 +164,10 @@ class PackageHeadersFilteringTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Missing project or unsupported external include"):
             package_headers.package(self.root, self.output, "v1.0.0")
 
+    def test_the_headers_of_this_tree_can_be_packaged(self):
+        headers = package_headers.public_headers(Path(__file__).resolve().parents[2])
+        self.assertGreater(len(headers), 1000)
+
     def test_missing_referenced_header_raises_runtime_error(self):
         self.umbrella.write_text('#include "DoesNotExist.hpp"\n', encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "Missing project or unsupported external include"):

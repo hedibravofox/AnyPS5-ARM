@@ -7,7 +7,6 @@
 #include <limits>
 #include <stdexcept>
 
-extern "C" int APS5_VABI sceNgs2GeomApply(const Ngs2GeomListenerWork*, const Ngs2GeomSourceParam*, Ngs2GeomAttribute*, std::uint32_t);
 
 static constexpr float SoundSpeed = 343.0f;
 static constexpr std::uint32_t ApplyAngle = 1;

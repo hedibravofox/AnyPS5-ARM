@@ -1,18 +1,10 @@
+#include "prx/libSceContentDelete/include/Api.hpp"
+#include "prx/libSceVideoRecordingP/include/Api.hpp"
 #include "SceTypes.hpp"
 
 #include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
-
-extern "C" {
-int APS5_VABI sceContentDeleteInitialize(const ContentDeleteInitParam*);
-int APS5_VABI sceContentDeleteTerminate();
-int APS5_VABI sceContentDeleteByPath(const char*);
-int APS5_VABI sceVideoRecordingGetStatus();
-int APS5_VABI sceVideoRecordingStart();
-int APS5_VABI sceVideoRecordingStop();
-int APS5_VABI sceVideoRecordingClose(int);
-}
 
 static void Require(bool value) { if (!value) std::abort(); }
 

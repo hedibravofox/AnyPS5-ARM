@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -74,6 +75,7 @@ struct Calls {
     std::atomic<int> between{0};
     std::atomic<int> after{0};
     std::atomic<int> skipped{0};
+    std::atomic<int> completed{0};
     std::shared_ptr<Copies> last;
 };
 
@@ -95,28 +97,28 @@ VkBufferImageCopy Region(const Copies& copies, const VkExtent2D extent) {
     return region;
 }
 
-void ToBuffer(const VerifiedDraw& draw, Recorder& recorder, const Copies& copies, const Buffer& buffer) {
-    const auto commands = recorder.Commands();
+void ToBuffer(const VerifiedDraw& draw, VerifiedRecording& recording, const Copies& copies, const Buffer& buffer) {
+    const auto commands = recording.Commands();
     Barrier(draw.context, commands);
     const auto region = Region(copies, draw.extent);
     draw.context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, copies.image, VK_IMAGE_LAYOUT_GENERAL, buffer.Handle(), 1, &region);
     Barrier(draw.context, commands);
 }
 
-std::shared_ptr<Buffer> MakeBuffer(const VerifiedDraw& draw, Recorder& recorder) {
+std::shared_ptr<Buffer> MakeBuffer(const VerifiedDraw& draw, VerifiedRecording& recording) {
     auto buffer = std::make_shared<Buffer>(draw.context, TargetBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    recorder.Keep(buffer);
+    recording.Keep(buffer);
     return buffer;
 }
 
-VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader>) {
+VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader>, VkShaderStageFlags) {
     VkPipeline pipeline = VK_NULL_HANDLE;
     Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, cache, 1, &info, nullptr, &pipeline), "vkCreateGraphicsPipelines twin");
     ++calls.twins;
     return pipeline;
 }
 
-bool Before(VerifiedDraw& draw, Recorder& recorder) {
+bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.before;
     Expect(draw.attachments.size() == 1, "the verified draw has " + std::to_string(draw.attachments.size()) + " attachments, not its one color target");
     Expect(draw.depthFormat == VK_FORMAT_UNDEFINED && draw.layers == 1 && draw.samples == 1, "the verified draw's depth format, layers or samples differ from the draw's");
@@ -130,31 +132,32 @@ bool Before(VerifiedDraw& draw, Recorder& recorder) {
     copies->image = found.image;
     copies->range = found.range;
 #endif
-    copies->pre = MakeBuffer(draw, recorder);
-    copies->twin = MakeBuffer(draw, recorder);
-    copies->kept = MakeBuffer(draw, recorder);
-    ToBuffer(draw, recorder, *copies, *copies->pre);
+    copies->pre = MakeBuffer(draw, recording);
+    copies->twin = MakeBuffer(draw, recording);
+    copies->kept = MakeBuffer(draw, recording);
+    ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
     calls.last = copies;
     return true;
 }
 
-void Between(VerifiedDraw& draw, Recorder& recorder) {
+void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.between;
     Expect(calls.before == calls.between, "between ran without a before");
     auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recorder, copies, *copies.twin);
-    const auto commands = recorder.Commands();
+    ToBuffer(draw, recording, copies, *copies.twin);
+    const auto commands = recording.Commands();
     const auto region = Region(copies, draw.extent);
     draw.context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, copies.pre->Handle(), copies.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
     Barrier(draw.context, commands);
 }
 
-void After(VerifiedDraw& draw, Recorder& recorder) {
+void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     ++calls.after;
     Expect(calls.between == calls.after, "after ran without a between");
     auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recorder, copies, *copies.kept);
+    ToBuffer(draw, recording, copies, *copies.kept);
+    recording.OnComplete([] { ++calls.completed; });
 }
 
 void Skipped(const char*) {
@@ -221,6 +224,18 @@ int main() {
         const auto shaders = Compile(*device);
         device->WaitIdle();
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        if (std::getenv("APS5_SYNC_DRAWS") != nullptr) {
+            Draw(context, *device, shaders, ColorA);
+            Expect(calls.skipped == 0, "the draw in its own batch was skipped");
+            Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the draw in its own batch ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
+            const auto alone = std::move(calls.last);
+            Expect(!Same(*alone->pre, *alone->twin), "the twin run in its own batch did not draw");
+            Expect(Same(*alone->twin, *alone->kept), "the twin run and the kept run in one batch differ");
+            Expect(calls.completed == 1, "the completion of a draw in its own batch ran " + std::to_string(calls.completed) + " times, not once");
+            InstallDrawVerifier(nullptr);
+            std::puts("draw verifier hook tests passed for a draw in its own batch");
+            return 0;
+        }
         Recorder recorder(context);
         recorder.Activate();
         Draw(context, *device, shaders, ColorA);

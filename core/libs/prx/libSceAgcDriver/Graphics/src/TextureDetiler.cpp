@@ -230,7 +230,6 @@ void TextureDetiler::adopt(TextureDetiler& other) noexcept {
     readbackModules = std::exchange(other.readbackModules, {});
     readbackPipelines = std::exchange(other.readbackPipelines, {});
     readbackDescriptorSets = std::exchange(other.readbackDescriptorSets, {});
-    multisampleUploadModule = std::exchange(other.multisampleUploadModule, VK_NULL_HANDLE);
     depthConvertDescriptorLayout = std::exchange(other.depthConvertDescriptorLayout, VK_NULL_HANDLE);
     depthConvertPipelineLayout = std::exchange(other.depthConvertPipelineLayout, VK_NULL_HANDLE);
     depthConvertModule = std::exchange(other.depthConvertModule, VK_NULL_HANDLE);
@@ -243,7 +242,6 @@ void TextureDetiler::release() noexcept {
     for (const auto pool : readbackDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
     for (const auto& entry : readbackPipelines) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, entry.second, nullptr);
     for (const auto shader : readbackModules) if (shader) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, shader, nullptr);
-    if (multisampleUploadModule) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, multisampleUploadModule, nullptr);
     for (const auto pool : depthConvertDescriptorSets.pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
     if (depthConvertPipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, depthConvertPipeline, nullptr);
     if (depthConvertModule) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, depthConvertModule, nullptr);

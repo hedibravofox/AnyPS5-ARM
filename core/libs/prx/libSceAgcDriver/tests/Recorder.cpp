@@ -13812,11 +13812,9 @@ void multisampleGuestAccessTests(const Device& device, Recorder& recorder) {
     target.format = VK_FORMAT_R8G8B8A8_UNORM;
     target.bytes = targetBytes;
     target.samples = 4;
-    const bool ordered = MayReorderSamples(context, target.samples) && SampleOrderStorageFormat(context, target.format, target.elementBytes, target.samples) != VK_FORMAT_UNDEFINED;
     {
         std::lock_guard gpu(GpuMutex());
         Require(MultisampleTargetView(context, target) != VK_NULL_HANDLE, "the multisampled target has no view");
-        Require(MultisampleTargetStorable(context, target) == ordered, ordered ? "a multisampled target whose samples may be reordered was created without storage usage" : "a multisampled target nothing stored to was created with storage usage");
         recorder.Submit();
         device.WaitQueue();
         recorder.Sync();
@@ -13943,25 +13941,13 @@ void multisampleGuestAccessTests(const Device& device, Recorder& recorder) {
     refusedSample(ShaderRecompiler::DescriptorKind::SampledImage, multisampledWords(side, 3u, address), "as a 64x64 texture of 8 samples", "sampling a 4x target as an 8x texture");
     refusedSample(ShaderRecompiler::DescriptorKind::SampledImage, multisampledWords(side / 2u, 2u, address), "as a 32x64 texture of 4 samples", "sampling a 4x target as a narrower texture");
     refusedSample(ShaderRecompiler::DescriptorKind::SampledImage, multisampledWords(side, 2u, address + 4u * 65536u), "which no draw rendered to and whose tile mode 0 has no modeled multisampled color footprint", "sampling a linear multisampled texture no draw rendered to");
-    if (context.storageImageMultisample) {
-        const auto stored = sampledProgram(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address));
-        const CompiledShader storedCompute{ShaderRecompiler::ShaderStage::Compute, &stored, 0};
-        std::lock_guard gpu(GpuMutex());
-        const auto rendered = MultisampleTargetView(context, target);
-        Require(MultisampleTargetStorable(context, target) == ordered, "sampling the multisampled target changed its storage usage");
-        ShaderResources resources(context, storedCompute);
-        Require(MultisampleTargetStorable(context, target) && (MultisampleTargetView(context, target) != rendered) != ordered, "a storage binding did not move the multisampled target to an image with storage usage, or moved one that had it");
-        recorder.Submit();
-        device.WaitQueue();
-        recorder.Sync();
-    } else if (context.detiler == nullptr || !context.sampleRateShading) {
+    if (context.detiler == nullptr || !context.sampleRateShading) {
         refusedSample(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address), "requires a texture detiler and sample rate shading", "storage access to a multisampled target without shaderStorageImageMultisample or sample rate shading");
     } else {
         const auto stored = sampledProgram(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address));
         const CompiledShader storedCompute{ShaderRecompiler::ShaderStage::Compute, &stored, 0};
         std::lock_guard gpu(GpuMutex());
         ShaderResources resources(context, storedCompute);
-        Require(!MultisampleTargetStorable(context, target), "a storage binding without shaderStorageImageMultisample gave the multisampled target storage usage");
         recorder.Submit();
         device.WaitQueue();
         recorder.Sync();

@@ -1217,7 +1217,12 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
             throw;
         }
     };
-    if (graphics.rectList) buildRectList();
+    const bool rectCorners = graphics.rectList && programs.size() == 2 && stages.size() == 2 && programResults[0] != nullptr && programResults[1] != nullptr && Graphics::ExpandsRectList(graphics, *programResults[0], *programResults[1], drawParameters.indexed, static_cast<bool>(drawParameters.indirect), localDevice->Target());
+    if (rectCorners) {
+        results.reserve(programs.size() + 2u);
+        results.push_back(Graphics::RectListVertex(*programResults[0], *programResults[1], graphics.provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT));
+        stages[0].program = &results.back();
+    } else if (graphics.rectList) buildRectList();
     if (graphics.stages.tessellationGeometry) {
         static std::mutex captureMutex;
         static auto& captureShaders = *new std::map<std::pair<std::uint32_t, std::uint32_t>, ShaderRecompiler::RecompileResult>;
@@ -1500,7 +1505,10 @@ DrawVerdict Driver::finishDraw(DrawTail& tail, PerformanceTimer& timing) {
                 ++stagesRecompiled;
             }
             fold(*programResults[0], direct);
-            if (graphics.rectList && patched.contains(0)) buildRectList();
+            if (graphics.rectList && patched.contains(0)) {
+                require(!rectCorners, "a rect list drawn as two triangles per rectangle had its vertex program patched for indirect records");
+                buildRectList();
+            }
             snapshot();
             if (auto known = localDevice->KnownDrawRejection(graphics, stages)) {
                 rejected = std::move(*known);

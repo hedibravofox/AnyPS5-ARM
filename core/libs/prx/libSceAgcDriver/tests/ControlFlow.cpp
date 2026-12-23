@@ -2,6 +2,7 @@
 #include "ControlFlow/GraphBuilder.hpp"
 #include "ControlFlow/RequestSerializer.hpp"
 #include "ControlFlow/Structurizer.hpp"
+#include "MslText.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "Recompiler.hpp"
 #include <algorithm>
@@ -282,7 +283,7 @@ void verifyRequest(const char* path) {
     std::printf("%s: structured with %zu added blocks, %zu cloned instructions, %zu route variables\n", path, result.addedBlocks, result.clonedInstructions, result.routeVariables);
 }
 
-std::size_t recompile(const std::string& name, std::span<const std::uint32_t> code, std::uint32_t subgroupSize, std::uint32_t waveSize = 64u) {
+RecompileResult recompileProgram(const std::string& name, std::span<const std::uint32_t> code, std::uint32_t subgroupSize, std::uint32_t waveSize) {
     const std::array<std::uint32_t, 4> userData{0x10000000u, 0x00100000u, 0x40u, 0x00027facu};
     const std::array<std::uint32_t, 2> capabilities{1u, 61u};
     const std::array<std::string_view, 1> extensions{"SPV_KHR_storage_buffer_storage_class"};
@@ -301,11 +302,16 @@ std::size_t recompile(const std::string& name, std::span<const std::uint32_t> co
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = 49152;
+    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
-    const auto result = Recompile(request);
+    auto result = Recompile(request);
     require(!result.spirv.empty(), name + ": no SPIR-V for a " + std::to_string(subgroupSize) + "-lane subgroup");
-    return result.spirv.size();
+    return result;
+}
+
+std::size_t recompile(const std::string& name, std::span<const std::uint32_t> code, std::uint32_t subgroupSize, std::uint32_t waveSize = 64u) {
+    return recompileProgram(name, code, subgroupSize, waveSize).spirv.size();
 }
 
 void verifyCallLinkOverwrittenByWave64Compare() {
@@ -454,6 +460,9 @@ void verifyProgram(const Program& program) {
     if (!program.reference.empty()) {
         const auto reference = recompile(name, program.reference, 64u);
         require(words * 10u <= reference * 11u, name + ": " + std::to_string(words) + " SPIR-V words, more than 10% over the " + std::to_string(reference) + " of the program without the entering branch");
+        const auto text = MslMain(MslSource(recompileProgram(name, program.code, 32u, 32u), name), name);
+        const auto referenceText = MslMain(MslSource(recompileProgram(name, program.reference, 32u, 32u), name), name);
+        RequireMslText(text, text + text, name + ": " + std::to_string(text.size()) + " bytes of Metal text, more than 10% over the " + std::to_string(referenceText.size()) + " of the program without the entering branch", [&](const std::string& main) { return main.size() * 10u <= referenceText.size() * 11u; });
     }
 }
 

@@ -14,7 +14,7 @@ if(BUILD_TESTING)
     add_test(NAME agc_driver_storage_cache_entries_unlimited COMMAND agc_driver_storage_cache_entries_tests --unlimited)
     set_tests_properties(agc_driver_storage_cache_entries_unlimited PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77 TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     add_test(NAME agc_driver_storage_cache_entries_profile COMMAND agc_driver_storage_cache_entries_tests --profile)
-    set_tests_properties(agc_driver_storage_cache_entries_profile PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1" SKIP_RETURN_CODE 77 TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    set_tests_properties(agc_driver_storage_cache_entries_profile PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DEFER_UNWATCHED_WRITEBACK=1" SKIP_RETURN_CODE 77 TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         PASS_REGULAR_EXPRESSION "write-backs by reason .count/MiB.: .*entry cap 2/.*evictions by reason .count/MiB flushed.: .*entry cap 2/"
         FAIL_REGULAR_EXPRESSION "entry limit test failed")
     add_test(NAME agc_driver_storage_cache_entries_in_use COMMAND agc_driver_storage_cache_entries_tests --in-use)

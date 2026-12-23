@@ -23,21 +23,24 @@ jobs:
   fex-asm:
     name: Translator (macOS arm64, FEX instruction tests)
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","anyps5"]') || 'macos-15' }}
-    timeout-minutes: 45
+    timeout-minutes: 75
+    env:
+      CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Fetch the FEX tests and Capstone at their pinned commits
         run: git submodule update --init --depth 1 3rdparty/FEX 3rdparty/capstone
-      - name: Install LLVM, nasm and Ninja
+      - name: Install LLVM, LLD, nasm, Ninja and ccache
         if: runner.environment == 'github-hosted'
-        run: brew install llvm nasm ninja
+        run: brew install llvm lld nasm ninja ccache
       - name: Check the self-hosted Mac's tools
         if: runner.environment != 'github-hosted'
         run: |
-          for tool in ninja cmake nasm; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
+          for tool in ninja cmake nasm ld.lld ccache; do command -v "$tool" || { echo "::error::$tool is missing on this runner"; exit 1; }; done
           test -d "$(brew --prefix llvm)" || { echo "::error::llvm is missing on this runner"; exit 1; }
+          echo "CCACHE_DIR=$HOME/ccache-anyps5" >> "$GITHUB_ENV"
       - name: Build the translator
         run: |
           cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"
@@ -48,10 +51,22 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/translator/tests/run_fex_asm.py build-translator "$RUNNER_TEMP/fex-asm" --jobs 3 | tee "$RUNNER_TEMP/fex-asm.txt"
+      - name: Build the engine libraries the native fixtures load
+        if: ${{ !cancelled() && hashFiles('build-translator/aps5-translator') != '' }}
+        run: |
+          git -c submodule.3rdparty/FEX.update=none submodule update --init --recursive --depth 1 --jobs 8
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --target core/libs/libs/{libc,libkernel,libkernel_sys,libSceLibcInternal,libSceFiber}.prx
+      - name: Native fixtures
+        if: ${{ !cancelled() && hashFiles('build/core/libs/libs/libSceFiber.prx') != '' }}
+        run: |
+          set -o pipefail
+          python3 -u tools/translator/tests/run_native_fixtures.py build-translator build/core/libs/libs "$RUNNER_TEMP/native-fixtures" | tee "$RUNNER_TEMP/native-fixtures.txt"
       - name: Summary
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/fex-asm.txt" ]; then grep '^FEX asm: ' "$RUNNER_TEMP/fex-asm.txt" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f "$RUNNER_TEMP/native-fixtures.txt" ]; then echo "Native fixtures: $(grep -c '^PASS' "$RUNNER_TEMP/native-fixtures.txt") passed, $(grep -c '^FAIL' "$RUNNER_TEMP/native-fixtures.txt") failed" | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

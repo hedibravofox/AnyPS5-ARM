@@ -1,6 +1,11 @@
 """Translates the macOS fixtures to native arm64 and runs them without Rosetta.
 
-usage: run_native_fixtures.py <build-translator> <arm64 libs directory> [work directory]"""
+usage: run_native_fixtures.py <build-translator> <arm64 libs directory> [work directory]
+
+vector-smoke and x87-string-smoke expect the exit code and output of the same source on an x86-64 CPU.
+After a change to one of them, build it with clang -arch x86_64 -O0, its flags below and -DMAIN_WRAPPER,
+and run it to get the new values. Rosetta (macOS 26) miscomputes some optimized AVX sequences, so the
+reference is built without optimization."""
 import os, pathlib, re, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -89,20 +94,6 @@ def link_modules(build, directory, table):
     return None if linked.returncode == 0 else f"link failed: {linked.stderr.strip()[-300:]}"
 
 
-def host_reference(source, flags, work):
-    """Builds the source for x86-64 macOS and runs it under Rosetta: (exit code, output), or None.
-
-    The reference is built without optimization: Rosetta (macOS 26) miscomputes some optimized AVX
-    sequences, such as a vcvtss2sd of a reloaded register right after vcmpunordss and vextractps."""
-    binary = work / (pathlib.Path(source).stem + "-host")
-    built = subprocess.run([f"{guesttools.LLVM}/clang", "-arch", "x86_64", "-O0", *flags, "-DMAIN_WRAPPER", str(HERE / source), "-o", str(binary)], capture_output=True, text=True)
-    if built.returncode != 0:
-        print(f"SKIP {source}: host build failed: {built.stderr.strip()[-300:]}")
-        return None
-    executed = subprocess.run(["arch", "-x86_64", str(binary)], capture_output=True, text=True, timeout=60)
-    return executed.returncode, executed.stdout.strip()
-
-
 def host_abi(work, name, *selection):
     table = work / f"{name}.c"
     subprocess.run([sys.executable, str(HERE.parent / "host_abi.py"), str(table), *selection], check=True)
@@ -171,47 +162,44 @@ def main():
     temporary = len(sys.argv) <= 3
     work = pathlib.Path(sys.argv[3]) if not temporary else pathlib.Path(tempfile.mkdtemp(prefix="anyps5-native-"))
     cases = [("import", lambda d: (d / "eboot.elf").write_bytes(import_fixture()), 0, "hello from a PS5 ELF on macOS")]
-    if guesttools.available():
-        cases.append(("lifter-smoke", compiled("lifter_smoke.c"), 28, "3b0c6e4bf8726a1c"))
-        cases.append(("unaligned-pointer", compiled("unaligned_pointer_smoke.c"), 15, ""))
-        cases.append(("jump-table-overread", compiled("jump_table_overread_smoke.c"), 40, ""))
-        cases.append(("jump-table-late-lea", compiled("jump_table_late_lea_smoke.c"), 40, ""))
-        cases.append(("jump-table-shared-base", compiled("jump_table_shared_base_smoke.c"), 40, ""))
-        cases.append(("jump-table-distant", compiled("jump_table_distant_smoke.c"), 40, ""))
-        cases.append(("jump-table-masked", compiled("jump_table_masked_smoke.c"), 48, ""))
-        cases.append(("jump-table-merged", compiled("jump_table_merged_smoke.c"), 15, ""))
-        cases.append(("jump-table-unbounded", compiled("jump_table_unbounded_smoke.c"), 7, ""))
-        cases.append(("jump-table-copied-base", compiled("jump_table_copied_base_smoke.c"), 31, ""))
-        cases.append(("jump-table-proven", compiled("jump_table_proven_smoke.c"), 47, ""))
-        cases.append(("jump-table-adjacent", compiled("jump_table_adjacent_smoke.c"), 31, ""))
-        cases.append(("jump-table-interior", compiled("jump_table_interior_smoke.c"), 31, ""))
-        cases.append(("jump-table-tail-call", compiled("jump_table_tail_call_smoke.c"), 15, ""))
-        cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
-        cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
-        cases.append(("hidden-result", compiled("hidden_result_smoke.c"), 0, ""))
-        cases.append(("host-abi", compiled("abi_smoke.c"), 0, "", abi_library))
-        cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
-        cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
-        cases.append(("thread-stack", compiled("thread_stack_smoke.c"), 0, ""))
-        cases.append(("module-start", module_start, 0, ""))
-        cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
-        cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
-        cases.append(("module-unwind", module_unwind, 0, ""))
-        cases.append(("routine-table", compiled("routine_table_smoke.cpp"), 0, ""))
-        cases.append(("signals", compiled("signals_smoke.cpp"), 0, ""))
-        cases += [(f"signals-reject-{kind}", compiled("signals_smoke.cpp", [f"-DREJECT={kind}"]), -6, "") for kind in range(3)]
-        cases.append(("user-context", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer"]), 0, ""))
-        cases.append(("user-context-exit", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer", "-DEXIT_ON_RETURN"]), 0, ""))
-        cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
-        cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
-        cases.append(("mmx", compiled("mmx_smoke.c", ["-mssse3"]), 0, ""))
-        cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))
-        expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
-        if expected is not None:
-            cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))
-        expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
-        if expected is not None:
-            cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
+    if not guesttools.available():
+        raise SystemExit("LLVM with clang++, llvm-nm and llvm-objcopy, and ld.lld on the PATH, are needed to build the fixtures")
+    cases.append(("lifter-smoke", compiled("lifter_smoke.c"), 28, "3b0c6e4bf8726a1c"))
+    cases.append(("unaligned-pointer", compiled("unaligned_pointer_smoke.c"), 15, ""))
+    cases.append(("jump-table-overread", compiled("jump_table_overread_smoke.c"), 40, ""))
+    cases.append(("jump-table-late-lea", compiled("jump_table_late_lea_smoke.c"), 40, ""))
+    cases.append(("jump-table-shared-base", compiled("jump_table_shared_base_smoke.c"), 40, ""))
+    cases.append(("jump-table-distant", compiled("jump_table_distant_smoke.c"), 40, ""))
+    cases.append(("jump-table-masked", compiled("jump_table_masked_smoke.c"), 48, ""))
+    cases.append(("jump-table-merged", compiled("jump_table_merged_smoke.c"), 15, ""))
+    cases.append(("jump-table-unbounded", compiled("jump_table_unbounded_smoke.c"), 7, ""))
+    cases.append(("jump-table-copied-base", compiled("jump_table_copied_base_smoke.c"), 31, ""))
+    cases.append(("jump-table-proven", compiled("jump_table_proven_smoke.c"), 47, ""))
+    cases.append(("jump-table-adjacent", compiled("jump_table_adjacent_smoke.c"), 31, ""))
+    cases.append(("jump-table-interior", compiled("jump_table_interior_smoke.c"), 31, ""))
+    cases.append(("jump-table-tail-call", compiled("jump_table_tail_call_smoke.c"), 15, ""))
+    cases.append(("jump-table-writable", compiled("jump_table_writable_smoke.c"), 7, ""))
+    cases.append(("jump-table-wide-index", compiled("jump_table_wide_index_smoke.c"), 7, ""))
+    cases.append(("hidden-result", compiled("hidden_result_smoke.c"), 0, ""))
+    cases.append(("host-abi", compiled("abi_smoke.c"), 0, "", abi_library))
+    cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
+    cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
+    cases.append(("thread-stack", compiled("thread_stack_smoke.c"), 0, ""))
+    cases.append(("module-start", module_start, 0, ""))
+    cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
+    cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
+    cases.append(("module-unwind", module_unwind, 0, ""))
+    cases.append(("routine-table", compiled("routine_table_smoke.cpp"), 0, ""))
+    cases.append(("signals", compiled("signals_smoke.cpp"), 0, ""))
+    cases += [(f"signals-reject-{kind}", compiled("signals_smoke.cpp", [f"-DREJECT={kind}"]), -6, "") for kind in range(3)]
+    cases.append(("user-context", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer"]), 0, ""))
+    cases.append(("user-context-exit", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer", "-DEXIT_ON_RETURN"]), 0, ""))
+    cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
+    cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
+    cases.append(("mmx", compiled("mmx_smoke.c", ["-mssse3"]), 0, ""))
+    cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))
+    cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), 20, "487f29a16d809914"))
+    cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), 92, "5ba177f3f05e5d5c"))
     tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc", "libSceLibcInternal"),
               abi_library: host_abi(work, "host_abi_fixture", "--sources", str(HERE / "abi_library.c"))}
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)

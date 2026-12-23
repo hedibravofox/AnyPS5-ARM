@@ -8440,9 +8440,9 @@ std::shared_ptr<ShaderResources::DrawBindings> ShaderResources::PrepareDrawBindi
 
 namespace {
 
-Metal::ArgumentSlices ArgumentSliceMode() {
+Metal::ArgumentSlices ArgumentSliceMode([[maybe_unused]] VkDevice device) {
 #ifdef __APPLE__
-    return Metal::ArgumentSliceMode();
+    return Metal::OwnsDevice(device) ? Metal::ArgumentSliceMode() : Metal::ArgumentSlices::Off;
 #else
     return Metal::ArgumentSlices::Off;
 #endif
@@ -8507,7 +8507,7 @@ std::size_t ShaderResources::writeDrawSets(DrawBindings& result, const BdaResour
         if (!result.cache->TakeRewritten(setLayout, variable, slot)) slot = result.cache->Allocate(setLayout, sizesOf(set), updateAfterBind, variable);
         Require(slot.set != VK_NULL_HANDLE, "draw snapshot descriptor allocation failed");
     };
-    const auto sliceMode = ArgumentSliceMode();
+    const auto sliceMode = ArgumentSliceMode(context.device);
     const bool sliced = sliceMode != Metal::ArgumentSlices::Off;
     const bool oldSets = sliceMode != Metal::ArgumentSlices::On;
     if (described[0] || splitSets) {

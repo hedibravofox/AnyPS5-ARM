@@ -1550,6 +1550,7 @@ void InitializeModules() {
         }
     }
     if (aps5_guest_program_dependencies != nullptr) StartNeeded(*aps5_guest_program_dependencies);
+    else if (ModuleCount() != 0) Fail("the link step left out what the program and its modules need; guest modules:", ModuleCount());
 }
 
 extern "C" {

@@ -581,7 +581,7 @@ def render(areas, steps=None, changes=None, unread=()):
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
            "<title>Fork progress</title><style>" + STYLE + "</style></head><body>",
            "<h1>Fork progress</h1>",
-           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine already runs as arm64 code, without Rosetta or MoltenVK. What is left is to reach Metal directly.</p>"]
+           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine and the translated games run as arm64 code, without Rosetta or MoltenVK, and the shader recompiler writes Metal's own shading language. What is left is to record the graphics straight into Metal, without the Vulkan calls in between.</p>"]
     goals = [area for area in areas if area["title"].startswith(GOALS)]
     for heading, group in (("What is left", goals), ("Builds and tests", [area for area in areas if area not in goals])):
         if group:

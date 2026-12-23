@@ -59,7 +59,7 @@ OPCODES = ROOT / "core" / "shader" / "recompiler" / "RdnaDecoder" / "include" / 
 ISA = Path(__file__).resolve().parent / "rdna_isa.txt"
 ISA_FORMS = Path(__file__).resolve().parent / "rdna2_isa_forms.txt"
 ISA_GFX1013 = Path(__file__).resolve().parent / "gfx1013_isa_forms.txt"
-SOURCE = f'https://github.com/{os.environ.get("GITHUB_REPOSITORY", "boykopovar/AnyPS5")}/blob/main'
+SOURCE = f'https://github.com/{os.environ.get("GITHUB_REPOSITORY", "hedibravofox/AnyPS5-ARM-native")}/blob/main'
 DEFINITION = re.compile(r"\bAPS5_VABI\s+(\w+)\s*\([^;{]*\)\s*(?:noexcept\s*)?(?:try\s*)?\{")
 STATIC_DECLARATION = re.compile(r"\bstatic\b[^;{}]*\bAPS5_VABI\s+(\w+)\s*\([^;{]*\)\s*(?:noexcept\s*)?;")
 _VABI_FUNCTION = re.compile(r"\bAPS5_VABI\s+(\w+)\s*\(")
@@ -1489,7 +1489,6 @@ def summary(libraries, shaders, shader_source=None, open_pr_progress=None):
         f'<a href="{SOURCE}/docs/dev/PROGRESS.md">Counting rules</a>.</p>',
         *open_pr_progress_section(open_pr_progress),
         *shader_page(shader_source, shaders, extra),
-        '<p><a href="history.html">Progress history</a> (one point per day).</p>',
         "</body></html>",
     ]) + "\n"
 

@@ -1,4 +1,4 @@
-# Native arm64 (no Rosetta): design and plan
+# Native arm64 (no Rosetta): design
 
 The translator is in `tools/translator` on `main`. How to build and use it: [native mode](../user/NATIVE.md). The goal is to run converted titles as arm64 processes, with no Rosetta; the engine builds for arm64 only.
 
@@ -17,14 +17,7 @@ The translator is in `tools/translator` on `main`. How to build and use it: [nat
 
 ## Approach: translate guest code ahead of time
 
-The relinker already decodes guest code (TLS scan, `--to-intel`). In the arm64 mode it translates every discovered guest function to arm64 at conversion time. The prx libraries build natively for arm64. A first `cmake -DCMAKE_OSX_ARCHITECTURES=arm64` build fails in only 6 of about 1250 compile steps:
-
-- `setjmp`/`longjmp` asm
-- the Fiber stack switch
-- the guest TLS allocate asm
-- TSC reads
-- a few `__builtin_ia32_*` exports
-- the 80-bit `long double` asserts
+When an app is made, the translator turns every guest function it finds into arm64 code. The relinker takes no part in this. The prx libraries build natively for arm64.
 
 ### Guest state
 
@@ -65,8 +58,8 @@ The relinker already decodes guest code (TLS scan, `--to-intel`). In the arm64 m
 
 1. **Non-local control flow:** guest `setjmp`/`longjmp` and C++ landing pads resume an older translated frame by unwinding the native frames in between. Fibers and user contexts switch native stacks and guest states together. Ult needs no switch, because it runs each ulthread on a thread of its own.
 2. **Memory ordering:** x86 is TSO and arm64 is weakly ordered. The hardware TSO mode of Apple silicon has no public interface. Guest loads and stores can be emitted as acquire and release (`LDAPR`/`STLR`); that costs throughput, so it is a translation option.
-3. **Coverage:** every instruction the titles use must be lifted exactly. Each one gets differential tests against the same code running under Rosetta.
-4. **Tooling at conversion time:** the converter would need LLVM and a linker, about 100 MB. A direct arm64 emitter is the alternative if that size is a problem.
+3. **Coverage:** every instruction the titles use must be lifted exactly. [Tests](../user/NATIVE.md#tests) translate small programs and compare what they print, some with the same C file built for x86-64 and run under Rosetta, and run FEX's x86 instruction tests through the translator.
+4. **Tooling at conversion time:** making an app needs LLVM and a linker on the Mac. A direct arm64 emitter is the alternative if that is a problem.
 
 ## Building and running the translator
 
@@ -80,11 +73,6 @@ python3 tools/translator/tests/run_native_fixtures.py build-translator build-arm
 
 `aps5-translator <eboot.elf> <guest.o>` writes one arm64 object with the lifted functions, the guest image and the function table. The image's relocated slots are symbolic, so the host linker binds the guest's imports to the NID exports of the arm64 prx libraries. Linking it with `libaps5-translator-runtime.a` and the needed `.prx` files gives a native executable.
 
-## Milestones
+## State
 
-1. ✅ The prx libraries build for arm64. The x86-only parts throw until they are ported.
-2. ✅ The smallest fixture (`import_fixture`: `puts` and `exit` through the GOT) runs as an arm64 process.
-2b. ✅ DOOM (homebrew, `PPSA99666`) plays natively: launcher, attract demo and E1M1 at the game's 35 FPS, rendered through AGC, with no Rosetta in the process. What it took: SIMD/BMI lifting checked against Rosetta (`vector_smoke.c`), functions found through rip-relative code addresses and switch jump tables, guest TLS and image metadata (`__APS5DATA,__meta` for `dl_iterate_phdr`).
-3. The C and C++ fixtures run: TLS, threads, modules, exceptions.
-4. Breakout runs with video, pad and audio.
-5. Dreaming Sarah runs.
+The homebrew DOOM and the games in the [compatibility list](../user/COMPATIBILITY.md) reach gameplay as arm64 processes, with no Rosetta in the process. Open points are in [TechnicalDebt.md](TechnicalDebt.md).

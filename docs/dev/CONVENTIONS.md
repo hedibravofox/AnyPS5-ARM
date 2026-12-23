@@ -14,7 +14,7 @@ Comments in code can only be added to indicate areas of [technical debt](Technic
 
 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
 
-There's no need to add image files to the repository. You can add images to the [gist](https://gist.github.com/boykopovar/0e53f2e1426f29ecd41e3b51540b8a90) comments and paste a link into the md file.
+There's no need to add image files to the repository. Attach images to the pull request instead.
 
 ### Host writes into guest memory
 
@@ -33,4 +33,4 @@ A JSON finding gives the library, repository-relative source file, function, and
 the first access found for that parameter in the definition. `kinds` lists the distinct access forms found there, so
 several uses of one parameter can share a finding.
 
-The checked copies cost more than a plain store. On Linux, `GuestCopyIn_nid_no_patch` and `GuestCopyOut_nid_no_patch` use a `process_vm_readv` or `process_vm_writev` system call. On that system call path a write measured about 330 ns per output in [#20589](https://github.com/boykopovar/AnyPS5/pull/20589) (`modf` and `modff` on an i7-13700K, against 1.3-1.4 ns for a plain store); reads are not measured. Build an output in a host buffer and write it with one copy rather than one per element or per character. A frequently called export can still receive an invalid pointer, so keep a direct guest access only where its cost is measured and the library's debt file records the pointer assumption.
+The checked copies cost more than a plain store. On macOS they are `mach_vm_read_overwrite` and `mach_vm_write` calls, whose cost is not measured. On Linux, `GuestCopyIn_nid_no_patch` and `GuestCopyOut_nid_no_patch` use a `process_vm_readv` or `process_vm_writev` system call. On that system call path a write measured about 330 ns per output in [#20589](https://github.com/boykopovar/AnyPS5/pull/20589) (`modf` and `modff` on an i7-13700K, against 1.3-1.4 ns for a plain store); reads are not measured. Build an output in a host buffer and write it with one copy rather than one per element or per character. A frequently called export can still receive an invalid pointer, so keep a direct guest access only where its cost is measured and the library's debt file records the pointer assumption.

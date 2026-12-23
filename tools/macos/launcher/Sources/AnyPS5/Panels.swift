@@ -370,9 +370,10 @@ extension AppModel {
         }
         // Now playing, after Discord's two rows, as on Windows and Linux.
         if let discord = behaviour.firstIndex(where: { $0.id == "discordJoin" }) { behaviour.insert(contentsOf: nowPlayingSettingsRows(), at: discord + 1) }
-        if rosettaMissing {
+        let rosettaUsed = builtInToolkit?.kind != .native || installedRecords.values.contains { ($0.kind ?? .rosetta) == .rosetta }
+        if rosettaUsed, rosettaMissing {
             behaviour.append(PanelRow(id: "rosetta", title: T.text(.rosettaInstall), detail: T.text(.rosettaMissing), symbol: "cpu", kind: .action(destructive: false) { [weak self] in self?.installRosetta() }))
-        } else {
+        } else if rosettaUsed {
             behaviour.append(PanelRow(id: "rosetta", title: T.text(.rosettaInstalled), symbol: "checkmark.seal", kind: .info("")))
         }
 
@@ -493,6 +494,9 @@ extension AppModel {
             self?.update(game) { $0.language = index == 0 ? nil : languages[index - 1].number }
         }))
         rows.append(gameEngineRow(game))
+        if preferences.saveSync == true, copyKind(of: game) == .native {
+            rows.append(PanelRow(id: "nativeSaves", title: TNative.text(.savesStay), detail: TNative.text(.savesStayDetail), symbol: "icloud.slash", kind: .info(""), wraps: true))
+        }
         rows.append(PanelRow(id: "addUpdate", title: TFiles.text(.addUpdate), detail: TFiles.text(.addUpdateDetail), symbol: "plus.square.on.square",
                              kind: .action(destructive: false) { [weak self] in self?.addUpdate(game) }))
         let state = state(of: game)
@@ -503,7 +507,12 @@ extension AppModel {
                 self?.stopRunningGame()
             }), at: 0)
         }
-        if case .installed = state {
+        if case .installed = state, olderKind(game) {
+            rows.insert(PanelRow(id: "makeNative", title: TNative.text(.makeNative), detail: TNative.text(.makeNativeDetail), symbol: "cpu", kind: .action(destructive: false) { [weak self] in
+                self?.closeOverlay()
+                self?.unlock(game)
+            }, wraps: true), at: 0)
+        } else if case .installed = state {
             rows.append(PanelRow(id: "reinstall", title: T.text(.reinstall), symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()
                 self?.unlock(game)

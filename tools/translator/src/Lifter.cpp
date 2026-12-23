@@ -134,7 +134,27 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
         return lookback;
     };
     auto isTableJump = [](const Instruction& instruction) {
-        return instruction.id == X86_INS_JMP && instruction.x86.op_count == 1 && instruction.Op(0).type == X86_OP_REG;
+        return instruction.id == X86_INS_JMP && instruction.x86.op_count == 1 && (instruction.Op(0).type == X86_OP_REG || StackSlot(instruction.Op(0)));
+    };
+    auto recover = [&](std::uint64_t jumpAddress) {
+        const auto path = lookbackOf(jumpAddress);
+        auto slot = StackSlot(Decode(jumpAddress).Op(0));
+        if (!slot) {
+            const auto jumpReg = RegisterOf(Decode(jumpAddress).Op(0).reg).index;
+            if (auto targets = JumpTable(path, addresses, jumpReg); !targets.empty()) return targets;
+            slot = ReloadedSlot(path, jumpReg);
+        }
+        std::set<std::uint64_t> targets;
+        if (!slot) return std::vector<std::uint64_t>{};
+        for (const auto address : addresses) {
+            const auto& store = Decode(address);
+            if (store.id != X86_INS_MOV || store.x86.op_count != 2 || store.Op(1).type != X86_OP_REG || StackSlot(store.Op(0)) != slot) continue;
+            if (const auto stored = RegisterOf(store.Op(1).reg); stored.kind == Register::Gpr && stored.bits == 64) {
+                const auto saved = JumpTable(lookbackOf(address), addresses, stored.index);
+                targets.insert(saved.begin(), saved.end());
+            }
+        }
+        return std::vector<std::uint64_t>(targets.begin(), targets.end());
     };
     std::map<std::uint64_t, std::vector<std::uint64_t>> resolved;
     std::vector<std::uint64_t> work;
@@ -154,7 +174,7 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
                 const auto& instruction = Decode(address);
                 if (instruction.size == 0) break;
                 if (isTableJump(instruction)) {
-                    if (resolved.count(address) == 0) resolved[address] = JumpTable(lookbackOf(address), addresses);
+                    if (resolved.count(address) == 0) resolved[address] = recover(address);
                     follow(resolved[address]);
                 }
                 const auto target = instruction.DirectTarget();
@@ -193,7 +213,7 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
             bool changed = false;
             for (const auto address : std::vector<std::uint64_t>(addresses.begin(), addresses.end())) {
                 if (!isTableJump(Decode(address)) || narrowed.count(address) != 0) continue;
-                auto targets = JumpTable(lookbackOf(address), addresses);
+                auto targets = recover(address);
                 auto& known = resolved[address];
                 if (targets == known) continue;
                 changed = true;
@@ -233,12 +253,22 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
             address += instruction.size == 0 ? 1 : instruction.size;
         }
     }
+    for (const auto table : UnmatchedTables(entry, addresses)) unmatchedTables.emplace_back(entry - imageBegin, table - imageBegin);
     pending.insert(pending.end(), found.begin(), found.end());
 }
 
-std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function) {
+std::optional<std::pair<unsigned, std::int64_t>> Lifter::Impl::ReloadedSlot(const std::vector<std::uint64_t>& path, unsigned reg) const {
+    for (std::size_t at = path.size() - 1; at-- > 0;) {
+        const auto& instruction = Decode(path[at]);
+        if ((WrittenRegisters(instruction) >> reg & 1) == 0) continue;
+        if (instruction.id != X86_INS_MOV || instruction.Bits(0) != 64) return std::nullopt;
+        return StackSlot(instruction.Op(1));
+    }
+    return std::nullopt;
+}
+
+std::vector<std::uint64_t> Lifter::Impl::JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function, unsigned jumpReg) {
     const auto& jump = Decode(path.back());
-    const auto jumpReg = RegisterOf(jump.Op(0).reg).index;
     std::optional<std::uint64_t> table;
     std::optional<std::uint64_t> count;
     bool masked = false;
@@ -2260,6 +2290,7 @@ void Lifter::Discover() {
         if (lifter.decoded.size() > lifter.DecodeCacheLimit) lifter.decoded.clear();
     }
     stats.functions = lifter.functions.size();
+    stats.unmatchedTables = lifter.unmatchedTables;
     for (const auto& [entry, addresses] : lifter.functions) stats.largest.emplace_back(addresses.size(), entry - lifter.imageBegin);
     std::sort(stats.largest.rbegin(), stats.largest.rend());
     if (stats.largest.size() > 15) stats.largest.resize(15);

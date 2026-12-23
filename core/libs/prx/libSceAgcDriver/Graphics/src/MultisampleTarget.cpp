@@ -2094,11 +2094,16 @@ VkClearColorValue singleClearColor(const ColorTarget& target) {
 }
 
 std::optional<MultisampledSingleClear> MatchMultisampledSingleClear(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, const std::array<std::uint32_t, 3>& numThreads) {
-    static constexpr std::array<std::uint32_t, 22> kernel{0xbe800303u, 0xbe830382u, 0xf40c0401u, 0xfa000000u, 0xd7460000u, 0x04010609u, 0xd7460001u, 0x0405060au, 0x7e060208u, 0x7e0c020bu, 0x7e0e0280u, 0xd5690004u, 0x02000100u, 0x7e000205u, 0xd5690005u, 0x02000901u, 0xd7000001u, 0x02000c80u, 0xbf8cc07fu, 0xf0201f38u, 0x00040004u, 0xbf810000u};
+    constexpr std::uint32_t InlineZero = 0x80u;
+    constexpr std::uint32_t LargestInlineInteger = 0xc0u;
+    static constexpr std::array<std::uint32_t, 22> kernel{0xbe800303u, 0xbe830380u, 0xf40c0401u, 0xfa000000u, 0xd7460000u, 0x04010609u, 0xd7460001u, 0x0405060au, 0x7e060208u, 0x7e0c020bu, 0x7e0e0280u, 0xd5690004u, 0x02000100u, 0x7e000205u, 0xd5690005u, 0x02000901u, 0xd7000001u, 0x02000c80u, 0xbf8cc07fu, 0xf0201f38u, 0x00040004u, 0xbf810000u};
     if (userData.size() < 9 || numThreads != std::array<std::uint32_t, 3>{8u, 8u, 1u}) return std::nullopt;
-    if (code.size() < kernel.size() || !std::equal(kernel.begin(), kernel.end(), code.begin())) return std::nullopt;
+    if (code.size() < kernel.size()) return std::nullopt;
+    const auto addressHigh = code[1] & 0xffu;
+    if (addressHigh < InlineZero || addressHigh > LargestInlineInteger || (code[1] & ~0xffu) != (kernel[1] & ~0xffu)) return std::nullopt;
+    if (code[0] != kernel[0] || !std::equal(kernel.begin() + 2, kernel.end(), code.begin() + 2)) return std::nullopt;
     if (userData[3] == 0 || userData[4] == 0) return std::nullopt;
-    return MultisampledSingleClear{userData[2] | (std::uint64_t{2} << 32u), {userData[5], userData[6], userData[7], userData[8]}};
+    return MultisampledSingleClear{userData[2] | (std::uint64_t{addressHigh - InlineZero} << 32u), {userData[5], userData[6], userData[7], userData[8]}};
 }
 
 void NoteMultisampledSingleClear(const GuestTextureResource& resource, const std::array<std::uint32_t, 4>& color) {

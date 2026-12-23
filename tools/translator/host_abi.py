@@ -1,8 +1,8 @@
 """Writes the tables the translator runtime uses to call host exports whose arm64 calling convention
 differs from the console's.
 
-    python3 tools/translator/host_abi.py <output .c> --build <arm64 engine build dir> [--libraries <name>...] [--report <file>]
-    python3 tools/translator/host_abi.py <output .c> --sources <file>... [--report <file>]
+    python3 tools/translator/host_abi.py <output .c> --build <arm64 engine build dir> [--libraries <name>...] [--report <file>] [--jobs <n>]
+    python3 tools/translator/host_abi.py <output .c> --sources <file>... [--report <file>] [--jobs <n>]
 
 Each library source is compiled to LLVM IR for arm64 and for x86-64 with its own build command (or,
 with --sources, with plain clang flags), and every exported definition is read on both sides. Clang
@@ -718,10 +718,11 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--libraries", nargs="*", default=[])
     parser.add_argument("--sources", nargs="*", default=[])
+    parser.add_argument("--jobs", type=int, default=os.cpu_count(), help="sources compiled at once")
     arguments = parser.parse_args()
     entries = list(source_commands(arguments.sources)) if arguments.sources else list(commands(arguments.build.resolve(), arguments.libraries))
     hidden, plans, variadic, problems, unbuilt = {}, {}, {}, [], []
-    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+    with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
         for file, arm64, x86 in pool.map(compare, entries):
             if arm64 is None or x86 is None:
                 unbuilt.append(f"{file}: {'arm64' if arm64 is None else 'x86-64'} IR failed")

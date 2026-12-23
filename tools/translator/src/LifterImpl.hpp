@@ -137,6 +137,12 @@ inline bool EndsPath(unsigned id) {
     return id == X86_INS_JMP || id == X86_INS_RET || id == X86_INS_UD2 || id == X86_INS_INT3 || id == X86_INS_HLT;
 }
 
+inline std::optional<std::pair<unsigned, std::int64_t>> StackSlot(const cs_x86_op& operand) {
+    if (operand.type != X86_OP_MEM || operand.mem.segment != X86_REG_INVALID || operand.mem.index != X86_REG_INVALID) return std::nullopt;
+    if (operand.mem.base != X86_REG_RSP && operand.mem.base != X86_REG_RBP) return std::nullopt;
+    return std::pair(RegisterOf(operand.mem.base).index, operand.mem.disp);
+}
+
 inline std::string Hex(std::uint64_t value) {
     char text[24];
     std::snprintf(text, sizeof(text), "%llx", static_cast<unsigned long long>(value));
@@ -154,7 +160,9 @@ struct Lifter::Impl {
 
     const Instruction& Decode(std::uint64_t address) const;
     void Explore(std::uint64_t entry, std::deque<std::uint64_t>& pending);
-    std::vector<std::uint64_t> JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function);
+    std::vector<std::uint64_t> JumpTable(const std::vector<std::uint64_t>& path, const std::set<std::uint64_t>& function, unsigned jumpReg);
+    std::optional<std::pair<unsigned, std::int64_t>> ReloadedSlot(const std::vector<std::uint64_t>& path, unsigned reg) const;
+    std::vector<std::uint64_t> UnmatchedTables(std::uint64_t entry, const std::set<std::uint64_t>& addresses) const;
 
     void EmitImage(Statistics& stats);
     llvm::Constant* SlotValue(const Relocation& relocation);
@@ -519,6 +527,7 @@ struct Lifter::Impl {
     static constexpr std::size_t DecodeCacheLimit = std::size_t{1} << 16;
     std::map<std::uint64_t, std::set<std::uint64_t>> functions;
     std::map<std::uint64_t, std::set<std::uint64_t>> tableTargets;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> unmatchedTables;
 
     llvm::Module* module = nullptr;
     llvm::GlobalVariable* image = nullptr;

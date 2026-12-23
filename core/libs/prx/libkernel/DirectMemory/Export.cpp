@@ -11,6 +11,7 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "prx/libc/include/GuestArena.hpp"
+#include "prx/libc/include/HostRegion.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libkernel/Apr/include/AprCommandBuffer.hpp"
 #include "prx/libkernel/DirectMemory/DirectMemory.hpp"
@@ -557,14 +558,10 @@ static int QueryVirtualRange(const void* addr, int flags, VirtualQueryInfo* info
  // Memory the registry does not know (the title's own heap blocks, stacks): the host's committed
  // region around the address is the honest extent; unmapped memory is an error, as on the PS5.
  #if defined(__APPLE__)
- mach_vm_address_t region = address;
- mach_vm_size_t regionSize = 0;
- vm_region_basic_info_data_64_t host{};
- mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
- mach_port_t object = MACH_PORT_NULL;
- if (mach_vm_region(mach_task_self(), &region, &regionSize, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&host), &count, &object) != KERN_SUCCESS || region > address || (host.protection & VM_PROT_READ) == 0) return SCE_KERNEL_ERROR_EACCES;
- info->start = region;
- info->end = region + regionSize;
+ HostRegion::Region host;
+ if (HostRegion::Query(address, host) != KERN_SUCCESS || host.begin > address || (host.protection & VM_PROT_READ) == 0) return SCE_KERNEL_ERROR_EACCES;
+ info->start = host.begin;
+ info->end = host.end;
  int watched = -1;
  for (std::uintptr_t cursor = info->start; cursor < info->end;) {
   std::uintptr_t runEnd = info->end;

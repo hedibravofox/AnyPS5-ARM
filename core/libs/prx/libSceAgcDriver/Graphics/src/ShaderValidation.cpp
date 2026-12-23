@@ -173,7 +173,7 @@ struct Module {
     }
 };
 
-Module Inspect(const CompiledShader& compiled, const State& state, const VkPhysicalDeviceSubgroupProperties& subgroup, bool fragmentShaderBarycentric, bool descriptorIndexing, bool imageInt64Atomics, bool geometryShader, bool sampleRateShading, bool bufferInt64Atomics, bool shaderClipDistance, bool shaderCullDistance, bool viewportIndexLayer, bool runtimeDescriptorArray, bool demoteToHelperInvocation, bool shaderTerminateInvocation, bool shaderResourceMinLod, bool fmaFloat16, std::span<const std::uint32_t> primitiveLocations = {}) {
+Module Inspect(const CompiledShader& compiled, const State& state, bool rectCorners, const VkPhysicalDeviceSubgroupProperties& subgroup, bool fragmentShaderBarycentric, bool descriptorIndexing, bool imageInt64Atomics, bool geometryShader, bool sampleRateShading, bool bufferInt64Atomics, bool shaderClipDistance, bool shaderCullDistance, bool viewportIndexLayer, bool runtimeDescriptorArray, bool demoteToHelperInvocation, bool shaderTerminateInvocation, bool shaderResourceMinLod, bool fmaFloat16, std::span<const std::uint32_t> primitiveLocations = {}) {
     using Stage = ShaderRecompiler::ShaderStage;
     Require(compiled.program != nullptr, "missing compiled shader");
     const auto& shader = *compiled.program;
@@ -671,7 +671,8 @@ Module Inspect(const CompiledShader& compiled, const State& state, const VkPhysi
     } else {
         Require(shader.vertexAttributes.empty(), "vertex attribute metadata is invalid for this stage");
     }
-    Require(descriptors.size() == shader.bindings.size(), "recompiler binding metadata contains undeclared resources");
+    const bool cornerFault = rectCorners && vertex && std::any_of(shader.bindings.begin(), shader.bindings.end(), [&](const ShaderRecompiler::DescriptorBinding& binding) { return binding.role == ShaderRecompiler::DescriptorRole::FaultBuffer && !descriptors.contains({binding.descriptorSet, binding.binding}); });
+    Require(descriptors.size() + (cornerFault ? 1u : 0u) == shader.bindings.size(), "recompiler binding metadata contains undeclared resources");
     Require(push == (!shader.pushConstants.empty() || shader.readsDepthRemapPush || mesh || (control && !rectListControl && !barycentricPatches) || (geometry && state.tessellationCapture)), "recompiler push constant metadata disagrees with SPIR-V");
     for (const auto id : module.interface) Require(module.variables.contains(id), "entry point interface contains an unknown variable");
     if (mesh && !meshCompute) Require(module.primitiveIndices == state.stages.mesh->outputPrimitiveSize, "mesh shader does not export primitive indices");
@@ -748,7 +749,9 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
     // Without mesh shaders (MoltenVK) a mesh stage runs emulated as compute.
     Require(!mesh || meshShader || emulated, "device does not support mesh shaders");
     const bool patches = BarycentricPatches(state, shaders) && shaders.back().program != nullptr && shaders.back().program->barycentricEmulation.active;
-    Require(geometry || shaders.size() == (tessellation || state.rectList || patches ? 4u : emulated ? 3u : 2u), "incorrect graphics stage count");
+    const bool rectCorners = RectListCorners(state, shaders);
+    const bool rectPatches = state.rectList && !rectCorners;
+    Require(geometry || shaders.size() == (tessellation || rectPatches || patches ? 4u : emulated ? 3u : 2u), "incorrect graphics stage count");
     Require(!emulated || shaders[1].program->meshEmulation == ShaderRecompiler::MeshEmulationRole::Passthrough, "an emulated mesh stage needs its pass-through vertex stage");
     const bool captured = tessellation && state.tessellationCapture != nullptr;
     Require(!captured || state.rasterizerDiscard, "a captured tessellation pass must discard its primitives");
@@ -773,12 +776,12 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
     }
     Module previous;
     for (std::size_t i = 0; i < shaders.size(); ++i) {
-        const auto expected = state.rectList || patches ? (i == 0 ? Stage::Vertex : tessStages[i]) : tessellation ? tessStages[i] : geometry && i == 1 ? Stage::Geometry : emulated && i == 1 ? Stage::Vertex : i == shaders.size() - 1 ? Stage::Fragment : state.stages.path == ShaderPath::Geometry ? Stage::Mesh : Stage::Vertex;
+        const auto expected = rectPatches || patches ? (i == 0 ? Stage::Vertex : tessStages[i]) : tessellation ? tessStages[i] : geometry && i == 1 ? Stage::Geometry : emulated && i == 1 ? Stage::Vertex : i == shaders.size() - 1 ? Stage::Fragment : state.stages.path == ShaderPath::Geometry ? Stage::Mesh : Stage::Vertex;
         Require(shaders[i].program != nullptr, "missing compiled shader");
         Require(shaders[i].stage == expected, "graphics stage order disagrees");
         for (const auto& binding : shaders[i].program->bindings) Require(binding.descriptorSet == ShaderRecompiler::RuntimeAbi::DescriptorSet || (shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment && binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet), "graphics resource uses a descriptor set other than its stage's");
-        const auto inspect = [&] { return Inspect(shaders[i], state, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
-        const bool written = !shaders[i].program->msl.empty() && shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !state.rectList && !state.perSampleShading;
+        const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
+        const bool written = !shaders[i].program->msl.empty() && shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches && !state.perSampleShading;
         const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
         if (written && InstalledDrawVerifier() != nullptr) {
             const auto inspected = inspect();

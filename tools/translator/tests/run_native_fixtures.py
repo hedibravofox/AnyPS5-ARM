@@ -164,6 +164,7 @@ def main():
     build, libraries = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     temporary = len(sys.argv) <= 3
     work = pathlib.Path(sys.argv[3]) if not temporary else pathlib.Path(tempfile.mkdtemp(prefix="anyps5-native-"))
+    work.mkdir(parents=True, exist_ok=True)
     cases = [("import", lambda d: (d / "eboot.elf").write_bytes(import_fixture()), 0, "hello from a PS5 ELF on macOS")]
     if not guesttools.available():
         raise SystemExit("LLVM with clang++, llvm-nm and llvm-objcopy, and ld.lld on the PATH, are needed to build the fixtures")

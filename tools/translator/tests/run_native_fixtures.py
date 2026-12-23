@@ -5,7 +5,10 @@ usage: run_native_fixtures.py <build-translator> <arm64 libs directory> [work di
 vector-smoke and x87-string-smoke expect the exit code and output of the same source on an x86-64 CPU.
 After a change to one of them, build it with clang -arch x86_64 -O0, its flags below and -DMAIN_WRAPPER,
 and run it to get the new values. Rosetta (macOS 26) miscomputes some optimized AVX sequences, so the
-reference is built without optimization."""
+reference is built without optimization.
+
+The run ends with "Native fixtures: <passed>/<run>", which the translator's CI job and the fork's
+progress page read."""
 import os, pathlib, re, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -216,6 +219,7 @@ def main():
             error = switch_error(build, directory, name)
         print(f"{'PASS' if error is None else 'FAIL'} {name}" + ("" if error is None else f": {error}"))
         failures += error is not None
+    print(f"Native fixtures: {len(cases) + 1 - failures}/{len(cases) + 1}")
     if failures:
         raise SystemExit(f"{failures} native fixture(s) failed; their files are in {work}")
     if temporary:

@@ -19,6 +19,8 @@
 #include <vector>
 #include <tuple>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <cstddef>
 
 namespace AgcDriver::Metal {
@@ -1356,6 +1358,11 @@ void AttachVisibility(MTLRenderPassDescriptor* pass, const QueryPool& pool) {
     pass.visibilityResultType = MTLVisibilityResultTypeAccumulate;
 }
 
+CommandPool& PoolOf(VkCommandPool pool, const char* call) {
+    if (pool == VK_NULL_HANDLE) throw std::invalid_argument(std::string("Metal backend: ") + call + " was given no command pool");
+    return *As<CommandPool>(pool);
+}
+
 void VKAPI_CALL DestroyCommandPool(VkDevice, VkCommandPool pool, const VkAllocationCallbacks*) {
     if (pool == VK_NULL_HANDLE) return;
     auto* owned = As<CommandPool>(pool);
@@ -1364,12 +1371,12 @@ void VKAPI_CALL DestroyCommandPool(VkDevice, VkCommandPool pool, const VkAllocat
 }
 
 VkResult VKAPI_CALL ResetCommandPool(VkDevice, VkCommandPool pool, VkCommandPoolResetFlags) {
-    for (auto* buffer : As<CommandPool>(pool)->buffers) ResetBuffer(*buffer);
+    for (auto* buffer : PoolOf(pool, "vkResetCommandPool").buffers) ResetBuffer(*buffer);
     return VK_SUCCESS;
 }
 
 VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* buffers) {
-    auto* pool = As<CommandPool>(info->commandPool);
+    auto* pool = &PoolOf(info->commandPool, "vkAllocateCommandBuffers");
     for (std::uint32_t i = 0; i < info->commandBufferCount; ++i) {
         auto* buffer = new CommandBuffer;
         buffer->device = As<Device>(device);
@@ -1381,10 +1388,11 @@ VkResult VKAPI_CALL AllocateCommandBuffers(VkDevice device, const VkCommandBuffe
 }
 
 void VKAPI_CALL FreeCommandBuffers(VkDevice, VkCommandPool pool, std::uint32_t count, const VkCommandBuffer* buffers) {
+    auto& owner = PoolOf(pool, "vkFreeCommandBuffers");
     for (std::uint32_t i = 0; i < count; ++i) {
         auto* buffer = As<CommandBuffer>(buffers[i]);
         if (buffer == nullptr) continue;
-        As<CommandPool>(pool)->buffers.erase(buffer);
+        owner.buffers.erase(buffer);
         delete buffer;
     }
 }

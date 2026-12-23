@@ -554,6 +554,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ColorTargetLayout.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ColorTargetTransfer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Pipeline.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/DrawVerifier.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineLibrary.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineCache.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineJournal.cpp
@@ -714,7 +715,7 @@ if(APPLE)
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
-    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${agcMetalSources})
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${agcMetalSources})
     file(GLOB agcMslTranslationInputs CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.cpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.hpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.h)
     list(APPEND agcMslTranslationInputs
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp
@@ -1160,10 +1161,17 @@ set_target_properties(agc_shader_replay PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(agc_frame_replay EXCLUDE_FROM_ALL
         tools/FrameReplay.cpp
+        tools/GuestWindow.cpp
         Execution/src/FrameCapture.cpp
 )
-target_include_directories(agc_frame_replay PRIVATE ${LIBS_INCLUDE_DIR})
+target_include_directories(agc_frame_replay PRIVATE ${LIBS_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/3rdparty/Vulkan-Headers/include)
 target_link_libraries(agc_frame_replay PRIVATE libSceAgcDriver libkernel libc libzstd_static)
+if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    target_link_options(agc_frame_replay PRIVATE "LINKER:-pagezero_size,0x10000")
+endif()
+if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    target_link_options(agc_frame_replay PRIVATE "LINKER:-segaddr,__APS5WIN,0x7000000000" "LINKER:-segprot,__APS5WIN,---,---")
+endif()
 set_target_properties(agc_frame_replay PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(agc_pm4_replay EXCLUDE_FROM_ALL

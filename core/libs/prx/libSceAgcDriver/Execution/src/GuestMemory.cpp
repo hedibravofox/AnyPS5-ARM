@@ -11,6 +11,7 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libc/include/HostRegion.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "prx/libc/include/HostThreadSlot.hpp"
 #include "prx/libc/include/HostThread.hpp"
@@ -1001,33 +1002,29 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
             }
         }
         // The region at or above the cursor, with its current protection.
-        auto regionBase = static_cast<mach_vm_address_t>(cursor);
-        mach_vm_size_t regionSize = 0;
-        vm_region_basic_info_data_64_t info{};
-        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t object = MACH_PORT_NULL;
-        const auto result = mach_vm_region(mach_task_self(), &regionBase, &regionSize, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
+        HostRegion::Region region;
+        const auto result = HostRegion::Query(cursor, region);
         if (result == KERN_INVALID_ADDRESS) {
             static_cast<void>(emit(PageRun{cursor, end, false, false}));
             return true;
         }
-        if (result != KERN_SUCCESS || regionSize == 0) return false;
-        if (regionBase > cursor) {
-            const auto gapEnd = std::min<std::uintptr_t>(end, regionBase);
+        if (result != KERN_SUCCESS || region.end <= cursor) return false;
+        if (region.begin > cursor) {
+            const auto gapEnd = std::min(end, region.begin);
             if (!emit(PageRun{cursor, gapEnd, false, false})) return true;
             cursor = gapEnd;
             continue;
         }
-        auto next = std::min<std::uintptr_t>(end, regionBase + regionSize);
-        bool readable = (info.protection & VM_PROT_READ) != 0;
-        if (!readable && (info.max_protection & VM_PROT_READ) != 0) {
+        auto next = std::min(end, region.end);
+        bool readable = (region.protection & VM_PROT_READ) != 0;
+        if (!readable && (region.maximumProtection & VM_PROT_READ) != 0) {
             std::uintptr_t watchedEnd = next;
             const int stored = GuestWriteWatch::GuestWriteWatchReadTrappedProtection_nid_no_patch(cursor, next, &watchedEnd);
             if (watchedEnd > cursor) next = std::min(next, watchedEnd);
             readable = stored >= 0 && (stored & PROT_READ) != 0;
             if (!readable && ++kernelAsked <= 3) continue;
         }
-        const bool hostWritable = (info.protection & VM_PROT_WRITE) != 0;
+        const bool hostWritable = (region.protection & VM_PROT_WRITE) != 0;
         // A range the write watch protects is writable when the guest's own protection allows writes.
         const bool writable = readable && (hostWritable || watchWritableOver(cursor, next));
         if (!emit(PageRun{cursor, next, readable, writable})) return true;
@@ -1372,10 +1369,11 @@ struct WindowCopy {
     std::span<const std::uint8_t> unknown;
 
     bool Holds(std::uintptr_t page) const {
-        if (held == StampKind::Driver) return page >= first && page - first <= image.size() && image.size() - (page - first) >= WritePageBytes && CompareMapped(page, image.subspan(page - first, WritePageBytes)) == Compare::Equal;
-        if (page < first || (page - first) / WritePageBytes >= hashes.size()) return false;
+        if (page < first) return false;
         const auto at = (page - first) / WritePageBytes;
-        return (at >= unknown.size() || unknown[at] == 0) && HashPage(reinterpret_cast<const std::byte*>(page)) == hashes[at];
+        if (at < unknown.size() && unknown[at] != 0) return false;
+        if (held == StampKind::Driver) return page - first <= image.size() && image.size() - (page - first) >= WritePageBytes && CompareMapped(page, image.subspan(page - first, WritePageBytes)) == Compare::Equal;
+        return at < hashes.size() && HashPage(reinterpret_cast<const std::byte*>(page)) == hashes[at];
     }
 };
 
@@ -3147,8 +3145,10 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     tracker.initialize();
     if (!tracker.watched || bytes > std::numeric_limits<std::uint64_t>::max() - address || !tracker.covers(address, bytes)) return stampStored(tracker, store({}));
     constexpr std::uint64_t page = 4096;
-    auto first = address & ~(page - 1);
-    auto stop = (address + bytes + page - 1) & ~(page - 1);
+    const auto pageFirst = address & ~(page - 1);
+    const auto pageStop = (address + bytes + page - 1) & ~(page - 1);
+    auto first = pageFirst;
+    auto stop = pageStop;
     auto hostFirst = first;
     auto hostBytes = static_cast<std::size_t>(stop - first);
     widenToHostPages(hostFirst, hostBytes);
@@ -3158,18 +3158,31 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     }
     const bool compare = ownStoreCompare.load(std::memory_order_acquire);
     std::vector<std::byte> image;
+    std::vector<std::uint8_t> unknown;
+    auto imageFirst = pageFirst;
     std::optional<WindowCopy> window;
     if (compare) {
-        if (imaged) {
-            image.resize(static_cast<std::size_t>(stop - first));
-            static_cast<void>(CopyMapped(first, image));
+        auto imageBytes = static_cast<std::size_t>(pageStop - pageFirst);
+        widenToHostPages(imageFirst, imageBytes);
+        const bool widened = imageBytes != pageStop - pageFirst;
+        if (imaged || widened) {
+            image.resize(imageBytes);
+            if (CopyMapped(imageFirst, image) != Compare::Equal && widened) {
+                imageFirst = pageFirst;
+                image.assign(imaged ? static_cast<std::size_t>(pageStop - pageFirst) : 0, std::byte{0});
+                if (imaged) static_cast<void>(CopyMapped(pageFirst, image));
+            }
         }
-        window = WindowCopy{first, {}, image, StampKind::Driver};
+        if (!imaged && !image.empty()) {
+            unknown.resize(image.size() / WritePageBytes);
+            std::fill_n(unknown.begin() + static_cast<std::ptrdiff_t>((pageFirst - imageFirst) / WritePageBytes), (pageStop - pageFirst) / WritePageBytes, std::uint8_t{1});
+        }
+        window = WindowCopy{imageFirst, {}, image, StampKind::Driver, unknown};
     }
     if (!walkWrites(tracker, first, stop, StampKind::Cpu)) return stampStored(tracker, store({}));
     const auto stored = [&] {
         const OwnStoreFaults faults(first, stop);
-        return store(image.empty() ? std::span<std::byte>{} : std::span<std::byte>(image).subspan(static_cast<std::size_t>(address - first), bytes));
+        return store(!imaged || image.empty() ? std::span<std::byte>{} : std::span<std::byte>(image).subspan(static_cast<std::size_t>(address - imageFirst), bytes));
     }();
     walkWrites(tracker, first, stop, StampKind::Driver, false, window ? &*window : nullptr);
     return stampStored(tracker, stored);

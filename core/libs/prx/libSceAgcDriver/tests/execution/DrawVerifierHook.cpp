@@ -1,0 +1,248 @@
+#include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
+#include "DepthFastClearHarness.hpp"
+#include "VulkanTestDevice.hpp"
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#endif
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <mutex>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+
+namespace AgcDriver {
+
+struct VulkanDeviceTestAccess {
+    static Graphics::Context ContextOf(const VulkanDevice& device) { return device.graphicsContext(); }
+};
+
+}
+
+namespace {
+
+using namespace AgcDriver::Graphics;
+using DepthFastClearHarness::Compile;
+using DepthFastClearHarness::Height;
+using DepthFastClearHarness::Triangles;
+using DepthFastClearHarness::Width;
+using ShaderRecompiler::ShaderStage;
+
+constexpr std::size_t TargetBytes = std::size_t{Width} * Height * 4u;
+constexpr std::size_t SurfaceBytes = 65536;
+
+class Surface {
+public:
+    std::span<std::byte> Bytes() {
+        void* pointer = storage.data();
+        std::size_t space = storage.size();
+        auto* aligned = static_cast<std::byte*>(std::align(SurfaceBytes, SurfaceBytes, pointer, space));
+        if (aligned == nullptr) throw std::runtime_error("draw verifier hook: cannot align the surface backing");
+        return {aligned, SurfaceBytes};
+    }
+
+private:
+    std::array<std::byte, SurfaceBytes * 2> storage{};
+};
+
+Surface ColorA{};
+Surface ColorB{};
+
+struct Copies {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageSubresourceRange range{};
+    std::shared_ptr<Buffer> pre;
+    std::shared_ptr<Buffer> twin;
+    std::shared_ptr<Buffer> kept;
+};
+
+struct Calls {
+    std::atomic<int> twins{0};
+    std::atomic<int> before{0};
+    std::atomic<int> between{0};
+    std::atomic<int> after{0};
+    std::atomic<int> skipped{0};
+    std::shared_ptr<Copies> last;
+};
+
+Calls calls;
+
+void Expect(bool condition, const std::string& what) {
+    if (!condition) throw std::runtime_error("draw verifier hook: " + what);
+}
+
+void Barrier(const Context& context, VkCommandBuffer commands) {
+    const VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+}
+
+VkBufferImageCopy Region(const Copies& copies, const VkExtent2D extent) {
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, copies.range.baseMipLevel, copies.range.baseArrayLayer, 1};
+    region.imageExtent = {extent.width, extent.height, 1};
+    return region;
+}
+
+void ToBuffer(const VerifiedDraw& draw, Recorder& recorder, const Copies& copies, const Buffer& buffer) {
+    const auto commands = recorder.Commands();
+    Barrier(draw.context, commands);
+    const auto region = Region(copies, draw.extent);
+    draw.context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, copies.image, VK_IMAGE_LAYOUT_GENERAL, buffer.Handle(), 1, &region);
+    Barrier(draw.context, commands);
+}
+
+std::shared_ptr<Buffer> MakeBuffer(const VerifiedDraw& draw, Recorder& recorder) {
+    auto buffer = std::make_shared<Buffer>(draw.context, TargetBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    recorder.Keep(buffer);
+    return buffer;
+}
+
+VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader>) {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, cache, 1, &info, nullptr, &pipeline), "vkCreateGraphicsPipelines twin");
+    ++calls.twins;
+    return pipeline;
+}
+
+bool Before(VerifiedDraw& draw, Recorder& recorder) {
+    ++calls.before;
+    Expect(draw.attachments.size() == 1, "the verified draw has " + std::to_string(draw.attachments.size()) + " attachments, not its one color target");
+    Expect(draw.depthFormat == VK_FORMAT_UNDEFINED && draw.layers == 1 && draw.samples == 1, "the verified draw's depth format, layers or samples differ from the draw's");
+    Expect(draw.extent.width == Width && draw.extent.height == Height, "the verified draw's extent differs from the draw's");
+    Expect(draw.variants.size() == 2, "the verified draw does not name its two programs");
+    auto copies = std::make_shared<Copies>();
+#ifdef __APPLE__
+    AgcDriver::Metal::ViewImage found;
+    Expect(AgcDriver::Metal::VulkanOnMetalViewImage(draw.attachments.front(), found), "the color attachment's view has no image");
+    Expect(found.extent.width >= Width && found.extent.height >= Height && found.samples == 1, "the color attachment's image is smaller than the target or multisampled");
+    copies->image = found.image;
+    copies->range = found.range;
+#endif
+    copies->pre = MakeBuffer(draw, recorder);
+    copies->twin = MakeBuffer(draw, recorder);
+    copies->kept = MakeBuffer(draw, recorder);
+    ToBuffer(draw, recorder, *copies, *copies->pre);
+    draw.state = copies;
+    calls.last = copies;
+    return true;
+}
+
+void Between(VerifiedDraw& draw, Recorder& recorder) {
+    ++calls.between;
+    Expect(calls.before == calls.between, "between ran without a before");
+    auto& copies = *static_cast<Copies*>(draw.state.get());
+    ToBuffer(draw, recorder, copies, *copies.twin);
+    const auto commands = recorder.Commands();
+    const auto region = Region(copies, draw.extent);
+    draw.context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, copies.pre->Handle(), copies.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+    Barrier(draw.context, commands);
+}
+
+void After(VerifiedDraw& draw, Recorder& recorder) {
+    ++calls.after;
+    Expect(calls.between == calls.after, "after ran without a between");
+    auto& copies = *static_cast<Copies*>(draw.state.get());
+    ToBuffer(draw, recorder, copies, *copies.kept);
+}
+
+void Skipped(const char*) {
+    ++calls.skipped;
+}
+
+constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skipped};
+
+void Draw(const Context& context, AgcDriver::VulkanDevice& device, const DepthFastClearHarness::Shaders& compiled, Surface& surface) {
+    const auto pixels = surface.Bytes();
+    const std::array<CompiledShader, 2> shaders{{
+        {ShaderStage::Vertex, &compiled.vertex, 0},
+        {ShaderStage::Fragment, &compiled.pixel, PixelPushOffset(compiled.vertexPush, device.Target())}
+    }};
+    State state{};
+    state.stages = {ShaderPath::Vertex, 0u, 32u, 32u, std::nullopt, std::nullopt};
+    state.color = {reinterpret_cast<std::uintptr_t>(pixels.data()), {Width, Height}, VK_FORMAT_R8G8B8A8_UNORM, pixels.size(), 0xe4u};
+    state.color.surfaceAddress = state.color.address;
+    state.color.surfaceExtent = state.color.extent;
+    state.color.tileMode = ColorTileMode::RenderTarget;
+    state.colors = {state.color};
+    state.hasColorTarget = true;
+    state.renderExtent = {Width, Height};
+    state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    state.viewport = {0, static_cast<float>(Height), static_cast<float>(Width), -static_cast<float>(Height), 0, 1};
+    state.negativeOneToOne = false;
+    state.scissor = {{0, 0}, {Width, Height}};
+    state.cullMode = VK_CULL_MODE_NONE;
+    state.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    state.blend.colorWriteMask = 15;
+    state.blends = {state.blend};
+    state.blendConstants = {};
+    const AgcDriver::Pm4::DrawParameters draw{0, static_cast<std::uint32_t>(Triangles().size()), 0, 1, 0, false};
+    AgcDriver::Graphics::Draw(context, state, draw, shaders);
+}
+
+bool Same(Buffer& left, Buffer& right) {
+    left.Invalidate();
+    right.Invalidate();
+    return std::memcmp(left.Bytes().data(), right.Bytes().data(), TargetBytes) == 0;
+}
+
+bool Zero(Buffer& buffer) {
+    buffer.Invalidate();
+    const auto bytes = buffer.Bytes().first(TargetBytes);
+    return std::all_of(bytes.begin(), bytes.end(), [](std::byte value) { return value == std::byte{0}; });
+}
+
+}
+
+int main() {
+    try {
+#ifndef __APPLE__
+        std::puts("skipped, the attachment view query is Metal's");
+        return VulkanTestSkipped;
+#else
+        InstallDrawVerifier(&Verifier);
+        const auto device = OpenVulkanTestDevice();
+        if (!device) return VulkanTestSkipped;
+        struct ReleaseCopies {
+            ~ReleaseCopies() { calls.last.reset(); }
+        } releaseCopies;
+        const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
+        const auto shaders = Compile(*device);
+        device->WaitIdle();
+        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+        Recorder recorder(context);
+        recorder.Activate();
+        Draw(context, *device, shaders, ColorA);
+        recorder.Submit();
+        recorder.Sync();
+        Expect(calls.twins >= 1, "no twin pipeline was built");
+        Expect(calls.skipped == 0, "the plain draw was skipped");
+        Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the plain draw ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
+        auto copies = std::move(calls.last);
+        Expect(Zero(*copies->pre), "the target before the draw is not the cleared guest bytes");
+        Expect(!Same(*copies->pre, *copies->twin), "the twin run did not draw");
+        Expect(Same(*copies->twin, *copies->kept), "the twin run and the kept run of the same SPIR-V differ");
+        InstallDrawVerifier(nullptr);
+        Draw(context, *device, shaders, ColorB);
+        recorder.Submit();
+        recorder.Sync();
+        Expect(calls.before == 1 && calls.after == 1, "a draw ran the verifier after it was removed");
+        std::puts("draw verifier hook tests passed");
+        return 0;
+#endif
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -4,8 +4,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Texture.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
-#include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libc/include/HostRegion.hpp"
 #include "VulkanTestDevice.hpp"
 #include <sys/mman.h>
 #include <algorithm>
@@ -39,7 +39,14 @@ constexpr std::size_t SurfaceBytes = 0x20000;
 
 alignas(256) constexpr std::array<std::uint32_t, 11> WriteCode{0xd7460004u, 0x0401060eu, 0xd7460005u, 0x0405060fu, 0x7e100d04u, 0x7e120d05u, 0x7e140c0du, 0x7e1602f2u, 0xf0200f08u, 0x00000804u, 0xbf810000u};
 
-alignas(256) constexpr std::array<std::uint32_t, 22> MultisampledSingleClearCode{0xbe800303u, 0xbe830382u, 0xf40c0401u, 0xfa000000u, 0xd7460000u, 0x04010609u, 0xd7460001u, 0x0405060au, 0x7e060208u, 0x7e0c020bu, 0x7e0e0280u, 0xd5690004u, 0x02000100u, 0x7e000205u, 0xd5690005u, 0x02000901u, 0xd7000001u, 0x02000c80u, 0xbf8cc07fu, 0xf0201f38u, 0x00040004u, 0xbf810000u};
+#ifdef __APPLE__
+constexpr std::uintptr_t FixedBase = 0x50f7f0000ull;
+constexpr std::uint32_t MultisampledSingleClearAddressHigh = 0xbe830385u;
+#else
+constexpr std::uintptr_t FixedBase = 0x20f7f0000ull;
+constexpr std::uint32_t MultisampledSingleClearAddressHigh = 0xbe830382u;
+#endif
+alignas(256) constexpr std::array<std::uint32_t, 22> MultisampledSingleClearCode{0xbe800303u, MultisampledSingleClearAddressHigh, 0xf40c0401u, 0xfa000000u, 0xd7460000u, 0x04010609u, 0xd7460001u, 0x0405060au, 0x7e060208u, 0x7e0c020bu, 0x7e0e0280u, 0xd5690004u, 0x02000100u, 0x7e000205u, 0xd5690005u, 0x02000901u, 0xd7000001u, 0x02000c80u, 0xbf8cc07fu, 0xf0201f38u, 0x00040004u, 0xbf810000u};
 
 std::array<std::uint32_t, 8> TextureDescriptor(const void* texels) {
     const auto address = reinterpret_cast<std::uintptr_t>(texels);
@@ -196,13 +203,10 @@ void TestCommitterFlushesPastFutureQueuedRead() {
 }
 
 void TestMultisampledSingleClearDrainsDrawPipeline() {
-    constexpr std::uintptr_t FixedBase = 0x20f7f0000ull;
     constexpr std::size_t FixedBytes = 65536;
-#if !defined(MAP_FIXED_NOREPLACE)
-    constexpr std::uint32_t ReadWriteProtection = 0x04;
-    auto* mapped = static_cast<std::uint8_t*>(GuestArena::GuestArenaAllocateFromHint_nid_postfix(FixedBase, FixedBytes, FixedBytes));
-    Require(mapped == reinterpret_cast<std::uint8_t*>(FixedBase), "pipelined flush read order: the guest arena did not place the multisampled clear's descriptor block at its fixed address");
-    GuestArena::GuestArenaCommit_nid_postfix(mapped, FixedBytes, ReadWriteProtection, FixedBytes);
+#ifdef __APPLE__
+    auto* mapped = static_cast<std::uint8_t*>(HostRegion::MapUnused(FixedBase, FixedBytes, PROT_READ | PROT_WRITE));
+    Require(mapped == reinterpret_cast<std::uint8_t*>(FixedBase), "pipelined flush read order: the multisampled clear's descriptor block cannot be mapped at its fixed address");
 #else
     auto* mapped = static_cast<std::uint8_t*>(mmap(reinterpret_cast<void*>(FixedBase), FixedBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0));
     if (mapped == MAP_FAILED) return;
@@ -215,12 +219,7 @@ void TestMultisampledSingleClearDrainsDrawPipeline() {
                 GuestAllocations::Mutation mutation;
                 mutation.Remove(base);
             }
-#if !defined(MAP_FIXED_NOREPLACE)
-            GuestArena::GuestArenaReset_nid_postfix(base, bytes);
-            GuestArena::GuestArenaRelease_nid_postfix(base, bytes);
-#else
             munmap(base, bytes);
-#endif
         }
     };
     {

@@ -27,6 +27,7 @@ class FrameRecorder {
 public:
     static constexpr std::uint64_t DefaultFrames = 10;
     static constexpr std::uint64_t DefaultStallMilliseconds = 60000;
+    static constexpr std::uint64_t DefaultStartWaitMilliseconds = 10000;
     static constexpr std::uint64_t MaximumStallMilliseconds = 86400000;
     static constexpr std::size_t ReservationHistory = 256;
     static constexpr std::size_t SnapshotPieceBytes = 64u * 1024u * 1024u;
@@ -51,6 +52,7 @@ public:
     static void SetStartIdleWaitForTest(std::function<bool()> wait);
     static bool WaitWhileProgressing(const std::function<bool(std::chrono::milliseconds)>& wait, const std::function<std::pair<std::uint64_t, std::uint64_t>()>& progress, std::chrono::milliseconds stall);
     std::chrono::milliseconds Stall() const { return stall; }
+    std::chrono::milliseconds StartWait() const { return startWait; }
 
 private:
     enum class State { Waiting, Recording, Done };
@@ -123,6 +125,7 @@ private:
     std::uint64_t recordedCalls = 0;
     std::uint64_t startAttempts = 0;
     std::chrono::milliseconds stall{DefaultStallMilliseconds};
+    std::chrono::milliseconds startWait{DefaultStartWaitMilliseconds};
     std::atomic<std::uint64_t> unrecordedAccepts{0};
     inline static std::function<bool()> startIdleWaitForTest;
     std::uint64_t unreadableBytes = 0;

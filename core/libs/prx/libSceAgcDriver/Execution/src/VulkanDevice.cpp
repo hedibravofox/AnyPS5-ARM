@@ -21,6 +21,7 @@
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MslDrawVerifier.hpp"
 #endif
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
@@ -5458,6 +5459,7 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
         return backend != nullptr && std::string_view(backend) == "msl";
     }();
     target.mslModules = mslModules;
+    if (target.mslModules && VerifyMslDispatches()) Metal::InstallMslDrawVerifier();
 #endif
     target.laneOrderedLdsAtomics = state->laneOrderedLdsAtomics;
     target.deviceAtomicWorkgroupMemoryBarriers = state->deviceAtomicWorkgroupMemoryBarriers;

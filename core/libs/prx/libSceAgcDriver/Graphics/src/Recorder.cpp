@@ -2362,6 +2362,11 @@ void Recorder::AfterRenderPass(std::function<void(Recorder&)> work) {
     open->renderPass.afterEnd.push_back(std::move(work));
 }
 
+void Recorder::ClosePass(PassBreak by) {
+    Require(RenderPassOpen(), "closing a render pass that is not open");
+    endOpenRenderPass(by);
+}
+
 void Recorder::SealPassWriteOnly() {
     if (open != nullptr) open->passHazards.SealWriteOnly();
     setWriteOnlyHazards(false);

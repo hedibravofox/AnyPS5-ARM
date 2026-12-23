@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "Triangle_frag_spv.h"
@@ -17,6 +18,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -308,6 +310,27 @@ void CheckDestroyAfterFailedEncode(const AgcDriver::Metal::MetalDevice& metal) {
     destroyInstance(instance, nullptr);
 }
 
+void CheckNoCommandPoolRefused() {
+    const auto allocate = reinterpret_cast<PFN_vkAllocateCommandBuffers>(AgcDriver::Metal::NativeDeviceFunction("vkAllocateCommandBuffers"));
+    const auto release = reinterpret_cast<PFN_vkFreeCommandBuffers>(AgcDriver::Metal::NativeDeviceFunction("vkFreeCommandBuffers"));
+    Expect(allocate != nullptr && release != nullptr, "the native command pool functions are missing");
+    const auto refused = [](const char* call, const auto& body) {
+        try {
+            body();
+        } catch (const std::invalid_argument& error) {
+            Expect(std::string_view(error.what()).find(call) != std::string_view::npos, std::string("the refusal of a missing command pool does not name ") + call + ": " + error.what());
+            return;
+        }
+        throw std::runtime_error(std::string(call) + " accepted a missing command pool");
+    };
+    VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    info.commandBufferCount = 1;
+    VkCommandBuffer buffer = VK_NULL_HANDLE;
+    refused("vkAllocateCommandBuffers", [&] { allocate(VK_NULL_HANDLE, &info, &buffer); });
+    refused("vkFreeCommandBuffers", [&] { release(VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &buffer); });
+}
+
 void CheckFenceDestroyedAfterWait(const AgcDriver::Metal::MetalDevice& metal) {
     constexpr int Rounds = 4000;
     const auto getInstanceProc = AgcDriver::Metal::VulkanOnMetalInstanceProcAddr();
@@ -470,6 +493,7 @@ int main(int argc, char** argv) {
         CheckVulkanOnMetalInstance(*device);
         CheckDestroyAfterFailedEncode(*device);
         CheckFenceDestroyedAfterWait(*device);
+        CheckNoCommandPoolRefused();
         const bool compared = CompareWithVulkan(programs, indexed);
         std::printf("metal triangle tests passed on %s%s\n", device->DeviceName().c_str(), compared ? ", identical to Vulkan" : "");
         return 0;

@@ -251,14 +251,16 @@ int main() {
         require(contextCallback > 0, "a push context callback is registered");
         const int plainCallback = sceNpWebApi2PushEventRegisterCallback(user, plainFilter, reinterpret_cast<void*>(onPushEvent), &userArg);
         require(plainCallback > 0, "a push event callback is registered");
-        char context[37] = {};
-        require(sceNpWebApi2PushEventCreatePushContext(user, context) == 0, "a push context is made while the launcher is there");
+        NpWebApi2PushContextId contextId{};
+        const auto& context = contextId.value;
+        require(sceNpWebApi2PushEventCreatePushContext(user, &contextId) == 0, "a push context is made while the launcher is there");
         require(std::strlen(context) == 36 && context[8] == '-' && context[13] == '-' && context[14] == '4' && context[18] == '-' && context[23] == '-',
             "the push context is a version 4 UUID");
-        char second[37] = {};
-        require(sceNpWebApi2PushEventCreatePushContext(user, second) == 0 && std::string(second) != context, "every push context is new");
-        require(sceNpWebApi2PushEventDeletePushContext(user, second) == 0, "a push context can be deleted");
-        require(sceNpWebApi2PushEventStartPushContextCallback(user, context) == 0, "the push context starts");
+        NpWebApi2PushContextId secondId{};
+        const auto& second = secondId.value;
+        require(sceNpWebApi2PushEventCreatePushContext(user, &secondId) == 0 && std::string(second) != context, "every push context is new");
+        require(sceNpWebApi2PushEventDeletePushContext(user, &secondId) == 0, "a push context can be deleted");
+        require(sceNpWebApi2PushEventStartPushContextCallback(user, &contextId) == 0, "the push context starts");
 
         auto send = [&](const std::string& pushContextId, const std::string& dataType, const std::string& data) {
             Online::Wire::PushEvent event;

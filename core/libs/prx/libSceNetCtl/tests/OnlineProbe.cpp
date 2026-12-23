@@ -164,11 +164,12 @@ int host() {
     for (std::size_t index = 0; index < 5; ++index) std::strncpy(parameters[index].dataType, types[index], sizeof(parameters[index].dataType) - 1);
     const int filter = sceNpWebApi2PushEventCreateFilter(library, handle, "sessionManager", 0, parameters, 5);
     sceNpWebApi2PushEventRegisterPushContextCallback(user, filter, reinterpret_cast<void*>(onPush), nullptr);
-    char context[37] = {};
-    const int made = sceNpWebApi2PushEventCreatePushContext(user, context);
+    NpWebApi2PushContextId contextId{};
+    const auto& context = contextId.value;
+    const int made = sceNpWebApi2PushEventCreatePushContext(user, &contextId);
     std::cout << "push_context_result=" << hexResult(made) << "\npush_context=" << context << '\n';
     if (made != 0) return 1;
-    sceNpWebApi2PushEventStartPushContextCallback(user, context);
+    sceNpWebApi2PushEventStartPushContextCallback(user, &contextId);
 
     const std::string created = cppWebApi(user, "create", "sessionManager", "/v1/playerSessions", "POST",
         std::string(R"({"playerSessions":[{"maxPlayers":8,"maxSpectators":0,"joinDisabled":false,"supportedPlatforms":["PS5"],)") +
@@ -192,7 +193,7 @@ int host() {
     request(user, "leave", "sessionManager", "/v1/playerSessions/" + sessionId + "/members/" + account, "DELETE");
     request(user, "stale_leave", "sessionManager", "/v1/playerSessions/cb8a5af3-067c-4fbc-87c3-f96b20fb4f33/members/" + account, "DELETE");
     request(user, "after", "sessionManager", "/v1/playerSessions/" + sessionId);
-    sceNpWebApi2PushEventDeletePushContext(user, context);
+    sceNpWebApi2PushEventDeletePushContext(user, &contextId);
     return 0;
 }
 
@@ -209,16 +210,17 @@ int join(const std::string& sessionId) {
     std::strncpy(parameters[0].dataType, "psn:sessionManager:ps:m:players:created", sizeof(parameters[0].dataType) - 1);
     const int filter = sceNpWebApi2PushEventCreateFilter(library, handle, "sessionManager", 0, parameters, 1);
     sceNpWebApi2PushEventRegisterPushContextCallback(user, filter, reinterpret_cast<void*>(onPush), nullptr);
-    char context[37] = {};
-    if (sceNpWebApi2PushEventCreatePushContext(user, context) != 0) return 1;
-    sceNpWebApi2PushEventStartPushContextCallback(user, context);
+    NpWebApi2PushContextId contextId{};
+    const auto& context = contextId.value;
+    if (sceNpWebApi2PushEventCreatePushContext(user, &contextId) != 0) return 1;
+    sceNpWebApi2PushEventStartPushContextCallback(user, &contextId);
     cppWebApi(user, "join", "sessionManager", "/v1/playerSessions/" + sessionId + "/member/players", "POST",
         R"({"players":[{"accountId":")" + std::to_string(accountId) + R"(","platform":"PS5","pushContexts":[{"pushContextId":")" + context + R"("}]}]})", 201);
     // Then, as Human Fall Flat does, getPlayerSessions with the session named in a header.
     cppWebApi(user, "joined", "sessionManager", "/v1/playerSessions?fields=sessionId,member,leader,customData1", "GET", {}, 200,
         "X-PSN-SESSION-MANAGER-SESSION-IDS", sessionId);
     request(user, "leave", "sessionManager", "/v1/playerSessions/" + sessionId + "/members/" + std::to_string(accountId), "DELETE");
-    sceNpWebApi2PushEventDeletePushContext(user, context);
+    sceNpWebApi2PushEventDeletePushContext(user, &contextId);
     return 0;
 }
 

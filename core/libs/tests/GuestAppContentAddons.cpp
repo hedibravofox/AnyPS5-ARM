@@ -19,11 +19,6 @@ constexpr int ErrorDrmNoEntitlement = static_cast<int>(0x80D90007);
 constexpr std::uint32_t StatusNoExtraData = 0;
 constexpr std::uint32_t StatusInstalled = 4;
 
-struct AddcontInfo {
-    NpUnifiedEntitlementLabel label;
-    std::uint32_t status;
-};
-
 void Require(bool value) { if (!value) std::abort(); }
 
 void Write(const std::filesystem::path& file, const std::string& text) {
@@ -83,20 +78,20 @@ int main() {
     // The list holds what is on the disk, once each, and nothing else.
     std::uint32_t hits = 0;
     Require(sceAppContentGetAddcontInfoList(0, nullptr, 0, &hits) == 0 && hits == 3);
-    std::array<AddcontInfo, 4> list{};
+    std::array<AppContentAddcontInfo, 4> list{};
     std::memset(list.data(), 0x5a, sizeof(list));
     Require(sceAppContentGetAddcontInfoList(0, list.data(), 2, &hits) == 0 && hits == 2);
-    Require(std::strcmp(list[0].label.data, "EXPANSION0000001") == 0 && list[0].status == StatusInstalled);
-    Require(std::strcmp(list[1].label.data, "COSTUMEPACK00002") == 0 && list[1].status == StatusInstalled);
+    Require(std::strcmp(list[0].entitlement_label.data, "EXPANSION0000001") == 0 && list[0].status == StatusInstalled);
+    Require(std::strcmp(list[1].entitlement_label.data, "COSTUMEPACK00002") == 0 && list[1].status == StatusInstalled);
     Require(list[2].status == 0x5a5a5a5au);
     Require(sceAppContentGetAddcontInfoList(0, list.data(), 4, &hits) == 0 && hits == 3);
-    Require(std::strcmp(list[2].label.data, "SOUNDTRACK000003") == 0 && list[2].status == StatusNoExtraData);
-    Require(list[2].label.padding[0] == 0 && list[2].label.padding[1] == 0 && list[2].label.padding[2] == 0);
+    Require(std::strcmp(list[2].entitlement_label.data, "SOUNDTRACK000003") == 0 && list[2].status == StatusNoExtraData);
+    Require(list[2].entitlement_label.padding[0] == 0 && list[2].entitlement_label.padding[1] == 0 && list[2].entitlement_label.padding[2] == 0);
 
-    AddcontInfo info{};
+    AppContentAddcontInfo info{};
     auto label = MakeLabel("COSTUMEPACK00002");
     Require(sceAppContentGetAddcontInfo(0, &label, &info) == 0);
-    Require(std::strcmp(info.label.data, "COSTUMEPACK00002") == 0 && info.status == StatusInstalled);
+    Require(std::strcmp(info.entitlement_label.data, "COSTUMEPACK00002") == 0 && info.status == StatusInstalled);
     auto absent = MakeLabel("NOTDUMPED0000004");
     std::memset(&info, 0x5a, sizeof(info));
     Require(sceAppContentGetAddcontInfo(0, &absent, &info) == ErrorDrmNoEntitlement);

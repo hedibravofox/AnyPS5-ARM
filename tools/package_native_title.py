@@ -165,14 +165,15 @@ def sign(path):
 
 
 def find_modules(dump):
-    """The title's code files below `dump`, the eboot first: (path, is the eboot) pairs."""
+    """The title's code files below `dump`, the eboot first: (path, is the eboot) pairs. Hidden files and
+    folders are not the title's: a launcher keeps its own there, and macOS adds ._ files on some drives."""
     eboot = dump / "eboot.bin"
     if not eboot.is_file():
         raise Failure(f"no eboot.bin in {dump}")
     found = []
     for folder, folders, files in os.walk(dump):
-        folders[:] = sorted(name for name in folders if name.casefold() not in SKIPPED_FOLDERS)
-        found.extend(Path(folder) / name for name in sorted(files) if Path(name).suffix.casefold() in MODULE_SUFFIXES)
+        folders[:] = sorted(name for name in folders if not name.startswith(".") and name.casefold() not in SKIPPED_FOLDERS)
+        found.extend(Path(folder) / name for name in sorted(files) if not name.startswith(".") and Path(name).suffix.casefold() in MODULE_SUFFIXES)
     return [(eboot, True), *((path, False) for path in found)]
 
 

@@ -554,6 +554,7 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ColorTargetLayout.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/ColorTargetTransfer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Pipeline.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/DrawVerifier.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineLibrary.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineCache.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PipelineJournal.cpp
@@ -714,7 +715,7 @@ if(APPLE)
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanImages.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanGraphics.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanPresent.mm)
-    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${agcMetalSources})
+    target_sources(libSceAgcDriver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaderCache.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalMslModule.cpp ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MslDrawVerifier.cpp ${agcMetalSources})
     file(GLOB agcMslTranslationInputs CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.cpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.hpp ${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross/*.h)
     list(APPEND agcMslTranslationInputs
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalShaders.cpp

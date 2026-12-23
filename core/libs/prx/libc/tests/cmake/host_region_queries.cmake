@@ -1,0 +1,7 @@
+if(BUILD_TESTING AND APPLE)
+    add_test_executable(host_region_queries_tests ${LIBS_INCLUDE_DIR}/tests/HostRegionQueries.cpp)
+    target_include_directories(host_region_queries_tests PRIVATE ${LIBS_INCLUDE_DIR})
+    target_link_libraries(host_region_queries_tests PRIVATE libc)
+    add_test(NAME host_region_queries COMMAND host_region_queries_tests)
+    set_tests_properties(host_region_queries PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+endif()

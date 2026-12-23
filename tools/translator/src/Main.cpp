@@ -194,6 +194,11 @@ void Optimize(llvm::Module& module, llvm::TargetMachine& machine, PassTimer* tim
     pipeline.run(module, modules);
 }
 
+void PrintUnmatchedTables(const Translator::Statistics& stats) {
+    std::fprintf(stderr, "jump tables no jump was matched to: %zu\n", stats.unmatchedTables.size());
+    for (const auto& [function, table] : stats.unmatchedTables) std::fprintf(stderr, "unmatched jump table 0x%llx in function 0x%llx\n", static_cast<unsigned long long>(table), static_cast<unsigned long long>(function));
+}
+
 void PrintCensus(const Translator::Statistics& stats, double discoverSeconds, double liftSeconds) {
     std::printf("functions %zu\ninstructions_lifted %zu\ndiscover_s %.1f\nlift_s %.1f\n", stats.functions, stats.instructions, discoverSeconds, liftSeconds);
     std::size_t unsupported = 0;
@@ -253,6 +258,7 @@ int Translate(int argc, char** argv) {
             lifter.Discover();
             lifter.SaveDiscovery(argv[2]);
             std::fprintf(stderr, "%.1f s: discovered %zu functions\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), lifter.Stats().functions);
+            PrintUnmatchedTables(lifter.Stats());
             return 0;
         }
         if (const char* discovery = std::getenv("APS5_TRANSLATOR_DISCOVERY")) lifter.LoadDiscovery(discovery);
@@ -262,6 +268,7 @@ int Translate(int argc, char** argv) {
             lifter.Lift(true);
             const auto lifted = std::chrono::steady_clock::now();
             PrintCensus(lifter.Stats(), std::chrono::duration<double>(discovered - started).count(), std::chrono::duration<double>(lifted - discovered).count());
+            PrintUnmatchedTables(lifter.Stats());
             return 0;
         }
         auto module = lifter.Lift();

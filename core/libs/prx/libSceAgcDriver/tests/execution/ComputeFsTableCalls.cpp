@@ -78,6 +78,7 @@ std::string Dispatch() {
 
 void CheckTable() {
     AgcDriverWaitIdle_nid_postfix();
+    Require(reinterpret_cast<std::uint64_t>(AgcDriverStaticTable_nid_postfix()) == FsTable, "the AGC static table is not the FS table");
     Require(AgcDriver::GuestMemory::Accessible(reinterpret_cast<const void*>(FsTable), 0x60u), "the FS table at 0xfe0040000 is not mapped");
     std::array<std::uint64_t, 12> slots{};
     std::memcpy(slots.data(), reinterpret_cast<const void*>(FsTable), sizeof(slots));

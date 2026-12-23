@@ -572,7 +572,7 @@ public:
         const Lock lock(_lock, SiteTraps);
         if (!covers(first, last) || linked(first, last)) return false;
         const auto [same, other] = _traps.equal_range(begin);
-        if (std::any_of(same, other, [&](const auto& trap) { return trap.second == end; })) return true;
+        if (std::any_of(same, other, [&](const auto& trap) { return trap.second == end; })) return closeHeldOpens(first, last);
         for (const auto& [hostBegin, hostEnd] : _hostWrites)
             if (hostBegin < last && first < hostEnd) return false;
         for (const auto& [untrappedBegin, untrappedEnd] : _untrapped)
@@ -596,6 +596,18 @@ public:
             });
         }
         for (const auto& [runBegin, runEnd] : runs) trapped(context, runBegin, runEnd);
+    }
+
+    void CloseHeldOpens() {
+        if (!_heldOpen.load(std::memory_order_acquire)) return;
+        const Lock lock(_lock, SiteTraps);
+        if (_heldOpenCount > _heldOpenPages.size()) {
+            for (const auto& [begin, end] : _traps) closeHeldOpens(pageStart(begin), pageEnd(end));
+        } else {
+            for (std::size_t index = 0; index < _heldOpenCount; ++index) closeHeldOpens(_heldOpenPages[index], _heldOpenPages[index] + _page);
+        }
+        _heldOpenCount = 0;
+        _heldOpen.store(false, std::memory_order_release);
     }
 
     std::uint64_t TrapDrops() const {
@@ -818,8 +830,11 @@ private:
             if ((*state & ReadTrapped) == 0) return retryUntrapped(page, *state, write);
             const bool own = resolvingCovers(page, page + _page, Owner::Self) || pthread_equal(pthread_self(), _resolverThread);
             const auto bypass = _bypass.load(std::memory_order_acquire);
-            if (own || (bypass != nullptr && bypass()) || (!trapCovers(page, page + _page) && !resolvingCovers(page, page + _page, Owner::Any))) {
+            const bool trapped = trapCovers(page, page + _page);
+            const bool held = !own && bypass != nullptr && bypass();
+            if (own || held || (!trapped && !resolvingCovers(page, page + _page, Owner::Any))) {
                 if (own) deferCovering(page);
+                if (held && trapped) noteHeldOpen(page);
                 *state = static_cast<std::uint8_t>(*state & ~ReadTrapped);
                 ++_untrapGeneration;
                 return ::mprotect(reinterpret_cast<void*>(page), _page, untrappedProtection(*state)) == 0;
@@ -1029,6 +1044,27 @@ private:
     void dropTraps(std::uintptr_t begin, std::uintptr_t end) {
         for (const auto& [first, last] : takeTraps(begin, end)) untrap(first, last);
         untrap(begin, end);
+    }
+
+    void noteHeldOpen(std::uintptr_t page) {
+        if (_heldOpenCount < _heldOpenPages.size()) _heldOpenPages[_heldOpenCount] = page;
+        if (_heldOpenCount <= _heldOpenPages.size()) ++_heldOpenCount;
+        _heldOpen.store(true, std::memory_order_release);
+        _trapDrops.fetch_add(1, std::memory_order_release);
+    }
+
+    bool closeHeldOpens(std::uintptr_t begin, std::uintptr_t end) {
+        bool closed = true;
+        forEachPage(begin, end, [&](std::uintptr_t page, std::uint8_t& state) {
+            if ((state & ReadTrapped) != 0 || !trapCovers(page, page + _page) || resolvingCovers(page, page + _page, Owner::Any)) return;
+            const auto overlaps = [&](const auto& range) { return range.first < page + _page && page < range.second; };
+            if (std::ranges::any_of(_hostWrites, overlaps) || std::ranges::any_of(_ownStores, overlaps) || std::ranges::any_of(_untrapped, overlaps) || ::mprotect(reinterpret_cast<void*>(page), _page, PROT_NONE) != 0) {
+                closed = false;
+                return;
+            }
+            state |= ReadTrapped;
+        });
+        return closed;
     }
 
     bool trapCovers(std::uintptr_t begin, std::uintptr_t end) const {
@@ -1327,6 +1363,9 @@ private:
     unsigned _generationRetries = 0;
     std::uint64_t _untrapGeneration = 0;
     std::atomic<std::uint64_t> _trapDrops{0};
+    std::array<std::uintptr_t, 256> _heldOpenPages{};
+    std::size_t _heldOpenCount = 0;
+    std::atomic<bool> _heldOpen{false};
     std::atomic<bool> _trapping{false};
     std::atomic<void (*)(std::uintptr_t, std::uintptr_t)> _resolver{nullptr};
     std::atomic<bool> _resolverStopped{false};
@@ -1481,6 +1520,10 @@ void GuestWriteWatchReadTraps_nid_postfix(std::uintptr_t address, std::size_t by
 
 void GuestWriteWatchReleaseReads_nid_postfix(std::uintptr_t address, std::size_t bytes) {
     if (bytes != 0 && address + bytes > address) Watch::Get().ReleaseReads(address, address + bytes);
+}
+
+void GuestWriteWatchCloseHeldOpens_nid_postfix() {
+    Watch::Get().CloseHeldOpens();
 }
 
 std::uint64_t GuestWriteWatchReadTrapGeneration_nid_postfix() {

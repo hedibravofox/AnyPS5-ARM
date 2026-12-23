@@ -1905,6 +1905,46 @@ void CheckHolderStoreWhileResolverWaits() {
 #endif
 }
 
+void CheckHeldOpenPageTrappedAgain() {
+    const auto page = static_cast<std::uint64_t>(getpagesize());
+    auto* memory = static_cast<std::uint8_t*>(AllocateWatched(3 * Block));
+    const auto base = reinterpret_cast<std::uint64_t>(memory);
+    static std::atomic<int> resolved{0};
+    GuestWriteWatch::GuestWriteWatchSetReadTrapBypass_nid_postfix([] { return GpuMutex().HeldByThisThread(); });
+    if (!GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix([](std::uintptr_t begin, std::uintptr_t end) {
+            const std::lock_guard gpu(GpuMutex());
+            std::memset(reinterpret_cast<void*>(begin), 0x5a, end - begin);
+            GuestWriteWatch::GuestWriteWatchReleaseReads_nid_postfix(begin, end - begin);
+            resolved.fetch_add(1);
+        })) {
+        std::cout << "held open page without a read trap resolver skipped\n";
+        return;
+    }
+    std::memset(memory, 0x11, 3 * Block);
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(memory, 3 * Block, true, true, true);
+    }
+    if (CollectWrites(base, 3 * Block) == 0) {
+        std::cout << "held open page without write watching skipped\n";
+        return;
+    }
+    const auto trapped = base + Block;
+    const auto* bytes = reinterpret_cast<const volatile std::uint8_t*>(trapped);
+    {
+        const std::lock_guard gpu(GpuMutex());
+        Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped, page), "the watched page could not be read-trapped");
+        {
+            const std::lock_guard nested(GpuMutex());
+            Require(bytes[0] == 0x11, "the holder does not read the bytes from before the store");
+        }
+        Require(bytes[1] == 0x11 && resolved.load() == 0, "the holder's page did not stay open for its whole hold");
+    }
+    std::uint8_t seen = 0;
+    std::thread([&] { seen = bytes[0]; }).join();
+    Require(seen == 0x5a && resolved.load() == 1, "a read after the holder gave up the GPU mutex saw the bytes from before the store");
+}
+
 void CheckRegistryChangeOverReadTrap() {
 #ifdef __APPLE__
     const auto page = static_cast<std::uint64_t>(getpagesize());
@@ -1996,6 +2036,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--holder-store-resolver-waits") {
             CheckHolderStoreWhileResolverWaits();
             std::cout << "holder store while the resolver waits test passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--held-open-page") {
+            CheckHeldOpenPageTrappedAgain();
+            std::cout << "held open page test passed\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--registry-change-over-read-trap") {

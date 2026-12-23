@@ -767,7 +767,7 @@ void CheckReadTrapFaults() {
 }
 
 std::mutex holderLock;
-thread_local bool holding = false;
+thread_local volatile bool holding = false;
 
 void ResolveHeldTrap(std::uintptr_t begin, std::uintptr_t end) {
     {
@@ -806,6 +806,57 @@ void CheckReadTrapHolder() {
     reader.join();
     Require(seen == 0x5a, "a read of a trapped page did not wait for the resolver");
     Require(TakeTrapCalls().size() == 1, "the trap was not resolved exactly once");
+    ::alarm(0);
+}
+
+void CheckReadTrapHeldOpen() {
+    ::alarm(20);
+    constexpr std::size_t Pages = 600;
+    Region region(Pages);
+    const auto page = region.page;
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    static_cast<void>(region.Collect());
+    Require(GuestWriteWatchSetReadTrapResolver_nid_postfix(&ResolveTrap), "cannot set the read trap resolver");
+    GuestWriteWatchSetReadTrapBypass_nid_postfix(+[] { return holding; });
+    Traps().fill = 0x5a;
+    const auto readHeld = [&](std::size_t index) {
+        holding = true;
+        const auto seen = *reinterpret_cast<const volatile std::uint8_t*>(region.base + index * page);
+        holding = false;
+        return seen;
+    };
+    const auto trap = [&](std::size_t index, std::size_t pages) { return GuestWriteWatchTrapReads_nid_postfix(region.Address(index), pages * page); };
+
+    Require(trap(0, 2), "cannot set a read trap");
+    const auto generation = GuestWriteWatchReadTrapGeneration_nid_postfix();
+    Require(readHeld(1) == 0 && PageProtection(region.base + page) != PROT_NONE, "a holder cannot read a trapped page");
+    Require(GuestWriteWatchReadTrapGeneration_nid_postfix() != generation, "a page a holder opened left the generation");
+    GuestWriteWatchCloseHeldOpens_nid_postfix();
+    Require(PageProtection(region.base + page) == PROT_NONE, "a page a holder opened was not trapped again");
+    Require(ReadOnThread(region.base + page) == 0x5a && TakeTrapCalls().size() == 1, "a read after the hold saw the bytes from before the store");
+
+    Require(trap(2, 1) && readHeld(2) == 0, "a holder cannot read a trapped page");
+    Require(trap(2, 1) && PageProtection(region.base + 2 * page) == PROT_NONE, "asking for a held trap again left its opened page open");
+    Require(ReadOnThread(region.base + 2 * page) == 0x5a && TakeTrapCalls().size() == 1, "a trap asked for again was not resolved once");
+
+    Require(trap(3, 1) && readHeld(3) == 0, "a holder cannot read a trapped page");
+    GuestWriteWatchReleaseReads_nid_postfix(region.Address(3), page);
+    GuestWriteWatchCloseHeldOpens_nid_postfix();
+    Require(PageProtection(region.base + 3 * page) != PROT_NONE && ReadOnThread(region.base + 3 * page) == 0 && TakeTrapCalls().empty(), "a page whose trap was released during the hold was trapped again");
+
+    Require(trap(4, 1) && readHeld(4) == 0, "a holder cannot read a trapped page");
+    Require(GuestWriteWatchUnregister_nid_postfix(region.base + 4 * page, page), "cannot unregister a page");
+    GuestWriteWatchCloseHeldOpens_nid_postfix();
+    Require(PageProtection(region.base + 4 * page) == (PROT_READ | PROT_WRITE), "a page that left the watch during the hold was trapped again");
+
+    constexpr std::size_t First = 8;
+    for (auto index = First; index < Pages; ++index) Require(trap(index, 1), "cannot set a read trap");
+    for (auto index = First; index < Pages; ++index) Require(readHeld(index) == 0, "a holder cannot read a trapped page");
+    GuestWriteWatchCloseHeldOpens_nid_postfix();
+    for (auto index = First; index < Pages; ++index) Require(PageProtection(region.base + index * page) == PROT_NONE, "one of many pages a holder opened was not trapped again");
+    for (auto index = First; index < Pages; ++index) GuestWriteWatchReleaseReads_nid_postfix(region.Address(index), page);
+    region.base[First * page] = 1;
+    Require(region.Collect(&GuestWriteWatchCollect_nid_postfix, First, Pages - First) == std::set<std::size_t>({First}), "a write after a trap closed again is not the only one reported");
     ::alarm(0);
 }
 
@@ -1304,7 +1355,7 @@ void CheckReadTrapStop() {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, paused-writer, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, chunks or chunks-random");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, paused-writer, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-held-open, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, alias, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1336,6 +1387,7 @@ int main(int argc, char** argv) {
         else if (mode == "read-trap-generation") CheckReadTrapGeneration();
         else if (mode == "read-trap-threads") CheckReadTrapThreads();
         else if (mode == "read-trap-holder") CheckReadTrapHolder();
+        else if (mode == "read-trap-held-open") CheckReadTrapHeldOpen();
         else if (mode == "read-trap-untrapped") CheckReadTrapUntrapped();
         else if (mode == "read-trap-fault") CheckReadTrapFaults();
         else if (mode == "read-trap-late") CheckReadTrapLateFaults();

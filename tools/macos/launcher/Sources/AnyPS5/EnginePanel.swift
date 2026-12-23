@@ -151,7 +151,7 @@ extension AppModel {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.prompt = TE.text(.engineFolderPick)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         if let problem = Toolkit.layoutProblem(at: url) {
             // A checkout of the engine's source: Update from Git builds it (EngineGitPanel.swift).
             if let checkout = EngineCheckout.at(url) { return useEngineCheckout(checkout) }

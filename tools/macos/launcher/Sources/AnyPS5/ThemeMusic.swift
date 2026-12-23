@@ -72,6 +72,7 @@ final class ThemeMusic {
     }
 
     private func start(_ id: String, _ buffers: ThemeSong.Buffers) {
+        guard UserScreen.allows(.music(id)) else { return }
         let songFormat = buffers.intro.format
         if format != songFormat {
             engine.stop()

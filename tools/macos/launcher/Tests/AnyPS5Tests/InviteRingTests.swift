@@ -49,6 +49,23 @@ final class InviteRingTests: XCTestCase {
         return model
     }
 
+    func testEveryInviteSendsOneNoticeAndNoneOnDoNotDisturb() throws {
+        defer { UserScreen.receiver = nil }
+        let model = try model()
+        var notices: [String] = []
+        UserScreen.receiver = { if case .notice(let title, _) = $0 { notices.append(title) } }
+        for (name, invite) in try invites {
+            notices = []
+            model.togetherEvent(invite)
+            XCTAssertEqual(notices.count, 1, name)
+            XCTAssertTrue(notices.first?.contains("Mira") == true, "\(name): \(notices)")
+        }
+        model.togetherProfile?.presence = .dnd
+        notices = []
+        for (_, invite) in try invites { model.togetherEvent(invite) }
+        XCTAssertEqual(notices, [])
+    }
+
     func testEveryInviteRingsOnTheController() throws {
         let kept = Feel.shared.haptics
         defer { Feel.shared.haptics = kept }

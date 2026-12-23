@@ -58,7 +58,7 @@ extension AppModel {
         panel.allowsMultipleSelection = false
         panel.treatsFilePackagesAsDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        return panel.runModal() == .OK ? panel.url : nil
+        return panel.ask() == .OK ? panel.url : nil
     }
 
     /// Settings › Library › Emulator games: turns the discs' discovery on or off, and with it

@@ -288,6 +288,68 @@ final class TogetherCloudSaveTests: XCTestCase {
         XCTAssertEqual(again, .unchanged)
     }
 
+    func copyEngine(_ kind: CopyKind, asked: Asked = Asked()) -> TogetherCloudSave {
+        let made = engine("A-\(kind.rawValue)", asked: asked)
+        return TogetherCloudSave(client: client, game: made.game, titleID: made.titleID, backups: root.appendingPathComponent("A/Backups"),
+                                 workspace: root.appendingPathComponent("A/Cloud"), device: "A", launcherVersion: "0.2.14", questions: made.questions, kind: kind)
+    }
+
+    func testTheOlderAndTheNativeVersionOfAGameNeverTouchEachOthersOnlineSaves() async throws {
+        let asked = Asked()
+        let older = copyEngine(.rosetta, asked: asked), native = copyEngine(.native, asked: asked)
+        try save("forty hours", on: "A-rosetta")
+        let first = try await older.sync()
+        XCTAssertEqual(first, .uploaded(version: 1))
+        let onlineBefore = cloud.slots.first { $0.slot == TogetherCloudSave.slot }?.versions.map(\.sha)
+
+        try save("forty hours", on: "A-native")
+        try save("forty-one hours, native", on: "A-native")
+        let nativeUp = try await native.sync()
+        XCTAssertEqual(nativeUp, .uploaded(version: 1))
+        XCTAssertEqual(cloud.slots.first { $0.slot == TogetherCloudSave.slot }?.versions.map(\.sha), onlineBefore)
+        let olderAgain = try await older.sync()
+        XCTAssertEqual(olderAgain, .unchanged)
+        XCTAssertEqual(read(on: "A-rosetta"), "forty hours")
+
+        for engine in [older, native] {
+            XCTAssertEqual(TogetherCloudSave.record(in: engine.workspace, titleID: engine.titleID, slot: engine.slot), engine.stateFile)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: engine.stateFile.path))
+        }
+        XCTAssertNotEqual(older.stateFile, native.stateFile)
+        XCTAssertNil(TogetherCloudSave.record(in: older.workspace, titleID: older.titleID, slot: "another program's"))
+
+        try save("forty-two hours, older", on: "A-rosetta")
+        let olderUp = try await older.sync()
+        XCTAssertEqual(olderUp, .uploaded(version: 2))
+        let nativeAgain = try await native.sync()
+        XCTAssertEqual(nativeAgain, .unchanged)
+        XCTAssertEqual(read(on: "A-native"), "forty-one hours, native")
+
+        try FileManager.default.removeItem(at: native.game)
+        let back = try await native.sync()
+        XCTAssertEqual(back, .downloaded(version: 1, from: "A"))
+        XCTAssertEqual(read(on: "A-native"), "forty-one hours, native")
+        XCTAssertEqual(read(on: "A-rosetta"), "forty-two hours, older")
+        XCTAssertEqual(cloud.slots.map(\.slot).sorted(), [TogetherCloudSave.slot, TogetherCloudSave.slot(of: .native)].sorted())
+        XCTAssertTrue(asked.conflicts.isEmpty)
+    }
+
+    func testANativeVersionWithoutRoomDropsNothingOfTheOlderOne() async throws {
+        let older = copyEngine(.rosetta), native = copyEngine(.native)
+        try save("older", on: "A-rosetta", bytes: 3000)
+        _ = try await older.sync()
+        let kept = cloud.slots.flatMap(\.versions).map(\.sha)
+        cloud.quota = cloud.used + 100
+        try save("native", on: "A-native", bytes: 3000)
+        do {
+            _ = try await native.sync()
+            XCTFail("there is no room")
+        } catch let problem as TogetherProblem {
+            XCTAssertTrue(problem.quotaExceeded)
+        }
+        XCTAssertEqual(cloud.slots.flatMap(\.versions).map(\.sha), kept)
+    }
+
     func testAnotherMacTakesTheSavesAndPlaysOn() async throws {
         try save("level 1", on: "A", bytes: 2000)
         _ = try await sync("A")

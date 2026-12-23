@@ -170,7 +170,7 @@ final class StartCoverPanel: StartCoverSurface {
     /// is on, the main screen when no screen holds it (it has no frame yet); nil without a screen.
     static func make(game: Game, accent: Color, window: CGRect) -> StartCoverPanel? {
         let screens = NSScreen.screens
-        guard let primary = screens.first else { return nil }
+        guard UserScreen.allows(.panel("start")), let primary = screens.first else { return nil }
         let index = window.isNull ? nil : StartCoverPlace.screen(of: window, screens: screens.map(\.frame), primaryHeight: primary.frame.height)
         let frame = index.map { screens[$0].frame } ?? (NSScreen.main ?? primary).frame
         // The launcher's cover read these already; the panel must not draw without them.

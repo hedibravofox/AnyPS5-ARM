@@ -159,7 +159,7 @@ extension AppModel {
     func watchShare(_ id: String) {
         guard familyPermits(.sharePlay) else { return }
         guard togetherUser != nil, let me = togetherUser?.id else {
-            NSWorkspace.shared.open(together.base.appendingPathComponent("watch").appendingPathComponent(id))
+            UserScreen.open(together.base.appendingPathComponent("watch").appendingPathComponent(id))
             return
         }
         if shareWatch?.id == id { return }

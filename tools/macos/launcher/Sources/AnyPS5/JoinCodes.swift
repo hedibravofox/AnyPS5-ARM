@@ -39,7 +39,7 @@ extension AppModel {
         }
         if let link = party.discord, let url = URL(string: link) {
             rows.append(PanelRow(id: "party-discord-open", title: JS.text(.openDiscord), detail: link.replacingOccurrences(of: "https://", with: ""), symbol: "bubble.left.and.bubble.right",
-                                 kind: .action(destructive: false) { NSWorkspace.shared.open(url) }))
+                                 kind: .action(destructive: false) { UserScreen.open(url) }))
         }
         return rows
     }

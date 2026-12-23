@@ -168,7 +168,7 @@ extension AppModel {
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.image]
         panel.prompt = TChat.text(.sendPhoto)
-        guard panel.runModal() == .OK else { return }
+        guard panel.ask() == .OK else { return }
         sendPictures(panel.urls, to: conversation)
     }
 

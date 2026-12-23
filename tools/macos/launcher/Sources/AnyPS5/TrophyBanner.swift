@@ -23,6 +23,7 @@ final class TrophyBanner {
     private var cues: [Sounds.Cue] = []
 
     func show(_ trophy: TrophySet.Trophy, sounds: Bool) {
+        guard UserScreen.allows(.trophy(trophy.name)) else { return }
         self.sounds = sounds
         enqueue(.trophy(trophy), cue: .unlocked)
         next()
@@ -32,6 +33,7 @@ final class TrophyBanner {
     /// symbol, and `cue` the sound it comes with. Away from the launcher with no game playing it is
     /// a notification in Notification Center instead (SystemNotices), as on AnyPS5 Desktop.
     func notice(_ title: String, detail: String, symbol: String, icon: URL? = nil, cue: Sounds.Cue = .unlocked, sounds: Bool) {
+        guard UserScreen.allows(.notice(title: title, detail: detail)) else { return }
         if SystemNotices.shared.take(title, detail: detail, icon: icon) {
             if sounds { Sounds.shared.play(cue) }
             return
@@ -43,6 +45,7 @@ final class TrophyBanner {
 
     /// A new trophy level of the user's own, in its tier's metal, with the trophy sound.
     func levelUp(_ badge: TogetherLevelBadge, sounds: Bool) {
+        guard UserScreen.allows(.level) else { return }
         self.sounds = sounds
         enqueue(.level(badge), cue: .unlocked)
         next()

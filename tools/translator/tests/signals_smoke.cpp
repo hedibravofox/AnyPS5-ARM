@@ -78,14 +78,22 @@ void RejectedContextCallback(int value, void* info, UserUcontext* context) {
     EscapeCallback(value, info, context);
     context->mcontext.flags = 0x8;
 }
+extern "C" void EndResumed();
+asm(".text\n"
+    ".globl EndResumed\n"
+    "EndResumed:\n"
+    "    and $-16, %rsp\n"
+    "    mov $7, %edi\n"
+    "    call exit\n"
+    "    ud2\n");
 int frameChange = 0;
 void DeliveryFrameCallback(int value, void* info, UserUcontext* context) {
     InfoCallback(value, info, context);
     auto& machine = context->mcontext;
     if (frameChange == 0) machine.rax ^= 1;
     else if (frameChange == 1) machine.rbx ^= 1;
-    else if (frameChange == 2) machine.rip = escape.mcontext.rip;
-    else machine.rsp = escape.mcontext.rsp;
+    else if (frameChange == 2) machine.rip = reinterpret_cast<uint64_t>(&EndResumed);
+    else machine.rsp -= 0x1000;
 }
 struct NestedSuspend {
     int runs = 0;

@@ -34,7 +34,7 @@ struct VerifiedDraw {
 };
 
 struct DrawVerifier {
-    VkPipeline (*twin)(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders) = nullptr;
+    VkPipeline (*twin)(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders, VkShaderStageFlags patched) = nullptr;
     bool (*before)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*between)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*after)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;

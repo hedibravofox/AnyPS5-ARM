@@ -1052,6 +1052,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
         const bool mslStages = InstalledDrawVerifier() == nullptr && !state.stages.tessellation && !state.rectList && !barycentricPatches && !state.perSampleShading;
+        VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
             const bool fragment = shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment;
@@ -1061,6 +1062,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
             const auto stage = VulkanStage(shaders[i]);
             stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            if (!patched.empty()) patchedStages |= stage;
             stages[i].stage = stage;
             stages[i].module = _modules[i];
             stages[i].pName = "main";
@@ -1349,7 +1351,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
             Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, pipelineCache, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
             const auto* verifier = InstalledDrawVerifier();
-            if (verifier != nullptr && verifier->twin != nullptr && !alternateAlpha && !state.depthBiasPerFace) twin = verifier->twin(context, pipelineCache, pipelineInfo, shaders);
+            if (verifier != nullptr && verifier->twin != nullptr && !alternateAlpha && !state.depthBiasPerFace) twin = verifier->twin(context, pipelineCache, pipelineInfo, shaders, patchedStages);
         }
         if (alternateAlpha) {
             blend.pAttachments = secondChannels.data();

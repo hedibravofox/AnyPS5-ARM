@@ -159,8 +159,8 @@ const CompiledShader* MslStage(std::span<const CompiledShader> shaders, ShaderRe
     return nullptr;
 }
 
-VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders) {
-    const std::array<std::pair<VkShaderStageFlagBits, const CompiledShader*>, 2> replaced{{{VK_SHADER_STAGE_VERTEX_BIT, MslStage(shaders, ShaderRecompiler::ShaderStage::Vertex)}, {VK_SHADER_STAGE_FRAGMENT_BIT, MslStage(shaders, ShaderRecompiler::ShaderStage::Fragment)}}};
+VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders, VkShaderStageFlags patched) {
+    const std::array<std::pair<VkShaderStageFlagBits, const CompiledShader*>, 2> replaced{{{VK_SHADER_STAGE_VERTEX_BIT, (patched & VK_SHADER_STAGE_VERTEX_BIT) != 0u ? nullptr : MslStage(shaders, ShaderRecompiler::ShaderStage::Vertex)}, {VK_SHADER_STAGE_FRAGMENT_BIT, (patched & VK_SHADER_STAGE_FRAGMENT_BIT) != 0u ? nullptr : MslStage(shaders, ShaderRecompiler::ShaderStage::Fragment)}}};
     if (replaced[0].second == nullptr && replaced[1].second == nullptr) return VK_NULL_HANDLE;
     const bool tessellated = info.pTessellationState != nullptr || std::any_of(info.pStages, info.pStages + info.stageCount, [](const VkPipelineShaderStageCreateInfo& stage) { return (stage.stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)) != 0; });
     if (tessellated) {

@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -74,6 +75,7 @@ struct Calls {
     std::atomic<int> between{0};
     std::atomic<int> after{0};
     std::atomic<int> skipped{0};
+    std::atomic<int> completed{0};
     std::shared_ptr<Copies> last;
 };
 
@@ -109,7 +111,7 @@ std::shared_ptr<Buffer> MakeBuffer(const VerifiedDraw& draw, VerifiedRecording& 
     return buffer;
 }
 
-VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader>) {
+VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader>, VkShaderStageFlags) {
     VkPipeline pipeline = VK_NULL_HANDLE;
     Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, cache, 1, &info, nullptr, &pipeline), "vkCreateGraphicsPipelines twin");
     ++calls.twins;
@@ -155,6 +157,7 @@ void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     Expect(calls.between == calls.after, "after ran without a between");
     auto& copies = *static_cast<Copies*>(draw.state.get());
     ToBuffer(draw, recording, copies, *copies.kept);
+    recording.OnComplete([] { ++calls.completed; });
 }
 
 void Skipped(const char*) {
@@ -221,14 +224,18 @@ int main() {
         const auto shaders = Compile(*device);
         device->WaitIdle();
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
-        Draw(context, *device, shaders, ColorB);
-        Expect(calls.skipped == 0, "the draw in its own batch was skipped");
-        Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the draw in its own batch ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
-        auto alone = std::move(calls.last);
-        Expect(!Same(*alone->pre, *alone->twin), "the twin run in its own batch did not draw");
-        Expect(Same(*alone->twin, *alone->kept), "the twin run and the kept run in one batch differ");
-        alone.reset();
-        calls.before = calls.between = calls.after = 0;
+        if (std::getenv("APS5_SYNC_DRAWS") != nullptr) {
+            Draw(context, *device, shaders, ColorA);
+            Expect(calls.skipped == 0, "the draw in its own batch was skipped");
+            Expect(calls.before == 1 && calls.between == 1 && calls.after == 1, "the draw in its own batch ran before " + std::to_string(calls.before) + ", between " + std::to_string(calls.between) + " and after " + std::to_string(calls.after) + " times, not once each");
+            const auto alone = std::move(calls.last);
+            Expect(!Same(*alone->pre, *alone->twin), "the twin run in its own batch did not draw");
+            Expect(Same(*alone->twin, *alone->kept), "the twin run and the kept run in one batch differ");
+            Expect(calls.completed == 1, "the completion of a draw in its own batch ran " + std::to_string(calls.completed) + " times, not once");
+            InstallDrawVerifier(nullptr);
+            std::puts("draw verifier hook tests passed for a draw in its own batch");
+            return 0;
+        }
         Recorder recorder(context);
         recorder.Activate();
         Draw(context, *device, shaders, ColorA);

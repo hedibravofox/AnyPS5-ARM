@@ -1489,6 +1489,7 @@ private:
     std::uint32_t sampleModes = 0;
     std::uint32_t mirrorCount = 0;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
+    std::map<std::uint32_t, std::set<std::uint32_t>> heapElements;
     bool usesPush = false;
     bool usesSet = false;
     bool usesGroup = false;
@@ -2919,7 +2920,8 @@ private:
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + offset;
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
-        const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
+        const auto binding = UseBinding(kind, 0u);
+        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = type;
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
@@ -3718,7 +3720,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + (point ? 1u : 0u);
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
-        const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
+        const auto binding = UseBinding(kind, 0u);
+        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = "sampler";
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
@@ -6948,7 +6951,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (const auto& [binding, last] : usedBindings) {
             const auto suffix = "0_" + Decimal(binding);
             text += "#ifdef APS5_SLOT_" + suffix + "\n";
-            text += "#define APS5_END_" + suffix + " (APS5_SLOT_" + suffix + " + " + Hex(last + 1u) + ")\n";
+            std::string end = Hex(last + 1u);
+            if (const auto elements = heapElements.find(binding); elements != heapElements.end()) {
+                for (const auto index : elements->second) end = "aps5_max(" + end + ", " + Spec(index) + " + 1u)";
+            }
+            text += "#define APS5_END_" + suffix + " (APS5_SLOT_" + suffix + " + " + end + ")\n";
             text += "#define APS5_BUFFER_" + suffix + "(element) (aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) (aps5_set0.slot[APS5_SIZE_SLOT_0][APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(&aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])->t)\n";

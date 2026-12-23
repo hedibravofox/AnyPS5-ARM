@@ -1,3 +1,4 @@
+#include "InternalShaderRecordings.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
@@ -39,6 +40,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace AgcDriver {
@@ -178,6 +180,51 @@ void bc1Decode(const Context& context) {
 }
 
 using Words = std::vector<std::uint32_t>;
+
+enum class Lane {
+    Byte,
+    TenBit,
+    Half
+};
+
+bool recordOutputs = false;
+
+Lane laneOf(VkFormat format) {
+    if (format == VK_FORMAT_R16G16B16A16_SFLOAT) return Lane::Half;
+    return format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? Lane::TenBit : Lane::Byte;
+}
+
+std::uint32_t furthestLane(std::uint32_t a, std::uint32_t b, Lane lane) {
+    const std::uint32_t bits = lane == Lane::Half ? 16u : lane == Lane::TenBit ? 10u : 8u;
+    std::uint32_t furthest = 0;
+    for (std::uint32_t shift = 0; shift < 32u; shift += bits) {
+        const auto x = static_cast<std::int32_t>(a >> shift & ((1u << bits) - 1u));
+        const auto y = static_cast<std::int32_t>(b >> shift & ((1u << bits) - 1u));
+        furthest = std::max(furthest, static_cast<std::uint32_t>(std::abs(x - y)));
+    }
+    return furthest;
+}
+
+void matchesRecording(const Words& words, const std::string& name, Lane lane) {
+    std::uint64_t hash = 0xcbf29ce484222325ull;
+    for (const auto word : words) hash = (hash ^ word) * 0x100000001b3ull;
+    std::array<std::uint32_t, RecordedWords> samples{};
+    for (std::size_t i = 0; i < samples.size(); ++i) samples[i] = words[(2u * i + 1u) * words.size() / (2u * samples.size())];
+    if (recordOutputs) {
+        std::printf("    {\"%s\", 0x%016llxull, {", name.c_str(), static_cast<unsigned long long>(hash));
+        for (std::size_t i = 0; i < samples.size(); ++i) std::printf("%s0x%08xu", i == 0 ? "" : ", ", samples[i]);
+        std::puts("}},");
+        return;
+    }
+    const auto found = std::find_if(InternalShaderRecordings.begin(), InternalShaderRecordings.end(), [&](const auto& entry) { return name == entry.name; });
+    Require(found != InternalShaderRecordings.end(), (name + " has no recorded output").c_str());
+    if (found->hash == hash) return;
+    std::uint32_t furthest = 0;
+    for (std::size_t i = 0; i < samples.size(); ++i) furthest = std::max(furthest, furthestLane(samples[i], found->words[i], lane));
+    const auto distance = name + " differs from the output recorded on " + RecordedOn + ", by " + std::to_string(furthest) + " ULP in the recorded samples";
+    Require(furthest <= AllowedUlps, distance.c_str());
+    std::cout << distance << ", " << AllowedUlps << " allowed\n";
+}
 
 Words randomWords(Random& random, std::size_t count) {
     Words words(count);
@@ -733,7 +780,9 @@ void fsr1Upscaler(const Context& context) {
         };
         const auto msl = run("msl");
         Require(std::adjacent_find(msl.begin(), msl.end(), std::not_equal_to<>()) != msl.end(), "the upscaled picture is one colour");
-        same(msl, run("spirv"), "FSR 1 upscaler case " + std::to_string(index) + ", MSL against SPIR-V");
+        const auto what = "FSR 1 upscaler case " + std::to_string(index);
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        matchesRecording(msl, what, laneOf(test.window));
     }
 }
 
@@ -825,6 +874,7 @@ void presentationPass(const Context& context) {
             const auto what = std::string(dump ? "presentation dump case " : "presentation case ") + std::to_string(index);
             Require(texels.size() == 1u || varied(msl), (what + " is one colour").c_str());
             same(msl, run("spirv"), what + ", MSL against SPIR-V");
+            matchesRecording(msl, what, dump ? Lane::Byte : laneOf(test.format));
         }
     }
 }
@@ -876,6 +926,7 @@ void presentationUpscaler(const Context& context) {
         const auto what = "presentation upscaler case " + std::to_string(index);
         Require(varied(msl), (what + " is one colour").c_str());
         same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        matchesRecording(msl, what, laneOf(test.format));
     }
 }
 
@@ -941,7 +992,9 @@ void frameGeneration(const Context& context) {
         };
         const auto msl = run("msl");
         Require(varied(msl), "the generated frame is one colour");
-        same(msl, run("spirv"), "frame generation case " + std::to_string(index) + ", MSL against SPIR-V");
+        const auto what = "frame generation case " + std::to_string(index);
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        matchesRecording(msl, what, laneOf(test.format));
     }
 }
 
@@ -1011,7 +1064,9 @@ void colorTransfer(const Context& context) {
             };
             const auto msl = run("msl");
             Require(toTiled ? msl != source : varied(msl), "the color transfer changed nothing");
-            same(msl, run("spirv"), std::string(toTiled ? "color tiling case " : "color detiling case ") + std::to_string(index) + ", MSL against SPIR-V");
+            const auto what = std::string(toTiled ? "color tiling case " : "color detiling case ") + std::to_string(index);
+            same(msl, run("spirv"), what + ", MSL against SPIR-V");
+            matchesRecording(msl, what, Lane::Byte);
         }
     }
 }
@@ -1220,7 +1275,8 @@ void htileClear(const Context& context) {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
+    recordOutputs = argc == 2 && std::string_view(argv[1]) == "record";
     try {
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;

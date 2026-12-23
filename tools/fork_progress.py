@@ -12,16 +12,29 @@ LIBRARIES = Path("core/libs/prx")
 AGC = Path("core/libs/prx/libSceAgcDriver")
 RECOMPILER = Path("core/shader/recompiler")
 WORKFLOW = Path(".github/workflows/anytogether-ci.yml")
+KNOWN_FAILURES = Path(".github/anytogether-ci/ctest-known-failures.txt")
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".inl", ".m", ".mm", ".S", ".s"}
 STATES = {
-    "original": ("Original engine", "\u25cb"),
-    "direct": ("Direct engine", "\u2714"),
+    "original": ("To do", "\u25cb"),
+    "direct": ("Done", "\u2714"),
     "progress": ("In progress", "\u25d0"),
     "waiting": ("Done, waiting to merge", "\u25d1"),
     "removed": ("Removed", "\u2715"),
 }
-VULKAN_CALL = re.compile(r"\bPFN_vk[A-Z][A-Za-z0-9]*")
-METAL_CALL = re.compile(r"\bMTL[A-Z][A-Za-z0-9]*")
+GRAPHICS_START = {"commit": "35044d7b3cd", "date": "2026-12-22", "calls": 1477}
+PLATFORM_START = {"commit": "5c5e3697d76", "date": "2026-12-19", "linux": 6485, "x86_64": 2114}
+VULKAN_CALL = re.compile(
+    r'(?:<\s*PFN_vk\w+\s*>\s*\(|\b(?:\w*(?:Proc|Function|Resolved)|lookup|tracked|function|resolver)\s*\()[^()";]*"vk[A-Z]\w*"'
+    r'|(?<![\w"&:.>])vk[A-Z]\w*\s*\(')
+NATIVE_VULKAN_CALL = re.compile(r"\bNative(?:Function|Resolved)\s*(?:<[^<>;\"]*>)?\s*\([^()\";]*\"vk[A-Z]\w*\"")
+METAL_CALL = re.compile(r"\bMetal::(?!VulkanOnMetal|NativeDeviceFunction\b|ActiveTestHooks\b)[A-Z]\w*\s*\(")
+SPIRV_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)return\s+Invoke\w*\(\s*(Emit\w+)")
+MSL_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)(?!\s*(?:return\s+(?:true|false|std::nullopt)\s*;|throw\b|case\b))")
+OPCODE = re.compile(r"IrOpcode::(\w+)")
+REFUSING_EMITTER = re.compile(r"\b(Emit\w+)\s*\([^;{}]*\)\s*\{\s*(?:static_cast<void>\(\w+\);\s*)*(?:return\s+)?(?:EmitUnreachable\s*\([^;]*\)|ctx\.Fail\s*\([^;]*\)|throw\b[^;]*);\s*\}")
+MSL_SWITCH = re.compile(r"mslModules\s*=\s*\[\]\s*\{[^}]*getenv\(\"APS5_SHADER_BACKEND\"\);\s*return\s+backend\s*!=\s*nullptr\s*&&[^;}]*==\s*\"msl\";")
+MSL_STAGES = re.compile(r"if\s*\(\s*request\.target\.mslModules\s*&&([^{;]*)\{")
+LINE_COMMENT = re.compile(r"//[^\n]*")
 CONDITION = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 PLATFORMS = {
     "linux": re.compile(r"__linux__|\bLINUX\b"),
@@ -29,6 +42,18 @@ PLATFORMS = {
     "windows": re.compile(r"\b_WIN32\b|\b_WIN64\b|_MSC_VER"),
     "arm64": re.compile(r"__aarch64__|__arm64__|_M_ARM64"),
 }
+ARM64_JOB = "Engine (macOS arm64, native)"
+TRANSLATOR = "tools/translator"
+FEX_WORKFLOW = "translator-tests.yml"
+FEX_JOB = "Translator (macOS arm64, FEX instruction tests)"
+FEX_SUMMARY = re.compile(r"^(?:\S+Z )?FEX asm: (\d+)/(\d+)\s*$", re.MULTILINE)
+FIXTURE_SUMMARY = re.compile(r"^(?:\S+Z )?Native fixtures: (\d+)/(\d+)\s*$", re.MULTILINE)
+CTEST_SUMMARY = re.compile(r"\d+% tests passed(?:, (\d+) tests? failed)? out of (\d+)\s*$")
+NOT_RUN = re.compile(r"^(?:\S+Z )?\s*\d+ - \S+ \((?:Skipped|Disabled|Not Run)\)\s*$")
+LISTED_TEST = re.compile(r"^\s*Test\s+#\d+: (\S+)")
+REGISTERED = re.compile(r"^(?:\S+Z )?Registered tests: ordinary (\d+) \(known failures (\d+), could hang (\d+), window (\d+)\), GPU (\d+) \(known failures (\d+), could hang (\d+), window (\d+)\)\s*$", re.MULTILINE)
+ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError)
 
 
 def sources(root, directory):
@@ -42,151 +67,115 @@ def read(path):
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def line_count(paths):
-    return sum(read(p).count("\n") for p in paths)
-
-
-def workflow_targets(text, name):
-    match = re.search(r"^\s*" + re.escape(name) + r":\s*(.+)$", text, re.MULTILINE)
-    return match.group(1).strip().strip("'\"").split() if match else []
-
-
-def workflow_list(root, name):
-    path = root / WORKFLOW
-    return workflow_targets(read(path), name) if path.is_file() else []
+def within(path, directory):
+    return path.parts[:len(directory.parts)] == directory.parts
 
 
 def library_names(root):
     base = root / LIBRARIES
-    return {p.name for p in base.iterdir() if (p / "CMakeLists.txt").is_file()} if base.is_dir() else set()
-
-
-def builds_everything_natively(text):
-    return "name: " + ARM64_JOB in text and not workflow_targets(text, "ARM64_TARGETS")
-
-
-def arm64_targets(text, libraries):
-    return set(libraries) if builds_everything_natively(text) else set(workflow_targets(text, "ARM64_TARGETS"))
-
-
-PORT_LABEL = "arm64-port:"
-NATIVE_BRANCH = "native-arm64"
-ARM64_JOB = "Engine (macOS arm64, native)"
-CTEST_SUMMARY = re.compile(r"(\d+)% tests passed(?:, (\d+) tests? failed)? out of (\d+)")
+    return sorted(p.name for p in base.iterdir() if (p / "CMakeLists.txt").is_file()) if base.is_dir() else []
 
 
 def gh(*args):
-    return subprocess.run(["gh", *args], capture_output=True, text=True, check=True, timeout=60).stdout
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=True, timeout=120).stdout
+
+
+def job_log(repository, job):
+    path = "repos/" + repository + "/actions/jobs/" + str(job) + "/logs"
+    try:
+        log = gh("api", "--allow-escape-sequences", path)
+    except subprocess.CalledProcessError:
+        log = gh("api", path)
+    return ESCAPES.sub("", log)
 
 
 def open_heads(repository):
     if not repository:
         return None
     try:
-        heads = [{"label": pr["number"], "sha": pr["headRefOid"], "labels": [label["name"] for label in pr.get("labels", [])]}
-                 for pr in json.loads(gh("pr", "list", "-R", repository, "--state", "open", "--limit", "500", "--json", "number,headRefOid,labels"))]
-        branch = gh("api", "repos/" + repository + "/branches/" + NATIVE_BRANCH, "--jq", ".commit.sha").strip()
-        if branch:
-            heads.append({"label": NATIVE_BRANCH, "sha": branch, "labels": []})
-        return heads
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return [{"label": pr["number"], "sha": pr["headRefOid"]}
+                for pr in json.loads(gh("pr", "list", "-R", repository, "--state", "open", "--limit", "500", "--json", "number,headRefOid"))]
+    except READ_ERRORS:
         return None
-
-
-def port_labels(heads):
-    if heads is None:
-        return None
-    targets = {}
-    for head in heads:
-        for name in head["labels"]:
-            if name.startswith(PORT_LABEL) and isinstance(head["label"], int):
-                targets.setdefault(name[len(PORT_LABEL):], []).append(head["label"])
-    return targets
 
 
 def git(root, *args):
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=600)
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, errors="replace", timeout=600)
     return result.stdout if result.returncode == 0 else None
 
 
 def counted_file(path):
-    parts = path.parts
-    return path.suffix in SOURCE_SUFFIXES and parts[:1] == ("core",) and "tests" not in parts
+    return path.suffix in SOURCE_SUFFIXES and path.parts[:1] == ("core",) and "tests" not in path.parts
+
+
+def changed_files(root, base, head):
+    listing = git(root, "diff", "--name-status", "--no-renames", base, head)
+    if listing is None:
+        return None
+    entries = [line.split("\t", 1) for line in listing.splitlines()]
+    entries = [(status, name) for status, name in entries if counted_file(Path(name))]
+    if entries:
+        git(root, "diff", "--no-renames", "--output=" + os.devnull, base, head, "--", *[name for _, name in entries])
+    files = {}
+    for status, name in entries:
+        before = "" if status == "A" else git(root, "show", base + ":" + name)
+        after = "" if status == "D" else git(root, "show", head + ":" + name)
+        if before is None or after is None:
+            return None
+        files[Path(name)] = (before, after)
+    return files
 
 
 def pending_changes(root, heads, remote="origin"):
     if heads is None:
-        return None
-    shas = [head["sha"] for head in heads]
-    if shas:
-        git(root, "fetch", "--quiet", "--no-tags", "--filter=blob:none", remote, *shas)
-    changes = []
+        return None, []
+    if heads:
+        git(root, "fetch", "--quiet", "--no-tags", "--filter=blob:none", remote, *[head["sha"] for head in heads])
+    fetched = git(root, "fetch", "--quiet", "--no-tags", "--filter=blob:none", remote, "main") if heads else None
+    main = (git(root, "rev-parse", "FETCH_HEAD") if fetched is not None else None) or "HEAD"
+    changes, unread = [], []
     for head in heads:
-        base = git(root, "merge-base", "HEAD", head["sha"])
-        if not base:
-            continue
-        base = base.strip()
-        listing = git(root, "diff", "--name-only", "--no-renames", base, head["sha"]) or ""
-        names = [name for name in listing.splitlines() if counted_file(Path(name))]
-        if names:
-            git(root, "diff", "--no-renames", "--output=" + os.devnull, base, head["sha"], "--", *names)
-        files = {}
-        for name in names:
-            path = Path(name)
-            if counted_file(path):
-                files[path] = (git(root, "show", base + ":" + name) or "", git(root, "show", head["sha"] + ":" + name) or "")
-        libraries = library_names(root)
-        added = arm64_targets(git(root, "show", head["sha"] + ":" + WORKFLOW.as_posix()) or "", libraries)
-        added -= arm64_targets(git(root, "show", base + ":" + WORKFLOW.as_posix()) or "", libraries)
-        changes.append({"label": head["label"], "sha": head["sha"], "targets": added, "files": files})
-    return changes
+        base = git(root, "merge-base", main.strip(), head["sha"])
+        files = changed_files(root, base.strip(), head["sha"]) if base else None
+        if files is None:
+            unread.append(head["label"])
+        else:
+            changes.append({"label": head["label"], "sha": head["sha"], "files": files})
+    return changes, unread
 
 
-def lowest(root, changes):
-    lowest_changes = []
-    for change in changes:
-        below = [other for other in changes if other is not change and other.get("sha") and change.get("sha") and other["sha"] != change["sha"]
-                 and subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", other["sha"], change["sha"]], capture_output=True, timeout=60).returncode == 0]
-        if not below:
-            lowest_changes.append(change)
-    return lowest_changes
+def highest(root, changes):
+    def contains(other, change):
+        return other["sha"] != change["sha"] and subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", change["sha"], other["sha"]], capture_output=True, timeout=60).returncode == 0
+    return [change for change in changes or [] if not any(contains(other, change) for other in changes if other is not change and other.get("sha") and change.get("sha"))]
 
 
 def waiting_units(root, changes, select, measure):
-    by_file = {}
-    for change in changes or []:
-        for path, (before, after) in change["files"].items():
-            if not select(path):
-                continue
-            removed = measure(path, before) - measure(path, after)
-            if removed <= 0:
-                continue
-            current = root / path
-            left = measure(path, read(current)) if current.is_file() else 0
-            removed = min(removed, left)
-            if removed <= 0:
-                continue
-            units, found = by_file.get(path, (0, []))
-            by_file[path] = (max(units, removed), found + [change])
-    return {path: (units, [change["label"] for change in lowest(root, found)]) for path, (units, found) in by_file.items()}
+    removed, added = {}, 0
+    for path in sorted({path for change in changes or [] for path in change["files"] if select(path)}):
+        found = [(measure(path, before) - measure(path, after), change["label"]) for change in changes for before, after in [change["files"].get(path, ("", ""))]]
+        current = root / path
+        units = min(max(units for units, _ in found), measure(path, read(current)) if current.is_file() else 0)
+        added += max(0, -min(units for units, _ in found))
+        if units > 0:
+            removed[path] = (units, sorted({label for each, label in found if each > 0}))
+    total = max(0, sum(units for units, _ in removed.values()) - added)
+    return (removed if total else {}), total
 
 
 def labels_text(labels):
-    return " ".join("#" + str(label) if isinstance(label, int) else str(label) for label in sorted(set(labels), key=lambda label: (isinstance(label, str), str(label).zfill(8))))
+    return " ".join("#" + str(label) for label in sorted(set(labels)))
 
 
-def waiting_fields(by_file):
-    labels = [label for _, names in by_file.values() for label in names]
-    return {"waiting": sum(units for units, _ in by_file.values()), "waiting_from": labels_text(labels)}
+def waiting_fields(removed, total):
+    return {"waiting": total, "waiting_from": labels_text([label for _, labels in removed.values() for label in labels])}
 
 
 def mark_waiting(row, units, left, labels, unit):
-    if units <= 0:
-        return row
-    row["prs"] = sorted(set(row["prs"]) | set(labels), key=lambda label: (isinstance(label, str), str(label).zfill(8)))
-    row["detail"] += "; open work removes " + str(units) + " " + unit
-    if units >= left:
-        row["state"] = "waiting"
+    if units > 0:
+        row["prs"] = sorted(set(row["prs"]) | set(labels))
+        row["detail"] += "; open pull requests remove " + str(units) + " " + unit
+        row["state"] = "waiting" if units >= left else "progress"
     return row
 
 
@@ -196,219 +185,263 @@ def latest_steps(repository, count=10):
     try:
         merged = json.loads(gh("pr", "list", "-R", repository, "--state", "merged", "--limit", "50", "--json", "number,title,mergedAt"))
         return sorted(merged, key=lambda pr: pr["mergedAt"], reverse=True)[:count]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+    except READ_ERRORS:
         return None
 
 
-def ctest_summary(log):
-    matches = CTEST_SUMMARY.findall(log)
-    if not matches:
-        return None
-    failed = sum(int(match[1] or 0) for match in matches)
-    total = sum(int(match[2]) for match in matches)
-    return {"passed": total - failed, "total": total}
+def ctest_summaries(log):
+    summaries = []
+    for line in log.splitlines():
+        match = CTEST_SUMMARY.search(line)
+        if match:
+            failed, total = int(match.group(1) or 0), int(match.group(2))
+            summaries.append({"ran": total, "failed": failed, "skipped": 0})
+        elif summaries and NOT_RUN.match(line):
+            summaries[-1]["skipped"] += 1
+    return summaries
 
 
-def arm64_test_run(repository):
+def full_test_run(repository):
     if not repository:
-        return None
+        return None, "this build did not read the fork's CI runs"
     try:
         runs = []
         for event in ("schedule", "workflow_dispatch"):
             runs += json.loads(gh("run", "list", "-R", repository, "--workflow", WORKFLOW.name, "--branch", "main", "--event", event,
                                   "--limit", "10", "--json", "databaseId,headSha,url,createdAt"))
         for run in sorted(runs, key=lambda run: run["createdAt"], reverse=True):
-            jobs = json.loads(gh("run", "view", str(run["databaseId"]), "-R", repository, "--json", "jobs"))["jobs"]
-            for job in jobs:
-                if job["name"] == ARM64_JOB and job["conclusion"] == "success":
-                    summary = ctest_summary(gh("api", "repos/" + repository + "/actions/jobs/" + str(job["databaseId"]) + "/logs"))
-                    if summary:
-                        return dict(summary, commit=run["headSha"][:11], url=run["url"])
-        return None
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-        return None
+            for job in json.loads(gh("run", "view", str(run["databaseId"]), "-R", repository, "--json", "jobs"))["jobs"]:
+                if job["name"] != ARM64_JOB or job["conclusion"] not in ("success", "failure"):
+                    continue
+                log = job_log(repository, job["databaseId"])
+                summaries = ctest_summaries(log)
+                if len(summaries) == 2:
+                    return {"ordinary": summaries[0], "gpu": summaries[1], "registered": registered_tests(log), "commit": run["headSha"], "date": run["createdAt"][:10]}, None
+        return None, "no daily or manual run of main has finished every native test yet; a push to main only builds"
+    except READ_ERRORS:
+        return None, "the fork's CI runs could not be read"
 
 
-def native(root, prs, changes=None):
-    workflow = root / WORKFLOW
-    text = read(workflow) if workflow.is_file() else ""
-    everything = builds_everything_natively(text)
-    targets = arm64_targets(text, library_names(root))
-    tests = workflow_list(root, "ARM64_TESTS")
-    found = {}
-    for change in changes or []:
-        for target in change["targets"] - targets:
-            found.setdefault(target, []).append(change)
-    added = {target: [change["label"] for change in lowest(root, found_changes)] for target, found_changes in found.items()}
-    rows = []
-    base = root / LIBRARIES
-    for library in sorted(p for p in base.iterdir() if (p / "CMakeLists.txt").is_file()) if base.is_dir() else []:
-        done = [] if library.name in targets else added.get(library.name, [])
-        numbers = [] if library.name in targets or done else sorted(set((prs or {}).get(library.name, [])))
-        if library.name in targets:
-            state, detail, labels = "direct", "built and tested for arm64 in CI", []
-        elif done:
-            state, detail, labels = "waiting", "x86-64 under Rosetta on main; open work adds it to the arm64 build", sorted(set(done), key=lambda label: (isinstance(label, str), str(label).zfill(8)))
-        elif numbers:
-            state, detail, labels = "progress", "x86-64 under Rosetta; an open pull request ports it", numbers
-        else:
-            state, detail, labels = "original", "x86-64 under Rosetta", []
-        rows.append({"name": library.name, "state": state, "detail": detail, "prs": labels})
-    converted = sum(r["state"] == "direct" for r in rows)
-    waiting = [r for r in rows if r["state"] == "waiting"]
-    return {
-        "title": "Native arm64",
-        "what": "Host libraries that build and run as native arm64 code, without Rosetta.",
-        "command": "ls core/libs/prx/*/CMakeLists.txt   # the \"" + ARM64_JOB + "\" job in .github/workflows/anytogether-ci.yml builds every library" if everything else "grep -E '^ *ARM64_TARGETS:' .github/workflows/anytogether-ci.yml   # a library is converted when its target is in this list; libraries: core/libs/prx/*/CMakeLists.txt",
-        "note": "Main is merged only when CI is green, and CI builds every library for arm64. The tests that fail there are the arm64 lines of .github/anytogether-ci/ctest-known-failures.txt." if everything else "Main is merged only when CI is green, so a library in the list builds and passes its arm64 tests. Arm64 test pattern: " + (" ".join(tests) if tests else "none yet") + ".",
-        "converted": converted, "total": len(rows), "unit": "libraries", "rows": rows,
-        "waiting": len(waiting), "waiting_from": labels_text([label for r in waiting for label in r["prs"]]),
-    }
+def known_failures(text):
+    lines = [line.split(None, 2) for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    return [{"platforms": set(fields[0].split(",")), "pattern": re.compile(fields[1]), "hangs": len(fields) > 2 and fields[2].startswith("Can hang")} for fields in lines if len(fields) > 1]
 
 
-FEX_WORKFLOW = "Translator tests"
-FEX_JOB = "Translator (macOS arm64, FEX instruction tests)"
-FEX_BRANCH = "native-arm64"
-FEX_SUMMARY = re.compile(r"FEX asm: (\d+)/(\d+)")
-
-
-def fex_summary(log):
-    matches = FEX_SUMMARY.findall(log)
-    if not matches:
-        return None
-    passed, run = matches[-1]
-    return {"passed": int(passed), "run": int(run)}
-
-
-def fex_run(repository):
-    if not repository:
-        return None
-    try:
-        runs = json.loads(gh("api", "repos/" + repository + "/actions/runs?branch=" + FEX_BRANCH + "&event=push&status=success&per_page=50"))["workflow_runs"]
-        for run in runs:
-            if run["name"] != FEX_WORKFLOW:
+def count_tests(listing, known, is_gpu, is_window):
+    names = {match.group(1) for match in map(LISTED_TEST.match, listing.splitlines()) if match}
+    counts = {}
+    for kind in ("ordinary", "gpu"):
+        lines = [line for line in known if line["platforms"] & ({"all", "macos", "arm64", "metal"} if kind == "gpu" else {"all", "macos", "arm64"})]
+        found = counts[kind] = dict.fromkeys(("registered", "known", "hangs", "window"), 0)
+        for name in names:
+            if bool(is_gpu.search(name)) != (kind == "gpu"):
                 continue
-            jobs = json.loads(gh("api", "repos/" + repository + "/actions/runs/" + str(run["id"]) + "/jobs"))["jobs"]
-            for job in jobs:
-                if job["name"] == FEX_JOB and job["conclusion"] == "success":
-                    summary = fex_summary(gh("api", "repos/" + repository + "/actions/jobs/" + str(job["id"]) + "/logs"))
-                    if summary:
-                        return dict(summary, commit=run["head_sha"][:11])
-        return None
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-        return None
+            found["registered"] += 1
+            matching = [line for line in lines if line["pattern"].fullmatch(name)]
+            if any(line["hangs"] for line in matching):
+                found["hangs"] += 1
+            elif matching:
+                found["known"] += 1
+            elif is_window.search(name):
+                found["window"] += 1
+    return counts
 
 
-def translator(fex):
-    if fex:
-        rows = [{"name": "FEX x86 instruction tests", "state": "direct", "detail": str(fex["passed"]) + " of " + str(fex["run"]) + " passed in " + FEX_BRANCH + "'s CI run for " + fex["commit"], "prs": []}]
-        note = str(fex["passed"]) + " of " + str(fex["run"]) + " FEX instruction tests pass through the translator."
-    else:
-        rows = [{"name": "FEX x86 instruction tests", "state": "original", "detail": "not yet in CI", "prs": []}]
-        note = "Not yet in CI: no successful run of the FEX job on " + FEX_BRANCH + "."
-    return {
-        "title": "Translator: FEX tests",
-        "what": "FEX's x86 instruction tests run through the ahead-of-time translator to arm64.",
-        "command": "the line \"FEX asm: <passed>/<run>\" in the log of the last successful \"" + FEX_JOB + "\" job on " + FEX_BRANCH,
-        "note": note,
-        "converted": fex["passed"] if fex else 0, "total": fex["run"] if fex else None, "unit": "tests passing",
-        "state": "direct" if fex else "original", "rows": rows,
+def counts_line(counts):
+    def part(label, found):
+        return label + " " + str(found["registered"]) + " (known failures " + str(found["known"]) + ", could hang " + str(found["hangs"]) + ", window " + str(found["window"]) + ")"
+    return "Registered tests: " + part("ordinary", counts["ordinary"]) + ", " + part("GPU", counts["gpu"])
+
+
+def registered_tests(log):
+    found = REGISTERED.findall(log)
+    if not found:
+        return None
+    numbers = list(map(int, found[-1]))
+    names = ("registered", "known", "hangs", "window")
+    return {"ordinary": dict(zip(names, numbers[:4])), "gpu": dict(zip(names, numbers[4:]))}
+
+
+def native_tests(run, problem, gpu):
+    kind = "gpu" if gpu else "ordinary"
+    area = {
+        "title": "Native tests: " + ("GPU" if gpu else "ordinary"),
+        "means": "Of all registered " + ("GPU tests" if gpu else "tests that need no GPU") + ", the share that passes in the native arm64 build. It does not say how many games run; a test left out or skipped counts as not passed.",
+        "command": "ctest's summary and the line \"Registered tests:\" in the log of main's last daily or manual \"" + ARM64_JOB + "\" job, which counts ctest's full list before anything is left out",
+        "note": "", "converted": 0, "total": None, "unit": "tests passing", "rows": [], "problem": problem,
     }
+    if not run:
+        return area
+    counts = run[kind]
+    passed = counts["ran"] - counts["failed"] - counts["skipped"]
+    source = "in the full run of " + run["date"] + " on " + run["commit"][:11]
+    area["rows"] = [{"name": "Passed", "state": "direct", "detail": str(passed) + " " + source, "prs": []},
+                    {"name": "Failed", "state": "original", "detail": str(counts["failed"]) + " " + source, "prs": []},
+                    {"name": "Skipped by the test itself", "state": "original", "detail": str(counts["skipped"]) + " " + source, "prs": []}]
+    area["note"] = str(passed) + " pass, " + str(counts["failed"]) + " fail and " + str(counts["skipped"]) + " skip themselves " + source + "."
+    if not run["registered"]:
+        area["problem"] = str(passed) + " tests pass " + source + ", but that run did not print how many tests there are, so there is no share"
+        return area
+    found = run["registered"][kind]
+    left_out = found["known"] + found["hangs"] + found["window"]
+    if counts["ran"] + left_out != found["registered"]:
+        area["problem"] = str(passed) + " tests pass " + source + ", but its counts do not add up to all tests, so there is no share"
+        return area
+    area["rows"] += [{"name": "Known failures, left out", "state": "original", "detail": str(found["known"]) + " tests", "prs": []},
+                     {"name": "Not run: could hang the GPU", "state": "original", "detail": str(found["hangs"]) + " tests", "prs": []},
+                     {"name": "Not run: on-screen window tests", "state": "original", "detail": str(found["window"]) + " tests", "prs": []}]
+    area["note"] += " Left out: " + str(found["known"]) + " known failures and " + str(found["hangs"] + found["window"]) + " tests that were not run."
+    return dict(area, converted=passed, total=found["registered"], problem=None)
 
 
-def tools(root, tests):
+def workflow_value(root, name):
+    path = root / WORKFLOW
+    match = re.search(r"^\s*" + re.escape(name) + r":\s*(.+)$", read(path), re.MULTILINE) if path.is_file() else None
+    return match.group(1).strip().strip("'\"") if match else None
+
+
+def native(root):
+    workflow = root / WORKFLOW
+    builds = workflow.is_file() and "name: " + ARM64_JOB in read(workflow)
     libraries = library_names(root)
-    rows = [{"name": target, "state": "direct", "detail": "built for arm64 in CI", "prs": []}
-            for target in workflow_list(root, "ARM64_TARGETS") if target not in libraries]
-    pattern = workflow_list(root, "ARM64_TESTS")
-    if tests:
-        rows.append({"name": " ".join(pattern) or "Tests on arm64", "state": "direct",
-                     "detail": str(tests["passed"]) + " of " + str(tests["total"]) + " tests passed on arm64 in main's CI run for " + tests["commit"], "prs": []})
     return {
-        "title": "Tools and tests on arm64",
-        "what": "Build tools and test programs that CI builds and runs as native arm64 code; the step before the libraries.",
-        "command": "ARM64_TARGETS in .github/workflows/anytogether-ci.yml that are not libraries; the test count adds ctest's summary lines in the log of main's last successful \"" + ARM64_JOB + "\" job",
-        "note": (str(len(rows) - (1 if tests else 0)) + " targets build for arm64" + (", and " + str(tests["passed"]) + " tests pass there." if tests else "; no test count, since this build could not read main's CI runs.")),
-        "converted": len(rows), "total": None, "unit": "targets and test runs", "rows": rows,
+        "title": "Libraries built for arm64",
+        "means": "Every system library compiles and links as native arm64 code. It says nothing about whether a library is complete or correct: see the native tests below.",
+        "command": "ls core/libs/prx/*/CMakeLists.txt   # the \"" + ARM64_JOB + "\" job builds them all, and main is merged only when it passes",
+        "note": str(len(libraries)) + " libraries, all built by CI for each merge." if builds else "",
+        "converted": len(libraries) if builds else 0, "total": len(libraries) if builds and libraries else None, "unit": "libraries built",
+        "problem": None if builds and libraries else "the CI job that builds the libraries for arm64 was not found",
+        "rows": [{"name": name, "state": "direct", "detail": "built for arm64 in CI", "prs": []} for name in libraries] if builds else [],
     }
+
+
+def translator_changed(root, commit):
+    return git(root, "diff", "--quiet", commit, "HEAD", "--", TRANSLATOR) is None
+
+
+def translator_run(root, repository):
+    if not repository:
+        return None, "this build did not read the fork's CI runs"
+    try:
+        runs = json.loads(gh("api", "repos/" + repository + "/actions/workflows/" + FEX_WORKFLOW + "/runs?branch=main&per_page=50"))["workflow_runs"]
+        for run in runs:
+            if run["event"] not in ("push", "workflow_dispatch", "schedule") or run["conclusion"] not in ("success", "failure"):
+                continue
+            for job in json.loads(gh("api", "repos/" + repository + "/actions/runs/" + str(run["id"]) + "/jobs"))["jobs"]:
+                if job["name"] == FEX_JOB:
+                    log = job_log(repository, job["id"])
+                    fex, fixtures = FEX_SUMMARY.findall(log), FIXTURE_SUMMARY.findall(log)
+                    if fex:
+                        if translator_changed(root, run["head_sha"]):
+                            return None, "the translator has changed since main's last finished run, on " + run["head_sha"][:11]
+                        return {"fex": tuple(map(int, fex[-1])), "fixtures": tuple(map(int, fixtures[-1])) if fixtures else None, "commit": run["head_sha"][:11]}, None
+        return None, "no run of the translator tests on main has finished yet"
+    except READ_ERRORS:
+        return None, "the fork's CI runs could not be read"
+
+
+def translator(run, problem):
+    fex = {
+        "title": "Translator: FEX instruction tests",
+        "means": "Of FEX's x86 instruction tests, the share that gives the right result after translation to arm64. It covers single instructions, not whole games.",
+        "command": "the line \"FEX asm: <passed>/<run>\" in the log of the last finished \"" + FEX_JOB + "\" job on main",
+        "note": "", "converted": 0, "total": None, "unit": "tests passing", "rows": [], "problem": problem,
+    }
+    fixtures = {
+        "title": "Translator: native programs",
+        "means": "Of the small PS5 test programs, the share that translates, runs natively and prints the right result.",
+        "command": "the line \"Native fixtures: <passed>/<run>\" in the same log",
+        "note": "", "converted": 0, "total": None, "unit": "programs passing", "rows": [],
+        "problem": problem or "main's translator job does not run these programs yet",
+    }
+    if run:
+        passed, total = run["fex"]
+        fex.update(note="Main's run for " + run["commit"] + ".", converted=passed, total=total or None, problem=None if total else "the run counted no test")
+        if run["fixtures"]:
+            passed, total = run["fixtures"]
+            fixtures.update(note="Main's run for " + run["commit"] + ".", converted=passed, total=total or None, problem=None if total else "the run counted no program")
+    return [fex, fixtures]
 
 
 def vulkan_calls(path, text):
-    return len(VULKAN_CALL.findall(text))
+    return len(VULKAN_CALL.findall(LINE_COMMENT.sub("", text)))
 
 
 def graphics_file(path):
-    return path.parts[:len(AGC.parts)] == AGC.parts and not path.name.startswith("Metal")
+    return within(path, AGC)
 
 
-def graphics(root, prs, changes=None):
-    waiting = waiting_units(root, changes, graphics_file, vulkan_calls)
-    rows = []
-    vulkan_sites = 0
-    direct_sites = 0
-    layer_lines = 0
-    for path in sources(root, AGC):
-        relative = path.relative_to(root)
-        text = read(path)
-        if path.name.startswith("Metal"):
-            layer_lines += text.count("\n")
-            rows.append({"name": str(relative), "state": "original", "detail": "Vulkan-on-Metal layer, " + str(text.count("\n")) + " lines", "prs": []})
-            continue
-        vulkan = len(VULKAN_CALL.findall(text))
-        metal = len(METAL_CALL.findall(text))
-        vulkan_sites += vulkan
-        direct_sites += metal
-        if vulkan:
-            units, labels = waiting.get(relative, (0, []))
-            rows.append(mark_waiting({"name": str(relative), "state": "original", "detail": str(vulkan) + " Vulkan calls", "prs": []}, units, vulkan, labels, "Vulkan calls"))
-        elif metal:
-            rows.append({"name": str(relative), "state": "direct", "detail": str(metal) + " direct Metal calls", "prs": []})
-    moltenvk = any("moltenvk" in read(p).lower() for p in [root / "CMakeLists.txt", *sorted((root / "cmake").glob("*.cmake"))] if p.is_file())
-    rows.insert(0, {"name": "MoltenVK in the build", "state": "original" if moltenvk else "removed", "detail": "referenced by the CMake files" if moltenvk else "no CMake file references it", "prs": []})
+def graphics(root, changes=None):
+    removed, waiting = waiting_units(root, changes, graphics_file, vulkan_calls)
+    rows, left, native_form, metal = [], 0, 0, 0
+    paths = sources(root, AGC)
+    for path in paths:
+        relative, text = path.relative_to(root), read(path)
+        calls = vulkan_calls(relative, text)
+        direct = 0 if path.name.startswith("Metal") else len(METAL_CALL.findall(text))
+        left, metal, native_form = left + calls, metal + direct, native_form + len(NATIVE_VULKAN_CALL.findall(text))
+        if calls:
+            units, labels = removed.get(relative, (0, []))
+            rows.append(mark_waiting({"name": str(relative), "state": "original", "detail": str(calls) + " Vulkan calls" + (", " + str(direct) + " direct Metal calls" if direct else ""), "prs": []}, units, calls, labels, "Vulkan calls"))
+        elif direct:
+            rows.append({"name": str(relative), "state": "direct", "detail": str(direct) + " direct Metal calls", "prs": []})
+    start = GRAPHICS_START["calls"]
     return {
-        "title": "Graphics",
-        "what": "Graphics driver code that calls Vulkan, against driver code that calls Metal directly.",
-        "command": "git grep -c 'PFN_vk[A-Z]' -- core/libs/prx/libSceAgcDriver ':!*tests*' ':!*/Metal*'   # Vulkan calls; direct: MTL* outside the Metal* layer files",
-        "note": str(vulkan_sites) + " Vulkan calls and " + str(direct_sites) + " direct Metal calls in the driver; the Vulkan-on-Metal layer has " + str(layer_lines) + " lines.",
-        "converted": direct_sites, "total": direct_sites + vulkan_sites, "unit": "call sites", "rows": rows,
-        **waiting_fields(waiting),
+        "title": "Graphics: Vulkan calls removed",
+        "means": "Of the Vulkan calls the graphics driver made when the direct Metal work began, the share that is gone. It reaches 100% only when no Vulkan call is left. It does not measure speed or how many games draw correctly.",
+        "command": "places in core/libs/prx/libSceAgcDriver (tests excluded, Metal files included) that look up a Vulkan function by name or call one; start: " + str(start) + " on " + GRAPHICS_START["commit"] + " (" + GRAPHICS_START["date"] + ")",
+        "note": str(left) + " Vulkan calls are left; there were " + str(start) + " at the start. " + str(native_form) + " of those already reach the in-tree Metal code without the Vulkan dispatch, but still in Vulkan's form, so they count as left. For information: " + str(metal) + " direct Metal calls outside the Metal files.",
+        "converted": max(0, start - left), "total": max(start, left) if paths else None, "unit": "Vulkan calls removed", "rows": rows,
+        "problem": None if paths else "the graphics driver's sources were not found", "uses_open_work": True,
+        **waiting_fields(removed, waiting),
     }
 
 
-def spirv_file(path):
-    parts = path.parts
-    return parts[:len(RECOMPILER.parts)] == RECOMPILER.parts and len(parts) > len(RECOMPILER.parts) + 1 \
-        and parts[len(RECOMPILER.parts)].endswith("Backend") and "spirv" in parts[len(RECOMPILER.parts)].lower()
+def spirv_operations(texts):
+    refusing = {name for text in texts for name in REFUSING_EMITTER.findall(text)}
+    return {name for text in texts for labels, emitter in SPIRV_CASES.findall(text) if emitter not in refusing for name in OPCODE.findall(labels)}
 
 
-def lines_of(path, text):
-    return text.count("\n")
+def msl_operations(texts):
+    return {name for text in texts for labels in MSL_CASES.findall(text) for name in OPCODE.findall(labels)}
 
 
-def shaders(root, prs, changes=None):
-    waiting = waiting_units(root, changes, spirv_file, lines_of)
-    rows = []
-    base = root / RECOMPILER
-    backends = sorted(p for p in base.iterdir() if p.is_dir() and p.name.endswith("Backend")) if base.is_dir() else []
-    converted = total = 0
-    for backend in backends:
-        lines = line_count(sources(root, backend.relative_to(root)))
-        direct = "spirv" not in backend.name.lower()
-        row = {"name": str(backend.relative_to(root)), "state": "direct" if direct else "original", "detail": str(lines) + " lines, " + ("to Metal's shading language" if direct else "to SPIR-V, then SPIRV-Cross to Metal's shading language"), "prs": []}
-        if not direct:
-            inside = [(units, labels) for path, (units, labels) in waiting.items() if path.parts[:len(backend.relative_to(root).parts)] == backend.relative_to(root).parts]
-            row = mark_waiting(row, sum(units for units, _ in inside), lines, [label for _, labels in inside for label in labels], "lines")
-        rows.append(row)
-        total += lines
-        converted += lines if direct else 0
+def shaders(root, changes=None):
+    spirv = spirv_operations([read(p) for p in sources(root, RECOMPILER / "SpirvBackend")])
+    msl = msl_operations([read(p) for p in sources(root, RECOMPILER / "MslBackend")])
+    pending = {}
+    for change in changes or []:
+        for path, (before, after) in change["files"].items():
+            if within(path, RECOMPILER / "MslBackend"):
+                for name in (msl_operations([after]) - msl_operations([before]) - msl) & spirv:
+                    pending.setdefault(name, []).append(change["label"])
+    rows = [{"name": name, "state": "direct" if name in msl else "waiting" if name in pending else "original",
+             "detail": "written in MSL" if name in msl else "written in MSL by an open pull request" if name in pending else "SPIR-V only", "prs": sorted(set(pending.get(name, [])))} for name in sorted(spirv)]
     return {
-        "title": "Shaders",
-        "what": "The shader recompiler's backends: the SPIR-V route against a direct route to Metal's shading language.",
-        "command": "find core/shader/recompiler -maxdepth 1 -type d -name '*Backend' | xargs -I{} sh -c 'find {} -type f | xargs cat | wc -l'",
-        "note": "In use today: " + ("the direct Metal route" if converted and converted == total else "the SPIR-V route") + ".",
-        "converted": converted, "total": total, "unit": "backend lines", "rows": rows,
-        **waiting_fields(waiting),
+        "title": "Shaders: operations with an MSL version",
+        "means": "Of the shader operations the SPIR-V route can write, the share the direct route to Metal's shading language (MSL) has a version of. It is not the share of game shaders: rare operations count as much as common ones, a version can still refuse some inputs, and one refusal sends the whole program through SPIR-V.",
+        "command": "operations (IrOpcode) handled in core/shader/recompiler/MslBackend, out of those SpirvBackend writes; operations SPIR-V only refuses are not counted",
+        "note": str(len(spirv & msl)) + " of " + str(len(spirv)) + " operations.",
+        "converted": len(spirv & msl), "total": len(spirv) or None, "unit": "operations", "rows": rows,
+        "problem": None if spirv else "the SPIR-V route's list of operations was not found", "uses_open_work": True,
+        "waiting": len(pending), "waiting_from": labels_text([label for labels in pending.values() for label in labels]),
     }
+
+
+def shader_default(root):
+    area = {
+        "title": "Shaders: what games use",
+        "means": "Which route each kind of game shader takes when nothing is set. Until this changes, the MSL route above is only for tests.",
+        "command": "the default of APS5_SHADER_BACKEND in VulkanDevice.cpp and the stages Recompiler.cpp gives to the MSL route",
+        "note": "", "converted": 0, "total": None, "unit": "shader kinds on MSL by default", "rows": [], "problem": None,
+    }
+    device, recompiler = root / AGC / "Execution/src/VulkanDevice.cpp", root / RECOMPILER / "Recompiler.cpp"
+    stages = MSL_STAGES.findall(read(recompiler)) if recompiler.is_file() else []
+    if not device.is_file() or not MSL_SWITCH.search(read(device)) or not stages:
+        return dict(area, problem="the code that chooses the route has changed, so this figure needs a new rule")
+    chosen = re.findall(r"ShaderStage::(\w+)", " ".join(stages))
+    area["rows"] = [{"name": name, "state": "original", "detail": "SPIR-V by default" + ("; MSL with APS5_SHADER_BACKEND=msl" if stage in chosen else ""), "prs": []} for name, stage in (("Compute", "Compute"), ("Vertex", "Vertex"), ("Pixel", "Fragment"))]
+    return dict(area, total=3, note="Compute, vertex and pixel shaders all go through SPIR-V by default.")
 
 
 def conditioned_lines(text):
@@ -434,43 +467,41 @@ def conditioned_lines(text):
     return counts
 
 
-def legacy_lines(path, text):
-    counts = conditioned_lines(text)
-    return counts["linux"] + counts["x86_64"]
-
-
 def platform_group(path):
     parts = path.parts
     return Path(*parts[:4]) if parts[:3] == ("core", "libs", "prx") else Path(*parts[:2])
 
 
-def platform(root, prs, changes=None):
-    waiting = waiting_units(root, changes, counted_file, legacy_lines)
-    rows = []
-    totals = dict.fromkeys(PLATFORMS, 0)
-    groups = {}
-    for path in sources(root, Path("core")):
-        counts = conditioned_lines(read(path))
-        parts = path.relative_to(root).parts
-        group = platform_group(path.relative_to(root))
-        for name, value in counts.items():
+def legacy_lines(path, text):
+    counts = conditioned_lines(text)
+    return counts["linux"] + counts["x86_64"]
+
+
+def platform(root, changes=None):
+    removed, waiting = waiting_units(root, changes, counted_file, legacy_lines)
+    totals, groups = dict.fromkeys(PLATFORMS, 0), {}
+    paths = sources(root, Path("core"))
+    for path in paths:
+        group = groups.setdefault(platform_group(path.relative_to(root)), dict.fromkeys(PLATFORMS, 0))
+        for name, value in conditioned_lines(read(path)).items():
             totals[name] += value
-            groups.setdefault(group, dict.fromkeys(PLATFORMS, 0))[name] += value
+            group[name] += value
+    rows = [{"name": "Windows code", "state": "original" if totals["windows"] else "removed", "detail": str(totals["windows"]) + " lines left; not part of the share", "prs": []}]
     for group, counts in sorted(groups.items()):
-        legacy = counts["linux"] + counts["x86_64"]
-        if legacy:
-            inside = [(units, labels) for path, (units, labels) in waiting.items() if platform_group(path) == group]
+        lines = counts["linux"] + counts["x86_64"]
+        if lines:
+            inside = [entry for path, entry in removed.items() if platform_group(path) == group]
             rows.append(mark_waiting({"name": str(group), "state": "original", "detail": str(counts["linux"]) + " Linux lines, " + str(counts["x86_64"]) + " x86-64 lines", "prs": []},
-                                     sum(units for units, _ in inside), legacy, [label for _, labels in inside for label in labels], "Linux and x86-64 lines"))
-    rows.insert(0, {"name": "Windows code", "state": "removed" if totals["windows"] == 0 else "original", "detail": str(totals["windows"]) + " lines under Windows conditions", "prs": []})
-    legacy = totals["linux"] + totals["x86_64"]
+                                     sum(units for units, _ in inside), lines, [label for _, labels in inside for label in labels], "Linux and x86-64 lines"))
+    left, start = totals["linux"] + totals["x86_64"], PLATFORM_START["linux"] + PLATFORM_START["x86_64"]
     return {
-        "title": "Platform",
-        "what": "Code kept only for Linux or x86-64, which goes when the fork is macOS on Apple silicon only.",
-        "command": "lines inside #if/#ifdef blocks naming __linux__ or __x86_64__ (and _WIN32, __aarch64__) under core/, tests excluded",
-        "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines remain; " + str(totals["arm64"]) + " lines are arm64-only.",
-        "converted": totals["arm64"], "total": totals["arm64"] + legacy, "unit": "platform lines", "rows": rows,
-        **waiting_fields(waiting),
+        "title": "Platform: Linux and x86-64 code removed",
+        "means": "Of the lines only Linux or x86-64 used when the fork began removing other platforms, the share that is gone. New arm64 code does not raise it.",
+        "command": "lines inside #if blocks naming __linux__ or __x86_64__ under core/, tests excluded; start: " + str(PLATFORM_START["linux"]) + " Linux and " + str(PLATFORM_START["x86_64"]) + " x86-64 lines on " + PLATFORM_START["commit"] + " (" + PLATFORM_START["date"] + ")",
+        "note": str(totals["linux"]) + " Linux lines and " + str(totals["x86_64"]) + " x86-64 lines are left. For information: " + str(totals["arm64"]) + " lines are for arm64 only.",
+        "converted": max(0, start - left), "total": max(start, left) if paths else None, "unit": "lines removed", "rows": rows,
+        "problem": None if paths else "the engine's sources were not found", "uses_open_work": True,
+        **waiting_fields(removed, waiting),
     }
 
 
@@ -484,6 +515,8 @@ code { font-size:12px; word-break:break-all; }
 .state { font-weight:600; white-space:nowrap; } .s-original { color:var(--original); } .s-direct { color:var(--direct); } .s-progress { color:var(--progress); } .s-waiting { color:var(--waiting); } .s-removed { color:var(--removed); text-decoration:line-through; }
 .bar { display:flex; height:18px; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:4px 0 2px; }
 .bar span { display:block; height:100%; } .b-direct { background:var(--direct); } .b-waiting { background:var(--waiting); } .b-original { background:repeating-linear-gradient(45deg, var(--original) 0 6px, transparent 6px 9px); }
+a { color:inherit; }
+.missing { border:1px dashed var(--line); padding:4px 8px; border-radius:4px; }
 table { border-collapse:collapse; width:100%; font-size:13px; } th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
 details { margin:6px 0 18px; }
 """
@@ -494,74 +527,104 @@ def state_cell(state):
     return '<span class="state s-' + state + '">' + symbol + " " + escape(label) + "</span>"
 
 
-def render(areas, prs_known, steps=None, waiting_known=None):
-    waiting_known = prs_known if waiting_known is None else waiting_known
+def percent(value):
+    if 0 < value < 0.001:
+        return "under 0.1%"
+    return "{:.1%}".format(min(value, 0.999) if value < 1 else 1)
+
+
+def share_lines(area):
+    title = "<strong>" + escape(area["title"]) + "</strong> "
+    if area.get("problem") or not area["total"]:
+        return ["<div><p class=\"missing\">" + title + "not available: " + escape(area.get("problem") or "nothing to count") + ".</p></div>"]
+    share = area["converted"] / area["total"]
+    waiting = min(area.get("waiting", 0), area["total"] - area["converted"])
+    waiting_share = waiting / area["total"]
+    text = title + percent(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " on main)</span>"
+    if waiting:
+        text += " " + state_cell("waiting") + " +" + percent(waiting_share) + ' <span class="muted">(' + str(waiting) + ", " + escape(area["waiting_from"]) + ")</span>"
+    label = area["title"] + " " + percent(share) + (", " + percent(waiting_share) + " waiting to merge" if waiting else "")
+    bar = "".join('<span class="b-' + state + '" style="width:' + "{:.2f}".format(width * 100) + '%"></span>' for state, width in (("direct", share), ("waiting", waiting_share), ("original", 1 - share - waiting_share)) if width > 0)
+    return ["<div>" + text, '<div class="bar" role="img" aria-label="' + escape(label) + '">' + bar + "</div></div>"]
+
+
+def open_work_text(changes, unread):
+    if changes is None:
+        return "The open pull requests could not be read, so nothing is shown as " + STATES["progress"][0].lower() + " or waiting to merge."
+    text = str(len(changes)) + " open pull requests were read. " + STATES["progress"][0] + ": one of them removes part of an item. " + STATES["waiting"][0] + ": one of them finishes it. Neither is counted in a percentage: those are main's alone."
+    return text + (" Could not be read, so missing here: " + labels_text(unread) + "." if unread else "")
+
+
+def render(areas, steps=None, changes=None, unread=()):
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
-           "<title>Fork progress: from the original engine to the direct engine</title><style>" + STYLE + "</style></head><body>",
+           "<title>Fork progress</title><style>" + STYLE + "</style></head><body>",
            "<h1>Fork progress</h1>",
-           "<p>This fork's goal is to translate PS5 games to the Mac as directly as possible, with the fewest layers in between. "
-           "Every figure on this page is counted from the source tree by <code>tools/fork_progress.py</code>; the rule behind each is shown with it.</p>",
+           "<p>This fork's goal is to translate PS5 games to the Mac as directly as possible, with the fewest layers in between: native arm64 code, Metal without Vulkan calls, and shaders written straight in Metal's language. "
+           "The engine is already native arm64, without Rosetta or MoltenVK. What is left are the Vulkan calls inside the graphics driver, the SPIR-V step for shaders, and the code only Linux or x86-64 used.</p>",
+           "<p>Each percentage is what is done out of what is done and left, for that goal alone. They measure different things, so there is no total. A figure that could not be read says so. Which games run: <a href=\"https://github.com/hedibravofox/AnyPS5-ARM-native/blob/main/docs/user/COMPATIBILITY.md\">compatibility list</a>.</p>",
            '<div class="legend">' + "".join(state_cell(s) for s in STATES) + "</div>",
-           '<p class="muted">' + escape(STATES["original"][0]) + ": the layered path of the original engine (x86-64 under Rosetta, Vulkan and MoltenVK, SPIR-V, Linux code). "
-           + escape(STATES["direct"][0]) + ": native arm64, Metal directly, shaders to Metal's shading language. "
-           + (escape(STATES["progress"][0]) + ": an open pull request on this fork carries the label arm64-port:<library>; graphics, shaders and platform have no in-progress state yet. " if prs_known else "In progress is not shown: this build had no list of open pull requests. ")
-           + (escape(STATES["waiting"][0]) + ": an open pull request on this fork, or the " + NATIVE_BRANCH + " branch, already makes the change, counted against the tree it starts from and only where main does not have it yet. It is never counted as " + escape(STATES["direct"][0].lower()) + ": every percentage below is main's alone. " if waiting_known else escape(STATES["waiting"][0]) + " is not shown: this build could not read the open pull requests and the " + NATIVE_BRANCH + " branch. ")
-           + escape(STATES["removed"][0]) + ": no longer in the tree.</p>",
-           ]
-    if steps:
-        out.append("<h2>Latest steps</h2><p class=\"muted\">The last " + str(len(steps)) + " pull requests merged into this fork's main.</p><ul>")
-        for pr in steps:
-            out.append("<li>" + escape(pr["mergedAt"][:10]) + " &nbsp; #" + str(pr["number"]) + " " + escape(pr["title"]) + "</li>")
+           '<p class="muted">' + escape(open_work_text(changes, unread)) + "</p>"]
+    out.append("<h2>Latest steps</h2>")
+    if steps is None:
+        out.append('<p class="missing">Not available: the merged pull requests could not be read.</p>')
+    else:
+        out.append("<p class=\"muted\">The last " + str(len(steps)) + " pull requests merged into this fork's main.</p><ul>")
+        out += ["<li>" + escape(pr["mergedAt"][:10]) + " &nbsp; #" + str(pr["number"]) + " " + escape(pr["title"]) + "</li>" for pr in steps]
         out.append("</ul>")
-    out.append("<h2>Converted share</h2>")
+    out.append("<h2>Figures</h2>")
     for area in areas:
-        if area["total"] is None:
-            out.append("<div><strong>" + escape(area["title"]) + "</strong> " + state_cell(area.get("state", "direct")) + ' <span class="muted">(' + escape(area["note"]) + ")</span></div>")
-            continue
-        share = area["converted"] / area["total"] if area["total"] else 0.0
-        waiting = min(area.get("waiting", 0), area["total"] - area["converted"]) if area["total"] else 0
-        waiting_share = waiting / area["total"] if area["total"] else 0.0
-        out.append("<div><strong>" + escape(area["title"]) + "</strong> " + "{:.1%}".format(share) + ' <span class="muted">(' + str(area["converted"]) + " of " + str(area["total"]) + " " + escape(area["unit"]) + " " + escape(STATES["direct"][0].lower()) + " on main)</span>"
-                   + (" " + state_cell("waiting") + " +" + "{:.1%}".format(waiting_share) + ' <span class="muted">(' + str(waiting) + " " + escape(area["unit"]) + ", " + escape(area.get("waiting_from", "")) + ")</span>" if waiting else ""))
-        out.append('<div class="bar" role="img" aria-label="' + escape(area["title"]) + " {:.1%} converted".format(share) + (", {:.1%} waiting to merge".format(waiting_share) if waiting else "") + '"><span class="b-direct" style="width:' + "{:.2f}".format(share * 100) + '%"></span>'
-                   + ('<span class="b-waiting" style="width:' + "{:.2f}".format(waiting_share * 100) + '%"></span>' if waiting else "")
-                   + '<span class="b-original" style="width:' + "{:.2f}".format(100 - share * 100 - waiting_share * 100) + '%"></span></div></div>')
+        out += share_lines(area)
     for area in areas:
-        out.append("<h2>" + escape(area["title"]) + "</h2><p>" + escape(area["what"]) + " " + escape(area["note"]) + "</p>")
+        out.append("<h2>" + escape(area["title"]) + "</h2><p>" + escape(area["means"]) + "</p>")
+        if area.get("problem"):
+            out.append('<p class="missing">Not available: ' + escape(area["problem"]) + ".</p>")
+        if area["note"]:
+            out.append("<p>" + escape(area["note"]) + "</p>")
+        if area.get("uses_open_work") and changes is None:
+            out.append('<p class="missing">What waits to merge is not available: the open pull requests could not be read.</p>')
         out.append('<p class="muted">Counted by: <code>' + escape(area["command"]) + "</code></p>")
+        if not area["rows"]:
+            continue
         counts = {s: sum(r["state"] == s for r in area["rows"]) for s in STATES}
         out.append("<p>" + " &nbsp; ".join(state_cell(s) + " " + str(counts[s]) for s in STATES if counts[s]) + "</p>")
         out.append("<details" + (" open" if len(area["rows"]) <= 40 else "") + "><summary>" + str(len(area["rows"])) + " rows</summary><table><tr><th>State</th><th>Item</th><th>Detail</th></tr>")
         for row in area["rows"]:
-            prs = labels_text(row["prs"])
-            out.append("<tr><td>" + state_cell(row["state"]) + "</td><td><code>" + escape(row["name"]) + "</code></td><td>" + escape(row["detail"]) + (" (" + prs + ")" if prs else "") + "</td></tr>")
+            out.append("<tr><td>" + state_cell(row["state"]) + "</td><td><code>" + escape(row["name"]) + "</code></td><td>" + escape(row["detail"]) + (" (" + labels_text(row["prs"]) + ")" if row["prs"] else "") + "</td></tr>")
         out.append("</table></details>")
     out.append('<p><a href="progress.html">Library and shader progress of the engine</a> (upstream\'s table).</p></body></html>')
     return "\n".join(out)
 
 
-def measure(root, prs, tests=None, fex=None, changes=None):
-    return [native(root, prs, changes), tools(root, tests), translator(fex), graphics(root, prs, changes), shaders(root, prs, changes), platform(root, prs, changes)]
+def measure(root, changes=None, tests=(None, "this build did not read the fork's CI runs"), translated=(None, "this build did not read the fork's CI runs")):
+    top = highest(root, changes)
+    return [native(root), native_tests(*tests, False), native_tests(*tests, True), *translator(*translated), graphics(root, top), shaders(root, top), shader_default(root), platform(root, top)]
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Count this fork's progress from the original engine to the direct engine.")
-    parser.add_argument("output", type=Path)
+    parser = argparse.ArgumentParser(description="Count this fork's progress toward native arm64 code, direct Metal and no code for other platforms.")
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="mark libraries labelled arm64-port:<library> as in progress, count what open pull requests and the " + NATIVE_BRANCH + " branch already do as waiting to merge, list the latest merged pull requests and read main's arm64 test count (uses gh and git)")
-    parser.add_argument("--remote", default="origin", help="git remote to fetch the open pull requests' heads and the " + NATIVE_BRANCH + " branch from")
+    parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="read the fork's open and merged pull requests and main's CI runs (uses gh and git)")
+    parser.add_argument("--remote", default="origin", help="git remote to fetch the open pull requests' heads from")
+    parser.add_argument("--count-tests", action="store_true", help="read `ctest -N` from standard input and print how many tests are registered and left out")
     args = parser.parse_args(argv)
-    heads = open_heads(args.open_prs_of)
-    prs = port_labels(heads)
-    changes = pending_changes(args.root, heads, args.remote)
+    if args.count_tests:
+        patterns = [re.compile(workflow_value(args.root, name)) for name in ("GPU_TESTS", "WINDOW_TESTS")]
+        print(counts_line(count_tests(sys.stdin.read(), known_failures(read(args.root / KNOWN_FAILURES)), *patterns)))
+        return 0
+    if args.output is None:
+        parser.error("an output directory is required")
+    changes, unread = pending_changes(args.root, open_heads(args.open_prs_of), args.remote)
     steps = latest_steps(args.open_prs_of)
-    areas = measure(args.root, prs, arm64_test_run(args.open_prs_of), fex_run(args.open_prs_of), changes)
+    areas = measure(args.root, changes, full_test_run(args.open_prs_of), translator_run(args.root, args.open_prs_of))
     args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "fork-progress.html").write_text(render(areas, prs is not None, steps, changes is not None), encoding="utf-8")
-    (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas, "latest_steps": steps or []}, indent=1, sort_keys=True), encoding="utf-8")
+    (args.output / "fork-progress.html").write_text(render(areas, steps, changes, unread), encoding="utf-8")
+    (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas, "latest_steps": steps, "open_pull_requests_read": changes is not None, "unread_pull_requests": unread}, indent=1, sort_keys=True), encoding="utf-8")
     for area in areas:
-        print(area["title"] + ": " + str(area["converted"]) + ("" if area["total"] is None else "/" + str(area["total"])) + " " + area["unit"] + " converted"
-              + (", " + str(area["waiting"]) + " waiting to merge" if area.get("waiting") else ""))
+        if area.get("problem") or not area["total"]:
+            print(area["title"] + ": not available: " + (area.get("problem") or "nothing to count"))
+        else:
+            print(area["title"] + ": " + str(area["converted"]) + "/" + str(area["total"]) + " (" + percent(area["converted"] / area["total"]) + ")" + (", " + str(area["waiting"]) + " waiting to merge" if area.get("waiting") else ""))
     return 0
 
 

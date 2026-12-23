@@ -5,6 +5,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
+#include "MslBackend/MslEmitter.hpp"
 
 #include <deque>
 #include <variant>
@@ -2336,6 +2337,7 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
         ++host.submissions;
     }
     host.submitted = std::move(written);
+    ShaderRecompiler::ReportShaderRoutes();
     if (HostOrder::Counted() && std::chrono::steady_clock::now() - host.reported >= std::chrono::seconds(5)) host.Report();
 }
 

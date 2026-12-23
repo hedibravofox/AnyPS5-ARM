@@ -18,6 +18,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include <algorithm>
 #include <array>
@@ -47,6 +48,21 @@
 namespace AgcDriver::Graphics {
 
 namespace {
+
+ShaderRecompiler::IrShaderStage RouteStage(ShaderRecompiler::ShaderStage stage) {
+    using Stage = ShaderRecompiler::ShaderStage;
+    using Route = ShaderRecompiler::IrShaderStage;
+    switch (stage) {
+    case Stage::Compute: return Route::Compute;
+    case Stage::Vertex: return Route::Vertex;
+    case Stage::Fragment: return Route::Pixel;
+    case Stage::Local: return Route::Local;
+    case Stage::Mesh: return Route::Mesh;
+    case Stage::TessellationControl: return Route::TessellationControl;
+    case Stage::TessellationEvaluation: return Route::TessellationEvaluation;
+    default: return Route::Unknown;
+    }
+}
 
 bool LogicOpFormat(VkFormat format) {
     switch (format) {
@@ -1061,6 +1077,10 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             const bool fragment = shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment;
             const auto patched = (barycentricPatches || state.rectList) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{};
             const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex);
+            if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
+                const char* pipelineRefusal = state.stages.tessellation ? "in a tessellated pipeline" : state.rectList ? "in a rect-list pipeline" : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
+                ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.spirv.ContentHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
+            }
             const auto words = written ? shader.msl.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
             _modules[i] = CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), "vkCreateShaderModule graphics");
             const auto stage = VulkanStage(shaders[i]);

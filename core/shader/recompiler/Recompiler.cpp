@@ -1002,32 +1002,21 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
         targetOptions.registrationModules = false;
         result.spirv = spirvEmitter.Emit(program, inputInfo, bindings, targetOptions, &emitted);
     }
-    if (request.target.mslModules && request.shader.stage == ShaderStage::Compute) {
-        try {
-            result.msl = PackMslModuleWords(EmitMsl(program, inputInfo, bindings, targetOptions));
-            NoteMslCoverage("compute shaders emitted as MSL");
-        } catch (const MslNotYet& error) {
-            NoteMslCoverage((std::string("not yet, ") + error.what()).c_str());
-        }
-    }
-    if (request.target.mslModules && request.shader.stage == ShaderStage::Vertex) {
-        try {
-            result.msl = PackMslModuleWords(EmitMsl(program, inputInfo, bindings, targetOptions));
-            NoteMslCoverage("vertex shaders written as MSL");
-        } catch (const MslNotYet& error) {
-            NoteMslCoverage((std::string("vertex not yet, ") + error.what()).c_str());
-        } catch (const std::exception& error) {
-            NoteMslCoverage((std::string("vertex emitter error, ") + error.what()).c_str());
-        }
-    }
-    if (request.target.mslModules && request.shader.stage == ShaderStage::Fragment) {
-        try {
-            result.msl = PackMslModuleWords(EmitMsl(program, inputInfo, bindings, targetOptions));
-            NoteMslCoverage("pixel shaders written as MSL");
-        } catch (const MslNotYet& error) {
-            NoteMslCoverage((std::string("pixel not yet, ") + error.what()).c_str());
-        } catch (const std::exception& error) {
-            NoteMslCoverage((std::string("pixel emitter error, ") + error.what()).c_str());
+    if (request.target.mslModules) {
+        const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : request.shader.stage == ShaderStage::Vertex ? "vertex" : request.shader.stage == ShaderStage::Fragment ? "pixel" : nullptr;
+        if (kind == nullptr) {
+            result.mslRefusal = "stage not written as MSL";
+        } else {
+            try {
+                result.msl = PackMslModuleWords(EmitMsl(program, inputInfo, bindings, targetOptions));
+                NoteMslCoverage((std::string(kind) + " shaders written as MSL").c_str());
+            } catch (const MslNotYet& error) {
+                result.mslRefusal = error.what();
+                NoteMslCoverage((std::string(kind) + " not yet, " + error.what()).c_str());
+            } catch (const std::exception& error) {
+                result.mslRefusal = std::string("emitter error, ") + error.what();
+                NoteMslCoverage((std::string(kind) + " emitter error, " + error.what()).c_str());
+            }
         }
     }
     if (!emitted.keptPastUnreachable.empty()) std::fprintf(stderr, "[spanned-wave] 0x%llx keeps spanned waves past an OpUnreachable (APS5_SPANNED_UNREACHABLE_STAYS%s); counting it as an exit would refuse: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), targetOptions.spannedUnreachableVerify ? ", verified as specialization-switch defaults" : "", emitted.keptPastUnreachable.c_str());
@@ -1817,6 +1806,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         result.spirv = artifact.spirv;
         result.msl = artifact.msl;
     }
+    result.mslRefusal = artifact.mslRefusal;
     const auto resolved = ResourceMaterializer::ResolveImageTablesShared(variant.info.info, snapshot, artifact.variantId);
     const auto& tables = *resolved;
     BindingAllocationResult bindings;

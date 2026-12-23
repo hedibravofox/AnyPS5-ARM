@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalMslModule.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
+#include "MslBackend/MslEmitter.hpp"
 
 #include <unordered_map>
 #include <spirv/unified1/spirv.hpp>
@@ -241,7 +242,7 @@ struct StageUse {
     bool stores = false;
 };
 
-StageUse UseOf(const std::vector<std::uint32_t>& words) {
+StageUse UseOf(std::span<const std::uint32_t> words) {
     StageUse use;
     std::unordered_map<std::uint32_t, std::uint32_t> pointerClass;
     std::unordered_map<std::uint32_t, std::uint32_t> typeOf;
@@ -491,7 +492,7 @@ std::unique_ptr<Pipeline> GraphicsPipeline(Device& device, const VkGraphicsPipel
     pipeline->drawStores = false;
     pipeline->tessellationStores = false;
     for (std::uint32_t i = 0; i < info.stageCount; ++i) {
-        if (!UseOf(As<ShaderModule>(info.pStages[i].module)->words).stores) continue;
+        if (!StageStoresMemory(As<ShaderModule>(info.pStages[i].module)->words)) continue;
         pipeline->drawStores = true;
         if (tessellated && info.pStages[i].stage != VK_SHADER_STAGE_FRAGMENT_BIT) pipeline->tessellationStores = true;
     }
@@ -578,6 +579,14 @@ VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice device, VkPipelineCache, st
     return VK_SUCCESS;
 }
 
+}
+
+bool StageStoresMemory(std::span<const std::uint32_t> words) {
+    return IsMslModule(words) ? ShaderRecompiler::MslModuleStoresMemory(words) : UseOf(words).stores;
+}
+
+bool DrawsHoistPast(VkPipeline pipeline) {
+    return !As<Pipeline>(pipeline)->drawStores;
 }
 
 void RegisterGraphicsFunctions(const Register& use) {

@@ -275,13 +275,16 @@ function(add_shader_recompiler target runtimeTarget)
             LayoutBarycentricEmulation
             MslBufferFormatBytes
             MslModuleAppends
+            MslModuleStoresMemory
             MslSpecializationDefine
             MeshBarycentricLayoutOf
             NanSpeculation
             NanSpeculationFallbacks
             NanSpeculationRetryScope
             NoteNanSpeculationFallback
+            NoteShaderRoute
             PackMslModuleWords
+            ReportShaderRoutes
             UnpackMslModuleWords
             RestoreNanSpeculation
             InjectNanSpeculationFailures

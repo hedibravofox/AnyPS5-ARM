@@ -92,6 +92,7 @@ bool referencesNoValue(std::uint32_t opcode) {
     case spv::OpSpecConstant:
     case spv::OpSpecConstantComposite:
     case spv::OpSpecConstantOp:
+    case spv::OpSwitch:
         return true;
     default:
         return definesNoPointerValue(opcode) || (opcode >= spv::OpTypeVoid && opcode <= spv::OpTypeForwardPointer);

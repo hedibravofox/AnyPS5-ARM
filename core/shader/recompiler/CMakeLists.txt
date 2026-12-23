@@ -136,6 +136,7 @@ function(add_shader_recompiler target runtimeTarget)
 
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslEmitter.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslImageAtomics.cpp
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/MslBackend/src/MslWordAtomics.cpp
 
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvModule.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SpirvBackend/src/SpirvAnalysis.cpp

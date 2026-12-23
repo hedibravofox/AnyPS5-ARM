@@ -1,5 +1,6 @@
 #include "MslBackend/MslEmitter.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
+#include "MslBackend/MslWordAtomics.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
 #include "IntermediateRepresentation/IrOpcode.hpp"
 #include "IntermediateRepresentation/IrValue.hpp"
@@ -1395,6 +1396,7 @@ public:
         if (!imageKinds.empty() || formatsBuffers) result.source += ImagePrelude();
         if (storesImages) result.source += StorePrelude();
         if (atomicImages) result.source += MslImageAtomicPrelude();
+        if (wordAtomics) result.source += MslWordAtomicPrelude();
         if (tables) result.source += TablePrelude();
         if (interpolates) result.source += InterpolatePrelude;
         if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
@@ -1481,6 +1483,7 @@ private:
     std::map<std::uint32_t, std::string> imageKinds;
     bool storesImages = false;
     bool atomicImages = false;
+    bool wordAtomics = false;
     std::set<std::pair<std::uint32_t, std::uint32_t>> refused;
     std::uint32_t ldsDwords = 0;
     bool usesWindow = false;
@@ -5127,6 +5130,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     static bool BufferAtomicOpcode(IrOpcode opcode) {
         switch (opcode) {
+        case IrOpcode::BufferAtomicInc32:
+        case IrOpcode::BufferAtomicDec32:
+        case IrOpcode::BufferAtomicUSubSat32:
+        case IrOpcode::BufferAtomicFCmpSwap32:
         case IrOpcode::BufferAtomicCmpSwap32:
         case IrOpcode::BufferAtomicSwap64:
         case IrOpcode::BufferAtomicCmpSwap64:
@@ -5254,7 +5261,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     bool WritesGuestMemory(IrOpcode opcode) const {
-        if (IsMslImageAtomic32(opcode)) return true;
+        if (IsMslImageAtomic32(opcode) || IsMslWordAtomic(opcode)) return true;
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
         case IrOpcode::BufferAtomicCmpSwap32:
@@ -5892,7 +5899,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
+    MslWordAtomicOperands AddressWordOperands(const IrValue& instruction, const std::string& target, const std::string& value) {
+        wordAtomics = true;
+        return {target, value, IsMslWordCompareSwap(instruction.Opcode()) ? Arg(instruction, 4) : std::string(), Memory(instruction).flushDenormals};
+    }
+
     std::string PrivateAtomicNext(const IrValue& instruction, const std::string& old, const std::string& value) {
+        if (IsMslWordAtomic(instruction.Opcode())) return MslWordAtomicNext(instruction.Opcode(), AddressWordOperands(instruction, old, value));
         const auto signedPick = [&](const char* function) { return "as_type<uint>(" + std::string(function) + "(as_type<int>(" + old + "), as_type<int>(" + value + ")))"; };
         switch (instruction.Opcode()) {
         case IrOpcode::AddressAtomicSwap32: return value;
@@ -5923,6 +5936,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto name = Name(instruction);
         const auto value = Arg(instruction, 3);
         const auto atomicOn = [&](const std::string& pointer, const std::string& signedPointer, const std::string& cas) {
+            if (IsMslWordAtomic(instruction.Opcode())) return MslWordAtomic(instruction.Opcode(), AddressWordOperands(instruction, pointer, value));
             switch (instruction.Opcode()) {
             case IrOpcode::AddressAtomicSwap32: return "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
             case IrOpcode::AddressAtomicCmpSwap32: return cas + "(" + pointer + ", " + Arg(instruction, 4) + ", " + value + ")";
@@ -5985,6 +5999,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     std::string BufferAtomicOperation(const IrValue& instruction, const MemoryInfo& memory, const std::string& pointer, const std::string& signedPointer, const std::string& words) {
         const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
+        if (IsMslWordAtomic(instruction.Opcode())) {
+            wordAtomics = true;
+            const bool compare = IsMslWordCompareSwap(instruction.Opcode());
+            return MslWordAtomic(instruction.Opcode(), {pointer, compare ? Arg(instruction, instruction.ArgumentCount() - 3u) : value, compare ? value : std::string(), memory.flushDenormals});
+        }
         switch (instruction.Opcode()) {
         case IrOpcode::BufferAtomicSwap32: return "atomic_exchange_explicit(" + pointer + ", " + value + ", memory_order_relaxed)";
         case IrOpcode::BufferAtomicCmpSwap32: return "aps5_cas(" + pointer + ", " + value + ", " + Arg(instruction, instruction.ArgumentCount() - 3u) + ")";
@@ -6504,7 +6523,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::AddressAtomicOr32:
         case IrOpcode::AddressAtomicXor32:
         case IrOpcode::AddressAtomicInc32:
-        case IrOpcode::AddressAtomicDec32: return AddressAtomic(instruction);
+        case IrOpcode::AddressAtomicDec32:
+        case IrOpcode::AddressAtomicUSubSat32:
+        case IrOpcode::AddressAtomicFMin32:
+        case IrOpcode::AddressAtomicFMax32:
+        case IrOpcode::AddressAtomicFCmpSwap32: return AddressAtomic(instruction);
         case IrOpcode::LoadBufferU8:
         case IrOpcode::LoadBufferU16:
         case IrOpcode::LoadBufferU32: return BufferLoad(instruction, 1u);
@@ -6526,6 +6549,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicXor32:
         case IrOpcode::BufferAtomicFMin32:
         case IrOpcode::BufferAtomicFMax32:
+        case IrOpcode::BufferAtomicInc32:
+        case IrOpcode::BufferAtomicDec32:
+        case IrOpcode::BufferAtomicUSubSat32:
+        case IrOpcode::BufferAtomicFCmpSwap32:
         case IrOpcode::BufferAtomicCmpSwap32: return BufferAtomic(instruction);
         case IrOpcode::BufferAtomicSwap64:
         case IrOpcode::BufferAtomicCmpSwap64:

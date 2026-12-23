@@ -40,6 +40,7 @@
 #include <set>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -1514,6 +1515,7 @@ private:
     std::string body;
     std::vector<std::string> declarations;
     std::set<std::string> declared;
+    mutable std::unordered_map<const IrValue*, std::uint32_t> valueNumbers;
     std::uint32_t halves = 1;
     bool dma = false;
     bool masksWrites = false;
@@ -1713,8 +1715,12 @@ private:
         return halves == 1u || (uniformValues.contains(&value) && value.Type() != IrType::Void && !IrOpcodeHasSideEffects(value.Opcode()));
     }
 
+    std::uint32_t Number(const IrValue& value) const {
+        return valueNumbers.try_emplace(&value, static_cast<std::uint32_t>(valueNumbers.size())).first->second;
+    }
+
     std::string HalfName(const IrValue& value, std::uint32_t which) const {
-        const auto base = "v" + Decimal(value.Id());
+        const auto base = "v" + Decimal(Number(value));
         return Shared(value) ? base : base + "_h" + Decimal(which);
     }
 
@@ -3731,7 +3737,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto encoded = std::min(info.coordinateComponents, addressed.coordinateComponents);
         if (memory.imageAddressComponents < encoded) throw std::runtime_error("MSL emitter: an image address has too few coordinate components");
         const auto coordinate = [&](std::uint32_t index) { return index < encoded ? component(index) : std::string("0u"); };
-        const auto name = "s" + Decimal(instruction.Id()) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
         Line("if (" + condition + ") {");
         ++indent;
         const bool uintImage = image.numericClass == IrTextureNumericClass::Uint;
@@ -4772,7 +4778,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         static_cast<void>(LdsAddress(instruction));
         const auto apply = [&](std::uint32_t which, const std::string& result) {
             const auto address = halves == 2u ? HalfArg(instruction, 0, which) : Arg(instruction, 0);
-            const auto index = "v" + Decimal(instruction.Id()) + "_f" + Decimal(which);
+            const auto index = "v" + Decimal(Number(instruction)) + "_f" + Decimal(which);
             Line("const uint " + index + " = " + (memory.offset == 0u ? address : "(" + address + " + " + Hex(memory.offset) + ")") + " >> 2u;");
             Line("if (" + index + " < " + Hex(ldsDwords) + ") {");
             SharedUpdateCall(instruction, index, which, result);
@@ -4791,7 +4797,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (halves == 1u && program.WaveSize() > target.subgroupSize) throw MslNotYet("lane-ordered LDS atomic on a wave wider than the host subgroup");
         if (half != 0u) return;
         usesLane = true;
-        const auto p = "v" + Decimal(instruction.Id()) + "_o";
+        const auto p = "v" + Decimal(Number(instruction)) + "_o";
         for (std::uint32_t which = 0; which < halves; ++which) {
             const auto result = HalfName(instruction, which);
             if (declared.insert(result).second) declarations.push_back("uint " + result + ";");
@@ -4899,7 +4905,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityGroupNonUniformArithmetic)) == target.supportedCapabilities.end()) throw MslNotYet("lane-ordered LDS atomic without subgroup arithmetic");
         if (half != 0u) return;
         usesLane = true;
-        const auto base = "v" + Decimal(instruction.Id());
+        const auto base = "v" + Decimal(Number(instruction));
         const auto p = base + "_o";
         const auto identity = Hex(reduction->identity);
         const auto memoryOffset = memory.offset;
@@ -4966,7 +4972,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     void LdsStore(const IrValue& instruction, std::uint32_t components) {
         const auto address = LdsAddress(instruction);
         const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
-        const auto name = "s" + Decimal(instruction.Id()) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
         const auto limit = Hex(ldsDwords);
         Line("if (" + active + ") {");
         ++indent;
@@ -5068,7 +5074,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     void LdsSubwordStore(const IrValue& instruction, std::uint32_t bits) {
         const auto address = LdsAddress(instruction);
         const auto active = Arg(instruction, 2);
-        const auto name = "s" + Decimal(instruction.Id()) + (halves == 2u ? "_h" + Decimal(half) : std::string());
+        const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
         const auto field = Hex(bits == 8u ? 0xffu : 0xffffu);
         Line("if (" + active + ") {");
         ++indent;
@@ -6983,7 +6989,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (exp.index >= ColorTargets) throw std::runtime_error("MSL emitter: a color export target exceeds the mapping table");
         const auto mode = TargetOutputMode(exp.index);
         const bool uintOutput = mode == 7u;
-        const auto name = "v" + Decimal(instruction.Id()) + "_c";
+        const auto name = "v" + Decimal(Number(instruction)) + "_c";
         const std::string vector = uintOutput ? "uint4" : "float4";
         Line("if (" + exec + ") {");
         ++indent;
@@ -7164,7 +7170,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto& exp = exports[index];
         if (exp.kind == ExportTargetKind::Null || exp.en == 0u) return;
         const auto data = Arg(instruction, 0);
-        const auto name = "v" + Decimal(instruction.Id()) + "_e";
+        const auto name = "v" + Decimal(Number(instruction)) + "_e";
         Line("if (" + Arg(instruction, 1) + ") {");
         ++indent;
         if (exp.kind == ExportTargetKind::Position && exp.index != 0u) {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +29,12 @@ constexpr std::uint32_t Width = 64;
 constexpr std::uint32_t Height = 4;
 constexpr std::uint32_t BlendAddOneOne = 0x61010101u;
 constexpr std::uint32_t FirstVertex = 3;
+constexpr std::uint32_t RasterMode = 0x240;
+constexpr std::uint32_t ProvokingVertexLast = 1u << 19u;
+constexpr std::uint32_t FlatShade = 0x400;
+constexpr std::uint8_t FlatOfFirstVertex = 0x40;
+constexpr std::uint8_t FlatOfLastVertex = 0xbf;
+constexpr std::uint32_t ExpandedDraws = 8;
 constexpr float FirstShift = -0.625f;
 constexpr float SecondShift = 0.375f;
 constexpr std::uint32_t FirstShiftLeft = 8;
@@ -66,12 +73,25 @@ alignas(256) constexpr std::array<std::uint32_t, 24> ShiftedVertexCode{
     0x060400f3u, 0x10040500u, 0x060404f3u, 0x7e060280u, 0x7e0802f2u, 0x7e0a02ffu, 0x44800000u, 0xf80000d1u,
     0x00000005u, 0xf80008cfu, 0x04030201u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
 };
+alignas(256) constexpr std::array<std::uint32_t, 36> ParameterVertexCode{
+    0x7e000b05u, 0x060200f3u, 0x10020101u, 0x060202f3u, 0x1e0400f2u, 0x100404f5u, 0x060404f2u, 0x7e060280u,
+    0x7e0802f2u, 0x7e0a02ffu, 0x44800000u, 0x100c02ffu, 0x3e800000u, 0x100e04ffu, 0x3e000000u, 0x060c0f06u,
+    0x060c0cf0u, 0x101000ffu, 0x3e800000u, 0x061010ffu, 0x3e800000u, 0xf80000d1u, 0x00000005u, 0xf80008cfu,
+    0x04030201u, 0xf800020fu, 0x04030306u, 0xf800021fu, 0x04030308u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
+    0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
+};
+alignas(256) constexpr std::array<std::uint32_t, 16> ParameterPixelCode{
+    0xbefc0301u, 0xc8080000u, 0xc8090001u, 0xc80e0402u, 0x7e080280u, 0x7e0a02f2u, 0xf800180fu, 0x05040302u,
+    0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
+};
 alignas(256) constexpr std::array<std::uint32_t, 8> PixelCode{0x7e000200u, 0x7e020280u, 0xf800180fu, 0x00010100u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u};
 alignas(256) Target ZeroAreaMemory{};
 alignas(256) Target DiagonalMemory{};
 alignas(256) Target FirstVertexMemory{};
 alignas(256) Target InvalidMemory{};
 alignas(256) Target UserDataMemory{};
+alignas(256) Target FirstProvokingMemory{};
+alignas(256) Target LastProvokingMemory{};
 
 struct Header {
     Shader shader{};
@@ -84,7 +104,9 @@ alignas(8) Header PointVertexHeader{};
 alignas(8) Header LineVertexHeader{};
 alignas(8) Header SlantedVertexHeader{};
 alignas(8) Header ShiftedVertexHeader{};
+alignas(8) Header ParameterVertexHeader{};
 alignas(8) Header PixelHeader{};
+alignas(8) Header ParameterPixelHeader{};
 
 void Registered(Header& header, const std::uint32_t* code, std::size_t bytes, std::uint8_t type) {
     header.shader.file_header = 0x34333231u;
@@ -116,6 +138,12 @@ void VertexProgram(std::vector<std::uint32_t>& commands, const std::uint32_t* co
     Sh(commands, 0xc9, static_cast<std::uint32_t>(address >> 40u));
 }
 
+void PixelProgram(std::vector<std::uint32_t>& commands, const std::uint32_t* code) {
+    const auto address = reinterpret_cast<std::uintptr_t>(code);
+    Sh(commands, 0x008, static_cast<std::uint32_t>(address >> 8u));
+    Sh(commands, 0x009, static_cast<std::uint32_t>(address >> 40u));
+}
+
 void ColorTarget(std::vector<std::uint32_t>& commands, Target& memory) {
     const auto color = reinterpret_cast<std::uintptr_t>(memory.data());
     Context(commands, 0x318, static_cast<std::uint32_t>(color >> 8u));
@@ -140,14 +168,13 @@ void DrawAuto(std::vector<std::uint32_t>& commands, std::uint32_t vertices) {
 }
 
 std::vector<std::uint32_t> Setup() {
-    const auto pixel = reinterpret_cast<std::uintptr_t>(PixelCode.data());
     const std::vector<std::pair<std::uint32_t, std::uint32_t>> context{
         {0x2d5, 0x2000},
         {0x1b6, 0}, {0x207, 0x01200000}, {0x200, 0}, {0x203, 0x800},
         {0x2dc, 0xaa00}, {0x2f8, 0}, {0x292, 2}, {0x293, 0},
         {0x80, 0}, {0x8d, 0}, {0x83, 0xffff}, {0x8c, 0xa},
         {0x2f9, 0x2d}, {0x313, 0x6000}, {0x30e, 0xffffffff}, {0x30f, 0xffffffff},
-        {0x206, 0x43f}, {0x204, 0x80000}, {0x205, 0x240},
+        {0x206, 0x43f}, {0x204, 0x80000}, {0x205, RasterMode},
         {0x8e, 0xf}, {0x8f, 0xf}, {0x202, 0xcc0010},
         {0x1c4, 0}, {0x1c5, 9}, {0x1c3, 4}, {0x31c, 0x28028},
         {0x31b, 0}, {0x31d, 0}, {0x3b0, (63u << 14u) | 3u},
@@ -168,12 +195,31 @@ std::vector<std::uint32_t> Setup() {
     for (const auto& [offset, value] : context) Context(commands, offset, value);
     VertexProgram(commands, CornerVertexCode.data());
     Sh(commands, 0x8b, 1u << 1u);
-    Sh(commands, 0x008, static_cast<std::uint32_t>(pixel >> 8u));
-    Sh(commands, 0x009, static_cast<std::uint32_t>(pixel >> 40u));
+    PixelProgram(commands, PixelCode.data());
     Sh(commands, 0x00b, 1u << 1u);
     Red(commands, 1.0f);
     Append(commands, 0x2f, {1});
     return commands;
+}
+
+void ParameterDraws(std::vector<std::uint32_t>& commands) {
+    VertexProgram(commands, ParameterVertexCode.data());
+    PixelProgram(commands, ParameterPixelCode.data());
+    Context(commands, 0x1b6, 2);
+    Context(commands, 0x1b3, 2);
+    Context(commands, 0x1b4, 2);
+    Context(commands, 0x191, 0);
+    Context(commands, 0x192, 1u | FlatShade);
+    ColorTarget(commands, FirstProvokingMemory);
+    DrawAuto(commands, 3);
+    Context(commands, 0x205, RasterMode | ProvokingVertexLast);
+    ColorTarget(commands, LastProvokingMemory);
+    DrawAuto(commands, 3);
+    Context(commands, 0x205, RasterMode);
+    Context(commands, 0x1b6, 0);
+    Context(commands, 0x1b3, 0);
+    Context(commands, 0x1b4, 0);
+    PixelProgram(commands, PixelCode.data());
 }
 
 std::vector<std::uint32_t> EdgeDraws() {
@@ -204,6 +250,7 @@ std::vector<std::uint32_t> EdgeDraws() {
     VertexUserData(commands, SecondShift);
     DrawAuto(commands, 3);
     VertexUserData(commands, 0.0f);
+    ParameterDraws(commands);
     return commands;
 }
 
@@ -222,7 +269,9 @@ void RegisterPrograms() {
     Registered(LineVertexHeader, LineVertexCode.data(), sizeof(LineVertexCode), 2);
     Registered(SlantedVertexHeader, SlantedVertexCode.data(), sizeof(SlantedVertexCode), 2);
     Registered(ShiftedVertexHeader, ShiftedVertexCode.data(), sizeof(ShiftedVertexCode), 2);
+    Registered(ParameterVertexHeader, ParameterVertexCode.data(), sizeof(ParameterVertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
+    Registered(ParameterPixelHeader, ParameterPixelCode.data(), sizeof(ParameterPixelCode), 1);
 }
 
 void Submit(std::vector<std::uint32_t>& commands) {
@@ -358,6 +407,28 @@ void UserDataMovesEachDraw() {
     Require(wrong.empty(), "vertex user data: two rect-list draws with the same vertex and pixel programs and target, whose vertex program adds SPI_SHADER_USER_DATA_GS_0 (SH 0x8c, s8) to x, with " + std::to_string(FirstShift) + " and then " + std::to_string(SecondShift) + ", must cover columns " + ShiftColumns(FirstShiftLeft) + " and " + ShiftColumns(SecondShiftLeft) + " of every row and nothing else; " + verdict + "covered columns: " + (columns.empty() ? std::string("none") : columns) + "; " + wrong);
 }
 
+void ParametersReachEveryCorner(const Target& memory, std::uint8_t flat, const std::string& provoking) {
+    const auto smooth = [](std::uint32_t x, std::uint32_t y) {
+        const auto across = (static_cast<float>(x) + 0.5f) / static_cast<float>(Width);
+        const auto up = 1.0f - (static_cast<float>(y) + 0.5f) / static_cast<float>(Height);
+        return (0.125f + 0.5f * across + 0.25f * up) * 255.0f;
+    };
+    std::string listed;
+    std::size_t count = 0;
+    for (std::uint32_t y = 0; y < Height; ++y) {
+        for (std::uint32_t x = 0; x < Width; ++x) {
+            const auto actual = At(memory, x, y);
+            const auto wanted = smooth(x, y);
+            const bool smoothRight = std::abs(static_cast<float>(actual[0]) - wanted) <= 1.0f;
+            if (smoothRight && actual[1] == flat && actual[2] == 0x00 && actual[3] == 0xff) continue;
+            if (++count > 16) continue;
+            if (!listed.empty()) listed += "; ";
+            listed += Name(x, y) + " is " + Hex(actual) + ", expected red " + std::to_string(wanted) + " within 1, green " + std::to_string(flat);
+        }
+    }
+    Require(count == 0, "parameters, " + provoking + " provoking vertex: a rect list with its right angle at vertex 1, smooth values 0.375, 0.125 and 0.625 (0.875 at the fourth corner) in red and flat values 0.25, 0.5 and 0.75 in green has " + std::to_string(count) + " wrong pixel(s): " + listed + (count > 16 ? "; ..." : ""));
+}
+
 int Edges() {
     bool mslModules = false;
     {
@@ -370,6 +441,8 @@ int Edges() {
     DiagonalMemory.fill(std::byte{0});
     FirstVertexMemory.fill(Kept);
     UserDataMemory.fill(Kept);
+    FirstProvokingMemory.fill(Kept);
+    LastProvokingMemory.fill(Kept);
     RegisterPrograms();
     auto commands = EdgeDraws();
     Submit(commands);
@@ -381,9 +454,12 @@ int Edges() {
     std::puts("first vertex: the rect-list draw with GE_INDX_OFFSET 3 covered exactly the rectangle of vertices 3..5");
     UserDataMovesEachDraw();
     std::puts("vertex user data: two rect-list draws that differ only in vertex user data covered columns 8..15 and 40..47");
+    ParametersReachEveryCorner(FirstProvokingMemory, FlatOfFirstVertex, "first");
+    ParametersReachEveryCorner(LastProvokingMemory, FlatOfLastVertex, "last");
+    std::puts("parameters: smooth values reached the fourth corner, and flat values came from the first or the last vertex as asked");
     const auto expanded = AgcDriver::Graphics::ExpandedRectListDraws() - expandedBefore;
-    Require(!mslModules || expanded == 6u, "on a device that asks for MSL modules, " + std::to_string(expanded) + " of the 6 rect-list draws were drawn as two triangles per rectangle by the MSL vertex function, expected all 6");
-    std::printf("route: %llu of 6 rect-list draws drawn by the MSL vertex function\n", static_cast<unsigned long long>(expanded));
+    Require(!mslModules || expanded == ExpandedDraws, "on a device that asks for MSL modules, " + std::to_string(expanded) + " of the " + std::to_string(ExpandedDraws) + " rect-list draws were drawn as two triangles per rectangle by the MSL vertex function, expected all of them");
+    std::printf("route: %llu of %u rect-list draws drawn by the MSL vertex function\n", static_cast<unsigned long long>(expanded), ExpandedDraws);
     AgcDriverShutdown_nid_postfix();
     return 0;
 }

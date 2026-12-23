@@ -266,7 +266,6 @@ private:
             context.Function<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(context.device);
             ClearCachedTextures(context.device);
             ClearDepthSurfaces(context.device);
-            ClearSampleOrders(context.device);
             ClearDepthRasterPipelines(context.device);
             context.bufferPool.reset();
             if (context.pool) context.Function<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(context.device, context.pool, nullptr);
@@ -4137,48 +4136,16 @@ void CheckUnevenPlaneWithoutHtile(Context context, std::uint32_t samples) {
     store(uniform);
     requireSamples(uniform, "a uniform D32 plane without stencil or HTILE");
     clear();
-    constexpr std::size_t definedOutside = 2u;
     constexpr std::array<std::uint32_t, 11> outsideWords{0x40000000u, 0xbf000000u, 0x80000000u, 0x00000001u, 0x007fffffu, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7f800001u, 0x7fff7fffu, 0xffffffffu};
     auto outside = linear;
     const auto firstOutside = count / 2u;
     for (std::size_t index = 0u; index < outsideWords.size(); ++index) outside[firstOutside + index] = std::bit_cast<float>(outsideWords[index]);
     store(outside);
-    const bool detiles = context.storageImageMultisample && context.storageImageWriteWithoutFormat;
-    const bool copies = detiles && context.depthRangeUnrestricted && DirectDepthCopy(context, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_FORMAT_R32_SFLOAT);
-    const bool draws = detiles && context.sampleRateShading;
-    std::string outsideResult = "refused";
-    if (!copies) {
-        TargetRefuses([&] { lookup(); }, "holds a sample other than +0 or a normal depth");
-    } else {
-        const std::string what = "a D32 plane with samples outside (0, 1]";
-        const auto read = fetched(what);
-        std::string changed;
-        for (std::size_t index = 0u; index < count; ++index) {
-            const bool reported = index >= firstOutside + definedOutside && index < firstOutside + outsideWords.size();
-            if (!reported) {
-                requireSample(read[index], outside[index], index, what);
-                continue;
-            }
-            const auto word = std::bit_cast<std::uint32_t>(outside[index]);
-            if (read[index][0] == word) continue;
-            char text[32];
-            std::snprintf(text, sizeof(text), " 0x%08x->0x%08x", word, read[index][0]);
-            changed += text;
-        }
-        outsideResult = changed.empty() ? std::string("copied bit for bit") : "copied (words the copy and the sampled read changed:" + changed + ")";
-    }
+    TargetRefuses([&] { lookup(); }, "holds a sample other than +0 or a normal depth");
     clear();
     store(linear);
-    if (!draws && !copies) {
-        TargetRefuses([&] { lookup(); }, "requires multisampled storage image writes without format");
-        std::printf("Native D32 without stencil or HTILE, samples=%u: uniform plane cleared, plane outside [0, 1] %s, uneven plane refused without the import features\n", samples, outsideResult.c_str());
-        return;
-    }
-    requireSamples(linear, "an uneven D32 plane without stencil or HTILE");
-    memory.Data()[0] = std::byte{0x3f};
-    TargetRefuses([&] { lookup(); }, "guest writes");
-    clear();
-    std::printf("Native D32 without stencil or HTILE, samples=%u: uniform plane cleared, plane outside [0, 1] %s, uneven plane imported sample by sample, later guest writes refused\n", samples, outsideResult.c_str());
+    TargetRefuses([&] { lookup(); }, "requires multisampled storage image writes without format");
+    std::printf("Native D32 without stencil or HTILE, samples=%u: uniform plane cleared, a plane outside [0, 1] and an uneven plane refused\n", samples);
 }
 
 enum class UniformPublication { Read, Pages, SameValue, StencilRace, PlaneStore };
@@ -4268,7 +4235,7 @@ void CheckUniformPlanePublication(Context context, std::uint32_t samples, Unifor
     std::printf("Native D32S8 without HTILE publication samples=%u mode=%u checked\n", samples, static_cast<std::uint32_t>(mode));
 }
 
-enum class BarePublication { Uniform, Uneven, Pages };
+enum class BarePublication { Uniform, Pages };
 
 void CheckBarePlanePublication(Context context, std::uint32_t samples, BarePublication mode) {
     constexpr VkExtent2D extent{129u, 3u};
@@ -4279,15 +4246,8 @@ void CheckBarePlanePublication(Context context, std::uint32_t samples, BarePubli
     target.pipeBankXor = samples == 2u ? 0u : 0x8c00u;
     const MultisampleTextureLayout layout(TextureTileMode::kZ64KBX, 4u, samples, extent.width, extent.height, 1u, target.pipeBankXor);
     Require(layout.Bytes() == depthBytes, "the D32 publication plane layout differs from its target range");
-    if (mode == BarePublication::Uneven) {
-        const auto count = static_cast<std::size_t>(extent.width) * extent.height * samples;
-        std::vector<float> linear(count);
-        for (std::size_t index = 0u; index < count; ++index) linear[index] = static_cast<float>(index + 1u) / static_cast<float>(count + 1u);
-        layout.Tile(std::as_bytes(std::span(linear)), std::span(memory.Data(), depthBytes));
-    } else {
-        const auto one = std::bit_cast<std::uint32_t>(1.0f);
-        for (std::size_t offset = 0u; offset < depthBytes; offset += 4u) std::memcpy(memory.Data() + offset, &one, 4u);
-    }
+    const auto one = std::bit_cast<std::uint32_t>(1.0f);
+    for (std::size_t offset = 0u; offset < depthBytes; offset += 4u) std::memcpy(memory.Data() + offset, &one, 4u);
     Recorder recorder(context);
     recorder.Activate();
     std::unique_ptr<DepthRaster> raster;
@@ -6382,14 +6342,11 @@ int main(int argc, char** argv) {
             TextureDetiler detiler(publishing);
             publishing.detiler = &detiler;
             Require(DepthSupported(publishing, VK_FORMAT_D32_SFLOAT, 4u), "native D32 publication without stencil or HTILE requires sampled D32 with four samples");
-            const bool uneven = publishing.sampleRateShading && publishing.storageImageMultisample && publishing.storageImageWriteWithoutFormat;
             for (const auto samples : {2u, 4u, 8u}) {
                 if (!DepthSupported(publishing, VK_FORMAT_D32_SFLOAT, samples)) continue;
                 CheckBarePlanePublication(publishing, samples, BarePublication::Uniform);
-                if (uneven) CheckBarePlanePublication(publishing, samples, BarePublication::Uneven);
             }
             CheckBarePlanePublication(publishing, 4u, BarePublication::Pages);
-            if (!uneven) std::printf("Native D32 without stencil or HTILE publication of uneven planes not checked: the device lacks the import features\n");
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--covered-owner") {

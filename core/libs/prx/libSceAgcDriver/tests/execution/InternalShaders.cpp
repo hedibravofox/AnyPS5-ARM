@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
@@ -480,6 +481,123 @@ void sampleDumps(const Context& context) {
     });
 }
 
+class Target {
+public:
+    Target(const Context& context, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage) : context(context) {
+        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = format;
+        info.extent = {extent.width, extent.height, 1};
+        info.mipLevels = 1;
+        info.arrayLayers = 1;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        info.usage = usage;
+        Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage");
+        VkMemoryRequirements requirements{};
+        context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, image, &requirements);
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        Check(context.Function<PFN_vkAllocateMemory>("vkAllocateMemory")(context.device, &allocation, nullptr, &memory), "vkAllocateMemory");
+        Check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, image, memory, 0), "vkBindImageMemory");
+    }
+    ~Target() {
+        context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
+        context.Function<PFN_vkFreeMemory>("vkFreeMemory")(context.device, memory, nullptr);
+    }
+    Target(const Target&) = delete;
+    Target& operator=(const Target&) = delete;
+    VkImage Handle() const { return image; }
+
+private:
+    const Context& context;
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+};
+
+void transition(const Context& context, VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.oldLayout = from;
+    barrier.newLayout = to;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+void performanceOverlay(const Context& context) {
+    using AgcDriver::OverlayRect;
+    struct Case {
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkExtent2D extent;
+        OverlayRect bounds;
+        bool opaque;
+    };
+    constexpr std::array<Case, 5> cases{{
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {257, 131}, {0, 0, 257, 131}, true},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {1920, 1080}, {40, 24, 700, 511}, true},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {640, 359}, {0, 0, 640, 359}, false},
+        {VK_FORMAT_B8G8R8A8_SRGB, 1, {333, 222}, {5, 3, 320, 210}, false},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {333, 222}, {0, 0, 333, 222}, false},
+    }};
+    constexpr std::array<std::uint32_t, 5> opaqueColors{1, 2, 4, 5, 6};
+    constexpr std::array<std::uint32_t, 9> allColors{0, 1, 2, 3, 4, 5, 6, 7, 0xffffffffu};
+    constexpr std::uint32_t Background = 0xff804020u;
+    Random random(0x3c6ef372u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto width = static_cast<std::int32_t>(test.extent.width);
+        const auto height = static_cast<std::int32_t>(test.extent.height);
+        AgcDriver::OverlayLayout layout;
+        layout.bounds = test.bounds;
+        for (std::uint32_t rect = 0; rect < 180; ++rect) {
+            const auto color = test.opaque ? opaqueColors[rect % opaqueColors.size()] : allColors[rect % allColors.size()];
+            const auto pick = [&](std::int32_t limit) { return static_cast<std::int32_t>(random.Next() % static_cast<std::uint32_t>(limit)); };
+            layout.rects.push_back({pick(width + 20) - 20, pick(height + 20) - 20, 1 + pick(60), 1 + pick(40), color});
+        }
+        const auto words = static_cast<std::size_t>(test.extent.width) * test.extent.height * test.texelWords;
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::PerformanceOverlay overlay(context, 1);
+            Target target(context, test.format, test.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            Buffer readback(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            CommandBatch batch(context);
+            transition(context, batch.Handle(), target.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue clear{{32.0f / 255.0f, 64.0f / 255.0f, 128.0f / 255.0f, 1.0f}};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(batch.Handle(), target.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
+            overlay.RecordRects(batch.Handle(), 0, target.Handle(), test.format, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, test.extent, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = {test.extent.width, test.extent.height, 1};
+            context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(batch.Handle(), target.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.Handle(), 1, &copy);
+            submit(context, batch);
+            overlay.Release(0);
+            Words result(words);
+            std::memcpy(result.data(), readback.Bytes().data(), words * 4u);
+            return result;
+        };
+        const auto what = "performance overlay case " + std::to_string(index);
+        const auto msl = run("msl");
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        if (!test.opaque) continue;
+        Words want(words, Background);
+        const auto palette = AgcDriver::OverlayPalette(test.format, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        for (const auto& rect : layout.rects) {
+            std::uint32_t texel = 0xff000000u;
+            for (std::uint32_t channel = 0; channel < 3u; ++channel) texel |= static_cast<std::uint32_t>(palette[rect.color][channel] * 255.0f + 0.5f) << (channel * 8u);
+            for (auto y = std::max(rect.y, test.bounds.y); y < std::min(rect.y + rect.height, test.bounds.y + test.bounds.height); ++y) {
+                for (auto x = std::max(rect.x, test.bounds.x); x < std::min(rect.x + rect.width, test.bounds.x + test.bounds.width); ++x) want[static_cast<std::size_t>(y) * test.extent.width + static_cast<std::size_t>(x)] = texel;
+            }
+        }
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
 }
 
 int main() {
@@ -494,6 +612,7 @@ int main() {
             meshArguments(context);
             sampleCounter(context);
             sampleDumps(context);
+            performanceOverlay(context);
             device->WaitIdle();
         }
         device.reset();

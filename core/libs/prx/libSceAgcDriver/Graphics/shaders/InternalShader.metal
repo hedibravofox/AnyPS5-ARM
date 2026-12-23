@@ -12,3 +12,16 @@ inline uint addWithCarry(uint a, uint b, thread uint& carry) {
     carry = uint(sum < a);
     return sum;
 }
+
+#define PUSH_FLOAT(dword) (as_type<float>(aps5_push[dword]))
+#define PUSH_FLOAT2(dword) (float2(PUSH_FLOAT(dword), PUSH_FLOAT((dword) + 1)))
+#define PUSH_FLOAT4(dword) (float4(PUSH_FLOAT2(dword), PUSH_FLOAT2((dword) + 2)))
+#define VERTEX_POSITION float4 position [[position, invariant]]
+
+inline float4 vertexPosition(float4 position) {
+#if APS5_MSL_CLIP_NEGATIVE_ONE_TO_ONE
+    position.z = (position.z + position.w) * 0.5f;
+#endif
+    position.y = -position.y;
+    return position;
+}

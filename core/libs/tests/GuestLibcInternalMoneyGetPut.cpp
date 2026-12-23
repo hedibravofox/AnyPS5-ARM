@@ -13,6 +13,7 @@
 #include <vector>
 #include <type_traits>
 #include <dlfcn.h>
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -72,7 +73,7 @@ struct Call {
     GuestLocale::IosBase* stream;
     std::int32_t* state;
     std::uint32_t fill;
-    long double units;
+    X87LongDouble units;
     const void* value;
 };
 
@@ -86,7 +87,7 @@ GuestLocale::InputIterator APS5_VABI RecordGet(const GuestLocale::Facet* self, G
 }
 
 template<int TSlot, typename TCharacter>
-GuestLocale::OutputIterator APS5_VABI RecordPutLongDouble(const GuestLocale::Facet* self, GuestLocale::OutputIterator out, bool international, GuestLocale::IosBase* stream, TCharacter fill, long double units) {
+GuestLocale::OutputIterator APS5_VABI RecordPutLongDouble(const GuestLocale::Facet* self, GuestLocale::OutputIterator out, bool international, GuestLocale::IosBase* stream, TCharacter fill, X87LongDouble units) {
     g_call = Call{TSlot, g_call.calls + 1, self, {}, {}, out, international, stream, nullptr, static_cast<std::uint32_t>(static_cast<std::make_unsigned_t<TCharacter>>(fill)), units, nullptr};
     return GuestLocale::OutputIterator{TSlot % 2 == 1, kReturnedBuffer};
 }
@@ -99,7 +100,7 @@ GuestLocale::OutputIterator APS5_VABI RecordPutString(const GuestLocale::Facet* 
 
 template<typename TVtable, typename TString, int TBase>
 TVtable RecordingGetVtable() {
-    return TVtable{g_testFacet, RecordGet<TBase + 0, long double>, RecordGet<TBase + 1, TString>};
+    return TVtable{g_testFacet, RecordGet<TBase + 0, X87LongDouble>, RecordGet<TBase + 1, TString>};
 }
 
 template<typename TVtable, typename TCharacter, typename TString, int TBase>
@@ -147,14 +148,14 @@ void CheckGet(const char* export_name, int slot, const TVtable& base, const TVta
 
 template<typename TCharacter, typename TVtable>
 void CheckPutLongDouble(const char* export_name, const TVtable& base, const TVtable& derived, TCharacter fill) {
-    using Function = GuestLocale::OutputIterator (APS5_VABI*)(const GuestLocale::Facet*, GuestLocale::OutputIterator, bool, GuestLocale::IosBase*, TCharacter, long double);
+    using Function = GuestLocale::OutputIterator (APS5_VABI*)(const GuestLocale::Facet*, GuestLocale::OutputIterator, bool, GuestLocale::IosBase*, TCharacter, X87LongDouble);
     const auto put = Export<Function>(export_name);
     for (const TVtable* vtable : {&base, &derived}) {
         for (const bool international : {false, true}) {
             const int expected = vtable == &derived ? kDerived : 0;
             GuestLocale::Facet facet{&vtable->facet, 1, 0};
             GuestLocale::IosBase stream{};
-            const long double units = -(1.0L + 0x1p-60L) * 0x1p40L;
+            const X87LongDouble units = -(1.0_x87 + 0x1p-60_x87) * 0x1p40_x87;
             const int calls = g_call.calls;
             const GuestLocale::OutputIterator result = put(&facet, GuestLocale::OutputIterator{international, kBuffer}, international, &stream, fill, units);
             Require(g_call.calls == calls + 1 && g_call.slot == expected, "put(long double) calls the long double do_put slot of the facet's own vtable once");
@@ -343,9 +344,9 @@ int main(int argc, char** argv) {
         reinterpret_cast<void*>(&TestPosixAlign), nullptr, nullptr, nullptr};
     ApplicationHeapRegister_nid_no_patch(api.data());
 
-    CheckGet<long double>("_ZNKSt9money_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE3getES3_S3_bRSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix", 0, g_charGet, g_charGetDerived);
+    CheckGet<X87LongDouble>("_ZNKSt9money_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE3getES3_S3_bRSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix", 0, g_charGet, g_charGetDerived);
     CheckGet<GuestLocale::String>("2fxdcyt5tGs_nid_no_patch_cut", 1, g_charGet, g_charGetDerived);
-    CheckGet<long double>("_ZNKSt9money_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE3getES3_S3_bRSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix", 0, g_wideGet, g_wideGetDerived);
+    CheckGet<X87LongDouble>("_ZNKSt9money_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE3getES3_S3_bRSt8ios_baseRNSt5_IosbIiE8_IostateERe_nid_postfix", 0, g_wideGet, g_wideGetDerived);
     CheckGet<void>("_ZNKSt9money_getIwSt19istreambuf_iteratorIwSt11char_traitsIwEEE3getES3_S3_bRSt8ios_baseRNSt5_IosbIiE8_IostateERSbIwS2_SaIwEE_nid_postfix", 1, g_wideGet, g_wideGetDerived);
     CheckPutLongDouble<char>("_ZNKSt9money_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEE3putES3_bRSt8ios_basece_nid_postfix", g_charPut, g_charPutDerived, '*');
     CheckPutString<char, GuestLocale::String>("_ZNKSt9money_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEE3putES3_bRSt8ios_basecRKSs_nid_postfix", g_charPut, g_charPutDerived, static_cast<char>(0xa4));

@@ -1,6 +1,7 @@
 #include "prx/libSceAudioPropagation/include/Api.hpp"
 #include <cerrno>
 #include "prx/libSceAudioPropagation/AudioPropagation.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 
 #include <array>
 #include <cmath>
@@ -69,13 +70,24 @@ struct ReportProbe {
     double floatingArgument = 0.0;
 };
 
-using TestVaList = std::va_list;
+static_assert(sizeof(VaList) == sizeof(AudioPropagation::ReportArguments));
 
-static_assert(sizeof(TestVaList) == sizeof(AudioPropagation::ReportArguments));
+class ReportReader {
+public:
+    explicit ReportReader(AudioPropagation::ReportInfo* report) : list(reinterpret_cast<VaList*>(&report->arguments)) {}
 
-TestVaList& ReportArguments(AudioPropagation::ReportInfo* report) {
-    return *reinterpret_cast<TestVaList*>(&report->arguments);
-}
+    template<class T>
+    T Next() {
+#if defined(__aarch64__)
+        return LibcDetail::NextHostArgument<T>(list);
+#else
+        return va_arg(*reinterpret_cast<std::va_list*>(list), T);
+#endif
+    }
+
+private:
+    VaList* list;
+};
 
 struct MixedReportProbe {
     std::uint32_t calls = 0;
@@ -86,10 +98,10 @@ struct MixedReportProbe {
 
 void APS5_VABI CaptureMixedReport(const AudioPropagation::ReportInfo* report, void* userData) {
     auto& probe = *static_cast<MixedReportProbe*>(userData);
-    auto& arguments = ReportArguments(const_cast<AudioPropagation::ReportInfo*>(report));
-    probe.integer = va_arg(arguments, int);
-    probe.floating = va_arg(arguments, double);
-    probe.text = va_arg(arguments, const char*);
+    ReportReader arguments(const_cast<AudioPropagation::ReportInfo*>(report));
+    probe.integer = arguments.Next<int>();
+    probe.floating = arguments.Next<double>();
+    probe.text = arguments.Next<const char*>();
     ++probe.calls;
 }
 
@@ -100,8 +112,8 @@ struct FloatingReportProbe {
 
 void APS5_VABI CaptureFloatingReport(const AudioPropagation::ReportInfo* report, void* userData) {
     auto& probe = *static_cast<FloatingReportProbe*>(userData);
-    auto& arguments = ReportArguments(const_cast<AudioPropagation::ReportInfo*>(report));
-    for (auto& value : probe.values) value = va_arg(arguments, double);
+    ReportReader arguments(const_cast<AudioPropagation::ReportInfo*>(report));
+    for (auto& value : probe.values) value = arguments.Next<double>();
     ++probe.calls;
 }
 
@@ -113,9 +125,9 @@ struct IntegerReportProbe {
 
 void APS5_VABI CaptureIntegerReport(const AudioPropagation::ReportInfo* report, void* userData) {
     auto& probe = *static_cast<IntegerReportProbe*>(userData);
-    auto& arguments = ReportArguments(const_cast<AudioPropagation::ReportInfo*>(report));
-    probe.integer = va_arg(arguments, int);
-    probe.text = va_arg(arguments, const char*);
+    ReportReader arguments(const_cast<AudioPropagation::ReportInfo*>(report));
+    probe.integer = arguments.Next<int>();
+    probe.text = arguments.Next<const char*>();
     ++probe.calls;
 }
 
@@ -130,9 +142,10 @@ void APS5_VABI CaptureReport(const AudioPropagation::ReportInfo* report, void* u
         report->category == 0 && report->result == -7 && report->operation == 9 &&
         report->function && std::strcmp(report->function, "sceAudioPropagationTest") == 0 &&
         report->format && std::strcmp(report->format, "%d %s %f") == 0;
-    std::memcpy(&probe.integerArgument, report->arguments.overflowArguments, sizeof(probe.integerArgument));
-    std::memcpy(&probe.stringArgument, static_cast<const std::byte*>(report->arguments.overflowArguments) + sizeof(std::uint64_t), sizeof(probe.stringArgument));
-    std::memcpy(&probe.floatingArgument, static_cast<const std::byte*>(report->arguments.savedRegisters) + 48, sizeof(probe.floatingArgument));
+    ReportReader arguments(const_cast<AudioPropagation::ReportInfo*>(report));
+    probe.integerArgument = arguments.Next<int>();
+    probe.stringArgument = arguments.Next<const char*>();
+    probe.floatingArgument = arguments.Next<double>();
 }
 
 struct SelfUnregisterProbe {

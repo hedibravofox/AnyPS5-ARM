@@ -6,17 +6,19 @@ import XCTest
 /// A toolkit folder as tools/macos/toolkit_layout.sh makes it, with made-up contents.
 enum FakeToolkit {
     static func make(in parent: URL, name: String = "toolkit", version: String? = "0.2.15-arm-0123456789ab", manifest: Bool = true,
-                     minimumLauncher: String = "0.2.15") throws -> URL {
+                     minimumLauncher: String = "0.2.15", vulkan: Bool = false) throws -> URL {
         let folder = parent.appendingPathComponent(name)
         let fileManager = FileManager.default
-        for sub in ["libs", "vulkan", "patches"] { try fileManager.createDirectory(at: folder.appendingPathComponent(sub), withIntermediateDirectories: true) }
+        for sub in ["libs", "patches"] + (vulkan ? ["vulkan"] : []) { try fileManager.createDirectory(at: folder.appendingPathComponent(sub), withIntermediateDirectories: true) }
         try Data("#!/bin/sh\necho relinker\n".utf8).write(to: folder.appendingPathComponent("relinker"))
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.appendingPathComponent("relinker").path)
         try Data("libSceAgc".utf8).write(to: folder.appendingPathComponent("libs/libSceAgc.prx"))
         try Data("libSceAudioOut".utf8).write(to: folder.appendingPathComponent("libs/libSceAudioOut.prx"))
-        try Data("loader".utf8).write(to: folder.appendingPathComponent("vulkan/libvulkan.1.dylib"))
-        try Data("moltenvk".utf8).write(to: folder.appendingPathComponent("vulkan/libMoltenVK.dylib"))
-        try Data("{}".utf8).write(to: folder.appendingPathComponent("vulkan/MoltenVK_icd.json"))
+        if vulkan {
+            try Data("loader".utf8).write(to: folder.appendingPathComponent("vulkan/libvulkan.1.dylib"))
+            try Data("moltenvk".utf8).write(to: folder.appendingPathComponent("vulkan/libMoltenVK.dylib"))
+            try Data("{}".utf8).write(to: folder.appendingPathComponent("vulkan/MoltenVK_icd.json"))
+        }
         try Data(#"{"titleId":"PPSA02100"}"#.utf8).write(to: folder.appendingPathComponent("patches/PPSA02100.json"))
         if let version { try Data((version + "\n").utf8).write(to: folder.appendingPathComponent("version.txt")) }
         if manifest, let version { try writeManifest(folder, version: version, minimumLauncher: minimumLauncher) }
@@ -73,8 +75,15 @@ final class EngineToolkitTests: XCTestCase {
         XCTAssertEqual(Toolkit(root: folder).manifest?.engineCommit, "4129291e129a290e95da911a06f6d1fa6320bb13")
     }
 
+    func testAToolkitWithTheVulkanLoaderIsStillAToolkit() throws {
+        let folder = try FakeToolkit.make(in: scratch, vulkan: true)
+        XCTAssertNil(Toolkit.layoutProblem(at: folder))
+        XCTAssertTrue(Toolkit(root: folder).carriesVulkanLoader)
+        XCTAssertFalse(Toolkit(root: try FakeToolkit.make(in: scratch, name: "metal")).carriesVulkanLoader)
+    }
+
     func testAFolderMissingAPartIsNotAToolkit() throws {
-        let folder = try FakeToolkit.make(in: scratch)
+        let folder = try FakeToolkit.make(in: scratch, vulkan: true)
         try FileManager.default.removeItem(at: folder.appendingPathComponent("vulkan/libMoltenVK.dylib"))
         XCTAssertNotNil(Toolkit.layoutProblem(at: folder))
         let empty = try FakeToolkit.make(in: scratch, name: "nolibs")

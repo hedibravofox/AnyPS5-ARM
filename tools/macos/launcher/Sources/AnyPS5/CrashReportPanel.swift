@@ -11,12 +11,8 @@ struct SessionReportState {
     let afterCrash: Bool
     /// Read off the main thread; nil until then.
     var report: SessionReport?
-    var issue: IssueDraft?
-    var engineIssue: IssueDraft?
     /// The end of the log the panel shows, cleaned like the report.
     var tail: [String] = []
-    /// The step that shows what the issue will carry before it opens.
-    var sharing = false
 }
 
 /// What the launcher knows about a game's last start beyond its log.
@@ -83,14 +79,10 @@ extension AppModel {
             report.unlockLog = GameLog.readUnlockLog(titleID: game.titleID)
             report.controllers = controllers
             let finished = report
-            let issue = IssueDraft.crash(finished)
-            let engineIssue = IssueDraft.engine(finished)
             let tail = finished.logTail(48)
             await MainActor.run {
                 guard self.sessionReport?.game.id == game.id else { return }
                 self.sessionReport?.report = finished
-                self.sessionReport?.issue = issue
-                self.sessionReport?.engineIssue = engineIssue
                 self.sessionReport?.tail = tail
             }
         }
@@ -100,18 +92,8 @@ extension AppModel {
         guard let current = sessionReport else { return [] }
         let game = current.game
         let name = current.report?.fileName ?? "AnyPS5-\(game.titleID).zip"
-        let export = PanelRow(id: "export", title: TC.text(.reportExport), detail: TC.format(.reportExportDetail, name), symbol: "square.and.arrow.down",
+        let export = PanelRow(id: "export", title: TC.text(.reportExport), detail: name, symbol: "square.and.arrow.down",
                               kind: .action(destructive: false) { [weak self] in self?.exportReport() })
-        if current.sharing {
-            return [
-                PanelRow(id: "github", title: TC.text(.reportGitHub), detail: TC.text(.reportGitHubDetail), symbol: "arrow.up.forward.app",
-                         kind: .action(destructive: false) { [weak self] in self?.openIssue(engine: false) }),
-                PanelRow(id: "engine", title: TC.text(.reportEngine), detail: TC.text(.reportEngineDetail), symbol: "gearshape.2",
-                         kind: .action(destructive: false) { [weak self] in self?.openIssue(engine: true) }),
-                export,
-                PanelRow(id: "back", title: TC.text(.reportBack), symbol: "chevron.left", kind: .action(destructive: false) { [weak self] in self?.leaveSharing() }),
-            ]
-        }
         var rows: [PanelRow] = []
         // The dump has no PlayGo chunk table: this start only with the chunks it does not list
         // counted as installed, as on Windows and Linux.
@@ -126,8 +108,6 @@ extension AppModel {
             export,
             PanelRow(id: "copy", title: TC.text(.reportCopy), detail: TC.text(.reportCopyDetail), symbol: "doc.on.doc",
                      kind: .action(destructive: false) { [weak self] in self?.copyReport() }),
-            PanelRow(id: "issue", title: TC.text(.reportOpenIssue), detail: TC.text(.reportOpenIssueDetail), symbol: "exclamationmark.bubble",
-                     kind: .action(destructive: false) { [weak self] in self?.enterSharing() }),
             PanelRow(id: "log", title: TC.text(.reportShowLog), symbol: "doc.text", kind: .action(destructive: false) { [weak self] in self?.openLog(game) }),
         ]
         if case .installed = state(of: game) {
@@ -141,7 +121,7 @@ extension AppModel {
         return rows
     }
 
-    /// Copy Report: the report and the end of the log on the clipboard, for Discord or an issue,
+    /// Copy Report: the report and the end of the log on the clipboard, for Discord,
     /// as on Windows and Linux. Nothing yet while the report is still being made.
     func copyReport() {
         guard let report = sessionReport?.report else { return }
@@ -150,38 +130,12 @@ extension AppModel {
         show(TC.text(.reportCopied), symbol: "doc.on.doc")
     }
 
-    /// Back steps out of the shared text first; Options closes the panel.
     func crashReportCommand(_ command: Command) -> Bool {
-        if command == .back, sessionReport?.sharing == true {
-            leaveSharing()
-            return true
-        }
         if command == .back || command == .options {
             closeOverlay()
             return true
         }
         return panelCommand(command)
-    }
-
-    private func enterSharing() {
-        guard sessionReport?.issue != nil else { return }
-        Sounds.shared.play(.select)
-        withAnimation(Motion.overlay) { sessionReport?.sharing = true }
-        panelRow = 0
-    }
-
-    private func leaveSharing() {
-        Sounds.shared.play(.back)
-        withAnimation(Motion.overlay) { sessionReport?.sharing = false }
-        // Back onto Open an Issue, wherever it is in the rows now.
-        panelRow = crashReportRows().firstIndex { $0.id == "issue" } ?? 1
-    }
-
-    private func openIssue(engine: Bool) {
-        guard let current = sessionReport, let draft = engine ? current.engineIssue : current.issue else { return }
-        Sounds.shared.play(.select)
-        NSWorkspace.shared.open(draft.url)
-        show(TC.format(.reportIssueOpened, current.report?.fileName ?? ""), symbol: "arrow.up.forward.app")
     }
 
     /// Saves the report where the user picks, the Desktop first. The panel is all this does; the
@@ -206,10 +160,9 @@ extension AppModel {
     }
 
     /// Fills the panel with a made-up report, for the previews.
-    func previewSessionReport(_ report: SessionReport, sharing: Bool) {
+    func previewSessionReport(_ report: SessionReport) {
         guard let game = selectedGame else { return }
-        sessionReport = SessionReportState(game: game, afterCrash: true, report: report, issue: IssueDraft.crash(report), engineIssue: IssueDraft.engine(report),
-                                           tail: report.logTail(48), sharing: sharing)
+        sessionReport = SessionReportState(game: game, afterCrash: true, report: report, tail: report.logTail(48))
         overlay = .crashReport
         panelInRows = true
         panelRow = 0
@@ -217,7 +170,7 @@ extension AppModel {
 }
 
 /// After a game stopped (or from its options): why, on which Mac and engine, the end of its log,
-/// and the actions to export the report or open an issue; the issue's text before it is shared.
+/// and the actions to export or copy the report.
 struct CrashReportView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scale) private var scale
@@ -231,7 +184,7 @@ struct CrashReportView: View {
                     reason(current)
                     if let report = current.report { facts(report) }
                     RowList(rows: model.panelCategories().first?.rows ?? [], focusedRow: model.panelRow)
-                    hints(current)
+                    hints
                 }
                 .frame(width: 540 * scale, alignment: .topLeading)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -257,7 +210,7 @@ struct CrashReportView: View {
             .frame(width: 76 * scale, height: 76 * scale)
             .clipShape(RoundedRectangle(cornerRadius: 14 * scale, style: .continuous))
             VStack(alignment: .leading, spacing: 6 * scale) {
-                Text(TC.text(current.sharing ? .reportKickerShare : .reportKicker))
+                Text(TC.text(.reportKicker))
                     .font(.display(12 * scale, .semibold))
                     .textCase(.uppercase)
                     .tracking(0.8)
@@ -314,44 +267,29 @@ struct CrashReportView: View {
         .padding(.horizontal, 4 * scale)
     }
 
-    private func hints(_ current: SessionReportState) -> some View {
+    private var hints: some View {
         HStack(spacing: 22 * scale) {
             Hint(keys: "↑ ↓", label: T.text(.hintMove))
             Hint(keys: "↩ / ✕", label: T.text(.hintSelect))
-            Hint(keys: "esc / ○", label: current.sharing ? TC.text(.reportBack) : T.text(.close))
+            Hint(keys: "esc / ○", label: T.text(.close))
         }
     }
 
-    /// The end of the log, or the issue's text exactly as the link carries it.
     private func side(_ current: SessionReportState) -> some View {
-        let sharing = current.sharing
-        let text: String
-        if sharing {
-            text = current.issue?.preview ?? ""
-        } else if current.report != nil {
-            text = current.tail.isEmpty ? TC.text(.reportNoLog) : current.tail.joined(separator: "\n")
-        } else {
-            text = ""
-        }
+        let text = current.report == nil ? "" : current.tail.isEmpty ? TC.text(.reportNoLog) : current.tail.joined(separator: "\n")
         return VStack(alignment: .leading, spacing: 12 * scale) {
             HStack(spacing: 10 * scale) {
-                Image(systemName: sharing ? "eye" : "text.alignleft").foregroundStyle(model.accent)
-                Text(TC.text(sharing ? .reportShareTitle : .reportLogTail)).font(.display(18 * scale, .semibold)).foregroundStyle(.white)
+                Image(systemName: "text.alignleft").foregroundStyle(model.accent)
+                Text(TC.text(.reportLogTail)).font(.display(18 * scale, .semibold)).foregroundStyle(.white)
             }
-            if sharing {
-                Text(TC.text(.reportShareDetail))
-                    .font(.display(13 * scale))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            textPane(text, newestLast: !sharing)
+            textPane(text)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .glass(14 * scale, opacity: 0.55)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder private func textPane(_ text: String, newestLast: Bool) -> some View {
+    @ViewBuilder private func textPane(_ text: String) -> some View {
         let content = Text(text)
             .font(.system(size: 11.5 * scale, design: .monospaced))
             .foregroundStyle(.white.opacity(0.82))
@@ -359,11 +297,10 @@ struct CrashReportView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(18 * scale)
         if previewRender {
-            Color.clear.overlay(alignment: newestLast ? .bottom : .top) { content }.clipped()
+            Color.clear.overlay(alignment: .bottom) { content }.clipped()
         } else {
             ScrollView { content }
-                .defaultScrollAnchor(newestLast ? .bottom : .top)
-                .id(newestLast)
+                .defaultScrollAnchor(.bottom)
         }
     }
 }

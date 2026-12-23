@@ -4,6 +4,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTessellationSetup.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 #include "MslBackend/MslEmitter.hpp"
 
@@ -28,7 +29,6 @@ namespace AgcDriver::Metal {
 
 namespace {
 
-constexpr NSUInteger IndirectTessellationVertices = 131072;
 constexpr NSUInteger TessellationSetupBytes = 80;
 constexpr NSUInteger TessellationSetupStage = 0;
 constexpr NSUInteger TessellationSetupVertexGroups = 24;
@@ -82,24 +82,6 @@ kernel void fanArguments(const device Draw* draw [[buffer(0)]], constant uint& l
 }
 )";
 
-constexpr const char* TessellationSetupSource = R"(#include <metal_stdlib>
-using namespace metal;
-struct Limits { uint inputPoints; uint outputPoints; uint vertexWidth; uint controlGroup; uint cap; };
-kernel void setup(const device uint* draw [[buffer(0)]], constant Limits& limits [[buffer(1)]], device uint* out [[buffer(2)]]) {
-    uint count = draw[0];
-    uint instances = draw[1];
-    bool fits = count != 0 && instances != 0 && ulong(count) * ulong(instances) <= ulong(limits.cap);
-    uint vertices = fits ? count : 0;
-    uint copies = fits ? instances : 0;
-    uint patches = (vertices + limits.inputPoints - 1) / limits.inputPoints * copies;
-    out[0] = draw[2]; out[1] = draw[3]; out[2] = 0;
-    out[3] = vertices; out[4] = copies; out[5] = 1;
-    out[6] = (vertices + limits.vertexWidth - 1) / limits.vertexWidth; out[7] = copies; out[8] = 1;
-    out[9] = (patches * limits.outputPoints + limits.controlGroup - 1) / limits.controlGroup; out[10] = 1; out[11] = 1;
-    out[12] = limits.inputPoints; out[13] = patches; out[14] = 0; out[15] = 0;
-    out[16] = patches; out[17] = 1; out[18] = 0; out[19] = 0;
-}
-)";
 
 }
 
@@ -437,13 +419,14 @@ struct Encoding {
         const auto& pipeline = *graphicsPipeline;
         if (pipeline.inputControlPoints == 0) throw std::runtime_error("Metal backend: a tessellation pipeline with no patch control points");
         if ((offset & 3u) != 0) throw std::runtime_error("Metal backend: an indirect draw at an unaligned offset");
-        const NSUInteger patches = (IndirectTessellationVertices + pipeline.inputControlPoints - 1) / pipeline.inputControlPoints;
+        const NSUInteger patches = IndirectTessellationPatches(pipeline.inputControlPoints);
+        const NSUInteger records = IndirectTessellationRecordPatches(pipeline.inputControlPoints, pipeline.outputControlPoints, static_cast<std::uint32_t>(pipeline.controlGroup));
         id<MTLBuffer> vertexOutput = Transient(pipeline.vertexStride * IndirectTessellationVertices);
-        id<MTLBuffer> controlOutput = Transient(pipeline.controlStride * pipeline.outputControlPoints * patches);
-        id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * patches);
+        id<MTLBuffer> controlOutput = Transient(pipeline.controlStride * pipeline.outputControlPoints * records);
+        id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * records);
         id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
         id<MTLBuffer> setup = Transient(TessellationSetupBytes);
-        const std::array<std::uint32_t, 5> limits{pipeline.inputControlPoints, pipeline.outputControlPoints, static_cast<std::uint32_t>(pipeline.vertexKernels[0].threadExecutionWidth), static_cast<std::uint32_t>(pipeline.controlGroup), static_cast<std::uint32_t>(IndirectTessellationVertices)};
+        const auto limits = IndirectTessellationLimits(pipeline.inputControlPoints, pipeline.outputControlPoints, static_cast<std::uint32_t>(pipeline.vertexKernels[0].threadExecutionWidth), static_cast<std::uint32_t>(pipeline.controlGroup));
         auto setupState = TessellationSetup();
         SuspendRender();
         auto encoder = Compute();

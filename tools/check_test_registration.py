@@ -221,7 +221,7 @@ def skipped_libraries(build):
     for line in (Path(build) / "CMakeCache.txt").read_text(encoding="utf-8-sig").splitlines():
         name, _, value = line.partition(":")
         on = value.partition("=")[2].strip().upper() in ("ON", "1", "TRUE", "YES", "Y")
-        if name in ("ANYPS5_RELINKER_ONLY", "ANYPS5_BUILD_WASM") and on:
+        if name == "ANYPS5_RELINKER_ONLY" and on:
             return None
         if name in ("ANYPS5_ENABLE_ASAN", "ANYPS5_ENABLE_TSAN"):
             enabled = enabled or on

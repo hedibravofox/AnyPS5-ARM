@@ -83,7 +83,7 @@ extension AppModel {
     /// update checks are on, `told` (the Check for Engines row) at once, saying when GitHub did
     /// not answer.
     func refreshEngines(told: Bool = false) {
-        guard persists, !checkingEngines else { return }
+        guard persists, !updatesOff, !checkingEngines else { return }
         if !told, preferences.checkUpdates == false { return }
         if !told, !engineOffline, let checked = engineChecked, Date().timeIntervalSince(checked) < 30 * 60 { return }
         checkingEngines = true
@@ -202,6 +202,21 @@ extension AppModel {
                                      kind: .action(destructive: true) { [weak self] in self?.deleteUnusedEngines() }))
             }
         }
+        if !updatesOff { rows += engineDownloadRows() }
+        rows.append(PanelRow(id: "engineCustom", title: TE.text(.engineCustomSection), kind: .info("")))
+        rows.append(PanelRow(id: "engineFolder", title: TE.text(.engineFolder),
+                             detail: (preferences.engineCheckout ?? preferences.customToolkit).map { URL(fileURLWithPath: $0).abbreviatedPath + (customToolkit.map { " · " + Toolkit.shortVersion($0.version) } ?? "") } ?? TE.text(.engineFolderNone),
+                             symbol: "folder.badge.gearshape", kind: .action(destructive: false) { [weak self] in self?.chooseEngineFolder() }))
+        rows += engineGitRows()
+        if preferences.customToolkit != nil || preferences.engineCheckout != nil {
+            rows.append(PanelRow(id: "engineFolderReset", title: TE.text(.engineFolderReset), symbol: "xmark.circle", kind: .action(destructive: false) { [weak self] in self?.forgetEngineFolder() }))
+        }
+        rows.append(PanelRow(id: "engineHint", title: TE.text(.engineHint), kind: .info("")))
+        return rows
+    }
+
+    private func engineDownloadRows() -> [PanelRow] {
+        var rows: [PanelRow] = []
         rows.append(PanelRow(id: "engineAvailable", title: TE.text(.engineAvailableSection), kind: .info("")))
         // The release the app itself comes from carries the built-in toolkit.
         let downloaded = Set(installedToolkits.map(\.release) + [builtInToolkit.map { Toolkit.release(of: $0.version) }].compactMap { $0 })
@@ -242,15 +257,6 @@ extension AppModel {
         }
         rows.append(PanelRow(id: "engineRefresh", title: TE.text(.engineRefresh), detail: checked, symbol: "arrow.triangle.2.circlepath",
                              kind: .action(destructive: false) { [weak self] in self?.refreshEngines(told: true) }))
-        rows.append(PanelRow(id: "engineCustom", title: TE.text(.engineCustomSection), kind: .info("")))
-        rows.append(PanelRow(id: "engineFolder", title: TE.text(.engineFolder),
-                             detail: (preferences.engineCheckout ?? preferences.customToolkit).map { URL(fileURLWithPath: $0).abbreviatedPath + (customToolkit.map { " · " + Toolkit.shortVersion($0.version) } ?? "") } ?? TE.text(.engineFolderNone),
-                             symbol: "folder.badge.gearshape", kind: .action(destructive: false) { [weak self] in self?.chooseEngineFolder() }))
-        rows += engineGitRows()
-        if preferences.customToolkit != nil || preferences.engineCheckout != nil {
-            rows.append(PanelRow(id: "engineFolderReset", title: TE.text(.engineFolderReset), symbol: "xmark.circle", kind: .action(destructive: false) { [weak self] in self?.forgetEngineFolder() }))
-        }
-        rows.append(PanelRow(id: "engineHint", title: TE.text(.engineHint), kind: .info("")))
         return rows
     }
 

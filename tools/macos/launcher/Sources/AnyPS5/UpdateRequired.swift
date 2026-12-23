@@ -46,7 +46,7 @@ extension AppModel {
             rows.append(PanelRow(id: "required-looking", title: TK.text(.updateRequiredLooking), symbol: "magnifyingglass", kind: .info("")))
         }
         // The downloads page, when this copy cannot update itself or found nothing to install.
-        if readyUpdate == nil, updateProgress == nil, !(availableUpdate != nil && canReplaceItself), let page = old.downloadUrl {
+        if !updatesOff, readyUpdate == nil, updateProgress == nil, !(availableUpdate != nil && canReplaceItself), let page = old.downloadUrl {
             rows.append(PanelRow(id: "required-download", title: TK.text(.updateRequiredDownload), detail: TK.text(.updateRequiredDownloadDetail),
                                  symbol: "safari", kind: .action(destructive: false) { NSWorkspace.shared.open(page) }))
         }

@@ -17,6 +17,7 @@ struct ShaderModuleFacts {
     bool faultReportOnly = false;
     bool declaresStorePages = false;
     bool declaresAtomicLockTable = false;
+    bool exportsPosition = false;
     std::vector<std::uint32_t> inputs;
     std::vector<std::uint32_t> outputs;
     std::vector<std::uint32_t> uintOutputs;

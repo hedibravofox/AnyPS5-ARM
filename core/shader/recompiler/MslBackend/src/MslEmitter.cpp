@@ -1458,6 +1458,7 @@ private:
     bool faults = false;
     bool faultBuffer = false;
     bool writesSrtGuard = false;
+    bool exportsPosition = false;
     bool inContinue = false;
     std::uint32_t half = 0;
     std::unordered_set<const IrValue*> uniformValues;
@@ -1575,6 +1576,7 @@ private:
             default: throw std::runtime_error("MSL emitter: a vertex program has a pixel output");
             }
         }
+        exportsPosition = position;
         if (target.depthRangeRemap) {
             if (clipDistances > MaxClipDistances - 2u) throw std::runtime_error("MSL emitter: depth remap needs two free clip-distance components");
             depthRemapClip = clipDistances;
@@ -5169,6 +5171,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         facts.declaresStorePages = !vertexStage && !pixelStage && dispatchSpecs.contains(PipelineSpecialization::StorePages);
         facts.declaresAtomicLockTable = dispatchSpecs.contains(PipelineSpecialization::AtomicLockTableBase);
         facts.writesLayerOrViewport = writesLayer || writesViewport;
+        facts.exportsPosition = exportsPosition;
         if (vertexStage) {
             std::set<std::uint32_t> locations;
             for (const auto& [index, location] : parameterOutputs) locations.insert(location);

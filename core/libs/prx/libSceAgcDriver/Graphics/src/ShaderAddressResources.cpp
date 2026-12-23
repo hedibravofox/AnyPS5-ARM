@@ -141,8 +141,8 @@ bool faultReportOnlyCached(const ShaderRecompiler::SharedSpirv& spirv, std::uint
 
 }
 
-bool ShaderStoresThroughAddresses(const ShaderRecompiler::SharedSpirv& spirv) {
-    return storesThroughAddressesCached(spirv);
+bool ShaderStoresThroughAddresses(const ShaderRecompiler::RecompileResult& program) {
+    return program.msl.empty() ? storesThroughAddressesCached(program.spirv) : program.facts.storesThroughAddresses;
 }
 
 bool SpirvStoresThroughAddresses(std::span<const std::uint32_t> words) {
@@ -224,7 +224,7 @@ void ShaderResources::prepareAddressBindings(std::span<const CompiledShader> sha
                 ++tables;
             } else {
                 ++faults;
-                faultReportOnly = faultReportOnly && faultReportOnlyCached(shader.program->spirv, binding.descriptorSet, binding.binding);
+                faultReportOnly = faultReportOnly && (shader.program->msl.empty() ? faultReportOnlyCached(shader.program->spirv, binding.descriptorSet, binding.binding) : shader.program->facts.faultReportOnly);
             }
         }
         const bool faultOnly = tables == 0 && faults == 1 && shader.program->bdaAbiVersion == ShaderRecompiler::BdaAbi::Version;
@@ -232,7 +232,7 @@ void ShaderResources::prepareAddressBindings(std::span<const CompiledShader> sha
         Require(shader.program->bdaAbiVersion == (faults == 0 ? 0u : ShaderRecompiler::BdaAbi::Version), "incompatible BDA ABI version");
         // Rect-list validation needs a fault buffer, but never accesses guest addresses.
         usesBda = usesBda || tables != 0;
-        if (tables != 0 && storesThroughAddressesCached(shader.program->spirv)) bdaReadOnly = false;
+        if (tables != 0 && ShaderStoresThroughAddresses(*shader.program)) bdaReadOnly = false;
         usesFaultBuffer = usesFaultBuffer || faults != 0;
         const bool tableFaultsOnly = std::any_of(shader.program->bindings.begin(), shader.program->bindings.end(), [](const ShaderRecompiler::DescriptorBinding& binding) { return binding.role == ShaderRecompiler::DescriptorRole::ImageTableMap; });
         faultChecks = faultChecks || tables != 0 || (faults != 0 && (!tableFaultsOnly || shader.program->imageTableFaults != 0 || shader.program->poisonedSrtReads != 0 || shader.program->windowLaneGuards != 0 || shader.program->descriptorFaults != 0 || shader.program->splitStateLanes != 0 || loopGuarded));

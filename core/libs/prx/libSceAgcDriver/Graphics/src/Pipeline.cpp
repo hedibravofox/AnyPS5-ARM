@@ -235,6 +235,7 @@ bool BarycentricPatches(const State& state, std::span<const CompiledShader> shad
 bool FragmentInterlock(std::span<const CompiledShader> shaders) {
     return std::any_of(shaders.begin(), shaders.end(), [](const CompiledShader& shader) {
         if (shader.stage != ShaderRecompiler::ShaderStage::Fragment || shader.program == nullptr) return false;
+        if (!shader.program->msl.empty()) return shader.program->facts.fragmentInterlock;
         const auto words = shader.program->spirv.Words();
         for (std::size_t cursor = 5; cursor + 1 < words.size() && (words[cursor] & 0xffffu) == spv::OpCapability && (words[cursor] >> 16u) == 2u; cursor += 2) {
             const auto capability = words[cursor + 1];
@@ -247,6 +248,7 @@ bool FragmentInterlock(std::span<const CompiledShader> shaders) {
 bool ReadsFrontFacing(std::span<const CompiledShader> shaders) {
     return std::any_of(shaders.begin(), shaders.end(), [](const CompiledShader& shader) {
         if (shader.stage != ShaderRecompiler::ShaderStage::Fragment || shader.program == nullptr) return false;
+        if (!shader.program->msl.empty()) return shader.program->facts.readsFrontFacing;
         const auto words = shader.program->spirv.Words();
         for (std::size_t cursor = 5; cursor < words.size();) {
             const auto count = words[cursor] >> 16u;
@@ -291,6 +293,7 @@ bool ReadsProvokingVertex(const ShaderRecompiler::RecompileResult& program) {
     if (std::any_of(program.fragmentParameters.begin(), program.fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& parameter) {
         return parameter.flat || parameter.perVertex || parameter.custom || parameter.flatP10;
     })) return true;
+    if (!program.msl.empty()) return program.facts.readsProvokingVertex;
     ProvokingDecorations decorations;
     if (!ReadProvokingDecorations(program, decorations)) return true;
     const auto& builtIns = decorations.builtIns;
@@ -315,6 +318,7 @@ bool ReadsProvokingVertex(const ShaderRecompiler::RecompileResult& program) {
 }
 
 bool WritesProvokingVertexBuiltIn(const ShaderRecompiler::RecompileResult& program) {
+    if (!program.msl.empty()) return program.facts.writesLayerOrViewport;
     ProvokingDecorations decorations;
     if (!ReadProvokingDecorations(program, decorations)) return true;
     return std::any_of(decorations.builtIns.begin(), decorations.builtIns.end(), [&](const auto& builtIn) {
@@ -860,6 +864,7 @@ bool narrowLibraryKeysNow() {
 }
 
 bool shadesPerSample(const ShaderRecompiler::RecompileResult& program) {
+    if (!program.msl.empty()) return program.facts.perSampleShading;
     const auto words = program.spirv.Words();
     if (words.size() < 5) return true;
     for (std::size_t cursor = 5; cursor < words.size();) {
@@ -1000,6 +1005,45 @@ bool libraryKeys(PipelineLibraryKeys& keys, const Context& context, const State&
 
 }
 
+bool DeclaresSpecialization(std::span<const std::uint32_t> words, std::uint32_t id) {
+    for (std::size_t cursor = 5; cursor < words.size();) {
+        const auto count = words[cursor] >> 16u;
+        const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);
+        if (count == 0u || count > words.size() - cursor || op == spv::OpFunction) return false;
+        if (op == spv::OpDecorate && count == 4u && words[cursor + 2u] == spv::DecorationSpecId && words[cursor + 3u] == id) return true;
+        cursor += count;
+    }
+    return false;
+}
+
+void CheckModuleFacts(const CompiledShader& shader) {
+    using Stage = ShaderRecompiler::ShaderStage;
+    if (shader.program == nullptr || shader.program->msl.empty()) return;
+    const auto& facts = shader.program->facts;
+    auto scanned = *shader.program;
+    scanned.msl = ShaderRecompiler::SharedSpirv{};
+    const std::array<CompiledShader, 1> single{{{shader.stage, &scanned, shader.pushConstantOffset}}};
+    std::string differences;
+    const auto compare = [&](const char* name, bool field, bool words) {
+        if (field != words) differences += std::string(differences.empty() ? "" : ", ") + name + " " + (field ? "true" : "false") + " in the fields, " + (words ? "true" : "false") + " in the SPIR-V";
+    };
+    if (shader.stage == Stage::Fragment) {
+        compare("fragmentInterlock", facts.fragmentInterlock, FragmentInterlock(single));
+        compare("earlyFragmentTests", facts.earlyFragmentTests, DeclaresEarlyFragmentTests(scanned));
+        compare("perSampleShading", facts.perSampleShading, shadesPerSample(scanned));
+        compare("readsFrontFacing", facts.readsFrontFacing, ReadsFrontFacing(single));
+        compare("readsProvokingVertex", ReadsProvokingVertex(*shader.program), ReadsProvokingVertex(scanned));
+    }
+    if (shader.stage == Stage::Vertex) compare("writesLayerOrViewport", facts.writesLayerOrViewport, WritesProvokingVertexBuiltIn(scanned));
+    if (shader.stage == Stage::Compute) compare("declaresStorePages", facts.declaresStorePages, DeclaresSpecialization(scanned.spirv.Words(), ShaderRecompiler::PipelineSpecialization::StorePages));
+    compare("declaresAtomicLockTable", facts.declaresAtomicLockTable, DeclaresSpecialization(scanned.spirv.Words(), ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase));
+    for (const auto& binding : scanned.bindings) {
+        if (binding.role == ShaderRecompiler::DescriptorRole::BdaPagetable) compare("storesThroughAddresses", facts.storesThroughAddresses, ShaderStoresThroughAddresses(scanned));
+        if (binding.role == ShaderRecompiler::DescriptorRole::FaultBuffer) compare("faultReportOnly", facts.faultReportOnly, SpirvFaultReportOnly(scanned.spirv.Words(), binding.descriptorSet, binding.binding));
+    }
+    Require(differences.empty(), "the module facts of variant " + std::to_string(scanned.variantId) + " (stage " + std::to_string(static_cast<unsigned>(shader.stage)) + ") disagree with its SPIR-V: " + differences);
+}
+
 Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const ShaderResources& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout) : Pipeline(context, state, vertexInput, resources.SetLayouts(), shaders, attachmentLayout) {}
 
 Pipeline::Pipeline(const Context& context, const State& state, const VertexInputLayout& vertexInput, const PipelineSetLayouts& resources, std::span<const CompiledShader> shaders, VkImageLayout attachmentLayout) : context(context), _modules(shaders.size()), attachments(state.colors.size() + (state.depth ? 1u : 0u)), colorAttachments(state.colors.size()), depthBounds(state.depth.has_value() && state.depthBoundsTest && context.depthBounds && !state.rasterizerDiscard), depthBias(state.depth.has_value() && state.depthBias), dynamicColorWriteMask(context.dynamicColorWriteMask && !AvoidsInterlockEpilog(context, shaders) && !state.rasterizerDiscard), staticDiscard(state.rasterizerDiscard), dynamicRendering(context.graphicsPipelineLibrary) {
@@ -1071,6 +1115,9 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
         const bool mslStages = InstalledDrawVerifier() == nullptr && !state.stages.tessellation && !state.rectList && !barycentricPatches && !state.perSampleShading;
+        if (InstalledDrawVerifier() != nullptr) {
+            for (const auto& shader : shaders) CheckModuleFacts(shader);
+        }
         VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;

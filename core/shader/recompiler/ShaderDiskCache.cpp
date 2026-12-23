@@ -509,7 +509,7 @@ void encodeArtifact(Writer& writer, const CompiledShaderArtifact& result) {
     writer.Values(std::span<const std::uint32_t>(result.spirv.Words()));
     writer.Values(std::span<const std::uint32_t>(result.msl.Words()));
     writer.Text(result.mslRefusal);
-    for (const bool fact : {result.facts.fragmentInterlock, result.facts.earlyFragmentTests, result.facts.perSampleShading, result.facts.readsFrontFacing, result.facts.readsProvokingVertex, result.facts.writesLayerOrViewport, result.facts.storesThroughAddresses, result.facts.faultReportOnly, result.facts.declaresStorePages, result.facts.declaresAtomicLockTable}) writer.Value(fact);
+    for (const bool fact : {result.facts.fragmentInterlock, result.facts.earlyFragmentTests, result.facts.perSampleShading, result.facts.readsFrontFacing, result.facts.readsProvokingVertex, result.facts.writesLayerOrViewport, result.facts.storesThroughAddresses, result.facts.faultReportOnly, result.facts.declaresStorePages, result.facts.declaresAtomicLockTable, result.facts.exportsPosition}) writer.Value(fact);
     writer.Values(std::span<const std::uint32_t>(result.facts.inputs));
     writer.Values(std::span<const std::uint32_t>(result.facts.outputs));
     writer.Values(std::span<const std::uint32_t>(result.facts.uintOutputs));
@@ -586,7 +586,7 @@ void decodeArtifact(Reader& reader, CompiledShaderArtifact& result) {
     result.spirv = reader.Spirv();
     result.msl = reader.Spirv();
     reader.Text(result.mslRefusal);
-    for (bool* fact : {&result.facts.fragmentInterlock, &result.facts.earlyFragmentTests, &result.facts.perSampleShading, &result.facts.readsFrontFacing, &result.facts.readsProvokingVertex, &result.facts.writesLayerOrViewport, &result.facts.storesThroughAddresses, &result.facts.faultReportOnly, &result.facts.declaresStorePages, &result.facts.declaresAtomicLockTable}) reader.Value(*fact);
+    for (bool* fact : {&result.facts.fragmentInterlock, &result.facts.earlyFragmentTests, &result.facts.perSampleShading, &result.facts.readsFrontFacing, &result.facts.readsProvokingVertex, &result.facts.writesLayerOrViewport, &result.facts.storesThroughAddresses, &result.facts.faultReportOnly, &result.facts.declaresStorePages, &result.facts.declaresAtomicLockTable, &result.facts.exportsPosition}) reader.Value(*fact);
     reader.Values(result.facts.inputs);
     reader.Values(result.facts.outputs);
     reader.Values(result.facts.uintOutputs);

@@ -3149,6 +3149,33 @@ struct StagedWrite {
     VkRect2D area{};
 };
 
+class RecorderVerification final : public VerifiedRecording {
+public:
+    explicit RecorderVerification(Recorder& recorder) : recorder(recorder) {}
+    VkCommandBuffer Commands() override { return recorder.Commands(); }
+    void Keep(std::shared_ptr<void> object) override { recorder.Keep(std::move(object)); }
+    void OnComplete(std::function<void()> action) override { recorder.OnComplete(std::move(action)); }
+
+private:
+    Recorder& recorder;
+};
+
+class BatchVerification final : public VerifiedRecording {
+public:
+    explicit BatchVerification(CommandBatch& batch) : batch(batch) {}
+    VkCommandBuffer Commands() override { return batch.Handle(); }
+    void Keep(std::shared_ptr<void> object) override { batch.Keep(std::move(object)); }
+    void OnComplete(std::function<void()> action) override { actions.push_back(std::move(action)); }
+    void Completed() {
+        for (const auto& action : actions) action();
+        actions.clear();
+    }
+
+private:
+    CommandBatch& batch;
+    std::vector<std::function<void()>> actions;
+};
+
 std::shared_ptr<VerifiedDraw> MakeVerifiedDraw(const Context& context, std::span<const VkImageView> views, VkFormat depthFormat, const State& state, std::span<const CompiledShader> shaders, const ShaderResources& resources) {
     auto verified = std::make_shared<VerifiedDraw>();
     verified->context = context;
@@ -3801,13 +3828,14 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     } else {
         if (verifyThis) {
             verified = MakeVerifiedDraw(context, record.framebuffer->Views(), record.pipeline->DepthFormat(), state, shaders, resources);
-            if (drawVerifier->before(*verified, *recorder)) {
+            RecorderVerification verification(*recorder);
+            if (drawVerifier->before(*verified, verification)) {
                 recordPassOpen(recording, false);
                 record.pipeline->BindTwin(recording);
                 recordBody(recording);
                 recorder->LeaveRenderPassOpen(passKey, Recorder::NoTiming, fenced, passAccess);
                 recorder->ClosePass(PassBreak::Verify);
-                drawVerifier->between(*verified, *recorder);
+                drawVerifier->between(*verified, verification);
                 const auto again = recorder->StartDrawPass(passKey, true, fenced, passAccess);
                 Require(!again.continued, "the verified draw's second run continued a render pass");
             } else {
@@ -3852,7 +3880,8 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     recorder->LeaveRenderPassOpen(passKey, drawTiming, fenced, passAccess, std::move(storeProxies), parallelThis);
     if (verified != nullptr) {
         recorder->ClosePass(PassBreak::Verify);
-        drawVerifier->after(*verified, *recorder);
+        RecorderVerification verification(*recorder);
+        drawVerifier->after(*verified, verification);
     }
     timer.phase(PhaseRecord);
     keepRecordedDraw(*recorder, record.resources, record.pipeline, record.framebuffer, inputs, record.targets, record.targetSlices, state.scissor, std::move(scratch), std::move(checkRecords), record.listed, record.completion, outcome, drawUse, record.spaceKeep != nullptr && *record.spaceKeep != nullptr ? record.spaceKeep->get() : nullptr, drawBindings.get());
@@ -5407,21 +5436,25 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     const auto* drawVerifier = InstalledDrawVerifier();
     std::shared_ptr<VerifiedDraw> verified;
     if (drawVerifier != nullptr && pipeline->Twin() != VK_NULL_HANDLE) {
-        const char* verifySkip = !recorded ? "outside the recorder" : !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, !reordered.empty() || depthLocations.has_value(), false);
+        const char* verifySkip = !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, !reordered.empty() || depthLocations.has_value(), false);
         if (verifySkip == nullptr) verified = MakeVerifiedDraw(context, framebuffer->Views(), pipeline->DepthFormat(), state, shaders, *resources);
         else if (drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }
     const auto drawUse = recorded ? resources->BeginDrawUse(*recorder) : nullptr;
-    if (verified != nullptr && drawVerifier->before(*verified, *recorder)) {
+    std::optional<BatchVerification> batchVerification;
+    std::optional<RecorderVerification> recorderVerification;
+    VerifiedRecording* verification = nullptr;
+    if (verified != nullptr) verification = recorded ? static_cast<VerifiedRecording*>(&recorderVerification.emplace(*recorder)) : &batchVerification.emplace(*batch);
+    if (verified != nullptr && drawVerifier->before(*verified, *verification)) {
         pipeline->Begin(recording, *framebuffer, state.renderExtent, state, masked.has_value() ? &*masked : nullptr);
         pipeline->BindTwin(recording);
         resources->BindDrawUse(commands, pipeline->Layout(), drawUse.get());
         pushDrawConstants(*pipeline, commands, state, draw, shaders, *resources, nullptr, 0, meshArguments != nullptr ? meshArguments->DeviceAddress() : 0, !inputs.restartTable.empty(), inputs.meshLayerStride);
         std::uint32_t twinSubdraw = 0;
         recordDrawCommands(context, commands, state, draw, inputs, nullptr, argumentBuffer, argumentOffset, prepared.trace, twinSubdraw);
-        recorder->EndPassSamples();
+        if (recorded) recorder->EndPassSamples();
         EndRenderPass(context, commands);
-        drawVerifier->between(*verified, *recorder);
+        drawVerifier->between(*verified, *verification);
     } else {
         verified.reset();
     }
@@ -5468,7 +5501,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     if (recorded) {
         for (auto& object : reorderKept) recorder->Keep(std::move(object));
     }
-    if (verified != nullptr) drawVerifier->after(*verified, *recorder);
+    if (verified != nullptr) drawVerifier->after(*verified, *verification);
     APS5_LOG_CHARS_OUT_DEBUG("Render pass ended");
     for (auto& binding : targets) {
         if (binding.proxied) {
@@ -5546,6 +5579,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
         // The recorder sync SubmitAndWait makes is the draw's own wait, not a nested hook wait.
         const auto ownBefore = profile ? Recorder::ThreadWaitedMs() : 0.0;
         batch->SubmitAndWait();
+        if (batchVerification.has_value()) batchVerification->Completed();
         if (!stencilReferences.empty()) resources->CheckFaults();
         if (profile) ownWaitedMs += Recorder::ThreadWaitedMs() - ownBefore;
     }

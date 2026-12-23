@@ -3,7 +3,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 
 #include <algorithm>
@@ -31,7 +30,7 @@ using Graphics::Buffer;
 using Graphics::CompiledShader;
 using Graphics::Context;
 using Graphics::DrawVerifier;
-using Graphics::Recorder;
+using Graphics::VerifiedRecording;
 using Graphics::VerifiedDraw;
 
 struct Counts {
@@ -134,8 +133,8 @@ VkBufferImageCopy Region(const Plane& plane) {
     return region;
 }
 
-void ToBuffer(const VerifiedDraw& draw, Recorder& recorder, const Copies& copies, const Buffer& buffer) {
-    const auto commands = recorder.Commands();
+void ToBuffer(const VerifiedDraw& draw, VerifiedRecording& recording, const Copies& copies, const Buffer& buffer) {
+    const auto commands = recording.Commands();
     Barrier(draw.context, commands);
     for (const auto& plane : copies.planes) {
         const auto region = Region(plane);
@@ -144,8 +143,8 @@ void ToBuffer(const VerifiedDraw& draw, Recorder& recorder, const Copies& copies
     Barrier(draw.context, commands);
 }
 
-void FromBuffer(const VerifiedDraw& draw, Recorder& recorder, const Copies& copies, const Buffer& buffer) {
-    const auto commands = recorder.Commands();
+void FromBuffer(const VerifiedDraw& draw, VerifiedRecording& recording, const Copies& copies, const Buffer& buffer) {
+    const auto commands = recording.Commands();
     for (const auto& plane : copies.planes) {
         const auto region = Region(plane);
         draw.context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, buffer.Handle(), plane.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
@@ -229,7 +228,7 @@ VkPipeline Twin(const Context& context, VkPipelineCache cache, const VkGraphicsP
     return pipeline;
 }
 
-bool Before(VerifiedDraw& draw, Recorder& recorder) {
+bool Before(VerifiedDraw& draw, VerifiedRecording& recording) {
     if (draw.samples != 1u) {
         Skip("multisampled");
         return false;
@@ -290,20 +289,20 @@ bool Before(VerifiedDraw& draw, Recorder& recorder) {
     copies->pre = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
     copies->twin = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
     copies->kept = std::make_shared<Buffer>(draw.context, static_cast<std::size_t>(total), usage);
-    recorder.Keep(copies->pre);
-    recorder.Keep(copies->twin);
-    recorder.Keep(copies->kept);
+    recording.Keep(copies->pre);
+    recording.Keep(copies->twin);
+    recording.Keep(copies->kept);
     copies->variants = draw.variants;
     copies->program = draw.variants.empty() ? 0u : draw.variants.front();
-    ToBuffer(draw, recorder, *copies, *copies->pre);
+    ToBuffer(draw, recording, *copies, *copies->pre);
     draw.state = copies;
     return true;
 }
 
-void Between(VerifiedDraw& draw, Recorder& recorder) {
+void Between(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto& copies = *static_cast<Copies*>(draw.state.get());
-    ToBuffer(draw, recorder, copies, *copies.twin);
-    FromBuffer(draw, recorder, copies, *copies.pre);
+    ToBuffer(draw, recording, copies, *copies.twin);
+    FromBuffer(draw, recording, copies, *copies.pre);
 }
 
 void Compare(const std::shared_ptr<Copies>& copies) {
@@ -363,10 +362,10 @@ void Compare(const std::shared_ptr<Copies>& copies) {
     Report(counts);
 }
 
-void After(VerifiedDraw& draw, Recorder& recorder) {
+void After(VerifiedDraw& draw, VerifiedRecording& recording) {
     auto copies = std::static_pointer_cast<Copies>(draw.state);
-    ToBuffer(draw, recorder, *copies, *copies->kept);
-    recorder.OnComplete([copies] { Compare(copies); });
+    ToBuffer(draw, recording, *copies, *copies->kept);
+    recording.OnComplete([copies] { Compare(copies); });
 }
 
 constexpr DrawVerifier Verifier{&Twin, &Before, &Between, &After, &Skip};

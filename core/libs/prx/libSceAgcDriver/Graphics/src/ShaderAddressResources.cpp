@@ -206,7 +206,9 @@ bool SpirvFaultReportOnly(std::span<const std::uint32_t> words, std::uint32_t se
     forEachInstruction(words, [&](std::uint32_t opcode, std::span<const std::uint32_t> instruction) {
         if (!reportOnly || referencesNoValue(opcode) || chainsBuffer(opcode, instruction) || (opcode == spv::OpVariable && instruction.size() > 2 && buffers.contains(instruction[2]))) return;
         const auto accessed = opcode == spv::OpLoad || opcode == spv::OpAtomicLoad ? (instruction.size() > 3 ? instruction[3] : 0u) : pointerOperandStored(opcode, instruction);
-        const auto references = std::count_if(instruction.begin() + 1, instruction.end(), [&](std::uint32_t word) { return buffers.contains(word) || reportPointers.contains(word); });
+        const auto named = [&](std::uint32_t word) { return buffers.contains(word) || reportPointers.contains(word); };
+        const auto literals = opcode == spv::OpExtInst && instruction.size() > 4 && named(instruction[4]) ? 1 : 0;
+        const auto references = std::count_if(instruction.begin() + 1, instruction.end(), named) - literals;
         reportOnly = references == (reportPointers.contains(accessed) ? 1 : 0);
     });
     return reportOnly;

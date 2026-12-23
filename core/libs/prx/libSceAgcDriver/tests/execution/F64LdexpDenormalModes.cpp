@@ -297,7 +297,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityFloat64)) {
+        if (!TargetRunsFloat64(device->Target())) {
             std::printf("skipped f64 ldexp denormal mode tests, the device lacks the Float64 capability\n");
             return 0;
         }

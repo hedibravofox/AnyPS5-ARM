@@ -1,0 +1,7 @@
+# shader
+
+## add Functional
+
+- [Shader clocks on Metal](../../../core/shader/recompiler/SpirvBackend/src/SpirvModuleEmitter.cpp) (shader, macOS) - Metal gives a shader no clock, and the Metal driver reports no `ShaderClockKHR`, so a program with `s_memtime` or `s_memrealtime` compiles neither as SPIR-V nor as MSL and is refused. A constant or a counter in place of the clock would be a made-up value. Closes when: Metal offers a clock to shaders, or a console measurement shows which values programs accept. Labels: code, macos
+- [64-bit floats on Metal](../../../core/shader/recompiler/MslBackend/src/MslFloat64.cpp) (shader, macOS) - Metal has no double. The MSL version computes all 26 operations with integers. The SPIR-V version covers only `v_add_f64`, `v_mul_f64` and the two f32 conversions that way, so a program with any other f64 operation has a module only as MSL: `APS5_VERIFY_MSL=1` cannot compare it, and a program or pipeline that must keep SPIR-V (tessellation, rect lists, per-sample shading, an operation without MSL) fails with an error. Closes when: those cases are written as MSL. Labels: code, macos
+- [32-bit atomics beside locked 64-bit buffer atomics in MSL](../../../core/shader/recompiler/MslBackend/src/MslEmitter.cpp) (shader, macOS) - SPIR-V takes the qword lock for the 32-bit atomics of such a program too, so that neither loses the other's write. MSL has no lock for them yet and leaves these programs on SPIR-V. Closes when: the 32-bit atomics take that lock in MSL. Labels: code, macos

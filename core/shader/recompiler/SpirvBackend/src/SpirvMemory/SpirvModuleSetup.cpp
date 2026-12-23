@@ -526,7 +526,8 @@ void DefineModule(SpirvEmitterState& state) {
     state.integerFloat64 = state.requirements.float64 && !deviceFloat64 && !state.requirements.float64NeedsDevice;
     if (state.integerFloat64) state.module.EmitCapability(spv::CapabilityInt64);
     if (!state.integerFloat64 && (state.requirements.float64 || (state.requirements.float64Interpolation && deviceFloat64))) {
-        if (!deviceFloat64) {
+        state.missingFloat64 = !deviceFloat64;
+        if (state.missingFloat64 && !state.allowMissingFloat64) {
             throw std::runtime_error("64-bit float instructions need the Float64 capability, which the device lacks");
         }
         state.module.EmitCapability(spv::CapabilityFloat64);

@@ -515,6 +515,15 @@ struct ComputePipelineObjects {
     }
 };
 
+bool UsesMissingFloat64(const ShaderRecompiler::SpirvTarget& target, const ShaderRecompiler::RecompileResult& shader) {
+    if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityFloat64)) != target.supportedCapabilities.end()) return false;
+    const auto words = shader.spirv.Words();
+    for (std::size_t cursor = 5; cursor + 1u < words.size() && (words[cursor] & 0xffffu) == spv::OpCapability; cursor += 2u) {
+        if (words[cursor + 1u] == spv::CapabilityFloat64) return true;
+    }
+    return false;
+}
+
 bool VerifyMslDispatches() {
     static const bool verify = std::getenv("APS5_VERIFY_MSL") != nullptr;
     return verify;
@@ -7369,7 +7378,8 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         return RecordMslVerifiedDispatch(context, recorder, commands, resources, *record.shader->program, record.objects->spirvPipeline, record.objects->pipeline, record.programAddress, record.shader->program->variantId, dispatch);
     };
     if (split && VerifyMslDispatches() && record.objects->spirvPipeline != VK_NULL_HANDLE) SkipMslVerify("split");
-    if (VerifyMslDispatches() && record.objects->spirvPipeline == VK_NULL_HANDLE) CountSpirvDispatch(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
+    if (VerifyMslDispatches() && record.objects->spirvPipeline == VK_NULL_HANDLE && !record.shader->program->msl.empty()) SkipMslVerify("64-bit floats the device lacks");
+    else if (VerifyMslDispatches() && record.objects->spirvPipeline == VK_NULL_HANDLE) CountSpirvDispatch(record.programAddress != 0 ? record.programAddress : record.shader->program->variantId);
     if (split) {
         if (splitSlice->listed >= 0) {
             context.Resolved(&Graphics::DeviceFunctions::cmdDispatchIndirect, "vkCmdDispatchIndirect")(commands, state->splitSelectMemory->buffer->Handle(), (SplitSelectArgumentWords + 4ull * static_cast<std::uint64_t>(splitSlice->listed)) * sizeof(std::uint32_t));
@@ -7548,7 +7558,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->pipeline, context.pipelineCacheSynchronization);
     objects->destroyModule(objects->device, objects->module, nullptr);
     objects->module = VK_NULL_HANDLE;
-    if (VerifyMslDispatches() && !shader.msl.empty()) {
+    if (VerifyMslDispatches() && !shader.msl.empty() && !UsesMissingFloat64(Target(), shader)) {
         objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, shader.spirv.data(), shader.spirv.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
         CreateComputePipeline(state->device, state->DeviceFunction<PFN_vkCreateComputePipelines>("vkCreateComputePipelines"), context.pipelineCache, objects->module, objects->layout, pipelineFlags, stageFlags, specialization.Info(), subgroupSize, &objects->spirvPipeline, context.pipelineCacheSynchronization);
         objects->destroyModule(objects->device, objects->module, nullptr);

@@ -208,6 +208,8 @@ struct SpirvEmitterState {
     std::map<std::pair<bool, std::uint32_t>, std::uint32_t> fastInterpolateFunctions;
     bool integerInterpolation = false;
     bool integerFloat64 = false;
+    bool allowMissingFloat64 = false;
+    bool missingFloat64 = false;
     std::uint32_t integerAddF64Function = 0;
     std::uint32_t integerMulF64Function = 0;
     std::uint32_t integerF64FromF32Function = 0;

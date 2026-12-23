@@ -3,6 +3,7 @@
 #include "MslBackend/MslFloat64.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
 #include "MslBackend/MslWordAtomics.hpp"
+#include "MslBackend/MslAtomics64.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
 #include "IntermediateRepresentation/IrOpcode.hpp"
 #include "IntermediateRepresentation/IrValue.hpp"
@@ -1448,7 +1449,6 @@ public:
         result.storesMemory = StoresMemory();
         result.readsBarycentrics = usesBarycentric || usesLinearBarycentric;
         result.facts = Facts();
-        result.refused.assign(refused.begin(), refused.end());
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
         result.source += singleLaneHost ? OneLanePrelude : SimdLanePrelude;
@@ -1458,6 +1458,8 @@ public:
         if (atomicImages) result.source += MslImageAtomicPrelude();
         if (wordAtomics) result.source += MslWordAtomicPrelude();
         if (float64) result.source += MslFloat64Prelude();
+        if (atomicLocks) result.source += MslAtomicLockPrelude();
+        if (atomics64) result.source += MslAtomic64Prelude();
         if (tables) result.source += TablePrelude();
         if (interpolates) result.source += InterpolatePrelude;
         if ((flatLds || ldsParts) && ldsDwords != 0u) result.source += LdsPartPrelude;
@@ -1476,10 +1478,12 @@ public:
             if (writesPointSize && inputInfo.vertex->pointList) result.source += "    aps5_out.point_size = " + FloatConstant(InitialPointSize()) + ";\n";
         } else if (pixelStage) {
             result.source += PixelInterface();
-            if (DeclaresEarlyTests()) result.source += "[[early_fragment_tests]] ";
+            result.source += "#if APS5_EARLY_TESTS\n[[early_fragment_tests]]\n#endif\n";
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
+            if (!usesPosition) result.source += std::string("\n#if APS5_MSL_DEPTH16\n") + (Parameters().empty() ? "" : ", ") + "float4 aps5_position [[position]]\n#endif\n";
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
+            if (!writesDepth) result.source += "#if APS5_MSL_DEPTH16\n    aps5_out.depth = aps5_position.z;\n#endif\n";
             if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
@@ -1496,7 +1500,11 @@ public:
         if (dma) {
             result.source += "    const aps5_bda aps5_b = {APS5_BUFFER_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0), uint(APS5_BUFFER_BYTES_0_" + Decimal(BindingNumber(RuntimeAbi::Binding::BdaPagetable)) + "(0) >> 2u), aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", " + (program.Info().bdaWrites ? Spec(PipelineSpecialization::StorePages) : std::string("0u")) + "};\n";
         }
-        if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords) + "];\n";
+        if (ldsDwords != 0u) result.source += "    threadgroup uint aps5_lds[" + Decimal(ldsDwords + (requirements.ldsLock ? 1u : 0u)) + "];\n";
+        if (locksLds) {
+            result.source += "    if (aps5_index == 0u) atomic_store_explicit(" + LdsLock() + ", 0u, memory_order_relaxed);\n";
+            result.source += "    threadgroup_barrier(mem_flags::mem_threadgroup);\n";
+        }
         if (scratch) {
             for (std::uint32_t lane = 0; lane < halves; ++lane) result.source += "    uint aps5_scratch_h" + Decimal(lane) + "[" + Decimal(program.Info().scratchDwords) + "];\n";
         }
@@ -1548,13 +1556,15 @@ private:
     };
     std::vector<LoopScope> loops;
     std::map<std::uint32_t, std::uint32_t> dispatchSpecs;
-    std::optional<bool> locksQwords;
+    SpirvRequirements requirements{};
+    bool locksLds = false;
+    bool atomicLocks = false;
+    bool atomics64 = false;
     std::map<std::uint32_t, std::string> imageKinds;
     bool storesImages = false;
     bool atomicImages = false;
     bool wordAtomics = false;
     bool float64 = false;
-    std::set<std::pair<std::uint32_t, std::uint32_t>> refused;
     std::uint32_t ldsDwords = 0;
     bool usesWindow = false;
     bool formatsBuffers = false;
@@ -1677,6 +1687,7 @@ private:
         pixelStage = stage == IrShaderStage::Pixel;
         if (!program.Resources().srtPlanComplete || !program.Resources().resourceTrackingComplete || !program.Metadata().shaderInfoComplete || !program.Metadata().bindingLayoutComplete) throw std::runtime_error("MSL emitter requires a fully planned native shader program");
         ValidateProgram(program, true);
+        requirements = AnalyzeProgramRequirements(program);
         if (target.registrationModules) throw MslNotYet("registration modules");
         faults = program.Info().usesDma || program.Info().usesFaultBuffer;
         faultBuffer = HasDescriptor(RuntimeAbi::Binding::FaultBuffer);
@@ -2955,10 +2966,88 @@ private:
         Define(instruction, "aps5_read_const(" + prefix + "b, " + Spec(first) + ", " + Arg(*handle, 2) + ", " + Arg(*handle, 0) + ", " + baseHigh + ", " + Arg(instruction, 1) + ", " + Hex(memory.offset) + ", " + Spec(first + 3u) + " == 0u && " + Spec(first + 2u) + " == 0u)");
     }
 
+    bool CoherentImageKind(DescriptorBindingKind kind) const {
+        return std::ranges::any_of(program.Info().images, [&](const ImageResource& image) {
+            return image.narrowAtomicCompatible && std::ranges::any_of(ResourceMaterializer::RuntimeImageModes(image), [&](const ImageResource& mode) { return NarrowImageAtomicBits(mode) != 0u && DescriptorBindingForImage(mode) == kind; });
+        });
+    }
+
+    std::string TexelLock(std::span<const std::string> coordinates) {
+        return AtomicLock(MslTexelLockSlot(coordinates));
+    }
+
+    std::string AtomicLock(const std::string& slot) {
+        for (std::uint32_t word = 0; word < PipelineSpecialization::AtomicLockTableWords; ++word) dispatchSpecs.emplace(PipelineSpecialization::AtomicLockTableBase + word, 0u);
+        return "reinterpret_cast<device atomic_uint*>((ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase) + ") | (ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase + 1u) + ") << 32u)) + (ulong(" + slot + " & " + Hex(RuntimeAbi::AtomicLockCount - 1u) + ") << 2u))";
+    }
+
+    std::string QwordLock(const std::string& guest) {
+        atomicLocks = true;
+        return AtomicLock("aps5_qword_lock_slot(" + guest + ")");
+    }
+
+    std::string LdsLock() const {
+        return "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + Hex(ldsDwords) + "])";
+    }
+
+    void Locked(const std::string& name, const std::string& space, const std::string& lock, const std::string& fence, const std::string& statement) {
+        atomicLocks = true;
+        Line(space + " atomic_uint* const " + name + "lock = " + lock + ";");
+        Line("bool " + name + "done = false;");
+        Line("while (!" + name + "done) {");
+        Line("    if (" + std::string(singleLaneHost ? "" : "simd_is_first() && ") + "aps5_atomic_lock_take(" + name + "lock)) {");
+        Line("        " + fence);
+        Line("        " + statement);
+        Line("        " + fence);
+        Line("        atomic_exchange_explicit(" + name + "lock, 0u, memory_order_relaxed);");
+        Line("        " + name + "done = true;");
+        Line("    }");
+        Line("}");
+    }
+
+    void LockedQword(const std::string& name, const std::string& guest, const std::string& statement) {
+        Locked(name, "device", QwordLock(guest), "atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);", statement);
+    }
+
+    void LockedLds(const std::string& name, const std::string& statement) {
+        locksLds = true;
+        usesIndex = true;
+        Locked(name, "threadgroup", LdsLock(), LdsFence(), statement);
+    }
+
+    void LdsAtomicStatement(const std::string& name, const std::string& statement) {
+        if (requirements.ldsLock) return LockedLds(name, statement);
+        Line(statement);
+        Line(LdsFence());
+    }
+
+    void DeviceAtomicStatement(const std::string& name, const std::string& guest, const std::string& statement) {
+        if (requirements.bufferInt64AtomicsExact) return LockedQword(name, guest, statement);
+        Line(statement);
+        if (!AtomicBarrierDisabled()) Line(DeviceAtomicFence());
+    }
+
+    std::string DeviceAtomicFence() const {
+        return std::string("atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);";
+    }
+
+    void RefuseNativeAtomics64(spv::Capability capability) const {
+        if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(capability)) != target.supportedCapabilities.end()) throw MslNotYet("64-bit atomics on a target with 64-bit atomics");
+    }
+
+    std::string Qword(const IrValue& instruction, std::size_t index) const {
+        if (instruction.Argument(index)->Resolve()->Type() != IrType::U64) throw std::runtime_error("MSL emitter: an operand of a 64-bit atomic is not 64-bit");
+        return Arg(instruction, index);
+    }
+
+    std::string FaultState() const {
+        if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: a 64-bit atomic without a fault buffer");
+        return dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
+    }
+
     std::string TextureType(const ImageResource& image) const {
         const bool storage = image.resourceClass == ImageResourceClass::Storage;
         if (!storage && image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: an image has no resource class");
-        if (storage && image.atomic64) throw MslNotYet("64-bit atomic image view");
         if (storage && image.numericClass == IrTextureNumericClass::Sint) throw std::runtime_error("MSL emitter: a storage image is sint");
         if (image.depthCompare) {
             switch (image.dimension) {
@@ -2978,7 +3067,7 @@ private:
         }
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaa) return "texture2d_ms<" + scalar + ">";
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaaArray) return "texture2d_ms_array<" + scalar + ">";
-        if (storage) scalar += ", access::read_write";
+        if (storage) scalar += image.atomic64 || CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
         case RdnaImageDimension::Dim2D: return "texture2d<" + scalar + ">";
@@ -3135,7 +3224,6 @@ private:
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3167,7 +3255,6 @@ private:
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3644,7 +3731,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3670,14 +3756,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         if (modes.empty() && !tabled) throw MslNotYet("image without runtime modes");
         atomicImages = true;
         const bool runtimeKind = program.Metadata().bindings.ImageKindSlot(memory.resource).has_value();
-        Line(Declare(instruction) + " = 0u;");
+        Line(Declare(instruction) + " = " + (instruction.Type() == IrType::U64 ? "uint2(0u)" : "0u") + ";");
         if (tabled) return TableModes(instruction, base, modes, runtimeKind, [&](const ImageResource& mode) { AtomicImageMode(instruction, memory, *address, mode); });
         if (modes.size() == 1u) return AtomicImageMode(instruction, memory, *address, modes.front());
         const auto selector = PipelineSpecialization::ImageBase + memory.resource * PipelineSpecialization::ImageWords;
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3688,12 +3773,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         Line("default: break;");
         Line("}");
-    }
-
-    bool Refused(const ImageResource& mode, std::uint32_t selector, std::uint32_t index) {
-        if (NarrowImageAtomicBits(mode) == 0u) return false;
-        refused.emplace(selector, index);
-        return true;
     }
 
     void AtomicImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
@@ -3718,10 +3797,33 @@ static inline float aps5_quantize(float texel, uint4 words) {
         default: throw MslNotYet("image dimension");
         }
         const auto opcode = instruction.Opcode();
+        if (image.atomic64 != IsImageAtomic64Opcode(opcode)) throw std::runtime_error("MSL emitter: an image atomic and its image view disagree on 64 bits");
         operands.texture = Texture(image, memory.resource);
         operands.value = Arg(instruction, 2);
+        if (image.atomic64) {
+            RefuseNativeAtomics64(spv::CapabilityInt64ImageEXT);
+            atomics64 = true;
+            std::vector<std::string> texel;
+            for (std::uint32_t index = 0; index < info.coordinateComponents; ++index) texel.push_back(coordinate(index));
+            const auto name = Name(instruction);
+            const MslAtomic64Operands wide{Qword(instruction, 2u), IsMslCompareSwap64(opcode) ? Qword(instruction, 3u) : std::string(), false};
+            Line("if (" + condition + ") {");
+            ++indent;
+            Locked(name + "_", "device", TexelLock(texel), "atomic_thread_fence(mem_flags::mem_device | mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);", name + " = " + MslAtomic64Texel(opcode, operands.texture, operands.coordinate, name + "_lock", wide) + ";");
+            --indent;
+            Line("}");
+            return;
+        }
         if (opcode == IrOpcode::ImageAtomicCmpSwap32 || opcode == IrOpcode::ImageAtomicFCmpSwap32) operands.comparator = Arg(instruction, 3);
         operands.flushDenormals = memory.flushDenormals;
+        if (const auto bits = NarrowImageAtomicBits(image); bits != 0u) {
+            std::vector<std::string> texel;
+            for (std::uint32_t index = 0; index < info.coordinateComponents; ++index) texel.push_back(coordinate(index));
+            Line("if (" + condition + ") {");
+            Line("    " + Name(instruction) + " = " + MslNarrowImageAtomic(opcode, operands, bits, TexelLock(texel), !singleLaneHost) + ";");
+            Line("}");
+            return;
+        }
         Line("if (" + condition + ") {");
         Line("    atomic_thread_fence(mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);");
         Line("    " + Name(instruction) + " = " + MslImageAtomic32(opcode, operands) + ";");
@@ -4719,7 +4821,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     bool LaneOrderedShared(const IrValue& instruction) const {
         const auto opcode = instruction.Opcode();
         const bool serialized = SharedUpdate(opcode) && waveLdsBarrier != nullptr;
-        return (SharedReduction(opcode).has_value() || serialized) && target.laneOrderedLdsAtomics && instruction.HasUses() && !singleLaneHost;
+        return (SharedReduction(opcode).has_value() || serialized) && target.laneOrderedLdsAtomics && !requirements.ldsLock && instruction.HasUses() && !singleLaneHost;
     }
 
     const char* WaveLdsBarrier() const {
@@ -4782,24 +4884,30 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto value = halves == 2u ? HalfArg(instruction, 1, which) : Arg(instruction, 1);
         const auto assign = result.empty() ? std::string() : result + " = ";
         if (instruction.Opcode() == IrOpcode::SharedAtomicFMin32 || instruction.Opcode() == IrOpcode::SharedAtomicFMax32) {
-            Line("    " + assign + "aps5_lds_fminmax(&aps5_lds[" + index + "], " + value + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (Memory(instruction).flushDenormals ? "true" : "false") + ");");
+            LdsAtomicStatement(index, assign + "aps5_lds_fminmax(&aps5_lds[" + index + "], " + value + ", " + (instruction.Opcode() == IrOpcode::SharedAtomicFMax32 ? "true" : "false") + ", " + (Memory(instruction).flushDenormals ? "true" : "false") + ");");
             return;
         }
         if (instruction.Opcode() == IrOpcode::SharedAtomicSwap32) {
-            Line("    " + assign + "atomic_exchange_explicit(reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed);");
+            LdsAtomicStatement(index, assign + "atomic_exchange_explicit(reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]), " + value + ", memory_order_relaxed);");
             return;
         }
         const auto t = index + "t";
         const auto o = index + "o";
         const auto e = index + "e";
-        Line("    threadgroup atomic_uint* const " + t + " = reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]);");
-        Line("    uint " + o + " = atomic_load_explicit(" + t + ", memory_order_relaxed);");
-        Line("    while (true) {");
-        Line("        uint " + e + " = " + o + ";");
-        Line("        if (atomic_compare_exchange_weak_explicit(" + t + ", &" + e + ", " + SharedNext(instruction, o, which) + ", memory_order_relaxed, memory_order_relaxed)) break;");
-        Line("        " + o + " = " + e + ";");
-        Line("    }");
-        if (!result.empty()) Line("    " + result + " = " + o + ";");
+        Line("threadgroup atomic_uint* const " + t + " = reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + "]);");
+        if (requirements.ldsLock) {
+            Line("uint " + o + " = 0u;");
+            LockedLds(index, "{ " + o + " = atomic_load_explicit(" + t + ", memory_order_relaxed); atomic_store_explicit(" + t + ", " + SharedNext(instruction, o, which) + ", memory_order_relaxed); }");
+        } else {
+            Line("uint " + o + " = atomic_load_explicit(" + t + ", memory_order_relaxed);");
+            Line("while (true) {");
+            Line("    uint " + e + " = " + o + ";");
+            Line("    if (atomic_compare_exchange_weak_explicit(" + t + ", &" + e + ", " + SharedNext(instruction, o, which) + ", memory_order_relaxed, memory_order_relaxed)) break;");
+            Line("    " + o + " = " + e + ";");
+            Line("}");
+            Line(LdsFence());
+        }
+        if (!result.empty()) Line(result + " = " + o + ";");
     }
 
     void SharedFloatAtomic(const IrValue& instruction) {
@@ -4811,8 +4919,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto index = "v" + Decimal(Number(instruction)) + "_f" + Decimal(which);
             Line("const uint " + index + " = " + (memory.offset == 0u ? address : "(" + address + " + " + Hex(memory.offset) + ")") + " >> 2u;");
             Line("if (" + index + " < " + Hex(ldsDwords) + ") {");
+            ++indent;
             SharedUpdateCall(instruction, index, which, result);
-            Line("    " + LdsFence());
+            --indent;
             Line("}");
         };
         if (!LaneOrderedShared(instruction)) {
@@ -4911,6 +5020,35 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
     }
 
+    void SharedAtomic64(const IrValue& instruction) {
+        const auto address = LdsAddress(instruction);
+        if (!requirements.ldsLock) throw std::runtime_error("MSL emitter: a 64-bit LDS atomic in a program without the workgroup lock");
+        atomics64 = true;
+        const auto opcode = instruction.Opcode();
+        const auto name = Name(instruction);
+        const auto index = name + "_i";
+        const auto count = instruction.ArgumentCount();
+        const MslAtomic64Operands operands{Qword(instruction, count - 2u), IsMslCompareSwap64(opcode) ? Qword(instruction, count - 3u) : std::string(), Memory(instruction).flushDenormals};
+        const auto word = [&](const char* step) { return "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + index + step + "])"; };
+        Line(Declare(instruction) + " = uint2(0u);");
+        Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
+        ++indent;
+        Line("const uint " + index + " = " + address + " >> 2u;");
+        Line("if (" + index + " + 1u < " + Hex(ldsDwords) + ") {");
+        ++indent;
+        Line("if ((" + index + " & 1u) != 0u) {");
+        Line("    aps5_bda_fault(" + FaultState() + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, ulong(" + index + " << 2u), 8u, " + Pc(instruction) + ");");
+        Line("} else {");
+        ++indent;
+        LockedLds(name + "_", name + " = " + MslAtomic64Words(opcode, word(""), word(" + 1u"), operands) + ";");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+    }
+
     void SharedAtomic(const IrValue& instruction) {
         const auto reduction = SharedReduction(instruction.Opcode());
         if (!reduction) throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
@@ -4926,8 +5064,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             ++indent;
             Line("const uint " + index + " = " + LdsAddress(instruction) + " >> 2u;");
             Line("if (" + index + " < " + Hex(ldsDwords) + ") {");
-            Line("    " + std::string(instruction.HasUses() ? name + " = " : "") + SharedAtomicCall(*reduction, index, Arg(instruction, instruction.ArgumentCount() - 2u)) + ";");
-            Line("    " + LdsFence());
+            ++indent;
+            LdsAtomicStatement(index, std::string(instruction.HasUses() ? name + " = " : "") + SharedAtomicCall(*reduction, index, Arg(instruction, instruction.ArgumentCount() - 2u)) + ";");
+            --indent;
             Line("}");
             --indent;
             Line("}");
@@ -5279,23 +5418,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     static bool BufferAtomicOpcode(IrOpcode opcode) {
+        if (IsMslAtomic64(opcode)) return BufferAccessOf(opcode) == BufferAccess::Atomic;
         switch (opcode) {
         case IrOpcode::BufferAtomicInc32:
         case IrOpcode::BufferAtomicDec32:
         case IrOpcode::BufferAtomicUSubSat32:
         case IrOpcode::BufferAtomicFCmpSwap32:
         case IrOpcode::BufferAtomicCmpSwap32:
-        case IrOpcode::BufferAtomicSwap64:
-        case IrOpcode::BufferAtomicCmpSwap64:
-        case IrOpcode::BufferAtomicIAdd64:
-        case IrOpcode::BufferAtomicISub64:
-        case IrOpcode::BufferAtomicSMin64:
-        case IrOpcode::BufferAtomicUMin64:
-        case IrOpcode::BufferAtomicSMax64:
-        case IrOpcode::BufferAtomicUMax64:
-        case IrOpcode::BufferAtomicAnd64:
-        case IrOpcode::BufferAtomicOr64:
-        case IrOpcode::BufferAtomicXor64:
         case IrOpcode::BufferAtomicSwap32:
         case IrOpcode::BufferAtomicIAdd32:
         case IrOpcode::BufferAtomicISub32:
@@ -5444,21 +5573,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     bool WritesGuestMemory(IrOpcode opcode) const {
-        if (IsMslImageAtomic32(opcode) || IsMslWordAtomic(opcode) || IsMslDataCounter(opcode)) return true;
+        if (IsMslImageAtomic32(opcode) || IsMslAtomic64(opcode) || IsMslWordAtomic(opcode) || IsMslDataCounter(opcode)) return true;
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
         case IrOpcode::BufferAtomicCmpSwap32:
-        case IrOpcode::BufferAtomicSwap64:
-        case IrOpcode::BufferAtomicCmpSwap64:
-        case IrOpcode::BufferAtomicIAdd64:
-        case IrOpcode::BufferAtomicISub64:
-        case IrOpcode::BufferAtomicSMin64:
-        case IrOpcode::BufferAtomicUMin64:
-        case IrOpcode::BufferAtomicSMax64:
-        case IrOpcode::BufferAtomicUMax64:
-        case IrOpcode::BufferAtomicAnd64:
-        case IrOpcode::BufferAtomicOr64:
-        case IrOpcode::BufferAtomicXor64:
         case IrOpcode::BufferAtomicSwap32:
         case IrOpcode::BufferAtomicIAdd32:
         case IrOpcode::BufferAtomicISub32:
@@ -6135,7 +6253,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void AddressAtomic(const IrValue& instruction) {
         const auto& memory = AddressMemory(instruction);
-        RefuseBesideAtomicLocks();
         const bool flat = memory.kind == ResourceKind::Flat;
         if (flat && !program.Info().bdaWrites) throw MslNotYet("flat atomic in a program without BDA writes");
         if (memory.kind == ResourceKind::Scratch) throw MslNotYet("scratch atomic");
@@ -6162,45 +6279,89 @@ static inline float aps5_quantize(float texel, uint4 words) {
             default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
             }
         };
-        const auto operation = atomicOn("aps5_device_word(" + name + "_p)", "reinterpret_cast<device atomic_int*>(" + name + "_p)", "aps5_cas");
+        AddressAtomicFlow(instruction, memory, 4u, name + " = " + atomicOn("aps5_device_word(" + name + "_p)", "reinterpret_cast<device atomic_int*>(" + name + "_p)", "aps5_cas") + ";",
+            [&] {
+                Line("threadgroup uint* const " + name + "_t = &aps5_lds[uint(" + name + "_a) >> 2u];");
+                const auto statement = name + " = " + atomicOn("reinterpret_cast<threadgroup atomic_uint*>(" + name + "_t)", "reinterpret_cast<threadgroup atomic_int*>(" + name + "_t)", "aps5_lds_cas") + ";";
+                if (requirements.ldsLock) LockedLds(name + "_l", statement);
+                else Line(statement);
+            },
+            [&] {
+                Line("thread uint& " + name + "_s = " + ScratchArray() + "[uint(" + name + "_a) >> 2u];");
+                Line(name + " = " + name + "_s;");
+                Line(name + "_s = " + PrivateAtomicNext(instruction, name, value) + ";");
+            });
+    }
+
+    void AddressAtomic64(const IrValue& instruction) {
+        const auto& memory = AddressMemory(instruction);
+        RefuseNativeAtomics64(spv::CapabilityInt64Atomics);
+        if (memory.kind == ResourceKind::Scratch) throw MslNotYet("scratch atomic");
+        if (memory.kind != ResourceKind::Global && memory.kind != ResourceKind::Flat) throw std::runtime_error("MSL emitter: an atomic on a scalar address resource");
+        if (!program.Info().bdaWrites) throw std::runtime_error("MSL emitter: an address atomic in a program without BDA writes");
+        atomics64 = true;
+        const auto opcode = instruction.Opcode();
+        const auto name = Name(instruction);
+        const MslAtomic64Operands operands{Qword(instruction, 3u), IsMslCompareSwap64(opcode) ? Qword(instruction, 4u) : std::string(), memory.flushDenormals};
+        const auto shared = [&](const char* step) { return "reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[(uint(" + name + "_a) >> 2u)" + step + "])"; };
+        const auto scratched = [&](const char* step) { return "&" + ScratchArray() + "[(uint(" + name + "_a) >> 2u)" + step + "]"; };
+        AddressAtomicFlow(instruction, memory, 8u, name + " = " + MslAtomic64Words(opcode, "aps5_device_word(" + name + "_p)", "aps5_device_word(" + name + "_p + 4ul)", operands) + ";",
+            [&] {
+                if (!requirements.ldsLock) throw std::runtime_error("MSL emitter: a 64-bit LDS atomic in a program without the workgroup lock");
+                LockedLds(name + "_l", name + " = " + MslAtomic64Words(opcode, shared(""), shared(" + 1u"), operands) + ";");
+            },
+            [&] { Line(name + " = " + MslAtomic64Words(opcode, scratched(""), scratched(" + 1u"), operands) + ";"); });
+    }
+
+    template <typename TShared, typename TScratch>
+    void AddressAtomicFlow(const IrValue& instruction, const MemoryInfo& memory, std::uint32_t bytes, const std::string& statement, TShared&& shared, TScratch&& scratched) {
+        const auto name = Name(instruction);
         const auto pc = Pc(instruction);
-        Line(Declare(instruction) + " = 0u;");
+        const auto misaligned = "(" + name + "_a & " + Decimal(bytes - 1u) + "ul) != 0ul";
+        const auto last = "(uint(" + name + "_a) >> 2u)" + (bytes == 8u ? " + 1u" : "");
+        Line(Declare(instruction) + " = " + (bytes == 8u ? "uint2(0u)" : "0u") + ";");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
-        Line("    const ulong " + name + "_a = " + GuestAddress(instruction, memory) + ";");
         ++indent;
+        Line("const ulong " + name + "_a = " + GuestAddress(instruction, memory) + ";");
         StopCheckpoint();
-        --indent;
-        const auto unaligned = "aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + name + "_a, 4u, " + pc + ");";
-        if (flat) {
-            Line("    const uint " + name + "_h = " + FlatHigh(name + "_a") + ";");
-            Line("    if (" + name + "_h == " + Hex(SharedApertureHigh) + " || " + name + "_h == " + Hex(PrivateApertureHigh) + ") {");
-            Line("        if ((" + name + "_a & 3ul) != 0ul) {");
-            Line("            " + unaligned);
+        const auto unaligned = "aps5_bda_fault(aps5_b, " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + name + "_a, " + Decimal(bytes) + "u, " + pc + ");";
+        if (memory.kind == ResourceKind::Flat) {
+            Line("const uint " + name + "_h = " + FlatHigh(name + "_a") + ";");
+            Line("if (" + name + "_h == " + Hex(SharedApertureHigh) + " || " + name + "_h == " + Hex(PrivateApertureHigh) + ") {");
+            ++indent;
+            Line("if (" + misaligned + ") {");
+            Line("    " + unaligned);
             if (ldsDwords != 0u) {
-                Line("        } else if (" + name + "_h == " + Hex(SharedApertureHigh) + " && (uint(" + name + "_a) >> 2u) < " + Hex(ldsDwords) + ") {");
-                Line("            threadgroup uint* const " + name + "_t = &aps5_lds[uint(" + name + "_a) >> 2u];");
-                Line("            " + name + " = " + atomicOn("reinterpret_cast<threadgroup atomic_uint*>(" + name + "_t)", "reinterpret_cast<threadgroup atomic_int*>(" + name + "_t)", "aps5_lds_cas") + ";");
+                Line("} else if (" + name + "_h == " + Hex(SharedApertureHigh) + " && " + last + " < " + Hex(ldsDwords) + ") {");
+                ++indent;
+                shared();
+                --indent;
             }
             if (scratch) {
-                Line("        } else if (" + name + "_h == " + Hex(PrivateApertureHigh) + " && (uint(" + name + "_a) >> 2u) < " + Hex(program.Info().scratchDwords) + ") {");
-                Line("            thread uint& " + name + "_s = " + ScratchArray() + "[uint(" + name + "_a) >> 2u];");
-                Line("            " + name + " = " + name + "_s;");
-                Line("            " + name + "_s = " + PrivateAtomicNext(instruction, name, value) + ";");
+                Line("} else if (" + name + "_h == " + Hex(PrivateApertureHigh) + " && " + last + " < " + Hex(program.Info().scratchDwords) + ") {");
+                ++indent;
+                scratched();
+                --indent;
             }
-            Line("        }");
-            Line("    } else if ((" + name + "_a & 3ul) != 0ul) {");
+            Line("}");
+            --indent;
+            Line("} else if (" + misaligned + ") {");
         } else {
-            Line("    if ((" + name + "_a & 3ul) != 0ul) {");
+            Line("if (" + misaligned + ") {");
         }
-        Line("        " + unaligned);
-        Line("    } else {");
-        Line("        const ulong " + name + "_p = aps5_bda_lookup(aps5_b, " + name + "_a, 4u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, true);");
-        Line("        if (" + name + "_p != 0ul) {");
-        Line("            " + name + " = " + operation + ";");
-        if (!AtomicBarrierDisabled()) Line(std::string("            atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);");
-        Line("            aps5_bda_note(aps5_b, " + name + "_a);");
-        Line("        }");
-        Line("    }");
+        Line("    " + unaligned);
+        Line("} else {");
+        ++indent;
+        Line("const ulong " + name + "_p = aps5_bda_lookup(aps5_b, " + name + "_a, " + Decimal(bytes) + "u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, true);");
+        Line("if (" + name + "_p != 0ul) {");
+        ++indent;
+        DeviceAtomicStatement(name + "_", name + "_a", statement);
+        Line("aps5_bda_note(aps5_b, " + name + "_a);");
+        --indent;
+        Line("}");
+        --indent;
+        Line("}");
+        --indent;
         Line("}");
         FoldStop(instruction);
     }
@@ -6254,8 +6415,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         ++indent;
         Line("const ulong " + prefix + "p = aps5_bda_lookup(aps5_b, " + prefix + "g, 4u, " + pc + ", " + Decimal(BdaAbi::Write) + "u, true);");
         Line("if (" + prefix + "p != 0ul) {");
-        Line("    " + std::string(result ? name + " = " : "") + operation + ";");
-        if (!AtomicBarrierDisabled()) Line(std::string("    atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);");
+        ++indent;
+        DeviceAtomicStatement(prefix, prefix + "g", std::string(result ? name + " = " : "") + operation + ";");
+        --indent;
         Line("    aps5_bda_note(aps5_b, " + prefix + "g);");
         Line("}");
         --indent;
@@ -6266,38 +6428,22 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
-    std::string Next64(const IrValue& instruction, const std::string& old, const std::string& value) {
-        const auto signedPick = [&](const char* function) { return "as_type<ulong>(" + std::string(function) + "(as_type<long>(" + old + "), as_type<long>(" + value + ")))"; };
-        switch (instruction.Opcode()) {
-        case IrOpcode::BufferAtomicSwap64: return value;
-        case IrOpcode::BufferAtomicCmpSwap64: return "(" + old + " == " + value + " ? as_type<ulong>(" + Arg(instruction, instruction.ArgumentCount() - 3u) + ") : " + old + ")";
-        case IrOpcode::BufferAtomicIAdd64: return "(" + old + " + " + value + ")";
-        case IrOpcode::BufferAtomicISub64: return "(" + old + " - " + value + ")";
-        case IrOpcode::BufferAtomicUMin64: return "min(" + old + ", " + value + ")";
-        case IrOpcode::BufferAtomicUMax64: return "max(" + old + ", " + value + ")";
-        case IrOpcode::BufferAtomicSMin64: return signedPick("min");
-        case IrOpcode::BufferAtomicSMax64: return signedPick("max");
-        case IrOpcode::BufferAtomicAnd64: return "(" + old + " & " + value + ")";
-        case IrOpcode::BufferAtomicOr64: return "(" + old + " | " + value + ")";
-        case IrOpcode::BufferAtomicXor64: return "(" + old + " ^ " + value + ")";
-        default: throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
-        }
+    std::string BufferGuestAddress(const IrValue& handle, const std::string& offset) {
+        const auto baseHigh = GcnGuestShaders() ? "(" + Arg(handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(handle, 1);
+        return "(ulong(" + Arg(handle, 0) + ") | (ulong(extract_bits(" + baseHigh + ", 0u, 16u)) << 32u)) + ulong(" + offset + ")";
     }
 
     void BufferAtomic64(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
         CheckBuffer(instruction, memory);
-        if (std::ranges::find(target.supportedCapabilities, static_cast<std::uint32_t>(spv::CapabilityInt64Atomics)) != target.supportedCapabilities.end()) throw MslNotYet("64-bit buffer atomics on a target with 64-bit atomics");
-        if (!faults || !faultBuffer) throw std::runtime_error("MSL emitter: a 64-bit buffer atomic without a fault buffer");
-        const auto requirements = AnalyzeProgramRequirements(program);
+        RefuseNativeAtomics64(spv::CapabilityInt64Atomics);
+        const auto faultState = FaultState();
         const bool split = !requirements.bufferInt64AtomicsExact;
         if (split && !IsSplittableBufferAtomic64(&instruction)) throw std::runtime_error("MSL emitter: a 64-bit buffer atomic that cannot be split in a program without exact 64-bit atomics");
         const IrValue& handle = *instruction.Argument(0)->Resolve();
         const auto name = Name(instruction);
         const auto prefix = name + "_";
-        const auto value = Arg(instruction, instruction.ArgumentCount() - 2u);
-        const auto baseHigh = GcnGuestShaders() ? "(" + Arg(handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(handle, 1);
-        const auto faultState = dma ? std::string("aps5_b") : "aps5_bda{aps5_fault, 0u, aps5_fault, " + Hex(static_cast<std::uint32_t>(program.Resources().stage)) + ", 0u}";
+        const auto value = Qword(instruction, instruction.ArgumentCount() - 2u);
         if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = uint2(0u);");
         Line("if (" + Arg(instruction, instruction.ArgumentCount() - 1u) + ") {");
         ++indent;
@@ -6307,7 +6453,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
         ++indent;
         Line("const uint " + prefix + "byte = " + prefix + "a.x + " + prefix + "b.byteOffset;");
         Line("const uint " + prefix + "i = " + prefix + "byte >> 2u;");
-        Line("const ulong " + prefix + "g = (ulong(" + Arg(handle, 0) + ") | (ulong(extract_bits(" + baseHigh + ", 0u, 16u)) << 32u)) + ulong(" + prefix + "a.x);");
+        Line("const ulong " + prefix + "g = " + BufferGuestAddress(handle, prefix + "a.x") + ";");
         Line("if ((" + prefix + "byte & 7u) != 0u) {");
         Line("    aps5_bda_fault(" + faultState + ", " + Decimal(static_cast<std::uint32_t>(BdaAbi::FaultReason::Unaligned)) + "u, " + prefix + "g, 8u, " + Pc(instruction) + ");");
         Line("    aps5_stop = true;");
@@ -6315,36 +6461,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         ++indent;
         Line("device atomic_uint* const " + prefix + "lo = reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i);");
         Line("device atomic_uint* const " + prefix + "hi = reinterpret_cast<device atomic_uint*>(" + prefix + "b.data + " + prefix + "i + 1u);");
-        const auto fence = std::string("atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);";
         if (split) {
             const char* function = instruction.Opcode() == IrOpcode::BufferAtomicOr64 ? "atomic_fetch_or_explicit" : instruction.Opcode() == IrOpcode::BufferAtomicAnd64 ? "atomic_fetch_and_explicit" : "atomic_fetch_xor_explicit";
             Line(std::string(function) + "(" + prefix + "lo, " + value + ".x, memory_order_relaxed);");
             Line(std::string(function) + "(" + prefix + "hi, " + value + ".y, memory_order_relaxed);");
-            if (!AtomicBarrierDisabled()) Line(fence);
+            if (!AtomicBarrierDisabled()) Line(DeviceAtomicFence());
         } else {
-            for (std::uint32_t word = 0; word < PipelineSpecialization::AtomicLockTableWords; ++word) dispatchSpecs.emplace(PipelineSpecialization::AtomicLockTableBase + word, 0u);
-            Line("const ulong " + prefix + "q = " + prefix + "g >> 3u;");
-            Line("uint " + prefix + "h = (uint(" + prefix + "q) * 0x9e3779b1u) ^ (uint(" + prefix + "q >> 32u) * 0x85ebca77u);");
-            Line(prefix + "h ^= " + prefix + "h >> 16u;");
-            Line("device atomic_uint* const " + prefix + "lock = reinterpret_cast<device atomic_uint*>((ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase) + ") | (ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase + 1u) + ") << 32u)) + (ulong(" + prefix + "h & " + Hex(RuntimeAbi::AtomicLockCount - 1u) + ") << 2u));");
-            Line("const ulong " + prefix + "v = as_type<ulong>(" + value + ");");
-            Line("bool " + prefix + "done = false;");
-            Line("while (!" + prefix + "done) {");
-            Line("    if (simd_is_first()) {");
-            Line("        uint " + prefix + "free = 0u;");
-            Line("        if (atomic_compare_exchange_weak_explicit(" + prefix + "lock, &" + prefix + "free, 1u, memory_order_relaxed, memory_order_relaxed)) {");
-            Line("            atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);");
-            Line("            const ulong " + prefix + "o = as_type<ulong>(uint2(atomic_load_explicit(" + prefix + "lo, memory_order_relaxed), atomic_load_explicit(" + prefix + "hi, memory_order_relaxed)));");
-            Line("            const uint2 " + prefix + "n = as_type<uint2>(" + Next64(instruction, prefix + "o", prefix + "v") + ");");
-            Line("            atomic_store_explicit(" + prefix + "lo, " + prefix + "n.x, memory_order_relaxed);");
-            Line("            atomic_store_explicit(" + prefix + "hi, " + prefix + "n.y, memory_order_relaxed);");
-            Line("            atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);");
-            Line("            atomic_exchange_explicit(" + prefix + "lock, 0u, memory_order_relaxed);");
-            if (instruction.Type() != IrType::Void) Line("            " + name + " = as_type<uint2>(" + prefix + "o);");
-            Line("            " + prefix + "done = true;");
-            Line("        }");
-            Line("    }");
-            Line("}");
+            atomics64 = true;
+            const auto opcode = instruction.Opcode();
+            const bool compare = IsMslCompareSwap64(opcode);
+            const MslAtomic64Operands operands{compare ? Qword(instruction, instruction.ArgumentCount() - 3u) : value, compare ? value : std::string(), memory.flushDenormals};
+            LockedQword(prefix, prefix + "g", std::string(instruction.Type() != IrType::Void ? name + " = " : "") + MslAtomic64Words(opcode, prefix + "lo", prefix + "hi", operands) + ";");
         }
         --indent;
         Line("}");
@@ -6356,14 +6483,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
-    void RefuseBesideAtomicLocks() {
-        if (!locksQwords) locksQwords = AnalyzeProgramRequirements(program).bufferInt64AtomicsExact;
-        if (*locksQwords) throw MslNotYet("32-bit atomics beside 64-bit buffer atomics that take a lock");
-    }
-
     void BufferAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
-        RefuseBesideAtomicLocks();
         if (memory.gpuDescriptor) return GpuBufferAtomic(instruction, memory);
         CheckBuffer(instruction, memory);
         const auto name = Name(instruction);
@@ -6375,8 +6496,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("    const uint2 " + prefix + "a = aps5_byte_address(" + prefix + "d, " + Arg(instruction, 2) + " + " + Hex(memory.offset) + ", " + Arg(instruction, 3) + ", 4u);");
         Line("    const uint " + prefix + "i = (" + prefix + "a.x + " + prefix + "b.byteOffset) >> 2u;");
         Line("    if (" + prefix + "a.y != 0u && " + prefix + "i < " + prefix + "b.length) {");
-        Line("        " + std::string(instruction.Type() != IrType::Void ? name + " = " : "") + operation + ";");
-        if (!AtomicBarrierDisabled()) Line(std::string("        atomic_thread_fence(") + (target.deviceAtomicWorkgroupMemoryBarriers ? "mem_flags::mem_threadgroup" : "mem_flags::mem_device") + ", memory_order_seq_cst, thread_scope_device);");
+        indent += 2u;
+        if (requirements.bufferInt64AtomicsExact) Line("const ulong " + prefix + "g = " + BufferGuestAddress(*instruction.Argument(0)->Resolve(), prefix + "a.x") + ";");
+        DeviceAtomicStatement(prefix, prefix + "g", std::string(instruction.Type() != IrType::Void ? name + " = " : "") + operation + ";");
+        indent -= 2u;
         Line("    }");
         Line("}");
     }
@@ -6393,7 +6516,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return "as_type<ulong>(" + Arg(instruction, index) + ")";
     }
 
+    void Atomic64(const IrValue& instruction) {
+        const auto opcode = instruction.Opcode();
+        if (IsImageAtomic64Opcode(opcode)) return ImageAtomic(instruction);
+        if (SharedAccessOf(opcode) == SharedAccess::Atomic) return SharedAtomic64(instruction);
+        if (BufferAccessOf(opcode) == BufferAccess::Atomic) return BufferAtomic64(instruction);
+        AddressAtomic64(instruction);
+    }
+
     void EmitInstruction(const IrValue& instruction) {
+        if (IsMslAtomic64(instruction.Opcode())) return Atomic64(instruction);
         const auto a = [&](std::size_t index) { return Arg(instruction, index); };
         switch (instruction.Opcode()) {
         case IrOpcode::Unreachable: throw std::runtime_error("MSL emitter: Unreachable must be lowered before emission");
@@ -6792,17 +6924,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::BufferAtomicUSubSat32:
         case IrOpcode::BufferAtomicFCmpSwap32:
         case IrOpcode::BufferAtomicCmpSwap32: return BufferAtomic(instruction);
-        case IrOpcode::BufferAtomicSwap64:
-        case IrOpcode::BufferAtomicCmpSwap64:
-        case IrOpcode::BufferAtomicIAdd64:
-        case IrOpcode::BufferAtomicISub64:
-        case IrOpcode::BufferAtomicSMin64:
-        case IrOpcode::BufferAtomicUMin64:
-        case IrOpcode::BufferAtomicSMax64:
-        case IrOpcode::BufferAtomicUMax64:
-        case IrOpcode::BufferAtomicAnd64:
-        case IrOpcode::BufferAtomicOr64:
-        case IrOpcode::BufferAtomicXor64: return BufferAtomic64(instruction);
         case IrOpcode::StoreBufferU32x2: return BufferStore(instruction, 2u);
         case IrOpcode::StoreBufferU32x3: return BufferStore(instruction, 3u);
         case IrOpcode::StoreBufferU32x4: return BufferStore(instruction, 4u);
@@ -7051,15 +7172,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
             if ((exp.en & 1u) != 0u && writesDepth) {
                 const auto depth = "as_type<float>(" + data + ".x)";
                 if (std::isinf(pixel.psDepthExportMin) && std::isinf(pixel.psDepthExportMax)) {
-                    Line("aps5_out.depth = " + depth + ";");
+                    Line("APS5_STORE_DEPTH(" + depth + ");");
                 } else {
                     const auto bound = [](float value) { return "as_type<float>(" + Hex(std::bit_cast<std::uint32_t>(value)) + ")"; };
-                    Line("aps5_out.depth = precise::fmin(precise::fmax(" + depth + ", " + bound(pixel.psDepthExportMin) + "), " + bound(pixel.psDepthExportMax) + ");");
+                    Line("APS5_STORE_DEPTH(precise::fmin(precise::fmax(" + depth + ", " + bound(pixel.psDepthExportMin) + "), " + bound(pixel.psDepthExportMax) + "));");
                 }
             }
             if ((exp.en & 2u) != 0u && writesStencil) {
                 const auto raw = data + ".y";
-                Line("aps5_out.stencil = " + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ";");
+                Line("APS5_STORE_STENCIL(" + (pixel.psStencilOperationValueExport ? "((" + raw + " >> 8u) & 0xffu)" : raw) + ");");
             }
             if ((exp.en & 4u) != 0u && writesCoverage) Line("aps5_out.coverage = " + data + ".z" + (pixel.QuadSampleMaskPartial() ? " & aps5_covered;" : ";"));
             --indent;
@@ -7169,12 +7290,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         for (const auto& output : program.Info().outputs) {
             if (output.kind == StageOutputKind::Depth) {
-                writesDepth = !DeclaresEarlyTests();
+                writesDepth = true;
                 continue;
             }
             if (output.kind == StageOutputKind::StencilRef) {
                 if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == target.supportedCapabilities.end()) throw MslNotYet("stencil reference replay");
-                writesStencil = !DeclaresEarlyTests();
+                writesStencil = true;
                 continue;
             }
             if (output.kind == StageOutputKind::SampleMask) {
@@ -7201,6 +7322,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto dual = Spec(PipelineSpecialization::DualSourceBlend);
         const auto reversed = Spec(PipelineSpecialization::ReversedBlend);
         text += "#if defined(APS5_MSL_SAMPLE_RATE) && APS5_MSL_SAMPLE_RATE\n#error a pixel function that runs per sample is not written as MSL\n#endif\n#ifndef APS5_MSL_SAMPLE_MASK\n#define APS5_MSL_SAMPLE_MASK 0xffffffffu\n#endif\n";
+        text += "#ifndef APS5_MSL_EARLY_TESTS\n#define APS5_MSL_EARLY_TESTS 0\n#endif\n#ifndef APS5_MSL_DEPTH16\n#define APS5_MSL_DEPTH16 0\n#endif\n#if APS5_MSL_EARLY_TESTS && APS5_MSL_DEPTH16\n#error early fragment tests cannot be combined with a depth rounded in the pixel function\n#endif\n";
+        text += std::string("#if ") + (DeclaresEarlyTests() ? "!APS5_MSL_DEPTH16" : "APS5_MSL_EARLY_TESTS") + "\n#define APS5_EARLY_TESTS 1\n#define APS5_STORE_DEPTH(value)\n#define APS5_STORE_STENCIL(value)\n#else\n#define APS5_EARLY_TESTS 0\n#define APS5_STORE_DEPTH(value) aps5_out.depth = value\n#define APS5_STORE_STENCIL(value) aps5_out.stencil = value\n#endif\n";
         text += "struct aps5_pixel_out {\n";
         for (const auto& [index, location] : colorOutputs) {
             const auto packing = Spec(PipelineSpecialization::ExportPackingBase + index);
@@ -7230,21 +7353,24 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "#if " + dual + " != 0u\n#error reversed-order blending cannot be combined with dual-source blending\n#endif\n";
             text += "    float4 c0_second [[color(0), index(1)]];\n#endif\n";
         }
+        text += "#if APS5_MSL_DEPTH16\n    float depth [[depth(any)]];\n";
         if (writesDepth) {
             const auto conservative = inputInfo.pixel->psConservativeZExport;
-            text += std::string("    float depth [[depth(") + (conservative == ConservativeZExport::LessThanZ ? "less" : conservative == ConservativeZExport::GreaterThanZ ? "greater" : "any") + ")]];\n";
+            text += std::string("#elif !APS5_EARLY_TESTS\n    float depth [[depth(") + (conservative == ConservativeZExport::LessThanZ ? "less" : conservative == ConservativeZExport::GreaterThanZ ? "greater" : "any") + ")]];\n";
         }
-        if (writesStencil) text += "    uint stencil [[stencil]];\n";
+        text += "#endif\n";
+        if (writesStencil) text += "#if !APS5_EARLY_TESTS\n    uint stencil [[stencil]];\n#endif\n";
         text += writesCoverage ? "    uint coverage [[sample_mask]];\n" : "#if APS5_MSL_SAMPLE_MASK != 0xffffffffu\n    uint coverage [[sample_mask]];\n#endif\n";
         text += "};\n";
         text += std::string("#if APS5_MSL_SAMPLE_MASK != 0xffffffffu\n#define APS5_COVERAGE_FINISH aps5_out.coverage ") + (writesCoverage ? "&=" : "=") + " APS5_MSL_SAMPLE_MASK;\n#else\n#define APS5_COVERAGE_FINISH\n#endif\n";
         text += "static inline float4 aps5_route(float4 value, uint code, uint shift) {\n    float4 routed;\n    for (uint component = 0u; component < 4u; ++component) {\n        const uint route = (code >> (shift + " + Decimal(ReversedBlendCode::RouteBits) + "u * component)) & " + Hex(ReversedBlendCode::RouteMask) + ";\n        routed[component] = route == " + Hex(ReversedBlendCode::Own) + " ? value[component] : route == " + Hex(ReversedBlendCode::Component0) + " ? value[0] : route == " + Hex(ReversedBlendCode::Zero) + " ? 0.0f : 1.0f;\n    }\n    return routed;\n}\n";
         text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
+        text += "#if APS5_MSL_DEPTH16\n#define APS5_DEPTH_FINISH aps5_out.depth = rint(precise::clamp(aps5_out.depth, 0.0f, 1.0f) * 65535.0f) * as_type<float>(0x37800080u);\n#else\n#define APS5_DEPTH_FINISH\n#endif\n";
         std::string keep = "aps5_valid != 0u";
         if (readsHelper) keep += " || aps5_helper";
         const std::string kill = pixelValidMask ? "if (!(" + keep + ")) discard_fragment(); " : std::string();
         const std::string stop = masksWrites ? "if (" + Faulted(0u) + ") { discard_fragment(); return aps5_out; } " : std::string();
-        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_COVERAGE_FINISH return aps5_out; }\n";
+        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_DEPTH_FINISH APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }
 
@@ -7473,26 +7599,21 @@ struct MslModuleLayout {
     std::size_t sourceBytes = 0;
     std::size_t entryWords = 0;
     std::size_t sourceWords = 0;
-    std::size_t refusedWords = 0;
     std::size_t appendWords = 0;
 
-    std::size_t Refused() const { return MslModuleHeaderWords + entryWords + sourceWords + 1u; }
-    std::size_t Appends() const { return Refused() + refusedWords + 1u; }
+    std::size_t Appends() const { return MslModuleHeaderWords + entryWords + sourceWords + 1u; }
 };
 
 MslModuleLayout ModuleLayout(std::span<const std::uint32_t> words) {
     if (words.size() < MslModuleHeaderWords || words[0] != MslModuleMagic) throw std::runtime_error("the shader module is not an MSL module");
     if (words[1] != MslModuleFormat) throw std::runtime_error("MSL module format " + std::to_string(words[1]) + " is not format " + std::to_string(MslModuleFormat));
-    MslModuleLayout layout{words[6], words[7], WordsFor(words[6]), WordsFor(words[7]), 0, 0};
+    MslModuleLayout layout{words[6], words[7], WordsFor(words[6]), WordsFor(words[7]), 0};
     const auto mismatch = [&] { return std::runtime_error("the MSL module's lengths do not match its " + std::to_string(words.size()) + " words"); };
     auto rest = words.size() - MslModuleHeaderWords;
     if (layout.entryBytes == 0 || rest < layout.entryWords || rest - layout.entryWords <= layout.sourceWords) throw mismatch();
     rest -= layout.entryWords + layout.sourceWords + 1u;
-    const std::size_t refusals = words[layout.Refused() - 1u];
-    if (rest == 0u || refusals > (rest - 1u) / 2u) throw mismatch();
-    layout.refusedWords = refusals * 2u;
     layout.appendWords = words[layout.Appends() - 1u];
-    if (rest - layout.refusedWords - 1u != layout.appendWords) throw mismatch();
+    if (rest != layout.appendWords) throw mismatch();
     return layout;
 }
 
@@ -7528,7 +7649,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     const auto entryWords = WordsFor(program.entryPoint.size());
     const auto sourceWords = WordsFor(program.source.size());
     const auto appends = AppendWords(program.appends);
-    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + program.refused.size() * 2u + 1u + appends.size(), 0u);
+    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + appends.size(), 0u);
     words[0] = MslModuleMagic;
     words[1] = MslModuleFormat;
     words[3] = program.workgroup[0];
@@ -7540,11 +7661,6 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
-    *tail++ = static_cast<std::uint32_t>(program.refused.size());
-    for (const auto& [id, value] : program.refused) {
-        *tail++ = id;
-        *tail++ = value;
-    }
     *tail++ = static_cast<std::uint32_t>(appends.size());
     std::copy(appends.begin(), appends.end(), tail);
     return words;
@@ -7559,7 +7675,6 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
-    for (std::size_t word = layout.Refused(); word < layout.Refused() + layout.refusedWords; word += 2u) program.refused.emplace_back(words[word], words[word + 1u]);
     program.appends = ParseAppends(words.subspan(layout.Appends()));
     return program;
 }
@@ -7607,11 +7722,6 @@ static std::set<std::uint32_t> NamedSpecs(std::string_view source) {
 
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants) {
     auto program = UnpackMslModuleWords(words);
-    const auto refuses = [&](const PipelineSpecializationConstant& constant) { return std::ranges::find(program.refused, std::pair{constant.id, constant.value}) != program.refused.end(); };
-    if (std::ranges::any_of(constants, refuses)) {
-        NoteMslCoverage("pipelines kept on SPIR-V, image mode not yet");
-        return {};
-    }
     const auto used = NamedSpecs(program.source);
     std::string defines;
     for (const auto& constant : constants) {

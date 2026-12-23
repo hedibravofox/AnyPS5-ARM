@@ -213,7 +213,7 @@ extension AppModel {
             NSLog("[anyps5-launcher] emulator host: no BIOS folder: %@", String(describing: error))
             return
         }
-        if let openRetroFolder { openRetroFolder(folder) } else { NSWorkspace.shared.open(folder) }
+        if let openRetroFolder { openRetroFolder(folder) } else { UserScreen.open(folder) }
     }
 
     // MARK: Starting

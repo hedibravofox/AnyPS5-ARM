@@ -68,7 +68,7 @@ extension AppModel {
                              kind: .action(destructive: false) { [weak self] in self?.pasteStreamKey() }))
         if let page = settings.service.keyPage {
             rows.append(PanelRow(id: "broadcast-page", title: TB.text(.keyPage), detail: TB.format(.keyPageDetail, page.host ?? settings.service.name), symbol: "safari",
-                                 kind: .action(destructive: false) { NSWorkspace.shared.open(page) }))
+                                 kind: .action(destructive: false) { UserScreen.open(page) }))
         }
         let qualities = BroadcastSettings.Quality.allCases
         rows.append(PanelRow(id: "broadcast-quality", title: TB.text(.quality), detail: TB.text(.qualityDetail), symbol: "gauge.with.dots.needle.67percent",
@@ -102,7 +102,7 @@ extension AppModel {
         alert.addButton(withTitle: TB.text(.save))
         alert.addButton(withTitle: TB.text(.cancel))
         alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.ask() == .alertFirstButtonReturn else { return }
         let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
         broadcaster.setKey(key)

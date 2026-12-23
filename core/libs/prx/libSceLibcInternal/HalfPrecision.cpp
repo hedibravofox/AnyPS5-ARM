@@ -52,11 +52,7 @@ extern "C" _Float16 APS5_VABI __truncdfhf2_nid_postfix(double value) {
     return std::bit_cast<_Float16>(TruncateDoubleToHalf_nid_no_patch(value));
 }
 #else
-#if defined(__APPLE__)
 #define APS5_HALF_ASM_CALL(name) "    call " APS5_ASM_SYMBOL(name) "\n"
-#else
-#define APS5_HALF_ASM_CALL(name) "    call " name "@PLT\n"
-#endif
 
 asm(".text\n"
     APS5_ASM_FUNCTION("__truncdfhf2_nid_postfix")

@@ -106,12 +106,7 @@ inline bool OwnerProvidesTransfer(int descriptor) {
 }
 
 inline bool SendTimeoutIsUnreachable(int descriptor) {
-#ifdef __APPLE__
     return OwnerProvidesTransfer(descriptor);
-#else
-    static_cast<void>(descriptor);
-    return false;
-#endif
 }
 
 inline void RemoveFake() {

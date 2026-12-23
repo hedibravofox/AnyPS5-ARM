@@ -44,14 +44,13 @@ struct MslProgram {
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
     std::vector<MslAppendOutput> appends;
     bool storesMemory = true;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> refused;
     bool expandsRectLists = false;
     bool readsBarycentrics = false;
     ShaderModuleFacts facts;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;
-inline constexpr std::uint32_t MslModuleFormat = 8;
+inline constexpr std::uint32_t MslModuleFormat = 10;
 inline constexpr std::size_t MslModuleHeaderWords = 9;
 inline constexpr std::uint32_t MslModuleStoresMemoryFlag = 1u;
 inline constexpr std::uint32_t MslModuleExpandsRectListsFlag = 2u;

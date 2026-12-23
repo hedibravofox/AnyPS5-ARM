@@ -85,12 +85,8 @@ int GuestTimeoutMilliseconds(int guestFd, bool send) {
 }
 
 std::int64_t NativeAttempt(std::uintptr_t native, bool send, void* buffer, int chunk, bool wait) {
-#ifdef __linux__
-    const int noWait = wait ? 0 : MSG_DONTWAIT;
-#else
     static_cast<void>(wait);
     const int noWait = 0;
-#endif
     return send ? ::send(static_cast<int>(native), buffer, static_cast<std::size_t>(chunk), MSG_NOSIGNAL | noWait)
                 : ::recv(static_cast<int>(native), buffer, static_cast<std::size_t>(chunk), noWait);
 }
@@ -101,17 +97,12 @@ bool SetHostNonBlocking(std::uintptr_t native, bool enabled) {
 }
 
 std::int64_t AttemptWithoutWaiting(int guestFd, std::uintptr_t native, bool send, void* buffer, int chunk) {
-#ifdef __linux__
-    static_cast<void>(guestFd);
-    return NativeAttempt(native, send, buffer, chunk, false);
-#else
     if (!SetHostNonBlocking(native, true)) return -1;
     const std::int64_t moved = NativeAttempt(native, send, buffer, chunk, false);
     const int error = HostError();
     if (!SetHostNonBlocking(native, GuestNonBlocking(guestFd)) && moved < 0) return -1;
     SetHostError(error);
     return moved;
-#endif
 }
 
 std::int64_t TimedTransfer(int guestFd, std::uintptr_t native, bool send, void* buffer, int chunk, int milliseconds) {

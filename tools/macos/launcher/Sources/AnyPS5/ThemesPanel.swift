@@ -178,7 +178,7 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = music ? [.audio] : [.image, .movie]
         panel.prompt = T.text(.chooseFile)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         do {
             let saved = try themes.save(design, background: music ? nil : url, music: music ? url : nil)
             if let index = designs.firstIndex(where: { $0.id == saved.id }) { designs[index] = saved }
@@ -192,7 +192,7 @@ extension AppModel {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(design.name).\(ThemeDesign.fileExtension)"
         if let type = UTType(filenameExtension: ThemeDesign.fileExtension) { panel.allowedContentTypes = [type] }
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard panel.ask() == .OK, let url = panel.url else { return nil }
         do {
             try themes.export(design, to: url)
             show(T.text(.themeSaved), symbol: "checkmark.circle.fill")
@@ -212,7 +212,7 @@ extension AppModel {
         var page = URLComponents(url: ThemeHub.shareURL, resolvingAgainstBaseURL: false)
         let items = (page?.queryItems ?? []).map { $0.name == "title" ? URLQueryItem(name: "title", value: "Theme: \(design.name)") : $0 }
         page?.queryItems = items
-        if let url = page?.url { NSWorkspace.shared.open(url) }
+        if let url = page?.url { UserScreen.open(url) }
         show(T.text(.themeShareNext), symbol: "square.and.arrow.up")
     }
 
@@ -232,7 +232,7 @@ extension AppModel {
         panel.canChooseDirectories = false
         if let type = UTType(filenameExtension: ThemeDesign.fileExtension) { panel.allowedContentTypes = [type] }
         panel.prompt = T.text(.chooseFile)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         installTheme(url)
     }
 

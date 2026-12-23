@@ -1812,7 +1812,6 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
     }
     result.mslRefusal = artifact.mslRefusal;
     result.facts = artifact.facts;
-    if (!artifact.msl.empty() && result.msl.empty()) result.mslRefusal = "8- or 16-bit image atomic";
     const auto resolved = ResourceMaterializer::ResolveImageTablesShared(variant.info.info, snapshot, artifact.variantId);
     const auto& tables = *resolved;
     BindingAllocationResult bindings;

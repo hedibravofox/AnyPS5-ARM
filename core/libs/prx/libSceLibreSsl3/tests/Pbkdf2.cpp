@@ -11,9 +11,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
 
 namespace {
 
@@ -24,13 +21,7 @@ void Require(bool condition, std::source_location location = std::source_locatio
 }
 
 long PeakKilobytes() {
-#ifdef __linux__
-    rusage usage{};
-    getrusage(RUSAGE_SELF, &usage);
-    return usage.ru_maxrss;
-#else
     return 0;
-#endif
 }
 
 template <typename TAction>

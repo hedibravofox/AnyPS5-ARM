@@ -78,7 +78,7 @@ extension AppModel {
             let names = ListFormatter.localizedString(byJoining: fix.names)
             if let link = fix.link {
                 rows.append(PanelRow(id: "engineGitFixLink-" + fix.id, title: TE.format(.engineGitFixBrew, names), detail: (link.host ?? "") + link.path, symbol: "link",
-                                     kind: .action(destructive: false) { NSWorkspace.shared.open(link) }, wraps: true))
+                                     kind: .action(destructive: false) { UserScreen.open(link) }, wraps: true))
             }
             guard let command = fix.command else { continue }
             rows.append(PanelRow(id: "engineGitFixCopy-" + fix.id, title: TE.format(.engineGitFixCopy, names), detail: command, symbol: "doc.on.doc",
@@ -353,7 +353,7 @@ extension AppModel {
         } else if let tools = state.tools, !tools.missing.isEmpty {
             // Everything missing at once, then how to get each: nothing is found out one run at a time.
             rows.append(PanelRow(id: "engineGitUpdate", title: TE.text(.engineGitUpdate), detail: TE.format(.engineGitNeeds, ListFormatter.localizedString(byJoining: tools.missing)),
-                                 symbol: "hammer", kind: .action(destructive: false) { NSWorkspace.shared.open(AppModel.engineBuildGuide) }, wraps: true))
+                                 symbol: "hammer", kind: .action(destructive: false) { UserScreen.open(AppModel.engineBuildGuide) }, wraps: true))
             rows += engineToolFixRows(tools)
         } else if let build = checkout.buildFolder {
             rows.append(PanelRow(id: "engineGitUpdate", title: TE.text(.engineGitUpdate), detail: TE.format(.engineGitUpdateDetail, build.lastPathComponent),
@@ -371,7 +371,7 @@ extension AppModel {
             // A tool to install, or CMake's setup: the guide says how.
             if stopped.guideHelps {
                 rows.append(PanelRow(id: "engineGitGuide", title: TE.text(.engineGitGuideMac), detail: AppModel.engineBuildGuide.host.map { $0 + AppModel.engineBuildGuide.path } ?? "",
-                                     symbol: "book", kind: .action(destructive: false) { NSWorkspace.shared.open(AppModel.engineBuildGuide) }, wraps: true))
+                                     symbol: "book", kind: .action(destructive: false) { UserScreen.open(AppModel.engineBuildGuide) }, wraps: true))
             }
         }
         let outdated = state.updated && state.step == nil ? outdatedGames.count : 0

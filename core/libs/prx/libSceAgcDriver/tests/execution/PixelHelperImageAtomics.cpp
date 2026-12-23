@@ -14,6 +14,7 @@
 #include <iostream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -171,7 +172,7 @@ void Draw(AgcDriver::VulkanDevice& device, std::span<const std::uint32_t> pixelC
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    Require(!fragment.target.mslModules || format.bits != 32u || !pixelResult.msl.empty(), "a pixel program that writes memory was not written as MSL: " + std::string(pixelResult.mslRefusal));
+    Require(!fragment.target.mslModules || !pixelResult.msl.empty(), "a pixel program that writes memory was not written as MSL: " + std::string(pixelResult.mslRefusal));
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)}
@@ -232,8 +233,10 @@ void Check(const std::uint8_t* texels, const Format& format, std::uint32_t waveS
 
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        const bool narrow = argc == 2 && std::string_view(argv[1]) == "--narrow";
+        Require(argc == 1 || narrow, "pixel helper image atomics: the only argument is --narrow");
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         if (device->Target().subgroupSize < 32u) {
@@ -247,6 +250,7 @@ int main() {
         GuestBlock block;
         for (const bool shared : {false, true}) {
             for (const auto& format : Formats) {
+                if ((format.bits != 32u) != narrow) continue;
                 for (const auto waveSize : {64u, 32u}) {
                     Draw(*device, shared ? std::span<const std::uint32_t>(SharedTexelCode) : std::span<const std::uint32_t>(OwnTexelCode), block.Data(), format, waveSize);
                     Check(block.Data(), format, waveSize, shared);

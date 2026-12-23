@@ -51,13 +51,8 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
-#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#else
-#include <fstream>
-#include <string>
-#endif
 
 namespace {
 
@@ -112,7 +107,6 @@ bool CopyInVtableSlot(const void* vtable, std::size_t slot, const void*& out) {
 bool IsExecutableAddress(const void* address) {
     if (!address) return false;
     const ErrnoGuard savedErrno;
-#if defined(__APPLE__)
     const mach_vm_address_t target = reinterpret_cast<mach_vm_address_t>(address);
     mach_vm_address_t region = target;
     mach_vm_size_t size = 0;
@@ -124,24 +118,6 @@ bool IsExecutableAddress(const void* address) {
         return false;
     if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
     return target >= region && (target - region) < size && (info.protection & VM_PROT_EXECUTE) != 0;
-#else
-    const auto target = reinterpret_cast<std::uintptr_t>(address);
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        const auto dash = line.find('-');
-        const auto space = line.find(' ');
-        if (dash == std::string::npos || space == std::string::npos || space <= dash + 1) continue;
-        char* endFirst = nullptr;
-        char* endSecond = nullptr;
-        const auto start = std::strtoull(line.c_str(), &endFirst, 16);
-        const auto end = std::strtoull(line.c_str() + dash + 1, &endSecond, 16);
-        if (endFirst != line.c_str() + dash || endSecond != line.c_str() + space) continue;
-        if (target < start || target >= end) continue;
-        return space + 3 < line.size() && line[space + 3] == 'x';
-    }
-    return false;
-#endif
 }
 
 struct ArrayGuard {

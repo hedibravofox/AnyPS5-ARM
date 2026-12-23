@@ -190,7 +190,7 @@ extension AppModel {
                 self?.pickGamesFolder()
             }),
             PanelRow(id: "storage", title: TPrep.text(.noSpaceStorage), detail: TPrep.text(.noSpaceStorageDetail), symbol: "internaldrive", kind: .action(destructive: false) {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") { NSWorkspace.shared.open(url) }
+                if let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") { UserScreen.open(url) }
             }),
             PanelRow(id: "retry", title: TPrep.text(.noSpaceRetry), detail: TPrep.text(.noSpaceRetryDetail), symbol: "arrow.clockwise", kind: .action(destructive: false) { [weak self] in
                 self?.closeOverlay()
@@ -391,10 +391,10 @@ extension AppModel {
         about += creditRows()
         about += [
             PanelRow(id: "github", title: "GitHub", detail: "github.com/AnyTogether/AnyPS5-ARM", symbol: "chevron.left.forwardslash.chevron.right", kind: .action(destructive: false) {
-                NSWorkspace.shared.open(URL(string: "https://github.com/AnyTogether/AnyPS5-ARM")!)
+                UserScreen.open(URL(string: "https://github.com/AnyTogether/AnyPS5-ARM")!)
             }),
             PanelRow(id: "upstream", title: T.text(.builtOn), detail: "github.com/boykopovar/AnyPS5", symbol: "heart", kind: .action(destructive: false) {
-                NSWorkspace.shared.open(URL(string: "https://github.com/boykopovar/AnyPS5")!)
+                UserScreen.open(URL(string: "https://github.com/boykopovar/AnyPS5")!)
             }),
         ]
         if translocated {
@@ -761,7 +761,7 @@ extension AppModel {
         panel.allowsMultipleSelection = false
         panel.prompt = T.text(.pickFolder)
         if let root = libraryRoots.first { panel.directoryURL = root }
-        if panel.runModal() == .OK, let url = panel.url { chooseFolder(url, first: first) }
+        if panel.ask() == .OK, let url = panel.url { chooseFolder(url, first: first) }
     }
 
     func chooseBackdrop(_ kind: Preferences.Backdrop) {
@@ -770,7 +770,7 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = kind == .video ? [.movie, .mpeg4Movie, .quickTimeMovie] : [.image]
         panel.prompt = T.text(.chooseFile)
-        if panel.runModal() == .OK, let url = panel.url {
+        if panel.ask() == .OK, let url = panel.url {
             preferences.backdropFile = url.path
             preferences.backdrop = kind
         }
@@ -783,7 +783,7 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.audio]
         panel.prompt = T.text(.chooseFile)
-        if panel.runModal() == .OK, let url = panel.url { preferences.menuMusicFile = url.path }
+        if panel.ask() == .OK, let url = panel.url { preferences.menuMusicFile = url.path }
     }
 
     private func updateRows() -> [PanelRow] {
@@ -815,7 +815,7 @@ extension AppModel {
         }
         if let update = readyUpdate?.release ?? availableUpdate {
             rows.append(PanelRow(id: "whatsNew", title: T.text(.whatsNew), detail: update.page.absoluteString.replacingOccurrences(of: "https://", with: ""), symbol: "sparkles", kind: .action(destructive: false) {
-                NSWorkspace.shared.open(update.page)
+                UserScreen.open(update.page)
             }))
         }
         rows.append(PanelRow(id: "checkForUpdates", title: T.text(.checkForUpdatesNow), detail: TU.checkLine(updateState),

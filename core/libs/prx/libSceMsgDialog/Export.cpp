@@ -34,11 +34,7 @@ constexpr int kButtonIdOk = MsgDialog::ButtonIdOk;
 constexpr int kButtonIdNo = MsgDialog::ButtonIdNo;
 constexpr int kModeUserMsg = MsgDialog::ModeUserMsg;
 constexpr int kModeProgressBar = MsgDialog::ModeProgressBar;
-#ifdef __APPLE__
 constexpr bool kAppleBuild = true;
-#else
-constexpr bool kAppleBuild = false;
-#endif
 
 std::mutex g_lock;
 int g_status = kStatusNone;

@@ -438,7 +438,7 @@ final class FamilyNotice {
     private var panel: NSPanel?
 
     func show(closesAt: Date?, sounds: Bool) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        guard UserScreen.allows(.panel("family")), let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let size = FamilyNotice.size
         let panel = self.panel ?? makePanel()
         self.panel = panel

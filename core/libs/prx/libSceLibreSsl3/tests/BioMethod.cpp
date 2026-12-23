@@ -15,9 +15,6 @@
 #include <vector>
 #include <sys/mman.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
 
 namespace {
 
@@ -45,13 +42,7 @@ void RequireInvalidArgumentPreservingErrno(TAction action, std::source_location 
 }
 
 long PeakKilobytes() {
-#ifdef __linux__
-    rusage usage{};
-    getrusage(RUSAGE_SELF, &usage);
-    return usage.ru_maxrss;
-#else
     return 0;
-#endif
 }
 
 const char Name[] = "test method";

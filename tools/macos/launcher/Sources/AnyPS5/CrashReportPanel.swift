@@ -148,7 +148,7 @@ extension AppModel {
         panel.allowedContentTypes = [report.archived ? .zip : .plainText]
         panel.canCreateDirectories = true
         panel.prompt = TC.text(.reportExport)
-        guard panel.runModal() == .OK, let file = panel.url else { return }
+        guard panel.ask() == .OK, let file = panel.url else { return }
         Task.detached(priority: .userInitiated) {
             let written = (try? report.write(to: file)) != nil
             await MainActor.run {

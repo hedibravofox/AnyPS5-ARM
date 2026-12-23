@@ -33,22 +33,14 @@ static_assert(offsetof(UDataMemory, length) == 48);
 
 namespace {
 
-#if defined(__APPLE__)
 using MincoreVector = char;  // macOS declares mincore with char *, Linux with unsigned char *
-#else
-using MincoreVector = unsigned char;
-#endif
 
 // The mapping udata_close must unmap. Under Rosetta a process sees 4 KiB pages on a 16 KiB-page
 // kernel: unmapping 4 KiB of a 16 KiB page leaves the kernel page mapped, so mincore still finds
 // it. A whole kernel page is mapped there, so the unmap reaches the kernel.
 std::size_t MappingBytes() {
     const auto pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-#if defined(__APPLE__)
     return pageSize < 16384 ? 16384 : pageSize;
-#else
-    return pageSize;
-#endif
 }
 
 struct GuardedData {
@@ -64,12 +56,7 @@ void RequireGuards(const GuardedData& guarded) {
 
 bool Mapped(void* mapping, std::size_t bytes) {
     errno = 0;
-#if defined(__APPLE__)
     if (msync(mapping, bytes, MS_ASYNC) == 0) return true;
-#else
-    unsigned char residency = 0;
-    if (mincore(mapping, bytes, &residency) == 0) return true;
-#endif
     Require(errno == ENOMEM);
     return false;
 }

@@ -25,12 +25,8 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
-#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#elif defined(__linux__)
-#include "prx/libc/include/specifics/linux/HostMapping.hpp"
-#endif
 
 namespace {
 
@@ -73,7 +69,6 @@ TValue ReadField(const void* base, std::size_t offset, const char* function) {
 bool IsExecutableAddress(const void* address) {
     if (!address) return false;
     const ErrnoGuard savedErrno;
-#if defined(__APPLE__)
     const mach_vm_address_t target = reinterpret_cast<mach_vm_address_t>(address);
     mach_vm_address_t region = target;
     mach_vm_size_t size = 0;
@@ -85,14 +80,6 @@ bool IsExecutableAddress(const void* address) {
         return false;
     if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
     return target >= region && (target - region) < size && (info.protection & VM_PROT_EXECUTE) != 0;
-#elif defined(__linux__)
-    const auto mapping = HostMapping::Find(
-        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(address)),
-        "ft_module_get_service::IsExecutableAddress");
-    return mapping && mapping->executable;
-#else
-    throw std::runtime_error("ft_module_get_service::IsExecutableAddress: no checked executable probe is available on this host");
-#endif
 }
 
 void* Request(FreeType::GuestServiceModuleRec* module, const char* serviceId, const char* function) {

@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
 #include "Recompiler.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -18,9 +19,11 @@ namespace {
 using AgcDriver::Graphics::Require;
 using Words = std::vector<std::uint32_t>;
 
-constexpr std::string_view LockReason = "32-bit atomics beside 64-bit buffer atomics that take a lock";
+constexpr std::string_view LockTake = "aps5_atomic_lock_take(v";
 constexpr std::uint32_t WaitCnt0 = 0xbf8c0070u;
 constexpr std::uint32_t EndProgram = 0xbf810000u;
+constexpr std::uint32_t Format32_32UInt = 62;
+constexpr std::uint32_t Type2D = 9;
 
 alignas(256) std::array<std::uint32_t, 64> Memory{};
 
@@ -34,15 +37,29 @@ constexpr Access BufferOr64{0xe1681000u, 0x80000a08u};
 constexpr Access BufferSwap64{0xe1401000u, 0x80000a08u};
 constexpr Access BufferStore32{0xe0701000u, 0x80000708u};
 constexpr Access GlobalOr32{0xdce88000u, 0x00040708u};
+constexpr Access ImageAdd64{0xf0442308u, 0x00020a08u};
 
-void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::span<const Access> accesses, bool locked) {
-    Words code{0x7e0e0281u, 0x7e100280u, 0x7e140280u, 0x7e160281u};
+std::array<std::uint32_t, 8> TextureDescriptor(const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format) {
+    const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(data));
+    return {
+        static_cast<std::uint32_t>(address >> 8u),
+        static_cast<std::uint32_t>((address >> 40u) & 0xffu) | (format << 20u) | (((width - 1u) & 3u) << 30u),
+        ((width - 1u) >> 2u) | ((height - 1u) << 14u),
+        0xfacu | (Type2D << 28u),
+        0u, 0u, 0u, 0u,
+    };
+}
+
+void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::span<const Access> accesses, std::size_t locks) {
+    Words code{0x7e0e0281u, 0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7e160281u};
     for (const auto& access : accesses) code.insert(code.end(), {access.first, access.second});
     code.insert(code.end(), {WaitCnt0, EndProgram});
     const auto address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Memory.data()));
     const auto low = static_cast<std::uint32_t>(address);
     const auto high = static_cast<std::uint32_t>(address >> 32u);
-    const std::vector<std::uint32_t> userData{low, high & 0xffffu, static_cast<std::uint32_t>(sizeof(Memory)), 0x31016facu, low, high};
+    std::vector<std::uint32_t> userData{low, high & 0xffffu, static_cast<std::uint32_t>(sizeof(Memory)), 0x31016facu, low, high, 0u, 0u};
+    const auto texture = TextureDescriptor(Memory.data(), 4u, 4u, Format32_32UInt);
+    userData.insert(userData.end(), texture.begin(), texture.end());
     const std::span<const std::uint32_t> words(code);
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(words.data()), std::as_bytes(words)}}};
     for (const auto waveSize : {32u, 64u}) {
@@ -56,11 +73,12 @@ void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::
         Require(!result.spirv.empty(), label + ": the program has no SPIR-V");
         if (!device.Target().mslModules) {
             Require(result.msl.empty(), label + ": the program was written as MSL on a SPIR-V target");
-        } else if (locked) {
-            Require(result.msl.empty(), label + ": the program was written as MSL without the lock for its 32-bit atomic");
-            Require(result.mslRefusal == LockReason, label + ": the program stays on SPIR-V because of \"" + std::string(result.mslRefusal) + "\"");
         } else {
             Require(!result.msl.empty(), label + ": the program was not written as MSL: " + std::string(result.mslRefusal));
+            const auto source = ShaderRecompiler::UnpackMslModuleWords(result.msl.Words()).source;
+            std::size_t taken = 0;
+            for (auto at = source.find(LockTake); at != std::string::npos; at = source.find(LockTake, at + 1u)) ++taken;
+            Require(taken == locks, label + ": " + std::to_string(taken) + " atomics take a lock, expected " + std::to_string(locks));
         }
     }
 }
@@ -71,13 +89,14 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        Check(*device, "buffer_atomic_or beside buffer_atomic_swap_x2", std::array{BufferOr32, BufferSwap64}, true);
-        Check(*device, "buffer_atomic_swap_x2 before buffer_atomic_or", std::array{BufferSwap64, BufferOr32}, true);
-        Check(*device, "global_atomic_or beside buffer_atomic_swap_x2", std::array{GlobalOr32, BufferSwap64}, true);
-        Check(*device, "buffer_atomic_swap_x2 alone", std::array{BufferSwap64}, false);
-        Check(*device, "buffer_atomic_or beside buffer_atomic_or_x2", std::array{BufferOr32, BufferOr64}, false);
-        Check(*device, "buffer_store_dword beside buffer_atomic_swap_x2", std::array{BufferStore32, BufferSwap64}, false);
-        Check(*device, "global_atomic_or alone", std::array{GlobalOr32}, false);
+        Check(*device, "buffer_atomic_or beside buffer_atomic_swap_x2", std::array{BufferOr32, BufferSwap64}, 2);
+        Check(*device, "buffer_atomic_swap_x2 before buffer_atomic_or", std::array{BufferSwap64, BufferOr32}, 2);
+        Check(*device, "global_atomic_or beside buffer_atomic_swap_x2", std::array{GlobalOr32, BufferSwap64}, 2);
+        Check(*device, "buffer_atomic_swap_x2 alone", std::array{BufferSwap64}, 1);
+        Check(*device, "buffer_atomic_or beside buffer_atomic_or_x2", std::array{BufferOr32, BufferOr64}, 0);
+        Check(*device, "buffer_store_dword beside buffer_atomic_swap_x2", std::array{BufferStore32, BufferSwap64}, 1);
+        Check(*device, "global_atomic_or alone", std::array{GlobalOr32}, 0);
+        Check(*device, "image_atomic_add_x2", std::array{ImageAdd64}, 1);
         std::puts("MSL atomic lock tests passed");
         return 0;
     } catch (const std::exception& error) {

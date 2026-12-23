@@ -3,7 +3,6 @@
 
 #include <bit>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <type_traits>
 
@@ -13,31 +12,28 @@
 
 #define APS5_X87_VOLATILE
 
-#define SOFTFLOAT_FAST_INT64
-#define LITTLEENDIAN 1
-#define THREAD_LOCAL __thread
-extern "C" {
-#include "softfloat.h"
+class X87LongDouble;
+
+namespace X87Arithmetic {
+
+X87LongDouble FromDouble(double value);
+X87LongDouble FromFloat(float value);
+double ToDouble(X87LongDouble value);
+float ToFloat(X87LongDouble value);
+std::int64_t ToSigned(X87LongDouble value);
+std::uint64_t ToUnsigned(X87LongDouble value);
+X87LongDouble Add(X87LongDouble left, X87LongDouble right);
+X87LongDouble Subtract(X87LongDouble left, X87LongDouble right);
+X87LongDouble Multiply(X87LongDouble left, X87LongDouble right);
+X87LongDouble Divide(X87LongDouble left, X87LongDouble right);
+bool Equal(X87LongDouble left, X87LongDouble right);
+bool Less(X87LongDouble left, X87LongDouble right);
+bool LessOrEqual(X87LongDouble left, X87LongDouble right);
+
 }
-#undef THREAD_LOCAL
-#undef LITTLEENDIAN
-#undef SOFTFLOAT_FAST_INT64
 
 class alignas(16) X87LongDouble {
 private:
-    explicit X87LongDouble(const extFloat80_t bits) : mantissa(bits.signif), signExponent(bits.signExp) {}
-
-    static float64_t Float64(const double value) {
-        float64_t bits;
-        std::memcpy(&bits, &value, sizeof(bits));
-        return bits;
-    }
-    static float32_t Float32(const float value) {
-        float32_t bits;
-        std::memcpy(&bits, &value, sizeof(bits));
-        return bits;
-    }
-
     static constexpr X87LongDouble FromUnsigned(const std::uint64_t value) {
         if (value == 0) return X87LongDouble();
         int shift = 0;
@@ -51,33 +47,9 @@ private:
     }
 
     template<typename Operation>
-    static extFloat80_t Convert(const Operation operation) {
-        Prepare();
-        const auto bits = operation();
-        Publish();
-        return bits;
-    }
-    template<typename Operation>
-    static auto Rounded(const Operation operation) {
-        Prepare();
-        const auto value = operation();
-        Publish();
-        return value;
-    }
-    template<typename Operation>
-    static auto Raised(const Operation operation) {
-        Prepare();
-        const auto value = operation();
-        Publish();
-        return value;
-    }
-    template<typename Operation>
     static X87LongDouble Arithmetic(const X87LongDouble left, const X87LongDouble right, const Operation operation) {
         if (left.IsUnsupported() || right.IsUnsupported()) return Indefinite();
-        Prepare();
-        const auto bits = operation(left.Bits(), right.Bits());
-        Publish(left.IsDenormal() || right.IsDenormal());
-        return X87LongDouble(bits);
+        return operation(left, right);
     }
     template<typename Operation>
     static bool Compared(const X87LongDouble left, const X87LongDouble right, const Operation operation) {
@@ -85,10 +57,7 @@ private:
             RaiseInvalid();
             return false;
         }
-        Prepare();
-        const bool result = operation(left.Bits(), right.Bits());
-        Publish(left.IsDenormal() || right.IsDenormal());
-        return result;
+        return operation(left, right);
     }
 
     struct ConstantParts {
@@ -252,7 +221,7 @@ public:
         if (std::is_constant_evaluated()) {
             *this = ConstantFromBinary(std::bit_cast<std::uint64_t>(value), 52, 11);
         } else {
-            *this = X87LongDouble(Convert([value] { return f64_to_extF80(Float64(value)); }));
+            *this = X87Arithmetic::FromDouble(value);
         }
     }
     constexpr X87LongDouble(const long double value) : X87LongDouble(static_cast<double>(value)) {}
@@ -260,7 +229,7 @@ public:
         if (std::is_constant_evaluated()) {
             *this = ConstantFromBinary(std::bit_cast<std::uint32_t>(value), 23, 8);
         } else {
-            *this = X87LongDouble(Convert([value] { return f32_to_extF80(Float32(value)); }));
+            *this = X87Arithmetic::FromFloat(value);
         }
     }
     template<typename Integer, std::enable_if_t<std::is_integral_v<Integer> && std::is_signed_v<Integer>, int> = 0>
@@ -274,10 +243,7 @@ public:
             RaiseInvalid();
             return std::bit_cast<double>(0xfff8000000000000ull);
         }
-        double result;
-        const float64_t bits = Rounded([this] { return extF80_to_f64(Bits()); });
-        std::memcpy(&result, &bits, sizeof(result));
-        return result;
+        return X87Arithmetic::ToDouble(*this);
     }
     constexpr explicit operator float() const {
         if (std::is_constant_evaluated()) return std::bit_cast<float>(static_cast<std::uint32_t>(ConstantToBinary(*this, 23, 8)));
@@ -285,10 +251,7 @@ public:
             RaiseInvalid();
             return std::bit_cast<float>(0xffc00000u);
         }
-        float result;
-        const float32_t bits = Rounded([this] { return extF80_to_f32(Bits()); });
-        std::memcpy(&result, &bits, sizeof(result));
-        return result;
+        return X87Arithmetic::ToFloat(*this);
     }
     template<typename Integer, std::enable_if_t<std::is_integral_v<Integer> && std::is_signed_v<Integer>, int> = 0>
     explicit operator Integer() const {
@@ -296,7 +259,7 @@ public:
             RaiseInvalid();
             return std::numeric_limits<Integer>::min();
         }
-        const auto value = Raised([this] { return extF80_to_i64_r_minMag(Bits(), true); });
+        const auto value = X87Arithmetic::ToSigned(*this);
         if (value < std::numeric_limits<Integer>::min() || value > std::numeric_limits<Integer>::max()) {
             RaiseInvalid();
             return std::numeric_limits<Integer>::min();
@@ -308,26 +271,26 @@ public:
         if constexpr (sizeof(Integer) < sizeof(std::int64_t)) {
             return static_cast<Integer>(static_cast<std::int64_t>(*this));
         } else {
-            return static_cast<Integer>(Raised([this] { return extF80_to_ui64_r_minMag(Bits(), true); }));
+            return static_cast<Integer>(X87Arithmetic::ToUnsigned(*this));
         }
     }
     explicit operator bool() const { return (signExponent & 0x7fffu) != 0 || mantissa != 0; }
 
     friend constexpr X87LongDouble operator+(const X87LongDouble left, const X87LongDouble right) {
         if (std::is_constant_evaluated()) return ConstantAdd(left, right);
-        return Arithmetic(left, right, [](const extFloat80_t a, const extFloat80_t b) { return extF80_add(a, b); });
+        return Arithmetic(left, right, X87Arithmetic::Add);
     }
     friend constexpr X87LongDouble operator-(const X87LongDouble left, const X87LongDouble right) {
         if (std::is_constant_evaluated()) return ConstantAdd(left, -right);
-        return Arithmetic(left, right, [](const extFloat80_t a, const extFloat80_t b) { return extF80_sub(a, b); });
+        return Arithmetic(left, right, X87Arithmetic::Subtract);
     }
     friend constexpr X87LongDouble operator*(const X87LongDouble left, const X87LongDouble right) {
         if (std::is_constant_evaluated()) return ConstantMultiply(left, right);
-        return Arithmetic(left, right, [](const extFloat80_t a, const extFloat80_t b) { return extF80_mul(a, b); });
+        return Arithmetic(left, right, X87Arithmetic::Multiply);
     }
     friend constexpr X87LongDouble operator/(const X87LongDouble left, const X87LongDouble right) {
         if (std::is_constant_evaluated()) return ConstantDivide(left, right);
-        return Arithmetic(left, right, [](const extFloat80_t a, const extFloat80_t b) { return extF80_div(a, b); });
+        return Arithmetic(left, right, X87Arithmetic::Divide);
     }
     constexpr X87LongDouble& operator+=(const X87LongDouble other) { return *this = *this + other; }
     constexpr X87LongDouble& operator-=(const X87LongDouble other) { return *this = *this - other; }
@@ -337,46 +300,17 @@ public:
     constexpr X87LongDouble operator+() const { return *this; }
 
     friend bool operator==(const X87LongDouble left, const X87LongDouble right) {
-        return Compared(left, right, [](const extFloat80_t a, const extFloat80_t b) { return extF80_eq(a, b); });
+        return Compared(left, right, X87Arithmetic::Equal);
     }
     friend bool operator!=(const X87LongDouble left, const X87LongDouble right) { return !(left == right); }
     friend bool operator<(const X87LongDouble left, const X87LongDouble right) {
-        return Compared(left, right, [](const extFloat80_t a, const extFloat80_t b) { return extF80_lt_quiet(a, b); });
+        return Compared(left, right, X87Arithmetic::Less);
     }
     friend bool operator<=(const X87LongDouble left, const X87LongDouble right) {
-        return Compared(left, right, [](const extFloat80_t a, const extFloat80_t b) { return extF80_le_quiet(a, b); });
+        return Compared(left, right, X87Arithmetic::LessOrEqual);
     }
     friend bool operator>(const X87LongDouble left, const X87LongDouble right) { return right < left; }
     friend bool operator>=(const X87LongDouble left, const X87LongDouble right) { return right <= left; }
-
-    static X87LongDouble FromBits(const extFloat80_t bits) { return X87LongDouble(bits.signif, bits.signExp, nullptr); }
-    extFloat80_t Bits() const {
-        extFloat80_t bits;
-        bits.signif = mantissa;
-        bits.signExp = signExponent;
-        return bits;
-    }
-
-    static void Prepare() {
-        const auto control = GuestCpu::X87Control();
-        static constexpr std::uint_fast8_t Modes[4] = {softfloat_round_near_even, softfloat_round_min, softfloat_round_max, softfloat_round_minMag};
-        static constexpr std::uint_fast8_t Precisions[4] = {32, 80, 64, 80};
-        softfloat_roundingMode = Modes[(control >> 10) & 3u];
-        extF80_roundingPrecision = Precisions[(control >> 8) & 3u];
-        softfloat_exceptionFlags = 0;
-    }
-
-    static void Publish(const bool denormalOperand = false) {
-        std::uint16_t status = 0;
-        const auto flags = softfloat_exceptionFlags;
-        if (flags & softfloat_flag_invalid) status |= 0x01u;
-        if (denormalOperand) status |= 0x02u;
-        if (flags & softfloat_flag_infinite) status |= 0x04u;
-        if (flags & softfloat_flag_overflow) status |= 0x08u;
-        if (flags & softfloat_flag_underflow) status |= 0x10u;
-        if (flags & softfloat_flag_inexact) status |= 0x20u;
-        if (status != 0) GuestCpu::SetX87Status(static_cast<std::uint16_t>(GuestCpu::X87Status() | status));
-    }
 
     static void RaiseInvalid() { GuestCpu::SetX87Status(static_cast<std::uint16_t>(GuestCpu::X87Status() | 0x01u)); }
 

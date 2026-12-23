@@ -28,10 +28,6 @@ struct GuestDescriptorSet {
     }
 };
 
-extern "C" {
-int APS5_VABI sceKernelAllocateDirectMemory(std::int64_t, std::int64_t, std::size_t, std::size_t, int, std::int64_t*);
-int APS5_VABI sceKernelReleaseDirectMemory(std::int64_t, std::size_t);
-}
 static void Check(bool value, int line) {
     if (!value) {
         std::fprintf(stderr, "socket descriptor check failed at line %d, errno %d\n", line, *__error_nid_postfix());

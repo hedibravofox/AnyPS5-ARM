@@ -2,6 +2,8 @@
 // console, so libSceNet calls take either. IL2CPP's socket layer (PPSA02429, Il2CppUserAssemblies.prx) creates its
 // sockets with socket() and then polls them with sceNetEpollControl/sceNetEpollWait and checks blocking mode with
 // sceNetSetsockopt/sceNetGetsockopt(SOL_SOCKET, SO_NBIO).
+#include "prx/libSceNet/include/Net.hpp"
+#include "prx/libkernel/include/Api.hpp"
 #include "SceTypes.hpp"
 #include <array>
 #include <cstdint>
@@ -9,21 +11,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
-
-extern "C" {
-int APS5_VABI socket_nid_postfix(int, int, int);
-int APS5_VABI bind_nid_postfix(int, const void*, std::uint32_t);
-int APS5_VABI getsockname_nid_postfix(int, void*, std::uint32_t*);
-std::int64_t APS5_VABI sendto_nid_postfix(int, const void*, std::size_t, int, const void*, std::uint32_t);
-int APS5_VABI close_nid_postfix(int);
-int APS5_VABI sceNetEpollCreate(const char*, int);
-int APS5_VABI sceNetEpollDestroy(int);
-int APS5_VABI sceNetEpollControl(int, int, int, const NetEpollEvent*);
-int APS5_VABI sceNetEpollWait(int, NetEpollEvent*, int, int);
-int APS5_VABI sceNetSetsockopt(int, int, int, const void*, std::uint32_t);
-int APS5_VABI sceNetGetsockopt(int, int, int, void*, std::uint32_t*);
-int APS5_VABI sceNetGetSockInfo(int, void*, int, int);
-}
 
 namespace {
 

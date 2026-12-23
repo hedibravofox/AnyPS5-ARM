@@ -400,7 +400,6 @@ int APS5_VABI scePadOpenExt(int userId, int type, int index, const void* param) 
  return scePadOpen_nid_postfix(userId, type, index, param);
 }
 
-int APS5_VABI scePadRead_nid_postfix(int handle, PadData* data, int num);
 
 int APS5_VABI scePadReadExt(std::int32_t handle, PadDataExtended* data, std::int32_t count) {
  return scePadRead_nid_postfix(handle, reinterpret_cast<PadData*>(data), count);

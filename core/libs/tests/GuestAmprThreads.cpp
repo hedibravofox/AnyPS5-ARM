@@ -54,7 +54,6 @@ using GuestTerminate = void (APS5_VABI*)();
 extern "C" {
 
 extern "C" {
-int APS5_VABI scePthreadGetthreadid(void);
 extern std::uint64_t _ZNSt7num_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE2idE_nid_postfix;
 extern std::uint64_t _ZNSt8time_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE2idE_nid_postfix;
 extern void* _ZTVN10__cxxabiv119__pointer_type_infoE_nid_postfix[9];

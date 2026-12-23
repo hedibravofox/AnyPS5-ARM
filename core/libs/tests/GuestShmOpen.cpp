@@ -15,9 +15,6 @@
 
 extern "C" std::uint64_t FileSynchronousWritesForTest_nid_no_patch();
 
-extern "C" {
-int APS5_VABI shm_unlink_nid_postfix(const char*);
-}
 static void Require(bool value) { if (!value) std::abort(); }
 static int Error() { return *__error_nid_postfix(); }
 static const char* const anonymous = reinterpret_cast<const char*>(1);

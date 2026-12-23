@@ -28,6 +28,9 @@
 //
 // `online_probe join <session ID>` plays Join the same way: a push context, then joining the
 // Player Session of a room found elsewhere (Photon's list), which the launcher has never seen.
+#include "prx/libSceNet/include/Net.hpp"
+#include "prx/libSceNpManager/include/Api.hpp"
+#include "prx/libSceNpWebApi2/include/Api.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
 #include <algorithm>
@@ -39,42 +42,6 @@
 #include <iostream>
 #include <string>
 #include <thread>
-
-extern "C" {
-int APS5_VABI sceNpGetState(int userId, std::uint32_t* state);
-int APS5_VABI sceNpGetOnlineId(int userId, NpOnlineId* onlineId);
-int APS5_VABI sceNpGetAccountIdA(int userId, std::uint64_t* accountId);
-int APS5_VABI sceNpGetAccountCountryA(int userId, void* countryCode);
-int APS5_VABI sceNpWebApi2Initialize(int libHttpCtxId, std::size_t poolSize);
-int APS5_VABI sceNpWebApi2CreateUserContext(int libCtxId, int userId);
-int APS5_VABI sceNpWebApi2CreateRequest(int userContextId, const char* apiGroup, const char* path, const char* method, const void* contentParameter, std::int64_t* requestId);
-int APS5_VABI sceNpWebApi2AddHttpRequestHeader(std::int64_t requestId, const char* name, const char* value);
-int APS5_VABI sceNpWebApi2SendRequest(std::int64_t requestId, const void* data, std::size_t size, NpWebApi2ResponseInformationOption* option);
-int APS5_VABI sceNpWebApi2ReadData(std::int64_t requestId, void* data, std::size_t size);
-int APS5_VABI sceNpWebApi2GetHttpResponseHeaderValueLength(std::int64_t requestId, const char* name, std::size_t* length);
-int APS5_VABI sceNpWebApi2GetHttpResponseHeaderValue(std::int64_t requestId, const char* name, char* value, std::size_t size);
-int APS5_VABI sceNpWebApi2DeleteRequest(std::int64_t requestId);
-int APS5_VABI sceNpWebApi2PushEventCreateHandle(int libCtxId);
-int APS5_VABI sceNpWebApi2PushEventCreateFilter(int libCtxId, int handleId, const char* service, std::uint32_t label, const void* params, std::size_t count);
-int APS5_VABI sceNpWebApi2PushEventRegisterPushContextCallback(int userContextId, int filterId, void* callback, void* userArg);
-int APS5_VABI sceNpWebApi2PushEventCreatePushContext(int userContextId, char* pushContextId);
-int APS5_VABI sceNpWebApi2PushEventStartPushContextCallback(int userContextId, const char* pushContextId);
-int APS5_VABI sceNpWebApi2PushEventDeletePushContext(int userContextId, const char* pushContextId);
-int APS5_VABI sceNpCheckCallback(void);
-int APS5_VABI sceNetInit_nid_postfix(void);
-int APS5_VABI sceNetSocket(const char*, int, int, int);
-int APS5_VABI sceNetBind_nid_postfix(int, const void*, std::uint32_t);
-std::int64_t APS5_VABI sceNetSendto(int, const void*, std::size_t, int, const void*, std::uint32_t);
-std::int64_t APS5_VABI sceNetRecvfrom(int, void*, std::size_t, int, void*, std::uint32_t*);
-int APS5_VABI sceNetSocketClose(int);
-int APS5_VABI sceNetSetsockopt(int, int, int, const void*, std::uint32_t);
-int APS5_VABI sceNetListen(int, int);
-int APS5_VABI sceNetAccept(int, void*, std::uint32_t*);
-int APS5_VABI sceNetConnect(int, const void*, std::uint32_t);
-int APS5_VABI sceNetGetpeername(int, void*, std::uint32_t*);
-std::int64_t APS5_VABI sceNetSend(int, const void*, std::size_t, int);
-std::int64_t APS5_VABI sceNetRecv(int, void*, std::size_t, int);
-}
 
 namespace {
 
@@ -197,11 +164,12 @@ int host() {
     for (std::size_t index = 0; index < 5; ++index) std::strncpy(parameters[index].dataType, types[index], sizeof(parameters[index].dataType) - 1);
     const int filter = sceNpWebApi2PushEventCreateFilter(library, handle, "sessionManager", 0, parameters, 5);
     sceNpWebApi2PushEventRegisterPushContextCallback(user, filter, reinterpret_cast<void*>(onPush), nullptr);
-    char context[37] = {};
-    const int made = sceNpWebApi2PushEventCreatePushContext(user, context);
+    NpWebApi2PushContextId contextId{};
+    const auto& context = contextId.value;
+    const int made = sceNpWebApi2PushEventCreatePushContext(user, &contextId);
     std::cout << "push_context_result=" << hexResult(made) << "\npush_context=" << context << '\n';
     if (made != 0) return 1;
-    sceNpWebApi2PushEventStartPushContextCallback(user, context);
+    sceNpWebApi2PushEventStartPushContextCallback(user, &contextId);
 
     const std::string created = cppWebApi(user, "create", "sessionManager", "/v1/playerSessions", "POST",
         std::string(R"({"playerSessions":[{"maxPlayers":8,"maxSpectators":0,"joinDisabled":false,"supportedPlatforms":["PS5"],)") +
@@ -225,7 +193,7 @@ int host() {
     request(user, "leave", "sessionManager", "/v1/playerSessions/" + sessionId + "/members/" + account, "DELETE");
     request(user, "stale_leave", "sessionManager", "/v1/playerSessions/cb8a5af3-067c-4fbc-87c3-f96b20fb4f33/members/" + account, "DELETE");
     request(user, "after", "sessionManager", "/v1/playerSessions/" + sessionId);
-    sceNpWebApi2PushEventDeletePushContext(user, context);
+    sceNpWebApi2PushEventDeletePushContext(user, &contextId);
     return 0;
 }
 
@@ -242,16 +210,17 @@ int join(const std::string& sessionId) {
     std::strncpy(parameters[0].dataType, "psn:sessionManager:ps:m:players:created", sizeof(parameters[0].dataType) - 1);
     const int filter = sceNpWebApi2PushEventCreateFilter(library, handle, "sessionManager", 0, parameters, 1);
     sceNpWebApi2PushEventRegisterPushContextCallback(user, filter, reinterpret_cast<void*>(onPush), nullptr);
-    char context[37] = {};
-    if (sceNpWebApi2PushEventCreatePushContext(user, context) != 0) return 1;
-    sceNpWebApi2PushEventStartPushContextCallback(user, context);
+    NpWebApi2PushContextId contextId{};
+    const auto& context = contextId.value;
+    if (sceNpWebApi2PushEventCreatePushContext(user, &contextId) != 0) return 1;
+    sceNpWebApi2PushEventStartPushContextCallback(user, &contextId);
     cppWebApi(user, "join", "sessionManager", "/v1/playerSessions/" + sessionId + "/member/players", "POST",
         R"({"players":[{"accountId":")" + std::to_string(accountId) + R"(","platform":"PS5","pushContexts":[{"pushContextId":")" + context + R"("}]}]})", 201);
     // Then, as Human Fall Flat does, getPlayerSessions with the session named in a header.
     cppWebApi(user, "joined", "sessionManager", "/v1/playerSessions?fields=sessionId,member,leader,customData1", "GET", {}, 200,
         "X-PSN-SESSION-MANAGER-SESSION-IDS", sessionId);
     request(user, "leave", "sessionManager", "/v1/playerSessions/" + sessionId + "/members/" + std::to_string(accountId), "DELETE");
-    sceNpWebApi2PushEventDeletePushContext(user, context);
+    sceNpWebApi2PushEventDeletePushContext(user, &contextId);
     return 0;
 }
 

@@ -1,3 +1,4 @@
+#include "prx/libkernel/include/Api.hpp"
 #include "ProcessParametersFixture.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <array>
@@ -5,11 +6,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-
-extern "C" {
-int APS5_VABI sceCoredumpRegisterCoredumpHandler(std::uint64_t handler, std::size_t stackSize, std::uint64_t context);
-int APS5_VABI sceCoredumpUnregisterCoredumpHandler(void);
-}
 
 namespace {
 alignas(16) std::array<std::byte, 0x40> process{};

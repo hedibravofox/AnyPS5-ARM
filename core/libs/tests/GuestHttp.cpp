@@ -18,9 +18,6 @@
 #include <thread>
 #include <type_traits>
 
-extern "C" {
-int APS5_VABI sceHttpSetCookieEnabled(int, int);
-}
 alignas(16) static std::array<std::byte, 0x40> processParameters{};
 
 static void Require(bool value) { if (!value) std::abort(); }

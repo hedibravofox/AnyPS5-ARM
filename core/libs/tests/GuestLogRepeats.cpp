@@ -1,4 +1,5 @@
 // The title's writes to descriptor 1 and the host stdout stream both reach the game log through LogRepeatFilter.
+#include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/LogRepeatFilter.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <cstdint>
@@ -8,7 +9,6 @@
 #include <string>
 #include <unistd.h>
 
-extern "C" std::int64_t APS5_VABI write_nid_postfix(int, const char*, std::int64_t);
 
 namespace {
 

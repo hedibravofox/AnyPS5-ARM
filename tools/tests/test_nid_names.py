@@ -522,7 +522,7 @@ PUBLIC_HEADER_SPEC.loader.exec_module(public_headers)
 
 
 class PublicHeaderDataAliases(unittest.TestCase):
-    def run_audit(self, header, source):
+    def run_audit(self, header, source, call="audit"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             libs = root / "core/libs"
@@ -533,7 +533,7 @@ class PublicHeaderDataAliases(unittest.TestCase):
             public_headers.source_text.cache_clear()
             public_headers.included_headers.cache_clear()
             with patch.object(public_headers, "ROOT", root), patch.object(public_headers, "LIBS", libs):
-                return public_headers.audit()
+                return getattr(public_headers, call)()
 
     def test_data_alias_requires_one_reachable_data_declaration(self):
         source = 'APS5_EXPORT("AAAAAAAAAAA", ExampleData);\n'
@@ -542,6 +542,15 @@ class PublicHeaderDataAliases(unittest.TestCase):
             self.run_audit('', source)
         with self.assertRaisesRegex(RuntimeError, "ExampleData: expected exactly one header declaration"):
             self.run_audit('extern const char ExampleData[];\nextern const char ExampleData[];\n', source)
+
+    def test_the_headers_to_compile_are_listed_when_the_audit_fails(self):
+        header = 'int APS5_VABI ExampleFunction();\n#include "absent.h"\n'
+        source = 'int APS5_VABI ExampleFunction();\nint APS5_VABI ExampleFunction() { return 1; }\n'
+        with self.assertRaises(RuntimeError):
+            self.run_audit(header, source)
+        umbrellas, headers = self.run_audit(header, source, "declaring_headers")
+        self.assertEqual([path.name for path in umbrellas], ["libExample.hpp"])
+        self.assertEqual(headers, umbrellas)
 
     def test_public_type_with_base_clause_is_duplicate_checked(self):
         header = 'class ExampleBase {};\nclass ExampleType final : public ExampleBase {\n};\n'

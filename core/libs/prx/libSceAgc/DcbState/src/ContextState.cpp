@@ -8,8 +8,6 @@
 
 extern "C" {
 
-uint32_t* APS5_VABI sceAgcDcbContextStateOp_0100(CommandBuffer* buf, uint32_t operation);
-
 // The unversioned entry point writes the same packets as the 0100 revision; both share one size query.
 uint32_t* APS5_VABI sceAgcDcbContextStateOp(CommandBuffer* buf, uint32_t operation) {
     if (operation != 1) {

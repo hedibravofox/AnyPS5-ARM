@@ -95,6 +95,8 @@ inline Register RegisterOf(unsigned reg) {
     return {};
 }
 
+std::uint16_t WrittenRegisters(const Instruction& instruction);
+
 inline Condition ConditionOf(unsigned id) {
     switch (id) {
     case X86_INS_JO: case X86_INS_SETO: case X86_INS_CMOVO: return Condition::O;
@@ -172,6 +174,9 @@ struct Lifter::Impl {
     void Census(const Instruction& instruction, Statistics& stats);
     void LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats);
     void Emit(const Instruction& instruction);
+    void EmitPoll(std::uint64_t address);
+    bool CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const;
+    std::set<std::uint64_t> PollAddresses(const std::set<std::uint64_t>& addresses) const;
     void Discard(llvm::BasicBlock* block, std::size_t keepBlocks);
 
     llvm::IntegerType* Int(unsigned bits) { return builder.getIntNTy(bits); }

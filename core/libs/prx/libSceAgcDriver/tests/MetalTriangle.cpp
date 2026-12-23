@@ -5,6 +5,8 @@
 #include "Triangle_vert_spv.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -12,8 +14,10 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -304,6 +308,92 @@ void CheckDestroyAfterFailedEncode(const AgcDriver::Metal::MetalDevice& metal) {
     destroyInstance(instance, nullptr);
 }
 
+void CheckFenceDestroyedAfterWait(const AgcDriver::Metal::MetalDevice& metal) {
+    constexpr int Rounds = 4000;
+    const auto getInstanceProc = AgcDriver::Metal::VulkanOnMetalInstanceProcAddr();
+    const auto function = [&](const char* name) { return getInstanceProc(VK_NULL_HANDLE, name); };
+    const auto createInstance = reinterpret_cast<PFN_vkCreateInstance>(function("vkCreateInstance"));
+    const auto destroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(function("vkDestroyInstance"));
+    const auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(function("vkEnumeratePhysicalDevices"));
+    const auto createDevice = reinterpret_cast<PFN_vkCreateDevice>(function("vkCreateDevice"));
+    const auto destroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(function("vkDestroyDevice"));
+    const auto getQueue = reinterpret_cast<PFN_vkGetDeviceQueue>(function("vkGetDeviceQueue"));
+    const auto createFence = reinterpret_cast<PFN_vkCreateFence>(function("vkCreateFence"));
+    const auto destroyFence = reinterpret_cast<PFN_vkDestroyFence>(function("vkDestroyFence"));
+    const auto waitFences = reinterpret_cast<PFN_vkWaitForFences>(function("vkWaitForFences"));
+    const auto fenceStatus = reinterpret_cast<PFN_vkGetFenceStatus>(function("vkGetFenceStatus"));
+    const auto submit = reinterpret_cast<PFN_vkQueueSubmit>(function("vkQueueSubmit"));
+    const auto waitIdle = reinterpret_cast<PFN_vkDeviceWaitIdle>(function("vkDeviceWaitIdle"));
+    Expect(createInstance != nullptr && destroyInstance != nullptr && enumerate != nullptr && createDevice != nullptr && destroyDevice != nullptr && getQueue != nullptr && createFence != nullptr && destroyFence != nullptr && waitFences != nullptr && fenceStatus != nullptr && submit != nullptr && waitIdle != nullptr, "the fence functions are missing");
+    VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    application.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    create.pApplicationInfo = &application;
+    VkInstance instance = VK_NULL_HANDLE;
+    Expect(createInstance(&create, nullptr, &instance) == VK_SUCCESS, "vkCreateInstance failed");
+    std::uint32_t count = 1;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    Expect(enumerate(instance, &count, &physical) >= VK_SUCCESS && count == 1, "no physical device");
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &priority;
+    VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    deviceInfo.queueCreateInfoCount = 1;
+    deviceInfo.pQueueCreateInfos = &queueInfo;
+    VkDevice device = VK_NULL_HANDLE;
+    const auto created = createDevice(physical, &deviceInfo, nullptr, &device);
+    if (created == VK_ERROR_INITIALIZATION_FAILED && metal.DeviceName().find("Paravirtual") != std::string::npos) {
+        std::printf("the check of destroying a fence right after its wait is skipped, %s cannot create the device\n", metal.DeviceName().c_str());
+        destroyInstance(instance, nullptr);
+        return;
+    }
+    Expect(created == VK_SUCCESS, "vkCreateDevice failed on " + metal.DeviceName() + " with " + std::to_string(static_cast<int>(created)));
+    VkQueue queue = VK_NULL_HANDLE;
+    getQueue(device, 0, 0, &queue);
+    Expect(queue != VK_NULL_HANDLE, "no queue");
+    std::mutex queueMutex;
+    std::mutex failureMutex;
+    std::string failure;
+    std::atomic<bool> failed{false};
+    const auto run = [&] {
+        try {
+            for (int round = 0; round < Rounds && !failed.load(); ++round) {
+                VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+                VkFence fence = VK_NULL_HANDLE;
+                if (createFence(device, &info, nullptr, &fence) != VK_SUCCESS) throw std::runtime_error("vkCreateFence failed");
+                VkResult submitted = VK_SUCCESS;
+                {
+                    std::lock_guard lock(queueMutex);
+                    submitted = submit(queue, 0, nullptr, fence);
+                }
+                auto waited = submitted;
+                if (submitted == VK_SUCCESS && round % 2 == 0) waited = waitFences(device, 1, &fence, VK_TRUE, 5'000'000'000ULL);
+                if (submitted == VK_SUCCESS && round % 2 != 0) {
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    do {
+                        waited = fenceStatus(device, fence);
+                    } while (waited == VK_NOT_READY && std::chrono::steady_clock::now() < until);
+                }
+                destroyFence(device, fence, nullptr);
+                if (waited != VK_SUCCESS) throw std::runtime_error("round " + std::to_string(round) + " ended with " + std::to_string(static_cast<int>(waited)));
+            }
+        } catch (const std::exception& error) {
+            std::lock_guard lock(failureMutex);
+            if (failure.empty()) failure = error.what();
+            failed.store(true);
+        }
+    };
+    std::thread first(run);
+    std::thread second(run);
+    first.join();
+    second.join();
+    static_cast<void>(waitIdle(device));
+    destroyDevice(device, nullptr);
+    destroyInstance(instance, nullptr);
+    Expect(failure.empty(), "submitting, waiting for and destroying fences on two threads failed: " + failure);
+}
+
 bool CompareWithVulkan(const Programs& programs, const std::vector<std::byte>& metal) {
     std::unique_ptr<AgcDriver::VulkanDevice> device;
     try {
@@ -379,6 +469,7 @@ int main(int argc, char** argv) {
         CheckRefusal(*device, programs);
         CheckVulkanOnMetalInstance(*device);
         CheckDestroyAfterFailedEncode(*device);
+        CheckFenceDestroyedAfterWait(*device);
         const bool compared = CompareWithVulkan(programs, indexed);
         std::printf("metal triangle tests passed on %s%s\n", device->DeviceName().c_str(), compared ? ", identical to Vulkan" : "");
         return 0;

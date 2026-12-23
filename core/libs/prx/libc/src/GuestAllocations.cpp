@@ -555,7 +555,7 @@ void GuestAllocationsRegisterImage_nid_postfix(void* mutation, const void* image
 #endif
     require(collected.found, "cannot locate a guest image");
     require(!collected.pages.empty(), "guest image has no loadable segments");
-    require(collected.pages.begin()->first == base, "guest image does not start at its base");
+    require(collected.pages.begin()->first == (base & ~(collected.pageSize - 1)), "guest image does not start at its base");
     state.registeredImages.emplace(base, registerImagePages(collected));
     noteMapChange(mutation);
 }
@@ -564,9 +564,10 @@ void GuestAllocationsUnregisterImage_nid_postfix(void* mutation, const void* ima
     auto& state = registry();
     const auto found = state.registeredImages.find(reinterpret_cast<std::uintptr_t>(image));
     if (found == state.registeredImages.end()) return;
-    const auto [begin, end] = *found;
-    GuestAllocationsRequireUnpinned_nid_postfix(mutation, image, end - begin);
-    recordChange(mutation, image, end - begin);
+    const auto begin = found->first & ~(static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE)) - 1);
+    const auto end = found->second;
+    GuestAllocationsRequireUnpinned_nid_postfix(mutation, reinterpret_cast<const void*>(begin), end - begin);
+    recordChange(mutation, reinterpret_cast<const void*>(begin), end - begin);
     std::erase_if(state.ranges, [&](const auto& entry) { return !entry.second->releasable && entry.second->allocationAddress >= begin && entry.second->allocationAddress < end; });
     state.registeredImages.erase(found);
     noteMapChange(mutation);

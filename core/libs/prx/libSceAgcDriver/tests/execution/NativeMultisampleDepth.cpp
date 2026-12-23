@@ -948,6 +948,12 @@ std::array<std::uint32_t, 8> DepthSampleWords(const DepthTarget& target) {
     return {static_cast<std::uint32_t>(base), static_cast<std::uint32_t>((base >> 32u) & 255u) | (format << 20u) | ((width & 3u) << 30u), (width >> 2u) | (height << 14u), (14u << 28u) | (24u << 20u) | (count << 16u) | 0x204u, 0u, count << 4u, (target.iterate256 ? 1u << 10u : 0u) | (target.htilePipeAligned ? 1u << 19u : 0u) | (1u << 21u) | (static_cast<std::uint32_t>(metadata & 255u) << 24u), static_cast<std::uint32_t>(metadata >> 8u)};
 }
 
+std::pair<std::size_t, std::size_t> HostPageAround(std::size_t offset, std::size_t size) {
+    const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    const auto first = offset & ~(page - 1u);
+    return {first, std::min(page, size - first)};
+}
+
 enum class PublicationWrite { None, Pages, Queued, PaddingSameValue, Completion, Concurrent, CopyRace, LateStore, PlaneStore, TargetsHeld, Retired, ColorAcquisition, DrawAlias, DrawPending, AliasImported, AliasDrawnAfterImport, StencilAliasImported, StencilAliasRefilled, StencilAliasDrawnAfterImport, Reuse, DccAcquisition, DriverSameDepth, DriverSameStencil, DriverSameHtile, SameDepth, SameStencil, SameHtile, ChangedHull, Possible, ImportSameValue, ImportThenSameDepth };
 void CheckGuardedWrite() {
     TargetMemory memory(65536u, true);
@@ -1122,8 +1128,7 @@ void CheckDepthPublication(Context context, std::uint32_t samples, PublicationWr
     const std::array sizes{depthBytes, metadataBytes, stencilBytes};
     if (write == PublicationWrite::Pages) {
         for (std::size_t index = 0u; index < addresses.size(); ++index) {
-            const auto first = index == 1u ? 0u : 4096u;
-            const auto bytes = std::min<std::size_t>(4096u, sizes[index] - first);
+            const auto [first, bytes] = HostPageAround(index == 1u ? 0u : 4096u, sizes[index]);
             auto* guest = reinterpret_cast<std::byte*>(addresses[index] + first);
             for (std::size_t offset = 0u; offset < bytes; ++offset) {
                 guest[offset] ^= std::byte{0xff};
@@ -4233,10 +4238,11 @@ void CheckUniformPlanePublication(Context context, std::uint32_t samples, Unifor
         published();
     } else if (mode == UniformPublication::Pages) {
         for (std::size_t index = 0u; index < addresses.size(); ++index) {
-            auto* guest = reinterpret_cast<std::byte*>(addresses[index] + 4096u);
-            for (std::size_t offset = 0u; offset < 4096u; ++offset) {
+            const auto [first, bytes] = HostPageAround(4096u, expected[index].size());
+            auto* guest = reinterpret_cast<std::byte*>(addresses[index] + first);
+            for (std::size_t offset = 0u; offset < bytes; ++offset) {
                 guest[offset] ^= std::byte{0xff};
-                expected[index][4096u + offset] = guest[offset];
+                expected[index][first + offset] = guest[offset];
             }
         }
         AgcDriver::GuestMemory::Read(target.address, probe);
@@ -4312,10 +4318,11 @@ void CheckBarePlanePublication(Context context, std::uint32_t samples, BarePubli
     std::array<std::byte, 1> probe;
     draw(0.25f);
     if (mode == BarePublication::Pages) {
-        auto* guest = reinterpret_cast<std::byte*>(target.address + 4096u);
-        for (std::size_t offset = 0u; offset < 4096u; ++offset) {
+        const auto [first, bytes] = HostPageAround(4096u, expected.size());
+        auto* guest = reinterpret_cast<std::byte*>(target.address + first);
+        for (std::size_t offset = 0u; offset < bytes; ++offset) {
             guest[offset] ^= std::byte{0xff};
-            expected[4096u + offset] = guest[offset];
+            expected[first + offset] = guest[offset];
         }
         AgcDriver::GuestMemory::Read(target.address, probe);
         published("its samples around a page the guest stored");

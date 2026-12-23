@@ -1,16 +1,23 @@
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
+#include "prx/libSceAgcDriver/Graphics/shaders/FrameGenCoarse_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FrameGenCoarse_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FrameGenFine_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FrameGenFine_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FrameGenInterpolate_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FrameGenInterpolate_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FrameGenLuma_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FrameGenLuma_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FrameGenSmooth_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FrameGenSmooth_spv.h"
 #include <limits>
 #include <stdexcept>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -160,14 +167,15 @@ FrameGenerator::FrameGenerator(const Graphics::Context& context, VkFormat format
         pipelineLayoutInfo.pPushConstantRanges = &push;
         check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
 
-        const std::array<std::pair<const std::uint32_t*, std::size_t>, PassCount> code{{
-            {FRAME_GEN_LUMA_SPV, sizeof(FRAME_GEN_LUMA_SPV)}, {FRAME_GEN_COARSE_SPV, sizeof(FRAME_GEN_COARSE_SPV)}, {FRAME_GEN_FINE_SPV, sizeof(FRAME_GEN_FINE_SPV)},
-            {FRAME_GEN_SMOOTH_SPV, sizeof(FRAME_GEN_SMOOTH_SPV)}, {FRAME_GEN_INTERPOLATE_SPV, sizeof(FRAME_GEN_INTERPOLATE_SPV)}}};
+        struct Code {
+            std::string_view msl;
+            std::span<const std::uint32_t> spirv;
+        };
+        const std::array<Code, PassCount> code{{
+            {FRAME_GEN_LUMA_MSL, FRAME_GEN_LUMA_SPV}, {FRAME_GEN_COARSE_MSL, FRAME_GEN_COARSE_SPV}, {FRAME_GEN_FINE_MSL, FRAME_GEN_FINE_SPV},
+            {FRAME_GEN_SMOOTH_MSL, FRAME_GEN_SMOOTH_SPV}, {FRAME_GEN_INTERPOLATE_MSL, FRAME_GEN_INTERPOLATE_SPV}}};
         for (std::size_t pass = 0; pass < PassCount; ++pass) {
-            VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            moduleInfo.codeSize = code[pass].second;
-            moduleInfo.pCode = code[pass].first;
-            check(context.Function<PFN_vkCreateShaderModule>("vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &modules[pass]), "vkCreateShaderModule");
+            modules[pass] = Graphics::CreateInternalShader(context, code[pass].msl, {8, 8, 1}, code[pass].spirv, "vkCreateShaderModule frame generation");
             VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;

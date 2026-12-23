@@ -1,5 +1,10 @@
+#include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GpuColorTransfer.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
@@ -23,6 +28,8 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -670,6 +677,285 @@ void fsr1Upscaler(const Context& context) {
     }
 }
 
+constexpr VkImageUsageFlags CopyUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
+bool varied(const Words& words) {
+    return std::adjacent_find(words.begin(), words.end(), std::not_equal_to<>()) != words.end();
+}
+
+Words record(const Context& context, VkFormat format, std::uint32_t texelWords, VkExtent2D extent, const std::function<void(VkCommandBuffer, VkImage)>& draw) {
+    const auto words = static_cast<std::size_t>(extent.width) * extent.height * texelWords;
+    Target target(context, format, extent, CopyUsage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    Buffer readback(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    CommandBatch batch(context);
+    draw(batch.Handle(), target.Handle());
+    copyImage(context, batch.Handle(), readback, target, extent, false);
+    submit(context, batch);
+    Words result(words);
+    std::memcpy(result.data(), readback.Bytes().data(), words * 4u);
+    return result;
+}
+
+void presentationPass(const Context& context) {
+    constexpr std::uint64_t Bgra8 = 0x8000000000000000ull;
+    constexpr std::uint64_t Rgba8 = 0x8000000022000000ull;
+    constexpr std::uint64_t TenBit = 0x0100000000000000ull;
+    constexpr std::uint64_t Rgb10Pq = 0x8100070422000000ull;
+    constexpr std::uint64_t Bgr10Pq = 0x8100070400000000ull;
+    constexpr auto Sdr = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    struct Case {
+        std::uint64_t source;
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkColorSpaceKHR colorSpace;
+        VkExtent2D size;
+        VkExtent2D extent;
+        float whiteNits;
+    };
+    constexpr std::array<Case, 14> cases{{
+        {Bgra8, VK_FORMAT_B8G8R8A8_UNORM, 1, Sdr, {192, 108}, {192, 108}, 203.0f},
+        {Rgba8, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {331, 211}, 203.0f},
+        {Bgra8, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {75, 91}, 203.0f},
+        {Bgra8, VK_FORMAT_B8G8R8A8_SRGB, 1, Sdr, {33, 17}, {200, 50}, 203.0f},
+        {Bgra8 | TenBit, VK_FORMAT_B8G8R8A8_UNORM, 1, Sdr, {192, 108}, {192, 108}, 203.0f},
+        {Rgba8 | TenBit, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, Sdr, {192, 108}, {192, 108}, 203.0f},
+        {Bgra8 | TenBit, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {331, 211}, 203.0f},
+        {Rgb10Pq, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {192, 108}, 1000.0f},
+        {Bgr10Pq, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {331, 211}, 1000.0f},
+        {Rgb10Pq, VK_FORMAT_B8G8R8A8_UNORM, 1, Sdr, {192, 108}, {75, 91}, 100.0f},
+        {Rgb10Pq, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {192, 108}, 1.0f},
+        {Rgb10Pq, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, VK_COLOR_SPACE_HDR10_ST2084_EXT, {192, 108}, {331, 211}, 1000.0f},
+        {Bgr10Pq, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, Sdr, {192, 108}, {192, 108}, 4000.0f},
+        {Rgba8, VK_FORMAT_R8G8B8A8_UNORM, 1, Sdr, {1, 1}, {5, 3}, 203.0f},
+    }};
+    Random random(0xa54ff53au);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        auto texels = randomWords(random, static_cast<std::size_t>(test.size.width) * test.size.height);
+        for (std::uint32_t code = 0; code < 1024u && code < texels.size() / 2u; ++code) texels[code] = code * 0x00100401u;
+        for (const bool dump : {false, true}) {
+            if (dump && test.colorSpace != Sdr) continue;
+            const std::uint32_t stride = 1u + static_cast<std::uint32_t>(index) % 3u;
+            const auto run = [&](const char* language) {
+                select(language);
+                AgcDriver::PresentationPass pass(context, 1);
+                const auto bind = [&](VkCommandBuffer commands) {
+                    pass.BindTexels(0, commands, std::as_bytes(std::span(texels)), test.size.width, test.size.height, test.source, test.whiteNits);
+                };
+                Words result;
+                if (dump) {
+                    const auto extent = AgcDriver::PresentationPass::DumpExtent(test.size.width, test.size.height, stride);
+                    result.resize(static_cast<std::size_t>(extent.width) * extent.height);
+                    Buffer readback(context, result.size() * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                    CommandBatch batch(context);
+                    bind(batch.Handle());
+                    pass.RecordDump(batch.Handle(), 0, stride, readback.Handle());
+                    submit(context, batch);
+                    std::memcpy(result.data(), readback.Bytes().data(), result.size() * 4u);
+                } else {
+                    result = record(context, test.format, test.texelWords, test.extent, [&](VkCommandBuffer commands, VkImage target) {
+                        bind(commands);
+                        pass.RecordPresent(commands, 0, target, test.format, test.colorSpace, test.extent, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    });
+                }
+                pass.Release(0);
+                return result;
+            };
+            const auto msl = run("msl");
+            const auto what = std::string(dump ? "presentation dump case " : "presentation case ") + std::to_string(index);
+            Require(texels.size() == 1u || varied(msl), (what + " is one colour").c_str());
+            same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        }
+    }
+}
+
+void presentationUpscaler(const Context& context) {
+    struct Case {
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkExtent2D source;
+        VkExtent2D extent;
+        float sharpness;
+    };
+    constexpr std::array<Case, 6> cases{{
+        {VK_FORMAT_B8G8R8A8_UNORM, 1, {160, 90}, {320, 180}, 0.2f},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {161, 91}, {397, 283}, 0.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {160, 90}, {500, 190}, 0.2f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {161, 91}, {397, 283}, 0.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {7, 5}, {9, 8}, 2.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {160, 90}, {160, 90}, 1.0f},
+    }};
+    Random random(0x510e527fu);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto stageExtent = AgcDriver::PresentationUpscaler::StageExtent(test.source.width, test.source.height, test.extent);
+        const auto texels = picture(random, stageExtent);
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::PresentationUpscaler upscaler(context, 1, test.sharpness);
+            Buffer staging(context, texels.size() * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            std::memcpy(staging.Bytes().data(), texels.data(), texels.size() * 4u);
+            Target loaded(context, VK_FORMAT_R8G8B8A8_UNORM, stageExtent, CopyUsage);
+            auto result = record(context, test.format, test.texelWords, test.extent, [&](VkCommandBuffer commands, VkImage target) {
+                transition(context, commands, loaded.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                copyImage(context, commands, staging, loaded, stageExtent, true);
+                transition(context, commands, loaded.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                const auto stage = upscaler.Stage(0, test.format, stageExtent);
+                upscaler.RecordStageTransferDestination(commands, 0);
+                VkImageBlit blit{};
+                blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                blit.srcOffsets[1] = blit.dstOffsets[1] = {static_cast<std::int32_t>(stageExtent.width), static_cast<std::int32_t>(stageExtent.height), 1};
+                context.Function<PFN_vkCmdBlitImage>("vkCmdBlitImage")(commands, loaded.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                upscaler.RecordStageWritten(commands, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                upscaler.RecordPresent(commands, 0, test.source.width, test.source.height, target, test.extent, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            });
+            upscaler.Release(0);
+            return result;
+        };
+        const auto msl = run("msl");
+        const auto what = "presentation upscaler case " + std::to_string(index);
+        Require(varied(msl), (what + " is one colour").c_str());
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+    }
+}
+
+void frameGeneration(const Context& context) {
+    struct Case {
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkExtent2D extent;
+        std::int32_t moveX;
+        std::int32_t moveY;
+    };
+    constexpr std::array<Case, 5> cases{{
+        {VK_FORMAT_B8G8R8A8_UNORM, 1, {640, 360}, 12, 8},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {640, 360}, 12, 8},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {397, 283}, -37, 21},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {130, 70}, 3, -5},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {64, 64}, 1, 0},
+    }};
+    Random random(0x9b05688cu);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto width = static_cast<std::int32_t>(test.extent.width);
+        const auto height = static_cast<std::int32_t>(test.extent.height);
+        std::array<Words, 2> frames{picture(random, test.extent), {}};
+        frames[1] = frames[0];
+        for (std::int32_t y = 0; y < height; ++y) {
+            for (std::int32_t x = 0; x < width; ++x) {
+                const auto fromX = std::clamp(x - test.moveX, 0, width - 1);
+                const auto fromY = std::clamp(y - test.moveY, 0, height - 1);
+                auto& texel = frames[1][static_cast<std::size_t>(y * width + x)];
+                if (y < height * 3 / 4) texel = frames[0][static_cast<std::size_t>(fromY * width + fromX)];
+                if (random.Next() % 31u == 0u) texel ^= random.Next() & 0x001f1f1fu;
+            }
+        }
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::FrameGenerator generator(context, test.format, test.extent);
+            std::array<std::unique_ptr<Buffer>, 2> staging;
+            std::array<std::unique_ptr<Target>, 2> loaded;
+            std::array<std::unique_ptr<Target>, 2> presented;
+            for (std::size_t frame = 0; frame < 2; ++frame) {
+                staging[frame] = std::make_unique<Buffer>(context, frames[frame].size() * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+                std::memcpy(staging[frame]->Bytes().data(), frames[frame].data(), frames[frame].size() * 4u);
+                loaded[frame] = std::make_unique<Target>(context, VK_FORMAT_R8G8B8A8_UNORM, test.extent, CopyUsage);
+                presented[frame] = std::make_unique<Target>(context, test.format, test.extent, CopyUsage);
+            }
+            return record(context, test.format, test.texelWords, test.extent, [&](VkCommandBuffer commands, VkImage target) {
+                for (std::size_t frame = 0; frame < 2; ++frame) {
+                    transition(context, commands, loaded[frame]->Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    copyImage(context, commands, *staging[frame], *loaded[frame], test.extent, true);
+                    transition(context, commands, loaded[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    transition(context, commands, presented[frame]->Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    VkImageBlit blit{};
+                    blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    blit.srcOffsets[1] = blit.dstOffsets[1] = {width, height, 1};
+                    context.Function<PFN_vkCmdBlitImage>("vkCmdBlitImage")(commands, loaded[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, presented[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                    transition(context, commands, presented[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                    generator.RecordCapture(commands, presented[frame]->Handle());
+                }
+                generator.RecordBetween(commands, target);
+                transition(context, commands, target, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            });
+        };
+        const auto msl = run("msl");
+        Require(varied(msl), "the generated frame is one colour");
+        same(msl, run("spirv"), "frame generation case " + std::to_string(index) + ", MSL against SPIR-V");
+    }
+}
+
+void colorTransfer(const Context& context) {
+    struct Case {
+        VkExtent2D extent;
+        ColorTileMode mode;
+        std::uint32_t elementBytes;
+        bool swapRedBlue;
+        bool tenBit;
+        std::optional<float> pqWhiteNits;
+    };
+    constexpr auto Tiled = ColorTileMode::RenderTarget;
+    constexpr auto Linear = ColorTileMode::Linear;
+    constexpr std::array<Case, 11> cases{{
+        {{128, 128}, Tiled, 4, false, false, std::nullopt},
+        {{397, 283}, Tiled, 4, true, false, std::nullopt},
+        {{397, 283}, Tiled, 4, false, true, std::nullopt},
+        {{397, 283}, Tiled, 4, true, true, std::nullopt},
+        {{397, 283}, Tiled, 4, false, false, 1000.0f},
+        {{397, 283}, Tiled, 4, true, false, 1000.0f},
+        {{128, 128}, Tiled, 4, true, false, 1.0f},
+        {{256, 65}, Linear, 4, true, false, std::nullopt},
+        {{256, 65}, Linear, 4, false, false, 203.0f},
+        {{397, 283}, Tiled, 8, false, false, std::nullopt},
+        {{397, 283}, Tiled, 8, true, false, std::nullopt},
+    }};
+    Random random(0x1f83d9abu);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const ColorTargetLayout layout(test.extent.width, test.extent.height, test.mode, test.elementBytes);
+        const auto tiledWords = static_cast<std::size_t>(layout.Bytes() / 4u);
+        const auto linearWords = static_cast<std::size_t>(test.extent.width) * test.extent.height;
+        const auto source = randomWords(random, tiledWords);
+        const auto texels = randomWords(random, linearWords);
+        const auto memory = std::unique_ptr<void, decltype(&std::free)>(std::aligned_alloc(65536u, (layout.Bytes() + 65535u) / 65536u * 65536u), &std::free);
+        Require(memory != nullptr, "aligned_alloc failed");
+        const auto address = reinterpret_cast<std::uintptr_t>(memory.get());
+        for (const bool toTiled : {false, true}) {
+            if (toTiled && test.elementBytes == 8u) continue;
+            const auto run = [&](const char* language) {
+                select(language);
+                GpuColorTransfer transfer(context);
+                std::memcpy(memory.get(), source.data(), tiledWords * 4u);
+                transfer.Upload(address, test.extent.width, test.extent.height, test.mode, test.elementBytes);
+                Buffer exchange(context, linearWords * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                std::memcpy(exchange.Bytes().data(), texels.data(), linearWords * 4u);
+                const VkBufferCopy copy{0, 0, linearWords * 4u};
+                const VkMemoryBarrier all{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+                const auto barrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+                const auto copyBuffer = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+                CommandBatch batch(context);
+                if (toTiled) {
+                    copyBuffer(batch.Handle(), exchange.Handle(), transfer.LinearBuffer(), 1, &copy);
+                    barrier(batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, nullptr, 0, nullptr);
+                    transfer.Tile(batch.Handle());
+                } else {
+                    transfer.Detile(batch.Handle(), test.swapRedBlue, test.tenBit, test.elementBytes == 8u, test.pqWhiteNits);
+                    barrier(batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, nullptr, 0, nullptr);
+                    copyBuffer(batch.Handle(), transfer.LinearBuffer(), exchange.Handle(), 1, &copy);
+                }
+                submit(context, batch);
+                if (toTiled) transfer.WriteBack(address);
+                Words result(toTiled ? tiledWords : linearWords);
+                std::memcpy(result.data(), toTiled ? memory.get() : exchange.Bytes().data(), result.size() * 4u);
+                return result;
+            };
+            const auto msl = run("msl");
+            Require(toTiled ? msl != source : varied(msl), "the color transfer changed nothing");
+            same(msl, run("spirv"), std::string(toTiled ? "color tiling case " : "color detiling case ") + std::to_string(index) + ", MSL against SPIR-V");
+        }
+    }
+}
+
 }
 
 int main() {
@@ -686,6 +972,10 @@ int main() {
             sampleDumps(context);
             performanceOverlay(context);
             fsr1Upscaler(context);
+            presentationPass(context);
+            presentationUpscaler(context);
+            frameGeneration(context);
+            colorTransfer(context);
             device->WaitIdle();
         }
         device.reset();

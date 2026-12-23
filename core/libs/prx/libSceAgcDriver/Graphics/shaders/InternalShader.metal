@@ -31,6 +31,8 @@ template<typename T> struct ResourceSlot {
 };
 
 #define SET_TEXTURE(type, set, binding) (reinterpret_cast<constant ResourceSlot<type>*>(&aps5_set##set[APS5_SLOT_##set##_##binding])->resource)
-#define SET_SAMPLER(set, binding) (reinterpret_cast<constant ResourceSlot<sampler>*>(&aps5_set##set[APS5_SLOT_##set##_##binding + 1])->resource)
+#define SET_COMBINED_SAMPLER(set, binding) (reinterpret_cast<constant ResourceSlot<sampler>*>(&aps5_set##set[APS5_SLOT_##set##_##binding + 1])->resource)
 #define PUSH_UINT2(dword) (uint2(aps5_push[dword], aps5_push[(dword) + 1]))
 #define PUSH_UINT4(dword) (uint4(PUSH_UINT2(dword), PUSH_UINT2((dword) + 2)))
+#define PUSH_INT(dword) (int(aps5_push[dword]))
+#define PUSH_INT2(dword) (int2(PUSH_UINT2(dword)))

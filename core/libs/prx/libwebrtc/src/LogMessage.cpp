@@ -44,6 +44,7 @@
 #include "prx/libc/GuestStringStorage.hpp"
 #include "prx/libc/include/Api.hpp"
 #include "prx/libc/include/FileStream.hpp"
+#include "prx/libc/include/GuestLongDouble.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -226,10 +227,6 @@ template<typename TList> WebRtcLogMetadataErr ReadMetadataErr(TList& args) {
     return va_arg(args, WebRtcLogMetadataErr);
 }
 
-template<typename TList> long double ReadLongDouble(TList& args) {
-    return va_arg(args, long double);
-}
-
 template<typename TList> void LogArguments(const WebRtcLogArgType* format, TList& args) {
     WebRtcLogMetadataErr meta;
     switch (*format) {
@@ -265,7 +262,7 @@ template<typename TList> void LogArguments(const WebRtcLogArgType* format, TList
             Append(stream, Format("%g", va_arg(args, double)));
             break;
         case WebRtcLogArgType::LongDouble:
-            Append(stream, Format("%Lg", ReadLongDouble(args)));
+            Append(stream, Format("%Lg", LibcDetail::NextLongDouble(args)));
             break;
         case WebRtcLogArgType::CharP: {
             const char* text = va_arg(args, const char*);

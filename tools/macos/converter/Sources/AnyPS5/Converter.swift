@@ -122,7 +122,7 @@ final class Converter {
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": game.version,
             "CFBundleVersion": game.version,
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": "15.0",
             "LSApplicationCategoryType": "public.app-category.games",
             "NSHighResolutionCapable": true,
         ]

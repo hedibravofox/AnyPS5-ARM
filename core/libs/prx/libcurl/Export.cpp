@@ -1,4 +1,5 @@
 #include "prx/libcurl/src/CurlHost.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libcurl/src/CurlSockets.hpp"
 #include "prx/libcurl/include/InventoryExports.hpp"
 #include "prx/libcurl/include/Api.hpp"
@@ -30,9 +31,9 @@
 #include <unordered_set>
 #include <vector>
 
-#define CURL_ARGS_START(last) std::va_list args; va_start(args, last)
-#define CURL_ARG(type) va_arg(args, type)
-#define CURL_ARGS_END() va_end(args)
+#define CURL_ARGS_START(last) APS5_VA_BEGIN(last)
+#define CURL_ARG(type) APS5_VA_ARG(type)
+#define CURL_ARGS_END() APS5_VA_END()
 
 static char RawUpper(char value) {
     return value >= 'a' && value <= 'z' ? static_cast<char>('A' + value - 'a') : value;
@@ -1528,9 +1529,8 @@ std::int32_t APS5_VABI curl_share_setopt_nid_postfix(CURLSH* share_handle, std::
     const auto option = static_cast<CURLSHoption>(guestOption);
     auto context = FindShare(share_handle);
     if (!context) return CURLSHE_INVALID;
-    std::va_list args;
-    va_start(args, guestOption);
-#define CURL_SHARE_ARG(type) va_arg(args, type)
+    APS5_VA_BEGIN(guestOption);
+#define CURL_SHARE_ARG(type) APS5_VA_ARG(type)
     CURLSHcode result;
     switch (option) {
     case CURLSHOPT_SHARE:
@@ -1562,7 +1562,7 @@ std::int32_t APS5_VABI curl_share_setopt_nid_postfix(CURLSH* share_handle, std::
         break;
     }
 #undef CURL_SHARE_ARG
-    va_end(args);
+    APS5_VA_END();
     return result;
 }
 

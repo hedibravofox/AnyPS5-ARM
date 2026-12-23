@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "MetalBufferDouble.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -221,6 +222,13 @@ void AccountingUntilFree() {
     inspectFree = true;
     const auto device = Handle<VkDevice>(0x110);
     const auto proc = DeferDestructionToIdle(device, mockProc);
+#ifdef __APPLE__
+    static PFN_vkGetDeviceProcAddr deferringProc = nullptr;
+    deferringProc = proc;
+    const MockNativeProcScope deferring(+[](VkDevice device, const char* name) -> PFN_vkVoidFunction {
+        return std::strcmp(name, "vkFreeMemory") == 0 ? deferringProc(device, name) : mockProc(device, name);
+    });
+#endif
     const auto context = ContextFor(device, proc);
     SubmitBusy(context);
     VkPhysicalDeviceMemoryProperties properties{};
@@ -297,7 +305,16 @@ void AccountingUntilFree() {
 
 }
 
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
+
 int main(int argc, char** argv) {
+#ifdef __APPLE__
+    const MockNativeProcScope natives(mockProc);
+#endif
     try {
         if (argc == 2 && std::strcmp(argv[1], "--memory-accounting") == 0) {
             AccountingUntilFree();

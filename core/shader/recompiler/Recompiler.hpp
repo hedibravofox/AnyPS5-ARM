@@ -949,6 +949,7 @@ private:
         std::shared_ptr<const void> owner;
         std::span<const std::uint32_t> view;
         std::unique_ptr<PackedWords> packed;
+        bool unpacked = false;
         mutable std::atomic<std::uint64_t> hashLow{0};
         mutable std::atomic<std::uint64_t> hashHigh{0};
         mutable std::atomic<bool> hashed{false};
@@ -958,6 +959,7 @@ private:
             if (auto unpacked = packed->live.lock()) return unpacked;
             auto unpacked = std::make_shared<Holder>(packed->unpacker(packed->bytes, packed->count), nullptr, std::span<const std::uint32_t>{});
             if (hashed.load(std::memory_order_acquire)) unpacked->StoreHash({hashLow.load(std::memory_order_relaxed), hashHigh.load(std::memory_order_relaxed)});
+            unpacked->unpacked = true;
             packed->live = unpacked;
             return unpacked;
         }
@@ -971,7 +973,7 @@ private:
     };
 
     std::vector<std::uint32_t>& Mutable() {
-        if (holder == nullptr || holder.use_count() != 1 || holder->owner != nullptr) {
+        if (holder == nullptr || holder.use_count() != 1 || holder->owner != nullptr || holder->unpacked) {
             holder = std::make_shared<Holder>(Copy(), nullptr, std::span<const std::uint32_t>{});
         } else {
             holder->hashed.store(false, std::memory_order_relaxed);

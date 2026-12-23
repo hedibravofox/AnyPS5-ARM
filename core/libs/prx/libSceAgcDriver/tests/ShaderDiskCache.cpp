@@ -1223,6 +1223,11 @@ void verifyPackedModules() {
         require(first[0] == words[0] && spirv.Copy()[0] == words[0], "editing an unpacked module changed its source");
     }
     require(ShaderDiskCache::Totals().unpacks == before.unpacks + 1u && std::ranges::equal(spirv.Unpacked().Words(), words) && ShaderDiskCache::Totals().unpacks == before.unpacks + 2u, "a module nobody uses stayed unpacked");
+    {
+        auto sole = spirv.Unpacked();
+        sole[0] ^= 1u;
+        require(sole[0] != words[0] && spirv.Unpacked()[0] == words[0] && spirv[0] == words[0], "a write by the only user of an unpacked module changed its source");
+    }
     ShaderDiskCache::ReleaseMapped(spirv);
     ShaderDiskCache::ReleaseMapped(loaded.artifact.msl);
     requireSameArtifact(variant.artifact, loaded.artifact, "a packed entry whose pages were released");

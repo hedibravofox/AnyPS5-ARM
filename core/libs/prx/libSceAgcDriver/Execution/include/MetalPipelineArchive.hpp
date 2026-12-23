@@ -30,8 +30,19 @@ struct PipelineArchive {
     std::mutex mutex;
     std::uint64_t unsaved = 0;
     std::chrono::steady_clock::time_point saved = std::chrono::steady_clock::now();
-    std::atomic<bool> archiverSettled{false};
+    std::mutex recorded;
+    bool counted = false;
     std::vector<std::filesystem::path> archivers;
+};
+
+class GpuArchiverShare {
+public:
+    GpuArchiverShare();
+    GpuArchiverShare(const GpuArchiverShare&) = delete;
+    GpuArchiverShare& operator=(const GpuArchiverShare&) = delete;
+
+private:
+    std::shared_lock<std::shared_mutex> shared;
 };
 
 class GpuArchiverClaim {
@@ -43,7 +54,8 @@ public:
     std::vector<std::filesystem::path> Take();
 
 private:
-    std::unique_lock<std::mutex> watch;
+    std::unique_lock<std::mutex> turn;
+    std::unique_lock<std::shared_mutex> exclusive;
     std::filesystem::path directory;
     std::set<std::string> before;
     int descriptor = -1;
@@ -52,6 +64,7 @@ private:
 std::string OperatingSystemBuild();
 std::string FileNameOf(NSString* name);
 std::filesystem::path GpuArchiverDirectory();
+std::vector<std::filesystem::path> RecordedArchiverFolders(PipelineArchive& owner);
 void ReleaseGpuArchiverFolders(const std::vector<std::filesystem::path>& folders);
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device);
 void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std::filesystem::path& directory);

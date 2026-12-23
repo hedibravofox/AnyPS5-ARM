@@ -15,6 +15,11 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <future>
+#include <atomic>
+#include <chrono>
+#include <set>
 #include <vector>
 
 extern char** environ;
@@ -85,10 +90,124 @@ std::uint64_t AddRender(PipelineArchive& archive, id<MTLDevice> device, std::uin
     return archive.unsaved - before;
 }
 
-std::vector<std::filesystem::path> ArchiverFoldersOf(const PipelineArchive& archive, const char* start) {
-    Expect(!archive.archivers.empty(), std::string(start) + " records no Apple archiver folder");
-    for (const auto& folder : archive.archivers) Expect(std::filesystem::is_directory(folder) && folder.filename().string().starts_with("gpuarchiver-"), std::string(start) + " records " + folder.string() + ", which is no Apple archiver folder");
-    return archive.archivers;
+std::set<std::string> ArchiverFolderNames() {
+    std::set<std::string> names;
+    std::error_code failed;
+    for (std::filesystem::directory_iterator it(GpuArchiverDirectory(), failed), end; !failed && it != end; it.increment(failed)) {
+        const auto name = it->path().filename().string();
+        if (name.starts_with("gpuarchiver-")) names.insert(name);
+    }
+    return names;
+}
+
+void HarvestBesideSaves(id<MTLDevice> device, const std::filesystem::path& directory) {
+    std::filesystem::create_directories(directory);
+    const auto before = ArchiverFolderNames();
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint32_t> harvested{0};
+    std::thread harvester([&] {
+        for (std::uint32_t serial = 0; !stop.load(); ++serial) {
+            @autoreleasepool {
+                std::vector<std::filesystem::path> created;
+                {
+                    GpuArchiverClaim claim;
+                    NSError* error = nil;
+                    id<MTLBinaryArchive> made = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&error];
+                    MTLComputePipelineDescriptor* descriptor = [MTLComputePipelineDescriptor new];
+                    descriptor.computeFunction = [Library(device, 5000 + serial) newFunctionWithName:@"scale"];
+                    const auto temporary = directory / (".harvest-" + std::to_string(serial));
+                    if (made != nil && [made addComputePipelineFunctionsWithDescriptor:descriptor error:&error] && [made serializeToURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:temporary.c_str()]] error:&error]) harvested.fetch_add(1);
+                    std::error_code ignored;
+                    std::filesystem::remove(temporary, ignored);
+                    created = claim.Take();
+                }
+                ReleaseGpuArchiverFolders(created);
+            }
+        }
+    });
+    std::string failure;
+    {
+        PipelineArchive archive;
+        OpenPipelineArchive(archive, device, directory / "archive");
+        for (std::uint32_t round = 0; round < 8 && failure.empty(); ++round) {
+            for (std::uint32_t pipeline = 0; pipeline < 4; ++pipeline) {
+                const auto factor = 3000 + round * 4 + pipeline;
+                if (AddCompute(archive, device, factor) != 1 || AddRender(archive, device, factor) != 1) failure = "round " + std::to_string(round) + " beside harvests does not add its pipelines";
+            }
+            if (failure.empty() && !SavePipelineArchive(archive)) failure = "round " + std::to_string(round) + " cannot save beside harvests";
+            for (const auto& folder : RecordedArchiverFolders(archive))
+                if (failure.empty() && !std::filesystem::exists(folder)) failure = "a harvest removed the archiver folder " + folder.string() + " of a live archive";
+        }
+    }
+    stop.store(true);
+    harvester.join();
+    Expect(failure.empty(), failure);
+    Expect(harvested.load() != 0, "no harvest ran beside the saves");
+    std::vector<std::string> left;
+    for (int wait = 0; wait < 50; ++wait) {
+        const auto after = ArchiverFolderNames();
+        left.clear();
+        std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(left));
+        if (left.empty()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    Expect(left.empty(), std::to_string(left.size()) + " Apple archiver folders made beside harvests are left after every archive is released, " + (left.empty() ? std::string() : left.front()) + " first");
+}
+
+void FailedSaveStartsANewArchive(id<MTLDevice> device, const std::filesystem::path& directory) {
+    {
+        PipelineArchive archive;
+        OpenPipelineArchive(archive, device, directory);
+        Expect(AddCompute(archive, device, 41) == 1, "a pipeline is not added before a failed save");
+        { GpuArchiverClaim settle; }
+        const auto recorded = RecordedArchiverFolders(archive);
+        Expect(!recorded.empty(), "an archive records no Apple archiver folder before a failed save");
+        for (const auto& folder : recorded) std::filesystem::remove_all(folder);
+        id<MTLBinaryArchive> failed = archive.own;
+        const auto failedPath = archive.ownPath;
+        Expect(!SavePipelineArchive(archive), "a save whose Apple archiver folder is gone succeeds");
+        Expect(archive.own != nil && archive.own != failed && ![archive.lookup containsObject:failed] && archive.lookup.count == 1 && [archive.lookup containsObject:archive.own], "a failed save keeps its archive instead of starting a new one");
+        Expect(archive.ownPath != failedPath, "the archive after a failed save keeps the failed one's file name");
+        Expect(AddCompute(archive, device, 43) == 1, "a pipeline is not added after a failed save");
+        Expect(SavePipelineArchive(archive), "a save after a failed one fails");
+    }
+    PipelineArchive next;
+    OpenPipelineArchive(next, device, directory);
+    Expect(AddCompute(next, device, 43) == 0, "the next start loses a pipeline added after a failed save");
+}
+
+bool ClaimWithin(std::chrono::seconds limit) {
+    auto claimed = std::async(std::launch::async, [] {
+        GpuArchiverClaim claim;
+        return true;
+    });
+    return claimed.wait_for(limit) == std::future_status::ready && claimed.get();
+}
+
+void FailedAddsReleaseTheirSide(id<MTLDevice> device, const std::filesystem::path& directory) {
+    try {
+        GpuArchiverShare share;
+        throw std::runtime_error("an add throws");
+    } catch (const std::runtime_error&) {
+    }
+    Expect(ClaimWithin(std::chrono::seconds(10)), "an add that throws keeps its side of the archiver lock");
+    PipelineArchive archive;
+    OpenPipelineArchive(archive, device, directory);
+    MTLComputePipelineDescriptor* descriptor = [MTLComputePipelineDescriptor new];
+    descriptor.computeFunction = [Library(device, 51) newFunctionWithName:@"scale"];
+    descriptor.maxTotalThreadsPerThreadgroup = 65535;
+    NSError* error = nil;
+    const auto before = archive.unsaved;
+    ArchivedComputePipeline(archive, device, descriptor, MTLPipelineOptionNone, nil, &error);
+    Expect(archive.unsaved == before, "a pipeline Metal refuses is added");
+    Expect(ClaimWithin(std::chrono::seconds(10)), "an add that fails keeps its side of the archiver lock");
+}
+
+std::vector<std::filesystem::path> ArchiverFoldersOf(PipelineArchive& archive, const char* start) {
+    const auto recorded = RecordedArchiverFolders(archive);
+    Expect(!recorded.empty(), std::string(start) + " records no Apple archiver folder");
+    for (const auto& folder : recorded) Expect(std::filesystem::is_directory(folder) && folder.filename().string().starts_with("gpuarchiver-"), std::string(start) + " records " + folder.string() + ", which is no Apple archiver folder");
+    return recorded;
 }
 
 void ExpectRemoved(const std::vector<std::filesystem::path>& folders) {
@@ -128,7 +247,6 @@ void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::p
         Expect(Segments(directory).size() == 3, "two devices of one start do not write a segment each");
         const auto thirds = ArchiverFoldersOf(third, "the third start");
         const auto fourths = ArchiverFoldersOf(fourth, "a second device");
-        for (const auto& folder : thirds) Expect(std::find(fourths.begin(), fourths.end(), folder) == fourths.end(), "two archives of one start record one archiver folder");
         folders.insert(folders.end(), thirds.begin(), thirds.end());
         folders.insert(folders.end(), fourths.begin(), fourths.end());
     }
@@ -218,7 +336,7 @@ int ArchiveChild(id<MTLDevice> device, const std::filesystem::path& directory, s
         PipelineArchive archive;
         OpenPipelineArchive(archive, device, directory);
         Expect(AddCompute(archive, device, factor) == 1, "a child's compute pipeline is not added");
-        made = ArchiverFoldersOf(archive, "a child");
+        made = RecordedArchiverFolders(archive);
     }
     std::ofstream out(report);
     for (const auto& folder : made) out << folder.string() << '\n';
@@ -239,7 +357,6 @@ void ConcurrentStartsRemoveTheirOwn(const std::string& self, const std::filesyst
         std::ifstream in(reports[child]);
         int count = 0;
         for (std::string line; std::getline(in, line); ++count) Expect(!std::filesystem::exists(line), "child " + std::to_string(child) + " left its archiver folder " + line);
-        Expect(count != 0, "child " + std::to_string(child) + " recorded no archiver folder");
         std::error_code failed;
         for (std::filesystem::directory_iterator it(archiver, failed), end; !failed && it != end; it.increment(failed))
             Expect(!it->path().filename().string().starts_with(".aps5-owned-" + std::to_string(children[child]) + "-"), "child " + std::to_string(child) + " left its journal");
@@ -282,6 +399,9 @@ int main(int argc, char** argv) {
             AbandonedFoldersAreReclaimed();
             PipelinesAreKeptAcrossStarts(device, directory);
             ManySegmentsAreCompacted(device, directory);
+            FailedAddsReleaseTheirSide(device, directory / "failed-add");
+            FailedSaveStartsANewArchive(device, directory / "failed");
+            HarvestBesideSaves(device, directory / "harvest");
             std::filesystem::create_directories(directory);
             ConcurrentStartsRemoveTheirOwn(argv[0], directory);
             NoDirectoryKeepsNothing(device);

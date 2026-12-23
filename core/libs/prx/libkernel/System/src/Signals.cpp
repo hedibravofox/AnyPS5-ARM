@@ -319,7 +319,6 @@ void ResetToDefault(int guest) {
     siginfoHandlers[guest].store(0);
     if (const int native = NativeSignal(guest)) {
         std::signal(native, SIG_DFL);
-        if (native == SIGSEGV) GuestFaultCopyReinstall_nid_no_patch();
     }
 }
 constexpr int SsDisable = 4;
@@ -449,7 +448,6 @@ bool Install(int guest, const GuestSigaction& action) {
         handlers[guest].store(previous);
         return false;
     }
-    if (native == SIGSEGV) GuestFaultCopyReinstall_nid_no_patch();
     return true;
 }
 }

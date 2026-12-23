@@ -1,5 +1,6 @@
 add_library(libSceLibcInternal SHARED EXCLUDE_FROM_ALL Blocksize.cpp Export.cpp FileTime.cpp Getopt.cpp SignalList.cpp Spawn.cpp UserContext.cpp)
 target_include_directories(libSceLibcInternal PRIVATE ${LIBS_INCLUDE_DIR})
+target_compile_options(libSceLibcInternal PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fdenormal-fp-math=dynamic>)
 target_sources(libSceLibcInternal PRIVATE WideCharacterTables.cpp)
 if(BUILD_TESTING)
     add_test_executable(guest_libc_internal_wide_tables_tests ${LIBS_INCLUDE_DIR}/tests/GuestLibcInternalWideTables.cpp)

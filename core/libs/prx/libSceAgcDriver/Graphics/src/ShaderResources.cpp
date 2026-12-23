@@ -6769,6 +6769,7 @@ void ShaderResources::resolveImageBinding(const ShaderRecompiler::DescriptorBind
             const bool uintStorage = ShaderRecompiler::RuntimeAbi::UintStorageImageBinding(binding.binding);
             multisampleStorageViews.back() = MultisampleTargetStorageView(context, resource, uintStorage);
             multisampleSources.push_back(resource.baseAddress);
+            multisampleStorageSources.push_back(resource.baseAddress);
             storageMips.push_back(0);
             storageKeys.push_back(0);
             storageFirstLayer.push_back(false);
@@ -8758,6 +8759,7 @@ void ShaderResources::MarkGpuWrites(Recorder& recorder, const DrawBindings* bind
     } else {
         recorder.NotePendingReads(guestMemory.InPlaceReads(), kind);
     }
+    for (const auto address : multisampleStorageSources) StoreMultisampleTargetColumns(context, address);
     const auto inRun = std::exchange(afterRunSelf, nullptr);
     if (SkipWriteBack()) return;
     for (std::size_t index = 0; index < storageTextures.size(); ++index) {

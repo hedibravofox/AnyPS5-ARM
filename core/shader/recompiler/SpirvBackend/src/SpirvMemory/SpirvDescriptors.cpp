@@ -120,6 +120,25 @@ bool SingleSampleImage(const SpirvEmitterState& state, const ImageResource& imag
     return state.singleSampleImages && image.resourceClass == ImageResourceClass::Storage && !image.targetMerge;
 }
 
+std::uint32_t SampleShift(SpirvEmitterState& state, std::uint32_t resource) {
+    if (!state.registrationModules) return state.module.SpecializationConstant(TypeU32(state), PipelineSpecialization::SampleShiftBase + resource, 0u);
+    const auto word = RuntimeImageDword(state, resource, offsetof(RuntimeAbi::ResourceMetadata, descriptor) / sizeof(std::uint32_t) + 3u);
+    return EmitAndConstant(state, Binary(state, spv::OpShiftRightLogical, TypeU32(state), word, ConstantU32(state, 16u)), 0xfu);
+}
+
+std::uint32_t SampleColumnCoord(SpirvEmitterState& state, std::uint32_t resource, std::uint32_t coord, std::uint32_t sample) {
+    const auto u32 = TypeU32(state);
+    const auto shift = SampleShift(state, resource);
+    const auto x = state.module.AllocateId();
+    state.module.AddFunction(spv::OpCompositeExtract, u32, x, coord, 0u);
+    const auto inRange = Binary(state, spv::OpULessThan, TypeBool(state), sample, Binary(state, spv::OpShiftLeftLogical, u32, ConstantU32(state, 1u), shift));
+    const auto column = Select(state, u32, inRange, Binary(state, spv::OpBitwiseOr, u32, Binary(state, spv::OpShiftLeftLogical, u32, x, shift), sample), ConstantU32(state, 0xffffffffu));
+    const auto& info = RdnaImageDimensionInfoFor(state.program.Info().images.at(resource).dimension);
+    const auto result = state.module.AllocateId();
+    state.module.AddFunction(spv::OpCompositeInsert, state.module.Type(spv::OpTypeVector, u32, info.coordinateComponents), result, column, coord, 0u);
+    return result;
+}
+
 std::uint32_t ImageType(SpirvEmitterState& state, const ImageResource& image) {
     std::uint32_t sampled = 0;
     std::uint32_t format = spv::ImageFormatUnknown;
@@ -259,7 +278,8 @@ std::uint32_t EmitStorageImageRead(SpirvEmitterState& state, std::uint32_t resou
     const auto texelType = ImageVectorType(state, image.numericClass, 4u);
     if (RdnaImageDimensionInfoFor(image.dimension).multisampled != 0u) {
         if (sample == 0u) FailEmit("multisampled storage image read requires a sample");
-        state.module.AddFunction(spv::OpImageRead, texelType, texel, descriptor, coord, spv::ImageOperandsSampleMask, sample);
+        if (SingleSampleImage(state, image)) state.module.AddFunction(spv::OpImageRead, texelType, texel, descriptor, SampleColumnCoord(state, resource, coord, sample));
+        else state.module.AddFunction(spv::OpImageRead, texelType, texel, descriptor, coord, spv::ImageOperandsSampleMask, sample);
     } else {
         state.module.AddFunction(spv::OpImageRead, texelType, texel, descriptor, coord);
     }
@@ -295,7 +315,7 @@ void EmitStorageImageWrite(SpirvEmitterState& state, std::uint32_t resource, std
     };
     if (RdnaImageDimensionInfoFor(image.dimension).multisampled != 0u) {
         if (sample == 0u || image.mipMode == ImageMipMode::DynamicStorage) FailEmit("multisampled storage image requires a sample and cannot have mip levels");
-        if (SingleSampleImage(state, image)) state.module.AddFunction(spv::OpImageWrite, loadAt(arrayIndex), coord, texel);
+        if (SingleSampleImage(state, image)) state.module.AddFunction(spv::OpImageWrite, loadAt(arrayIndex), SampleColumnCoord(state, resource, coord, sample), texel);
         else state.module.AddFunction(spv::OpImageWrite, loadAt(arrayIndex), coord, texel, spv::ImageOperandsSampleMask, sample);
         return;
     }

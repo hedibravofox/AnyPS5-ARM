@@ -53,7 +53,11 @@ python3 tools/translator/package_native_app.py --eboot MyGame/eboot.bin --game M
 
 ## Run
 
-Double-click the app, or start it from a terminal with `open "My Game.app"`.
+Double-click the app, or start it from a terminal with `open "My Game.app"`. To set a switch, name it with `--env`:
+
+```sh
+open --env APS5_NATIVE_TRACE=1 "My Game.app"
+```
 
 The output goes to `~/Library/Logs/AnyPS5/<title id>.log`, the shader cache to `~/Library/Caches/org.anyps5.<title id>`.
 
@@ -62,7 +66,7 @@ The output goes to `~/Library/Logs/AnyPS5/<title id>.log`, the shader cache to `
 | Variable | Effect |
 |---|---|
 | `APS5_NATIVE_TRACE=1` | logs every host call into game code (thread entries, callbacks) |
-| `APS5_PAD_SCRIPT=6:cross,9:cross,...` | presses pad buttons at given seconds, for scripted runs |
+| `APS5_PAD_SCRIPT=/path/to/script.txt` | presses pad buttons at given times, for scripted runs; one event per line, such as `6000 cross` for Cross after 6 seconds |
 | `APS5_PRESENT_OCCLUDED=1` | keeps presenting when the window is covered |
 
 All variables: [ENVIRONMENT.md](../dev/ENVIRONMENT.md).
@@ -83,10 +87,10 @@ It translates small PS5 programs, runs them and compares their output: imports, 
 4. **Calls back into the game:** thread entries and callbacks are game addresses that the host calls directly. The game's image is not executable, so the call faults; the runtime catches the fault and runs the translated function instead.
 5. **Per thread:** each thread gets its own x86 register state, stack and TLS block, laid out the way the PS5 expects.
 
-Design details, the hard parts and the plan: [NATIVE_ARM64.md](../dev/NATIVE_ARM64.md).
+Design details and the hard parts: [NATIVE_ARM64.md](../dev/NATIVE_ARM64.md).
 
 ## Known limits
 
-- The translator and the libraries on main are not yet enough for the commercial games tried so far; the changes they need are in open pull requests.
+- Few commercial games have been tried so far, and some run slowly: see the [compatibility list](COMPATIBILITY.md).
 - An instruction or function that is not supported yet stops the game with a message that names it.
 - New NaNs are positive on arm64 and negative on x86; code that looks at a NaN's sign can differ.

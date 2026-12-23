@@ -14,7 +14,8 @@ Oyunun x86-64 kodu, uygulaması hazırlanırken bir kere çevrilir. Tasarım: [N
 |---|---|
 | ✅ | Motor yalnızca arm64 için derleniyor ve CI bu derlemeyi test ediyor. |
 | ✅ | Çevirici ve paketleme adımları main'de ([native mod](../user/tr/NATIVE.md)). |
-| 🔧 | Ticari oyunların hâlâ ihtiyaç duydukları: istisnalar, bağlam geçişleri, V8'in yerleşik rutinleri ve MMX; açık pull request'lerde. |
+| ✅ | İlk ticari oyunların ihtiyaç duydukları: istisnalar, bağlam geçişleri, V8'in yerleşik rutinleri ve MMX. |
+| 🔧 | Başka oyunların ihtiyaç duyacağı komutlar ve sistem fonksiyonları. |
 | 🔧 | Yalnızca arm64 derlemesinde geçmeyen testler; [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt) dosyasında. |
 
 ## 2. Grafik: doğrudan Metal 🔧
@@ -29,15 +30,22 @@ Oyunun x86-64 kodu, uygulaması hazırlanırken bir kere çevrilir. Tasarım: [N
 | | Adım |
 |---|---|
 | ✅ | PS5 shader'ları önce SPIR-V'ye, sonra Metal'in shader diline çevriliyor. |
-| 🔧 | Derleyici, SPIR-V olmadan Metal'in shader dilini kendisi yazıyor. |
+| ✅ | Derleyici, varsayılan olarak Metal'in shader dilini kendisi yazıyor. |
+| 🔧 | Henüz yazamadığı işlemler SPIR-V üzerinden geçiyor. |
 
-## 4. Artık kullanılmayanları kaldırma ⏭️
+## 4. Artık kullanılmayanları kaldırma 🔧
 
 | | Adım |
 |---|---|
 | ✅ | MoltenVK ve x86-64 macOS derlemesi. |
-| ⏭️ | Yalnızca bu derlemelerin kullandığı kod ve Linux kodu. |
+| 🔧 | Yalnızca bu derlemelerin kullandığı kod ve Linux kodu. |
+
+## 5. Launcher'ı yerel motora geçirme ⏭️
+
+| | Adım |
+|---|---|
+| ⏭️ | Bu depodaki launcher hâlâ Rosetta için x86-64 uygulamalar hazırlıyor ve bu motoru kullanamıyor. Yerel motora geçirilecek. |
 
 ## Upstream
 
-Mac'e özel olmayan düzeltmeler [boykopovar/AnyPS5](https://github.com/boykopovar/AnyPS5) projesine pull request olarak gider.
+Bu fork, [boykopovar/AnyPS5](https://github.com/boykopovar/AnyPS5) ve [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM) projelerine dayanır. Burada yapılan değişiklikler bu fork'ta kalır.

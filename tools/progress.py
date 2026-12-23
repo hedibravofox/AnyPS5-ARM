@@ -1489,7 +1489,6 @@ def summary(libraries, shaders, shader_source=None, open_pr_progress=None):
         f'<a href="{SOURCE}/docs/dev/PROGRESS.md">Counting rules</a>.</p>',
         *open_pr_progress_section(open_pr_progress),
         *shader_page(shader_source, shaders, extra),
-        '<p><a href="history.html">Progress history</a> (one point per day).</p>',
         "</body></html>",
     ]) + "\n"
 

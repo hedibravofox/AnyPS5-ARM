@@ -13,17 +13,17 @@
 - Implement the general behaviour of a function, not what one title happens to need.
 - Don't add replacements for modules that titles ship themselves in `sce_module/`, `sce_modules/` or `prx/`: engine or middleware modules (Cohtml, FMOD, GOG Galaxy) and SDK libraries that only wrap other system libraries. The relinker converts and loads the title's own module, and a host library with the same name is left out of `DT_NEEDED`. Only system libraries, which reach the kernel or the hardware, are reimplemented in [core/libs/prx](core/libs/prx). A host copy may still exist for a wrapped library that some dumps lack entirely, like libSceNpCppWebApi: the title's own module wins whenever one is shipped, so it is only ever consulted by titles that ship nothing.
 - Avoid non-standard extensions (`__attribute__`, etc.) where standard C++ is enough. Helper symbols that must not become NIDs use the `_nid_no_patch` or `_nid_no_patch_cut` suffix.
-- `alignas` takes at most 8192: MinGW GCC, the Windows compiler, rejects static objects aligned above it. A larger block is aligned at run time inside a bigger buffer.
+- `alignas` takes at most 8192; `tools/check_conventions.py` reports a larger one. A larger block is aligned at run time inside a bigger buffer.
 - The relinker uses only the C++20 standard library.
-- Third-party code is added as a submodule under `3rdparty/` and built from source, not found on the system. With `ANYPS5_USE_SYSTEM_DEPS=ON` the packages packaged by the distributions (SDL2, freetype, Vulkan-Headers, SPIRV-Headers, glslang and SPIRV-Tools, the last only with `ANYPS5_ENABLE_SPIRV_TOOLS=ON`) come from the system instead; that resolution lives in [cmake/SystemDeps.cmake](cmake/SystemDeps.cmake) and the default build never reads the system.
+- Third-party code is added as a submodule under `3rdparty/` and built from source, not found on the system. With `ANYPS5_USE_SYSTEM_DEPS=ON` some packages (SDL2, freetype, Vulkan-Headers, SPIRV-Headers, glslang and SPIRV-Tools, the last only with `ANYPS5_ENABLE_SPIRV_TOOLS=ON`) come from the system instead; that resolution lives in [cmake/SystemDeps.cmake](cmake/SystemDeps.cmake) and the default build never reads the system.
 - Don't add tests that only check that a symbol is exported: a missing export already fails at startup.
-- Each test finishes in 30 s on the CI runners, Vulkan tests included, counting the first run with no shader cache. ctest runs in parallel there, so a slow test competes for the cores and times out on some runs and not others. Split or shrink a test that gets close instead of raising its timeout. CI reports every test over 30 s as a warning on the pull request.
+- Each test finishes in 30 s on the CI runners, GPU tests included, counting the first run with no shader cache. ctest runs in parallel there, so a slow test competes for the cores and times out on some runs and not others. Split or shrink a test that gets close instead of raising its timeout. CI reports every test over 30 s as a warning on the pull request.
 
 ## Build and test
 
 Toolchains are listed in the [build instructions](docs/dev/BUILD.md).
 
-For relinker changes, use the [relinker-only build](docs/dev/BUILD.md#relinker-only) to build and test without third-party submodules, system libraries or a GPU; it adds `-DANYPS5_RELINKER_ONLY=ON` to the first command below. It also works on macOS. Changes to system libraries or shaders still need the full build and relevant runtime tests.
+For relinker changes, use the [relinker-only build](docs/dev/BUILD.md#relinker-only) to build and test without third-party submodules, system libraries or a GPU; it adds `-DANYPS5_RELINKER_ONLY=ON` to the first command below. Changes to system libraries or shaders still need the full build and relevant runtime tests.
 
 The full build needs the submodules (`git submodule update --init --recursive`):
 
@@ -35,27 +35,17 @@ ctest --test-dir build --output-on-failure
 
 Python 3 is optional; without it some relinker tests are not registered.
 
-Every push to `main`, including a merged pull request, automatically runs a full Linux build and tests, which include the relinker tests, using the pushed commit without contributor checks. The relinker-only build and tests run separately on macOS, for arm64 and x86_64, and the relinker-only build with the address sanitizer runs on Linux, only when the push changes a file the relinker-only build uses.
+[CI](.github/workflows/anytogether-ci.yml) builds the engine for macOS arm64 and tests it:
 
-For pull requests, the full Linux build and tests run only when a collaborator with write access selects Actions > Build > Run workflow on `main` and enters up to 40 numbers of open pull requests targeting `main`, separated by spaces or commas; they are merged in that order and built together. A collaborator can start the same manual run from the command line, replacing `1234` with the pull request numbers:
+- **Pull request:** when it changes the engine or its build files, CI builds everything and runs the tests the change reaches, plus a fixed core set. A change to GPU code runs every GPU test. The GPU tests run in a step of their own on the Mac's Metal device. A pull request from another fork runs on GitHub's Macs.
+- **Push to `main`:** CI builds everything and runs no tests.
+- **Every night:** CI builds `main` and runs every test, and the tests that open a window.
 
-```
-gh workflow run build.yml --repo boykopovar/AnyPS5 --ref main --field pr=1234
-```
+`ci-ok` sums up these jobs. CI leaves out the tests listed in [ctest-known-failures.txt](.github/anytogether-ci/ctest-known-failures.txt), each with its reason. A change to the translator also runs the [translator tests](.github/workflows/translator-tests.yml). Every test runs up to three times until it passes.
 
-When a selected pull request changes a file the relinker-only build uses, the manual run also tests the relinker on macOS arm64 and x86_64 and runs the Linux address-sanitizer tests labeled `tls_function_coverage`, regardless of the author's previous contributions. The full Linux job runs the relinker tests registered in its build. The separate relinker-only matrix adds Linux when the full Linux build is disabled.
+A new pull request job needs a file filter: `paths` or `paths-ignore` on the `pull_request` trigger, or `needs: eligibility` with an `if` on one of its outputs. The Conventions check fails a workflow change that adds a job without one.
 
-When a pull request targeting `main` is opened, updated or reopened, a change to relinker inputs runs the relinker-only matrix on Linux and macOS arm64 and the Linux address-sanitizer tests if the author already has a commit or a merged pull request in `main`.
-
-The file-gated register context tests run on macOS Intel in Release only and the write watch tests on macOS arm64 only on pull requests. Both also run under Rosetta on arm64 when selected on manual runs and pushes to `main`. The file-gated pipe write and edge watch tests run on macOS Intel and arm64.
-
-Automatic build and test jobs for pull requests use a file filter. Use `paths` or `paths-ignore` on the `pull_request` trigger, or `needs: eligibility` with an `if` on the relevant eligibility output in `build.yml`. The Conventions check fails a workflow change that adds a job without one. All build jobs check out the current `main` and merge the head of each selected pull request into it with `git merge --no-ff`, so a pull request that no longer merges cleanly must be rebased first. New commits require another manual run for full builds.
-
-With `--field full=false`, the manual run skips the full builds. The relinker-only matrix then includes Linux when selected, and other file-gated jobs can still run.
-
-With `--field linux=false`, the manual run skips the full Linux build and adds Linux to the relinker matrix, if the pull requests change a file the relinker-only build uses. With `--field select=true`, the full job uses changed-test selection when a saved test graph is available and the changed files do not require a full run. It still builds `libs`. Push builds of `main` do not use changed-test selection.
-
-The Conventions check runs automatically for every contributor, including first-time contributors. It uses the checker from the current tip of the base branch, so rules added after a pull request was opened apply to its next run, and reads pull request Git objects without executing pull request code. The Conventions check runs on every pull request and fails when a rule on this page is broken. It accepts code comments only when the pull request also changes [technical debt](docs/dev/TechnicalDebt.md), the index or a file in `docs/dev/debt/`, and only UTF-8 text files. Run it locally before pushing; without `--base` it compares with `upstream/main`, then `origin/main`, then `main`, so a fork whose `origin/main` is behind the project is not checked against that old state:
+The Conventions check runs automatically for every contributor, including first-time contributors. It uses the checker from the current tip of the base branch, so rules added after a pull request was opened apply to its next run, and reads pull request Git objects without executing pull request code. The Conventions check runs on every pull request and fails when a rule on this page is broken. It accepts code comments only when the pull request also changes [technical debt](docs/dev/TechnicalDebt.md), the index or a file in `docs/dev/debt/`, and only UTF-8 text files. Run it locally before pushing; without `--base` it compares with `upstream/main`, then `origin/main`, then `main`. In a clone where another remote holds this fork's `main`, name it with `--base <remote>/main`:
 
 ```
 python3 tools/check_conventions.py
@@ -68,28 +58,22 @@ To check the pull request title and description the same way before opening it, 
 The [pull request template](.github/pull_request_template.md) is the checklist for these rules.
 
 - One branch per topic, based on current `main`. Follow-up work goes in a new pull request, not into an open one.
-- Open pull requests per author are limited by how many of theirs are merged into `main`: 1 with none merged, 20 with at least 1, no limit from 20. A pull request opened or reopened over the limit is closed automatically; reopen it once another one is merged or closed.
 - Before starting, check that no open pull request already implements the same functions: `python3 tools/pr_overlap.py --names <function>...` checks exported PS5 functions and prints whether `main` implements each export or still stubs it and which open pull requests add it or edit its body. It does not check internal functions, shared helpers or instruction opcodes; inspect candidate pull requests directly for those changes. Run `python3 tools/pr_overlap.py --branch <branch>` before opening a pull request to check file and line overlaps.
 - Technical debt entries are added, changed and removed through a fragment in `docs/dev/debt/changes/`, not by editing the debt files; the format is in [technical debt](docs/dev/TechnicalDebt.md#fragments).
 - Keep the branch up to date with `main` and resolve conflicts yourself; rebasing and force-pushing is fine.
 - An AGC test executable and its tests are registered in `core/libs/prx/libSceAgcDriver/tests/cmake/<executable>.cmake`; the tests of an execution test in `tests/execution/` go in the fragment of its `agc_driver_<name>_tests` executable. `CMakeLists.txt` includes the fragments in sorted order, and only when `BUILD_TESTING` is on, so a fragment uses nothing another fragment defines and needs no `BUILD_TESTING` guard of its own. A pull request whose change to `libSceAgcDriver/CMakeLists.txt` conflicts after the split rebases and runs `python3 tools/agc_test_split.py resolve` during the stopped rebase, which moves its registrations to their fragments and leaves conflict markers where `main` changed the same lines.
 - A new libc or libkernel test executable and its tests are registered in `core/libs/prx/libc/tests/cmake/<executable>.cmake` or `core/libs/prx/libkernel/tests/cmake/<executable>.cmake`. That library's `CMakeLists.txt` includes the fragments in sorted order after its own registrations, so a fragment can use what `CMakeLists.txt` defines but nothing another fragment defines. Tests already registered in `CMakeLists.txt` stay there.
-- A pull request that conflicts with `main` and has no activity for 7 days is labeled `stale` with a reminder. It is not closed.
-- An hourly job gives the `review queue` label to the oldest 30 pull requests that need no more work from their author, `unblocks title` ones first, and lists them in the review queue issue. A pull request needs more work while it is a draft, conflicts with `main`, has a `perf numbers missing` or `open PR limit` label, has a failing or unfinished check other than Intake, Labels, Eligibility, the conflict label job (`pr`) and the progress report, or has a change request whose reviewer was not asked again; pushing alone does not answer a change request. A test that fails in the relinker job is retried once: a test that then passes leaves a `Flaky test` warning and does not fail its check, so the flake stays visible without blocking the pull request. The relinker-asan job keeps a single attempt, because a sanitizer failure that passed on a retry would hide a memory-safety finding. `python3 tools/pr_ready.py --explain <number>` prints what blocks a pull request, and `--author <login>` prints it for each open pull request of one author.
-- A pull request whose merge would not change `main` is labeled `already in main` with one comment, checked hourly: GitHub's test merge has the same files as its `main` commit, and no file the pull request touches has changed in `main` since. It is not closed. Close it if it is superseded, or push what is missing.
-  To preview labels on one pull request, run `python3 tools/pr_labels.py --pr N --dry-run --json`.
-  The JSON lists label additions and removals. `comment_marker` is null when the script plans no comment.
 - If a pull request needs another one first, say so on the checklist line (`Depends on: #N`; `none` otherwise).
-- If a pull request fixes a reported issue, write `Fixes #N` on its checklist line (`none` otherwise). GitHub closes the issue on merge, and the `fix error` label is added within the hour.
-- If a pull request fixes a stop or a wrong result seen on a title, name it on the checklist line with the title ID and its [Game bring-up](https://github.com/boykopovar/AnyPS5/discussions/categories/game-bring-up) discussion (`Unblocks: PPSA01325 #3232`; `none` otherwise). Reviewers review these first. Such a pull request gets the `unblocks title` label.
-- For GPU changes, list each tested GPU's vendor, model, driver and OS on the checklist line. CI runs no GPU tests until its Metal step does, so list the Metal GPU tests run locally and their result.
-- Fixes a title needs go to `main` as pull requests. A Game bring-up discussion lists the open pull requests and local changes the title still needs; update the list when one is merged, closed or replaced.
-- The PR overlap comment lists open pull requests that change the same lines or exports, or that say they fix the same issue; agree with their authors which one goes first and declare it with `Depends on`.
-- `tools/pr_overlap.py` lists the open pull requests through the GitHub CLI, so `gh` must be on `PATH` and signed in (`gh auth login`) or given a `GH_TOKEN`. It merges them with `git merge-tree --write-tree`, which needs Git 2.38 or newer.
+- If a pull request fixes a reported issue, write `Fixes #N` on its checklist line (`none` otherwise).
+- If a pull request fixes a stop or a wrong result seen on a title, name the title ID on the checklist line (`Unblocks: PPSA01325`; `none` otherwise).
+- For GPU changes, list the chip and macOS version of each Mac the GPU tests ran on, and their result, on the checklist line.
+- Fixes a title needs go to `main` as pull requests.
+- When `tools/pr_overlap.py` finds open pull requests that change the same lines or exports, agree with their authors which one goes first and declare it with `Depends on`.
+- `tools/pr_overlap.py` reads the repository this one was forked from unless told otherwise, so add `--repo hedibravofox/AnyPS5-ARM-native`. It lists the open pull requests through the GitHub CLI, so `gh` must be on `PATH` and signed in (`gh auth login`) or given a `GH_TOKEN`. It merges them with `git merge-tree --write-tree`, which needs Git 2.38 or newer.
 - Run the tests before opening the pull request and describe what was tested (OS, title or homebrew).
-- A pull request that claims a change in speed shows the summary lines of `main` and of the change, from the same machine and scene, and attaches the traces, captured as the [Performance report](.github/ISSUE_TEMPLATE/performance.yml) issue form describes. A slow scene is reported with the same form. A pull request titled `perf(...)` or `perf:` is labeled `perf`, and `perf numbers missing` until its description holds two valid summary lines with different commits. A `perf(tools)`, `perf(ci)` or `perf(build)` pull request has no title to capture, so it is labeled `perf` only and reports its own before and after timings.
+- A pull request that claims a change in speed shows the summary lines of `main` and of the change, from the same machine and scene, and attaches the traces, captured as [Performance trace](docs/dev/BUILD.md#performance-trace) describes. A `perf(tools)`, `perf(ci)` or `perf(build)` pull request has no title to capture, so it reports its own before and after timings.
 - Changes to the AGC driver, the shader recompiler or VideoOut run the same focused tests on `main` and the change under Metal API validation, on the same Mac, with [`tools/metal_validation_gate.py`](docs/dev/BUILD.md#metal-api-validation). Confirm that the change adds no validation error compared with `main`, and name each GPU the GPU tests ran on (chip and macOS version) on the `GPUs tested` checklist line. CI runs the GPU tests without validation. Never run a test that `.github/anytogether-ci/ctest-known-failures.txt` lists for `metal`: some of them hang the GPU and restart the Mac.
-- Investigation notes, reports, screenshots and logs go in the pull request, not in the repository. Images for documentation go in the [gist](https://gist.github.com/boykopovar/0e53f2e1426f29ecd41e3b51540b8a90) comments.
+- Investigation notes, reports, screenshots and logs go in the pull request, not in the repository. Images are not added to the repository.
 - Say whether the change was written with AI assistance. The author of the pull request is responsible for every line of it.
 
 ## Documentation
@@ -100,6 +84,4 @@ A link to a Markdown file with a `#fragment` must name a heading of that file, a
 
 ## Maintainer scripts
 
-- `python3 tools/rebase_verify.py <old> <new> [--onto BRANCH] [--repo REPO]` checks that a rebased branch kept its added and deleted lines, file modes, authors and commits. `--onto` names the branch the new commits sit on; by default it is `upstream/main`, then `origin/main`.
-- `python3 tools/pr_labels.py (--pr N | --all) [--dry-run] [--json]` labels pull requests from their title and template fields. `--dry-run` prints the planned changes and writes nothing.
-- `python3 tools/pr_unchanged.py [--dry-run]` labels open pull requests whose merge would not change `main`. `--dry-run` prints the planned changes and writes nothing.
+- `python3 tools/rebase_verify.py <old> <new> [--onto BRANCH] [--repo REPO]` checks that a rebased branch kept its added and deleted lines, file modes, authors and commits. `--onto` names the branch the new commits sit on; by default it is `upstream/main`, then `origin/main`. In a clone where another remote holds this fork's `main`, name that one.

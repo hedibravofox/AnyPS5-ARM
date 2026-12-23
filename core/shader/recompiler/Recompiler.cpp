@@ -1008,7 +1008,9 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
             result.mslRefusal = "stage not written as MSL";
         } else {
             try {
-                result.msl = PackMslModuleWords(EmitMsl(program, inputInfo, bindings, targetOptions));
+                auto emittedMsl = EmitMsl(program, inputInfo, bindings, targetOptions);
+                result.msl = PackMslModuleWords(emittedMsl);
+                result.facts = std::move(emittedMsl.facts);
                 NoteMslCoverage((std::string(kind) + " shaders written as MSL").c_str());
             } catch (const MslNotYet& error) {
                 result.mslRefusal = error.what();
@@ -1807,6 +1809,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         result.msl = artifact.msl;
     }
     result.mslRefusal = artifact.mslRefusal;
+    result.facts = artifact.facts;
     const auto resolved = ResourceMaterializer::ResolveImageTablesShared(variant.info.info, snapshot, artifact.variantId);
     const auto& tables = *resolved;
     BindingAllocationResult bindings;

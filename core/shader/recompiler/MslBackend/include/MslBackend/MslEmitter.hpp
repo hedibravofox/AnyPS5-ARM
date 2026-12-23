@@ -5,6 +5,7 @@
 #include "Optimization/BindingAllocator.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
 #include "PipelineSpecialization.hpp"
+#include "ShaderModuleFacts.hpp"
 #include "SpirvBackend/SpirvEmitter.hpp"
 
 #include <array>
@@ -42,6 +43,7 @@ struct MslProgram {
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
     std::vector<MslAppendOutput> appends;
     bool storesMemory = true;
+    ShaderModuleFacts facts;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;

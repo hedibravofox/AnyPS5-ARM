@@ -412,6 +412,19 @@ static inline uint aps5_read_dword(aps5_buffer b, uint address, bool enable)
     return low | high;
 }
 
+static inline __attribute__((always_inline)) uint aps5_read_const(aps5_buffer b, uint strideWord, uint records, uint baseLow, uint baseHigh, uint start, uint offset, bool whole)
+{
+    const uint stride = extract_bits(strideWord, 16u, 14u);
+    const bool valid = records != 0u && (baseLow != 0u || (baseHigh & 0xffffu) != 0u);
+    const ulong size = stride == 0u ? ulong(records) : ulong(stride) * ulong(records);
+    const uint limit = uint(min(size, 0x100000000ul) >> 2u);
+    const uint address = start + offset;
+    const bool carry = address >= start;
+    const uint byte = address & 0xfffffffcu;
+    const bool bounded = carry && valid && (byte >> 2u) < limit;
+    return aps5_read_dword(b, byte, whole ? carry : bounded);
+}
+
 static inline uint aps5_read_bits(aps5_buffer b, uint address, bool enable, uint bits)
 {
     return (aps5_read_dword(b, address, enable) >> ((address & 3u) << 3u)) & ((1u << bits) - 1u);
@@ -840,6 +853,13 @@ static inline uint aps5_swizzle(uint selector, uint4 components) {
     result = selector == 6u ? components.z : result;
     result = selector == 7u ? components.w : result;
     return result;
+}
+static inline __attribute__((always_inline)) uint4 aps5_swizzle_texel(uint4 selectors, uint4 components, uint one) {
+    return uint4(selectors.x == 1u ? one : aps5_swizzle(selectors.x, components), selectors.y == 1u ? one : aps5_swizzle(selectors.y, components), selectors.z == 1u ? one : aps5_swizzle(selectors.z, components), selectors.w == 1u ? one : aps5_swizzle(selectors.w, components));
+}
+static inline __attribute__((always_inline)) uint4 aps5_component_constants(uint constants, uint4 value) {
+    const uint4 kind = (uint4(constants) >> uint4(0u, 2u, 4u, 6u)) & 3u;
+    return select(select(select(uint4(0u), uint4(1u), kind == 2u), uint4(0x3f800000u), kind == 3u), value, kind == 0u);
 }
 static inline uint aps5_unorm_bits(uint value, uint bits) {
     const uint maximum = (1u << bits) - 1u;
@@ -2860,26 +2880,9 @@ private:
         const auto element = BufferElement(memory.resource);
         const auto binding = UseBinding(RuntimeAbi::Binding::Buffers, element);
         const auto baseHigh = GcnGuestShaders() ? "(" + Arg(*handle, 1) + " & " + Hex(GcnBufferWord1Mask) + ")" : Arg(*handle, 1);
-        const auto name = Name(instruction);
-        const auto prefix = name + "_";
-        const auto start = Arg(instruction, 1);
-        Line("const uint " + prefix + "stride = extract_bits(" + Spec(first) + ", 16u, 14u);");
-        Line("const uint " + prefix + "records = " + Arg(*handle, 2) + ";");
-        Line("const bool " + prefix + "valid = " + prefix + "records != 0u && (" + Arg(*handle, 0) + " != 0u || (" + baseHigh + " & 0xffffu) != 0u);");
-        Line("const ulong " + prefix + "size = " + prefix + "stride == 0u ? ulong(" + prefix + "records) : ulong(" + prefix + "stride) * ulong(" + prefix + "records);");
-        Line("const uint " + prefix + "limit = uint(min(" + prefix + "size, 0x100000000ul) >> 2u);");
-        Line("const uint " + prefix + "address = " + start + " + " + Hex(memory.offset) + ";");
-        Line("const bool " + prefix + "carry = " + prefix + "address >= " + start + ";");
-        Line("const uint " + prefix + "byte = " + prefix + "address & 0xfffffffcu;");
-        Line("const bool " + prefix + "bounded = " + prefix + "carry && " + prefix + "valid && (" + prefix + "byte >> 2u) < " + prefix + "limit;");
-        Line("const bool " + prefix + "whole = " + Spec(first + 3u) + " == 0u && " + Spec(first + 2u) + " == 0u;");
-        Line("aps5_buffer " + prefix + "b;");
-        Line(prefix + "b.data = APS5_BUFFER_0_" + binding + "(" + Hex(element) + ");");
-        Line(prefix + "b.length = APS5_BUFFER_BYTES_0_" + binding + "(" + Hex(element) + ") >> 2u;");
-        Line(prefix + "b.byteOffset = " + MemoryByteOffset(element) + ";");
-        Line(prefix + "b.misalignment = 0u;");
-        Line(prefix + "b.access = " + BufferAccessMode(memory) + ";");
-        Define(instruction, "aps5_read_dword(" + prefix + "b, " + prefix + "byte, " + prefix + "whole ? " + prefix + "carry : " + prefix + "bounded)");
+        const auto prefix = Name(instruction) + "_";
+        Line("const aps5_buffer " + prefix + "b = {APS5_BUFFER_0_" + binding + "(" + Hex(element) + "), APS5_BUFFER_BYTES_0_" + binding + "(" + Hex(element) + ") >> 2u, " + MemoryByteOffset(element) + ", 0u, " + BufferAccessMode(memory) + "};");
+        Define(instruction, "aps5_read_const(" + prefix + "b, " + Spec(first) + ", " + Arg(*handle, 2) + ", " + Arg(*handle, 0) + ", " + baseHigh + ", " + Arg(instruction, 1) + ", " + Hex(memory.offset) + ", " + Spec(first + 3u) + " == 0u && " + Spec(first + 2u) + " == 0u)");
     }
 
     std::string TextureType(const ImageResource& image) const {
@@ -3407,12 +3410,8 @@ private:
         for (std::uint32_t component = info.componentCount; component < 4u; component++) components[component] = components[component % info.componentCount];
         const auto one = Hex(info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Sint ? 1u : 0x3f800000u);
         const auto all = "uint4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ")";
-        std::string selected[4];
-        for (std::uint32_t component = 0; component < 4u; component++) {
-            const auto selector = ImageSwizzle(memory.resource, component);
-            selected[component] = "(" + selector + " == 1u ? " + one + " : aps5_swizzle(" + selector + ", " + all + "))";
-        }
-        return "uint4(" + selected[0] + ", " + selected[1] + ", " + selected[2] + ", " + selected[3] + ")";
+        const auto selectors = "uint4(" + ImageSwizzle(memory.resource, 0u) + ", " + ImageSwizzle(memory.resource, 1u) + ", " + ImageSwizzle(memory.resource, 2u) + ", " + ImageSwizzle(memory.resource, 3u) + ")";
+        return "aps5_swizzle_texel(" + selectors + ", " + all + ", " + one + ")";
     }
 
     static std::string FloatLiteral(float value) {
@@ -4462,15 +4461,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 const auto selector = ImageSwizzle(memory.resource, index);
                 component = "(" + selector + " == 4u ? " + component + " : ((" + selector + " == 1u || " + selector + " == 7u) ? 1u : 0u))";
             }
-            if (!constants.empty()) {
-                using Component = PipelineSpecialization::ImageComponentConstant;
-                const auto constant = "extract_bits(" + constants + ", " + Decimal(index * PipelineSpecialization::ImageComponentBits) + "u, " + Decimal(PipelineSpecialization::ImageComponentBits) + "u)";
-                const auto bits = "(" + constant + " == " + Hex(static_cast<std::uint32_t>(Component::FloatOne)) + " ? 0x3f800000u : (" + constant + " == " + Hex(static_cast<std::uint32_t>(Component::IntegerOne)) + " ? 1u : 0u))";
-                component = "(" + constant + " == " + Hex(static_cast<std::uint32_t>(Component::None)) + " ? " + component + " : " + bits + ")";
-            }
             components[index] = component;
         }
-        return "uint4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ")";
+        const auto texel = "uint4(" + components[0] + ", " + components[1] + ", " + components[2] + ", " + components[3] + ")";
+        if (constants.empty()) return texel;
+        using Component = PipelineSpecialization::ImageComponentConstant;
+        static_assert(PipelineSpecialization::ImageComponentBits == 2u && static_cast<std::uint32_t>(Component::None) == 0u && static_cast<std::uint32_t>(Component::IntegerOne) == 2u && static_cast<std::uint32_t>(Component::FloatOne) == 3u);
+        return "aps5_component_constants(" + constants + ", " + texel + ")";
     }
 
     std::string LdsAddress(const IrValue& instruction) {
@@ -6968,12 +6965,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "#define APS5_BUFFER_" + suffix + "(element) (static_cast<device uint*>(nullptr))\n";
             text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) 0u\n";
             text += "#endif\n";
-            slots = "APS5_MAX(" + slots + ", APS5_END_" + suffix + ")";
+            slots = "aps5_max(" + slots + ", APS5_END_" + suffix + ")";
         }
         text += "#ifdef APS5_SIZE_SLOT_0\n#define APS5_END_SIZES_0 (APS5_SIZE_SLOT_0 + 1u)\n#else\n#define APS5_END_SIZES_0 0u\n#endif\n";
-        text += "#define APS5_MAX(a, b) ((a) > (b) ? (a) : (b))\n";
+        text += "constexpr uint aps5_max(uint a, uint b) { return a > b ? a : b; }\n";
         for (const auto& [number, type] : imageKinds) text += "struct aps5_image_0_" + Decimal(number) + " {\n    " + type + " t [[id(0)]];\n};\n";
-        text += "struct aps5_set0_slots {\n    device uint* slot [[id(0)]] [APS5_MAX(" + slots + ", APS5_END_SIZES_0)];\n};\n";
+        text += "struct aps5_set0_slots {\n    device uint* slot [[id(0)]] [aps5_max(" + slots + ", APS5_END_SIZES_0)];\n};\n";
         return text + "\n";
     }
 

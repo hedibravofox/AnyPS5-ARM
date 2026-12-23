@@ -4,6 +4,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MultisampleTextureLayout.hpp"
 #include "VulkanTestDevice.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "MsaaReadbackVertex_spv.h"
 #include "MsaaReadbackUint_spv.h"
 #include "MsaaReadbackDepth_spv.h"
@@ -502,6 +503,12 @@ void CheckUpload(const Context& context) {
 
 }
 
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
+
 int main(int argc, char** argv) {
     try {
         CheckSupportSelection();
@@ -522,6 +529,9 @@ int main(int argc, char** argv) {
         pipelineCacheSynchronization = context.pipelineCacheSynchronization;
         Require(originalDeviceProc != nullptr && pipelineCacheSynchronization != nullptr, "readback fixture requires device functions and pipeline cache synchronization");
         context.deviceProc = CheckedDeviceProc;
+#ifdef __APPLE__
+        const MockNativeProcScope checkedNatives(CheckedDeviceProc);
+#endif
         if (!context.sampleRateShading) {
             std::puts("skipped, the device does not support per-sample shading");
             return VulkanTestSkipped;

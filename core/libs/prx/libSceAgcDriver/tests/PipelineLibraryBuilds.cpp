@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include <atomic>
 #include <chrono>
@@ -88,6 +89,12 @@ void Build(const Context& context, bool different) {
 
 }
 
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<Resolve>();
+}
+#endif
 int main(int argc, char** argv) {
     Check(argc == 2, "expected shared, independent, failure, exception or clear");
     const std::string_view mode(argv[1]);

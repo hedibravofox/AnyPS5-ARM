@@ -136,9 +136,9 @@ VkPipeline LinkPipelineFromLibraries(const Context& context, const VkGraphicsPip
     } activeBuild{store, context.device, lock};
     auto& device = store.devices[context.device];
     if (device.destroyPipeline == nullptr) {
-        device.destroyPipeline = context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline");
+        device.destroyPipeline = NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline");
         device.destroyLayout = NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout");
-        device.destroyModule = context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
+        device.destroyModule = NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule");
     }
     const auto layoutFor = [&](const Key& key, std::optional<std::uint32_t> mask) {
         auto found = device.layouts.find(key);
@@ -264,7 +264,7 @@ VkPipeline LinkPipelineFromLibraries(const Context& context, const VkGraphicsPip
         VkResult created;
         {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &create, nullptr, &handle);
+            created = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &create, nullptr, &handle);
         }
         lock.lock();
         Check(created, "vkCreateGraphicsPipelines library");
@@ -309,7 +309,7 @@ VkPipeline LinkPipelineFromLibraries(const Context& context, const VkGraphicsPip
     lock.unlock();
     {
         auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &create, nullptr, &pipeline), "vkCreateGraphicsPipelines link");
+        Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &create, nullptr, &pipeline), "vkCreateGraphicsPipelines link");
     }
     lock.lock();
     ++device.counters.linked;
@@ -319,7 +319,7 @@ VkPipeline LinkPipelineFromLibraries(const Context& context, const VkGraphicsPip
         slot->device = context.device;
         slot->destroy = device.destroyPipeline;
         *optimized = slot;
-        const auto createPipelines = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines");
+        const auto createPipelines = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines");
         const auto cache = context.pipelineCache;
         const auto cacheSynchronization = context.pipelineCacheSynchronization;
         const auto libraryLayout = fullLayout;

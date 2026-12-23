@@ -308,7 +308,7 @@ private:
     }
 
     void destroyModule(VkShaderModule shader) {
-        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, shader, nullptr);
+        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, shader, nullptr);
     }
 
     VkDescriptorSetLayout setLayout(VkDescriptorType type, std::uint32_t count, VkShaderStageFlags stage) {
@@ -353,7 +353,7 @@ private:
         VkResult created;
         {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &storagePipelines[index]);
+            created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &storagePipelines[index]);
         }
         destroyModule(shader);
         Check(created, "vkCreateComputePipelines sample order");
@@ -397,7 +397,7 @@ private:
             passInfo.pAttachments = &attachment;
             passInfo.subpassCount = 1;
             passInfo.pSubpasses = &subpass;
-            Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass.renderPass), "vkCreateRenderPass sample order");
+            Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass.renderPass), "vkCreateRenderPass sample order");
             const auto create = [&](const std::uint32_t* code, std::size_t bytes, bool writesDepth) {
                 const auto vertex = module(SAMPLE_ORDER_VERTEX_SPV, sizeof(SAMPLE_ORDER_VERTEX_SPV));
                 const auto fragment = module(code, bytes);
@@ -456,7 +456,7 @@ private:
                 VkResult created;
                 {
                     auto pipelineCacheLock = context.LockPipelineCacheForUse();
-                    created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
+                    created = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
                 }
                 destroyModule(fragment);
                 destroyModule(vertex);
@@ -529,9 +529,9 @@ private:
     }
 
     void destroyPass(const DepthPass& pass) noexcept {
-        if (pass.stencilBits) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pass.stencilBits, nullptr);
-        if (pass.depth) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pass.depth, nullptr);
-        if (pass.renderPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass.renderPass, nullptr);
+        if (pass.stencilBits) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.stencilBits, nullptr);
+        if (pass.depth) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.depth, nullptr);
+        if (pass.renderPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, pass.renderPass, nullptr);
     }
 
     void release() noexcept {
@@ -539,7 +539,7 @@ private:
         for (const auto& [key, pass] : depthPasses) destroyPass(pass);
         depthPasses.clear();
         for (const auto pipeline : storagePipelines) {
-            if (pipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
+            if (pipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
         }
         for (auto* ring : {&storageRing, &sampledRing}) {
             for (const auto pool : ring->pools) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);

@@ -43,7 +43,7 @@ std::string emissionFailure(Failure failure) {
     if (failure != Failure::MissingComputeInput) inputs.compute = &compute;
     CompiledBindingLayout bindings;
     bindings.layout = program.Metadata().bindings;
-    SpirvTargetOptions target{};
+    ShaderTargetOptions target{};
     target.vulkanVersion = 0x00401000;
     target.spirvVersion = 0x00010300;
     target.subgroupSize = 32;

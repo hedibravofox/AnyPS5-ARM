@@ -1,4 +1,4 @@
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "SpirvBackend/SpirvEmitterHelpers.hpp"
 #include "SpirvBackend/SpirvEmitterInstructions.hpp"
 #include <functional>

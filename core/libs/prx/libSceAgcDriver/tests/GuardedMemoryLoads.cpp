@@ -9,7 +9,7 @@
 #include "Translation/ShaderInputInfoBuilder.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
 #include "SpirvBackend/SpirvEmitter.hpp"
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "SpirvBackend/SpirvBda.hpp"
 #include "SpirvBackend/SpirvEmitterState.hpp"
 #include "PipelineSpecialization.hpp"
@@ -116,7 +116,7 @@ std::vector<std::uint32_t> emitLoad(const LoadCase& test, bool active, std::uint
     else inputs.compute = &compute;
     CompiledBindingLayout bindings;
     bindings.layout = program.Metadata().bindings;
-    SpirvTargetOptions target{};
+    ShaderTargetOptions target{};
     target.vulkanVersion = 0x00401000;
     target.spirvVersion = 0x00010300;
     target.subgroupSize = 32;
@@ -516,7 +516,7 @@ int main() {
             inputs.compute = &compute;
             CompiledBindingLayout bindings;
             bindings.layout = program.Metadata().bindings;
-            SpirvTargetOptions target{};
+            ShaderTargetOptions target{};
             target.vulkanVersion = 0x00401000;
             target.spirvVersion = 0x00010300;
             target.subgroupSize = 32;
@@ -627,7 +627,7 @@ int main() {
             inputs.compute = &compute;
             CompiledBindingLayout bindings;
             bindings.layout = program.Metadata().bindings;
-            SpirvTargetOptions target{};
+            ShaderTargetOptions target{};
             target.vulkanVersion = 0x00401000;
             target.spirvVersion = 0x00010300;
             target.subgroupSize = 32;

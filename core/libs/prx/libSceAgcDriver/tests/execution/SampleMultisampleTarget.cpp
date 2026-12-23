@@ -703,6 +703,10 @@ void CheckNativeIndices(AgcDriver::VulkanDevice& device, const Block& source, co
     Require(missed == 0, "native indices missed " + std::to_string(missed) + " resident-image refusals");
 }
 
+bool MultisampleStores(const AgcDriver::Graphics::Context& context) {
+    return context.storageImageMultisample || (context.sampleRateShading && context.detiler != nullptr);
+}
+
 bool FormatlessMultisampleWrites(const AgcDriver::Graphics::Context& context) {
     return context.storageImageMultisample && context.storageImageWriteWithoutFormat;
 }
@@ -822,7 +826,7 @@ void CheckClaimedTargets(AgcDriver::VulkanDevice& device) {
         Require(!Refused(reused.Address() + BlockBytes, 0x1000u, "a read after a narrower target"), "the published original owner's tail is still guarded");
         Require(Refused(reused.Address(), 0x1000u, "a read of the replacement target"), "a narrower replacement did not guard its own native samples");
     }
-    if (context.storageImageMultisample) {
+    if (MultisampleStores(context)) {
         Block color(BlockBytes);
         Block depth(2u * BlockBytes);
         Draw(device, TargetState(DecodeTarget(color.Address(), 1u)));
@@ -1481,7 +1485,7 @@ void Readback(AgcDriver::VulkanDevice& device) {
         CheckUniform(ReadHalfSamples(context, color), Ones, "after a native color fill");
         if (fragments == Samples) {
             CheckUniform(LoadSamples(device, block), Ones, "before storage migration");
-            if (context.storageImageMultisample) {
+            if (MultisampleStores(context)) {
                 const auto selected = [](std::uint32_t x, std::uint32_t, std::uint32_t sample) { return x < Side / 2u && sample == StoredSample; };
                 StoreSamples(device, TargetDescriptor(block, SampleShift), SampleWrites(selected));
                 CheckWritten(std::vector<std::array<float, 4>>(Side * Side * Samples, Ones), ReadHalfSamples(context, color), selected, "after storage migration and per-sample writes");
@@ -2922,8 +2926,8 @@ int main(int argc, char** argv) {
         }
         CheckOverwrittenTarget(*device);
         CheckClaimedTargets(*device);
-        if (!FormatlessMultisampleWrites(AgcDriver::VulkanDeviceTestAccess::ContextOf(*device))) {
-            std::puts("multisampled target fills, stores and swizzle modes skipped, the device does not enable multisampled formatless storage writes");
+        if (!MultisampleStores(AgcDriver::VulkanDeviceTestAccess::ContextOf(*device))) {
+            std::puts("multisampled target fills, stores and swizzle modes skipped, the device cannot store to multisampled color targets");
             return VulkanTestSkipped;
         }
         const auto colorBytes = AgcDriver::Graphics::MultisampledColorBytes(color);

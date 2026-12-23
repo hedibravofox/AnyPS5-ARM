@@ -4079,14 +4079,27 @@ public:
         std::map<std::pair<VkDescriptorSet, std::uint32_t>, std::uint32_t> written;
     };
     explicit DescriptorUpdates(Context& context) : context(context), previous(context.functions),
+#ifdef __APPLE__
+        update(context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")) {
+#else
         update(context.Resolved(&DeviceFunctions::updateDescriptorSets, "vkUpdateDescriptorSets")) {
+#endif
         Require(active == nullptr, "nested descriptor update capture");
         if (previous != nullptr) functions = *previous;
         functions.updateDescriptorSets = captureUpdate;
         context.functions = &functions;
+#ifdef __APPLE__
+        observedBefore = ObservedFunctions().exchange(&functions);
+#endif
         active = this;
     }
-    ~DescriptorUpdates() { context.functions = previous; active = nullptr; }
+    ~DescriptorUpdates() {
+#ifdef __APPLE__
+        ObservedFunctions().store(observedBefore);
+#endif
+        context.functions = previous;
+        active = nullptr;
+    }
     std::vector<Contents> calls;
     std::uint32_t copies = 0;
 
@@ -4110,6 +4123,9 @@ private:
     const DeviceFunctions* previous;
     DeviceFunctions functions{};
     PFN_vkUpdateDescriptorSets update;
+#ifdef __APPLE__
+    const DeviceFunctions* observedBefore = nullptr;
+#endif
     static inline DescriptorUpdates* active = nullptr;
 };
 
@@ -10553,6 +10569,9 @@ private:
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t allocated = 0;
     std::uint32_t freed = 0;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline CommandBufferProbe* active = nullptr;
 };
 
@@ -12908,6 +12927,9 @@ void firstSampleCopyTrackingTest(const Device& device) {
     DeviceFunctions hooks;
     hooks.cmdBindPipeline = countingBind;
     context.functions = &hooks;
+#ifdef __APPLE__
+    const ObservedFunctionsScope observing(&hooks);
+#endif
     const bool suppressing = std::getenv("APS5_NO_STATE_SUPPRESSION") == nullptr;
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -13206,6 +13228,9 @@ private:
     VkCommandPool pool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> retained;
     std::uint32_t reused = 0;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline CommandBufferReuse* active = nullptr;
 };
 
@@ -13215,6 +13240,9 @@ void graphicsStateTests(const Device& device) {
     auto context = device.GetContext();
     const auto hooks = stateFunctions();
     context.functions = &hooks;
+#ifdef __APPLE__
+    const ObservedFunctionsScope observing(&hooks);
+#endif
     statePipelines.clear();
     stateLog.clear();
     const auto drawn = [&](Recorder& recorder, VkPipeline pipeline) {
@@ -13919,8 +13947,17 @@ void multisampleGuestAccessTests(const Device& device, Recorder& recorder) {
         recorder.Submit();
         device.WaitQueue();
         recorder.Sync();
+    } else if (context.detiler == nullptr || !context.sampleRateShading) {
+        refusedSample(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address), "requires a texture detiler and sample rate shading", "storage access to a multisampled target without shaderStorageImageMultisample or sample rate shading");
     } else {
-        refusedSample(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address), "as a storage image at its sample count", "storage access to a multisampled target without shaderStorageImageMultisample");
+        const auto stored = sampledProgram(ShaderRecompiler::DescriptorKind::StorageImage, multisampledWords(side, 2u, address));
+        const CompiledShader storedCompute{ShaderRecompiler::ShaderStage::Compute, &stored, 0};
+        std::lock_guard gpu(GpuMutex());
+        ShaderResources resources(context, storedCompute);
+        Require(!MultisampleTargetStorable(context, target), "a storage binding without shaderStorageImageMultisample gave the multisampled target storage usage");
+        recorder.Submit();
+        device.WaitQueue();
+        recorder.Sync();
     }
     refused([&] { AgcDriver::GuestMemory::Read(address + 3u * 65536u + 256u, texels); }, "a CPU read", "a CPU read in the padding of a later sample plane");
     AgcDriver::GuestMemory::Read(address + 4u * 65536u, texels);

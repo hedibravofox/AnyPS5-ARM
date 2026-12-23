@@ -16,7 +16,7 @@ Today (main):
 flowchart TB
     subgraph tcode["Game code"]
         direction LR
-        a1["PS5 game<br/>(x86-64)"] --> a2["Relinked Mac<br/>program (x86-64)"] --> a3["Rosetta 2"] --> a4["Apple CPU"]
+        a1["PS5 game<br/>(x86-64)"] --> a2["Translated once to arm64<br/>at conversion"] --> a3["Apple CPU"]
     end
     subgraph tcmd["Graphics commands"]
         direction LR
@@ -35,7 +35,7 @@ Goal of this fork:
 flowchart TB
     subgraph gcode["Game code"]
         direction LR
-        g1["PS5 game<br/>(x86-64)"] --> g2["Translated once to arm64<br/>at conversion (in development)"] --> g3["Apple CPU"]
+        g1["PS5 game<br/>(x86-64)"] --> g2["Translated once to arm64<br/>at conversion"] --> g3["Apple CPU"]
     end
     subgraph gcmd["Graphics commands"]
         direction LR
@@ -50,7 +50,7 @@ flowchart TB
 
 ## How it works: PS5, engine, macOS
 
-**Game code.** The [relinker](core/relinker) reads the game's decrypted ELF executable and its bundled modules and writes a Mach-O program for macOS ([usage](docs/user/USAGE.md)). The game's code stays x86-64, so by default it runs under Rosetta 2. Translating it once, when the game is converted, into native arm64 code is in development ([design](docs/dev/NATIVE_ARM64.md), [how to try it](docs/user/NATIVE.md)): the [translator](tools/translator) and the engine's arm64 build are on main, and more of the work is on the [`native-arm64`](https://github.com/hedibravofox/AnyPS5-ARM-native/tree/native-arm64) branch and in open pull requests.
+**Game code.** The [translator](tools/translator) reads the game's decrypted executable and its bundled modules and translates their x86-64 code once, when the game is converted, into native arm64 code that is linked into one Mac program ([design](docs/dev/NATIVE_ARM64.md), [usage](docs/user/NATIVE.md)). Rosetta 2 is not used. The translator and the engine's arm64 build are on main; more of the work that games need is on the [`native-arm64`](https://github.com/hedibravofox/AnyPS5-ARM-native/tree/native-arm64) branch and in open pull requests.
 
 **System libraries.** The PS5's system modules are reimplemented as ordinary shared libraries under [core/libs/prx](core/libs/prx), which the relinked program links against. A function that is not implemented yet stops the game with an error naming it; it never pretends to succeed. Known gaps are listed per library in [docs/dev/debt](docs/dev/debt) ([how they are kept](docs/dev/TechnicalDebt.md)).
 
@@ -61,13 +61,13 @@ flowchart TB
 ## State today
 
 What main builds and runs:
-- The engine builds for x86-64 by default and then runs under Rosetta 2, like the games converted with the steps below. It also builds for native arm64 ([how](docs/dev/BUILD.md)), and that is the build the automatic checks test.
+- The engine builds for native arm64 only ([how](docs/dev/BUILD.md)); the build refuses x86-64. The [relinker](core/relinker), which writes x86-64 programs, still builds on its own.
 - Graphics go through the in-tree Metal driver; MoltenVK is no longer used.
 - The build targets macOS 15 or later. On an older macOS the launcher and every game refuse to open and say that macOS 15 is needed.
 - On every pull request that changes the engine, automatic checks build it for arm64 and run the tests the change reaches, natively, on the maintainer's Mac (self-hosted runners); the graphics tests run there too, on its Apple GPU. Every test runs once a day, and the tests that open windows run only then, on GitHub's hosted Mac runners. Tests known to fail are [listed](.github/anytogether-ci/ctest-known-failures.txt) and left out. Pull requests from other forks run on GitHub's hosted Mac runners. Nothing is built or tested on Linux any more.
 
 In development:
-- Native arm64 as the default way to convert a game: the [translator](tools/translator) is on main, but the steps below still package games for Rosetta 2.
+- Native arm64 translation of whole games: the [translator](tools/translator) and the packaging steps below are on main, but the games tried so far also need changes from open pull requests.
 - The direct Metal driver and shader path described above.
 
 ### Tested games
@@ -86,32 +86,35 @@ This fork has no releases of its own: the install scripts and downloads of AnyTo
 
 Requirements:
 - A Mac with Apple silicon, macOS 15 or later
-- Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
 - Xcode command-line tools: `xcode-select --install`
-- CMake 3.24 or later and Ninja: `brew install cmake ninja`
-- A decrypted dump of a game you own, with a plain ELF executable (a signed SELF does not work)
+- CMake 3.24 or later, Ninja and LLVM, which the translator uses: `brew install cmake ninja llvm`
+- A decrypted dump of a game you own
 
-Build the relinker and the system libraries (on macOS the build is x86-64 by default):
+Build the system libraries and the translator, both for arm64:
 
 ```sh
 git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
 cd AnyPS5-ARM-native
-cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-mac
-cmake --build build-mac --target libs
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-arm64
+cmake --build build-arm64 --target libs
+cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"
+cmake --build build-translator
 ```
 
-This gives the relinker at `build-mac/core/relinker/relinker` and the libraries in `build-mac/core/libs/libs/`. More options, tests and tools: [docs/dev/BUILD.md](docs/dev/BUILD.md).
+This gives the libraries in `build-arm64/core/libs/libs/` and the translator in `build-translator/`. More options, tests and tools: [docs/dev/BUILD.md](docs/dev/BUILD.md).
 
-Convert a game and package it as an app:
+Translate a game and package it as an app:
 
 ```sh
-build-mac/core/relinker/relinker --macos --to-rosetta MyGame/eboot.bin out/eboot
-python3 tools/package_macos_app.py --relinked out --game MyGame \
-    --libs build-mac/core/libs/libs "My Game.app"
+python3 tools/package_native_title.py prepare --dump MyGame --work work
+python3 tools/package_native_title.py translate --work work --translator build-translator
+python3 tools/package_native_title.py link --work work --libs build-arm64/core/libs/libs --translator build-translator
+python3 tools/package_native_title.py bundle --work work --libs build-arm64/core/libs/libs --dump MyGame "My Game.app"
+python3 tools/package_native_title.py check "My Game.app"
 ```
 
-`--to-rosetta` rewrites the instructions Rosetta lacks. The steps, the dump's layout, the controls and the logs are in the [guide](docs/user/GUIDE.md#building-from-source); [docs/dev/MACOS_PORT.md](docs/dev/MACOS_PORT.md) lists what the macOS port changes.
+The dump is only read, and the app links to it unless `bundle` is given `--copy-game`. Translating a large game takes a long time; `translate` continues where it stopped. Each step is explained in [native mode](docs/user/NATIVE.md), and the controls and logs are in the [guide](docs/user/GUIDE.md).
 
 ## Contributing
 

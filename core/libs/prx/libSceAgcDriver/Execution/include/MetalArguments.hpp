@@ -12,6 +12,8 @@ namespace AgcDriver::Metal {
 enum class ArgumentSlices { Off, On, Verify };
 
 ArgumentSlices ArgumentSliceMode();
+void NoteDevice(VkDevice device, bool alive);
+bool OwnsDevice(VkDevice device);
 
 struct ArgumentChunk;
 

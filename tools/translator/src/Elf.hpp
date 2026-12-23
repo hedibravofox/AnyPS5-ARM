@@ -52,6 +52,8 @@ public:
     const std::vector<Relocation>& Relocations() const { return relocations; }
     const std::vector<Symbol>& Symbols() const { return symbols; }
     const std::vector<std::string>& Needed() const { return needed; }
+    std::string FileName() const;
+    bool HasInitEntry() const;
     std::vector<std::uint64_t> InitFunctions() const;
 
     const std::uint8_t* At(std::uint64_t vaddr, std::uint64_t size) const;

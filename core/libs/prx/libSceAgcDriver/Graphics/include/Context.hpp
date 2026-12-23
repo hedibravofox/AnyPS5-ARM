@@ -8,6 +8,10 @@
 #include <vulkan/vulkan.h>
 #include "prx/libc/include/PrimedSharedMutex.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryBudget.hpp"
+#ifdef __APPLE__
+#include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
+#endif
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -151,6 +155,8 @@ public:
         function = bound;
         return *this;
     }
+
+    TFunction Bound() const { return function; }
 
 private:
     friend struct Context;
@@ -404,7 +410,11 @@ struct Context {
     class ComputeBinder {
     public:
         void operator()(VkCommandBuffer commands, VkPipeline pipeline) const {
+#ifdef __APPLE__
+            Metal::BindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+#else
             bind(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+#endif
         }
 
     private:
@@ -555,8 +565,20 @@ inline VkShaderModule CreateShaderModule(const Context& context, const std::uint
 }
 
 inline void EndRenderPass(const Context& context, VkCommandBuffer commands) {
-    if (context.graphicsPipelineLibrary) context.Resolved(&DeviceFunctions::cmdEndRendering, "vkCmdEndRenderingKHR")(commands);
-    else context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+    if (context.graphicsPipelineLibrary) {
+#ifdef __APPLE__
+        Metal::EndRendering(commands);
+#else
+        context.Resolved(&DeviceFunctions::cmdEndRendering, "vkCmdEndRenderingKHR")(commands);
+#endif
+    }
+    else {
+#ifdef __APPLE__
+        Metal::EndRenderPass(commands);
+#else
+        context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+#endif
+    }
 }
 
 std::uint32_t ImageTableCapacity(const Context& context);

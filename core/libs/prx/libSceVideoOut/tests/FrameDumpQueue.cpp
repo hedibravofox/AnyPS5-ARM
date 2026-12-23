@@ -22,6 +22,7 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "tests/HostMainThread.hpp"
 
 #undef main
 
@@ -179,7 +180,7 @@ void testDumpQueue() {
 
 }
 
-int main(int argc, char** argv) {
+int runTests(int argc, char** argv) {
     WaitMode = argc > 1 && std::strcmp(argv[1], "wait") == 0;
     VideoOutTestEnvironment environment;
     try {
@@ -198,4 +199,8 @@ int main(int argc, char** argv) {
         }
         return 1;
     }
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

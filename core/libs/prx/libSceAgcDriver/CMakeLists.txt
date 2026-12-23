@@ -706,6 +706,7 @@ if(APPLE)
     set(agcMetalSources
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalDevice.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm
+            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLibraryStore.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalArguments.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalPipelineArchive.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkanMemory.mm

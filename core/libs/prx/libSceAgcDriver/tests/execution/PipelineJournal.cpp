@@ -20,6 +20,7 @@
 #include "VulkanTestDevice.hpp"
 #include <dlfcn.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #include <sys/resource.h>
 #include <array>
 #include <utility>
@@ -75,35 +76,40 @@ std::span<const std::uint32_t> Program(const std::array<float, 4>& color) {
     return std::span<const std::uint32_t>(PixelProgram.data(), at);
 }
 
+std::size_t HostPages(std::size_t bytes) {
+    const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    return (bytes + page - 1) / page * page;
+}
+
 class Block {
 public:
-    explicit Block(std::size_t bytes) : bytes(bytes), watched(AgcDriver::GuestMemory::WriteWatched()) {
+    explicit Block(std::size_t bytes) : bytes(bytes), held(HostPages(bytes)), watched(AgcDriver::GuestMemory::WriteWatched()) {
         if (watched) {
-            void* raw = mmap(nullptr, bytes + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            void* raw = mmap(nullptr, held + BlockBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             Require(raw != MAP_FAILED, "cannot map the guest block");
             const auto begin = reinterpret_cast<std::uintptr_t>(raw);
             const auto aligned = (begin + BlockBytes - 1) & ~(static_cast<std::uintptr_t>(BlockBytes) - 1);
             if (aligned != begin) munmap(raw, aligned - begin);
-            if (aligned + bytes != begin + bytes + BlockBytes) munmap(reinterpret_cast<void*>(aligned + bytes), begin + BlockBytes - aligned);
+            if (aligned + held != begin + held + BlockBytes) munmap(reinterpret_cast<void*>(aligned + held), begin + BlockBytes - aligned);
             data = reinterpret_cast<std::uint8_t*>(aligned);
-            GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(data, bytes);
+            GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(data, held);
         } else {
-            data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, bytes));
+            data = static_cast<std::uint8_t*>(std::aligned_alloc(BlockBytes, (held + BlockBytes - 1) / BlockBytes * BlockBytes));
         }
         Require(data != nullptr, "cannot allocate the guest block");
         GuestAllocations::Mutation mutation;
-        mutation.Add(data, bytes, true, true, true);
+        mutation.Add(data, held, true, true, true);
     }
 
     ~Block() {
-        AgcDriver::Graphics::StorageTexture::FlushPending(Address(), bytes, nullptr, "test release");
+        AgcDriver::Graphics::StorageTexture::FlushPending(Address(), held, nullptr, "test release");
         {
             GuestAllocations::Mutation mutation;
             mutation.Remove(data);
         }
         if (watched) {
-            munmap(data, bytes);
-            GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, bytes);
+            munmap(data, held);
+            GuestWriteWatch::GuestWriteWatchUnregister_nid_postfix(data, held);
         } else {
             std::free(data);
         }
@@ -113,6 +119,7 @@ public:
     Block& operator=(const Block&) = delete;
     std::uint64_t Address() const { return reinterpret_cast<std::uintptr_t>(data); }
     std::size_t bytes;
+    std::size_t held;
     bool watched;
     std::uint8_t* data = nullptr;
 };

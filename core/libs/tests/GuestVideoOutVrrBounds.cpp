@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 static constexpr int SYSTEM_USER = 255;
 static constexpr int MAIN_BUS = 0;
@@ -35,7 +36,7 @@ static bool RejectsUnpeg(int handle) {
     return false;
 }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
 
     Require(sceVideoOutAddVrrStatusFlagsPrivilege() == 0);
@@ -74,4 +75,8 @@ int main() {
 
     LibcRunShutdown_nid_postfix();
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

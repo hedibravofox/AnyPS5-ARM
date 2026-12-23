@@ -147,7 +147,7 @@ extension AppModel {
             }))
         }
         // Update is only offered when this side's release is the older one.
-        if block.kind == .engine(.updateYours) {
+        if block.kind == .engine(.updateYours), !updatesOff {
             rows.append(PanelRow(id: "blocked-update", title: T.text(.checkForUpdatesNow), detail: T.text(.checkForUpdatesDetail), symbol: "arrow.down.circle",
                                  kind: .action(destructive: false) { [weak self] in
                                      self?.closeOverlay()

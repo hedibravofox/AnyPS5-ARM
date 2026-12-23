@@ -36,7 +36,7 @@ final class UpdateLookupTests: XCTestCase {
     func testANewerReleaseIsFound() async {
         ReleaseStub.status = 200
         ReleaseStub.body = latest("v0.2.10-arm")
-        let result = await Updates.lookup(current: "0.2.9-arm", session: session)
+        let result = await Updates.lookup(current: "0.2.9-arm", repository: "AnyTogether/AnyPS5-ARM", session: session)
         guard case .newer(let release) = result else { return XCTFail("no newer release: \(result)") }
         XCTAssertEqual(release.version, "0.2.10")
         XCTAssertEqual(ReleaseStub.cachePolicies, [.reloadIgnoringLocalCacheData], "a check asked a cache instead of GitHub")
@@ -45,14 +45,27 @@ final class UpdateLookupTests: XCTestCase {
     func testTheSameReleaseIsUpToDate() async {
         ReleaseStub.status = 200
         ReleaseStub.body = latest("v0.2.10-arm")
-        let result = await Updates.lookup(current: "0.2.10-arm", session: session)
+        let result = await Updates.lookup(current: "0.2.10-arm", repository: "AnyTogether/AnyPS5-ARM", session: session)
         XCTAssertEqual(result, .current)
     }
 
     func testAnAnswerThatIsNoReleaseIsAFailure() async {
         ReleaseStub.status = 403
         ReleaseStub.body = Data(#"{"message":"rate limited"}"#.utf8)
-        let result = await Updates.lookup(current: "0.2.9-arm", session: session)
+        let result = await Updates.lookup(current: "0.2.9-arm", repository: "AnyTogether/AnyPS5-ARM", session: session)
         XCTAssertEqual(result, .failed)
+    }
+
+    func testWithoutAReleaseSourceNothingIsAsked() async {
+        XCTAssertNil(ReleaseSource.repository)
+        ReleaseStub.status = 200
+        ReleaseStub.body = latest("v99.0.0-arm")
+        let result = await Updates.lookup(current: "0.2.9-arm", session: session)
+        XCTAssertEqual(result, .off)
+        let release = await Updates.check(current: "0.2.9-arm", session: session)
+        XCTAssertNil(release)
+        let engines = await EngineCatalogue.fetch(session: session)
+        XCTAssertNil(engines)
+        XCTAssertEqual(ReleaseStub.cachePolicies, [])
     }
 }

@@ -11,7 +11,9 @@ struct Case {
 
 constexpr Case Cases[]{
     {VK_DRIVER_ID_MOLTENVK, true, false},
+    {AgcDriver::MetalDriverId, true, false},
     {VK_DRIVER_ID_MOLTENVK, false, false},
+    {AgcDriver::MetalDriverId, false, false},
     {VK_DRIVER_ID_MESA_RADV, true, true},
     {VK_DRIVER_ID_MESA_RADV, false, false},
     {VK_DRIVER_ID_NVIDIA_PROPRIETARY, true, true},

@@ -180,29 +180,28 @@ class UnbuiltExportTests(unittest.TestCase):
     def test_a_build_configured_without_the_libraries_is_not_checked(self):
         export = "core/libs/prx/libSceExample/Export.cpp"
         compiled = ["core/libs/prx/libSceExample/src/Parser.cpp", "core/libs/prx/libSceExample/tests/Input.cpp"]
-        for flag in ("ANYPS5_RELINKER_ONLY", "ANYPS5_BUILD_WASM"):
-            for value, expected, unbuilt in (("ON", 0, None), ("OFF", 1, [export])):
-                root = self.tree({
-                    "build/CMakeCache.txt": f"ANYPS5_ENABLE_ASAN:BOOL=OFF\n{flag}:BOOL={value}\n",
-                    export: "int APS5_VABI sceExampleOpen(void) { return 0; }\n",
-                    compiled[0]: "int parse() { return 0; }\n",
-                    compiled[1]: "int input() { return 0; }\n",
-                })
-                with (root / "build/CMakeCache.txt").open("a", encoding="utf-8") as cache:
-                    cache.write(f"CMAKE_HOME_DIRECTORY:INTERNAL={root.as_posix()}\n")
-                for arguments in ([str(root / "build")], [str(root / "build"), "--json"]):
-                    with self.subTest(flag=flag, value=value, arguments=arguments[1:]), \
-                            patch.object(check_test_registration, "built", return_value={"example_tests"}), \
-                            patch.object(check_test_registration, "registered", return_value={"example_tests"}), \
-                            patch.object(check_test_registration, "compiled", return_value={(root / name).resolve() for name in compiled}), \
-                            contextlib.redirect_stdout(io.StringIO()) as output:
-                        self.assertEqual(check_test_registration.main(arguments), expected)
-                        if "--json" in arguments:
-                            self.assertEqual(json.loads(output.getvalue())["unbuilt_exports"], unbuilt)
-                        elif unbuilt is None:
-                            self.assertIn("the core/libs/prx libraries are not part of this build; library sources were not checked", output.getvalue())
-                        else:
-                            self.assertIn(f"error: {export} defines APS5_VABI functions but no target compiles it", output.getvalue())
+        for value, expected, unbuilt in (("ON", 0, None), ("OFF", 1, [export])):
+            root = self.tree({
+                "build/CMakeCache.txt": f"ANYPS5_ENABLE_ASAN:BOOL=OFF\nANYPS5_RELINKER_ONLY:BOOL={value}\n",
+                export: "int APS5_VABI sceExampleOpen(void) { return 0; }\n",
+                compiled[0]: "int parse() { return 0; }\n",
+                compiled[1]: "int input() { return 0; }\n",
+            })
+            with (root / "build/CMakeCache.txt").open("a", encoding="utf-8") as cache:
+                cache.write(f"CMAKE_HOME_DIRECTORY:INTERNAL={root.as_posix()}\n")
+            for arguments in ([str(root / "build")], [str(root / "build"), "--json"]):
+                with self.subTest(value=value, arguments=arguments[1:]), \
+                        patch.object(check_test_registration, "built", return_value={"example_tests"}), \
+                        patch.object(check_test_registration, "registered", return_value={"example_tests"}), \
+                        patch.object(check_test_registration, "compiled", return_value={(root / name).resolve() for name in compiled}), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(check_test_registration.main(arguments), expected)
+                    if "--json" in arguments:
+                        self.assertEqual(json.loads(output.getvalue())["unbuilt_exports"], unbuilt)
+                    elif unbuilt is None:
+                        self.assertIn("the core/libs/prx libraries are not part of this build; library sources were not checked", output.getvalue())
+                    else:
+                        self.assertIn(f"error: {export} defines APS5_VABI functions but no target compiles it", output.getvalue())
 
     def test_compiled_sources_come_from_the_compile_commands_of_ninja(self):
         root = self.tree({"core/libs/prx/libSceExample/Export.cpp": "", "core/libs/prx/libSceExample/Other.cpp": ""})

@@ -771,10 +771,8 @@ enum PreviewRenderer {
             report.ended = Date()
             return report
         }
-        for (name, sharing) in [("crash-report", false), ("crash-report-share", true)] {
-            render(preferences, games, root, still, output.appendingPathComponent("\(name).png")) { model in
-                if let report = report(for: model) { model.previewSessionReport(report, sharing: sharing) }
-            }
+        render(preferences, games, root, still, output.appendingPathComponent("crash-report.png")) { model in
+            if let report = report(for: model) { model.previewSessionReport(report) }
         }
         render(preferences, games, root, still, output.appendingPathComponent("game-settings-trace.png")) { model in
             model.overlay = .gameSettings

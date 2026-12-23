@@ -279,6 +279,5 @@ final class ControllerReportTests: XCTestCase {
         XCTAssertFalse(report.text().contains("Controllers:"))
         report.controllers = ["Player 1: DualSense (DualSense, USB, GameController)"]
         XCTAssertTrue(report.text().contains("Controllers:\n  Player 1: DualSense (DualSense, USB, GameController)"))
-        XCTAssertTrue(IssueDraft.crash(report).preview.contains("Controller: Player 1: DualSense"))
     }
 }

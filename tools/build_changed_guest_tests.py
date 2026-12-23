@@ -16,7 +16,7 @@ from select_tests import chunks, ctest_index_file, paths, real_path
 
 BROAD_CHANGES = {
     "CMakeLists.txt",
-    ".github/workflows/build.yml",
+    ".github/workflows/anytogether-ci.yml",
     "tools/build_mingw_host_only_tests.py",
     "tools/build_changed_guest_tests.py",
 }
@@ -86,7 +86,7 @@ def build_targets(build_dir, batches, phase):
 
 def reaches_libs(changed):
     return any(
-        path == "CMakeLists.txt" or path.startswith(("core/libs/", ".github/workflows/build.yml", "tools/") + host_only.BUILD_WIDE_PREFIXES)
+        path == "CMakeLists.txt" or path.startswith(("core/libs/", ".github/workflows/anytogether-ci.yml", "tools/") + host_only.BUILD_WIDE_PREFIXES)
         for path in changed
     )
 

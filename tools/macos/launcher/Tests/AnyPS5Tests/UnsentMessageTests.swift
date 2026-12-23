@@ -130,7 +130,7 @@ final class DesktopRowParityTests: XCTestCase {
         let report = SessionReport(gameName: game.name, titleID: game.titleID, gameVersion: "1.00", settings: GameSettings(), system: .current(displayHz: nil),
                                    launcherVersion: "test", session: "started\nended\n", privacy: .current())
         model.overlay = .crashReport
-        model.previewSessionReport(report, sharing: false)
+        model.previewSessionReport(report)
         let row = try XCTUnwrap(model.crashReportRows().first { $0.id == "copy" })
         XCTAssertEqual(row.title, "Copy report")
         guard case .action = row.kind else { return XCTFail("an action row") }

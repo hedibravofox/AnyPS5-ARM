@@ -72,10 +72,10 @@ final class LauncherWatch {
     }
 }
 
-/// An earlier run's crash or stall, the issue it opens and how to put it aside.
+/// An earlier run's crash or stall, its report and how to put it aside.
 struct LauncherReportState {
     let problem: LauncherProblem
-    var issue: IssueDraft?
+    var report: LauncherProblemReport?
     let forget: () -> Void
     var offered = false
 
@@ -108,7 +108,7 @@ extension AppModel {
         return parts.joined(separator: " · ")
     }
 
-    /// An earlier run's problem: the issue is made off the main thread, and the panel waits for
+    /// An earlier run's problem: the report is made off the main thread, and the panel waits for
     /// the home screen to be free.
     func launcherProblemFound(_ problem: LauncherProblem, forget: @escaping () -> Void) {
         launcherReport = LauncherReportState(problem: problem, forget: forget)
@@ -125,9 +125,9 @@ extension AppModel {
                 if wait > 0 { try? await Task.sleep(for: .seconds(min(wait, LauncherHealth.reportGrace))) }
                 told = health.lookAgain(told)
             }
-            let issue = IssueDraft.launcherProblem(told, system: .current(displayHz: display), privacy: privacy())
+            let report = LauncherProblemReport(told, system: .current(displayHz: display), privacy: privacy())
             await MainActor.run {
-                self.launcherReport?.issue = issue
+                self.launcherReport?.report = report
                 self.offerLauncherReport()
             }
         }
@@ -140,7 +140,7 @@ extension AppModel {
     }
 
     func offerLauncherReport() {
-        guard var report = launcherReport, !report.offered, report.issue != nil, preferences.onboarded, overlay == nil,
+        guard var report = launcherReport, !report.offered, report.report != nil, preferences.onboarded, overlay == nil,
               starting == nil, running == nil, pairing == nil, ringing == nil, fontWait == nil, shareWatch == nil else { return }
         report.offered = true
         launcherReport = report
@@ -148,12 +148,15 @@ extension AppModel {
         open(.launcherReport)
     }
 
-    /// Send Report: the issue opens filled in, to be sent there; it is not offered again.
-    func sendLauncherReport() {
-        guard let report = launcherReport, let issue = report.issue else { return closeOverlay() }
+    func saveLauncherReport() {
+        guard let state = launcherReport, let report = state.report else { return closeOverlay() }
+        guard let file = try? report.write(in: launcherReportFolder) else {
+            return show(TC.text(.reportSaveFailed), symbol: "exclamationmark.triangle.fill")
+        }
         Sounds.shared.play(.select)
-        openLink(issue.url)
-        report.forget()
+        showFile(file)
+        show(TC.format(.reportSaved, file.lastPathComponent), symbol: "doc.badge.checkmark")
+        state.forget()
         launcherReport = nil
         withAnimation(Motion.overlay) { overlay = nil }
     }

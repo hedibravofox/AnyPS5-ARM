@@ -1473,6 +1473,7 @@ private:
     };
     std::vector<LoopScope> loops;
     std::map<std::uint32_t, std::uint32_t> dispatchSpecs;
+    std::optional<bool> locksQwords;
     std::map<std::uint32_t, std::string> imageKinds;
     bool storesImages = false;
     std::uint32_t ldsDwords = 0;
@@ -5829,6 +5830,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void AddressAtomic(const IrValue& instruction) {
         const auto& memory = AddressMemory(instruction);
+        RefuseBesideAtomicLocks();
         const bool flat = memory.kind == ResourceKind::Flat;
         if (flat && !program.Info().bdaWrites) throw MslNotYet("flat atomic in a program without BDA writes");
         if (memory.kind == ResourceKind::Scratch) throw MslNotYet("scratch atomic");
@@ -6043,8 +6045,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
+    void RefuseBesideAtomicLocks() {
+        if (!locksQwords) locksQwords = AnalyzeProgramRequirements(program).bufferInt64AtomicsExact;
+        if (*locksQwords) throw MslNotYet("32-bit atomics beside 64-bit buffer atomics that take a lock");
+    }
+
     void BufferAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
+        RefuseBesideAtomicLocks();
         if (memory.gpuDescriptor) return GpuBufferAtomic(instruction, memory);
         CheckBuffer(instruction, memory);
         const auto name = Name(instruction);

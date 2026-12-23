@@ -16,6 +16,8 @@ ShaderTranslation UnpackMslModule(std::span<const std::uint32_t> words);
 std::string MslModuleSettings(const ShaderRequest& request);
 std::string MslModuleResources(const ShaderRequest& request);
 ShaderTranslation MslModuleTranslation(const ShaderRequest& request);
+bool StageStoresMemory(std::span<const std::uint32_t> words);
+bool DrawsHoistPast(VkPipeline pipeline);
 
 }
 

@@ -165,6 +165,146 @@ void RequestsReachTheSource() {
     Expect(MslModuleTranslation(main).entryPoint == "main0", "a pipeline naming main does not take the module's main0");
 }
 
+constexpr char CornerSource[] = R"(#include <metal_stdlib>
+using namespace metal;
+
+struct Corner {
+    float4 position [[position]];
+};
+
+vertex Corner corner(uint corner [[vertex_id]]) {
+    Corner out;
+    out.position = float4(float(corner & 1u), float(corner >> 1u), 0.0, 1.0);
+    return out;
+}
+)";
+
+constexpr char PaintSource[] = R"(#include <metal_stdlib>
+using namespace metal;
+
+fragment float4 paint() {
+    return float4(1.0);
+}
+)";
+
+std::vector<std::uint32_t> GraphicsModule(const char* source, const char* entryPoint, bool storesMemory) {
+    ShaderRecompiler::MslProgram program;
+    program.source = source;
+    program.entryPoint = entryPoint;
+    program.storesMemory = storesMemory;
+    return ShaderRecompiler::PackMslModuleWords(program);
+}
+
+void StoresComeFromTheModule() {
+    Expect(!StageStoresMemory(GraphicsModule(PaintSource, "paint", false)), "a module that stores nothing is taken as storing");
+    Expect(StageStoresMemory(GraphicsModule(PaintSource, "paint", true)), "a module that stores is taken as storing nothing");
+    ShaderRecompiler::MslProgram unset;
+    unset.source = PaintSource;
+    unset.entryPoint = "paint";
+    Expect(StageStoresMemory(ShaderRecompiler::PackMslModuleWords(unset)), "a module packed without the stores answer is taken as storing nothing");
+    Expect(StageStoresMemory(PackMslModule(Shader())), "a module packed by the driver is taken as storing nothing");
+    const std::vector<std::uint32_t> emptySpirv{0x07230203u, 0x00010000u, 0u, 1u, 0u};
+    Expect(!StageStoresMemory(emptySpirv), "a SPIR-V module without instructions is taken as storing");
+}
+
+void GraphicsPipelinesKeepTheStoresAnswer() {
+    const auto getInstanceProc = VulkanOnMetalInstanceProcAddr();
+    const auto function = [&](const char* name) {
+        const auto found = getInstanceProc(VK_NULL_HANDLE, name);
+        Expect(found != nullptr, std::string("the backend lacks ") + name);
+        return found;
+    };
+#define LOAD(name) const auto name = reinterpret_cast<PFN_##name>(function(#name))
+    LOAD(vkCreateInstance);
+    LOAD(vkEnumeratePhysicalDevices);
+    LOAD(vkCreateDevice);
+    LOAD(vkCreateRenderPass);
+    LOAD(vkCreatePipelineLayout);
+    LOAD(vkCreateShaderModule);
+    LOAD(vkCreateGraphicsPipelines);
+    LOAD(vkDestroyPipeline);
+    LOAD(vkDestroyShaderModule);
+#undef LOAD
+
+    VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    application.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    create.pApplicationInfo = &application;
+    VkInstance instance = VK_NULL_HANDLE;
+    Expect(vkCreateInstance(&create, nullptr, &instance) == VK_SUCCESS, "vkCreateInstance failed");
+    std::uint32_t count = 1;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    Expect(vkEnumeratePhysicalDevices(instance, &count, &physical) >= VK_SUCCESS && count == 1, "no physical device");
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &priority;
+    VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    deviceInfo.queueCreateInfoCount = 1;
+    deviceInfo.pQueueCreateInfos = &queueInfo;
+    VkDevice device = VK_NULL_HANDLE;
+    Expect(vkCreateDevice(physical, &deviceInfo, nullptr, &device) == VK_SUCCESS, "vkCreateDevice failed");
+
+    VkAttachmentDescription color{};
+    color.format = VK_FORMAT_R8G8B8A8_UNORM;
+    color.samples = VK_SAMPLE_COUNT_1_BIT;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    color.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    const VkAttachmentReference colorReference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorReference;
+    VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    passInfo.attachmentCount = 1;
+    passInfo.pAttachments = &color;
+    passInfo.subpassCount = 1;
+    passInfo.pSubpasses = &subpass;
+    VkRenderPass pass = VK_NULL_HANDLE;
+    Expect(vkCreateRenderPass(device, &passInfo, nullptr, &pass) == VK_SUCCESS, "vkCreateRenderPass failed");
+    const VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    Expect(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) == VK_SUCCESS, "vkCreatePipelineLayout failed");
+
+    const auto module = [&](const std::vector<std::uint32_t>& words) {
+        VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        moduleInfo.codeSize = words.size() * sizeof(std::uint32_t);
+        moduleInfo.pCode = words.data();
+        VkShaderModule made = VK_NULL_HANDLE;
+        Expect(vkCreateShaderModule(device, &moduleInfo, nullptr, &made) == VK_SUCCESS, "vkCreateShaderModule failed");
+        return made;
+    };
+    const auto hoists = [&](bool fragmentStores) {
+        const auto vertex = module(GraphicsModule(CornerSource, "corner", false));
+        const auto fragment = module(GraphicsModule(PaintSource, "paint", fragmentStores));
+        std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "corner", nullptr};
+        stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "paint", nullptr};
+        const VkPipelineColorBlendAttachmentState blend{VK_FALSE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, 0xfu};
+        VkPipelineColorBlendStateCreateInfo blending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        blending.attachmentCount = 1;
+        blending.pAttachments = &blend;
+        VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        pipelineInfo.stageCount = static_cast<std::uint32_t>(stages.size());
+        pipelineInfo.pStages = stages.data();
+        pipelineInfo.pColorBlendState = &blending;
+        pipelineInfo.layout = layout;
+        pipelineInfo.renderPass = pass;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        Expect(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) == VK_SUCCESS, "vkCreateGraphicsPipelines failed");
+        const bool hoisted = DrawsHoistPast(pipeline);
+        vkDestroyPipeline(device, pipeline, nullptr);
+        vkDestroyShaderModule(device, vertex, nullptr);
+        vkDestroyShaderModule(device, fragment, nullptr);
+        return hoisted;
+    };
+    Expect(hoists(false), "draws do not hoist past a pipeline whose MSL stages store nothing");
+    Expect(!hoists(true), "draws hoist past a pipeline whose MSL fragment stage stores");
+}
+
 void AModuleRunsOnTheDevice() {
     const auto getInstanceProc = VulkanOnMetalInstanceProcAddr();
     const auto function = [&](const char* name) {
@@ -320,7 +460,9 @@ int main() {
         ModulesPackAndUnpack();
         AppendOutputsTravelWithTheModule();
         RequestsReachTheSource();
+        StoresComeFromTheModule();
         AModuleRunsOnTheDevice();
+        GraphicsPipelinesKeepTheStoresAnswer();
         std::puts("metal msl module: passed");
         return 0;
     } catch (const std::exception& error) {

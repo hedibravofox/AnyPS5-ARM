@@ -31,6 +31,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 #include <fstream>
 #include <iostream>
 #include <random>
@@ -238,6 +241,9 @@ std::vector<std::uint32_t> ComputeCode(std::uint32_t salt) {
 
 constexpr std::uint32_t ReplayedFirstSalt = 8;
 constexpr std::uint32_t ReplayedPrograms = 16;
+
+constexpr std::uint32_t DestroyedFirstSalt = 40;
+constexpr std::uint32_t DestroyedPrograms = 4;
 
 std::vector<std::vector<std::uint32_t>> ReplayedCodes() {
     std::vector<std::vector<std::uint32_t>> codes;
@@ -570,6 +576,97 @@ void ReplayRacesDispatchTests() {
     Require(!error, "cannot put the journal back after the raced pipelines");
 }
 
+void DestroyDuringReplayTests() {
+    using namespace NarrowConstantStoreFixture;
+    Block compute(BlockBytes);
+    const auto words = AddressWords(compute);
+    std::vector<std::vector<std::uint32_t>> codes;
+    for (std::uint32_t salt = DestroyedFirstSalt; salt < DestroyedFirstSalt + DestroyedPrograms; ++salt) codes.push_back(ComputeCode(salt));
+    const auto path = AgcDriver::Graphics::PipelineJournalPath();
+    const std::filesystem::path aside = path.string() + ".aside";
+    AgcDriver::Graphics::FlushPipelineJournal();
+    std::error_code error;
+    std::filesystem::rename(path, aside, error);
+    Require(!error, "cannot set the journal aside before recording the pipelines replayed during destruction");
+    std::vector<ShaderRecompiler::PipelineIdentity> recorded;
+    {
+        const auto device = OpenVulkanTestDevice();
+        Require(device != nullptr, "the device recording the pipelines replayed during destruction could not be opened");
+        device->WaitForPipelineJournalReplay();
+        for (const auto& code : codes) {
+            const auto result = CompileCompute(*device, code, words, 32);
+            recorded.push_back(result.Identity());
+            device->Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(code.data()));
+        }
+        device->WaitIdle();
+        AgcDriver::Graphics::FlushPipelineJournal();
+    }
+    const auto journaled = ReadJournalComputeIdentities(path);
+    const auto held = std::ranges::count_if(recorded, [&](const ShaderRecompiler::PipelineIdentity& identity) { return std::ranges::find(journaled, identity) != journaled.end(); });
+    Require(held == DestroyedPrograms, "the journal holds " + std::to_string(held) + " of the " + std::to_string(DestroyedPrograms) + " pipelines meant to be replayed during destruction");
+    const auto trigger = ComputeCode(DestroyedFirstSalt + DestroyedPrograms);
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool building = false;
+    bool destroying = false;
+    bool released = false;
+    AgcDriver::Graphics::SetPipelineJournalReplayGate([&] {
+        std::unique_lock lock(mutex);
+        building = true;
+        changed.notify_all();
+        changed.wait(lock, [&] { return released; });
+    });
+    std::thread releaser([&] {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return destroying; });
+        changed.wait_for(lock, std::chrono::milliseconds(300), [] { return false; });
+        released = true;
+        changed.notify_all();
+    });
+    const auto before = Snapshot();
+    try {
+        {
+            const auto device = OpenVulkanTestDevice();
+            Require(device != nullptr, "the device destroyed during its replay could not be opened");
+            const auto result = CompileCompute(*device, trigger, words, 32);
+            device->Dispatch(result, 1, 1, 1, {}, reinterpret_cast<std::uintptr_t>(trigger.data()));
+            std::unique_lock lock(mutex);
+            if (!changed.wait_for(lock, std::chrono::seconds(60), [&] { return building; })) {
+                const auto after = Snapshot();
+                Require(false, "the replay built nothing within 60 s of the dispatch that starts it: " + std::to_string(after.journal.replayedCompute - before.journal.replayedCompute) + " built, " + std::to_string(after.journal.replayPresent - before.journal.replayPresent) + " present, " + std::to_string(after.journal.replayRejected - before.journal.replayRejected) + " rejected, " + std::to_string(after.journal.replayFailed - before.journal.replayFailed) + " failed");
+            }
+            destroying = true;
+            changed.notify_all();
+        }
+        bool overlapped = false;
+        {
+            std::lock_guard lock(mutex);
+            overlapped = released;
+            destroying = true;
+            released = true;
+        }
+        changed.notify_all();
+        releaser.join();
+        AgcDriver::Graphics::SetPipelineJournalReplayGate(nullptr);
+        Require(overlapped, "the device was destroyed before the replay build it held had finished");
+    } catch (...) {
+        {
+            std::lock_guard lock(mutex);
+            destroying = true;
+            released = true;
+        }
+        changed.notify_all();
+        releaser.join();
+        AgcDriver::Graphics::SetPipelineJournalReplayGate(nullptr);
+        throw;
+    }
+    AgcDriver::Graphics::FlushPipelineJournal();
+    std::filesystem::remove(path, error);
+    Require(!error, "cannot remove the journal of the pipelines replayed during destruction");
+    std::filesystem::rename(aside, path, error);
+    Require(!error, "cannot put the journal back after the pipelines replayed during destruction");
+}
+
 void NewestEntriesTests() {
     using namespace NarrowConstantStoreFixture;
     Block compute(BlockBytes);
@@ -891,6 +988,7 @@ int main(int argc, char** argv) {
         }
         JournalTests();
         ReplayRacesDispatchTests();
+        DestroyDuringReplayTests();
         NewestEntriesTests();
         EvictionTests();
         EvictionWatermarkTests();

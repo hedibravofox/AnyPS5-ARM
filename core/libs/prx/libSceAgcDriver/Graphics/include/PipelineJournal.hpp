@@ -82,6 +82,7 @@ void RecordGraphicsPipeline(const GraphicsPipelineRecipe& recipe, std::span<cons
 void RecordComputePipeline(const ShaderRecompiler::RecompileResult& shader, bool pushConstants);
 void FlushPipelineJournal();
 void ReportPipelineJournal();
+void SetPipelineJournalReplayGate(std::function<void()> gate);
 
 // Cancel stops the threads taking further entries (the pipeline each is building completes);
 // Wait joins them. A device cancels its replay before it is replaced or destroyed.

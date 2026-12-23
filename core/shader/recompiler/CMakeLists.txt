@@ -281,6 +281,7 @@ function(add_shader_recompiler target runtimeTarget)
             MslBufferFormatBytes
             MslModuleAppends
             MslModuleExpandsRectLists
+            MslModuleRectListRefusal
             MslModuleReadsBarycentrics
             MslModuleStoresMemory
             MslSpecializationDefine

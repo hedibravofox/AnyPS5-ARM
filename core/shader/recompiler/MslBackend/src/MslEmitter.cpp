@@ -1462,6 +1462,7 @@ public:
         if (vertexStage) {
             result.source += VertexInterface();
             result.expandsRectLists = ExpandsRectLists();
+            result.rectListRefusal = RectListRefusal();
             if (result.expandsRectLists) result.source += "#if APS5_MSL_RECT_LIST\nstatic aps5_vertex_out aps5_guest_vertex(" + Parameters(ParameterUse::GuestVertex) + ")\n#else\n";
             result.source += "APS5_VERTEX_RESULT main0(";
             result.source += Parameters();
@@ -7475,7 +7476,16 @@ static inline float aps5_quantize(float texel, uint4 words) {
     enum class ParameterUse { Entry, GuestVertex, GuestCall, RectListEntry };
 
     bool ExpandsRectLists() const {
-        return vertexStage && vertexAttributes.empty() && !writesLayer && !writesViewport && !WritesResources();
+        return RectListRefusal() == MslRectListRefusal::Unrecorded;
+    }
+
+    MslRectListRefusal RectListRefusal() const {
+        if (!vertexStage) return MslRectListRefusal::NotVertex;
+        if (!vertexAttributes.empty()) return MslRectListRefusal::VertexAttributes;
+        if (writesLayer) return MslRectListRefusal::Layer;
+        if (writesViewport) return MslRectListRefusal::ViewportIndex;
+        if (WritesResources()) return MslRectListRefusal::Resources;
+        return MslRectListRefusal::Unrecorded;
     }
 
     std::string RectListEntry() const {
@@ -7651,7 +7661,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
-    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u);
+    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u) | (static_cast<std::uint32_t>(program.rectListRefusal) << MslModuleRectListRefusalShift);
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
@@ -7667,6 +7677,7 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.storesMemory = (words[8] & MslModuleStoresMemoryFlag) != 0u;
     program.expandsRectLists = (words[8] & MslModuleExpandsRectListsFlag) != 0u;
     program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
+    program.rectListRefusal = static_cast<MslRectListRefusal>((words[8] >> MslModuleRectListRefusalShift) & 0xffu);
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
     program.appends = ParseAppends(words.subspan(layout.Appends()));
@@ -7686,6 +7697,20 @@ bool MslModuleStoresMemory(std::span<const std::uint32_t> words) {
 bool MslModuleExpandsRectLists(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModuleExpandsRectListsFlag) != 0u;
+}
+
+std::string_view MslModuleRectListRefusal(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    if ((words[8] & MslModuleExpandsRectListsFlag) != 0u) return {};
+    switch (static_cast<MslRectListRefusal>((words[8] >> MslModuleRectListRefusalShift) & 0xffu)) {
+    case MslRectListRefusal::NotVertex: return "its program is not a vertex function";
+    case MslRectListRefusal::VertexAttributes: return "its vertex function fetches vertex attributes";
+    case MslRectListRefusal::Layer: return "its vertex function writes the layer";
+    case MslRectListRefusal::ViewportIndex: return "its vertex function writes the viewport index";
+    case MslRectListRefusal::Resources: return "its vertex function writes memory or images";
+    case MslRectListRefusal::Unrecorded: break;
+    }
+    return "its vertex function cannot expand rect lists";
 }
 
 bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words) {

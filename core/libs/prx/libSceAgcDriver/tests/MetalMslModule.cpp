@@ -11,7 +11,10 @@
 #include <cstring>
 #include <exception>
 #include <stdexcept>
+#include <initializer_list>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -134,6 +137,20 @@ void AppendOutputsTravelWithTheModule() {
     const auto barycentricWords = ShaderRecompiler::PackMslModuleWords(barycentric);
     Expect(ShaderRecompiler::MslModuleReadsBarycentrics(barycentricWords) && !ShaderRecompiler::MslModuleReadsBarycentrics(expandingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(barycentricWords), "a module does not say whether it reads barycentrics");
     Expect(ShaderRecompiler::UnpackMslModuleWords(barycentricWords).readsBarycentrics && ShaderRecompiler::MslModuleReadsBarycentrics(ShaderRecompiler::SpecializeMslModule(barycentricWords, constants)), "unpacking or specialization changes whether a module reads barycentrics");
+    Expect(ShaderRecompiler::MslModuleRectListRefusal(expandingWords).empty(), "a module that expands rect lists gives a reason why it does not");
+    Expect(ShaderRecompiler::MslModuleRectListRefusal(readingWords) == "its vertex function cannot expand rect lists", "a module without a recorded reason does not say that it cannot expand rect lists");
+    for (const auto& [refusal, reason] : std::initializer_list<std::pair<ShaderRecompiler::MslRectListRefusal, std::string_view>>{
+             {ShaderRecompiler::MslRectListRefusal::NotVertex, "its program is not a vertex function"},
+             {ShaderRecompiler::MslRectListRefusal::VertexAttributes, "its vertex function fetches vertex attributes"},
+             {ShaderRecompiler::MslRectListRefusal::Layer, "its vertex function writes the layer"},
+             {ShaderRecompiler::MslRectListRefusal::ViewportIndex, "its vertex function writes the viewport index"},
+             {ShaderRecompiler::MslRectListRefusal::Resources, "its vertex function writes memory or images"}}) {
+        auto refused = reading;
+        refused.rectListRefusal = refusal;
+        const auto refusedWords = ShaderRecompiler::PackMslModuleWords(refused);
+        Expect(ShaderRecompiler::MslModuleRectListRefusal(refusedWords) == reason && ShaderRecompiler::MslModuleRectListRefusal(ShaderRecompiler::SpecializeMslModule(refusedWords, constants)) == reason, "a module does not give its reason for not expanding rect lists: " + std::string(reason));
+        Expect(ShaderRecompiler::UnpackMslModuleWords(refusedWords).rectListRefusal == refusal && !ShaderRecompiler::MslModuleStoresMemory(refusedWords) && !ShaderRecompiler::MslModuleExpandsRectLists(refusedWords), "a module's reason for not expanding rect lists changes its other flags or does not unpack: " + std::string(reason));
+    }
     auto truncated = words;
     truncated.pop_back();
     Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(truncated); }), "a module with a truncated append output is read");

@@ -3632,7 +3632,7 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
     if (drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE) {
-        verifySkip = parallelThis ? "parallel" : !record.stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, !record.proxies.empty() || !record.reordered.empty() || record.depthLocations || !record.multisampleImages.empty(), !record.staged.empty() || capture);
+        verifySkip = parallelThis ? "parallel" : !record.stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, !record.reordered.empty() || record.depthLocations || !record.multisampleImages.empty(), !record.staged.empty() || capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }
     const bool verifyThis = drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE && verifySkip == nullptr;
@@ -5407,8 +5407,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     const auto* drawVerifier = InstalledDrawVerifier();
     std::shared_ptr<VerifiedDraw> verified;
     if (drawVerifier != nullptr && pipeline->Twin() != VK_NULL_HANDLE) {
-        const bool proxied = std::ranges::any_of(targets, [](const auto& binding) { return binding.proxied; });
-        const char* verifySkip = !recorded ? "outside the recorder" : !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, proxied || !reordered.empty() || depthLocations.has_value(), false);
+        const char* verifySkip = !recorded ? "outside the recorder" : !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, !reordered.empty() || depthLocations.has_value(), false);
         if (verifySkip == nullptr) verified = MakeVerifiedDraw(context, framebuffer->Views(), pipeline->DepthFormat(), state, shaders, *resources);
         else if (drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }

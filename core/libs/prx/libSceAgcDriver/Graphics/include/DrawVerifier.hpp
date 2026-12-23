@@ -3,6 +3,7 @@
 
 #include "prx/libSceAgcDriver/Graphics/include/Shaders.hpp"
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <utility>
@@ -10,7 +11,13 @@
 
 namespace AgcDriver::Graphics {
 
-class Recorder;
+class VerifiedRecording {
+public:
+    virtual ~VerifiedRecording() = default;
+    virtual VkCommandBuffer Commands() = 0;
+    virtual void Keep(std::shared_ptr<void> object) = 0;
+    virtual void OnComplete(std::function<void()> action) = 0;
+};
 
 struct VerifiedDraw {
     Context context;
@@ -27,10 +34,10 @@ struct VerifiedDraw {
 };
 
 struct DrawVerifier {
-    VkPipeline (*twin)(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders) = nullptr;
-    bool (*before)(VerifiedDraw& draw, Recorder& recorder) = nullptr;
-    void (*between)(VerifiedDraw& draw, Recorder& recorder) = nullptr;
-    void (*after)(VerifiedDraw& draw, Recorder& recorder) = nullptr;
+    VkPipeline (*twin)(const Context& context, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& info, std::span<const CompiledShader> shaders, VkShaderStageFlags patched) = nullptr;
+    bool (*before)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
+    void (*between)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
+    void (*after)(VerifiedDraw& draw, VerifiedRecording& recording) = nullptr;
     void (*skipped)(const char* reason) = nullptr;
 };
 

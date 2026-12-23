@@ -1,12 +1,16 @@
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
 #include "prx/libSceAgcDriver/Execution/include/AspectFit.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
+#include "prx/libSceAgcDriver/Graphics/shaders/FsrEasuFrag_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FsrEasuFrag_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/FsrRcasFrag_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/FsrRcasFrag_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include <array>
 #include <cmath>
@@ -76,9 +80,9 @@ PresentationUpscaler::PresentationUpscaler(const Graphics::Context& context, std
             slot.easuSet = allocated[0];
             slot.rcasSet = allocated[1];
         }
-        vertex = Graphics::CreateShaderModule(context, PRESENTATION_PASS_VERT_SPV, sizeof(PRESENTATION_PASS_VERT_SPV), "vkCreateShaderModule presentation upscaler vertex");
-        easu = Graphics::CreateShaderModule(context, FSR_EASU_FRAG_SPV, sizeof(FSR_EASU_FRAG_SPV), "vkCreateShaderModule FSR EASU");
-        rcas = Graphics::CreateShaderModule(context, FSR_RCAS_FRAG_SPV, sizeof(FSR_RCAS_FRAG_SPV), "vkCreateShaderModule FSR RCAS");
+        vertex = Graphics::CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule presentation upscaler vertex", false);
+        easu = Graphics::CreateInternalShader(context, FSR_EASU_FRAG_MSL, {1, 1, 1}, FSR_EASU_FRAG_SPV, "vkCreateShaderModule FSR EASU", false);
+        rcas = Graphics::CreateInternalShader(context, FSR_RCAS_FRAG_MSL, {1, 1, 1}, FSR_RCAS_FRAG_SPV, "vkCreateShaderModule FSR RCAS", false);
     } catch (...) {
         release();
         throw;

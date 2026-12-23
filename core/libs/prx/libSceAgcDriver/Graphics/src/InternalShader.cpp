@@ -18,12 +18,13 @@ bool UsesSpirv() {
 
 }
 
-VkShaderModule CreateInternalShader(const Context& context, std::string_view msl, std::array<std::uint32_t, 3> workgroup, std::span<const std::uint32_t> spirv, const char* operation) {
+VkShaderModule CreateInternalShader(const Context& context, std::string_view msl, std::array<std::uint32_t, 3> workgroup, std::span<const std::uint32_t> spirv, const char* operation, bool storesMemory) {
     if (UsesSpirv()) return CreateShaderModule(context, spirv.data(), spirv.size_bytes(), operation);
     ShaderRecompiler::MslProgram program;
     program.source = std::string(msl);
     program.entryPoint = "main0";
     program.workgroup = workgroup;
+    program.storesMemory = storesMemory;
     const auto words = ShaderRecompiler::PackMslModuleWords(program);
     return CreateShaderModule(context, words.data(), words.size() * sizeof(std::uint32_t), operation);
 }

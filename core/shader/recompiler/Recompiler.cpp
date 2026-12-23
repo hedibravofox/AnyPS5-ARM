@@ -1807,8 +1807,8 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
         result.specialization = module->specialization;
         bindingPlan = &entry->bindings;
     } else {
-        result.spirv = artifact.spirv.Unpacked();
-        result.msl = artifact.msl.Unpacked();
+        result.spirv = artifact.spirv;
+        result.msl = artifact.msl;
     }
     result.mslRefusal = artifact.mslRefusal;
     result.facts = artifact.facts;

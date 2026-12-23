@@ -483,6 +483,7 @@ void CheckOwnStoreImages() {
         if (written != expected) failures += std::string(failures.empty() ? "" : "; ") + message;
     };
     const auto page = [&](std::uint64_t index) { return std::vector<std::pair<std::uint64_t, std::uint64_t>>{{base + at(index), base + at(index + 1)}}; };
+    const auto writePage = [&](std::uint64_t index) { return std::vector<std::pair<std::uint64_t, std::uint64_t>>{{base + at(index), base + at(index) + 4096u}}; };
     StoreOwnBytes(base + at(12, 0x100), 8, [&] { std::atomic_ref(*reinterpret_cast<std::uint64_t*>(base + at(12, 0x100))).fetch_add(1); });
     expect({}, "a driver store made while no capture compares was listed");
     SetOwnStoreCompare(true);
@@ -511,20 +512,20 @@ void CheckOwnStoreImages() {
         if (!image.empty()) std::memset(image.data(), 0x44, image.size());
         std::thread([&] { guest[at(5, 0x800)] = 0x7e; }).join();
     });
-    expect(page(5), "a store another thread made beside a driver store during the store did not list exactly its page");
+    expect(writePage(5), "a store another thread made beside a driver store during the store did not list exactly its page");
     StoreOwnBytes(base + at(8, 0x100), 4, [&](std::span<std::byte> image) {
         const std::uint32_t stored = 4;
         std::memcpy(reinterpret_cast<void*>(base + at(8, 0x100)), &stored, sizeof(stored));
         if (!image.empty()) std::memcpy(image.data(), &stored, sizeof(stored));
         std::thread([&] { *reinterpret_cast<volatile std::uint32_t*>(base + at(8, 0x100)) = 9; }).join();
     });
-    expect(page(8), "a store another thread made over a driver store's bytes during the store was not listed");
+    expect(writePage(8), "a store another thread made over a driver store's bytes during the store was not listed");
     StoreOwnBytes(base + at(10, 0x100), 8, [&] {
         std::atomic_ref word(*reinterpret_cast<std::uint64_t*>(base + at(10, 0x100)));
         word.fetch_add(1);
         std::thread([&] { word.fetch_sub(1); }).join();
     });
-    expect(page(10), "a store another thread made that undid a driver store which gives no bytes was not listed");
+    expect(writePage(10), "a store another thread made that undid a driver store which gives no bytes was not listed");
     expect({}, "a page listed after a driver store was listed again");
     SetOwnStoreCompare(false);
     Require(failures.empty(), failures);

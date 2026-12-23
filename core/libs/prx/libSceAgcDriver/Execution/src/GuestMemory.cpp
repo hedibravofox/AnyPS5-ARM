@@ -1372,10 +1372,11 @@ struct WindowCopy {
     std::span<const std::uint8_t> unknown;
 
     bool Holds(std::uintptr_t page) const {
-        if (held == StampKind::Driver) return page >= first && page - first <= image.size() && image.size() - (page - first) >= WritePageBytes && CompareMapped(page, image.subspan(page - first, WritePageBytes)) == Compare::Equal;
-        if (page < first || (page - first) / WritePageBytes >= hashes.size()) return false;
+        if (page < first) return false;
         const auto at = (page - first) / WritePageBytes;
-        return (at >= unknown.size() || unknown[at] == 0) && HashPage(reinterpret_cast<const std::byte*>(page)) == hashes[at];
+        if (at < unknown.size() && unknown[at] != 0) return false;
+        if (held == StampKind::Driver) return page - first <= image.size() && image.size() - (page - first) >= WritePageBytes && CompareMapped(page, image.subspan(page - first, WritePageBytes)) == Compare::Equal;
+        return at < hashes.size() && HashPage(reinterpret_cast<const std::byte*>(page)) == hashes[at];
     }
 };
 
@@ -3151,6 +3152,7 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     const auto stop = (address + bytes + page - 1) & ~(page - 1);
     const bool compare = ownStoreCompare.load(std::memory_order_acquire);
     std::vector<std::byte> image;
+    std::vector<std::uint8_t> unknown;
     auto imageFirst = first;
     std::optional<WindowCopy> window;
     if (compare) {
@@ -3165,7 +3167,11 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
                 if (imaged) static_cast<void>(CopyMapped(first, image));
             }
         }
-        window = WindowCopy{imageFirst, {}, image, StampKind::Driver};
+        if (!imaged && !image.empty()) {
+            unknown.resize(image.size() / WritePageBytes);
+            std::fill_n(unknown.begin() + static_cast<std::ptrdiff_t>((first - imageFirst) / WritePageBytes), (stop - first) / WritePageBytes, std::uint8_t{1});
+        }
+        window = WindowCopy{imageFirst, {}, image, StampKind::Driver, unknown};
     }
     if (!walkWrites(tracker, first, stop, StampKind::Cpu)) return stampStored(tracker, store({}));
     const auto stored = [&] {

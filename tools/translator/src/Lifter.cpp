@@ -87,7 +87,7 @@ const Instruction& Lifter::Impl::Decode(std::uint64_t address) const {
 void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pending) {
     auto& addresses = functions[entry];
     std::uint64_t limit = ~0ull;
-    if (trustUnwind) {
+    if (trustUnwind || routines.count(entry) != 0) {
         if (const auto found = unwindRanges.find(entry); found != unwindRanges.end() && found->second > entry) limit = found->second;
     }
     auto inside = [&](std::uint64_t address) { return limit == ~0ull || (address >= entry && address < limit); };
@@ -221,6 +221,16 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
             known = targets;
             narrowed[jump] = targets;
             settled = false;
+        }
+    }
+    if (routines.count(entry) != 0) {
+        for (auto address = entry; address < limit;) {
+            const auto& instruction = Decode(address);
+            if (addresses.count(address) == 0 && instruction.size != 0 && instruction.id != X86_INS_INT3 && instruction.id != X86_INS_NOP) {
+                follow(std::vector<std::uint64_t>{address});
+                walk();
+            }
+            address += instruction.size == 0 ? 1 : instruction.size;
         }
     }
     pending.insert(pending.end(), found.begin(), found.end());
@@ -611,12 +621,33 @@ void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llv
         for (const auto resumed : returnsTwiceReturns) {
             if (std::find(destinations.begin(), destinations.end(), resumed) == destinations.end()) destinations.push_back(resumed);
         }
-        JumpSwitch(landing, destinations);
+        if (routine) {
+            if (blocks.count(returnAddress) != 0) destinations.push_back(returnAddress);
+            if (const auto known = tableTargets.find(currentEntry); known != tableTargets.end()) {
+                for (const auto target : known->second) {
+                    if (target != returnAddress && blocks.count(target) != 0) destinations.push_back(target);
+                }
+            }
+            auto* reentered = NewBlock("reentered");
+            auto* finished = NewBlock("finished");
+            Dispatch(landing, destinations, reentered);
+            builder.SetInsertPoint(reentered);
+            builder.CreateInvoke(callRuntime, finished, unwound, {state, landing});
+            builder.SetInsertPoint(finished);
+            builder.CreateRetVoid();
+        } else {
+            JumpSwitch(landing, destinations);
+        }
     }
     builder.SetInsertPoint(returned);
 }
 
 void Lifter::Impl::TailCall(std::uint64_t target) {
+    if (routine) {
+        if (const auto found = lifted.find(target); found != lifted.end()) LeaveTo(found->second, {state}, Host(target));
+        else LeaveTo(callRuntime, {state, Host(target)}, Host(target));
+        return;
+    }
     llvm::CallInst* call = nullptr;
     if (const auto found = lifted.find(target); found != lifted.end()) call = builder.CreateCall(found->second, {state});
     else call = builder.CreateCall(callRuntime, {state, Host(target)});
@@ -631,6 +662,10 @@ void Lifter::Impl::Jump(std::uint64_t target) {
 }
 
 void Lifter::Impl::JumpIndirect(llvm::Value* target) {
+    if (routine) {
+        LeaveTo(callRuntime, {state, target}, target);
+        return;
+    }
     if (dispatchBlock == nullptr) {
         llvm::IRBuilderBase::InsertPointGuard guard(builder);
         dispatchBlock = NewBlock("dispatch");
@@ -648,11 +683,15 @@ void Lifter::Impl::JumpIndirect(llvm::Value* target) {
     builder.CreateBr(dispatchBlock);
 }
 
-void Lifter::Impl::JumpSwitch(llvm::Value* target, const std::vector<std::uint64_t>& destinations) {
-    auto* outside = NewBlock("switch.outside");
+void Lifter::Impl::Dispatch(llvm::Value* target, const std::vector<std::uint64_t>& destinations, llvm::BasicBlock* outside) {
     auto* offset = builder.CreateSub(target, builder.CreatePtrToInt(image, builder.getInt64Ty()));
     auto* dispatch = builder.CreateSwitch(offset, outside, static_cast<unsigned>(destinations.size()));
     for (const auto address : destinations) dispatch->addCase(builder.getInt64(address - imageBegin), blocks.at(address));
+}
+
+void Lifter::Impl::JumpSwitch(llvm::Value* target, const std::vector<std::uint64_t>& destinations) {
+    auto* outside = NewBlock("switch.outside");
+    Dispatch(target, destinations, outside);
     builder.SetInsertPoint(outside);
     builder.CreateCall(callRuntime, {state, target})->setTailCall();
     builder.CreateRetVoid();
@@ -1101,11 +1140,45 @@ bool Lifter::Impl::ReplacesStack(const std::set<std::uint64_t>& addresses) const
     return false;
 }
 
+bool Lifter::Impl::UsesStack(const std::set<std::uint64_t>& addresses) const {
+    return std::any_of(addresses.begin(), addresses.end(), [&](std::uint64_t address) {
+        const auto& instruction = Decode(address);
+        if (instruction.size == 0) return false;
+        if (instruction.id == X86_INS_PUSH || instruction.id == X86_INS_POP || instruction.id == X86_INS_LEAVE || instruction.id == X86_INS_ENTER) return true;
+        return instruction.id != X86_INS_CMP && instruction.id != X86_INS_TEST && instruction.x86.op_count != 0 && instruction.Op(0).type == X86_OP_REG && instruction.Op(0).reg == X86_REG_RSP;
+    });
+}
+
+void Lifter::Impl::LeaveTo(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* target) {
+    if (entryRsp != nullptr) {
+        auto* rsp = Gpr64(Rsp);
+        auto* resumed = builder.CreateLoad(builder.getInt64Ty(), Pointer(rsp));
+        auto* tail = NewBlock("tail");
+        auto* moved = NewBlock("moved");
+        auto* pushed = NewBlock("pushed");
+        auto* abandoned = NewBlock("abandoned");
+        builder.CreateCondBr(builder.CreateICmpEQ(resumed, entryReturn), tail, moved);
+        builder.SetInsertPoint(moved);
+        builder.CreateCondBr(builder.CreateICmpULT(rsp, entryRsp), pushed, abandoned);
+        builder.SetInsertPoint(pushed);
+        builder.CreateCall(callee, arguments);
+        builder.CreateCall(returnRuntime, {state, resumed})->setTailCall();
+        builder.CreateRetVoid();
+        builder.SetInsertPoint(abandoned);
+        builder.CreateCall(leaveRuntime, {state, target})->setTailCall();
+        builder.CreateRetVoid();
+        builder.SetInsertPoint(tail);
+    }
+    builder.CreateCall(callee, arguments)->setTailCall();
+    builder.CreateRetVoid();
+}
+
 void Lifter::Impl::EmitReturn(std::uint64_t release) {
     auto* rsp = Gpr64(Rsp);
     if (entryRsp != nullptr) {
         auto* target = builder.CreateLoad(builder.getInt64Ty(), Pointer(rsp));
-        auto* leaves = builder.CreateOr(builder.CreateICmpNE(rsp, entryRsp), builder.CreateICmpNE(target, entryReturn));
+        auto* leaves = builder.CreateICmpNE(target, entryReturn);
+        if (!routine) leaves = builder.CreateOr(builder.CreateICmpNE(rsp, entryRsp), leaves);
         auto* elsewhere = NewBlock("elsewhere");
         auto* returned = NewBlock("return");
         builder.CreateCondBr(leaves, elsewhere, returned);
@@ -1494,7 +1567,9 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         const auto& instruction = Decode(address);
         if (CallsReturnsTwice(instruction) && addresses.count(instruction.Next()) != 0) returnsTwiceReturns.push_back(instruction.Next());
     }
-    unwinds = landingPadFunctions.count(entry) != 0 || !returnsTwiceReturns.empty();
+    routine = routines.count(entry) != 0;
+    const bool calls = std::any_of(addresses.begin(), addresses.end(), [&](std::uint64_t address) { return Decode(address).id == X86_INS_CALL; });
+    unwinds = landingPadFunctions.count(entry) != 0 || !returnsTwiceReturns.empty() || (routine && calls);
     if (unwinds) current->setPersonalityFn(personality);
     state = current->getArg(0);
     blocks.clear();
@@ -1523,7 +1598,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     frameTop = unwinds ? builder.CreateAdd(Gpr64(Rsp), builder.getInt64(8)) : nullptr;
     entryRsp = nullptr;
     entryReturn = nullptr;
-    if (ReplacesStack(addresses)) {
+    if (routine ? UsesStack(addresses) : ReplacesStack(addresses)) {
         entryRsp = Gpr64(Rsp);
         entryReturn = builder.CreateLoad(builder.getInt64Ty(), Pointer(entryRsp));
     }
@@ -2145,6 +2220,12 @@ void Lifter::Discover() {
     const auto& unwindStarts = lifter.unwindStarts;
     const bool trustUnwind = lifter.trustUnwind;
     stats.unwindFunctions = unwindStarts.size();
+    lifter.AddRoutines();
+    stats.routines = lifter.routines.size();
+    for (const auto& [start, end] : lifter.routines) {
+        lifter.unwindStarts.insert(start);
+        lifter.unwindRanges[start] = end;
+    }
     for (const auto address : unwindStarts) {
         if (elf.InExecutable(address)) pending.push_back(address);
     }
@@ -2186,7 +2267,7 @@ bool Lifter::Owns(std::uint64_t before, std::uint64_t total, std::uint64_t offse
 
 namespace {
 
-constexpr std::uint64_t DiscoveryMagic = 0x3253494435535041ull;
+constexpr std::uint64_t DiscoveryMagic = 0x3353494435535041ull;
 
 void Put(std::ofstream& out, std::uint64_t value) {
     out.write(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -2267,6 +2348,8 @@ void Lifter::LoadDiscovery(const std::string& path) {
     }
     for (auto count = Get(in); count != 0; --count) lifter.landingPadFunctions.insert(Get(in));
     UnwindRanges(lifter.elf, lifter.callSites);
+    lifter.AddRoutines();
+    stats.routines = lifter.routines.size();
     loaded = true;
     stats.functions = lifter.functions.size();
     std::sort(stats.largest.rbegin(), stats.largest.rend());
@@ -2281,6 +2364,7 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& builder = lifter.builder;
     auto* ptr = builder.getPtrTy();
     lifter.callRuntime = module->getOrInsertFunction("aps5_call", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    lifter.leaveRuntime = module->getOrInsertFunction("aps5_guest_leave", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
     for (auto* callee : {&lifter.jumpRuntime, &lifter.returnRuntime}) {
         *callee = module->getOrInsertFunction(callee == &lifter.jumpRuntime ? "aps5_guest_jump" : "aps5_guest_return", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
     }

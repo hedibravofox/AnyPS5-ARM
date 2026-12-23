@@ -847,13 +847,17 @@ bool aps5_guest_unwind_host_frame(std::uint64_t* registers) {
     throw GuestUnwind {registers[7], registers[16]};
 }
 
+void aps5_guest_leave(GuestState* state, std::uint64_t target) {
+    leavingTo = target;
+    throw GuestUnwind {state->gpr[Rsp], target};
+}
+
 void aps5_guest_jump(GuestState* state, std::uint64_t target) {
     if (Find(target) != nullptr || !InGuestImage(target)) {
         aps5_call(state, target);
         return;
     }
-    leavingTo = target;
-    throw GuestUnwind {state->gpr[Rsp], target};
+    aps5_guest_leave(state, target);
 }
 
 void aps5_guest_return(GuestState* state, std::uint64_t target) {

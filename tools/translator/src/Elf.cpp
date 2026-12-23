@@ -13,6 +13,7 @@ constexpr std::uint32_t PtLoad = 1;
 constexpr std::uint32_t PtDynamic = 2;
 constexpr std::uint32_t PtTls = 7;
 constexpr std::int64_t DtNull = 0, DtNeeded = 1, DtPltRelSz = 2, DtStrTab = 5, DtSymTab = 6, DtRela = 7, DtRelaSz = 8;
+constexpr std::int64_t DtSoName = 14, DtOsOriginalFileName = 0x61000041;
 constexpr std::int64_t DtInit = 12, DtStrSz = 10, DtJmpRel = 23, DtInitArray = 25, DtInitArraySz = 27;
 constexpr std::int64_t DtOsInit = 0x6000000c, DtOsInitArray = 0x60000019, DtOsInitArraySz = 0x6000001b;
 constexpr std::int64_t DtOsJmpRel = 0x61000029, DtOsPltRelSz = 0x6100002d, DtOsRela = 0x6100002f, DtOsRelaSz = 0x61000031;
@@ -39,7 +40,6 @@ Elf::Elf(const std::filesystem::path& path) {
     const auto phentsize = Read<std::uint16_t>(bytes, 54);
     const auto phnum = Read<std::uint16_t>(bytes, 56);
     if (phentsize != 56 || phoff + static_cast<std::uint64_t>(phnum) * 56 > bytes.size()) throw std::runtime_error("bad program header table");
-    programHeaders.assign(bytes.begin() + static_cast<std::ptrdiff_t>(phoff), bytes.begin() + static_cast<std::ptrdiff_t>(phoff + phnum * 56ull));
     std::uint64_t dynamicOffset = 0, dynamicSize = 0;
     for (std::uint16_t i = 0; i < phnum; ++i) {
         const auto header = phoff + static_cast<std::uint64_t>(i) * phentsize;
@@ -49,6 +49,7 @@ Elf::Elf(const std::filesystem::path& path) {
         const auto vaddr = Read<std::uint64_t>(bytes, header + 16);
         const auto fileSize = Read<std::uint64_t>(bytes, header + 32);
         const auto memorySize = Read<std::uint64_t>(bytes, header + 40);
+        if (type != PtLoad || flags != 0) programHeaders.insert(programHeaders.end(), bytes.begin() + static_cast<std::ptrdiff_t>(header), bytes.begin() + static_cast<std::ptrdiff_t>(header + 56));
         if (type == PtLoad && flags != 0) loads.push_back({vaddr, offset, fileSize, memorySize, flags});
         if (type == PtLoad && flags == 0) dynamicData.push_back({vaddr, offset, fileSize, memorySize, flags});
         if (type == PtTls) {
@@ -98,9 +99,19 @@ std::uint64_t Elf::ImageEnd() const {
     return (end + 0x3fff) & ~0x3fffull;
 }
 
+std::string Elf::FileName() const {
+    if (!HasTag(DtOsOriginalFileName)) return HasTag(DtSoName) ? String(Tag(DtSoName)) : std::string();
+    const auto path = String(Tag(DtOsOriginalFileName) & 0xffffffffull);
+    return path.substr(path.find_last_of("/\\") + 1);
+}
+
+bool Elf::HasInitEntry() const {
+    return HasTag(DtOsInit) || HasTag(DtInit);
+}
+
 std::vector<std::uint64_t> Elf::InitFunctions() const {
     std::vector<std::uint64_t> functions;
-    if (HasTag(DtOsInit) || HasTag(DtInit)) functions.push_back(HasTag(DtOsInit) ? Tag(DtOsInit) : Tag(DtInit));
+    if (HasInitEntry()) functions.push_back(HasTag(DtOsInit) ? Tag(DtOsInit) : Tag(DtInit));
     const auto array = HasTag(DtOsInitArray) ? Tag(DtOsInitArray) : Tag(DtInitArray);
     const auto size = HasTag(DtOsInitArraySz) ? Tag(DtOsInitArraySz) : Tag(DtInitArraySz);
     for (std::uint64_t at = 0; array != 0 && at + 8 <= size; at += 8) {

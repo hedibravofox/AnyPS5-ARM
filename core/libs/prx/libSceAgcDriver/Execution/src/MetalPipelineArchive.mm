@@ -17,11 +17,6 @@
 
 namespace AgcDriver::Metal {
 
-namespace {
-
-constexpr auto SaveInterval = std::chrono::seconds(30);
-constexpr std::size_t MaxSegments = 8;
-
 std::string OperatingSystemBuild() {
     char build[64] = {};
     std::size_t size = sizeof(build);
@@ -57,17 +52,32 @@ std::set<std::string> GpuArchiverFolders(const std::filesystem::path& directory)
     return folders;
 }
 
+std::mutex& GpuArchiverWatch() {
+    static std::mutex watch;
+    return watch;
+}
+
+std::vector<std::string> NewGpuArchiverFolders(const std::filesystem::path& directory, const std::set<std::string>& before) {
+    const auto after = GpuArchiverFolders(directory);
+    std::vector<std::string> created;
+    std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(created));
+    return created;
+}
+
+namespace {
+
+constexpr auto SaveInterval = std::chrono::seconds(30);
+constexpr std::size_t MaxSegments = 8;
+
 template <typename TStep>
 auto WatchingArchiver(PipelineArchive& owner, TStep&& step) {
     if (owner.archiverSettled.load(std::memory_order_acquire)) return step();
-    std::lock_guard watch(owner.archiverWatch);
+    std::lock_guard watch(GpuArchiverWatch());
     if (owner.archiverSettled.load(std::memory_order_relaxed)) return step();
     const auto directory = GpuArchiverDirectory();
     const auto before = GpuArchiverFolders(directory);
     const auto result = step();
-    const auto after = GpuArchiverFolders(directory);
-    std::vector<std::string> created;
-    std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(created));
+    const auto created = NewGpuArchiverFolders(directory, before);
     if (created.size() == 1u) owner.archiver = directory / created.front();
     if (!created.empty()) owner.archiverSettled.store(true, std::memory_order_release);
     return result;

@@ -43,6 +43,8 @@ void Dump(const char* how) {
         std::memcpy(&bits, &state.st[i], 8);
         std::printf("%s\"0x%" PRIx64 "\"", i ? "," : "", bits);
     }
+    std::printf("],\"mmx\":[");
+    for (unsigned i = 0; i < 8; ++i) std::printf("%s%u", i ? "," : "", state.mmx[i]);
     std::printf("],\"top\":%u,\"fsw\":%u,\"fcw\":%u,\"mxcsr\":%u,\"flags\":[%u,%u,%u,%u,%u,%u,%u]}\n", state.x87Top, state.fsw, state.fcw, state.mxcsr, state.cf, state.pf,
                 state.af, state.zf, state.sf, state.of, state.df);
     std::fflush(stdout);

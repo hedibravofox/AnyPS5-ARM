@@ -135,6 +135,12 @@ jobs:
           if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$WINDOW_TESTS"; fi
           echo "METAL_EXCLUDE=$exclude" >> "$GITHUB_ENV"
           echo "Left out on Metal: $exclude"
+      - name: Count the registered tests
+        if: github.event_name != 'push'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ctest --test-dir build -N | python3 tools/fork_progress.py --count-tests | tee -a "$GITHUB_STEP_SUMMARY"
       # A test that fails gets two more tries (on every platform): on shared runners, timing
       # tests miss their marks now and then. One that keeps failing still fails.
       # Pull requests run the tests the change reaches, by main's test graph (tools/select_tests.py),
@@ -274,7 +280,7 @@ jobs:
           if-no-files-found: ignore
 
   window-tests-macos:
-    name: Window tests (macOS, hosted)
+    name: On-screen window tests (macOS)
     needs: eligibility
     if: needs.eligibility.outputs.engine == 'true' && github.event_name != 'pull_request' && github.event_name != 'push'
     runs-on: macos-latest

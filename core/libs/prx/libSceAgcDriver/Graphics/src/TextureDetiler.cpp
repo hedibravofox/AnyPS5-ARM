@@ -13,6 +13,7 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/HtileClearCheck_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthConvert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImageWords_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileWords_spv.h"
@@ -451,7 +452,7 @@ void TextureDetiler::DispatchRepack(VkCommandBuffer commands, VkBuffer source, s
     sourceOffset -= sourceOffset % 4u;
     destinationOffset -= destinationOffset % 4u;
     if (repackPipeline == VK_NULL_HANDLE) {
-        repackModule = CreateShaderModule(context, TEXTURE_REPACK_SPV, sizeof(TEXTURE_REPACK_SPV), "vkCreateShaderModule repack");
+        repackModule = CreateInternalShader(context, TEXTURE_REPACK_MSL, {64, 1, 1}, TEXTURE_REPACK_SPV, "vkCreateShaderModule repack");
         VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         stage.module = repackModule;

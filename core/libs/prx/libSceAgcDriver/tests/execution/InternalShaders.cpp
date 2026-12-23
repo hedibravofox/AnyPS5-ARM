@@ -1,13 +1,27 @@
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
+#include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_spv.h"
 #include "VulkanTestDevice.hpp"
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -51,6 +65,10 @@ void same(const std::vector<std::uint32_t>& got, const std::vector<std::uint32_t
         std::snprintf(text, sizeof(text), ": word %zu is 0x%08x, not 0x%08x", i, got[i], want[i]);
         Require(false, (what + text).c_str());
     }
+}
+
+void select(const char* language) {
+    Require(setenv("APS5_INTERNAL_SHADERS", language, 1) == 0, "setenv failed");
 }
 
 struct Bc1Case {
@@ -99,7 +117,7 @@ std::vector<std::uint32_t> bc1Reference(const Bc1Case& test, const std::vector<s
 }
 
 std::vector<std::uint32_t> decodeBc1(const Context& context, const char* language, const Bc1Case& test, const std::vector<std::uint32_t>& source, std::size_t words) {
-    Require(setenv("APS5_INTERNAL_SHADERS", language, 1) == 0, "setenv failed");
+    select(language);
     Buffer encoded(context, source.size() * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     Buffer decoded(context, words * sizeof(std::uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     std::memcpy(encoded.Bytes().data(), source.data(), source.size() * sizeof(std::uint32_t));
@@ -143,6 +161,325 @@ void bc1Decode(const Context& context) {
     }
 }
 
+using Words = std::vector<std::uint32_t>;
+
+Words randomWords(Random& random, std::size_t count) {
+    Words words(count);
+    for (auto& word : words) word = random.Next();
+    return words;
+}
+
+void repack(const Context& context) {
+    struct Case {
+        TextureRepack mode;
+        std::uint64_t source;
+        std::uint64_t destination;
+        std::uint64_t bytes;
+        bool inPlace;
+    };
+    using enum TextureRepack;
+    constexpr std::array<Case, 9> cases{{
+        {Float10_11_11, 0, 0, 4, false}, {Float10_11_11, 20, 40, 300000, false}, {Float10_11_11, 132, 132, 4096, true},
+        {DepthToFloat, 0, 8, 300000, false}, {DepthToFloat, 36, 36, 1024, true},
+        {Rotate1_5_5_5, 0, 0, 2, false}, {Rotate1_5_5_5, 18, 38, 1000, false}, {Rotate1_5_5_5, 22, 54, 270001 * 2, false}, {Rotate1_5_5_5, 34, 34, 2, true},
+    }};
+    Random random(0x51ed270bu);
+    for (const auto& test : cases) {
+        const auto count = static_cast<std::size_t>((std::max(test.source, test.destination) + test.bytes + 3u) / 4u + 2u);
+        auto source = randomWords(random, count);
+        source[test.source / 4u] &= 0xff000000u;
+        const auto before = test.inPlace ? source : randomWords(random, count);
+        const auto run = [&](const char* language) {
+            select(language);
+            Buffer from(context, count * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            Buffer to(context, count * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            std::memcpy(from.Bytes().data(), source.data(), count * 4u);
+            std::memcpy(to.Bytes().data(), before.data(), count * 4u);
+            auto& target = test.inPlace ? from : to;
+            TextureDetiler detiler(context);
+            CommandBatch batch(context);
+            detiler.BeginBatch();
+            detiler.DispatchRepack(batch.Handle(), from.Handle(), test.source, target.Handle(), test.destination, test.bytes, test.mode);
+            submit(context, batch);
+            Words result(count);
+            std::memcpy(result.data(), target.Bytes().data(), count * 4u);
+            return result;
+        };
+        auto want = before;
+        if (test.mode == Rotate1_5_5_5) {
+            for (std::uint64_t at = 0; at < test.bytes; at += 2u) {
+                std::uint16_t texel = 0;
+                std::memcpy(&texel, reinterpret_cast<const std::byte*>(source.data()) + test.source + at, 2u);
+                texel = std::rotr(texel, 1);
+                std::memcpy(reinterpret_cast<std::byte*>(want.data()) + test.destination + at, &texel, 2u);
+            }
+        } else {
+            for (std::uint64_t word = 0; word < test.bytes / 4u; ++word) {
+                const auto value = source[test.source / 4u + word];
+                auto& result = want[test.destination / 4u + word];
+                if (test.mode == Float10_11_11) result = (value >> 21u) | (((value >> 10u) & 0x7ffu) << 11u) | (value << 22u);
+                else result = std::bit_cast<std::uint32_t>(static_cast<float>(value & 0xffffffu) / 16777216.0f) + ((value & 0xffffffu) != 0u);
+            }
+        }
+        const auto what = "repack mode " + std::to_string(static_cast<std::uint32_t>(test.mode)) + " of " + std::to_string(test.bytes) + " bytes";
+        const auto msl = run("msl");
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
+class PushProgram {
+public:
+    PushProgram(const Context& context, const char* language, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes) : context(context), pushBytes(pushBytes) {
+        select(language);
+        const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes};
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.pushConstantRangeCount = 1;
+        layoutInfo.pPushConstantRanges = &push;
+        Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
+        const auto module = CreateInternalShader(context, msl, {1, 1, 1}, spirv, "vkCreateShaderModule");
+        VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
+        info.layout = layout;
+        const auto result = context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, module, nullptr);
+        Check(result, "vkCreateComputePipelines");
+    }
+    ~PushProgram() {
+        context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
+        context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
+    }
+    PushProgram(const PushProgram&) = delete;
+    PushProgram& operator=(const PushProgram&) = delete;
+
+    Words Run(Buffer& memory, const Words& before, const Words& push) const {
+        Require(push.size() * 4u == pushBytes, "the push data has the wrong size");
+        std::memcpy(memory.Bytes().data(), before.data(), before.size() * 4u);
+        CommandBatch batch(context);
+        context.BindComputePipeline(batch.Handle(), pipeline);
+        context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(batch.Handle(), layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes, push.data());
+        context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(batch.Handle(), 1, 1, 1);
+        submit(context, batch);
+        Words result(before.size());
+        std::memcpy(result.data(), memory.Bytes().data(), result.size() * 4u);
+        return result;
+    }
+
+private:
+    const Context& context;
+    std::uint32_t pushBytes;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+};
+
+constexpr std::size_t ArenaWords = 1024;
+
+struct PushCase {
+    Words memory;
+    Words push;
+};
+
+void comparePrograms(const Context& context, const std::string& name, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes, const std::function<std::vector<PushCase>(std::uint64_t)>& cases, const std::function<void(std::uint32_t*, const Words&)>& reference) {
+    const PushProgram metal(context, "msl", msl, spirv, pushBytes);
+    const PushProgram translated(context, "spirv", msl, spirv, pushBytes);
+    Buffer memory(context, ArenaWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+    const auto tests = cases(memory.DeviceAddress());
+    Require(!tests.empty(), "a program has no cases");
+    for (std::size_t index = 0; index < tests.size(); ++index) {
+        const auto& test = tests[index];
+        const auto what = name + " case " + std::to_string(index);
+        const auto got = metal.Run(memory, test.memory, test.push);
+        same(got, translated.Run(memory, test.memory, test.push), what + ", MSL against SPIR-V");
+        auto want = test.memory;
+        reference(want.data(), test.push);
+        same(got, want, what + ", MSL against the reference");
+    }
+}
+
+constexpr std::uint32_t SecondWord = 256;
+constexpr std::uint32_t ThirdWord = 512;
+
+Words addresses(std::uint64_t base, std::uint32_t first, std::uint32_t second) {
+    const auto a = base + first * 4u;
+    const auto b = base + second * 4u;
+    return {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(a >> 32u), static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(b >> 32u)};
+}
+
+void dispatchArguments(const Context& context) {
+    comparePrograms(context, "dispatch arguments", DISPATCH_ARGUMENTS_MSL, DISPATCH_ARGUMENTS_SPV, 48, [](std::uint64_t base) {
+        std::vector<PushCase> cases;
+        Random random(0x2545f491u);
+        for (std::uint32_t index = 0; index < 96; ++index) {
+            PushCase test{randomWords(random, ArenaWords), addresses(base, 3, SecondWord + 1u)};
+            for (std::uint32_t axis = 0; axis < 3u; ++axis) test.memory[3u + axis] = index % 8u == 7u ? random.Next() : random.Next() % 130u;
+            for (std::uint32_t axis = 0; axis < 3u; ++axis) test.push.push_back(index % 3u == 0u ? 64u : 65535u);
+            test.push.push_back(index % 2u);
+            for (std::uint32_t axis = 0; axis < 3u; ++axis) test.push.push_back(1u + random.Next() % 64u);
+            test.push.push_back(0u);
+            cases.push_back(std::move(test));
+        }
+        for (const auto threads : {0u, 1u}) {
+            for (std::uint32_t reduced = 0; reduced < 4u; ++reduced) {
+                PushCase test{randomWords(random, ArenaWords), addresses(base, 3, SecondWord + 1u)};
+                for (std::uint32_t axis = 0; axis < 3u; ++axis) {
+                    const auto count = 5u + axis;
+                    test.memory[3u + axis] = threads != 0u ? count * 8u - axis : count;
+                    test.push.push_back(axis + 1u == reduced ? count - 1u : count);
+                }
+                test.push.insert(test.push.end(), {threads, 8u, 8u, 8u, 0u});
+                cases.push_back(std::move(test));
+            }
+        }
+        return cases;
+    }, [](std::uint32_t* memory, const Words& push) {
+        const auto* source = memory + 3u;
+        auto* target = memory + SecondWord + 1u;
+        std::array<std::uint64_t, 3> counts{source[0], source[1], source[2]};
+        if (push[7] != 0u) {
+            for (std::uint32_t axis = 0; axis < 3u; ++axis) {
+                target[3u + axis] = source[axis];
+                counts[axis] = (counts[axis] + push[8u + axis] - 1u) / push[8u + axis];
+            }
+        }
+        const bool valid = counts[0] <= push[4] && counts[1] <= push[5] && counts[2] <= push[6];
+        for (std::uint32_t axis = 0; axis < 3u; ++axis) target[axis] = valid ? static_cast<std::uint32_t>(counts[axis]) : 0u;
+    });
+}
+
+void meshArguments(const Context& context) {
+    comparePrograms(context, "mesh arguments", MESH_ARGUMENTS_MSL, MESH_ARGUMENTS_SPV, 48, [](std::uint64_t base) {
+        std::vector<PushCase> cases;
+        Random random(0x7f4a7c15u);
+        for (std::uint32_t index = 0; index < 128; ++index) {
+            PushCase test{randomWords(random, ArenaWords), addresses(base, 5, SecondWord + 3u)};
+            test.memory[5] = index % 16u == 15u ? random.Next() : random.Next() % 600u;
+            test.memory[6] = random.Next() % 5u;
+            test.memory[7] = random.Next() % 700u;
+            const auto inputSize = 1u + random.Next() % 4u;
+            for (const auto value : {random.Next() % 1000u, inputSize, 1u + random.Next() % inputSize, 1u + random.Next() % 40u, 1u + random.Next() % 300u, 1u + random.Next() % 5u, 1u + random.Next() % 400u, index % 2u}) test.push.push_back(value);
+            cases.push_back(std::move(test));
+        }
+        struct Limit {
+            std::uint32_t count, instances, first, indexCount, maxGroups, maxInstances, maxTotal;
+        };
+        constexpr std::array<Limit, 11> limits{{
+            {100, 4, 0, 1000, 9, 4, 36}, {100, 4, 0, 1000, 8, 4, 36}, {100, 4, 0, 1000, 9, 3, 36}, {100, 4, 0, 1000, 9, 4, 35},
+            {3, 4, 0, 1000, 9, 4, 36}, {2, 4, 0, 1000, 9, 4, 36}, {100, 0, 0, 1000, 9, 4, 36},
+            {100, 4, 997, 1000, 9, 4, 36}, {100, 4, 998, 1000, 9, 4, 36}, {100, 4, 999, 1000, 9, 4, 36}, {100, 4, 1000, 1000, 9, 4, 36},
+        }};
+        for (const auto& limit : limits) {
+            PushCase test{randomWords(random, ArenaWords), addresses(base, 5, SecondWord + 3u)};
+            test.memory[5] = limit.count;
+            test.memory[6] = limit.instances;
+            test.memory[7] = limit.first;
+            test.push.insert(test.push.end(), {limit.indexCount, 3u, 3u, 4u, limit.maxGroups, limit.maxInstances, limit.maxTotal, 0u});
+            cases.push_back(std::move(test));
+        }
+        return cases;
+    }, [](std::uint32_t* memory, const Words& push) {
+        const auto* record = memory + 5u;
+        auto* target = memory + SecondWord + 3u;
+        const auto instances = record[1];
+        const auto first = push[11] != 0u ? 0u : record[2];
+        const auto effective = first < push[4] ? std::min(record[0], push[4] - first) : 0u;
+        std::uint64_t groups = 0;
+        if (effective >= push[5] && instances != 0u) groups = (effective - push[5]) / push[6] / push[7] + 1u;
+        if (groups > push[8] || instances > push[9] || groups * instances > push[10]) groups = 0;
+        target[0] = static_cast<std::uint32_t>(groups);
+        target[1] = groups != 0 ? instances : 0u;
+        target[2] = groups != 0;
+        target[3] = effective;
+        target[4] = first;
+    });
+}
+
+std::uint64_t foldSamples(const std::uint32_t* counter, std::uint64_t total, std::uint32_t begin, std::uint32_t end) {
+    for (auto segment = begin; segment < end; ++segment) total += counter[4u + 2u * segment] | static_cast<std::uint64_t>(counter[5u + 2u * segment]) << 32u;
+    return total;
+}
+
+void storeTotal(std::uint32_t* counter, std::uint64_t total) {
+    counter[0] = static_cast<std::uint32_t>(total);
+    counter[1] = static_cast<std::uint32_t>(total >> 32u);
+}
+
+void sampleCounter(const Context& context) {
+    comparePrograms(context, "sample counter", SAMPLE_COUNTER_MSL, SAMPLE_COUNTER_SPV, 28, [](std::uint64_t base) {
+        std::vector<PushCase> cases;
+        Random random(0x1b873593u);
+        for (const auto blocks : {0u, 1u, 0x8000u, 0xa0a4u, 0xffffu}) {
+            for (const auto store : {0u, 1u, 2u, 3u}) {
+                for (const auto count : {0u, 1u, 2u, 37u}) {
+                    PushCase test{randomWords(random, ArenaWords), addresses(base, 2, SecondWord)};
+                    if (count == 1u) test.memory[2] = test.memory[6] = 0xffffffffu;
+                    test.push.insert(test.push.end(), {count, store, blocks});
+                    cases.push_back(std::move(test));
+                }
+            }
+        }
+        return cases;
+    }, [](std::uint32_t* memory, const Words& push) {
+        auto* counter = memory + 2u;
+        auto* target = memory + SecondWord;
+        const auto store = push[5];
+        const auto total = foldSamples(counter, counter[0] | static_cast<std::uint64_t>(counter[1]) << 32u, 0, push[4]);
+        bool first = true;
+        for (std::uint32_t db = 0; db < 16u; ++db) {
+            if ((push[6] >> db & 1u) == 0u) continue;
+            if (store == 1u) target[db * 4u + 1u] = first ? static_cast<std::uint32_t>(total >> 32u) & 0x7fffffffu : 0u;
+            if (store == 2u) target[db * 4u + 1u] |= 0x80000000u;
+            if (store == 3u) target[db * 4u] = first ? static_cast<std::uint32_t>(total) : 0u;
+            first = false;
+        }
+        if (store == 0u || store == 3u) storeTotal(counter, total);
+    });
+}
+
+void sampleDumps(const Context& context) {
+    constexpr std::uint32_t Dumps = 5;
+    comparePrograms(context, "sample dumps", SAMPLE_DUMPS_MSL, SAMPLE_DUMPS_SPV, 36, [](std::uint64_t base) {
+        std::vector<PushCase> cases;
+        Random random(0x85ebca6bu);
+        constexpr std::array<std::uint32_t, Dumps> blocks{0xffffu, 0x8000u, 0u, 0xa0a4u, 1u};
+        constexpr std::array<std::uint32_t, Dumps> ends{3u, 3u, 8u, 20u, 21u};
+        for (const auto phase : {0u, 1u, 2u}) {
+            for (const auto first : {0u, 1u}) {
+                for (const auto count : {0u, 1u, 4u}) {
+                    PushCase test{randomWords(random, ArenaWords), addresses(base, 2, SecondWord)};
+                    for (std::uint32_t dump = 0; dump < Dumps; ++dump) {
+                        const auto target = base + (ThirdWord + dump * 64u) * 4u;
+                        const std::array<std::uint32_t, 4> entry{static_cast<std::uint32_t>(target), static_cast<std::uint32_t>(target >> 32u), ends[dump], blocks[dump]};
+                        std::copy(entry.begin(), entry.end(), test.memory.begin() + SecondWord + dump * 4u);
+                    }
+                    test.push.insert(test.push.end(), {first, count, first, 25u, phase});
+                    cases.push_back(std::move(test));
+                }
+            }
+        }
+        return cases;
+    }, [](std::uint32_t* memory, const Words& push) {
+        auto* counter = memory + 2u;
+        auto total = counter[0] | static_cast<std::uint64_t>(counter[1]) << 32u;
+        auto segment = push[6];
+        for (auto dump = push[4]; dump < push[4] + push[5]; ++dump) {
+            const auto end = std::max(segment, memory[SecondWord + dump * 4u + 2u]);
+            total = foldSamples(counter, total, segment, end);
+            segment = end;
+            auto* target = memory + ThirdWord + dump * 64u;
+            bool first = true;
+            for (std::uint32_t db = 0; db < 16u; ++db) {
+                if ((memory[SecondWord + dump * 4u + 3u] >> db & 1u) == 0u) continue;
+                const auto value = first ? total : 0u;
+                if (push[8] == 0u) target[db * 4u + 1u] = static_cast<std::uint32_t>(value >> 32u) & 0x7fffffffu;
+                if (push[8] == 1u) target[db * 4u] = static_cast<std::uint32_t>(value);
+                if (push[8] == 2u) target[db * 4u + 1u] = static_cast<std::uint32_t>(value >> 32u) | 0x80000000u;
+                first = false;
+            }
+        }
+        if (push[8] == 2u || push[5] == 0u) storeTotal(counter, foldSamples(counter, total, segment, push[7]));
+    });
+}
+
 }
 
 int main() {
@@ -152,6 +489,11 @@ int main() {
         {
             auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(*device);
             bc1Decode(context);
+            repack(context);
+            dispatchArguments(context);
+            meshArguments(context);
+            sampleCounter(context);
+            sampleDumps(context);
             device->WaitIdle();
         }
         device.reset();

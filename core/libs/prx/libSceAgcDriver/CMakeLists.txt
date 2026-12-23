@@ -255,6 +255,11 @@ function(agc_embed_msl name symbol)
 endfunction()
 
 agc_embed_msl(Bc1Decode BC1_DECODE_MSL)
+agc_embed_msl(DispatchArguments DISPATCH_ARGUMENTS_MSL)
+agc_embed_msl(MeshArguments MESH_ARGUMENTS_MSL)
+agc_embed_msl(SampleCounter SAMPLE_COUNTER_MSL)
+agc_embed_msl(SampleDumps SAMPLE_DUMPS_MSL)
+agc_embed_msl(TextureRepack TEXTURE_REPACK_MSL)
 
 set(agcDispatchArgumentsShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/DispatchArguments.comp)
 set(agcDispatchArgumentsShaderSpv ${agcTextureDetileGeneratedDir}/DispatchArguments.spv)

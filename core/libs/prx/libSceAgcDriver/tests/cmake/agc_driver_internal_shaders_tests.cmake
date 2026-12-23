@@ -1,0 +1,1 @@
+target_include_directories(agc_driver_internal_shaders_tests PRIVATE ${agcTextureDetileGeneratedRoot})

@@ -6,7 +6,7 @@
 #include "Optimization/ShaderStageInputInfo.hpp"
 #include "PipelineSpecialization.hpp"
 #include "ShaderModuleFacts.hpp"
-#include "SpirvBackend/SpirvEmitter.hpp"
+#include "EmitterSupport/TargetOptions.hpp"
 
 #include <array>
 #include <cstdint>
@@ -56,7 +56,7 @@ inline constexpr std::uint32_t MslModuleStoresMemoryFlag = 1u;
 inline constexpr std::uint32_t MslModuleExpandsRectListsFlag = 2u;
 inline constexpr std::uint32_t MslModuleReadsBarycentricsFlag = 4u;
 
-MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const SpirvTargetOptions& target);
+MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const ShaderTargetOptions& target);
 bool IsMslModuleWords(std::span<const std::uint32_t> words);
 std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program);
 MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words);

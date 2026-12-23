@@ -1,5 +1,5 @@
-#ifndef CORE_SHADER_RECOMPILIER_SPIRVBACKEND_INCLUDE_SPIRVBACKEND_SPIRVANALYSIS_HPP
-#define CORE_SHADER_RECOMPILIER_SPIRVBACKEND_INCLUDE_SPIRVBACKEND_SPIRVANALYSIS_HPP
+#ifndef CORE_SHADER_RECOMPILER_EMITTERSUPPORT_INCLUDE_EMITTERSUPPORT_PROGRAMREQUIREMENTS_HPP
+#define CORE_SHADER_RECOMPILER_EMITTERSUPPORT_INCLUDE_EMITTERSUPPORT_PROGRAMREQUIREMENTS_HPP
 
 #include "IntermediateRepresentation/IrProgram.hpp"
 #include "SplitStateAbi.hpp"
@@ -11,7 +11,7 @@
 
 namespace ShaderRecompiler {
 
-struct SpirvRequirements {
+struct ProgramRequirements {
     bool subgroupBallot = false;
     bool subgroupShuffle = false;
     bool subgroupLocalInvocationId = false;
@@ -50,7 +50,7 @@ struct SpirvRequirements {
 };
 
 [[nodiscard]] bool IsSplittableBufferAtomic64(const IrValue* inst);
-[[nodiscard]] SpirvRequirements AnalyzeProgramRequirements(const IrProgram& program);
+[[nodiscard]] ProgramRequirements AnalyzeProgramRequirements(const IrProgram& program);
 [[nodiscard]] bool IsIntegerFloat64Opcode(IrOpcode opcode);
 inline constexpr std::uint32_t FunctionLdsDwordLimit = 8192u;
 inline constexpr std::uint32_t PixelFunctionStorageDwords = 4096u;

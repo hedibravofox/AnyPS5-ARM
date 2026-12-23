@@ -2,7 +2,7 @@
 #include "ControlFlow/GraphBuilder.hpp"
 #include "RdnaDecoder/RdnaInstructionDecoder.hpp"
 #include "Recompiler.hpp"
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "SplitStateAbi.hpp"
 #include <algorithm>
 #include <array>

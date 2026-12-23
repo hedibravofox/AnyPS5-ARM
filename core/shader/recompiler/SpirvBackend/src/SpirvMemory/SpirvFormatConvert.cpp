@@ -59,20 +59,20 @@ namespace {
 
 }
 
-std::uint32_t NormalizeFormatComponentWidth(SpirvEmitterState& state, SpirvFormatComponentType type, std::uint32_t bits, std::uint32_t raw) {
+std::uint32_t NormalizeFormatComponentWidth(SpirvEmitterState& state, FormatComponentType type, std::uint32_t bits, std::uint32_t raw) {
     switch (type) {
-    case SpirvFormatComponentType::Uint:
-    case SpirvFormatComponentType::Sint:
-    case SpirvFormatComponentType::Uscaled:
-    case SpirvFormatComponentType::Sscaled: {
-            SpirvBufferFormatInfo info{};
+    case FormatComponentType::Uint:
+    case FormatComponentType::Sint:
+    case FormatComponentType::Uscaled:
+    case FormatComponentType::Sscaled: {
+            BufferFormatInfo info{};
             info.type = type;
             info.componentCount = 1u;
             return NormalizeFormatComponent(state, info, 0u, raw);
     }
-    case SpirvFormatComponentType::Unorm:
+    case FormatComponentType::Unorm:
         return UnormWidthToF32Bits(state, raw, bits);
-    case SpirvFormatComponentType::Snorm: {
+    case FormatComponentType::Snorm: {
             const auto magnitudeBits = EmitBinaryU32(state, spv::OpISub, bits, ConstantU32(state, 1u));
             const auto maximum = EmitBinaryU32(state, spv::OpISub, EmitBinaryU32(state, spv::OpShiftLeftLogical, ConstantU32(state, 1u), magnitudeBits), ConstantU32(state, 1u));
             const auto negative = Binary(state, spv::OpSLessThan, TypeBool(state), EmitTBufferBitcastU32ToI32(state, raw), EmitTBufferBitcastU32ToI32(state, ConstantU32(state, 0u)));
@@ -91,10 +91,6 @@ std::uint32_t EmitTBufferBitcastU32ToI32(SpirvEmitterState& state, std::uint32_t
     const auto result = state.module.AllocateId();
     state.module.AddFunction(spv::OpBitcast, TypeI32(state), result, value);
     return result;
-}
-
-bool IsSignedFormatComponent(SpirvFormatComponentType type) {
-    return type == SpirvFormatComponentType::Sint || type == SpirvFormatComponentType::Snorm || type == SpirvFormatComponentType::Sscaled;
 }
 
 std::uint32_t EmitUFloatToF32Bits(SpirvEmitterState& state, std::uint32_t raw, std::uint32_t bits) {
@@ -134,29 +130,29 @@ std::uint32_t EmitUFloat6E4ToF32Bits(SpirvEmitterState& state, std::uint32_t raw
     return EmitBitcastF32ToU32(state, result);
 }
 
-std::uint32_t NormalizeFormatComponent(SpirvEmitterState& state, const SpirvBufferFormatInfo& info, std::uint32_t component, std::uint32_t raw) {
+std::uint32_t NormalizeFormatComponent(SpirvEmitterState& state, const BufferFormatInfo& info, std::uint32_t component, std::uint32_t raw) {
     const auto bits = info.componentBits[component];
     if (info.format == IrBufferFormat::Format6E4Float) {
         return component < 3u ? EmitUFloat6E4ToF32Bits(state, raw) : UnormToF32Bits(state, raw, bits);
     }
     switch (info.type) {
-    case SpirvFormatComponentType::Uint:
-    case SpirvFormatComponentType::Sint:
+    case FormatComponentType::Uint:
+    case FormatComponentType::Sint:
         return raw;
-    case SpirvFormatComponentType::Uscaled: {
+    case FormatComponentType::Uscaled: {
             const auto value = state.module.AllocateId();
             state.module.AddFunction(spv::OpConvertUToF, TypeF32(state), value, raw);
             return EmitBitcastF32ToU32(state, value);
     }
-    case SpirvFormatComponentType::Sscaled: {
+    case FormatComponentType::Sscaled: {
             const auto signedRaw = EmitTBufferBitcastU32ToI32(state, raw);
             const auto value = state.module.AllocateId();
             state.module.AddFunction(spv::OpConvertSToF, TypeF32(state), value, signedRaw);
             return EmitBitcastF32ToU32(state, value);
     }
-    case SpirvFormatComponentType::Unorm:
+    case FormatComponentType::Unorm:
         return UnormToF32Bits(state, raw, bits);
-    case SpirvFormatComponentType::Snorm: {
+    case FormatComponentType::Snorm: {
             const std::uint32_t maximum = (1u << (bits - 1u)) - 1u;
             const auto negative = Binary(state, spv::OpSLessThan, TypeBool(state), EmitTBufferBitcastU32ToI32(state, raw), EmitTBufferBitcastU32ToI32(state, ConstantU32(state, 0u)));
             const auto magnitude = EmitSelectValueU32(state, negative, Unary(state, spv::OpSNegate, TypeU32(state), raw), raw);
@@ -165,7 +161,7 @@ std::uint32_t NormalizeFormatComponent(SpirvEmitterState& state, const SpirvBuff
             const auto sign = EmitSelectValueU32(state, negative, ConstantU32(state, 0x80000000u), ConstantU32(state, 0u));
             return EmitOrU32(state, sign, UnormToF32Bits(state, clamped, bits - 1u));
     }
-    case SpirvFormatComponentType::Float:
+    case FormatComponentType::Float:
         if (bits == 32u) {
             return raw;
         }
@@ -317,11 +313,11 @@ std::uint32_t TwoBitSnormStoreBits(SpirvEmitterState& state, std::uint32_t bits)
 
 }
 
-std::uint32_t EmitD16FormatComponent(SpirvEmitterState& state, const SpirvBufferFormatInfo& info, std::uint32_t component, std::uint32_t raw) {
+std::uint32_t EmitD16FormatComponent(SpirvEmitterState& state, const BufferFormatInfo& info, std::uint32_t component, std::uint32_t raw) {
     const auto bits = info.componentBits[component];
-    if (info.type != SpirvFormatComponentType::Float && bits > 16u) {
-        if (info.type == SpirvFormatComponentType::Uint) return Ext(state, TypeU32(state), GLSLstd450UMin, raw, ConstantU32(state, 0xffffu));
-        if (info.type == SpirvFormatComponentType::Sint) {
+    if (info.type != FormatComponentType::Float && bits > 16u) {
+        if (info.type == FormatComponentType::Uint) return Ext(state, TypeU32(state), GLSLstd450UMin, raw, ConstantU32(state, 0xffffu));
+        if (info.type == FormatComponentType::Sint) {
             const auto clamped = Ext(state, TypeI32(state), GLSLstd450SMax, EmitTBufferBitcastU32ToI32(state, raw), EmitTBufferBitcastU32ToI32(state, ConstantU32(state, 0xffff8000u)));
             const auto limited = Ext(state, TypeI32(state), GLSLstd450SMin, clamped, EmitTBufferBitcastU32ToI32(state, ConstantU32(state, 0x7fffu)));
             return EmitAndConstant(state, Unary(state, spv::OpBitcast, TypeU32(state), limited), 0xffffu);
@@ -330,23 +326,23 @@ std::uint32_t EmitD16FormatComponent(SpirvEmitterState& state, const SpirvBuffer
     }
     std::uint32_t magnitude = raw;
     switch (info.type) {
-    case SpirvFormatComponentType::Uint:
-    case SpirvFormatComponentType::Sint:
+    case FormatComponentType::Uint:
+    case FormatComponentType::Sint:
         return EmitAndConstant(state, raw, 0xffffu);
-    case SpirvFormatComponentType::Unorm:
+    case FormatComponentType::Unorm:
         return NormToF16Bits(state, raw, (1u << bits) - 1u);
-    case SpirvFormatComponentType::Snorm: {
+    case FormatComponentType::Snorm: {
         const auto sign = SplitSign(state, raw, magnitude);
         const std::uint32_t maximum = (1u << (bits - 1u)) - 1u;
         return EmitOrU32(state, sign, NormToF16Bits(state, Ext(state, TypeU32(state), GLSLstd450UMin, magnitude, ConstantU32(state, maximum)), maximum));
     }
-    case SpirvFormatComponentType::Uscaled:
+    case FormatComponentType::Uscaled:
         return IntegerToF16Bits(state, raw);
-    case SpirvFormatComponentType::Sscaled: {
+    case FormatComponentType::Sscaled: {
         const auto sign = SplitSign(state, raw, magnitude);
         return EmitOrU32(state, sign, IntegerToF16Bits(state, magnitude));
     }
-    case SpirvFormatComponentType::Float:
+    case FormatComponentType::Float:
         if (bits == 16u) return EmitAndConstant(state, raw, 0xffffu);
         return F32BitsToSmallFloatRtz(state, NormalizeFormatComponent(state, info, component, raw), 10u, true);
     default:
@@ -354,31 +350,31 @@ std::uint32_t EmitD16FormatComponent(SpirvEmitterState& state, const SpirvBuffer
     }
 }
 
-std::uint32_t EmitFormatStoreComponent(SpirvEmitterState& state, const SpirvBufferFormatInfo& info, std::uint32_t component, std::uint32_t data) {
+std::uint32_t EmitFormatStoreComponent(SpirvEmitterState& state, const BufferFormatInfo& info, std::uint32_t component, std::uint32_t data) {
     if (info.format == IrBufferFormat::Format6E4Float) {
         FailEmit("stores a 10_10_10_2 float format, which is not implemented");
     }
     const auto bits = info.componentBits[component];
     const std::uint32_t mask = bits >= 32u ? 0xffffffffu : (1u << bits) - 1u;
     switch (info.type) {
-    case SpirvFormatComponentType::Uint:
+    case FormatComponentType::Uint:
         return bits >= 32u ? data : Ext(state, TypeU32(state), GLSLstd450UMin, data, ConstantU32(state, mask));
-    case SpirvFormatComponentType::Sint: {
+    case FormatComponentType::Sint: {
         if (bits >= 32u) return data;
         const auto low = EmitTBufferBitcastU32ToI32(state, ConstantU32(state, ~(mask >> 1u)));
         const auto high = EmitTBufferBitcastU32ToI32(state, ConstantU32(state, mask >> 1u));
         const auto clamped = Ext(state, TypeI32(state), GLSLstd450SMin, Ext(state, TypeI32(state), GLSLstd450SMax, EmitTBufferBitcastU32ToI32(state, data), low), high);
         return EmitAndConstant(state, Unary(state, spv::OpBitcast, TypeU32(state), clamped), mask);
     }
-    case SpirvFormatComponentType::Unorm:
-    case SpirvFormatComponentType::Uscaled:
+    case FormatComponentType::Unorm:
+    case FormatComponentType::Uscaled:
         return NormStoreBits(state, data, mask, false);
-    case SpirvFormatComponentType::Snorm:
+    case FormatComponentType::Snorm:
         if (bits == 2u) return TwoBitSnormStoreBits(state, data);
         return EmitAndConstant(state, NormStoreBits(state, data, mask >> 1u, true), mask);
-    case SpirvFormatComponentType::Sscaled:
+    case FormatComponentType::Sscaled:
         return EmitAndConstant(state, NormStoreBits(state, data, mask >> 1u, true), mask);
-    case SpirvFormatComponentType::Float:
+    case FormatComponentType::Float:
         if (bits == 32u) return data;
         if (bits == 16u) return F32BitsToSmallFloatRtz(state, data, 10u, true);
         if (bits == 11u || bits == 10u) return F32BitsToSmallFloatRtz(state, data, bits - 5u, false);
@@ -388,13 +384,13 @@ std::uint32_t EmitFormatStoreComponent(SpirvEmitterState& state, const SpirvBuff
     }
 }
 
-std::uint32_t EmitD16StoreComponent(SpirvEmitterState& state, const SpirvBufferFormatInfo& info, std::uint32_t component, std::uint32_t half) {
+std::uint32_t EmitD16StoreComponent(SpirvEmitterState& state, const BufferFormatInfo& info, std::uint32_t component, std::uint32_t half) {
     switch (info.type) {
-    case SpirvFormatComponentType::Uint:
+    case FormatComponentType::Uint:
         return EmitFormatStoreComponent(state, info, component, half);
-    case SpirvFormatComponentType::Sint:
+    case FormatComponentType::Sint:
         return EmitFormatStoreComponent(state, info, component, Unary(state, spv::OpBitcast, TypeU32(state), Binary(state, spv::OpShiftRightArithmetic, TypeI32(state), EmitTBufferBitcastU32ToI32(state, EmitBinaryU32(state, spv::OpShiftLeftLogical, half, ConstantU32(state, 16u))), EmitTBufferBitcastU32ToI32(state, ConstantU32(state, 16u)))));
-    case SpirvFormatComponentType::Float:
+    case FormatComponentType::Float:
         if (info.componentBits[component] == 16u) return half;
         break;
     default:

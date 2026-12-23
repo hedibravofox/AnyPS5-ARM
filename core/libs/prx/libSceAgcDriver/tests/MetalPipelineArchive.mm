@@ -1,7 +1,13 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 
+#include <spawn.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <fstream>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -10,6 +16,8 @@
 #include <string>
 #include <system_error>
 #include <vector>
+
+extern char** environ;
 
 namespace {
 
@@ -77,18 +85,14 @@ std::uint64_t AddRender(PipelineArchive& archive, id<MTLDevice> device, std::uin
     return archive.unsaved - before;
 }
 
-std::filesystem::path ArchiverFolderOf(const PipelineArchive& archive, const char* start) {
-    if (archive.archiver.empty()) {
-        Expect(archive.archiverSettled.load(), std::string(start) + " leaves no Apple archiver folder to find");
-        std::printf("metal pipeline archive: another process made an archiver folder at the same time as %s; its removal is not checked\n", start);
-        return {};
-    }
-    Expect(std::filesystem::is_directory(archive.archiver) && archive.archiver.filename().string().starts_with("gpuarchiver-"), std::string(start) + " records no Apple archiver folder");
-    return archive.archiver;
+std::vector<std::filesystem::path> ArchiverFoldersOf(const PipelineArchive& archive, const char* start) {
+    Expect(!archive.archivers.empty(), std::string(start) + " records no Apple archiver folder");
+    for (const auto& folder : archive.archivers) Expect(std::filesystem::is_directory(folder) && folder.filename().string().starts_with("gpuarchiver-"), std::string(start) + " records " + folder.string() + ", which is no Apple archiver folder");
+    return archive.archivers;
 }
 
 void ExpectRemoved(const std::vector<std::filesystem::path>& folders) {
-    for (const auto& folder : folders) Expect(folder.empty() || !std::filesystem::exists(folder), "Apple's archiver folder " + folder.string() + " is left after its archive is released");
+    for (const auto& folder : folders) Expect(!std::filesystem::exists(folder), "Apple's archiver folder " + folder.string() + " is left after its archive is released");
 }
 
 void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::path& directory) {
@@ -101,7 +105,8 @@ void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::p
         Expect(AddCompute(first, device, 3) == 0, "a pipeline added in this start is added again");
         Expect(SavePipelineArchive(first), "the first start cannot save");
         Expect(Segments(directory).size() == 1, "the first start does not write one segment");
-        folders.push_back(ArchiverFolderOf(first, "the first start"));
+        const auto made = ArchiverFoldersOf(first, "the first start");
+        folders.insert(folders.end(), made.begin(), made.end());
     }
     ExpectRemoved(folders);
     {
@@ -121,9 +126,11 @@ void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::p
         Expect(AddCompute(fourth, device, 7) == 1, "a second device does not add its pipeline");
         Expect(SavePipelineArchive(third) && SavePipelineArchive(fourth), "two devices of one start cannot save");
         Expect(Segments(directory).size() == 3, "two devices of one start do not write a segment each");
-        folders.push_back(ArchiverFolderOf(third, "the third start"));
-        folders.push_back(ArchiverFolderOf(fourth, "a second device"));
-        Expect(folders[1].empty() || folders[1] != folders[2], "two archives of one start record one archiver folder");
+        const auto thirds = ArchiverFoldersOf(third, "the third start");
+        const auto fourths = ArchiverFoldersOf(fourth, "a second device");
+        for (const auto& folder : thirds) Expect(std::find(fourths.begin(), fourths.end(), folder) == fourths.end(), "two archives of one start record one archiver folder");
+        folders.insert(folders.end(), thirds.begin(), thirds.end());
+        folders.insert(folders.end(), fourths.begin(), fourths.end());
     }
     ExpectRemoved(folders);
 }
@@ -148,6 +155,97 @@ void ManySegmentsAreCompacted(id<MTLDevice> device, const std::filesystem::path&
     Expect(AddCompute(after, device, 5) == 1, "a compaction keeps a pipeline its start did not build");
 }
 
+std::string StartOf(pid_t pid) {
+    int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
+    kinfo_proc info{};
+    std::size_t size = sizeof(info);
+    Expect(sysctl(name, 4, &info, &size, nullptr, 0) == 0 && size != 0, "cannot read the start time of process " + std::to_string(pid));
+    return std::to_string(info.kp_proc.p_starttime.tv_sec) + "-" + std::to_string(info.kp_proc.p_starttime.tv_usec);
+}
+
+pid_t Spawn(const std::vector<std::string>& arguments) {
+    std::vector<char*> argv;
+    for (const auto& argument : arguments) argv.push_back(const_cast<char*>(argument.c_str()));
+    argv.push_back(nullptr);
+    pid_t child = 0;
+    Expect(posix_spawn(&child, argv[0], nullptr, nullptr, argv.data(), environ) == 0, "cannot start " + arguments.front());
+    return child;
+}
+
+int Reap(pid_t child) {
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0)
+        if (errno != EINTR) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+void Plant(const std::filesystem::path& folder, const std::filesystem::path& journal) {
+    std::filesystem::create_directories(folder / "air64");
+    std::ofstream(folder / "PersistentState") << "decoy";
+    std::ofstream(journal) << folder.filename().string() << '\n';
+}
+
+void AbandonedFoldersAreReclaimed() {
+    const auto directory = GpuArchiverDirectory();
+    Expect(!directory.empty(), "no Apple archiver directory");
+    const auto gone = Spawn({"/usr/bin/true"});
+    Expect(Reap(gone) == 0, "/usr/bin/true failed");
+    const auto tag = std::to_string(getpid());
+    const auto abandoned = directory / ("gpuarchiver-aps5test-abandoned-" + tag);
+    const auto abandonedJournal = directory / (".aps5-owned-" + std::to_string(gone) + "-0-0");
+    const auto live = directory / ("gpuarchiver-aps5test-live-" + tag);
+    const auto liveJournal = directory / (".aps5-owned-" + tag + "-" + StartOf(getpid()));
+    const auto reused = directory / ("gpuarchiver-aps5test-reused-" + tag);
+    const auto reusedJournal = directory / (".aps5-owned-" + tag + "-1-0");
+    Plant(abandoned, abandonedJournal);
+    Plant(live, liveJournal);
+    Plant(reused, reusedJournal);
+    { GpuArchiverClaim first; }
+    const bool abandonedGone = !std::filesystem::exists(abandoned) && !std::filesystem::exists(abandonedJournal);
+    const bool reusedGone = !std::filesystem::exists(reused) && !std::filesystem::exists(reusedJournal);
+    const bool liveKept = std::filesystem::exists(live) && std::filesystem::exists(liveJournal);
+    std::error_code ignored;
+    for (const auto& path : {abandoned, live, reused}) std::filesystem::remove_all(path, ignored);
+    for (const auto& path : {abandonedJournal, liveJournal, reusedJournal}) std::filesystem::remove(path, ignored);
+    Expect(abandonedGone, "the folder a finished process recorded as its own is left");
+    Expect(reusedGone, "the folder recorded by an earlier process with this process's number is left");
+    Expect(liveKept, "the folder a running process records as its own is removed");
+}
+
+int ArchiveChild(id<MTLDevice> device, const std::filesystem::path& directory, std::uint32_t factor, const std::filesystem::path& report) {
+    std::vector<std::filesystem::path> made;
+    {
+        PipelineArchive archive;
+        OpenPipelineArchive(archive, device, directory);
+        Expect(AddCompute(archive, device, factor) == 1, "a child's compute pipeline is not added");
+        made = ArchiverFoldersOf(archive, "a child");
+    }
+    std::ofstream out(report);
+    for (const auto& folder : made) out << folder.string() << '\n';
+    return 0;
+}
+
+void ConcurrentStartsRemoveTheirOwn(const std::string& self, const std::filesystem::path& directory) {
+    constexpr int Children = 3;
+    std::vector<pid_t> children;
+    std::vector<std::filesystem::path> reports;
+    for (int child = 0; child < Children; ++child) {
+        reports.push_back(directory / ("report-" + std::to_string(child)));
+        children.push_back(Spawn({self, "--archive-child", (directory / ("child-" + std::to_string(child))).string(), std::to_string(11 + 2 * child), reports.back().string()}));
+    }
+    for (const auto child : children) Expect(Reap(child) == 0, "a child that builds a pipeline failed");
+    const auto archiver = GpuArchiverDirectory();
+    for (int child = 0; child < Children; ++child) {
+        std::ifstream in(reports[child]);
+        int count = 0;
+        for (std::string line; std::getline(in, line); ++count) Expect(!std::filesystem::exists(line), "child " + std::to_string(child) + " left its archiver folder " + line);
+        Expect(count != 0, "child " + std::to_string(child) + " recorded no archiver folder");
+        std::error_code failed;
+        for (std::filesystem::directory_iterator it(archiver, failed), end; !failed && it != end; it.increment(failed))
+            Expect(!it->path().filename().string().starts_with(".aps5-owned-" + std::to_string(children[child]) + "-"), "child " + std::to_string(child) + " left its journal");
+    }
+}
+
 void NoDirectoryKeepsNothing(id<MTLDevice> device) {
     Expect(PipelineArchiveDirectory(device).empty(), "the archive has a directory with ANYPS5_NO_SHADER_CACHE set");
     PipelineArchive none;
@@ -159,11 +257,21 @@ void NoDirectoryKeepsNothing(id<MTLDevice> device) {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (device == nil) {
         std::puts("metal pipeline archive: no Metal device");
         return 77;
+    }
+    if (argc == 5 && std::string(argv[1]) == "--archive-child") {
+        try {
+            @autoreleasepool {
+                return ArchiveChild(device, argv[2], static_cast<std::uint32_t>(std::stoul(argv[3])), argv[4]);
+            }
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            return 1;
+        }
     }
     const auto directory = std::filesystem::temp_directory_path() / ("anyps5-metal-pipeline-archive-" + std::to_string(getpid()));
     std::error_code ignored;
@@ -171,8 +279,11 @@ int main() {
     int result = 0;
     try {
         @autoreleasepool {
+            AbandonedFoldersAreReclaimed();
             PipelinesAreKeptAcrossStarts(device, directory);
             ManySegmentsAreCompacted(device, directory);
+            std::filesystem::create_directories(directory);
+            ConcurrentStartsRemoveTheirOwn(argv[0], directory);
             NoDirectoryKeepsNothing(device);
         }
         std::puts("metal pipeline archive: passed");

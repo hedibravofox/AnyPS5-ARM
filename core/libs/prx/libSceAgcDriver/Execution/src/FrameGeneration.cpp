@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -333,7 +334,7 @@ void FrameGenerator::computeBarrier(VkCommandBuffer commands) {
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    PipelineBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, std::span<const VkMemoryBarrier>(&barrier, 1), {}, true);
 }
 
 void FrameGenerator::dispatch(VkCommandBuffer commands, Pass pass, VkDescriptorSet set, VkExtent2D threads, const std::array<std::int32_t, 8>& integers, float t) {
@@ -393,7 +394,7 @@ void FrameGenerator::RecordBetween(VkCommandBuffer commands, VkImage target) {
     VkMemoryBarrier start{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     start.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     start.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &start, 0, nullptr, 0, nullptr);
+    PipelineBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, std::span<const VkMemoryBarrier>(&start, 1), {}, true);
     const auto& set = sets[newest];
     const auto w = static_cast<std::int32_t>(extent.width), h = static_cast<std::int32_t>(extent.height);
     const auto w1 = static_cast<std::int32_t>(level1.width), h1 = static_cast<std::int32_t>(level1.height);

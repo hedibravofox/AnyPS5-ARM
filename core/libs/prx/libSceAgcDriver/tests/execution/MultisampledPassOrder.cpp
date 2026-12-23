@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "DepthFastClearHarness.hpp"
 #include "VulkanTestDevice.hpp"
@@ -112,6 +113,12 @@ void Draw(const Context& context, AgcDriver::VulkanDevice& device, const Shaders
 
 }
 
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
+
 int main() {
     try {
         const auto device = OpenVulkanTestDevice();
@@ -129,6 +136,9 @@ int main() {
         device->WaitIdle();
         std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
         const auto captured = Capture::Install(base);
+#ifdef __APPLE__
+        const MockCommandProcScope commands(captured.deviceProc);
+#endif
         Recorder recorder(captured);
         recorder.Activate();
         const auto depthA = reinterpret_cast<std::uintptr_t>(DepthA.data());

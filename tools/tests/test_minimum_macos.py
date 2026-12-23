@@ -119,12 +119,12 @@ class MinimumMacOsTests(unittest.TestCase):
         self.assertIn("no Mach-O files", errors)
 
     def test_the_default_is_the_minimum_cmake_builds_for(self):
-        self.assertEqual(minimum_macos.configured_minimum(), (14, 0, 0))
+        self.assertEqual(minimum_macos.configured_minimum(), (15, 0, 0))
 
     def test_the_engine_and_the_launcher_name_the_same_oldest_macos(self):
         major, minor, _ = minimum_macos.configured_minimum()
         package = (REPOSITORY / "tools/macos/launcher/Package.swift").read_text(encoding="utf-8")
-        self.assertIn(f".macOS(.v{major})", package)
+        self.assertIn(f'.macOS("{major}.{minor}")', package)
         app = (REPOSITORY / "tools/macos/build_launcher_app.sh").read_text(encoding="utf-8")
         self.assertIn(f"<key>LSMinimumSystemVersion</key><string>{major}.{minor}</string>", app)
         layout = (REPOSITORY / "tools/macos/toolkit_layout.sh").read_text(encoding="utf-8")

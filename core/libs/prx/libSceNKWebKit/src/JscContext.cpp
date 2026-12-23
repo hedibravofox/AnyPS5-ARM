@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <pthread.h>
 #include <stdexcept>
 #include "prx/libSceNKWebKit/include/WtfExports.hpp"
 
@@ -621,7 +622,12 @@ void OpaqueJSContextGroup::UpdateStackLimit() {
     const auto start = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
     std::uintptr_t bound = 0;
     try {
-        bound = reinterpret_cast<std::uintptr_t>(_ZN3WTF11StackBounds32currentThreadStackBoundsInternalEv().m_bound);
+        const auto bounds = _ZN3WTF11StackBounds32currentThreadStackBoundsInternalEv();
+        bound = reinterpret_cast<std::uintptr_t>(bounds.m_bound);
+#if defined(__APPLE__)
+        if (start < bound || start >= reinterpret_cast<std::uintptr_t>(bounds.m_origin))
+            bound = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(pthread_self())) - pthread_get_stacksize_np(pthread_self());
+#endif
     } catch (const std::runtime_error&) {
         JS_SetMaxStackSize(rt, 0);
         return;

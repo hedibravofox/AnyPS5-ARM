@@ -8,6 +8,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libc/include/General.hpp"
+#include "execution/FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #include <algorithm>
 #include <array>
@@ -111,15 +112,9 @@ void deviceSelectionTests() {
 class Device {
 public:
     Device() {
-#if defined(__APPLE__)
-        library = SDL_LoadObject("libvulkan.1.dylib");
-#else
-        library = SDL_LoadObject("libvulkan.so.1");
-#endif
-        Require(library != nullptr, "cannot load Vulkan");
+        instanceProc = LoadFixtureVulkan(library);
+        Require(instanceProc != nullptr, "cannot load Vulkan");
         try {
-            instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(library, "vkGetInstanceProcAddr"));
-            Require(instanceProc != nullptr, "missing Vulkan instance resolver");
             VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};

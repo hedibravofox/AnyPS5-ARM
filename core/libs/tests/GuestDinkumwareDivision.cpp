@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
-#include <xmmintrin.h>
+#include "prx/libc/include/GuestCpu.hpp"
 
 namespace {
 
@@ -161,7 +161,7 @@ int StandardFlags(unsigned flags) {
 int main() {
     std::fenv_t saved;
     if (std::fegetenv(&saved) != 0) return 1;
-    const auto savedCsr = _mm_getcsr();
+    const auto savedCsr = GuestCpu::Mxcsr();
     const int savedError = *__error_nid_postfix();
     unsigned index = 0;
     for (const auto& test : Cases) {
@@ -169,13 +169,13 @@ int main() {
             if (std::fesetenv(FE_DFL_ENV) != 0) return 1;
             const unsigned control = 0x1f80u | (test.rounding << 13u) | ((test.denormals & 1u) ? 0x40u : 0u) | ((test.denormals & 2u) ? 0x8000u : 0u);
             *__error_nid_postfix() = 97;
-            _mm_setcsr(control | sticky);
+            GuestCpu::SetMxcsr(control | sticky);
             std::uint64_t result = 0;
             if (test.function == 0) result = std::bit_cast<std::uint64_t>(_Divide_nid_postfix(std::bit_cast<double>(test.first), std::bit_cast<double>(test.second)));
             else if (test.function == 1) result = std::bit_cast<std::uint32_t>(_FDivide_nid_postfix(std::bit_cast<float>(static_cast<std::uint32_t>(test.first)), std::bit_cast<float>(static_cast<std::uint32_t>(test.second))));
             else if (test.function == 2) result = std::bit_cast<std::uint64_t>(_Recip_nid_postfix(std::bit_cast<double>(test.first)));
             else result = std::bit_cast<std::uint32_t>(_FRecip_nid_postfix(std::bit_cast<float>(static_cast<std::uint32_t>(test.first))));
-            const unsigned csr = _mm_getcsr();
+            const unsigned csr = GuestCpu::Mxcsr();
             const int flags = std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT);
             const int error = *__error_nid_postfix();
             if (result != test.result || csr != (control | test.flags | sticky) || flags != StandardFlags(test.flags | sticky) || error != 97) {
@@ -187,6 +187,6 @@ int main() {
         ++index;
     }
     if (std::fesetenv(&saved) != 0) return 1;
-    _mm_setcsr(savedCsr);
+    GuestCpu::SetMxcsr(savedCsr);
     *__error_nid_postfix() = savedError;
 }

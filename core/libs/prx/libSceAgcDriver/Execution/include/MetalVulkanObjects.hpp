@@ -1,6 +1,7 @@
 #ifndef CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 #define CORE_LIBS_PRX_LIBSCEAGCDRIVER_EXECUTION_INCLUDE_METALVULKANOBJECTS_HPP
 
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalLibraryStore.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
@@ -40,7 +41,7 @@ struct AutoreleaseScope {
 };
 
 constexpr std::uint32_t QueueFamily = 0;
-constexpr VkDeviceSize ResourceAlignment = 256;
+constexpr VkDeviceSize ResourceAlignment = BufferAlignment;
 
 using Register = std::function<void(std::string_view, PFN_vkVoidFunction)>;
 
@@ -55,11 +56,32 @@ struct PhysicalDevice {
 
 struct Queue;
 
+struct ArgumentChunk;
+
+struct ArgumentArena {
+    static constexpr NSUInteger ChunkBytes = 4u << 20u;
+    std::mutex mutex;
+    std::vector<id<MTLBuffer>> free;
+    std::shared_ptr<ArgumentChunk> current;
+};
+
+struct ArgumentChunk {
+    std::shared_ptr<ArgumentArena> arena;
+    id<MTLBuffer> buffer = nil;
+    std::byte* contents = nullptr;
+    NSUInteger used = 0;
+    ~ArgumentChunk() {
+        std::lock_guard lock(arena->mutex);
+        arena->free.push_back(buffer);
+    }
+};
+
 struct Device {
     PhysicalDevice* physical = nullptr;
     id<MTLDevice> metal = nil;
     id<MTLCommandQueue> commands = nil;
     id<MTLResidencySet> residency = nil;
+    std::shared_ptr<ArgumentArena> arguments = std::make_shared<ArgumentArena>();
     PipelineArchive pipelines;
     LibraryStore store;
     std::unique_ptr<Queue> queue;
@@ -315,6 +337,8 @@ struct Pipeline {
     NSUInteger patchStride = 0;
     NSUInteger controlGroup = 0;
     NSUInteger factorBytes = 0;
+    bool drawStores = true;
+    bool tessellationStores = true;
 };
 
 enum DynamicBit : std::uint32_t {
@@ -345,6 +369,7 @@ struct DescriptorSet {
     std::shared_ptr<const SetLayout> layout;
     NSUInteger offset = 0;
     NSUInteger bytes = 0;
+    std::uint32_t count = 0;
     std::uint64_t* slots = nullptr;
     std::uint32_t* sizes = nullptr;
 };

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <sys/mman.h>
+#include <unistd.h>
 
 static void Check(bool condition, int line) {
     if (condition) return;
@@ -87,7 +88,7 @@ struct Region {
 
 Region MapAbutting() {
     Region region{};
-    region.pageSize = 4096;
+    region.pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
     auto* base = static_cast<unsigned char*>(
         mmap(nullptr, region.pageSize * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     Require(base != MAP_FAILED);

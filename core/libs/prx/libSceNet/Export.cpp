@@ -1907,16 +1907,18 @@ int APS5_VABI sceNetConnect(int s, const void* addr, uint32_t addrlen) {
     return fail(native_error());
 }
 
+#if defined(__APPLE__)
+constexpr int LoopbackDeliveryMilliseconds = 1;
+#else
+constexpr int LoopbackDeliveryMilliseconds = 0;
+#endif
+
 static bool datagram_queue_empty(const Sock& socket) {
     if (socket.type != NET_SOCK_DGRAM) return false;
-#if defined(__linux__)
     pollfd state{};
     state.fd = socket.native->value;
     state.events = POLLIN;
-    return ::poll(&state, 1, 0) == 0;
-#else
-    return false;
-#endif
+    return ::poll(&state, 1, LoopbackDeliveryMilliseconds) == 0;
 }
 
 static int64_t ReceiveStream(int s, void* buf, size_t len, int flags) {

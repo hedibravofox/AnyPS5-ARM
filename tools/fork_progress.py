@@ -32,8 +32,8 @@ SPIRV_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)return\s+Invoke\w*\
 MSL_CASES = re.compile(r"((?:case\s+IrOpcode::\w+\s*:\s*)+)(?!\s*(?:return\s+(?:true|false|std::nullopt)\s*;|throw\b|case\b))")
 OPCODE = re.compile(r"IrOpcode::(\w+)")
 REFUSING_EMITTER = re.compile(r"\b(Emit\w+)\s*\([^;{}]*\)\s*\{\s*(?:static_cast<void>\(\w+\);\s*)*(?:return\s+)?(?:EmitUnreachable\s*\([^;]*\)|ctx\.Fail\s*\([^;]*\)|throw\b[^;]*);\s*\}")
-MSL_SWITCH = re.compile(r"mslModules\s*=\s*\[\]\s*\{[^}]*getenv\(\"APS5_SHADER_BACKEND\"\);\s*return\s+backend\s*!=\s*nullptr\s*&&[^;}]*==\s*\"msl\";")
-MSL_STAGES = re.compile(r"if\s*\(\s*request\.target\.mslModules\s*&&([^{;]*)\{")
+MSL_SWITCH = re.compile(r"mslModules\s*=\s*\[\]\s*\{[^}]*getenv\(\"APS5_SHADER_BACKEND\"\);[^}]*backend\s*==\s*nullptr\s*\|\|[^;?}]*\?\s*\"(msl|spirv)\"\s*:\s*backend;[^}]*return\s+chosen\s*==\s*\"msl\";")
+MSL_STAGES = re.compile(r"if\s*\(\s*request\.target\.mslModules\s*\)\s*\{\s*const char\*\s*kind\s*=([^;]*);")
 LINE_COMMENT = re.compile(r"//[^\n]*")
 CONDITION = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 PLATFORMS = {
@@ -446,17 +446,22 @@ def shaders(root, changes=None):
 def shader_default(root):
     area = {
         "title": "Shaders: what games use",
-        "means": "Which route each kind of game shader takes when nothing is set. Until this changes, the MSL route above is only for tests.",
+        "means": "Which route each kind of game shader takes when nothing is set. A shader the MSL route cannot write yet still goes through SPIR-V.",
         "command": "the default of APS5_SHADER_BACKEND in VulkanDevice.cpp and the stages Recompiler.cpp gives to the MSL route",
         "note": "", "converted": 0, "total": None, "unit": "shader kinds on MSL by default", "rows": [], "problem": None,
     }
     device, recompiler = root / AGC / "Execution/src/VulkanDevice.cpp", root / RECOMPILER / "Recompiler.cpp"
     stages = MSL_STAGES.findall(read(recompiler)) if recompiler.is_file() else []
-    if not device.is_file() or not MSL_SWITCH.search(read(device)) or not stages:
+    switch = MSL_SWITCH.search(read(device)) if device.is_file() else None
+    if switch is None or not stages:
         return dict(area, problem="the code that chooses the route has changed, so this figure needs a new rule")
     chosen = re.findall(r"ShaderStage::(\w+)", " ".join(stages))
-    area["rows"] = [{"name": name, "state": "original", "detail": "SPIR-V by default" + ("; MSL with APS5_SHADER_BACKEND=msl" if stage in chosen else ""), "prs": []} for name, stage in (("Compute", "Compute"), ("Vertex", "Vertex"), ("Pixel", "Fragment"))]
-    return dict(area, total=3, note="Compute, vertex and pixel shaders all go through SPIR-V by default.")
+    direct = switch.group(1) == "msl"
+    kinds = (("Compute", "Compute"), ("Vertex", "Vertex"), ("Pixel", "Fragment"))
+    area["rows"] = [{"name": name, "state": "direct" if direct and stage in chosen else "original",
+                     "detail": "SPIR-V by default" if stage not in chosen else "MSL by default; SPIR-V with APS5_SHADER_BACKEND=spirv" if direct else "SPIR-V by default; MSL with APS5_SHADER_BACKEND=msl",
+                     "prs": []} for name, stage in kinds]
+    return dict(area, total=len(kinds), converted=sum(row["state"] == "direct" for row in area["rows"]))
 
 
 def conditioned_lines(text):

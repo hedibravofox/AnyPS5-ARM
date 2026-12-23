@@ -13,13 +13,13 @@ This fork of [AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM)
 | **Game code** | Translated once to arm64 | Reached; more instructions and functions are added as games need them |
 | **System libraries** | All built for arm64; some functions are still missing | Every function games use |
 | **Graphics** | A driver written for Vulkan, running on our own Vulkan layer over Metal | Metal directly |
-| **Shaders** | PS5 → SPIR-V → Metal | PS5 → Metal |
+| **Shaders** | PS5 → Metal by default, SPIR-V where an operation is still missing | PS5 → Metal |
 
 The figures, counted from the source: **[progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/)**.
 
 ### What we are working on
 
-- **Shaders:** making the direct route to Metal's shading language the default, then removing SPIR-V.
+- **Shaders:** writing the operations still missing from the direct route to Metal's shading language, then removing SPIR-V.
 - **Graphics:** replacing the driver's Vulkan calls with Metal, one group at a time.
 - **Speed:** fewer pauses while shaders are compiled, and cheaper draws in scenes with thousands of them.
 

@@ -24,6 +24,8 @@
 #include <atomic>
 #include <bit>
 #include <cctype>
+#include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -33,8 +35,10 @@
 #include <mutex>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace ShaderRecompiler {
 
@@ -1381,6 +1385,7 @@ public:
         result.entryPoint = "main0";
         result.workgroup = hostWorkgroup;
         result.appends = AppendOutputs();
+        result.storesMemory = StoresMemory();
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
         result.source += singleLaneHost ? OneLanePrelude : SimdLanePrelude;
@@ -1469,6 +1474,7 @@ private:
     };
     std::vector<LoopScope> loops;
     std::map<std::uint32_t, std::uint32_t> dispatchSpecs;
+    std::optional<bool> locksQwords;
     std::map<std::uint32_t, std::string> imageKinds;
     bool storesImages = false;
     std::uint32_t ldsDwords = 0;
@@ -1484,6 +1490,7 @@ private:
     std::uint32_t sampleModes = 0;
     std::uint32_t mirrorCount = 0;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
+    std::map<std::uint32_t, std::set<std::uint32_t>> heapElements;
     bool usesPush = false;
     bool usesSet = false;
     bool usesGroup = false;
@@ -2914,7 +2921,8 @@ private:
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + offset;
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
-        const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
+        const auto binding = UseBinding(kind, 0u);
+        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = type;
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
@@ -3713,7 +3721,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + (point ? 1u : 0u);
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
-        const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
+        const auto binding = UseBinding(kind, 0u);
+        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = "sampler";
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
@@ -5156,6 +5165,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return appends;
     }
 
+    bool StoresMemory() const {
+        const auto& info = program.Info();
+        const auto stored = [](const auto& resource) { return resource.written || resource.atomic; };
+        if (faultBuffer || info.bdaWrites || std::ranges::any_of(info.buffers, stored) || std::ranges::any_of(info.images, stored)) return true;
+        return std::ranges::any_of(program.BlockOrder(), [&](const auto* block) {
+            return std::ranges::any_of(block->Instructions(), [&](const auto* instruction) { return WritesGuestMemory(instruction->Opcode()); });
+        });
+    }
+
     bool WritesGuestMemory(IrOpcode opcode) const {
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
@@ -5816,6 +5834,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void AddressAtomic(const IrValue& instruction) {
         const auto& memory = AddressMemory(instruction);
+        RefuseBesideAtomicLocks();
         const bool flat = memory.kind == ResourceKind::Flat;
         if (flat && !program.Info().bdaWrites) throw MslNotYet("flat atomic in a program without BDA writes");
         if (memory.kind == ResourceKind::Scratch) throw MslNotYet("scratch atomic");
@@ -6030,8 +6049,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
+    void RefuseBesideAtomicLocks() {
+        if (!locksQwords) locksQwords = AnalyzeProgramRequirements(program).bufferInt64AtomicsExact;
+        if (*locksQwords) throw MslNotYet("32-bit atomics beside 64-bit buffer atomics that take a lock");
+    }
+
     void BufferAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
+        RefuseBesideAtomicLocks();
         if (memory.gpuDescriptor) return GpuBufferAtomic(instruction, memory);
         CheckBuffer(instruction, memory);
         const auto name = Name(instruction);
@@ -6927,7 +6952,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (const auto& [binding, last] : usedBindings) {
             const auto suffix = "0_" + Decimal(binding);
             text += "#ifdef APS5_SLOT_" + suffix + "\n";
-            text += "#define APS5_END_" + suffix + " (APS5_SLOT_" + suffix + " + " + Hex(last + 1u) + ")\n";
+            std::string end = Hex(last + 1u);
+            if (const auto elements = heapElements.find(binding); elements != heapElements.end()) {
+                for (const auto index : elements->second) end = "aps5_max(" + end + ", " + Spec(index) + " + 1u)";
+            }
+            text += "#define APS5_END_" + suffix + " (APS5_SLOT_" + suffix + " + " + end + ")\n";
             text += "#define APS5_BUFFER_" + suffix + "(element) (aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) (aps5_set0.slot[APS5_SIZE_SLOT_0][APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(&aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])->t)\n";
@@ -7068,6 +7097,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
+    words[8] = program.storesMemory ? MslModuleStoresMemoryFlag : 0u;
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     words[MslModuleHeaderWords + entryWords + sourceWords] = static_cast<std::uint32_t>(appends.size());
@@ -7079,6 +7109,7 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     const auto layout = ModuleLayout(words);
     MslProgram program;
     program.workgroup = {words[3], words[4], words[5]};
+    program.storesMemory = (words[8] & MslModuleStoresMemoryFlag) != 0u;
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
     program.appends = ParseAppends(words.subspan(MslModuleHeaderWords + layout.entryWords + layout.sourceWords + 1u));
@@ -7090,6 +7121,11 @@ std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> wor
     return ParseAppends(words.subspan(MslModuleHeaderWords + layout.entryWords + layout.sourceWords + 1u));
 }
 
+bool MslModuleStoresMemory(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    return (words[8] & MslModuleStoresMemoryFlag) != 0u;
+}
+
 std::uint32_t MslBufferFormatBytes(std::uint32_t format) {
     if (format == 0u || format > static_cast<std::uint32_t>(IrBufferFormat::Format32_32_32_32Float)) return 0u;
     return GetFormatInfo(static_cast<IrBufferFormat>(format)).byteSize;
@@ -7099,11 +7135,24 @@ std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value) {
     return "#define " + Spec(id) + " " + Hex(value) + "\n";
 }
 
+static std::set<std::uint32_t> NamedSpecs(std::string_view source) {
+    constexpr std::string_view prefix = "APS5_SPEC_";
+    std::set<std::uint32_t> ids;
+    for (auto at = source.find(prefix); at != std::string_view::npos; at = source.find(prefix, at)) {
+        at += prefix.size();
+        std::uint32_t id = 0;
+        const auto parsed = std::from_chars(source.data() + at, source.data() + source.size(), id);
+        if (parsed.ec == std::errc{}) ids.insert(id);
+    }
+    return ids;
+}
+
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants) {
     auto program = UnpackMslModuleWords(words);
+    const auto used = NamedSpecs(program.source);
     std::string defines;
     for (const auto& constant : constants) {
-        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id)) continue;
+        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id) || !used.contains(constant.id)) continue;
         defines += MslSpecializationDefine(constant.id, constant.value);
     }
     program.source.insert(0, defines);
@@ -7119,6 +7168,90 @@ void NoteMslCoverage(const char* outcome) {
         count = ++counts[outcome];
     }
     if (std::has_single_bit(count)) std::fprintf(stderr, "[msl-emitter] %s: %llu\n", outcome, static_cast<unsigned long long>(count));
+}
+
+
+static const char* RouteStage(IrShaderStage stage) {
+    switch (stage) {
+    case IrShaderStage::Compute: return "compute";
+    case IrShaderStage::Vertex: return "vertex";
+    case IrShaderStage::Pixel: return "pixel";
+    case IrShaderStage::Mesh: return "mesh";
+    case IrShaderStage::Local: return "local";
+    case IrShaderStage::TessellationControl: return "tessellation control";
+    case IrShaderStage::TessellationEvaluation: return "tessellation evaluation";
+    default: return "other";
+    }
+}
+
+struct ShaderRoutes {
+    std::mutex mutex;
+    std::set<std::tuple<std::uint64_t, IrShaderStage, bool>> seen;
+    std::map<IrShaderStage, std::uint64_t> written;
+    std::map<std::string, std::uint64_t, std::less<>> refused;
+    std::uint64_t refusals = 0;
+    std::atomic<bool> changed{false};
+    std::chrono::steady_clock::time_point reported{};
+};
+
+static ShaderRoutes& Routes() {
+    static auto* routes = new ShaderRoutes;
+    return *routes;
+}
+
+static std::string RouteSummary(const ShaderRoutes& routes) {
+    std::uint64_t total = 0;
+    std::string stages;
+    for (const auto& [stage, count] : routes.written) {
+        total += count;
+        stages += (stages.empty() ? " (" : ", ") + std::string(RouteStage(stage)) + " " + std::to_string(count);
+    }
+    if (!stages.empty()) stages += ")";
+    std::vector<std::pair<std::string, std::uint64_t>> reasons(routes.refused.begin(), routes.refused.end());
+    std::ranges::stable_sort(reasons, [](const auto& left, const auto& right) { return left.second > right.second; });
+    std::string why;
+    for (const auto& [reason, count] : reasons) why += (why.empty() ? ": " : ", ") + reason + " " + std::to_string(count);
+    return "programs on MSL " + std::to_string(total) + stages + ", on SPIR-V " + std::to_string(routes.refusals) + why;
+}
+
+void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_view refusal) {
+    auto& routes = Routes();
+    static const int registered = std::atexit([] {
+        auto& all = Routes();
+        std::lock_guard lock(all.mutex);
+        std::fprintf(stderr, "[shader-route] at exit: %s\n", RouteSummary(all).c_str());
+    });
+    static_cast<void>(registered);
+    std::lock_guard lock(routes.mutex);
+    if (!routes.seen.emplace(program, stage, refusal.empty()).second) return;
+    if (refusal.empty()) {
+        ++routes.written[stage];
+    } else {
+        ++routes.refusals;
+        ++routes.refused[std::string(RouteStage(stage)) + " " + std::string(refusal)];
+    }
+    routes.changed.store(true, std::memory_order_relaxed);
+}
+
+std::string ShaderRouteSummary() {
+    auto& routes = Routes();
+    std::lock_guard lock(routes.mutex);
+    return RouteSummary(routes);
+}
+
+void ReportShaderRoutes() {
+    auto& routes = Routes();
+    if (!routes.changed.load(std::memory_order_relaxed)) return;
+    std::string summary;
+    {
+        std::lock_guard lock(routes.mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (now - routes.reported < std::chrono::seconds(10)) return;
+        routes.reported = now;
+        routes.changed.store(false, std::memory_order_relaxed);
+        summary = RouteSummary(routes);
+    }
+    std::fprintf(stderr, "[shader-route] %s\n", summary.c_str());
 }
 
 }

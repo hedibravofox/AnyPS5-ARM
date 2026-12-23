@@ -951,6 +951,7 @@ struct CompiledShaderArtifact {
     std::vector<VertexInputPatch> vertexInputPatches;
     SharedSpirv spirv;
     SharedSpirv msl;
+    std::string mslRefusal;
     std::uint32_t memoryOffsetDword = 0;
     std::uint32_t shaderDataDwords = 0;
     std::uint32_t imageMetadataDword = 0;
@@ -987,6 +988,9 @@ struct CompiledShaderArtifact {
     bool layerReplaySafe = false;
     std::uint32_t stencilReferenceDword = 0xffffffffu;
     std::uint64_t variantId = 0;
+
+    [[nodiscard]] std::span<const std::uint32_t> ModuleWords() const { return msl.empty() ? spirv.Words() : msl.Words(); }
+    [[nodiscard]] SpirvContentHash ModuleHash() const { return msl.empty() ? spirv.ContentHash() : msl.ContentHash(); }
 };
 
 struct ShaderInvocation {
@@ -1031,6 +1035,8 @@ struct ResultKeyMemo {
     }
 };
 
+inline constexpr std::uint64_t MslModuleIdentity = 0x4d534c5f6d6f6475ull;
+
 struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
     ResultKeyMemo drawKeyMemo;
     bool cacheHit = false;
@@ -1038,7 +1044,7 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
     std::vector<std::uint32_t> shaderDataUserWords;
     [[nodiscard]] std::uint64_t PipelineVariantId() const { return specializationId != 0 ? specializationId : variantId; }
     [[nodiscard]] PipelineIdentity Identity() const {
-        const auto hash = spirv.ContentHash();
+        const auto hash = ModuleHash();
         if (hash == SpirvContentHash{}) return {};
         PipelineIdentity identity{hash.low, hash.high};
         const auto mix = [&](std::uint64_t value) {
@@ -1047,6 +1053,12 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
             identity.high = (identity.high ^ (value + 0x7f4a7c159e3779b9ull)) * 0xc2b2ae3d27d4eb4full;
             identity.high ^= identity.high >> 31u;
         };
+        if (!msl.empty()) {
+            mix(MslModuleIdentity);
+            const auto words = spirv.ContentHash();
+            mix(words.low);
+            mix(words.high);
+        }
         mix(specialization.size());
         for (const auto& constant : specialization) mix(constant.id | (static_cast<std::uint64_t>(constant.value) << 32u));
         mix(hostSubgroupSize | (fullSubgroups ? 0x10000u : 0u) | (functionLdsBuffer ? 0x20000u : 0u) | (meshWindowBuffer ? 0x40000u : 0u) | (splitStateLanes != 0u ? 0x80000u : 0u) | (static_cast<std::uint64_t>(workgroupMemoryDwords) << 32u));

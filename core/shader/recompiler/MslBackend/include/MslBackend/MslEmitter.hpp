@@ -12,6 +12,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ShaderRecompiler {
@@ -40,21 +41,27 @@ struct MslProgram {
     std::string entryPoint;
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
     std::vector<MslAppendOutput> appends;
+    bool storesMemory = true;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;
-inline constexpr std::uint32_t MslModuleFormat = 3;
-inline constexpr std::size_t MslModuleHeaderWords = 8;
+inline constexpr std::uint32_t MslModuleFormat = 4;
+inline constexpr std::size_t MslModuleHeaderWords = 9;
+inline constexpr std::uint32_t MslModuleStoresMemoryFlag = 1u;
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const SpirvTargetOptions& target);
 bool IsMslModuleWords(std::span<const std::uint32_t> words);
 std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program);
 MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words);
 std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words);
+bool MslModuleStoresMemory(std::span<const std::uint32_t> words);
 std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants);
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value);
 void NoteMslCoverage(const char* outcome);
+void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_view refusal);
+std::string ShaderRouteSummary();
+void ReportShaderRoutes();
 
 }
 

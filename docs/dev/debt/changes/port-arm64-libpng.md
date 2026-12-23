@@ -2,4 +2,4 @@
 
 ## add Functional
 
-- On arm64 the [libpng16 test](../../../core/libs/prx/libpng16/CMakeLists.txt) `guest_libpng16` (libpng16) fails natively: it stands in for a guest that saves its context with libc's `setjmp` before libpng reports an error through the registered `longjmp`, and on arm64 libc's `setjmp` and `longjmp` work only for a translated guest caller. `guest_libpng16_integers` runs. Closes when: the test runs as translated guest code in CI.
+- On arm64 the [libpng16 test](../../../core/libs/prx/libpng16/CMakeLists.txt) `guest_libpng16` (libpng16) leaves out the errors that a guest leaves with its own `setjmp` and `longjmp`, which work only for a translated guest caller. The translator's fixture `libpng_smoke` runs them as translated guest code, but it cannot see the count of jump records, so a record that an error leaves behind goes unnoticed. Closes when: a translated fixture checks the jump record count.

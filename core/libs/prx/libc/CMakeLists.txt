@@ -287,8 +287,8 @@ if(TARGET softfloat)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(libc PRIVATE -ffp-contract=off $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fno-slp-vectorize>)
-    target_compile_options(x87_math PRIVATE -ffp-contract=off $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fno-slp-vectorize>)
+    target_compile_options(libc PRIVATE -ffp-contract=off "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-fno-slp-vectorize;-fdenormal-fp-math=dynamic>")
+    target_compile_options(x87_math PRIVATE -ffp-contract=off "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-fno-slp-vectorize;-fdenormal-fp-math=dynamic>")
     if(BUILD_TESTING AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"))
         add_test(NAME libc_floating_point_contraction
                 COMMAND ${CMAKE_COMMAND} -DCOMPILER=${CMAKE_CXX_COMPILER}
@@ -728,6 +728,7 @@ if(BUILD_TESTING)
     target_include_directories(guest_math_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_math_tests PRIVATE libc)
     add_test(NAME guest_math COMMAND guest_math_tests)
+    add_test(NAME guest_math_tgammal_precision COMMAND guest_math_tests tgammal-precision)
     add_test_executable(guest_math_elementary_tests ${LIBS_INCLUDE_DIR}/tests/GuestMathElementary.cpp)
     target_include_directories(guest_math_elementary_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_math_elementary_tests PRIVATE libc)

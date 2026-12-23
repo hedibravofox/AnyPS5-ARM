@@ -1,6 +1,7 @@
 #if defined(__aarch64__)
 
 #include "prx/libc/include/X87Math.hpp"
+#include "prx/libc/src/X87SoftFloat.hpp"
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/Api.hpp"
 #include <bit>
@@ -47,10 +48,10 @@ std::uint_fast8_t CurrentMode() {
 }
 
 X87LongDouble Pack(const bool negative, const int exponent, const std::uint64_t significand, const std::uint64_t extra) {
-    X87LongDouble::Prepare();
+    X87SoftFloat::Prepare();
     const auto bits = softfloat_normRoundPackToExtF80(negative, exponent, significand, extra, extF80_roundingPrecision);
-    X87LongDouble::Publish();
-    return X87LongDouble::FromBits(bits);
+    X87SoftFloat::Publish();
+    return X87SoftFloat::FromBits(bits);
 }
 
 X87LongDouble Quieted(const X87LongDouble x, const X87LongDouble y) { return x + y; }
@@ -84,10 +85,10 @@ void RaiseDenormal(const X87LongDouble x, const X87LongDouble y) {
 template<typename Operation>
 X87LongDouble Rounded(const X87LongDouble x, const Operation operation) {
     if (x.IsUnsupported()) return X87LongDouble::Indefinite();
-    X87LongDouble::Prepare();
-    const auto bits = operation(x.Bits());
-    X87LongDouble::Publish(x.IsDenormal());
-    return X87LongDouble::FromBits(bits);
+    X87SoftFloat::Prepare();
+    const auto bits = operation(X87SoftFloat::Bits(x));
+    X87SoftFloat::Publish(x.IsDenormal());
+    return X87SoftFloat::FromBits(bits);
 }
 
 constexpr int HostToX87(const int exceptions) {
@@ -175,7 +176,7 @@ X87LongDouble Remainder(const X87LongDouble x, const X87LongDouble y, const bool
     }
     if (division.zero) return X87LongDouble(0, Negative(x) ? SignMask : 0, nullptr);
     const auto bits = softfloat_normRoundPackToExtF80(division.negative, division.exponent, static_cast<std::uint64_t>(division.remainder), 0, 80);
-    return X87LongDouble::FromBits(bits);
+    return X87SoftFloat::FromBits(bits);
 }
 
 struct Wide {
@@ -255,13 +256,13 @@ X87LongDouble FromWide(const X87LiteralDetail::Wide& value, const bool sticky, c
     if (sticky || value.AnyBelow(bits - 128)) extra |= 1;
     const long long biased = static_cast<long long>(exponent) + bits - 1 + Bias;
     const int clamped = biased > 70000 ? 70000 : (biased < -70000 ? -70000 : static_cast<int>(biased));
-    X87LongDouble::Prepare();
+    X87SoftFloat::Prepare();
     softfloat_roundingMode = CurrentMode();
     extF80_roundingPrecision = 80;
     const auto packed = softfloat_normRoundPackToExtF80(negative, clamped, significand, extra, 80);
     const auto flags = softfloat_exceptionFlags;
     if ((flags & (softfloat_flag_overflow | softfloat_flag_underflow)) != 0) errno = ERANGE;
-    return X87LongDouble::FromBits(packed);
+    return X87SoftFloat::FromBits(packed);
 }
 
 X87LongDouble ParseHexadecimal(const char* text, const char** end, const bool negative) {
@@ -566,9 +567,9 @@ X87LongDouble nearbyint(const X87LongDouble x) {
 
 long long llrint(const X87LongDouble x) {
     const auto mode = CurrentMode();
-    X87LongDouble::Prepare();
-    const auto value = extF80_to_i64(x.Bits(), mode, true);
-    X87LongDouble::Publish(x.IsDenormal());
+    X87SoftFloat::Prepare();
+    const auto value = extF80_to_i64(X87SoftFloat::Bits(x), mode, true);
+    X87SoftFloat::Publish(x.IsDenormal());
     return value;
 }
 
@@ -607,9 +608,9 @@ X87LongDouble nextafter(const X87LongDouble x, const X87LongDouble toward) {
     const X87LongDouble result(mantissa, static_cast<std::uint16_t>(field | (x.signExponent & SignMask)), nullptr);
     if (field == ExponentMask) return X87LongDouble(x) * X87LongDouble(2) * std::numeric_limits<X87LongDouble>::max();
     if (field == 0) {
-        X87LongDouble::Prepare();
+        X87SoftFloat::Prepare();
         softfloat_exceptionFlags = softfloat_flag_underflow | softfloat_flag_inexact;
-        X87LongDouble::Publish();
+        X87SoftFloat::Publish();
     }
     return result;
 }

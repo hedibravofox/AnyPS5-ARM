@@ -469,8 +469,11 @@ if(BUILD_TESTING)
         endif()
         set(public_header_manifest "${CMAKE_CURRENT_BINARY_DIR}/public_headers.json")
         add_test(NAME public_headers COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_public_headers.py --audit-only --manifest "${public_header_manifest}")
-        set_tests_properties(public_headers PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE FIXTURES_SETUP public_headers_manifest)
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_public_headers.py --audit-only)
+        set_tests_properties(public_headers PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
+        add_test(NAME public_headers_list COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_public_headers.py --list-only --manifest "${public_header_manifest}")
+        set_tests_properties(public_headers_list PROPERTIES TIMEOUT 300 FIXTURES_SETUP public_headers_manifest)
         foreach(batch RANGE 0 255)
             add_test(NAME public_headers_compile_${batch} COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_public_headers.py --compiler ${CMAKE_CXX_COMPILER} ${public_header_compiler_args}

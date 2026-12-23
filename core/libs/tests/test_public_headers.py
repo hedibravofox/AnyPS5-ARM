@@ -263,7 +263,7 @@ def _declaration_matches(text):
     return DECLARATION.finditer(text) if "APS5_VABI" in text else _LINE_DECLARATION.finditer(text)
 
 
-def audit():
+def inventory():
     umbrellas = sorted(path / f"{path.name}.hpp" for path in (LIBS / "prx").iterdir() if path.is_dir())
     if not umbrellas:
         raise RuntimeError("No library umbrella headers found")
@@ -272,8 +272,6 @@ def audit():
         raise RuntimeError("Missing library umbrella headers: " + ", ".join(missing))
     exports = {}
     for umbrella in umbrellas:
-        included = set()
-        reachable(umbrella.resolve(), included)
         for source in NIDS.source_files(umbrella.parent):
             if "tools" in source.relative_to(umbrella.parent).parts:
                 continue
@@ -290,7 +288,7 @@ def audit():
             for name in definitions | aliases:
                 if name.endswith(("_nid_no_patch", "_nid_no_patch_cut")):
                     continue
-                exports.setdefault(name, []).append((source, included, name in definitions))
+                exports.setdefault(name, []).append((source, umbrella, name in definitions))
     declarations = {name: [] for name in exports}
     core_sources, cpp_sources = _scan_core_sources(ROOT / "core")
     for source in core_sources:
@@ -321,6 +319,21 @@ def audit():
                     line_no += text.count("\n", prev_pos, match.start())
                     prev_pos = match.start()
                     declarations[name].append((resolved, line_no, "data"))
+    return umbrellas, exports, declarations, cpp_sources
+
+
+def declaring_headers():
+    umbrellas, _, declarations, _ = inventory()
+    found = {path for places in declarations.values() for path, _, _ in places if path.suffix in {".h", ".hpp"}}
+    return umbrellas, sorted({*umbrellas, *found})
+
+
+def audit():
+    umbrellas, exports, declarations, cpp_sources = inventory()
+    included = {}
+    for umbrella in umbrellas:
+        included[umbrella] = set()
+        reachable(umbrella.resolve(), included[umbrella])
     errors = []
     headers = set(umbrellas)
     for name, definitions in exports.items():
@@ -334,8 +347,8 @@ def audit():
             errors.append(f"{name}: function definition requires a function declaration")
             continue
         headers.add(header)
-        for source, included, _ in definitions:
-            if header not in included:
+        for source, umbrella, _ in definitions:
+            if header not in included[umbrella]:
                 errors.append(f"{name}: {header.relative_to(ROOT)} is not included by {source.parent} library umbrella")
     if errors:
         raise RuntimeError("\n".join(errors))
@@ -392,12 +405,22 @@ def compile_headers(compiler, compiler_args, groups, workers=4):
         raise RuntimeError(f"{len(errors)} header compilation units failed:\n\n" + "\n\n".join(errors))
 
 
+def header_groups(umbrellas, headers):
+    return [[header] for header in headers] + [umbrellas]
+
+
+def write_manifest(manifest, umbrellas, headers):
+    groups = [[header.relative_to(LIBS).as_posix() for header in group] for group in header_groups(umbrellas, headers)]
+    manifest.write_text(json.dumps(groups), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler")
     parser.add_argument("--compiler-arg", action="append", default=[])
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--audit-only", action="store_true")
+    parser.add_argument("--list-only", action="store_true", help="only write the headers to compile into the manifest, whatever the audit would say")
     parser.add_argument("--batch-index", type=int)
     parser.add_argument("--batch-count", type=int, default=64)
     args = parser.parse_args()
@@ -405,6 +428,13 @@ def main():
         parser.error("--batch-count must be positive")
     if args.audit_only and args.batch_index is not None:
         parser.error("--audit-only cannot be combined with --batch-index")
+    if args.list_only:
+        if not args.manifest or args.audit_only or args.batch_index is not None:
+            parser.error("--list-only requires --manifest and no other mode")
+        umbrellas, headers = declaring_headers()
+        write_manifest(args.manifest, umbrellas, headers)
+        print(f"{len(headers)} headers to compile")
+        return
     if not args.audit_only and not args.compiler:
         parser.error("--compiler is required for header compilation")
     if args.batch_index is not None:
@@ -418,9 +448,9 @@ def main():
         print(f"Batch {args.batch_index}: {len(selected)} header compilation units verified")
         return
     umbrellas, headers, count = audit()
-    groups = [[header] for header in headers] + [umbrellas]
+    groups = header_groups(umbrellas, headers)
     if args.manifest:
-        args.manifest.write_text(json.dumps([[header.relative_to(LIBS).as_posix() for header in group] for group in groups]), encoding="utf-8")
+        write_manifest(args.manifest, umbrellas, headers)
     print(f"{len(umbrellas)} libraries, {count} exports: unique declarations and umbrella coverage verified", flush=True)
     if not args.audit_only:
         compile_headers(args.compiler, args.compiler_arg, groups)

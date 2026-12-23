@@ -816,7 +816,8 @@ static void Everything() {
 static void Reject(int kind) {
     const bool frame = kind != 1;
     const GuestSigaction action{reinterpret_cast<uintptr_t>(frame ? DeliveryFrameCallback : RejectedContextCallback), 0x40, {}};
-    frameChange = kind == 0 ? 1 : 0;
+    static constexpr int frameChanges[] = {1, 0, 0, 2, 3};
+    frameChange = frameChanges[kind];
     Require(sigaction(31, &action, nullptr) == 0);
     Require(getcontext(&escape) == 0);
     Require(infoSeen.runs == 0);

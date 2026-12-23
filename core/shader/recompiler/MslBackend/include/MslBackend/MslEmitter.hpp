@@ -50,7 +50,7 @@ struct MslProgram {
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;
-inline constexpr std::uint32_t MslModuleFormat = 9;
+inline constexpr std::uint32_t MslModuleFormat = 10;
 inline constexpr std::size_t MslModuleHeaderWords = 9;
 inline constexpr std::uint32_t MslModuleStoresMemoryFlag = 1u;
 inline constexpr std::uint32_t MslModuleExpandsRectListsFlag = 2u;

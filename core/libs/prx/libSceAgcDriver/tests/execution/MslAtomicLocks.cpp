@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <exception>
 #include <iostream>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,7 +20,6 @@ using AgcDriver::Graphics::Require;
 using Words = std::vector<std::uint32_t>;
 
 constexpr std::string_view LockTake = "aps5_atomic_lock_take(v";
-constexpr std::string_view ImageReason = "64-bit image atomic";
 constexpr std::uint32_t WaitCnt0 = 0xbf8c0070u;
 constexpr std::uint32_t EndProgram = 0xbf810000u;
 constexpr std::uint32_t Format32_32UInt = 62;
@@ -52,7 +50,7 @@ std::array<std::uint32_t, 8> TextureDescriptor(const void* data, std::uint32_t w
     };
 }
 
-void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::span<const Access> accesses, std::optional<std::size_t> locks) {
+void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::span<const Access> accesses, std::size_t locks) {
     Words code{0x7e0e0281u, 0x7e100280u, 0x7e120280u, 0x7e140280u, 0x7e160281u};
     for (const auto& access : accesses) code.insert(code.end(), {access.first, access.second});
     code.insert(code.end(), {WaitCnt0, EndProgram});
@@ -75,15 +73,12 @@ void Check(const AgcDriver::VulkanDevice& device, const std::string& name, std::
         Require(!result.spirv.empty(), label + ": the program has no SPIR-V");
         if (!device.Target().mslModules) {
             Require(result.msl.empty(), label + ": the program was written as MSL on a SPIR-V target");
-        } else if (!locks) {
-            Require(result.msl.empty(), label + ": the program was written as MSL");
-            Require(result.mslRefusal == ImageReason, label + ": the program stays on SPIR-V because of \"" + std::string(result.mslRefusal) + "\"");
         } else {
             Require(!result.msl.empty(), label + ": the program was not written as MSL: " + std::string(result.mslRefusal));
             const auto source = ShaderRecompiler::UnpackMslModuleWords(result.msl.Words()).source;
             std::size_t taken = 0;
             for (auto at = source.find(LockTake); at != std::string::npos; at = source.find(LockTake, at + 1u)) ++taken;
-            Require(taken == *locks, label + ": " + std::to_string(taken) + " atomics take a lock, expected " + std::to_string(*locks));
+            Require(taken == locks, label + ": " + std::to_string(taken) + " atomics take a lock, expected " + std::to_string(locks));
         }
     }
 }
@@ -101,7 +96,7 @@ int main() {
         Check(*device, "buffer_atomic_or beside buffer_atomic_or_x2", std::array{BufferOr32, BufferOr64}, 0);
         Check(*device, "buffer_store_dword beside buffer_atomic_swap_x2", std::array{BufferStore32, BufferSwap64}, 1);
         Check(*device, "global_atomic_or alone", std::array{GlobalOr32}, 0);
-        Check(*device, "image_atomic_add_x2", std::array{ImageAdd64}, std::nullopt);
+        Check(*device, "image_atomic_add_x2", std::array{ImageAdd64}, 1);
         std::puts("MSL atomic lock tests passed");
         return 0;
     } catch (const std::exception& error) {

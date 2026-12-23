@@ -3057,7 +3057,7 @@ private:
         }
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaa) return "texture2d_ms<" + scalar + ">";
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaaArray) return "texture2d_ms_array<" + scalar + ">";
-        if (storage) scalar += CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
+        if (storage) scalar += image.atomic64 || CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
         case RdnaImageDimension::Dim2D: return "texture2d<" + scalar + ">";
@@ -3787,9 +3787,23 @@ static inline float aps5_quantize(float texel, uint4 words) {
         default: throw MslNotYet("image dimension");
         }
         const auto opcode = instruction.Opcode();
-        if (image.atomic64) throw std::runtime_error("MSL emitter: a 32-bit image atomic on a 64-bit image view");
+        if (image.atomic64 != IsImageAtomic64Opcode(opcode)) throw std::runtime_error("MSL emitter: an image atomic and its image view disagree on 64 bits");
         operands.texture = Texture(image, memory.resource);
         operands.value = Arg(instruction, 2);
+        if (image.atomic64) {
+            RefuseNativeAtomics64(spv::CapabilityInt64ImageEXT);
+            atomics64 = true;
+            std::vector<std::string> texel;
+            for (std::uint32_t index = 0; index < info.coordinateComponents; ++index) texel.push_back(coordinate(index));
+            const auto name = Name(instruction);
+            const MslAtomic64Operands wide{Qword(instruction, 2u), IsMslCompareSwap64(opcode) ? Qword(instruction, 3u) : std::string(), false};
+            Line("if (" + condition + ") {");
+            ++indent;
+            Locked(name + "_", "device", TexelLock(texel), "atomic_thread_fence(mem_flags::mem_device | mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);", name + " = " + MslAtomic64Texel(opcode, operands.texture, operands.coordinate, name + "_lock", wide) + ";");
+            --indent;
+            Line("}");
+            return;
+        }
         if (opcode == IrOpcode::ImageAtomicCmpSwap32 || opcode == IrOpcode::ImageAtomicFCmpSwap32) operands.comparator = Arg(instruction, 3);
         operands.flushDenormals = memory.flushDenormals;
         if (const auto bits = NarrowImageAtomicBits(image); bits != 0u) {
@@ -6496,7 +6510,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void Atomic64(const IrValue& instruction) {
         const auto opcode = instruction.Opcode();
-        if (IsImageAtomic64Opcode(opcode)) throw MslNotYet("64-bit image atomic");
+        if (IsImageAtomic64Opcode(opcode)) return ImageAtomic(instruction);
         if (SharedAccessOf(opcode) == SharedAccess::Atomic) return SharedAtomic64(instruction);
         if (BufferAccessOf(opcode) == BufferAccess::Atomic) return BufferAtomic64(instruction);
         AddressAtomic64(instruction);

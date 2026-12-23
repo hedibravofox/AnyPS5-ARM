@@ -1,3 +1,6 @@
+#include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/FirstSampleCopy.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
@@ -44,7 +47,7 @@ std::span<const std::uint32_t> fragmentCode(VkFormat format, bool averagePacked)
 
 struct DescriptorPool {
     DescriptorPool(const Context& context, VkDescriptorPool pool) : context(context), pool(pool) {}
-    ~DescriptorPool() { context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr); }
+    ~DescriptorPool() { NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr); }
     DescriptorPool(const DescriptorPool&) = delete;
     DescriptorPool& operator=(const DescriptorPool&) = delete;
     Context context;
@@ -66,20 +69,20 @@ FirstSampleCopy::FirstSampleCopy(const Context& context, VkFormat format, VkExte
         imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &imageInfo, nullptr, &image), "vkCreateImage first sample");
+        Check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &imageInfo, nullptr, &image), "vkCreateImage first sample");
         VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, image, &requirements);
+        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, image, &requirements);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         memory = AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory first sample");
-        Check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, image, memory, 0), "vkBindImageMemory first sample");
+        Check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, image, memory, 0), "vkBindImageMemory first sample");
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = format;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView first sample");
+        Check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &view), "vkCreateImageView first sample");
 
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         samplerInfo.magFilter = VK_FILTER_NEAREST;
@@ -88,7 +91,7 @@ FirstSampleCopy::FirstSampleCopy(const Context& context, VkFormat format, VkExte
         samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        Check(context.Function<PFN_vkCreateSampler>("vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler first sample");
+        Check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler first sample");
         VkDescriptorSetLayoutBinding binding{};
         binding.binding = 0;
         binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -98,11 +101,11 @@ FirstSampleCopy::FirstSampleCopy(const Context& context, VkFormat format, VkExte
         VkDescriptorSetLayoutCreateInfo descriptorInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         descriptorInfo.bindingCount = 1;
         descriptorInfo.pBindings = &binding;
-        Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &descriptorInfo, nullptr, &descriptorLayout), "vkCreateDescriptorSetLayout first sample");
+        Check(NativeFunction<PFN_vkCreateDescriptorSetLayout>(context, "vkCreateDescriptorSetLayout")(context.device, &descriptorInfo, nullptr, &descriptorLayout), "vkCreateDescriptorSetLayout first sample");
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         layoutInfo.setLayoutCount = 1;
         layoutInfo.pSetLayouts = &descriptorLayout;
-        Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout first sample");
+        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout first sample");
 
         VkAttachmentDescription attachment{};
         attachment.format = format;
@@ -199,11 +202,11 @@ void FirstSampleCopy::release() noexcept {
     if (vertex) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, vertex, nullptr);
     if (framebuffer) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
     if (renderPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, renderPass, nullptr);
-    if (pipelineLayout) context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
-    if (descriptorLayout) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, descriptorLayout, nullptr);
-    if (sampler) context.Function<PFN_vkDestroySampler>("vkDestroySampler")(context.device, sampler, nullptr);
-    if (view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
-    if (image) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
+    if (pipelineLayout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, pipelineLayout, nullptr);
+    if (descriptorLayout) NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, descriptorLayout, nullptr);
+    if (sampler) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
+    if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
+    if (image) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image, nullptr);
     if (memory) MemoryAccounting::Free(context, memory);
     pipeline = VK_NULL_HANDLE;
     fragment = vertex = VK_NULL_HANDLE;
@@ -237,14 +240,14 @@ std::shared_ptr<void> FirstSampleCopy::record(Recorder* recorder, VkCommandBuffe
     poolInfo.poolSizeCount = 1;
     poolInfo.pPoolSizes = &size;
     VkDescriptorPool created = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &created), "vkCreateDescriptorPool first sample");
+    Check(NativeFunction<PFN_vkCreateDescriptorPool>(context, "vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &created), "vkCreateDescriptorPool first sample");
     const auto pool = std::make_shared<DescriptorPool>(context, created);
     VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     allocation.descriptorPool = pool->pool;
     allocation.descriptorSetCount = 1;
     allocation.pSetLayouts = &descriptorLayout;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocation, &set), "vkAllocateDescriptorSets first sample");
+    Check(NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets")(context.device, &allocation, &set), "vkAllocateDescriptorSets first sample");
     const VkDescriptorImageInfo imageInfo{VK_NULL_HANDLE, source, layout};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet = set;
@@ -252,18 +255,18 @@ std::shared_ptr<void> FirstSampleCopy::record(Recorder* recorder, VkCommandBuffe
     write.descriptorCount = 1;
     write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     write.pImageInfo = &imageInfo;
-    context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1, &write, 0, nullptr);
+    NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets")(context.device, 1, &write, 0, nullptr);
     const auto draw = [&](CommandState& recording) {
         const auto commands = recording.Commands();
         VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         begin.renderPass = renderPass;
         begin.framebuffer = target;
         begin.renderArea = {{0, 0}, extent};
-        context.Resolved(&DeviceFunctions::cmdBeginRenderPass, "vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        RecordBeginRenderPass(context, commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
         recording.BindPipeline(context, pipeline, 0);
-        context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
-        context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3, 1, 0, 0);
-        context.Resolved(&DeviceFunctions::cmdEndRenderPass, "vkCmdEndRenderPass")(commands);
+        RecordBindDescriptorSets(context, commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+        RecordDraw(context, commands, 3, 1, 0, 0);
+        RecordEndRenderPass(context, commands);
     };
     if (recorder != nullptr) {
         recorder->Keep(pool);

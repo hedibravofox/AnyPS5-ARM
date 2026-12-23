@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "AnyPS5Launcher",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("15.0")],
     dependencies: [
         // Google's WebRTC, prebuilt (BSD-3-Clause), for voice in parties: arm64 and x86_64.
         .package(url: "https://github.com/stasel/WebRTC.git", exact: "155.0.0"),

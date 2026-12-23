@@ -1,8 +1,8 @@
 name: macOS engine
 
-# Builds the engine and the patched libraries on a GitHub macOS arm64 runner, configured as
-# engine-nightly.yml's macos job does (Release, x86-64 under Rosetta, BUILD_TESTING=ON), for checking a
-# branch's macOS build without a Mac: gh workflow run macos-engine.yml --ref <branch>.
+# Builds the engine and the patched libraries on a GitHub macOS arm64 runner (Release, native
+# arm64, BUILD_TESTING=ON), for checking a branch's macOS build without a Mac:
+# gh workflow run macos-engine.yml --ref <branch>.
 # keep_going (on by default) builds past failed targets (ninja -k 0), so one run lists every error.
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   engine:
-    name: Engine (macOS arm64, x86-64 under Rosetta, nightly options)
+    name: Engine (macOS arm64, native, every target)
     runs-on: macos-latest
     timeout-minutes: 150
     env:
@@ -32,10 +32,8 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Install Rosetta and Ninja
-        run: |
-          sudo softwareupdate --install-rosetta --agree-to-license
-          brew install ninja
+      - name: Install Ninja
+        run: brew install ninja
       - uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: macos-engine
@@ -50,7 +48,7 @@ jobs:
       - name: Configure
         run: >-
           cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBUILD_TESTING=ON
+          -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_TESTING=ON
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build the engine and the patched libraries
         run: ninja -C build-mac ${{ inputs.keep_going && '-k 0' || '' }} all libs

@@ -8,7 +8,9 @@
 #include <atomic>
 #include <filesystem>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
+#include <string>
 #include <vector>
 
 namespace AgcDriver::Metal {
@@ -28,11 +30,16 @@ struct PipelineArchive {
     std::mutex mutex;
     std::uint64_t unsaved = 0;
     std::chrono::steady_clock::time_point saved = std::chrono::steady_clock::now();
-    std::mutex archiverWatch;
     std::atomic<bool> archiverSettled{false};
     std::filesystem::path archiver;
 };
 
+std::string OperatingSystemBuild();
+std::string FileNameOf(NSString* name);
+std::filesystem::path GpuArchiverDirectory();
+std::set<std::string> GpuArchiverFolders(const std::filesystem::path& directory);
+std::mutex& GpuArchiverWatch();
+std::vector<std::string> NewGpuArchiverFolders(const std::filesystem::path& directory, const std::set<std::string>& before);
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device);
 void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std::filesystem::path& directory);
 bool SavePipelineArchive(PipelineArchive& owner);

@@ -584,6 +584,7 @@ int main(int argc, char** argv) {
             SetEnvironment("ANYPS5_NO_SHADER_CACHE", "0");
             SetEnvironment("ANYPS5_SHADER_CACHE_DIR", cache.string());
             SetEnvironment("APS5_NO_PIPELINE_JOURNAL", "1");
+            SetEnvironment("APS5_NO_LIBRARY_STORE", "1");
             ClearEnvironment("APS5_LAZY_SHADER_PREPARE");
             const int status = std::system(("\"" + std::string(argv[0]) + "\" --eager-reference").c_str());
             Require(status == 0, "lazy resolved ABI: the eager reference process failed");

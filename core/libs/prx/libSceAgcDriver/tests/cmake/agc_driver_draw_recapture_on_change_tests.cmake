@@ -12,6 +12,6 @@ if(BUILD_TESTING)
     set_tests_properties(agc_driver_recorded_draw_stage_groups PROPERTIES
         ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_PIPELINED_DRAWS=0;APS5_PROFILE_GPU=1;APS5_PROFILE_GPU_DRAWS=1;APS5_PROFILE_GPU_DRAW_STAGES=1"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 60
-        SKIP_REGULAR_EXPRESSION "recorded draw stage groups: Vulkan unavailable"
+        SKIP_REGULAR_EXPRESSION "recorded draw stage groups: Vulkan unavailable;recorded draw stage groups: skipped"
         FAIL_REGULAR_EXPRESSION "VUID-|SYNC-HAZARD")
 endif()

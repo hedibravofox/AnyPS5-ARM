@@ -1,3 +1,5 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -76,7 +78,7 @@ Fsr1Upscaler::Fsr1Upscaler(const Graphics::Context& context, VkFormat destinatio
         samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.maxLod = 0.0f;
-        check(context.Function<PFN_vkCreateSampler>("vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler");
+        check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler");
         const std::array<VkDescriptorSetLayoutBinding, 2> bindings{{{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}};
         VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         layoutInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -150,22 +152,22 @@ Fsr1Upscaler::Image Fsr1Upscaler::makeImage(VkExtent2D extent, VkImageUsageFlags
     info.usage = usage;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
+    check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
     try {
         VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
+        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         made.memory = Graphics::AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory FSR 1", &made.memoryType);
         made.bytes = allocation.allocationSize;
-        check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
+        check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = made.image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = workFormat;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &made.view), "vkCreateImageView");
+        check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &made.view), "vkCreateImageView");
     } catch (...) {
         destroy(made);
         throw;
@@ -174,8 +176,8 @@ Fsr1Upscaler::Image Fsr1Upscaler::makeImage(VkExtent2D extent, VkImageUsageFlags
 }
 
 void Fsr1Upscaler::destroy(Image& image) noexcept {
-    if (image.view != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, image.view, nullptr);
-    if (image.image != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image.image, nullptr);
+    if (image.view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, image.view, nullptr);
+    if (image.image != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image.image, nullptr);
     if (image.memory != VK_NULL_HANDLE) Graphics::ReleaseImageMemory(context, image.memory, image.bytes, image.memoryType);
     image = Image{};
 }
@@ -203,7 +205,7 @@ void Fsr1Upscaler::release() noexcept {
     pipelineLayout = VK_NULL_HANDLE;
     if (setLayout != VK_NULL_HANDLE) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
     setLayout = VK_NULL_HANDLE;
-    if (sampler != VK_NULL_HANDLE) context.Function<PFN_vkDestroySampler>("vkDestroySampler")(context.device, sampler, nullptr);
+    if (sampler != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
     sampler = VK_NULL_HANDLE;
 }
 
@@ -241,7 +243,7 @@ void Fsr1Upscaler::transition(VkCommandBuffer commands, VkImage image, VkImageLa
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, fromStage, toStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    PipelineBarrierFunction(context)(commands, fromStage, toStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
 void Fsr1Upscaler::dispatch(VkCommandBuffer commands, Pass pass, const void* constants, std::uint32_t bytes) const {
@@ -254,7 +256,6 @@ void Fsr1Upscaler::dispatch(VkCommandBuffer commands, Pass pass, const void* con
 void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayout layout, std::uint32_t layer, VkImage destination, VkOffset2D at) {
     if (input.image == VK_NULL_HANDLE) throw std::logic_error("FSR 1: Record before Resize");
     if (source == VK_NULL_HANDLE || destination == VK_NULL_HANDLE) throw std::invalid_argument("FSR 1: no source or destination image");
-    const auto blit = context.Function<PFN_vkCmdBlitImage>("vkCmdBlitImage");
     const auto inWidth = static_cast<std::int32_t>(input.extent.width), inHeight = static_cast<std::int32_t>(input.extent.height);
     const auto outWidth = static_cast<std::int32_t>(output.extent.width), outHeight = static_cast<std::int32_t>(output.extent.height);
     transition(commands, input.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -263,7 +264,7 @@ void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayou
     copy.srcOffsets[1] = {inWidth, inHeight, 1};
     copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.dstOffsets[1] = {inWidth, inHeight, 1};
-    blit(commands, source, layout, input.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy, VK_FILTER_NEAREST);
+    BlitImage(context, commands, source, layout, input.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy, VK_FILTER_NEAREST);
     transition(commands, input.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     transition(commands, easu.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     EasuConstants easuConstants{};
@@ -284,7 +285,7 @@ void Fsr1Upscaler::Record(VkCommandBuffer commands, VkImage source, VkImageLayou
     place.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     place.dstOffsets[0] = {at.x, at.y, 0};
     place.dstOffsets[1] = {at.x + outWidth, at.y + outHeight, 1};
-    blit(commands, output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &place, VK_FILTER_NEAREST);
+    BlitImage(context, commands, output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &place, VK_FILTER_NEAREST);
 }
 
 }

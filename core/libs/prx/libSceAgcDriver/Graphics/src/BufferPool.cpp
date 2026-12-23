@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTrace.hpp"
@@ -50,7 +51,7 @@ constexpr VkBufferUsageFlags deviceUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | 
 
 }
 
-BufferPool::BufferPool(const Context& context) : maxSlots(std::max<std::size_t>(1, std::min<std::size_t>(MaxSlots(), context.limits.maxMemoryAllocationCount / 8u))), cacheReclaim(context.cacheReclaim), device(context.device), unmap(context.Resolved(&DeviceFunctions::unmapMemory, "vkUnmapMemory")), destroyBuffer(context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")), freeMemory(context.Resolved(&DeviceFunctions::freeMemory, "vkFreeMemory")), allocateMemory(context.Resolved(&DeviceFunctions::allocateMemory, "vkAllocateMemory")), mapMemory(context.Resolved(&DeviceFunctions::mapMemory, "vkMapMemory")), physical(context.physical), memoryProperties(context.memory), memoryProperties2(context.memoryProperties2) {
+BufferPool::BufferPool(const Context& context) : maxSlots(std::max<std::size_t>(1, std::min<std::size_t>(MaxSlots(), context.limits.maxMemoryAllocationCount / 8u))), cacheReclaim(context.cacheReclaim), device(context.device), unmap(NativeResolved(context, &DeviceFunctions::unmapMemory, "vkUnmapMemory")), destroyBuffer(context.Resolved(&DeviceFunctions::destroyBuffer, "vkDestroyBuffer")), freeMemory(NativeResolved(context, &DeviceFunctions::freeMemory, "vkFreeMemory")), allocateMemory(NativeResolved(context, &DeviceFunctions::allocateMemory, "vkAllocateMemory")), mapMemory(NativeResolved(context, &DeviceFunctions::mapMemory, "vkMapMemory")), physical(context.physical), memoryProperties(context.memory), memoryProperties2(context.memoryProperties2) {
     smallTier.budget = smallBudget;
     largeTier.budget = budget;
     deviceTier.budget = deviceBudget(context);
@@ -76,10 +77,26 @@ VkDeviceMemory BufferPool::AllocateMemory(const VkMemoryAllocateInfo& allocation
     return allocateMemoryWithReuse(allocation, operation, hostType, allocatedType, newImage, {});
 }
 
-VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType, bool newImage, const std::function<bool(std::uint32_t)>& reuse) {
+#ifdef __APPLE__
+Metal::MadeBuffer BufferPool::MakeBuffer(VkDeviceSize memoryBytes, VkDeviceSize bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType) {
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = (std::max(memoryBytes, bufferBytes) + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment;
+    allocation.memoryTypeIndex = memoryType;
+    Metal::MadeBuffer made;
+    allocateMemoryWithReuse(allocation, operation, hostType, allocatedType, false, {}, [&](const VkMemoryAllocateInfo& info, VkDeviceMemory* memory) {
+        const auto result = Metal::MakeBuffer(device, info.allocationSize, bufferBytes, usage, info.memoryTypeIndex, made);
+        if (result == VK_SUCCESS) *memory = made.memory;
+        return result;
+    });
+    return made;
+}
+
+#endif
+VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& allocation, const char* operation, std::optional<std::uint32_t> hostType, std::uint32_t* allocatedType, bool newImage, const std::function<bool(std::uint32_t)>& reuse, const std::function<VkResult(const VkMemoryAllocateInfo&, VkDeviceMemory*)>& make) {
     if (allocatedType != nullptr) *allocatedType = allocation.memoryTypeIndex;
+    const auto attempt = [&](const VkMemoryAllocateInfo& info, VkDeviceMemory* made) { return make ? make(info, made) : allocateMemory(device, &info, nullptr, made); };
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    auto result = allocateMemory(device, &allocation, nullptr, &memory);
+    auto result = attempt(allocation, &memory);
     const auto initialResult = result;
     unsigned attempts = 1;
     VkDeviceSize reclaimed = 0;
@@ -91,7 +108,7 @@ VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& a
         if (reuse && reuse(allocation.memoryTypeIndex)) return VK_NULL_HANDLE;
         if (reclaimed != 0) {
             memory = VK_NULL_HANDLE;
-            result = allocateMemory(device, &allocation, nullptr, &memory);
+            result = attempt(allocation, &memory);
             ++attempts;
         }
     }
@@ -101,7 +118,7 @@ VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& a
         if (released != 0) {
             reclaimed += trim();
             memory = VK_NULL_HANDLE;
-            result = allocateMemory(device, &allocation, nullptr, &memory);
+            result = attempt(allocation, &memory);
             ++attempts;
         }
     }
@@ -110,7 +127,7 @@ VkDeviceMemory BufferPool::allocateMemoryWithReuse(const VkMemoryAllocateInfo& a
         auto host = allocation;
         host.memoryTypeIndex = *hostType;
         memory = VK_NULL_HANDLE;
-        result = allocateMemory(device, &host, nullptr, &memory);
+        result = attempt(host, &memory);
         ++attempts;
         if (result == VK_SUCCESS) {
             if (allocatedType != nullptr) *allocatedType = *hostType;
@@ -827,7 +844,7 @@ ImageAllocation BufferPool::AllocateImage(const Context& context, VkImage image,
     VkMemoryRequirements2 requirements{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated};
     VkImageMemoryRequirementsInfo2 imageRequirements{VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2};
     imageRequirements.image = image;
-    context.Function<PFN_vkGetImageMemoryRequirements2>("vkGetImageMemoryRequirements2")(device, &imageRequirements, &requirements);
+    NativeFunction<PFN_vkGetImageMemoryRequirements2>(context, "vkGetImageMemoryRequirements2")(device, &imageRequirements, &requirements);
     const auto& needed = requirements.memoryRequirements;
     Require(needed.size != 0 && std::has_single_bit(needed.alignment), "invalid image memory requirements");
     auto pool = GetBufferPool(context);

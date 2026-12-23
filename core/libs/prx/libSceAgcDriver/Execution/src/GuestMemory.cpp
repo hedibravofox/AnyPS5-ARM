@@ -3147,8 +3147,15 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     tracker.initialize();
     if (!tracker.watched || bytes > std::numeric_limits<std::uint64_t>::max() - address || !tracker.covers(address, bytes)) return stampStored(tracker, store({}));
     constexpr std::uint64_t page = 4096;
-    const auto first = address & ~(page - 1);
-    const auto stop = (address + bytes + page - 1) & ~(page - 1);
+    auto first = address & ~(page - 1);
+    auto stop = (address + bytes + page - 1) & ~(page - 1);
+    auto hostFirst = first;
+    auto hostBytes = static_cast<std::size_t>(stop - first);
+    widenToHostPages(hostFirst, hostBytes);
+    if (tracker.covers(hostFirst, hostBytes)) {
+        first = hostFirst;
+        stop = hostFirst + hostBytes;
+    }
     const bool compare = ownStoreCompare.load(std::memory_order_acquire);
     std::vector<std::byte> image;
     std::optional<WindowCopy> window;

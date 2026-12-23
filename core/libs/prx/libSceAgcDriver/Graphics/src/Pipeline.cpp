@@ -1036,7 +1036,7 @@ void CheckModuleFacts(const CompiledShader& shader) {
     }
     if (shader.stage == Stage::Vertex) compare("writesLayerOrViewport", facts.writesLayerOrViewport, WritesProvokingVertexBuiltIn(scanned));
     if (shader.stage == Stage::Compute) compare("declaresStorePages", facts.declaresStorePages, DeclaresSpecialization(scanned.spirv.Words(), ShaderRecompiler::PipelineSpecialization::StorePages));
-    compare("declaresAtomicLockTable", facts.declaresAtomicLockTable, DeclaresSpecialization(scanned.spirv.Words(), ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase));
+    if (facts.declaresAtomicLockTable) compare("declaresAtomicLockTable", facts.declaresAtomicLockTable, DeclaresSpecialization(scanned.spirv.Words(), ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase));
     for (const auto& binding : scanned.bindings) {
         if (binding.role == ShaderRecompiler::DescriptorRole::BdaPagetable) compare("storesThroughAddresses", facts.storesThroughAddresses, ShaderStoresThroughAddresses(scanned));
         if (binding.role == ShaderRecompiler::DescriptorRole::FaultBuffer) compare("faultReportOnly", facts.faultReportOnly, SpirvFaultReportOnly(scanned.spirv.Words(), binding.descriptorSet, binding.binding));

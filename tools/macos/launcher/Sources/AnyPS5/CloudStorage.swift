@@ -71,7 +71,7 @@ extension AppModel {
         })
         return TogetherCloudSave(client: together, game: folder, titleID: game.titleID, backups: SaveBackup.folder(for: game),
                                  workspace: TogetherCloudSave.workspace(for: user.id), device: Host.current().localizedName ?? "Mac",
-                                 launcherVersion: AppModel.runningVersion, questions: questions)
+                                 launcherVersion: AppModel.runningVersion, questions: questions, kind: copyKind(of: game) ?? .rosetta)
     }
 
     /// The player's choice when both this Mac and the cloud changed.
@@ -262,7 +262,7 @@ extension AppModel {
             do {
                 let made = try await together.restoreSaveVersion(version.id)
                 cloud.expanded = nil
-                if let game, slot.slot == TogetherCloudSave.slot, let sync = cloudSave(for: game) {
+                if let game, slot.slot == TogetherCloudSave.slot(of: copyKind(of: game) ?? .rosetta), let sync = cloudSave(for: game) {
                     _ = try await sync.takeCloud()
                     show(TCloud.format(.storageRestoredHere, version.version), symbol: "arrow.counterclockwise.icloud")
                 } else {
@@ -307,8 +307,8 @@ extension AppModel {
     /// This Mac forgets what it had of a slot that is gone: its saves go up afresh next time.
     private func forgetCloudSave(_ slot: TogetherSaveSlot) {
         guard let user = togetherUser else { return }
-        let workspace = TogetherCloudSave.workspace(for: user.id)
-        try? FileManager.default.removeItem(at: workspace.appendingPathComponent("\(slot.titleId).json"))
+        guard let record = TogetherCloudSave.record(in: TogetherCloudSave.workspace(for: user.id), titleID: slot.titleId, slot: slot.slot) else { return }
+        try? FileManager.default.removeItem(at: record)
     }
 
     func deleteCloudMedia(_ media: TogetherMedia) {

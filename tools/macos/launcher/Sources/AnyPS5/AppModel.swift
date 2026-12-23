@@ -2818,7 +2818,7 @@ final class AppModel: ObservableObject {
     func saveSync(for game: Game) -> SaveSync? {
         guard preferences.saveSync == true, copyKind(of: game) != .native, let root = syncRoot, let folder = gameFolder(game) else { return nil }
         let profile = saveSyncProfile
-        return SaveSync(game: folder, cloud: SaveSync.folder(in: root, titleID: game.titleID, profile: profile), backups: SaveBackup.folder(for: game),
+        return SaveSync(game: folder, cloud: SaveSync.folder(in: root, titleID: game.titleID, profile: profile, kind: copyKind(of: game) ?? .rosetta), backups: SaveBackup.folder(for: game),
                         mac: Host.current().localizedName ?? "Mac", profile: profile)
     }
 

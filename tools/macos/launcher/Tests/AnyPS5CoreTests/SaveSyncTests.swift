@@ -37,6 +37,23 @@ final class SaveSyncTests: XCTestCase {
         XCTAssertEqual(try sync("A", at: 10), .unchanged, "nothing changed since")
     }
 
+    func testTheOlderAndTheNativeVersionUseTheirOwnFolders() throws {
+        let sync = root.appendingPathComponent("Shared")
+        func engine(_ kind: CopyKind) -> SaveSync {
+            SaveSync(game: game("A-\(kind.rawValue)"), cloud: SaveSync.folder(in: sync, titleID: "PPSA15065", kind: kind), backups: backups("A"), mac: "A")
+        }
+        try save("older", on: "A-rosetta")
+        XCTAssertEqual(try engine(.rosetta).sync(date: Date(timeIntervalSince1970: 1_700_000_000)), .uploaded)
+        let before = try Data(contentsOf: engine(.rosetta).zip)
+        try save("native", on: "A-native")
+        XCTAssertEqual(try engine(.native).sync(date: Date(timeIntervalSince1970: 1_700_000_100)), .uploaded)
+        XCTAssertEqual(try Data(contentsOf: engine(.rosetta).zip), before)
+        XCTAssertEqual(try engine(.rosetta).sync(date: Date(timeIntervalSince1970: 1_700_000_200)), .unchanged)
+        XCTAssertEqual(read(on: "A-rosetta"), "older")
+        XCTAssertEqual(read(on: "A-native"), "native")
+        XCTAssertEqual(SaveSync.folder(in: sync, titleID: "PPSA15065", profile: "second", kind: .native).path, sync.path + "/AnyPS5/Profiles/second/Saves/PPSA15065-native")
+    }
+
     func testAnotherMacTakesThemAndPlaysOn() throws {
         try save("level 1", on: "A")
         _ = try sync("A", at: 0)

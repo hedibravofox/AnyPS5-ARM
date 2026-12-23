@@ -14,11 +14,13 @@ import time
 
 import frame_replay_report as evidence
 from frame_capture_minimize import Minimizer
-import vulkan_validation_gate as processes
 
 
 ARMS = ("baseline", "candidate")
 FORCED = {"ANYPS5_REQUIRE_METAL": "1", "ANYPS5_HOST_REPORT": "1"}
+VULKAN_LAYER = "VK_LAYER_KHRONOS_validation"
+MISSING_LAYER = "was not found but was requested by env var VK_INSTANCE_LAYERS"
+INSERTED_LAYER = f'Insert instance layer "{VULKAN_LAYER}"'
 LIMITS = {"trials": (1, 20, 3), "warmups": (0, 5, 1), "timeout": (0.1, 3600, 120),
           "log_mib": (1, evidence.MAX_LOG_BYTES // (1024 * 1024), 16)}
 NOTES = [
@@ -59,7 +61,7 @@ def _environment(value, shared=False):
 
 def _requires_validation(environment):
     layers = re.split(r"[:;]", environment.get("VK_INSTANCE_LAYERS", ""))
-    return processes.FORCED["VK_INSTANCE_LAYERS"] in layers
+    return VULKAN_LAYER in layers
 
 
 def validate_replay_recipe(value, directory):
@@ -245,9 +247,9 @@ def _assess_replay(directory, commit, requires_validation):
     assessment = evidence.parse_replay_result(stdout, stderr, commit)
     if requires_validation:
         logs = (stdout, stderr)
-        if any(processes.MISSING_LAYER in log for log in logs):
+        if any(MISSING_LAYER in log for log in logs):
             assessment["issues"].append("Vulkan loader reported a requested layer missing")
-        if not any(processes.INSERTED_LAYER in log for log in logs):
+        if not any(INSERTED_LAYER in log for log in logs):
             assessment["issues"].append("Khronos validation layer insertion was not recorded")
     return assessment
 

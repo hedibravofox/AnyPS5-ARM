@@ -18,7 +18,7 @@ NEED_A_BUILD = {
 SLOW = {"tools/tests/" + name + ".py" for name in (
     "test_check_compile", "test_check_compile_modes", "test_check_conventions_comments", "test_configure_seed", "test_performance_bisect",
     "test_pr_overlap", "test_pr_overlap_branch_scan", "test_rebase_verify", "test_select_tests", "test_shader_cache_runtime_sources",
-    "test_test_registration", "test_trace_digest", "test_unwrap_self", "test_vulkan_validation_gate")}
+    "test_test_registration", "test_trace_digest", "test_unwrap_self", "test_metal_validation_gate")}
 CHECKS = (("tools/check_test_registration.py", "--scripts"), ("tools/guest_pointer_audit.py", "libSceVideoOut", "--require-zero"))
 
 

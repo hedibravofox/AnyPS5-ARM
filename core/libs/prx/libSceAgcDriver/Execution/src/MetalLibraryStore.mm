@@ -3,6 +3,7 @@
 
 #include "ShaderCacheDirectory.hpp"
 
+#include <optional>
 #include <unistd.h>
 
 #include <algorithm>
@@ -82,12 +83,11 @@ void HarvestOne(LibraryStore& store, id<MTLDevice> device, const std::vector<Har
         store.dropped += harvests.size();
         return;
     }
-    const auto archiver = GpuArchiverDirectory();
     static std::atomic<unsigned> serial{0};
     const auto temporary = store.directory / (".harvest-" + std::to_string(getpid()) + "-" + std::to_string(serial.fetch_add(1)));
     std::vector<std::uint8_t> archive;
-    std::unique_lock watch(GpuArchiverWatch());
-    const auto before = GpuArchiverFolders(archiver);
+    std::vector<std::filesystem::path> created;
+    std::optional<GpuArchiverClaim> claim(std::in_place);
     @autoreleasepool {
         NSError* error = nil;
         id<MTLBinaryArchive> made = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&error];
@@ -107,12 +107,9 @@ void HarvestOne(LibraryStore& store, id<MTLDevice> device, const std::vector<Har
         }
         std::filesystem::remove(temporary, failed);
     }
-    const auto created = NewGpuArchiverFolders(archiver, before);
-    if (created.size() == 1u && !archive.empty()) {
-        std::error_code failed;
-        std::filesystem::remove_all(archiver / created.front(), failed);
-    }
-    watch.unlock();
+    created = claim->Take();
+    claim.reset();
+    ReleaseGpuArchiverFolders(created);
     const auto slice = ArchiveLibrarySlice(archive);
     id<MTLLibrary> library = nil;
     if (!slice.empty()) {

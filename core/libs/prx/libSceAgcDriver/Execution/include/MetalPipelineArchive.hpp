@@ -31,15 +31,28 @@ struct PipelineArchive {
     std::uint64_t unsaved = 0;
     std::chrono::steady_clock::time_point saved = std::chrono::steady_clock::now();
     std::atomic<bool> archiverSettled{false};
-    std::filesystem::path archiver;
+    std::vector<std::filesystem::path> archivers;
+};
+
+class GpuArchiverClaim {
+public:
+    GpuArchiverClaim();
+    GpuArchiverClaim(const GpuArchiverClaim&) = delete;
+    GpuArchiverClaim& operator=(const GpuArchiverClaim&) = delete;
+    ~GpuArchiverClaim();
+    std::vector<std::filesystem::path> Take();
+
+private:
+    std::unique_lock<std::mutex> watch;
+    std::filesystem::path directory;
+    std::set<std::string> before;
+    int descriptor = -1;
 };
 
 std::string OperatingSystemBuild();
 std::string FileNameOf(NSString* name);
 std::filesystem::path GpuArchiverDirectory();
-std::set<std::string> GpuArchiverFolders(const std::filesystem::path& directory);
-std::mutex& GpuArchiverWatch();
-std::vector<std::string> NewGpuArchiverFolders(const std::filesystem::path& directory, const std::set<std::string>& before);
+void ReleaseGpuArchiverFolders(const std::vector<std::filesystem::path>& folders);
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device);
 void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std::filesystem::path& directory);
 bool SavePipelineArchive(PipelineArchive& owner);

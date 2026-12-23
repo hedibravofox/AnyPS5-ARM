@@ -33,6 +33,7 @@ struct Statistics {
     std::map<std::string, std::size_t> mnemonics;
     std::vector<std::pair<std::size_t, std::uint64_t>> largest;
     std::map<std::uint64_t, std::set<std::string>> unsupportedByFunction;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> unmatchedTables;
 };
 
 class Lifter {

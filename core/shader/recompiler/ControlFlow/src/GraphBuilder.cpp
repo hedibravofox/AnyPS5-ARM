@@ -90,6 +90,10 @@ bool isImmediate(const RdnaOperand& operand, std::uint32_t& value) {
     return false;
 }
 
+bool movesConstant(const RdnaInstruction& instruction, std::uint32_t& value) {
+    return (instruction.op == RdnaOpcode::SMovB32 || instruction.op == RdnaOpcode::SMovkI32) && isImmediate(instruction.source0, value);
+}
+
 constexpr std::uint32_t NoScalarRegister = UINT32_MAX;
 
 std::uint32_t scalarIndex(const RdnaOperand& operand) {
@@ -1773,8 +1777,7 @@ std::vector<TableCall> FindTableCalls(const RdnaProgram& program, const SwappcIn
                 !sameBlock(std::min(lowWriter, highWriter), descriptorLoad)) continue;
             const auto& lowMove = program.instructions[lowWriter];
             const auto& highMove = program.instructions[highWriter];
-            if (lowMove.op != RdnaOpcode::SMovB32 || highMove.op != RdnaOpcode::SMovB32 || !isScalar(lowMove.destination, pointer) || !isScalar(highMove.destination, pointer + 1u) ||
-                !isImmediate(lowMove.source0, low) || !isImmediate(highMove.source0, high)) continue;
+            if (!isScalar(lowMove.destination, pointer) || !isScalar(highMove.destination, pointer + 1u) || !movesConstant(lowMove, low) || !movesConstant(highMove, high)) continue;
             constantPointer = static_cast<std::uint64_t>(high) << 32u | low;
             constantPointerLowProgramCounter = lowMove.programCounter;
             constantPointerHighProgramCounter = highMove.programCounter;
@@ -1798,18 +1801,17 @@ std::optional<std::vector<std::uint32_t>> RetargetTableCallPointer(std::span<con
     std::vector<std::uint32_t> patched(code.begin(), code.end());
     const auto rewrite = [&](std::uint32_t programCounter, std::uint32_t value) {
         const auto* instruction = FindInstructionAtProgramCounter(program, programCounter);
-        if (instruction == nullptr || instruction->op != RdnaOpcode::SMovB32) return false;
+        std::uint32_t replaced = 0;
+        if (instruction == nullptr || !movesConstant(*instruction, replaced)) return false;
         const auto word = programCounter / 4u;
+        if (word + instruction->wordCount > patched.size()) return false;
         if (instruction->source0.kind == RdnaOperandKind::LiteralConstant) {
-            if (word + 1u >= patched.size()) return false;
             patched[word + 1u] = value;
             return true;
         }
-        if (instruction->source0.kind == RdnaOperandKind::IntegerInlineConstant && value <= 64u) {
-            patched[word] = (patched[word] & ~0xffu) | (128u + value);
-            return true;
-        }
-        return false;
+        if (static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(value))) != value) return false;
+        patched[word] = 0xb0000000u | (patched[word] & 0x007f0000u) | (value & 0xffffu);
+        return true;
     };
     if (!rewrite(call.constantPointerLowProgramCounter, static_cast<std::uint32_t>(address))) return std::nullopt;
     if (!rewrite(call.constantPointerHighProgramCounter, static_cast<std::uint32_t>(address >> 32u))) return std::nullopt;

@@ -525,7 +525,7 @@ void CheckOwnStoreImages() {
         word.fetch_add(1);
         std::thread([&] { word.fetch_sub(1); }).join();
     });
-    expect(page(10), "a store another thread made that undid a driver store which gives no bytes was not listed");
+    expect(writePage(10), "a store another thread made that undid a driver store which gives no bytes was not listed");
     expect({}, "a page listed after a driver store was listed again");
     SetOwnStoreCompare(false);
     Require(failures.empty(), failures);

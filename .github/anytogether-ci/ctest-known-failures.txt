@@ -28,6 +28,8 @@ macos   guest_libcxx_exception_pointer  New upstream test (f56e21848f): host cod
 metal   agc_submit_progress(_no_timeline)?  Fails on the developers' Macs too.
 vm      nkwebkit_wtfparkinglot          New upstream check (2ae79d8437): 20 ParkingLot parks of 2 ms must end within 200 ms. On the runner's macOS VM any 2 ms timed wait takes 5 to 20 ms: in diagnostic run 47694949496 the 20 parks took 278 ms, 20 plain std::condition_variable::wait_for(2 ms) 313 ms and std::condition_variable_any 248 ms, so no timed wait can meet the bound there.
 macos   guest_memory                    Known macOS failure: mprotect of guest memory is refused (deterministic since the eighth merge).
+macos   agc_driver_frame_replay_multisample_depth(_faults)?  Its 4-sample depth draw covers no texels on macOS before any capture starts.
+macos   agc_driver_frame_replay_cold_pipelines  Checks the Vulkan pipeline cache file, which the Metal subset does not write.
 vm      guest_memory_lifetime           Its exit probe times out under Rosetta on the runner.
 vm      guest_ssl_transport_(kernel|net)  On the runner a server certificate passes the initial verify without a loaded CA (its trust store differs); needs a look.
 vm      guest_avplayer                  Its EOF stop latency median must stay under 10 ms; on the macOS runner it is 12-14 ms, even on retries.
@@ -73,28 +75,14 @@ arm64   unwind_(cursor(_[gs]et_(float_)?register)?|callback_abi_(backtrace|force
 
 # Native arm64 build: AGC tests that pass in the x86-64 build under Rosetta on the same Mac. Causes not known yet
 # (docs/dev/debt/libSceAgcDriver.md); remove a line once its test passes.
-arm64   agc_driver_compute_fs_table_calls                    Bus error natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_cache                         Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_pipelined_flush_read_order                Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_snapshot_page_digest                      Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_unregistered_label_on_gpu                 Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_display_buffer_dcc                               Fails natively (full run of 2026-12-22); cause not known yet.
+arm64   agc_driver_draw_pipeline_trace_disabled              Passes its check, then sometimes aborts at exit with "mutex lock failed" (2 of 5 repeated runs on 2026-12-23).
 arm64   agc_driver_msaa_dcc_clear_2                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_msaa_dcc_clear_4                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_msaa_dcc_clear_8                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
-arm64   agc_driver_image_table_packed_guards                 Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_packed_isolated               Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_packed_rejected               Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_native_depth_publication                  A driver store dirties its whole 16 KB host page; see "Driver stores on 16 KB host pages" in libSceAgcDriver.md.
-arm64   agc_driver_pipelined_flush_read_order_draw_pipeline  Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_pipelined_flush_read_order_plan_verify    Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_host_import_lifetime                      Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_cpu_label_wake                            Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_draw_pipeline_trace_disabled              Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_linked_code_dependencies_recover_watched         Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_linked_code_dependencies_recover_stamp           Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_shader_table_snapshot_reuse                      Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_shader_table_snapshot_reuse_unmasked             Fails natively (full run of 2026-12-22); cause not known yet.
 
 # GitHub's hosted runners.
 vm      guest_filesystem                Aborts on GitHub's macOS 15 runner; passes on the self-hosted Mac.
+
+# On-screen window tests (ANYPS5_VIDEO_OUT_TEST_DRIVER=cocoa), run only by the self-hosted Mac's daily and manual runs.
+metal   video_out_host_fullscreen_window  Under Cocoa, entering fullscreen fails with no SDL error text (native run of 2026-12-23), or the borderless window does not cover its display (x86-64 run of 2026-12-22).

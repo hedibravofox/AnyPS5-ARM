@@ -9,6 +9,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -34,7 +35,10 @@ constexpr std::uint32_t Unwritten = 0xdeadbeefu;
 constexpr std::array StoreData{0x9e3779b1u, 0x7f4a7c15u, 0xfe94f82au, 0x7ddf743fu};
 alignas(256) std::array<std::array<std::uint8_t, Bytes>, 2> Texels{};
 alignas(256) std::array<std::uint32_t, Threads * 4> Input{};
-alignas(4096) std::array<std::uint32_t, 16384> Output{};
+using OutputWords = std::array<std::uint32_t, 16384>;
+constexpr std::uintptr_t OutputAlignment = 16384;
+alignas(256) std::array<std::byte, sizeof(OutputWords) + OutputAlignment> OutputSpace{};
+OutputWords& Output = *reinterpret_cast<OutputWords*>(OutputSpace.data() + ((OutputAlignment - reinterpret_cast<std::uintptr_t>(OutputSpace.data()) % OutputAlignment) % OutputAlignment));
 alignas(256) std::array<std::uint32_t, 8 * 4> Table{};
 alignas(256) std::array<std::uint32_t, 4> Keys{0u, 1u, 2u, 3u};
 alignas(256) std::array<std::uint32_t, 32> Srt{};

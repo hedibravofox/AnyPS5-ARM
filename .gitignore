@@ -50,10 +50,6 @@ Testing/
 tests/sdf/
 .cache/
 
-sqlce_wasm.js
-sqlce_wasm.wasm
-emsdk/
-build-wasm/
 
 .idea/
 .vscode/
@@ -101,7 +97,6 @@ downloads/
 *.png
 
 *.json
-!demo/web/i18n/*.json
 !tools/macos/patches/*.json
 !tools/macos/launcher/l10n/*.json
 !mobile/assets/l10n/*.json
@@ -133,7 +128,6 @@ id_rsa*
 id_ed25519*
 
 !docs/screenshots/*.jpg
-tools/macos/converter/.build/
 tools/macos/launcher/.build/
 
 # The Hub index is shared on purpose.

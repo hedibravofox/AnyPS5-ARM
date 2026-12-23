@@ -16,6 +16,7 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/DepthConvert_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthConvert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImageWords_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileWords_spv.h"
@@ -511,7 +512,7 @@ void TextureDetiler::DispatchDepthConvert(VkCommandBuffer commands, VkBuffer sou
     const std::uint32_t destinationWordsPerRow = destinationRowPitchBytes / 4u;
     const std::uint32_t mode = (toDepth ? 0u : 2u) + (depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? 1u : 0u);
     if (depthConvertPipeline == VK_NULL_HANDLE) {
-        if (depthConvertModule == VK_NULL_HANDLE) depthConvertModule = CreateShaderModule(context, DEPTH_CONVERT_SPV, sizeof(DEPTH_CONVERT_SPV), "vkCreateShaderModule depth convert");
+        if (depthConvertModule == VK_NULL_HANDLE) depthConvertModule = CreateInternalShader(context, DEPTH_CONVERT_MSL, {8, 8, 1}, DEPTH_CONVERT_SPV, "vkCreateShaderModule depth convert");
         VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         stage.module = depthConvertModule;

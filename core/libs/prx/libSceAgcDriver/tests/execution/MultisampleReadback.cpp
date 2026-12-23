@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -548,45 +549,49 @@ int main(int argc, char** argv) {
         }
         auto limited = context;
         limited.limits.maxComputeWorkGroupCount[0] = 1u;
-        TextureDetiler reader(limited);
+        TextureDetiler retiler(limited);
         if (mode == "retile" || mode == "depth_retile") {
             if (!SurfaceSupported(context, format, 4u, 129u, 67u, 17u)) return VulkanTestSkipped;
             Surface surface(context, format, bytes, 4u, 129u, 67u, 17u);
             surface.Render();
-            CheckRetile(reader, surface);
+            CheckRetile(retiler, surface);
             Require(checkedPipelineCacheUses != 0u, "retile fixture did not check pipeline cache use");
             std::printf("multisample retile guarded pipeline creation checks=%u passed\n", checkedPipelineCacheUses);
             return 0;
         }
-        std::uint32_t checked = 0u;
-        for (const auto samples : {2u, 4u, 8u}) {
-            if (!SurfaceSupported(context, format, samples)) continue;
-            Surface surface(context, format, bytes, samples);
-            surface.Render();
-            const auto elements = surface.width * surface.height * surface.layers * samples;
-            CheckReadback(reader, surface, 1u, 1u, 1u, 64u * std::max(4u, bytes));
-            CheckReadback(reader, surface, 0u, elements, samples == 4u ? 65u : 1u);
-            CheckReadback(reader, surface, 1u, elements - 3u, 1u);
-            CheckReadback(reader, surface, 0u, elements, 1u);
-            if (samples == 4u && bytes == 4u) CheckRefusals(reader, surface);
-            std::printf("multisample readback %s: samples=%u elements=%u layers=%u full/partial/sentinels/reuse/2d=passed storage-usage=0\n", mode.c_str(), samples, elements, surface.layers);
-            ++checked;
-        }
-        if (checked == 0u) return VulkanTestSkipped;
-        if (mode == "depth" && SurfaceSupported(context, format, 4u, 128u, 64u, 1u)) {
-            Surface surface(context, format, bytes, 4u, 128u, 64u, 1u);
-            surface.Render();
-            CheckReadback(reader, surface, 0u, 128u * 64u * 4u, 1u);
-            std::puts("multisample readback D32 128x64 4x: 32768 distinct D32 sample values passed");
-        }
-        if (mode == "uint32" && SurfaceSupported(context, VK_FORMAT_D32_SFLOAT, 4u) && SurfaceSupported(context, VK_FORMAT_R32_UINT, 4u)) {
-            Surface depth(context, VK_FORMAT_D32_SFLOAT, 4u, 4u);
-            depth.Render();
-            CheckReadback(reader, depth, 0u, depth.width * depth.height * depth.layers * depth.samples, 1u);
-            Surface color(context, VK_FORMAT_R32_UINT, 4u, 4u);
-            color.Render();
-            CheckReadback(reader, color, 0u, color.width * color.height * color.layers * color.samples, 1u);
-            std::puts("multisample readback uint/depth pipeline transitions passed");
+        for (const char* language : {"msl", "spirv"}) {
+            Require(setenv("APS5_INTERNAL_SHADERS", language, 1) == 0, "setenv failed");
+            TextureDetiler reader(limited);
+            std::uint32_t checked = 0u;
+            for (const auto samples : {2u, 4u, 8u}) {
+                if (!SurfaceSupported(context, format, samples)) continue;
+                Surface surface(context, format, bytes, samples);
+                surface.Render();
+                const auto elements = surface.width * surface.height * surface.layers * samples;
+                CheckReadback(reader, surface, 1u, 1u, 1u, 64u * std::max(4u, bytes));
+                CheckReadback(reader, surface, 0u, elements, samples == 4u ? 65u : 1u);
+                CheckReadback(reader, surface, 1u, elements - 3u, 1u);
+                CheckReadback(reader, surface, 0u, elements, 1u);
+                if (samples == 4u && bytes == 4u) CheckRefusals(reader, surface);
+                std::printf("multisample readback %s: samples=%u elements=%u layers=%u full/partial/sentinels/reuse/2d=passed storage-usage=0\n", mode.c_str(), samples, elements, surface.layers);
+                ++checked;
+            }
+            if (checked == 0u) return VulkanTestSkipped;
+            if (mode == "depth" && SurfaceSupported(context, format, 4u, 128u, 64u, 1u)) {
+                Surface surface(context, format, bytes, 4u, 128u, 64u, 1u);
+                surface.Render();
+                CheckReadback(reader, surface, 0u, 128u * 64u * 4u, 1u);
+                std::puts("multisample readback D32 128x64 4x: 32768 distinct D32 sample values passed");
+            }
+            if (mode == "uint32" && SurfaceSupported(context, VK_FORMAT_D32_SFLOAT, 4u) && SurfaceSupported(context, VK_FORMAT_R32_UINT, 4u)) {
+                Surface depth(context, VK_FORMAT_D32_SFLOAT, 4u, 4u);
+                depth.Render();
+                CheckReadback(reader, depth, 0u, depth.width * depth.height * depth.layers * depth.samples, 1u);
+                Surface color(context, VK_FORMAT_R32_UINT, 4u, 4u);
+                color.Render();
+                CheckReadback(reader, color, 0u, color.width * color.height * color.layers * color.samples, 1u);
+                std::puts("multisample readback uint/depth pipeline transitions passed");
+            }
         }
         Require(checkedPipelineCacheUses != 0u, "readback fixture did not check pipeline cache use");
         std::printf("multisample reader guarded pipeline creation checks=%u passed\n", checkedPipelineCacheUses);

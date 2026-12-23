@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
@@ -86,7 +87,7 @@ public:
     }
 
     ~ResidentMemory() {
-        const auto freeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
+        const auto freeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
         for (auto& slab : slabs) MemoryAccounting::Free(freeMemory, context.device, slab->memory);
         MemoryAccounting::Free(freeMemory, context.device, zero);
     }

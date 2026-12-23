@@ -10581,8 +10581,14 @@ public:
         context.bufferPool.reset();
         active = this;
         context.deviceProc = resolve;
+#ifdef __APPLE__
+        MockCommandProc().store(resolve);
+#endif
     }
     ~StorageUploadProbe() {
+#ifdef __APPLE__
+        MockCommandProc().store(nullptr);
+#endif
         context.bufferPool.reset();
         for (const auto view : destroyedViews) function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
         if (imageDestroyed) function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
@@ -15651,6 +15657,9 @@ struct SampledViewProbe {
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t views = 0;
     bool checking = false;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline SampledViewProbe* active = nullptr;
     explicit SampledViewProbe(Context& context) : context(context), resolver(context.deviceProc) {
         Require(active == nullptr, "sampled view probe is already active");

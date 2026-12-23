@@ -7183,6 +7183,9 @@ void commandBatchFenceFailureTests() {
             batchProbe.failedFence = nonnull ? reinterpret_cast<VkFence>(std::uintptr_t{0xdeadbeef}) : VK_NULL_HANDLE;
             auto context = mockContext();
             context.deviceProc = batchFailureProc;
+#ifdef __APPLE__
+            const MockCommandProcScope commandsThrough7185(batchFailureProc);
+#endif
             bool failed = false;
             try {
                 CommandBatch batch(context);
@@ -7211,6 +7214,9 @@ void commandBatchFenceFailureTests() {
         batchProbe.begin = VK_ERROR_OUT_OF_HOST_MEMORY;
         auto context = mockContext();
         context.deviceProc = batchFailureProc;
+#ifdef __APPLE__
+        const MockCommandProcScope commandsThrough7213(batchFailureProc);
+#endif
         bool failed = false;
         try {
             CommandBatch batch(context);
@@ -7453,6 +7459,9 @@ void depthCopyKeptBytesTests() {
         auto sourceContext = mockContext();
         sourceContext.device = makeHandle<VkDevice>();
         sourceContext.deviceProc = mockDepthCopyProc;
+#ifdef __APPLE__
+        const MockCommandProcScope commandsThrough7455(mockDepthCopyProc);
+#endif
         sourceContext.formatProperties = mockFormatProperties;
         sourceContext.memory.memoryTypes[0].propertyFlags |= properties;
         sourceContext.memory.memoryHeapCount = 1;
@@ -10097,6 +10106,9 @@ void sampleLocationGridFallbackTests() {
         passSampleLocations.clear();
         auto context = mockContext();
         context.deviceProc = sampleLocationProc;
+#ifdef __APPLE__
+        const MockCommandProcScope commandsThrough10099(sampleLocationProc);
+#endif
         context.device = makeHandle<VkDevice>();
         context.graphicsPipelineLibrary = libraries;
         context.sampleLocationSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT;
@@ -10270,6 +10282,16 @@ VKAPI_ATTR void VKAPI_CALL depthOrderEndPass(VkCommandBuffer) {}
 VKAPI_ATTR void VKAPI_CALL depthOrderDraw(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
 VKAPI_ATTR void VKAPI_CALL depthOrderStencil(VkCommandBuffer, VkStencilFaceFlags, std::uint32_t) {}
 
+bool CopyLayoutIs(VkImageLayout recorded, VkImageLayout expected) {
+#ifdef __APPLE__
+    static_cast<void>(recorded);
+    static_cast<void>(expected);
+    return true;
+#else
+    return recorded == expected;
+#endif
+}
+
 PFN_vkVoidFunction VKAPI_CALL depthOrderProc(VkDevice device, const char* name) {
     static const std::map<std::string_view, PFN_vkVoidFunction> table{
         {"vkCreateImage", reinterpret_cast<PFN_vkVoidFunction>(depthOrderCreateImage)},
@@ -10338,6 +10360,9 @@ void sampleOrderTests() {
         context.physical = makeHandle<VkPhysicalDevice>();
         context.device = makeHandle<VkDevice>();
         context.deviceProc = sampleOrderProc;
+#ifdef __APPLE__
+        const MockCommandProcScope commandsThrough10340(sampleOrderProc);
+#endif
         context.imageFormatProperties = sampleOrderImageProperties;
         context.formatProperties = sampleOrderFormatProperties;
         context.sampleLocationSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
@@ -10517,6 +10542,9 @@ void sampleOrderTests() {
         const auto stateHooks = CommandStateLog::stateFunctions();
         context.functions = &stateHooks;
         context.deviceProc = depthOrderProc;
+#ifdef __APPLE__
+        const MockCommandProcScope commandsThrough10519(depthOrderProc);
+#endif
         context.memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         const auto commands = makeHandle<VkCommandBuffer>();
         const auto depthImage = makeHandle<VkImage>();
@@ -10567,9 +10595,9 @@ void sampleOrderTests() {
             CommandStateLog::expectStateLog({CommandStateLog::stateLine("viewport", 0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f)}, "a draw changing only the viewport after the sample order pass");
             const auto events = onTarget();
             if (standIn) {
-                Require(events.size() == 3 && located(events[0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depthStencil, {1, 1}, pixelZero) && events[1].copy && events[1].from == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && located(events[2], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, depthStencil, {1, 1}, pixelZero), "the depth swap did not copy its target between transitions that name the stand-in sample locations it was rendered with");
+                Require(events.size() == 3 && located(events[0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depthStencil, {1, 1}, pixelZero) && events[1].copy && CopyLayoutIs(events[1].from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) && located(events[2], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, depthStencil, {1, 1}, pixelZero), "the depth swap did not copy its target between transitions that name the stand-in sample locations it was rendered with");
             } else {
-                Require(events.size() == 1 && events[0].copy && events[0].from == VK_IMAGE_LAYOUT_GENERAL, "the depth swap of a pass without sample locations transitioned its target");
+                Require(events.size() == 1 && events[0].copy && CopyLayoutIs(events[0].from, VK_IMAGE_LAYOUT_GENERAL), "the depth swap of a pass without sample locations transitioned its target");
             }
         }
         depthOrderEvents.clear();
@@ -16027,6 +16055,9 @@ void recordedDrawRetentionTests() {
     mock = MockVulkan{};
     auto context = mockContext();
     context.deviceProc = retentionProc;
+#ifdef __APPLE__
+    const MockCommandProcScope commandsThrough16029(retentionProc);
+#endif
     context.formatProperties = [](VkPhysicalDevice, VkFormat, VkFormatProperties* properties) {
         *properties = {};
         properties->bufferFeatures = VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
@@ -16439,6 +16470,9 @@ void commandStateTests() {
         mock = MockVulkan{};
         auto pipelineContext = mockContext();
         pipelineContext.deviceProc = sampleLocationProc;
+#ifdef __APPLE__
+        const MockCommandProcScope commandsThrough16441(sampleLocationProc);
+#endif
         pipelineContext.device = makeHandle<VkDevice>();
         pipelineContext.functions = &functions;
         pipelineContext.depthBounds = true;

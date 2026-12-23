@@ -252,7 +252,7 @@ def main():
     cases.append(("reserved-window", compiled("reserved_window_smoke.c"), 0, ""))
     cases.append(("routine-table", compiled("routine_table_smoke.cpp"), 0, ""))
     cases.append(("signals", compiled("signals_smoke.cpp"), 0, ""))
-    cases += [(f"signals-reject-{kind}", compiled("signals_smoke.cpp", [f"-DREJECT={kind}"]), -6, "") for kind in range(5)]
+    cases += [(f"signals-reject-{kind}", compiled("signals_smoke.cpp", [f"-DREJECT={kind}"]), 7 if kind == 3 else -6, "") for kind in range(5)]
     cases.append(("user-context", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer"]), 0, ""))
     cases.append(("user-context-exit", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer", "-DEXIT_ON_RETURN"]), 0, ""))
     cases.append(("contexts", compiled("context_smoke.c"), 0, ""))

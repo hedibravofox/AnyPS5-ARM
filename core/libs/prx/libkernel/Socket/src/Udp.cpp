@@ -2,6 +2,7 @@
 #define _DARWIN_UNLIMITED_SELECT
 #endif
 #include "prx/libkernel/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/Api.hpp"
 #include <sys/socket.h>
 #include <sys/ioctl.h>
@@ -1434,11 +1435,10 @@ int APS5_VABI fcntl_nid_postfix(int descriptor, int command, ...) {
     const auto type = File::FcntlArgumentOf(command);
     std::intptr_t argument = 0;
     if (type != File::FcntlArgument::None) {
-        std::va_list arguments;
-        va_start(arguments, command);
-        argument = type == File::FcntlArgument::Int ? va_arg(arguments, int)
-                                                    : reinterpret_cast<std::intptr_t>(va_arg(arguments, void*));
-        va_end(arguments);
+        APS5_VA_BEGIN(command);
+        argument = type == File::FcntlArgument::Int ? APS5_VA_ARG(int)
+                                                    : reinterpret_cast<std::intptr_t>(APS5_VA_ARG(void*));
+        APS5_VA_END();
     }
     if (!GuestSockets::IsOpen(descriptor)) {
         int result = 0;
@@ -1480,10 +1480,9 @@ int APS5_VABI fcntl_nid_postfix(int descriptor, int command, ...) {
     return Fail(22);
 }
 int APS5_VABI _fcntl_nid_postfix(int descriptor, int command, ...) {
-    std::va_list arguments;
-    va_start(arguments, command);
-    const auto argument = va_arg(arguments, std::uint64_t);
-    va_end(arguments);
+    APS5_VA_BEGIN(command);
+    const auto argument = APS5_VA_ARG(std::uint64_t);
+    APS5_VA_END();
     return fcntl_nid_postfix(descriptor, command, argument);
 }
 int APS5_VABI setsockopt_nid_postfix(int descriptor, int level, int option,

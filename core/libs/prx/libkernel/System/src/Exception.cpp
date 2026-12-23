@@ -195,7 +195,39 @@ void CallHandler(GuestExceptionHandler handler, int signum, GuestUcontext& ucont
 constexpr int HostSignal = SIGUSR1;
 constexpr std::size_t FxsaveRegisterBytes = 416;
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
+void FromHost(const mcontext_t&, GuestMcontext&) { NotImplemented_nid_no_patch("the guest's register context of an exception on arm64"); }
+
+void ToHost(const GuestMcontext&, mcontext_t&) { NotImplemented_nid_no_patch("the guest's register context of an exception on arm64"); }
+
+struct GuestContext {
+    std::uint64_t gpr[16];
+    std::uint64_t rip;
+    std::uint64_t rflags;
+    alignas(16) std::uint8_t fxsave[512];
+};
+
+static_assert(offsetof(GuestContext, rip) == 128 && offsetof(GuestContext, fxsave) == 144 && sizeof(GuestContext) == 656);
+
+constexpr std::array<std::uint64_t GuestMcontext::*, 16> GuestRegisters {
+    &GuestMcontext::rax, &GuestMcontext::rcx, &GuestMcontext::rdx, &GuestMcontext::rbx, &GuestMcontext::rsp, &GuestMcontext::rbp, &GuestMcontext::rsi, &GuestMcontext::rdi,
+    &GuestMcontext::r8, &GuestMcontext::r9, &GuestMcontext::r10, &GuestMcontext::r11, &GuestMcontext::r12, &GuestMcontext::r13, &GuestMcontext::r14, &GuestMcontext::r15,
+};
+constexpr std::uint64_t UserCodeSelector = 0x43;
+
+struct InterruptRuntime {
+    void (*interrupt)(void*, void (*)(GuestContext*)) = nullptr;
+    bool (*claimFault)(int, void*) = nullptr;
+};
+
+const InterruptRuntime& Runtime() {
+    static const InterruptRuntime runtime {
+        reinterpret_cast<void (*)(void*, void (*)(GuestContext*))>(dlsym(RTLD_DEFAULT, "aps5_guest_interrupt")),
+        reinterpret_cast<bool (*)(int, void*)>(dlsym(RTLD_DEFAULT, "aps5_guest_claim_fault")),
+    };
+    return runtime;
+}
+#elif defined(__APPLE__)
 // macOS's mcontext_t points at the thread state; __fs starts with two reserved words and then
 // holds the FXSAVE image from __fpu_fcw on.
 using HostFloatState = decltype(std::declval<mcontext_t>()->__fs);
@@ -306,8 +338,7 @@ void ToHost(const GuestMcontext& m, mcontext_t& host) {
 }
 #endif
 
-void Deliver(int signum, siginfo_t*, void* context) {
-    if (TimedWait::DeferDelivery(signum)) return;
+GuestExceptionHandler RaisedHandler() {
     const auto handler = Handler(RaisedSignal);
     if (handler == nullptr) {
         static constexpr char message[] = "sceKernelRaiseException: the handler was removed before the signal was delivered\n";
@@ -315,12 +346,49 @@ void Deliver(int signum, siginfo_t*, void* context) {
         (void)written;
         std::abort();
     }
+    return handler;
+}
+
+#if defined(__APPLE__) && defined(__aarch64__)
+void DeliverToGuest(GuestContext* guest) {
+    sigset_t raised;
+    sigset_t previous;
+    sigemptyset(&raised);
+    sigaddset(&raised, HostSignal);
+    pthread_sigmask(SIG_BLOCK, &raised, &previous);
+    GuestUcontext ucontext{};
+    auto& m = ucontext.mcontext;
+    for (std::size_t i = 0; i < GuestRegisters.size(); ++i) m.*GuestRegisters[i] = guest->gpr[i];
+    m.rip = guest->rip;
+    m.rflags = guest->rflags;
+    m.cs = UserCodeSelector;
+    m.len = sizeof(GuestMcontext);
+    static_assert(sizeof(guest->fxsave) <= sizeof(m.fpstate));
+    std::memcpy(m.fpstate, guest->fxsave, sizeof(guest->fxsave));
+    CallHandler(RaisedHandler(), RaisedSignal, ucontext);
+    for (std::size_t i = 0; i < GuestRegisters.size(); ++i) guest->gpr[i] = m.*GuestRegisters[i];
+    guest->rip = m.rip;
+    guest->rflags = m.rflags;
+    std::memcpy(guest->fxsave, m.fpstate, FxsaveRegisterBytes);
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+}
+
+void Deliver(int signum, siginfo_t*, void* context) {
+    if (TimedWait::DeferDelivery(signum)) return;
+    if (Runtime().interrupt == nullptr) NotImplemented_nid_no_patch("the guest's register context of an exception on arm64");
+    Runtime().interrupt(context, DeliverToGuest);
+}
+#else
+void Deliver(int signum, siginfo_t*, void* context) {
+    if (TimedWait::DeferDelivery(signum)) return;
+    const auto handler = RaisedHandler();
     auto& host = static_cast<ucontext_t*>(context)->uc_mcontext;
     GuestUcontext ucontext{};
     FromHost(host, ucontext.mcontext);
     CallHandler(handler, RaisedSignal, ucontext);
     ToHost(ucontext.mcontext, host);
 }
+#endif
 
 #if defined(__linux__) || defined(__APPLE__)
 constexpr std::array<int, 4> FaultSignals{SIGSEGV, SIGBUS, SIGILL, SIGFPE};
@@ -416,6 +484,37 @@ bool Canonical(std::uint64_t address) {
     return high == 0 || high == 0x1ffff;
 }
 
+#if defined(__aarch64__)
+bool Classify(int hostSignal, const siginfo_t& info, const mcontext_t& host, Fault& fault) {
+    const auto& state = host->__es;
+    const auto syndrome = static_cast<std::uint64_t>(state.__esr);
+    const unsigned exceptionClass = static_cast<unsigned>((syndrome >> 26) & 0x3f);
+    const bool dataAbort = exceptionClass == 0x24 || exceptionClass == 0x25;
+    const bool alignment = exceptionClass == 0x22 || exceptionClass == 0x26 || (dataAbort && (syndrome & 0x3f) == 0x21);
+    if (alignment) {
+        fault = {SignalBus, {TrapAlignment, 0, 0}};
+        return true;
+    }
+    if (hostSignal == SIGSEGV || hostSignal == SIGBUS) {
+        const std::uint64_t address = state.__far;
+        if (!Canonical(address)) {
+            fault = {SignalBus, {TrapProtection, 0, 0}};
+            return true;
+        }
+        const bool present = hostSignal == SIGBUS || info.si_code == SEGV_ACCERR;
+        const bool write = dataAbort && ((syndrome >> 6) & 1) != 0;
+        const bool fetch = exceptionClass == 0x20 || exceptionClass == 0x21;
+        fault = {SignalSegmentation, {TrapPage, address, PageUser | (write ? PageWrite : 0) | (fetch ? PageFetch : 0) | (present ? PageProtection : 0)}};
+        return true;
+    }
+    if (hostSignal == SIGILL) {
+        fault = {SignalIllegal, {TrapPrivilegedInstruction, 0, 0}};
+        return true;
+    }
+    if (hostSignal == SIGFPE) NotImplemented_nid_no_patch("the kind of an arithmetic fault in translated guest code on arm64");
+    return false;
+}
+#else
 bool Classify(int hostSignal, const siginfo_t& info, const mcontext_t& host, Fault& fault) {
     const auto& state = host->__es;
     const std::uint64_t error = state.__err;
@@ -460,6 +559,7 @@ bool Classify(int hostSignal, const siginfo_t& info, const mcontext_t& host, Fau
         return false;
     }
 }
+#endif
 
 bool GuestCode(std::uintptr_t rip) {
     if (GuestArena::GuestArenaContains_nid_postfix(reinterpret_cast<const void*>(rip), 1)) return true;
@@ -471,7 +571,11 @@ bool GuestCode(std::uintptr_t rip) {
 }
 
 std::uintptr_t HostRip(const mcontext_t& host) {
+#if defined(__aarch64__)
+    return static_cast<std::uintptr_t>(__darwin_arm_thread_state64_get_pc(host->__ss));
+#else
     return static_cast<std::uintptr_t>(host->__ss.__rip);
+#endif
 }
 #endif
 
@@ -501,6 +605,9 @@ void DeliverFault(int hostSignal, siginfo_t* info, void* context) {
     if (hostSignal == SIGILL && info->si_code > 0 && cache_flush::EmulateContext(host)) return;
 #endif
     Fault fault{};
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (Runtime().claimFault != nullptr && Runtime().claimFault(hostSignal, context)) return;
+#endif
 #ifdef __APPLE__
     const bool deliverable = info->si_code > 0 && Classify(hostSignal, *info, host, fault);
     const auto handler = deliverable ? Handler(fault.signum) : nullptr;
@@ -538,6 +645,9 @@ void InstallFaultDelivery() {
     static const bool installed = [] {
 #ifdef __APPLE__
         mainImage = _dyld_get_image_header(0);
+#if defined(__aarch64__)
+        Runtime();
+#endif
         // The write watch installs its handler when it is first used; started first, it stays behind
         // this one, which offers it SIGSEGV and SIGBUS before a guest handler.
         GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
@@ -568,6 +678,9 @@ void RebindFaultDelivery(int hostSignal, void (*superseded)(int)) {
 
 void InstallDelivery() {
     static const bool installed = [] {
+#if defined(__APPLE__) && defined(__aarch64__)
+        Runtime();
+#endif
         struct sigaction action{};
         action.sa_sigaction = Deliver;
         action.sa_flags = SA_SIGINFO | SA_RESTART;

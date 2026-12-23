@@ -11,13 +11,8 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <netpacket/packet.h>
-#endif
-#ifdef __APPLE__
 #include <net/if_dl.h>
 #include <sys/sysctl.h>
-#endif
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -197,7 +192,6 @@ struct HostDefaultRoute {
     unsigned long metric = 0;
 };
 
-#ifdef __APPLE__
 struct NetCtlDefaultRoute {
     char name[IF_NAMESIZE];
     in_addr gateway;
@@ -246,30 +240,6 @@ static std::vector<HostDefaultRoute> HostDefaultRoutes() {
     for (const auto& entry : found) routes.push_back({entry.name, entry.gateway, entry.metric});
     return routes;
 }
-#else
-static std::vector<HostDefaultRoute> HostDefaultRoutes() {
-    std::ifstream table("/proc/net/route");
-    if (!table) throw std::runtime_error("sceNetCtlGetInfo: the host routing table is unavailable");
-    std::vector<HostDefaultRoute> routes;
-    std::string line;
-    std::getline(table, line);
-    while (std::getline(table, line)) {
-        std::istringstream fields(line);
-        HostDefaultRoute route;
-        unsigned long destination = 0;
-        unsigned long gateway = 0;
-        unsigned long flags = 0;
-        unsigned long references = 0;
-        unsigned long uses = 0;
-        unsigned long mask = 0;
-        if (!(fields >> route.name >> std::hex >> destination >> gateway >> flags >> std::dec >> references >> uses >> route.metric >> std::hex >> mask)) continue;
-        if (destination != 0 || mask != 0 || !(flags & RTF_UP) || (flags & RTF_REJECT)) continue;
-        route.gateway.s_addr = static_cast<std::uint32_t>(gateway);
-        routes.push_back(route);
-    }
-    return routes;
-}
-#endif
 
 static std::uint32_t HostInterfaceMtu(const char* name) {
     const int descriptor = socket(AF_INET, SOCK_DGRAM, 0);
@@ -744,18 +714,6 @@ extern "C" std::uint64_t NetCtlReadByteCounter_nid_no_patch(const char* path) {
 static void HostTraffic(std::uint64_t& sent, std::uint64_t& received) {
     sent = 0;
     received = 0;
-#if defined(__linux__)
-    ifaddrs* interfaces = nullptr;
-    if (getifaddrs(&interfaces) != 0) throw std::runtime_error("sceNetCtlGetIfStat: the host interface list is unavailable");
-    for (auto* item = interfaces; item; item = item->ifa_next) {
-        if (!item->ifa_addr || item->ifa_addr->sa_family != AF_PACKET) continue;
-        if (!(item->ifa_flags & IFF_UP) || (item->ifa_flags & IFF_LOOPBACK)) continue;
-        const std::string statistics = std::string("/sys/class/net/") + item->ifa_name + "/statistics/";
-        sent += NetCtlReadByteCounter_nid_no_patch((statistics + "tx_bytes").c_str());
-        received += NetCtlReadByteCounter_nid_no_patch((statistics + "rx_bytes").c_str());
-    }
-    freeifaddrs(interfaces);
-#elif defined(__APPLE__)
     int request[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
     std::vector<char> table;
     for (;;) {
@@ -781,9 +739,6 @@ static void HostTraffic(std::uint64_t& sent, std::uint64_t& received) {
         sent += item->ifm_data.ifi_obytes;
         received += item->ifm_data.ifi_ibytes;
     }
-#else
-    throw std::runtime_error("sceNetCtlGetIfStat: host interface byte counters are not implemented on this platform");
-#endif
 }
 
 extern "C" void NetCtlHostTraffic_nid_no_patch(std::uint64_t* sent, std::uint64_t* received) {

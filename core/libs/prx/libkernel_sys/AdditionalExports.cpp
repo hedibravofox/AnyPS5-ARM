@@ -336,7 +336,6 @@ int GuestExecve_nid_no_patch(const char* path, char* const* argv, char* const* e
     std::error_code statusError;
     const auto status = std::filesystem::status(native, statusError);
     if (status.type() == std::filesystem::file_type::not_found) return fail(NotFoundError_nid_no_patch(native));
-#ifdef __APPLE__
     // macOS limits a whole host path to 1024 bytes (PATH_MAX), so a guest path within the guest's
     // 1024 can be too long once the working directory is put in front of it. A component that is
     // missing before the host limit still makes the path missing, as the guest kernel's lookup finds.
@@ -349,7 +348,6 @@ int GuestExecve_nid_no_patch(const char* path, char* const* argv, char* const* e
             if (prefixError) break;
         }
     }
-#endif
     if (statusError) return fail(FilesystemError(statusError));
     if (trailingSlash && !std::filesystem::is_directory(status)) return fail(GuestEnotdir);
     constexpr std::filesystem::perms execute = std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec | std::filesystem::perms::others_exec;

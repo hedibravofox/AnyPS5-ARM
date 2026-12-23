@@ -186,28 +186,12 @@ bool NamedServicePort(const char* name, int protocol, std::uint16_t& port) {
         case 132: transport = "sctp"; break;
         case 136: transport = "udplite"; break;
     }
-#if defined(__linux__)
-    servent entry{};
-    servent* found = nullptr;
-    std::vector<char> storage(1024);
-    for (;;) {
-        const auto error = ::getservbyname_r(name, transport, &entry, storage.data(), storage.size(), &found);
-        if (error != ERANGE) {
-            if (error != 0 || !found) return false;
-            port = ntohs(static_cast<std::uint16_t>(found->s_port));
-            return true;
-        }
-        if (storage.size() > storage.max_size() / 2) throw std::bad_alloc();
-        storage.resize(storage.size() * 2);
-    }
-#else
     static std::mutex serviceLock;
     const std::lock_guard lock(serviceLock);
     const auto* entry = ::getservbyname(name, transport);
     if (!entry) return false;
     port = ntohs(static_cast<std::uint16_t>(entry->s_port));
     return true;
-#endif
 }
 
 void SetGuestSystemError(int hostError) {
@@ -267,36 +251,12 @@ GuestResolver::HostEntry* ResolveHost(const char* name) {
         hostent nativeEntry{const_cast<char*>(name), numericAliases, AF_INET, 4, numericAddresses};
         hostent* native = &nativeEntry;
         const bool numeric = NumericAddress(name, numericAddress);
-#if defined(__APPLE__)
         // macOS has no gethostbyname_r; its gethostbyname keeps the result per thread.
         if (!numeric) native = ::gethostbyname(name);
         if (!native) {
             *sceNetErrnoLoc() = h_errno != 0 ? h_errno : 3;
             return nullptr;
         }
-#else
-        std::vector<char> buffer;
-        int hostError = 0;
-        int error = 0;
-        if (!numeric) {
-#ifdef __APPLE__
-            native = ::gethostbyname(name);
-            if (native == nullptr) {
-                hostError = h_errno;
-                error = hostError == TRY_AGAIN ? EAGAIN : 0;
-            }
-#else
-            buffer.resize(1024);
-            while ((error = ::gethostbyname_r(name, &nativeEntry, buffer.data(), buffer.size(), &native, &hostError)) == ERANGE)
-                buffer.resize(buffer.size() * 2);
-#endif
-        }
-        if (error != 0 || !native) {
-            *sceNetErrnoLoc() = hostError != 0 ? hostError : 3;
-            if (hostError == -1) SetGuestSystemError(error ? error : errno);
-            return nullptr;
-        }
-#endif
         return StoreHost<TLookupTag>(native, numeric);
     } catch (const std::bad_alloc&) {
         *sceNetErrnoLoc() = -1;
@@ -347,18 +307,11 @@ GuestResolver::HostEntry* ResolveAddress(const void* guestAddress, std::uint32_t
         hostent* native = nullptr;
         int hostError = 0;
         int error = 0;
-#ifdef __APPLE__
         native = ::gethostbyaddr(reinterpret_cast<const char*>(nativeAddress), length, nativeFamily);
         if (!native) {
             hostError = h_errno;
             error = hostError == TRY_AGAIN ? EAGAIN : 0;
         }
-#else
-        std::vector<char> buffer(1024);
-        while ((error = ::gethostbyaddr_r(nativeAddress, length, nativeFamily, &nativeEntry,
-            buffer.data(), buffer.size(), &native, &hostError)) == ERANGE)
-            buffer.resize(buffer.size() * 2);
-#endif
         if (error != 0 || !native) {
             *sceNetErrnoLoc() = hostError != 0 ? hostError : 3;
             if (hostError == -1) SetGuestSystemError(error ? error : errno);

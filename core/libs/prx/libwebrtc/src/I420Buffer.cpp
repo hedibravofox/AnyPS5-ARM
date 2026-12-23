@@ -72,12 +72,8 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
-#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#elif defined(__linux__)
-#include "prx/libc/include/specifics/linux/HostMapping.hpp"
-#endif
 
 namespace {
 
@@ -137,7 +133,6 @@ bool CopyInVtableSlot(const void* vtable, std::size_t slot, const void*& out) {
 bool IsExecutableAddress(const void* address) {
     if (!address) return false;
     const ErrnoGuard savedErrno;
-#if defined(__APPLE__)
     const mach_vm_address_t target = reinterpret_cast<mach_vm_address_t>(address);
     mach_vm_address_t region = target;
     mach_vm_size_t size = 0;
@@ -149,14 +144,6 @@ bool IsExecutableAddress(const void* address) {
         return false;
     if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
     return target >= region && (target - region) < size && (info.protection & VM_PROT_EXECUTE) != 0;
-#elif defined(__linux__)
-    const auto mapping = HostMapping::Find(
-        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(address)),
-        "I420Buffer::IsExecutableAddress");
-    return mapping && mapping->executable;
-#else
-    return false;
-#endif
 }
 
 std::uint8_t* Plane(WebRtcI420Buffer* buffer, std::size_t slot, const char* function) {

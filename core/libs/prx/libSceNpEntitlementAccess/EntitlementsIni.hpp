@@ -12,9 +12,7 @@
 #include <system_error>
 #include <vector>
 
-#if defined(__APPLE__)
 #include <mach-o/dyld.h>
-#endif
 
 namespace AnyPS5::Entitlements {
 
@@ -27,7 +25,6 @@ inline bool HasConfiguredEntitlements() {
 
 inline std::filesystem::path EntitlementsPath() {
     if (HasConfiguredEntitlements()) return ConfiguredEntitlements();
-#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
@@ -36,9 +33,6 @@ inline std::filesystem::path EntitlementsPath() {
     if (_NSGetExecutablePath(executable.data(), &size) == 0) path = std::filesystem::canonical(executable.data(), error);
     if (path.empty()) throw std::runtime_error("NpEntitlementAccess: cannot locate the executable");
     return path.parent_path() / "anyps5-entitlements.ini";
-#else
-    return std::filesystem::read_symlink("/proc/self/exe").parent_path() / "anyps5-entitlements.ini";
-#endif
 }
 
 struct ParsedEntry {

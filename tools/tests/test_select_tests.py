@@ -137,7 +137,7 @@ class SelectTests(SelectFixture):
         self.assertEqual(self.select("core/unknown/README.md")[1], {"script"})
 
     def test_global_files_run_everything(self):
-        for changed in ("CMakeLists.txt", "cmake/Toolchain.cmake", ".github/workflows/build.yml", "3rdparty/x/y.c",
+        for changed in ("CMakeLists.txt", "cmake/Toolchain.cmake", ".github/workflows/anytogether-ci.yml", "3rdparty/x/y.c",
                         ".github/workflows/anytogether-ci.yml", ".github/anytogether-ci/ctest-known-failures.txt",
                         "tools/select_tests.py"):
             with self.subTest(changed=changed):

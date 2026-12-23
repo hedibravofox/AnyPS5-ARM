@@ -11,6 +11,7 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#include "prx/libc/include/HostRegion.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "prx/libc/include/HostThreadSlot.hpp"
 #include "prx/libc/include/HostThread.hpp"
@@ -1001,33 +1002,29 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
             }
         }
         // The region at or above the cursor, with its current protection.
-        auto regionBase = static_cast<mach_vm_address_t>(cursor);
-        mach_vm_size_t regionSize = 0;
-        vm_region_basic_info_data_64_t info{};
-        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t object = MACH_PORT_NULL;
-        const auto result = mach_vm_region(mach_task_self(), &regionBase, &regionSize, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
+        HostRegion::Region region;
+        const auto result = HostRegion::Query(cursor, region);
         if (result == KERN_INVALID_ADDRESS) {
             static_cast<void>(emit(PageRun{cursor, end, false, false}));
             return true;
         }
-        if (result != KERN_SUCCESS || regionSize == 0) return false;
-        if (regionBase > cursor) {
-            const auto gapEnd = std::min<std::uintptr_t>(end, regionBase);
+        if (result != KERN_SUCCESS || region.end <= cursor) return false;
+        if (region.begin > cursor) {
+            const auto gapEnd = std::min(end, region.begin);
             if (!emit(PageRun{cursor, gapEnd, false, false})) return true;
             cursor = gapEnd;
             continue;
         }
-        auto next = std::min<std::uintptr_t>(end, regionBase + regionSize);
-        bool readable = (info.protection & VM_PROT_READ) != 0;
-        if (!readable && (info.max_protection & VM_PROT_READ) != 0) {
+        auto next = std::min(end, region.end);
+        bool readable = (region.protection & VM_PROT_READ) != 0;
+        if (!readable && (region.maximumProtection & VM_PROT_READ) != 0) {
             std::uintptr_t watchedEnd = next;
             const int stored = GuestWriteWatch::GuestWriteWatchReadTrappedProtection_nid_no_patch(cursor, next, &watchedEnd);
             if (watchedEnd > cursor) next = std::min(next, watchedEnd);
             readable = stored >= 0 && (stored & PROT_READ) != 0;
             if (!readable && ++kernelAsked <= 3) continue;
         }
-        const bool hostWritable = (info.protection & VM_PROT_WRITE) != 0;
+        const bool hostWritable = (region.protection & VM_PROT_WRITE) != 0;
         // A range the write watch protects is writable when the guest's own protection allows writes.
         const bool writable = readable && (hostWritable || watchWritableOver(cursor, next));
         if (!emit(PageRun{cursor, next, readable, writable})) return true;

@@ -282,7 +282,10 @@ float SinhfExp(float x) {
     const float t = x * x;
     const float c = x - t * (P1 + t * P2);
     const float y = 1.0f - ((low - (x * c) / (2.0f - c)) - high);
-    if (k == 128) return y * 2.0f * 0x1p127f;
+    if (k == 128) {
+        const volatile float doubled = y * 2.0f;
+        return doubled * 0x1p127f;
+    }
     return y * std::bit_cast<float>(static_cast<std::uint32_t>(0x7f + k) << 23);
 }
 
@@ -1145,7 +1148,8 @@ double APS5_VABI exp2_nid_postfix(double x) {
     const double r = t + t * z * (P1 + z * (P2 + z * (P3 + z * (P4 + z * P5))));
     if (k >= -(1021 << 20)) {
         if (k == 1024 << 20) {
-            return r * 2.0 * 0x1p1023;
+            const volatile double doubled = r * 2.0;
+            return doubled * 0x1p1023;
         }
         return r * std::bit_cast<double>(static_cast<std::uint64_t>(static_cast<std::uint32_t>(0x3ff00000 + k)) << 32);
     }
@@ -1192,7 +1196,7 @@ double APS5_VABI frexp_nid_postfix(double x, int* exponent) {
         int adjustment = 0;
         if (magnitude < 0x0010000000000000ull) {
             volatile double subnormal = x;
-            x = subnormal * 0x1p54;
+            x = GuestCpu::SseArithmetic([](const double a, const double b) { return a * b; }, subnormal, 0x1p54);
             bits = std::bit_cast<std::uint64_t>(x);
             magnitude = bits & 0x7fffffffffffffffull;
             adjustment = -54;
@@ -1212,7 +1216,7 @@ float APS5_VABI frexpf_nid_postfix(float x, int* exponent) {
         int adjustment = 0;
         if (magnitude < 0x00800000u) {
             volatile float subnormal = x;
-            x = subnormal * 0x1p25f;
+            x = GuestCpu::SseArithmetic([](const float a, const float b) { return a * b; }, subnormal, 0x1p25f);
             bits = std::bit_cast<std::uint32_t>(x);
             magnitude = bits & 0x7fffffffu;
             adjustment = -25;
@@ -1768,7 +1772,8 @@ double APS5_VABI exp_nid_postfix(double x) {
     const double y = 1.0 - ((lo - (x * c) / (2.0 - c)) - hi);
     if (k >= -1021) {
         if (k == 1024) {
-            return y * 2.0 * 0x1p1023;
+            const volatile double doubled = y * 2.0;
+            return doubled * 0x1p1023;
         }
         return y * twopk;
     }
@@ -2079,7 +2084,8 @@ static double Expm1(double x) {
     if (k <= -2 || k > 56) {
         y = 1.0 + (x - e);
         if (k == 1024) {
-            y = y * 2.0 * 0x1p1023;
+            const volatile double doubled = y * 2.0;
+            y = doubled * 0x1p1023;
         } else {
             y = y * twopk;
         }
@@ -2158,8 +2164,10 @@ static float Expm1f(float x) {
     }
     if (k <= -2 || k > 56) {
         y = one - (e - x);
-        if (k == 128) y = y * 2.0f * 0x1p127f;
-        else y = y * twopk;
+        if (k == 128) {
+            const volatile float doubled = y * 2.0f;
+            y = doubled * 0x1p127f;
+        } else y = y * twopk;
         return y - one;
     }
     t = one;

@@ -121,6 +121,12 @@ void AppendOutputsTravelWithTheModule() {
     const auto readingWords = ShaderRecompiler::PackMslModuleWords(reading);
     Expect(ShaderRecompiler::MslModuleStoresMemory(words) && !ShaderRecompiler::MslModuleStoresMemory(readingWords), "a module does not say whether it stores memory");
     Expect(!ShaderRecompiler::MslModuleStoresMemory(ShaderRecompiler::SpecializeMslModule(readingWords, constants)), "specialization changes whether a module stores memory");
+    auto expanding = reading;
+    expanding.expandsRectLists = true;
+    const auto expandingWords = ShaderRecompiler::PackMslModuleWords(expanding);
+    Expect(ShaderRecompiler::MslModuleExpandsRectLists(expandingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(readingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(words), "a module does not say whether it expands rect lists");
+    Expect(!ShaderRecompiler::MslModuleStoresMemory(expandingWords) && ShaderRecompiler::UnpackMslModuleWords(expandingWords).expandsRectLists, "a module that expands rect lists does not unpack as it was packed");
+    Expect(ShaderRecompiler::MslModuleExpandsRectLists(ShaderRecompiler::SpecializeMslModule(expandingWords, constants)), "specialization changes whether a module expands rect lists");
     auto truncated = words;
     truncated.pop_back();
     Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(truncated); }), "a module with a truncated append output is read");

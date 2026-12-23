@@ -44,12 +44,14 @@ struct MslProgram {
     std::vector<MslAppendOutput> appends;
     bool storesMemory = true;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> refused;
+    bool expandsRectLists = false;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;
-inline constexpr std::uint32_t MslModuleFormat = 5;
+inline constexpr std::uint32_t MslModuleFormat = 7;
 inline constexpr std::size_t MslModuleHeaderWords = 9;
 inline constexpr std::uint32_t MslModuleStoresMemoryFlag = 1u;
+inline constexpr std::uint32_t MslModuleExpandsRectListsFlag = 2u;
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const SpirvTargetOptions& target);
 bool IsMslModuleWords(std::span<const std::uint32_t> words);
@@ -57,6 +59,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program);
 MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words);
 std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words);
 bool MslModuleStoresMemory(std::span<const std::uint32_t> words);
+bool MslModuleExpandsRectLists(std::span<const std::uint32_t> words);
 std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants);
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value);

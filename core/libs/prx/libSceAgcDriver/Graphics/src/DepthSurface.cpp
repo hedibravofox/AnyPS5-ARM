@@ -301,8 +301,8 @@ public:
 
 private:
     VkPipeline create(VkRenderPass renderPass, std::uint32_t samples, bool depth) {
-        const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, SAMPLE_ORDER_VERTEX_SPV, "vkCreateShaderModule HTILE clear vertex");
-        const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, HTILE_CLEAR_APPLY_SPV, "vkCreateShaderModule HTILE clear fragment");
+        const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, SAMPLE_ORDER_VERTEX_SPV, "vkCreateShaderModule HTILE clear vertex", false);
+        const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, HTILE_CLEAR_APPLY_SPV, "vkCreateShaderModule HTILE clear fragment", false);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr};
         stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr};

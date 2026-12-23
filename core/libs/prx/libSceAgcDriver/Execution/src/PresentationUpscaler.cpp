@@ -80,9 +80,9 @@ PresentationUpscaler::PresentationUpscaler(const Graphics::Context& context, std
             slot.easuSet = allocated[0];
             slot.rcasSet = allocated[1];
         }
-        vertex = Graphics::CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule presentation upscaler vertex");
-        easu = Graphics::CreateInternalShader(context, FSR_EASU_FRAG_MSL, {1, 1, 1}, FSR_EASU_FRAG_SPV, "vkCreateShaderModule FSR EASU");
-        rcas = Graphics::CreateInternalShader(context, FSR_RCAS_FRAG_MSL, {1, 1, 1}, FSR_RCAS_FRAG_SPV, "vkCreateShaderModule FSR RCAS");
+        vertex = Graphics::CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule presentation upscaler vertex", false);
+        easu = Graphics::CreateInternalShader(context, FSR_EASU_FRAG_MSL, {1, 1, 1}, FSR_EASU_FRAG_SPV, "vkCreateShaderModule FSR EASU", false);
+        rcas = Graphics::CreateInternalShader(context, FSR_RCAS_FRAG_MSL, {1, 1, 1}, FSR_RCAS_FRAG_SPV, "vkCreateShaderModule FSR RCAS", false);
     } catch (...) {
         release();
         throw;

@@ -802,8 +802,8 @@ PerformanceOverlay::PerformanceOverlay(const Graphics::Context& context, std::si
         layoutInfo.pushConstantRangeCount = 1;
         layoutInfo.pPushConstantRanges = &push;
         Graphics::Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout performance overlay");
-        vertex = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_VERT_MSL, {1, 1, 1}, PERFORMANCE_OVERLAY_VERT_SPV, "vkCreateShaderModule performance overlay vertex");
-        fragment = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_FRAG_MSL, {1, 1, 1}, PERFORMANCE_OVERLAY_FRAG_SPV, "vkCreateShaderModule performance overlay fragment");
+        vertex = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_VERT_MSL, {1, 1, 1}, PERFORMANCE_OVERLAY_VERT_SPV, "vkCreateShaderModule performance overlay vertex", false);
+        fragment = Graphics::CreateInternalShader(context, PERFORMANCE_OVERLAY_FRAG_MSL, {1, 1, 1}, PERFORMANCE_OVERLAY_FRAG_SPV, "vkCreateShaderModule performance overlay fragment", false);
     } catch (...) {
         release();
         throw;

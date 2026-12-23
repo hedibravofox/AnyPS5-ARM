@@ -1267,30 +1267,25 @@ struct ImageAtomicRequest {
     }
 };
 
-void requireNarrowRefusal(bool useCache) {
-    const std::string reason = "8- or 16-bit image atomic";
-    ImageAtomicRequest wide(useCache, ImageAtomicRequest::Format32UInt);
-    const auto written = Recompile(wide.base.request);
-    require(!written.msl.empty() && written.mslRefusal.empty(), "a 32-bit image atomic has no MSL module: " + written.mslRefusal);
-    ImageAtomicRequest narrow(useCache, ImageAtomicRequest::Format8UInt);
-    const auto refused = Recompile(narrow.base.request);
-    require(!refused.spirv.empty() && refused.msl.empty() && refused.mslRefusal == reason, "an 8-bit image atomic does not keep SPIR-V with its reason: " + refused.mslRefusal);
-    ShaderRecompiler::NoteShaderRoute(ShaderRecompiler::IrShaderStage::Compute, refused.spirv.ContentHash().low, refused.mslRefusal);
-    const auto summary = ShaderRecompiler::ShaderRouteSummary();
-    require(summary.find("on SPIR-V 1: compute " + reason + " 1") != std::string::npos, "the shader route summary does not count the refused pipeline: " + summary);
+void requireImageAtomicModules(bool useCache) {
+    for (const auto format : {ImageAtomicRequest::Format32UInt, ImageAtomicRequest::Format8UInt}) {
+        ImageAtomicRequest atomic(useCache, format);
+        const auto written = Recompile(atomic.base.request);
+        require(!written.spirv.empty() && !written.msl.empty() && written.mslRefusal.empty(), "an image atomic on format " + std::to_string(format) + " has no MSL module: " + written.mslRefusal);
+    }
 }
 
-int runNarrowRefusalProcess() {
-    requireNarrowRefusal(true);
+int runImageAtomicProcess() {
+    requireImageAtomicModules(true);
     const auto totals = ShaderDiskCache::Totals();
     require(totals.hits != 0 && totals.misses == 0 && totals.loadFailures == 0, "the image atomic was not loaded from the disk cache (hits " + std::to_string(totals.hits) + ", misses " + std::to_string(totals.misses) + ")");
     return 0;
 }
 
-void verifyNarrowRefusal(const std::filesystem::path& self) {
-    requireNarrowRefusal(true);
+void verifyImageAtomicModules(const std::filesystem::path& self) {
+    requireImageAtomicModules(true);
     ShaderDiskCache::Flush();
-    require(RunSelf(self, "--load-narrow-refusal") == 0, "the refused image atomic changed when it was loaded from the disk cache");
+    require(RunSelf(self, "--load-image-atomics") == 0, "the image atomics changed when it was loaded from the disk cache");
 }
 
 void verifyKeepSpecializedSwitchNeutral(const std::filesystem::path& self) {
@@ -2983,7 +2978,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--large-file") return runLargeFileWrite();
         if (argc == 2 && std::string_view(argv[1]) == "--load") return runLoadingProcess();
         if (argc == 2 && std::string_view(argv[1]) == "--load-prebuilt") return runPrebuiltLoadingProcess();
-        if (argc == 2 && std::string_view(argv[1]) == "--load-narrow-refusal") return runNarrowRefusalProcess();
+        if (argc == 2 && std::string_view(argv[1]) == "--load-image-atomics") return runImageAtomicProcess();
         if (argc == 2 && std::string_view(argv[1]) == "--no-failure-memo") return runWithoutFailureMemo();
         if (argc == 2 && std::string_view(argv[1]) == "--specialized-switch") return runSwitchedSpecialized();
         if (argc == 2 && std::string_view(argv[1]).starts_with("--load-plan")) return runPlanLoadingProcess(argv[1]);
@@ -3013,7 +3008,7 @@ int main(int argc, char** argv) {
         verifyPersist();
         verifyReleaseMapped();
         verifyAcrossProcesses(ArgumentPath(argv, 0));
-        verifyNarrowRefusal(ArgumentPath(argv, 0));
+        verifyImageAtomicModules(ArgumentPath(argv, 0));
         verifyKeepSpecializedSwitchNeutral(ArgumentPath(argv, 0));
         verifyPrebuiltAcrossProcesses(ArgumentPath(argv, 0), directory);
         verifyPlanAcrossProcesses(ArgumentPath(argv, 0));

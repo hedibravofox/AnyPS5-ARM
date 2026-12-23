@@ -1442,7 +1442,6 @@ public:
         result.storesMemory = StoresMemory();
         result.readsBarycentrics = usesBarycentric || usesLinearBarycentric;
         result.facts = Facts();
-        result.refused.assign(refused.begin(), refused.end());
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
         result.source += singleLaneHost ? OneLanePrelude : SimdLanePrelude;
@@ -1547,7 +1546,6 @@ private:
     bool atomicImages = false;
     bool wordAtomics = false;
     bool float64 = false;
-    std::set<std::pair<std::uint32_t, std::uint32_t>> refused;
     std::uint32_t ldsDwords = 0;
     bool usesWindow = false;
     bool formatsBuffers = false;
@@ -2947,6 +2945,17 @@ private:
         Define(instruction, "aps5_read_const(" + prefix + "b, " + Spec(first) + ", " + Arg(*handle, 2) + ", " + Arg(*handle, 0) + ", " + baseHigh + ", " + Arg(instruction, 1) + ", " + Hex(memory.offset) + ", " + Spec(first + 3u) + " == 0u && " + Spec(first + 2u) + " == 0u)");
     }
 
+    bool CoherentImageKind(DescriptorBindingKind kind) const {
+        return std::ranges::any_of(program.Info().images, [&](const ImageResource& image) {
+            return image.narrowAtomicCompatible && std::ranges::any_of(ResourceMaterializer::RuntimeImageModes(image), [&](const ImageResource& mode) { return NarrowImageAtomicBits(mode) != 0u && DescriptorBindingForImage(mode) == kind; });
+        });
+    }
+
+    std::string TexelLock(std::span<const std::string> coordinates) {
+        for (std::uint32_t word = 0; word < PipelineSpecialization::AtomicLockTableWords; ++word) dispatchSpecs.emplace(PipelineSpecialization::AtomicLockTableBase + word, 0u);
+        return "reinterpret_cast<device atomic_uint*>((ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase) + ") | (ulong(" + Spec(PipelineSpecialization::AtomicLockTableBase + 1u) + ") << 32u)) + (ulong(" + MslTexelLockSlot(coordinates) + " & " + Hex(RuntimeAbi::AtomicLockCount - 1u) + ") << 2u))";
+    }
+
     std::string TextureType(const ImageResource& image) const {
         const bool storage = image.resourceClass == ImageResourceClass::Storage;
         if (!storage && image.resourceClass != ImageResourceClass::Sampled) throw std::runtime_error("MSL emitter: an image has no resource class");
@@ -2970,7 +2979,7 @@ private:
         }
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaa) return "texture2d_ms<" + scalar + ">";
         if (!storage && image.dimension == RdnaImageDimension::Dim2DMsaaArray) return "texture2d_ms_array<" + scalar + ">";
-        if (storage) scalar += ", access::read_write";
+        if (storage) scalar += CoherentImageKind(DescriptorBindingForImage(image)) ? ", access::read_write, memory_coherence_device" : ", access::read_write";
         switch (image.dimension) {
         case RdnaImageDimension::Dim1D:
         case RdnaImageDimension::Dim2D: return "texture2d<" + scalar + ">";
@@ -3127,7 +3136,6 @@ private:
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3159,7 +3167,6 @@ private:
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3636,7 +3643,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3669,7 +3675,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         dispatchSpecs.emplace(selector, 0u);
         Line("switch (" + Spec(selector) + ") {");
         for (std::uint32_t index = 0u; index < modes.size(); ++index) {
-            if (Refused(modes[index], selector, index)) continue;
             if (runtimeKind && ResourceMaterializer::FlatImageMode(modes, index) != index) continue;
             Line("case " + Hex(index) + ": {");
             ++indent;
@@ -3680,12 +3685,6 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         Line("default: break;");
         Line("}");
-    }
-
-    bool Refused(const ImageResource& mode, std::uint32_t selector, std::uint32_t index) {
-        if (NarrowImageAtomicBits(mode) == 0u) return false;
-        refused.emplace(selector, index);
-        return true;
     }
 
     void AtomicImageMode(const IrValue& instruction, const MemoryInfo& memory, const IrValue& address, const ImageResource& image) {
@@ -3714,6 +3713,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
         operands.value = Arg(instruction, 2);
         if (opcode == IrOpcode::ImageAtomicCmpSwap32 || opcode == IrOpcode::ImageAtomicFCmpSwap32) operands.comparator = Arg(instruction, 3);
         operands.flushDenormals = memory.flushDenormals;
+        if (const auto bits = NarrowImageAtomicBits(image); bits != 0u) {
+            std::vector<std::string> texel;
+            for (std::uint32_t index = 0; index < info.coordinateComponents; ++index) texel.push_back(coordinate(index));
+            Line("if (" + condition + ") {");
+            Line("    " + Name(instruction) + " = " + MslNarrowImageAtomic(opcode, operands, bits, TexelLock(texel), !singleLaneHost) + ";");
+            Line("}");
+            return;
+        }
         Line("if (" + condition + ") {");
         Line("    atomic_thread_fence(mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);");
         Line("    " + Name(instruction) + " = " + MslImageAtomic32(opcode, operands) + ";");
@@ -7458,26 +7465,21 @@ struct MslModuleLayout {
     std::size_t sourceBytes = 0;
     std::size_t entryWords = 0;
     std::size_t sourceWords = 0;
-    std::size_t refusedWords = 0;
     std::size_t appendWords = 0;
 
-    std::size_t Refused() const { return MslModuleHeaderWords + entryWords + sourceWords + 1u; }
-    std::size_t Appends() const { return Refused() + refusedWords + 1u; }
+    std::size_t Appends() const { return MslModuleHeaderWords + entryWords + sourceWords + 1u; }
 };
 
 MslModuleLayout ModuleLayout(std::span<const std::uint32_t> words) {
     if (words.size() < MslModuleHeaderWords || words[0] != MslModuleMagic) throw std::runtime_error("the shader module is not an MSL module");
     if (words[1] != MslModuleFormat) throw std::runtime_error("MSL module format " + std::to_string(words[1]) + " is not format " + std::to_string(MslModuleFormat));
-    MslModuleLayout layout{words[6], words[7], WordsFor(words[6]), WordsFor(words[7]), 0, 0};
+    MslModuleLayout layout{words[6], words[7], WordsFor(words[6]), WordsFor(words[7]), 0};
     const auto mismatch = [&] { return std::runtime_error("the MSL module's lengths do not match its " + std::to_string(words.size()) + " words"); };
     auto rest = words.size() - MslModuleHeaderWords;
     if (layout.entryBytes == 0 || rest < layout.entryWords || rest - layout.entryWords <= layout.sourceWords) throw mismatch();
     rest -= layout.entryWords + layout.sourceWords + 1u;
-    const std::size_t refusals = words[layout.Refused() - 1u];
-    if (rest == 0u || refusals > (rest - 1u) / 2u) throw mismatch();
-    layout.refusedWords = refusals * 2u;
     layout.appendWords = words[layout.Appends() - 1u];
-    if (rest - layout.refusedWords - 1u != layout.appendWords) throw mismatch();
+    if (rest != layout.appendWords) throw mismatch();
     return layout;
 }
 
@@ -7513,7 +7515,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     const auto entryWords = WordsFor(program.entryPoint.size());
     const auto sourceWords = WordsFor(program.source.size());
     const auto appends = AppendWords(program.appends);
-    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + program.refused.size() * 2u + 1u + appends.size(), 0u);
+    std::vector<std::uint32_t> words(MslModuleHeaderWords + entryWords + sourceWords + 1u + appends.size(), 0u);
     words[0] = MslModuleMagic;
     words[1] = MslModuleFormat;
     words[3] = program.workgroup[0];
@@ -7525,11 +7527,6 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
-    *tail++ = static_cast<std::uint32_t>(program.refused.size());
-    for (const auto& [id, value] : program.refused) {
-        *tail++ = id;
-        *tail++ = value;
-    }
     *tail++ = static_cast<std::uint32_t>(appends.size());
     std::copy(appends.begin(), appends.end(), tail);
     return words;
@@ -7544,7 +7541,6 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
-    for (std::size_t word = layout.Refused(); word < layout.Refused() + layout.refusedWords; word += 2u) program.refused.emplace_back(words[word], words[word + 1u]);
     program.appends = ParseAppends(words.subspan(layout.Appends()));
     return program;
 }
@@ -7592,11 +7588,6 @@ static std::set<std::uint32_t> NamedSpecs(std::string_view source) {
 
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants) {
     auto program = UnpackMslModuleWords(words);
-    const auto refuses = [&](const PipelineSpecializationConstant& constant) { return std::ranges::find(program.refused, std::pair{constant.id, constant.value}) != program.refused.end(); };
-    if (std::ranges::any_of(constants, refuses)) {
-        NoteMslCoverage("pipelines kept on SPIR-V, image mode not yet");
-        return {};
-    }
     const auto used = NamedSpecs(program.source);
     std::string defines;
     for (const auto& constant : constants) {

@@ -748,7 +748,7 @@ void CheckOverwrittenTarget(AgcDriver::VulkanDevice& device) {
         refusal.clear();
         try { Draw(device, state); }
         catch (const std::runtime_error& error) { refusal = error.what(); }
-        Require(refusal.find("requires storage writes or sample rate shading") != std::string::npos, "a fresh draw after a partial guest overwrite did not refuse initial samples the device cannot upload");
+        Require(refusal.find("requires sample rate shading") != std::string::npos, "a fresh draw after a partial guest overwrite did not refuse initial samples the device cannot upload");
         Require(std::equal(guest.begin(), guest.end(), reused.data), "a refused draw after a partial guest overwrite changed guest color memory");
         std::memset(reused.data, 0, static_cast<std::size_t>(colorBytes));
         Draw(device, state);
@@ -1175,7 +1175,7 @@ int NonuniformInitialCapabilities(AgcDriver::VulkanDevice& device) {
         if (missing == 1u) unavailable.storageImageWriteWithoutFormat = false;
         if (missing == 2u) unavailable.detiler = nullptr;
         unavailable.sampleRateShading = false;
-        refused(unavailable, "requires storage writes or sample rate shading");
+        refused(unavailable, "requires sample rate shading");
     }
     color.tileMode = ColorTileMode::Z64KBX;
     refused(context, "nonuniform initial multisample color tiling");
@@ -1788,7 +1788,7 @@ void UniformInitialRefusals(AgcDriver::VulkanDevice& device) {
     auto unavailable = context;
     unavailable.storageImageMultisample = false;
     unavailable.sampleRateShading = false;
-    refuses(color, "requires storage writes or sample rate shading", &unavailable);
+    refuses(color, "requires sample rate shading", &unavailable);
     Require(std::equal(varying.begin(), varying.end(), block.data), "a refused initial import changed guest contents");
     Require(!MultisampleColorTargetOver(color.address, static_cast<std::size_t>(MultisampledColorBytes(color))), "a refused initial import left a resident owner");
     StoreWords(block, block.bytes, FillOnes);

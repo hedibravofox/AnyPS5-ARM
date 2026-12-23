@@ -123,6 +123,8 @@ struct HostImportCounts {
     std::uint64_t credited = 0;
     std::uint64_t creditedBytes = 0;
     std::uint64_t labelBytes = 0;
+    std::uint64_t loggedRefreshes = 0;
+    std::uint64_t wholeRefreshes = 0;
 };
 
 const char* ImportRequesterName(ImportRequester requester);

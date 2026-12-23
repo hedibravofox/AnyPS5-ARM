@@ -207,6 +207,8 @@ bool ValidateSampleLocations(const Context& context, const State& state);
 void ValidateShaderPair(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& fragment);
 bool ShadersWriteMemory(std::span<const CompiledShader> shaders);
 bool DeclaresEarlyFragmentTests(const ShaderRecompiler::RecompileResult& program);
+bool DeclaresSpecialization(std::span<const std::uint32_t> words, std::uint32_t id);
+void CheckModuleFacts(const CompiledShader& shader);
 bool SampleMaskAfterEarlyTests(const Context& context, const State& state, std::span<const CompiledShader> shaders);
 std::vector<std::uint32_t> WithEarlyFragmentTests(std::span<const std::uint32_t> words);
 void ValidateSampleMask(const Context& context, const State& state, std::span<const CompiledShader> shaders);

@@ -129,6 +129,16 @@ void RunFaultReportScanTests() {
         m.Op(spv::OpCopyObject, {FaultWordPointer, FaultBody + 1u, FaultBody});
         m.Op(spv::OpStore, {FaultBody + 1u, FaultZero});
     }), "fault scan: a copied pointer to a report word was not followed");
+    Require(ScanFaultReport([](ScanWords& m) {
+        m.Op(spv::OpAccessChain, {FaultWordPointer, FaultBody, FaultVariable, FaultZero, FaultZero});
+        m.Op(spv::OpExtInst, {FaultUint, FaultBody + 1u, FaultSemantics, FaultBody, FaultReportLast});
+        m.Op(spv::OpExtInst, {FaultUint, FaultBody + 2u, FaultSemantics, FaultVariable, FaultReportLast});
+        m.Op(spv::OpSwitch, {FaultReportLast, FaultMainLabel, FaultBody, FaultMainLabel, FaultVariable, FaultMainLabel});
+    }), "fault scan: an extended instruction number or a switch case value was taken for the fault buffer");
+    Require(!ScanFaultReport([](ScanWords& m) {
+        m.Op(spv::OpAccessChain, {FaultWordPointer, FaultBody, FaultVariable, FaultZero, FaultZero});
+        m.Op(spv::OpExtInst, {FaultUint, FaultBody + 1u, FaultSemantics, FaultBody, FaultBody});
+    }), "fault scan: a report pointer handed to an extended instruction was not followed");
     Require(!ScanFaultReport([](ScanWords& m) { m.Op(spv::OpFunctionCall, {FaultVoid, FaultBody, FaultHelper, FaultVariable}); }, [](ScanWords& m) {
         m.Op(spv::OpFunction, {FaultVoid, FaultHelper, spv::FunctionControlMaskNone, FaultHelperFunction});
         m.Op(spv::OpFunctionParameter, {FaultBlockPointer, FaultHelperParameter});

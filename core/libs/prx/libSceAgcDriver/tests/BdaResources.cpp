@@ -12,6 +12,7 @@
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -23,6 +24,7 @@
 #include <new>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1738,6 +1740,10 @@ void hostImportReportTests() {
     counts.labelBytes = 3u << 19u;
     const auto labels = FormatHostImportCounts(counts);
     Require(labels == text + "; 1.5 MiB of label windows", "the host import report does not name the label windows: " + labels);
+    counts.loggedRefreshes = 12;
+    counts.wholeRefreshes = 3;
+    const auto refreshes = FormatHostImportCounts(counts);
+    Require(refreshes == labels + "; 12 registry changes checked from the log, 3 against the whole registry", "the host import report does not name the refreshes: " + refreshes);
 }
 
 class PieceWindow {
@@ -1909,6 +1915,65 @@ void importBlockRemapTests(const Context& context) {
     window.Add(remapped, PieceWindow::Piece);
     window.Build();
     Require(window.Imports(0, half) == 1 && window.Block(0, half) && window.Serial(0) != before, "a piece remapped inside a block did not retire the block and import it again whole: " + blockText(window, 0, half));
+}
+
+void importRetiringRangeTests(const Context& context) {
+    PieceWindow window(context);
+    constexpr auto elsewhere = 64 * PieceWindow::Piece;
+    constexpr auto invalidated = 100 * PieceWindow::Piece;
+    window.Add(0, PieceWindow::Piece);
+    window.Add(elsewhere, PieceWindow::Piece);
+    const auto import = [&] { return HostImportFor(window.importing, window.Address(0), PieceWindow::Piece); };
+    const auto pinned = [&](std::size_t offset) {
+        const auto lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
+        const auto found = std::find_if(lease.begin(), lease.end(), [&](const auto& range) { return range->address == window.Address(offset); });
+        Require(found != lease.end(), "a registered piece is not leased");
+        return *found;
+    };
+    const auto whileRetiring = [&](std::size_t offset, const auto& check) {
+        auto held = pinned(offset);
+        std::thread remover([&] { window.Remove(offset); });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> spans;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> retiring;
+        std::uint64_t current = 0;
+        while (retiring.empty() && std::chrono::steady_clock::now() < deadline) {
+            Require(GuestAllocations::GuestAllocationsChangesSince_nid_no_patch(GuestAllocations::GuestAllocationsGeneration_nid_postfix(), spans, retiring, current), "the registry's changes are refused");
+            std::this_thread::yield();
+        }
+        const bool listed = !retiring.empty();
+        if (listed) check();
+        held.reset();
+        remover.join();
+        Require(listed, "the removal of a pinned piece is not listed as retiring");
+    };
+    Require(import() != nullptr, "a registered piece was not imported");
+    const auto serial = window.Serial(0);
+    bool kept = true;
+    std::uint64_t whole = 0;
+    std::uint64_t logged = 0;
+    whileRetiring(elsewhere, [&] {
+        const auto before = HostImportCounters();
+        for (std::size_t change = 0; change < 8; ++change) {
+            GuestAllocations::GuestAllocationsInvalidate_nid_postfix(window.Address(invalidated), PieceWindow::Piece);
+            kept = kept && import() != nullptr && window.Serial(0) == serial;
+        }
+        const auto after = HostImportCounters();
+        whole = after.wholeRefreshes - before.wholeRefreshes;
+        logged = after.loggedRefreshes - before.loggedRefreshes;
+    });
+    Require(kept, "an import was lost while a range elsewhere was retiring");
+    Require(whole == 0 && logged >= 8, "changes while a range elsewhere was retiring were checked against the whole registry " + std::to_string(whole) + " times and from the log " + std::to_string(logged) + " times");
+    Require(import() != nullptr && window.Serial(0) == serial, "an import was lost once a range elsewhere was removed");
+    bool stale = false;
+    whileRetiring(0, [&] {
+        GuestAllocations::GuestAllocationsInvalidate_nid_postfix(window.Address(invalidated), PieceWindow::Piece);
+        stale = import() != nullptr;
+    });
+    Require(!stale, "a retiring range is still served from its import");
+    Require(import() == nullptr, "a removed range is still served from its import");
+    window.Add(0, PieceWindow::Piece);
+    Require(import() != nullptr && window.Serial(0) != serial, "a range mapped again is served from its old import");
 }
 
 void importBlockFailureTests(const Context& context, const BdaTestAccess& access) {
@@ -5484,6 +5549,7 @@ void RunBdaResourceTests(const Context& context, const BdaTestAccess& access) {
     importBlockUnalignedTests(context);
     importBlockFlagTests(context);
     importBlockRemapTests(context);
+    importRetiringRangeTests(context);
     importBlockFailureTests(context, access);
     importRunFailureShrinkTests(context, access);
     importBlockBudgetTests(context);

@@ -4620,11 +4620,28 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")";
     }
 
-    void LdsLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t components) {
-        const auto address = LdsAddress(instruction);
+    struct SharedWords {
+        std::string address;
+        std::string words;
+        std::string limit;
+    };
+
+    SharedWords SharedWordAccess(const IrValue& instruction, const std::string& name, std::uint32_t bits) {
+        const auto& memory = Memory(instruction);
+        if (memory.kind != ResourceKind::Gds || bits != 32u) {
+            const auto address = LdsAddress(instruction);
+            return {address, "aps5_lds", Hex(ldsDwords)};
+        }
+        const auto binding = UseBinding(RuntimeAbi::Binding::Gds, 0u);
+        Line("APS5_COHERENT device uint* const " + name + "_g = APS5_BUFFER_0_" + binding + "(0);");
+        Line("const uint " + name + "_n = uint(APS5_BUFFER_BYTES_0_" + binding + "(0) >> 2u);");
+        return {memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")", name + "_g", name + "_n"};
+    }
+
+    void SharedLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t components) {
         const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
         const auto name = Name(instruction);
-        const auto limit = Hex(ldsDwords);
+        const auto [address, words, limit] = SharedWordAccess(instruction, name, bits);
         Line("const uint " + name + "_a = " + address + ";");
         std::string values[4];
         for (std::uint32_t component = 0; component < components; ++component) {
@@ -4632,7 +4649,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto value = name + "_v" + Decimal(component);
             Line("const uint " + index + " = " + (component == 0u ? name + "_a" : "(" + name + "_a + " + Hex(component * 4u) + ")") + " >> 2u;");
             Line("uint " + value + " = 0u;");
-            Line("if (" + active + " && " + index + " < " + limit + ") " + value + " = aps5_lds[" + index + "];");
+            Line("if (" + active + " && " + index + " < " + limit + ") " + value + " = " + words + "[" + index + "];");
             values[component] = value;
         }
         if (bits != 32u) {
@@ -4976,18 +4993,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line(LdsFence());
     }
 
-    void LdsStore(const IrValue& instruction, std::uint32_t components) {
-        const auto address = LdsAddress(instruction);
+    void SharedStore(const IrValue& instruction, std::uint32_t components) {
         const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
         const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
-        const auto limit = Hex(ldsDwords);
         Line("if (" + active + ") {");
         ++indent;
+        const auto [address, words, limit] = SharedWordAccess(instruction, name, 32u);
         Line("const uint " + name + "_a = " + address + ";");
         for (std::uint32_t component = 0; component < components; ++component) {
             const auto index = name + "_i" + Decimal(component);
             Line("const uint " + index + " = " + (component == 0u ? name + "_a" : "(" + name + "_a + " + Hex(component * 4u) + ")") + " >> 2u;");
-            Line("if (" + index + " < " + limit + ") aps5_lds[" + index + "] = " + Arg(instruction, components == 1u ? instruction.ArgumentCount() - 2u : component + 1u) + ";");
+            Line("if (" + index + " < " + limit + ") " + words + "[" + index + "] = " + Arg(instruction, components == 1u ? instruction.ArgumentCount() - 2u : component + 1u) + ";");
         }
         --indent;
         Line("}");
@@ -6700,18 +6716,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::SharedAtomicMskor32:
         case IrOpcode::SharedAtomicWrap32:
         case IrOpcode::SharedAtomicFMax32: return SharedFloatAtomic(instruction);
-        case IrOpcode::LoadSharedU8: return LdsLoad(instruction, 8u, 1u);
-        case IrOpcode::LoadSharedU16: return LdsLoad(instruction, 16u, 1u);
-        case IrOpcode::LoadSharedU32: return LdsLoad(instruction, 32u, 1u);
-        case IrOpcode::LoadSharedU32x2: return LdsLoad(instruction, 32u, 2u);
-        case IrOpcode::LoadSharedU32x3: return LdsLoad(instruction, 32u, 3u);
-        case IrOpcode::LoadSharedU32x4: return LdsLoad(instruction, 32u, 4u);
+        case IrOpcode::LoadSharedU8: return SharedLoad(instruction, 8u, 1u);
+        case IrOpcode::LoadSharedU16: return SharedLoad(instruction, 16u, 1u);
+        case IrOpcode::LoadSharedU32: return SharedLoad(instruction, 32u, 1u);
+        case IrOpcode::LoadSharedU32x2: return SharedLoad(instruction, 32u, 2u);
+        case IrOpcode::LoadSharedU32x3: return SharedLoad(instruction, 32u, 3u);
+        case IrOpcode::LoadSharedU32x4: return SharedLoad(instruction, 32u, 4u);
         case IrOpcode::WriteSharedU8: return LdsSubwordStore(instruction, 8u);
         case IrOpcode::WriteSharedU16: return LdsSubwordStore(instruction, 16u);
-        case IrOpcode::WriteSharedU32: return LdsStore(instruction, 1u);
-        case IrOpcode::WriteSharedU32x2: return LdsStore(instruction, 2u);
-        case IrOpcode::WriteSharedU32x3: return LdsStore(instruction, 3u);
-        case IrOpcode::WriteSharedU32x4: return LdsStore(instruction, 4u);
+        case IrOpcode::WriteSharedU32: return SharedStore(instruction, 1u);
+        case IrOpcode::WriteSharedU32x2: return SharedStore(instruction, 2u);
+        case IrOpcode::WriteSharedU32x3: return SharedStore(instruction, 3u);
+        case IrOpcode::WriteSharedU32x4: return SharedStore(instruction, 4u);
         case IrOpcode::Barrier:
             if (half == 0u) Line("threadgroup_barrier(mem_flags::mem_threadgroup);");
             return;

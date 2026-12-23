@@ -10690,8 +10690,14 @@ public:
         Require(active == nullptr, "nested detiler release probe");
         active = this;
         context.deviceProc = resolve;
+#ifdef __APPLE__
+        previousNative = MockNativeProc().exchange(resolve);
+#endif
     }
     ~DetilerReleaseProbe() {
+#ifdef __APPLE__
+        MockNativeProc().store(previousNative);
+#endif
         context.deviceProc = resolver;
         active = nullptr;
     }
@@ -10715,6 +10721,7 @@ private:
     }
     Context& context;
     PFN_vkGetDeviceProcAddr resolver;
+    PFN_vkGetDeviceProcAddr previousNative = nullptr;
     std::uint64_t released = 0;
     static inline DetilerReleaseProbe* active = nullptr;
 };

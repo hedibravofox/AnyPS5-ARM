@@ -163,9 +163,9 @@ public:
             VkResult created;
             {
                 auto pipelineCacheLock = context.LockPipelineCacheForUse();
-                created = context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
+                created = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
             }
-            context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, compute, nullptr);
+            NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, compute, nullptr);
             Check(created, "vkCreateComputePipelines depth to storage");
         } catch (...) {
             release();
@@ -202,7 +202,7 @@ private:
     }
 
     void release() noexcept {
-        context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
+        NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
         NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
         NativeFunction<PFN_vkDestroyDescriptorSetLayout>(context, "vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
         pipeline = VK_NULL_HANDLE;
@@ -285,7 +285,7 @@ public:
             passInfo.pAttachments = &attachment;
             passInfo.subpassCount = 1;
             passInfo.pSubpasses = &subpass;
-            Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass.renderPass), "vkCreateRenderPass HTILE clear");
+            Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass.renderPass), "vkCreateRenderPass HTILE clear");
             pass.depth = create(pass.renderPass, samples, true);
             if (stencil) pass.stencil = create(pass.renderPass, samples, false);
         } catch (...) {
@@ -348,18 +348,18 @@ private:
         VkResult created;
         {
             auto pipelineCacheLock = context.LockPipelineCacheForUse();
-            created = context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
+            created = NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &info, nullptr, &pipeline);
         }
-        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, fragment, nullptr);
-        context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, vertex, nullptr);
+        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
+        NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
         Check(created, "vkCreateGraphicsPipelines HTILE clear");
         return pipeline;
     }
 
     void destroy(Pass& pass) noexcept {
-        if (pass.depth) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pass.depth, nullptr);
-        if (pass.stencil) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pass.stencil, nullptr);
-        if (pass.renderPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass.renderPass, nullptr);
+        if (pass.depth) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.depth, nullptr);
+        if (pass.stencil) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pass.stencil, nullptr);
+        if (pass.renderPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, pass.renderPass, nullptr);
         pass = {};
     }
 
@@ -1034,7 +1034,7 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         passInfo.pAttachments = &attachment;
         passInfo.subpassCount = 1u;
         passInfo.pSubpasses = &subpass;
-        Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &patternPass), "vkCreateRenderPass stencil shadow probe");
+        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &patternPass), "vkCreateRenderPass stencil shadow probe");
         VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fbInfo.renderPass = patternPass;
         fbInfo.attachmentCount = 1u;
@@ -1042,7 +1042,7 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
         fbInfo.width = extent.width;
         fbInfo.height = extent.height;
         fbInfo.layers = 1u;
-        Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &fbInfo, nullptr, &patternFb), "vkCreateFramebuffer stencil shadow probe");
+        Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &fbInfo, nullptr, &patternFb), "vkCreateFramebuffer stencil shadow probe");
         const auto attachmentAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, attachmentAccess);
         VkClearValue passClear{};
@@ -1096,8 +1096,8 @@ bool ProbeStencilShadowCopy(const Context& context, VkFormat format, std::uint32
     }
     if (view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
     if (sourceView != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, sourceView, nullptr);
-    if (patternFb != VK_NULL_HANDLE) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, patternFb, nullptr);
-    if (patternPass != VK_NULL_HANDLE) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, patternPass, nullptr);
+    if (patternFb != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, patternFb, nullptr);
+    if (patternPass != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, patternPass, nullptr);
     return works;
 }
 
@@ -1436,7 +1436,7 @@ public:
             info.pAttachments = &attachment;
             info.subpassCount = 1u;
             info.pSubpasses = &subpass;
-            Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &info, nullptr, &stencilClearPass), "vkCreateRenderPass native depth stencil fill");
+            Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &info, nullptr, &stencilClearPass), "vkCreateRenderPass native depth stencil fill");
             VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             framebuffer.renderPass = stencilClearPass;
             framebuffer.attachmentCount = 1u;
@@ -1444,7 +1444,7 @@ public:
             framebuffer.width = target.extent.width;
             framebuffer.height = target.extent.height;
             framebuffer.layers = 1u;
-            Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &stencilClearFb), "vkCreateFramebuffer native depth stencil fill");
+            Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &stencilClearFb), "vkCreateFramebuffer native depth stencil fill");
         }
         const auto attachment = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, access, attachment);
@@ -3029,8 +3029,8 @@ private:
         textures.clear();
         if (transferView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, transferView, nullptr);
         transferView = VK_NULL_HANDLE;
-        if (stencilClearFb) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, stencilClearFb, nullptr);
-        if (stencilClearPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, stencilClearPass, nullptr);
+        if (stencilClearFb) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, stencilClearFb, nullptr);
+        if (stencilClearPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, stencilClearPass, nullptr);
         stencilClearFb = VK_NULL_HANDLE;
         stencilClearPass = VK_NULL_HANDLE;
         if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);

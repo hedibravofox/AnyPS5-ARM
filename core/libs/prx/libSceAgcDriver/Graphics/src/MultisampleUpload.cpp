@@ -18,11 +18,11 @@ namespace {
 struct ColorUpload {
     explicit ColorUpload(const Context& context) : context(context) {}
     ~ColorUpload() {
-        if (pipeline) context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
-        if (fragment) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, fragment, nullptr);
-        if (vertex) context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, vertex, nullptr);
-        if (framebuffer) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
-        if (renderPass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, renderPass, nullptr);
+        if (pipeline) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, pipeline, nullptr);
+        if (fragment) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, fragment, nullptr);
+        if (vertex) NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule")(context.device, vertex, nullptr);
+        if (framebuffer) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
+        if (renderPass) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, renderPass, nullptr);
         if (view) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, view, nullptr);
         if (layout) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, layout, nullptr);
         if (pool) NativeFunction<PFN_vkDestroyDescriptorPool>(context, "vkDestroyDescriptorPool")(context.device, pool, nullptr);
@@ -79,7 +79,7 @@ void createColorUploadTarget(ColorUpload& upload, VkImage image, VkFormat format
     renderPass.pSubpasses = &subpass;
     renderPass.dependencyCount = 1;
     renderPass.pDependencies = &dependency;
-    Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &renderPass, nullptr, &upload.renderPass), "vkCreateRenderPass multisample color upload");
+    Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &renderPass, nullptr, &upload.renderPass), "vkCreateRenderPass multisample color upload");
 
     VkFramebufferCreateInfo framebuffer{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     framebuffer.renderPass = upload.renderPass;
@@ -88,7 +88,7 @@ void createColorUploadTarget(ColorUpload& upload, VkImage image, VkFormat format
     framebuffer.width = extent.width;
     framebuffer.height = extent.height;
     framebuffer.layers = 1;
-    Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &upload.framebuffer), "vkCreateFramebuffer multisample color upload");
+    Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebuffer, nullptr, &upload.framebuffer), "vkCreateFramebuffer multisample color upload");
 }
 
 std::vector<VkDescriptorSet> createColorUploadSets(ColorUpload& upload, const Buffer& source, VkDeviceSize bytes, VkDeviceSize stride) {
@@ -175,7 +175,7 @@ void createColorUploadPipeline(ColorUpload& upload, VkExtent2D extent, VkSampleC
     pipeline.layout = upload.layout;
     pipeline.renderPass = upload.renderPass;
     auto cache = context.LockPipelineCacheForUse();
-    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &pipeline, nullptr, &upload.pipeline), "vkCreateGraphicsPipelines multisample color upload");
+    Check(NativeFunction<PFN_vkCreateGraphicsPipelines>(context, "vkCreateGraphicsPipelines")(context.device, context.pipelineCache, 1, &pipeline, nullptr, &upload.pipeline), "vkCreateGraphicsPipelines multisample color upload");
 }
 
 }
@@ -241,7 +241,7 @@ VkPipeline TextureDetiler::multisampleUploadPipeline(std::uint32_t elementBytes)
     VkPipeline result = VK_NULL_HANDLE;
     {
         auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        Check(context.Function<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample upload");
+        Check(NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines")(context.device, context.pipelineCache, 1u, &info, nullptr, &result), "vkCreateComputePipelines multisample upload");
     }
     pipelines.emplace_back(key, result);
     return result;

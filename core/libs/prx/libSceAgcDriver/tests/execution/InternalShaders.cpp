@@ -1,10 +1,12 @@
 #include "InternalShaderRecordings.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
+#include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/FirstSampleCopy.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GpuColorTransfer.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -38,6 +40,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +49,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -607,14 +611,15 @@ void sampleDumps(const Context& context) {
 
 class Target {
 public:
-    Target(const Context& context, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage) : context(context) {
+    Target(const Context& context, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage, std::uint32_t samples = 1, VkImageCreateFlags flags = 0) : context(context) {
         VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         info.imageType = VK_IMAGE_TYPE_2D;
         info.format = format;
         info.extent = {extent.width, extent.height, 1};
         info.mipLevels = 1;
         info.arrayLayers = 1;
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.flags = flags;
+        info.samples = static_cast<VkSampleCountFlagBits>(samples);
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.usage = usage;
         Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage");
@@ -1082,10 +1087,10 @@ void colorTransfer(const Context& context) {
 
 class View {
 public:
-    View(const Context& context, VkImage image, VkFormat format, VkImageAspectFlags aspect) : context(context) {
+    View(const Context& context, VkImage image, VkFormat format, VkImageAspectFlags aspect, VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D) : context(context) {
         VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         info.image = image;
-        info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        info.viewType = type;
         info.format = format;
         info.subresourceRange = {aspect, 0, 1, 0, 1};
         Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &view), "vkCreateImageView");
@@ -1099,6 +1104,99 @@ private:
     const Context& context;
     VkImageView view = VK_NULL_HANDLE;
 };
+
+std::uint32_t convertedDepth(std::uint32_t value, std::uint32_t mode) {
+    if (mode < 2u) {
+        const auto depth = static_cast<float>(value & 0xffffu) * std::bit_cast<float>(0x37800080u);
+        if (mode == 1u) return std::bit_cast<std::uint32_t>(depth);
+        return static_cast<std::uint32_t>(std::nearbyint(static_cast<double>(depth) * 16777215.0));
+    }
+    if (mode == 2u) return static_cast<std::uint32_t>((std::uint64_t{value & 0xffffffu} * 131070u + 16777215u) / 33554430u);
+    const auto depth = std::bit_cast<float>(value);
+    if (std::isnan(depth) || depth <= 0.0f) return 0u;
+    return static_cast<std::uint32_t>(std::nearbyint(std::min(static_cast<double>(depth), 1.0) * 65535.0));
+}
+
+void depthConvert(const Context& context) {
+    struct Case {
+        std::uint32_t width;
+        std::uint32_t rows;
+        std::uint32_t sourceOffset;
+        std::uint32_t destinationOffset;
+        std::uint32_t slack;
+    };
+    constexpr std::array<Case, 4> cases{{{256, 256, 0, 0, 0}, {1, 1, 4, 12, 0}, {67, 13, 20, 36, 2}, {130, 9, 8, 0, 1}}};
+    constexpr std::array<std::uint32_t, 16> edges{0u, 0x80000000u, 1u, 0x7fffffu, 0x00800000u, 0x3f800000u, 0x3f7fffffu, 0x3f800001u, 0x40000000u, 0xbf800000u, 0x7f7fffffu, 0x37000080u, 0x37000081u, 0x3700007fu, 0x33000000u, 0x36ffffffu};
+    Random random(0x9b05688cu);
+    for (std::uint32_t mode = 0; mode < 4u; ++mode) {
+        const bool toDepth = mode < 2u;
+        for (std::size_t index = 0; index < cases.size() * 2u; ++index) {
+            const auto& test = cases[index / 2u];
+            const bool faulty = index % 2u != 0u;
+            if (faulty && mode != 3u) continue;
+            const auto pairs = (test.width + 1u) / 2u;
+            const auto sourcePitch = (toDepth ? pairs : test.width) + test.slack;
+            const auto destinationPitch = (toDepth ? test.width : pairs) + test.slack;
+            auto source = randomWords(random, test.sourceOffset / 4u + static_cast<std::size_t>(sourcePitch) * test.rows + 2u);
+            auto* texels = source.data() + test.sourceOffset / 4u;
+            for (std::uint32_t row = 0; row < test.rows; ++row) {
+                for (std::uint32_t x = 0; x < (toDepth ? pairs : test.width); ++x) {
+                    auto& word = texels[static_cast<std::size_t>(row) * sourcePitch + x];
+                    const auto at = row * test.width + x;
+                    if (toDepth && test.width == 256u) word = (row * test.width + x * 2u) | ((row * test.width + x * 2u + 1u) << 16u);
+                    if (mode == 2u && test.width == 256u) word = (word & 0xff000000u) | (static_cast<std::uint32_t>((std::uint64_t{at % 65535u} * 2u + 1u) * 16777215u / 131070u) + at / 256u % 2u);
+                    if (mode != 3u) continue;
+                    word = at % 3u == 0u && at / 3u < edges.size() ? edges[at / 3u] : std::bit_cast<std::uint32_t>(static_cast<float>((static_cast<double>(word >> 16u) + ((word & 1u) != 0u ? 0.5 : 0.0)) / 65535.0));
+                }
+            }
+            if (faulty) texels[static_cast<std::size_t>(test.rows - 1u) * sourcePitch + test.width - 1u] = index % 4u == 1u ? 0x7f800000u : 0xffc00000u;
+            const auto before = randomWords(random, test.destinationOffset / 4u + static_cast<std::size_t>(destinationPitch) * test.rows + 2u);
+            const auto run = [&](const char* language) {
+                select(language);
+                Buffer input(context, source.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                Buffer output(context, before.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                std::memcpy(input.Bytes().data(), source.data(), source.size() * 4u);
+                std::memcpy(output.Bytes().data(), before.data(), before.size() * 4u);
+                TextureDetiler detiler(context);
+                std::vector<std::function<void()>> checks;
+                CommandBatch batch(context);
+                detiler.BeginBatch();
+                detiler.DispatchDepthConvert(batch.Handle(), input.Handle(), test.sourceOffset, output.Handle(), test.destinationOffset, test.width, test.rows, sourcePitch * 4u, destinationPitch * 4u, (mode & 1u) != 0u ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT, toDepth, [&](std::function<void()> check) { checks.push_back(std::move(check)); });
+                submit(context, batch);
+                std::uint32_t faults = 0;
+                for (const auto& check : checks) {
+                    try {
+                        check();
+                    } catch (const std::runtime_error&) {
+                        ++faults;
+                    }
+                }
+                Words result(before.size());
+                std::memcpy(result.data(), output.Bytes().data(), before.size() * 4u);
+                result.push_back(faults);
+                return result;
+            };
+            auto want = before;
+            for (std::uint32_t row = 0; row < test.rows; ++row) {
+                const auto* from = texels + static_cast<std::size_t>(row) * sourcePitch;
+                auto* to = want.data() + test.destinationOffset / 4u + static_cast<std::size_t>(row) * destinationPitch;
+                for (std::uint32_t x = 0; x < test.width; ++x) {
+                    if (toDepth) {
+                        to[x] = convertedDepth(from[x / 2u] >> (x % 2u * 16u), mode);
+                        continue;
+                    }
+                    if (x % 2u == 0u) to[x / 2u] = 0u;
+                    to[x / 2u] |= convertedDepth(from[x], mode) << (x % 2u * 16u);
+                }
+            }
+            want.push_back(faulty ? 1u : 0u);
+            const auto what = "depth conversion mode " + std::to_string(mode) + " case " + std::to_string(index);
+            const auto msl = run("msl");
+            same(msl, run("spirv"), what + ", MSL against SPIR-V");
+            same(msl, want, what + ", MSL against the reference");
+        }
+    }
+}
 
 void depthToStorage(const Context& context) {
     constexpr VkExtent2D Extent{67, 45};
@@ -1696,6 +1794,126 @@ void splitSelect(const Context& context) {
         }
     }
 }
+std::uint32_t averagedField(const std::uint32_t* samples, std::uint32_t count, std::uint32_t offset, std::uint32_t mantissaBits) {
+    std::uint64_t sum = 0;
+    bool nan = false;
+    bool infinity = false;
+    const auto one = std::uint64_t{1} << mantissaBits;
+    for (std::uint32_t sample = 0; sample < count; ++sample) {
+        const auto field = samples[sample] >> offset & ((32u << mantissaBits) - 1u);
+        const auto exponent = field >> mantissaBits;
+        const auto mantissa = field % one;
+        nan = nan || (exponent == 31u && mantissa != 0u);
+        infinity = infinity || (exponent == 31u && mantissa == 0u);
+        sum += exponent == 0u ? mantissa : (one + mantissa) << (exponent - 1u);
+    }
+    if (nan) return static_cast<std::uint32_t>(31u * one + one / 2u);
+    if (infinity) return static_cast<std::uint32_t>(31u * one);
+    sum /= count;
+    std::uint32_t exponent = sum < one ? 0u : 1u;
+    while (sum >= 2u * one) {
+        sum /= 2u;
+        ++exponent;
+    }
+    return static_cast<std::uint32_t>(exponent * one + sum % one);
+}
+
+void multisampleCopies(const Context& context) {
+    struct Case {
+        VkFormat element;
+        VkFormat format;
+        std::uint32_t bytes;
+        bool packed;
+    };
+    constexpr std::array<Case, 10> cases{{
+        {VK_FORMAT_R8_UINT, VK_FORMAT_R8_UINT, 1, false},
+        {VK_FORMAT_R16_UINT, VK_FORMAT_R16_UINT, 2, false},
+        {VK_FORMAT_R32_UINT, VK_FORMAT_R32_UINT, 4, false},
+        {VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_UINT, 8, false},
+        {VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_UINT, 16, false},
+        {VK_FORMAT_R32_UINT, VK_FORMAT_R8G8B8A8_SINT, 4, false},
+        {VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT, 16, false},
+        {VK_FORMAT_R32_UINT, VK_FORMAT_R8G8B8A8_UNORM, 4, false},
+        {VK_FORMAT_R32G32_UINT, VK_FORMAT_R16G16B16A16_UNORM, 8, false},
+        {VK_FORMAT_R32_UINT, VK_FORMAT_R32_UINT, 4, true},
+    }};
+    constexpr VkExtent2D Extent{37, 21};
+    constexpr std::uint32_t Pixels = Extent.width * Extent.height;
+    Random random(0x1f83d9abu);
+    for (const auto& test : cases) {
+        for (const auto samples : {2u, 4u, 8u}) {
+            const auto elements = Pixels * samples;
+            const auto words = (std::size_t{elements} * test.bytes + 3u) / 4u;
+            const auto resolvedWords = (std::size_t{Pixels} * test.bytes + 3u) / 4u;
+            if ((context.limits.framebufferColorSampleCounts & samples) == 0) {
+                std::printf("multisample copies at %u samples not tested, the device lacks them\n", samples);
+                continue;
+            }
+            auto source = randomWords(random, words);
+            if (elements * test.bytes % 4u != 0u) source.back() &= (1u << (elements * test.bytes % 4u * 8u)) - 1u;
+            if (test.packed) {
+                for (std::size_t word = 0; word < words; ++word) {
+                    const auto kind = word / samples % 8u;
+                    const auto spread = random.Next();
+                    if (kind < 3u) source[word] &= ~(0x3e0u | 0x7c0u << 10u | 0x7c0u << 21u);
+                    if (kind == 1u) source[word] = 0u;
+                    if (kind == 2u) source[word] = 0x3dfu | 0x7bfu << 10u | 0x7bfu << 21u;
+                    if (kind == 3u && word % samples == 0u) source[word] = 0x3e0u | 0x7c0u << 10u | 0x7c0u << 21u;
+                    if (kind == 4u && word % samples == 1u) source[word] = 0x3e1u | 0x7c1u << 10u | 0x7c1u << 21u;
+                    if (kind == 5u) source[word] = 1u << (spread % 10u) | 1u << (10u + spread / 16u % 11u) | 1u << (21u + spread / 256u % 11u);
+                }
+            }
+            const auto run = [&](const char* language) {
+                select(language);
+                constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+                const Target image(context, test.format, Extent, usage, samples, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
+                const Target single(context, test.format, Extent, usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+                const View all(context, image.Handle(), test.element, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY);
+                const View from(context, image.Handle(), test.format, VK_IMAGE_ASPECT_COLOR_BIT);
+                const View to(context, single.Handle(), test.format, VK_IMAGE_ASPECT_COLOR_BIT);
+                Buffer input(context, words * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                Buffer output(context, words * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                Buffer resolved(context, resolvedWords * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                std::memcpy(input.Bytes().data(), source.data(), words * 4u);
+                std::memset(output.Bytes().data(), 0, words * 4u);
+                std::memset(resolved.Bytes().data(), 0, resolvedWords * 4u);
+                std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
+                TextureDetiler detiler(context);
+                FirstSampleCopy copy(context, test.format, Extent, test.packed);
+                CommandBatch batch(context);
+                const auto commands = batch.Handle();
+                detiler.BeginBatch();
+                const auto upload = RecordMultisampleColorUpload(context, commands, image.Handle(), test.element, Extent, samples, test.bytes, input, 4096, nullptr);
+                detiler.DispatchMultisampleReadback(commands, test.element, output.Handle(), 0, words * 4u, all.Handle(), Extent.width, Extent.height, 1, samples, 0, elements);
+                const auto kept = copy.RecordInto(commands, nullptr, from.Handle(), VK_IMAGE_LAYOUT_GENERAL, to.Handle());
+                transition(context, commands, single.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                copyImage(context, commands, resolved, single, Extent, false);
+                submit(context, batch);
+                Words result(words + resolvedWords);
+                std::memcpy(result.data(), output.Bytes().data(), words * 4u);
+                std::memcpy(result.data() + words, resolved.Bytes().data(), resolvedWords * 4u);
+                return result;
+            };
+            auto want = source;
+            want.resize(words + resolvedWords);
+            auto* first = reinterpret_cast<std::byte*>(want.data() + words);
+            for (std::uint32_t pixel = 0; pixel < Pixels; ++pixel) {
+                const auto* texel = reinterpret_cast<const std::byte*>(source.data()) + std::size_t{pixel} * samples * test.bytes;
+                if (!test.packed) {
+                    std::memcpy(first + std::size_t{pixel} * test.bytes, texel, test.bytes);
+                    continue;
+                }
+                const auto* fields = source.data() + std::size_t{pixel} * samples;
+                want[words + pixel] = averagedField(fields, samples, 0, 5) | averagedField(fields, samples, 10, 6) << 10u | averagedField(fields, samples, 21, 6) << 21u;
+            }
+            const auto what = std::string(test.packed ? "packed average" : "multisample upload and first sample") + " of format " + std::to_string(static_cast<std::uint32_t>(test.format)) + " at " + std::to_string(samples) + " samples";
+            const auto msl = run("msl");
+            same(msl, run("spirv"), what + ", MSL against SPIR-V");
+            same(msl, want, what + ", MSL against the reference");
+        }
+    }
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -1717,6 +1935,7 @@ int main(int argc, char** argv) {
             presentationUpscaler(context);
             frameGeneration(context);
             colorTransfer(context);
+            depthConvert(context);
             depthToStorage(context);
             htileClear(context);
             cmaskClear(context);
@@ -1724,6 +1943,7 @@ int main(int argc, char** argv) {
             stagingCopyBack(context);
             storePageGather(context);
             splitSelect(context);
+            multisampleCopies(context);
             device->WaitIdle();
         }
         device.reset();

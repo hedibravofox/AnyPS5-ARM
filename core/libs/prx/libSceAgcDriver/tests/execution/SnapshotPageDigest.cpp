@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 #include <sys/mman.h>
+#include <unistd.h>
 
 namespace {
 
@@ -76,6 +77,7 @@ void DigestTests() {
 }
 
 constexpr std::size_t Page = 4096;
+const std::size_t HostPage = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
 
 class Fixture {
 public:
@@ -110,8 +112,8 @@ public:
         Require(AgcDriver::GuestMemory::Accessible(source, bytes), "the digest fixture is not readable");
     }
 
-    void Release(std::size_t offset) { Require(mmap(source + offset, Page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) != MAP_FAILED, "cannot release a fixture page"); }
-    void Restore(std::size_t offset) { Require(mmap(source + offset, Page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot restore a fixture page"); }
+    void Release(std::size_t offset) { Require(mmap(source + offset, HostPage, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) != MAP_FAILED, "cannot release a fixture page"); }
+    void Restore(std::size_t offset) { Require(mmap(source + offset, HostPage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED, "cannot restore a fixture page"); }
     void AfterRelease() { Forget(); }
     std::uint64_t Address() const { return reinterpret_cast<std::uintptr_t>(source); }
 
@@ -167,12 +169,12 @@ void ReadableTests() {
 }
 
 void ReleasedPageTests() {
-    constexpr std::size_t bytes = 80 * Page;
-    constexpr std::size_t middle = 5 * Page;
-    constexpr std::size_t second = 70 * Page;
-    constexpr std::size_t last = bytes - Page;
+    const std::size_t bytes = 80 * HostPage;
+    const std::size_t middle = 5 * HostPage;
+    const std::size_t second = 70 * HostPage;
+    const std::size_t last = bytes - HostPage;
     Fixture fixture(bytes);
-    const auto hole = [&](std::size_t index) { return (index >= middle && index < middle + Page) || (index >= second && index < second + Page) || index >= last; };
+    const auto hole = [&](std::size_t index) { return (index >= middle && index < middle + HostPage) || (index >= second && index < second + HostPage) || index >= last; };
     const auto prepare = [&] {
         for (const auto offset : {middle, second, last}) fixture.Restore(offset);
         fixture.Fill();
@@ -191,7 +193,7 @@ void ReleasedPageTests() {
         prepare();
         Require(BothEqual(address, snapshot, digests, "released pages, first walk"), "the digest compare did not leave out released pages");
         Require(BothEqual(address, snapshot, digests, "released pages, second walk"), "the digest compare did not leave out released pages on the second walk");
-        for (const std::size_t mismatch : {Page - 1, middle - 1, middle + Page, second - 1, second + Page, last - 1}) {
+        for (const std::size_t mismatch : {HostPage - 1, middle - 1, middle + HostPage, second - 1, second + HostPage, last - 1}) {
             prepare();
             fixture.source[mismatch] ^= std::byte{1};
             Require(!BothEqual(address, snapshot, digests, "a change beside a released page"), "the digest compare missed a difference beside a released page at " + std::to_string(mismatch));
@@ -205,7 +207,7 @@ void ReleasedPageTests() {
         AgcDriver::GuestMemory::PageDigests(address, read, digests);
         Require(BothEqual(address, read, digests, "a snapshot read over released pages"), "a snapshot read over released pages did not match its page digests");
         fixture.Restore(middle);
-        std::memset(fixture.source + middle, 0, Page);
+        std::memset(fixture.source + middle, 0, HostPage);
         fixture.Forget();
         Require(BothEqual(address, read, digests, "a released page committed again as zeros"), "a page committed again with zeros did not match the digest of its zero snapshot");
         fixture.source[middle + 17] = std::byte{0x42};
@@ -219,7 +221,7 @@ void ReleasedPageTests() {
 }
 
 void CutPageTests() {
-    constexpr std::size_t bytes = 8 * Page;
+    const std::size_t bytes = 8 * HostPage;
     Fixture fixture(bytes);
     struct Case {
         std::size_t offset;
@@ -229,16 +231,16 @@ void CutPageTests() {
         const char* what;
     };
     const std::vector<Case> cases{
-        {0x123, 5 * Page + 0x200 - 0x123, {5 * Page}, {5 * Page - 1}, "its cut last page"},
-        {Page + 0x123, 3 * Page, {Page}, {2 * Page}, "its cut first page"},
-        {Page + 0x123, 4 * Page - 0x246, {Page, 4 * Page}, {2 * Page, 4 * Page - 1}, "its cut first and last pages"},
-        {2 * Page + 0x40, 0x80, {2 * Page}, {}, "the one page it lies in"},
-        {3 * Page, Page, {3 * Page}, {}, "its one whole page"},
+        {0x123, 5 * HostPage + 0x200 - 0x123, {5 * HostPage}, {5 * HostPage - 1}, "its cut last page"},
+        {HostPage + 0x123, 3 * HostPage, {HostPage}, {2 * HostPage}, "its cut first page"},
+        {HostPage + 0x123, 4 * HostPage - 0x246, {HostPage, 4 * HostPage}, {2 * HostPage, 4 * HostPage - 1}, "its cut first and last pages"},
+        {2 * HostPage + 0x40, 0x80, {2 * HostPage}, {}, "the one page it lies in"},
+        {3 * HostPage, HostPage, {3 * HostPage}, {}, "its one whole page"},
     };
     for (const auto& test : cases) {
         const auto address = fixture.Address() + test.offset;
         const std::string what = std::string("a snapshot with ") + test.what + " released";
-        for (std::size_t page = 0; page < bytes; page += Page) fixture.Restore(page);
+        for (std::size_t page = 0; page < bytes; page += HostPage) fixture.Restore(page);
         fixture.Fill();
         std::vector<std::byte> snapshot(test.length);
         AgcDriver::GuestMemory::ReadCommittedUnsynced(address, snapshot);
@@ -261,14 +263,14 @@ void CutPageTests() {
         Require(BothEqual(address, read, digests, "a snapshot read over released cut pages"), what + ": a snapshot read over the released pages did not match its digests");
         const auto page = test.released.back();
         fixture.Restore(page);
-        std::memset(fixture.source + page, 0, Page);
+        std::memset(fixture.source + page, 0, HostPage);
         fixture.Forget();
         Require(BothEqual(address, read, digests, "a released cut page committed again as zeros"), what + ": the page committed again as zeros did not match the digest of its zero snapshot");
         const auto end = test.offset + test.length;
-        if (page + Page > end) {
-            fixture.source[page + Page - 1] = std::byte{0x42};
+        if (page + HostPage > end) {
+            fixture.source[page + HostPage - 1] = std::byte{0x42};
             Require(BothEqual(address, read, digests, "a byte after the snapshot in its cut last page"), what + ": a byte after the snapshot's end in its cut last page was compared");
-            fixture.source[page + Page - 1] = std::byte{0};
+            fixture.source[page + HostPage - 1] = std::byte{0};
         }
         if (page < test.offset) {
             fixture.source[page] = std::byte{0x42};
@@ -279,7 +281,7 @@ void CutPageTests() {
         fixture.source[inside] = std::byte{0x42};
         Require(!BothEqual(address, read, digests, "a released cut page committed again with content"), what + ": the page committed again with content inside the snapshot matched the digest of its zero snapshot");
     }
-    for (std::size_t page = 0; page < bytes; page += Page) fixture.Restore(page);
+    for (std::size_t page = 0; page < bytes; page += HostPage) fixture.Restore(page);
     std::puts("page digests over released cut pages passed");
 }
 

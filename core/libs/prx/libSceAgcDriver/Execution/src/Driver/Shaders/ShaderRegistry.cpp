@@ -1228,8 +1228,13 @@ std::optional<std::vector<std::uint32_t>> RetargetDriverBlockPointers(std::span<
         if (!call.constantPointer) continue;
         const auto address = DriverDetail::RetargetPs5DriverMemory(*call.constantPointer);
         if (address == *call.constantPointer) continue;
+        if (!DriverDetail::DriverMemoryMapped()) {
+            throw std::runtime_error("its table call at program counter " + hexText(call.programCounter) + " reads the AGC driver memory at " + hexText(*call.constantPointer) + ", which this host could not map at " + hexText(address));
+        }
         const auto rewritten = ShaderRecompiler::RetargetTableCallPointer(words, program, call, address);
-        if (!rewritten) continue;
+        if (!rewritten) {
+            throw std::runtime_error("its table call at program counter " + hexText(call.programCounter) + " reads the AGC driver memory at " + hexText(*call.constantPointer) + ", and its pointer cannot be rewritten to " + hexText(address));
+        }
         words = std::move(*rewritten);
         retargeted = true;
     }

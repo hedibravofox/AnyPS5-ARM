@@ -1112,7 +1112,7 @@ public:
         info.pAttachments = attachments.data();
         info.subpassCount = 1;
         info.pSubpasses = &subpass;
-        Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &info, nullptr, &resolvePass), "vkCreateRenderPass resolve");
+        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &info, nullptr, &resolvePass), "vkCreateRenderPass resolve");
         return resolvePass;
     }
 
@@ -1484,7 +1484,7 @@ private:
         reinterpretCopies.clear();
         for (const auto& [format, copy] : resolveCopies) destroy(copy);
         resolveCopies.clear();
-        for (const auto& [format, resolvePass] : resolvePasses) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, resolvePass, nullptr);
+        for (const auto& [format, resolvePass] : resolvePasses) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, resolvePass, nullptr);
         if (uploadView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, uploadView, nullptr);
         if (orderView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, orderView, nullptr);
         if (twinView) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, twinView, nullptr);
@@ -2094,11 +2094,16 @@ VkClearColorValue singleClearColor(const ColorTarget& target) {
 }
 
 std::optional<MultisampledSingleClear> MatchMultisampledSingleClear(std::span<const std::uint32_t> code, std::span<const std::uint32_t> userData, const std::array<std::uint32_t, 3>& numThreads) {
-    static constexpr std::array<std::uint32_t, 22> kernel{0xbe800303u, 0xbe830382u, 0xf40c0401u, 0xfa000000u, 0xd7460000u, 0x04010609u, 0xd7460001u, 0x0405060au, 0x7e060208u, 0x7e0c020bu, 0x7e0e0280u, 0xd5690004u, 0x02000100u, 0x7e000205u, 0xd5690005u, 0x02000901u, 0xd7000001u, 0x02000c80u, 0xbf8cc07fu, 0xf0201f38u, 0x00040004u, 0xbf810000u};
+    constexpr std::uint32_t InlineZero = 0x80u;
+    constexpr std::uint32_t LargestInlineInteger = 0xc0u;
+    static constexpr std::array<std::uint32_t, 22> kernel{0xbe800303u, 0xbe830380u, 0xf40c0401u, 0xfa000000u, 0xd7460000u, 0x04010609u, 0xd7460001u, 0x0405060au, 0x7e060208u, 0x7e0c020bu, 0x7e0e0280u, 0xd5690004u, 0x02000100u, 0x7e000205u, 0xd5690005u, 0x02000901u, 0xd7000001u, 0x02000c80u, 0xbf8cc07fu, 0xf0201f38u, 0x00040004u, 0xbf810000u};
     if (userData.size() < 9 || numThreads != std::array<std::uint32_t, 3>{8u, 8u, 1u}) return std::nullopt;
-    if (code.size() < kernel.size() || !std::equal(kernel.begin(), kernel.end(), code.begin())) return std::nullopt;
+    if (code.size() < kernel.size()) return std::nullopt;
+    const auto addressHigh = code[1] & 0xffu;
+    if (addressHigh < InlineZero || addressHigh > LargestInlineInteger || (code[1] & ~0xffu) != (kernel[1] & ~0xffu)) return std::nullopt;
+    if (code[0] != kernel[0] || !std::equal(kernel.begin() + 2, kernel.end(), code.begin() + 2)) return std::nullopt;
     if (userData[3] == 0 || userData[4] == 0) return std::nullopt;
-    return MultisampledSingleClear{userData[2] | (std::uint64_t{2} << 32u), {userData[5], userData[6], userData[7], userData[8]}};
+    return MultisampledSingleClear{userData[2] | (std::uint64_t{addressHigh - InlineZero} << 32u), {userData[5], userData[6], userData[7], userData[8]}};
 }
 
 void NoteMultisampledSingleClear(const GuestTextureResource& resource, const std::array<std::uint32_t, 4>& color) {
@@ -2609,7 +2614,7 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
         passInfo.pAttachments = attachments.data();
         passInfo.subpassCount = 1;
         passInfo.pSubpasses = &subpass;
-        Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass resolve view probe");
+        Check(NativeFunction<PFN_vkCreateRenderPass>(context, "vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass resolve view probe");
         const auto texels = static_cast<std::size_t>(extent.width) * extent.height * elementBytes;
         Buffer linear(context, texels * resolved.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         CommandBatch batch(context);
@@ -2623,7 +2628,7 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
             framebufferInfo.width = extent.width;
             framebufferInfo.height = extent.height;
             framebufferInfo.layers = 1;
-            Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffers[index]), "vkCreateFramebuffer resolve view probe");
+            Check(NativeFunction<PFN_vkCreateFramebuffer>(context, "vkCreateFramebuffer")(context.device, &framebufferInfo, nullptr, &framebuffers[index]), "vkCreateFramebuffer resolve view probe");
             std::array<VkClearValue, 2> clears{};
             clears[0].color.float32[0] = 1.0f;
             clears[0].color.float32[3] = 1.0f;
@@ -2654,9 +2659,9 @@ bool probeResolveFollowsView(const Context& context, VkFormat viewFormat, VkForm
     }
     if (!failure.empty()) follows = false;
     for (const auto framebuffer : framebuffers) {
-        if (framebuffer != VK_NULL_HANDLE) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
+        if (framebuffer != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFramebuffer>(context, "vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
     }
-    if (pass != VK_NULL_HANDLE) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
+    if (pass != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyRenderPass>(context, "vkDestroyRenderPass")(context.device, pass, nullptr);
     for (const auto created : resolveViews) {
         if (created != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, created, nullptr);
     }

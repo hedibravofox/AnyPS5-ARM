@@ -264,7 +264,7 @@ class NativeTests(unittest.TestCase):
 
     def areas(self, log=None):
         run, problem = self.run_of(log)
-        return [fork_progress.native_tests(run, problem, gpu) for gpu in (False, True)]
+        return [fork_progress.native_tests(run, problem, kind) for kind in ("ordinary", "gpu")]
 
     def listing(self):
         return "Test project /build\n" + "".join("  Test " + "#{}: ".format(index).rjust(8) + name + "\n" for index, name in enumerate(self.NAMES)) + "\nTotal Tests: " + str(len(self.NAMES)) + "\n"
@@ -290,6 +290,17 @@ class NativeTests(unittest.TestCase):
         self.assertEqual((gpu["converted"], gpu["total"], gpu["problem"]), (2, 7, None))
         for area in (ordinary, gpu):
             self.assertEqual(sum(int(row["detail"].split()[0]) for row in area["rows"]), area["total"])
+
+    def test_window_tests_that_ran_are_a_figure_of_their_own_and_count_once(self):
+        def measured(log):
+            run, problem = self.run_of(log)
+            return [fork_progress.native_tests(run, problem, kind) for kind in ("ordinary", "gpu", "window")]
+        areas = measured(self.LOG + "\n2026-12-23T03:00:00.1Z 50% tests passed, 1 tests failed out of 2\n")
+        self.assertEqual([(area["converted"], area["total"], area["problem"]) for area in areas], [(3, 8, None), (2, 6, None), (1, 2, None)])
+        self.assertEqual(sum(area["total"] for area in areas), len(self.NAMES))
+        window = measured(self.LOG)[2]
+        self.assertIsNone(window["total"])
+        self.assertIn("did not run these tests", window["problem"])
 
     def test_without_the_count_of_tests_there_is_no_share(self):
         area = self.areas(self.LOG.replace("Registered tests:", "Other:"))[0]
@@ -460,7 +471,7 @@ class PageTests(unittest.TestCase):
         with directory:
             areas = fork_progress.measure(root)
         html = fork_progress.render(areas, [{"number": 5, "title": "feat: a <b>", "mergedAt": "2026-12-20T10:00:00Z"}], [])
-        self.assertEqual(len(areas), 9)
+        self.assertEqual(len(areas), 10)
         for area in areas:
             self.assertTrue(area["means"])
             self.assertIn(fork_progress.escape(area["means"]), html)

@@ -215,8 +215,10 @@ def full_test_run(repository):
                     continue
                 log = job_log(repository, job["databaseId"])
                 summaries = ctest_summaries(log)
-                if len(summaries) == 2:
-                    return {"ordinary": summaries[0], "gpu": summaries[1], "registered": registered_tests(log), "commit": run["headSha"], "date": run["createdAt"][:10]}, None
+                if len(summaries) in (2, 3):
+                    registered = registered_tests(log)
+                    return {"ordinary": summaries[0], "gpu": summaries[1], "window": summaries[2] if len(summaries) == 3 else None,
+                            "registered": split_window_tests(registered) if len(summaries) == 3 else registered, "commit": run["headSha"], "date": run["createdAt"][:10]}, None
         return None, "no daily or manual run of main has finished every native test yet; a push to main only builds"
     except READ_ERRORS:
         return None, "the fork's CI runs could not be read"
@@ -253,6 +255,14 @@ def counts_line(counts):
     return "Registered tests: " + part("ordinary", counts["ordinary"]) + ", " + part("GPU", counts["gpu"])
 
 
+def split_window_tests(registered):
+    if registered is None:
+        return None
+    window = sum(found["window"] for found in registered.values())
+    split = {kind: dict(found, registered=found["registered"] - found["window"], window=0) for kind, found in registered.items()}
+    return dict(split, window={"registered": window, "known": 0, "hangs": 0, "window": 0})
+
+
 def registered_tests(log):
     found = REGISTERED.findall(log)
     if not found:
@@ -262,17 +272,22 @@ def registered_tests(log):
     return {"ordinary": dict(zip(names, numbers[:4])), "gpu": dict(zip(names, numbers[4:]))}
 
 
-def native_tests(run, problem, gpu):
-    kind = "gpu" if gpu else "ordinary"
+TEST_KINDS = {"ordinary": ("ordinary", "tests that need no GPU"), "gpu": ("GPU", "GPU tests"), "window": ("on-screen windows", "tests that open a window, apart from known failures")}
+
+
+def native_tests(run, problem, kind):
+    label, tests = TEST_KINDS[kind]
     area = {
-        "title": "Native tests: " + ("GPU" if gpu else "ordinary"),
-        "means": "Of all registered " + ("GPU tests" if gpu else "tests that need no GPU") + ", the share that passes in the native arm64 build. It does not say how many games run; a test left out or skipped counts as not passed.",
+        "title": "Native tests: " + label,
+        "means": "Of all registered " + tests + ", the share that passes in the native arm64 build. It does not say how many games run; a test left out or skipped counts as not passed.",
         "command": "ctest's summary and the line \"Registered tests:\" in the log of main's last daily or manual \"" + ARM64_JOB + "\" job, which counts ctest's full list before anything is left out",
         "note": "", "converted": 0, "total": None, "unit": "tests passing", "rows": [], "problem": problem,
     }
     if not run:
         return area
     counts = run[kind]
+    if counts is None:
+        return dict(area, problem="main's last full run did not run these tests")
     passed = counts["ran"] - counts["failed"] - counts["skipped"]
     source = "in the full run of " + run["date"] + " on " + run["commit"][:11]
     area["rows"] = [{"name": "Passed", "state": "direct", "detail": str(passed) + " " + source, "prs": []},
@@ -597,7 +612,7 @@ def render(areas, steps=None, changes=None, unread=()):
 
 def measure(root, changes=None, tests=(None, "this build did not read the fork's CI runs"), translated=(None, "this build did not read the fork's CI runs")):
     top = highest(root, changes)
-    return [native(root), native_tests(*tests, False), native_tests(*tests, True), *translator(*translated), graphics(root, top), shaders(root, top), shader_default(root), platform(root, top)]
+    return [native(root), *[native_tests(*tests, kind) for kind in TEST_KINDS], *translator(*translated), graphics(root, top), shaders(root, top), shader_default(root), platform(root, top)]
 
 
 def main(argv=None):

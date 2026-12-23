@@ -10,6 +10,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/PipelineSpecialization.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
@@ -15342,6 +15343,57 @@ void pipelineJournalShaderTypeTests(bool mslFirst) {
     run(!mslFirst, 4, false);
 }
 
+void metalTextOnlyPipelineTests() {
+    using namespace AgcDriver::Graphics;
+    namespace Ids = ShaderRecompiler::PipelineSpecialization;
+    constexpr std::uint32_t mslMagic = 0x314c534du;
+    mock = MockVulkan{};
+    auto context = mockContext();
+    context.device = makeHandle<VkDevice>();
+    context.graphicsPipelineLibrary = true;
+    context.pipelineLinkTimeOptimization = false;
+    context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+    ShaderRecompiler::RecompileResult vertex, fragment;
+    vertex.msl = std::vector<std::uint32_t>{mslMagic, 1u};
+    fragment.msl = std::vector<std::uint32_t>{mslMagic, 2u};
+    vertex.variantId = 411;
+    fragment.variantId = 412;
+    const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+    auto cache = std::make_unique<DescriptorCache>(context);
+    context.descriptorCache = cache.get();
+    const auto layouts = DescribeSetLayouts(context, shaders);
+    vertex.facts.exportsPosition = true;
+    ValidateShaderPair(vertex, fragment);
+    bool built = false;
+    Require(CachedPipeline(context, State{}, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built, "a draw whose stages have only Metal text built no pipeline");
+    Require(mock.moduleMagics.size() == 2 && std::ranges::all_of(mock.moduleMagics, [](std::uint32_t magic) { return magic == mslMagic; }), "a draw whose stages have only Metal text did not build from it");
+    ClearCachedPipelines(context.device);
+    context.descriptorCache = nullptr;
+    cache.reset();
+    Require(mock.live == 0, "the Metal text pipeline test leaked Vulkan objects");
+
+    const auto refuses = [](const ShaderRecompiler::RecompileResult& shader, std::string_view reason) {
+        try {
+            PipelineSpecialization::Validate(shader);
+        } catch (const std::exception& error) {
+            return std::string_view(error.what()).find(reason) != std::string_view::npos;
+        }
+        return false;
+    };
+    auto compute = vertex;
+    compute.facts.declaresStorePages = true;
+    Require(refuses(compute, "value is missing"), "Metal text whose store page value is not supplied was accepted");
+    compute.specialization.push_back({Ids::StorePages, 0u});
+    PipelineSpecialization::Validate(compute);
+    compute.facts.declaresAtomicLockTable = true;
+    compute.specialization.push_back({Ids::AtomicLockTableBase, 0u});
+    Require(refuses(compute, "value is missing"), "Metal text with half an atomic lock table address was accepted");
+    compute.specialization.push_back({Ids::AtomicLockTableBase + 1u, 0u});
+    PipelineSpecialization::Validate(compute);
+    compute.specialization.push_back({Ids::StorePages, 1u});
+    Require(refuses(compute, "duplicate"), "Metal text with a value supplied twice was accepted");
+}
+
 #if defined(__APPLE__)
 int currentThreadPriority() {
 #if defined(__APPLE__)
@@ -16643,6 +16695,11 @@ int main(int argc, char** argv) {
         if (argc == 2 && (std::string_view(argv[1]) == "--pipeline-journal-spirv-then-msl" || std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv")) {
             pipelineJournalShaderTypeTests(std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv");
             std::cout << "each shader type replays and builds its own pipelines from one journal\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--metal-text-only") {
+            metalTextOnlyPipelineTests();
+            std::cout << "stages with only Metal text build their pipelines\n";
             return 0;
         }
         if (argc == 2 && std::string_view(argv[1]) == "--pipeline-store-replay-growth") {

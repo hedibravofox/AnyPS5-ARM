@@ -10313,6 +10313,9 @@ PFN_vkVoidFunction VKAPI_CALL depthOrderProc(VkDevice device, const char* name) 
 }
 
 void sampleOrderTests() {
+#ifdef __APPLE__
+    const MockNativeProcScope sampleOrderNatives(sampleOrderProc);
+#endif
     using namespace AgcDriver::Graphics;
     auto queue = makeState();
     queue.context[0x2f8] = 0x00100001;
@@ -10547,6 +10550,7 @@ void sampleOrderTests() {
         context.deviceProc = depthOrderProc;
 #ifdef __APPLE__
         const MockCommandProcScope commandsThrough10519(depthOrderProc);
+        const MockNativeProcScope depthOrderNatives(depthOrderProc);
 #endif
         context.memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         const auto commands = makeHandle<VkCommandBuffer>();
@@ -15485,6 +15489,9 @@ void pipelineJournalReplayPriorityTests() {
         }
         return mockProc(device, name);
     };
+#ifdef __APPLE__
+    const MockNativeProcScope replayNatives(context.deviceProc);
+#endif
     ShaderRecompiler::RecompileResult vertex, fragment;
     vertex.spirv = makeModule({});
     fragment.spirv = makeModule({.fragment = true});

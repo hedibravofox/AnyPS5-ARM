@@ -24,6 +24,7 @@
 #include <atomic>
 #include <bit>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -1476,6 +1477,7 @@ private:
     };
     std::vector<LoopScope> loops;
     std::map<std::uint32_t, std::uint32_t> dispatchSpecs;
+    std::optional<bool> locksQwords;
     std::map<std::uint32_t, std::string> imageKinds;
     bool storesImages = false;
     std::uint32_t ldsDwords = 0;
@@ -1491,6 +1493,7 @@ private:
     std::uint32_t sampleModes = 0;
     std::uint32_t mirrorCount = 0;
     std::map<std::uint32_t, std::uint32_t> usedBindings;
+    std::map<std::uint32_t, std::set<std::uint32_t>> heapElements;
     bool usesPush = false;
     bool usesSet = false;
     bool usesGroup = false;
@@ -2922,7 +2925,8 @@ private:
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + offset;
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
-        const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
+        const auto binding = UseBinding(kind, 0u);
+        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = type;
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
@@ -3721,7 +3725,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto element = static_cast<std::uint32_t>(found - group->resources.begin()) + (point ? 1u : 0u);
         const auto index = PipelineSpecialization::DescriptorIndex(static_cast<std::uint32_t>(kind), element);
         dispatchSpecs.emplace(index, element);
-        const auto binding = UseBinding(kind, RuntimeAbi::HeapCapacity(kind) - 1u);
+        const auto binding = UseBinding(kind, 0u);
+        heapElements[BindingNumber(kind)].insert(index);
         imageKinds[BindingNumber(kind)] = "sampler";
         return "APS5_IMAGE_0_" + binding + "(" + Spec(index) + ")";
     }
@@ -5863,6 +5868,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void AddressAtomic(const IrValue& instruction) {
         const auto& memory = AddressMemory(instruction);
+        RefuseBesideAtomicLocks();
         const bool flat = memory.kind == ResourceKind::Flat;
         if (flat && !program.Info().bdaWrites) throw MslNotYet("flat atomic in a program without BDA writes");
         if (memory.kind == ResourceKind::Scratch) throw MslNotYet("scratch atomic");
@@ -6077,8 +6083,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
         FoldStop(instruction);
     }
 
+    void RefuseBesideAtomicLocks() {
+        if (!locksQwords) locksQwords = AnalyzeProgramRequirements(program).bufferInt64AtomicsExact;
+        if (*locksQwords) throw MslNotYet("32-bit atomics beside 64-bit buffer atomics that take a lock");
+    }
+
     void BufferAtomic(const IrValue& instruction) {
         const auto& memory = Memory(instruction);
+        RefuseBesideAtomicLocks();
         if (memory.gpuDescriptor) return GpuBufferAtomic(instruction, memory);
         CheckBuffer(instruction, memory);
         const auto name = Name(instruction);
@@ -6974,7 +6986,11 @@ static inline float aps5_quantize(float texel, uint4 words) {
         for (const auto& [binding, last] : usedBindings) {
             const auto suffix = "0_" + Decimal(binding);
             text += "#ifdef APS5_SLOT_" + suffix + "\n";
-            text += "#define APS5_END_" + suffix + " (APS5_SLOT_" + suffix + " + " + Hex(last + 1u) + ")\n";
+            std::string end = Hex(last + 1u);
+            if (const auto elements = heapElements.find(binding); elements != heapElements.end()) {
+                for (const auto index : elements->second) end = "aps5_max(" + end + ", " + Spec(index) + " + 1u)";
+            }
+            text += "#define APS5_END_" + suffix + " (APS5_SLOT_" + suffix + " + " + end + ")\n";
             text += "#define APS5_BUFFER_" + suffix + "(element) (aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) (aps5_set0.slot[APS5_SIZE_SLOT_0][APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(&aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])->t)\n";
@@ -7153,11 +7169,24 @@ std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value) {
     return "#define " + Spec(id) + " " + Hex(value) + "\n";
 }
 
+static std::set<std::uint32_t> NamedSpecs(std::string_view source) {
+    constexpr std::string_view prefix = "APS5_SPEC_";
+    std::set<std::uint32_t> ids;
+    for (auto at = source.find(prefix); at != std::string_view::npos; at = source.find(prefix, at)) {
+        at += prefix.size();
+        std::uint32_t id = 0;
+        const auto parsed = std::from_chars(source.data() + at, source.data() + source.size(), id);
+        if (parsed.ec == std::errc{}) ids.insert(id);
+    }
+    return ids;
+}
+
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants) {
     auto program = UnpackMslModuleWords(words);
+    const auto used = NamedSpecs(program.source);
     std::string defines;
     for (const auto& constant : constants) {
-        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id)) continue;
+        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id) || !used.contains(constant.id)) continue;
         defines += MslSpecializationDefine(constant.id, constant.value);
     }
     program.source.insert(0, defines);

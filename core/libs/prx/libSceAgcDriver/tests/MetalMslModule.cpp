@@ -91,6 +91,20 @@ void ModulesPackAndUnpack() {
     Expect(Refused([&] { PackMslModule(unnamed); }), "a module without an entry point packs");
 }
 
+void SpecializationWritesOnlyNamedConstants() {
+    const std::string source = "kernel void fill() { uint value = APS5_SPEC_12; }\n";
+    const auto words = ShaderRecompiler::PackMslModuleWords({source, "fill", {Group, 1, 1}, {}});
+    const std::array<ShaderRecompiler::PipelineSpecializationConstant, 3> constants{{{1u, 5u}, {12u, 7u}, {120u, 9u}}};
+    const auto specialized = ShaderRecompiler::SpecializeMslModule(words, constants);
+    Expect(ShaderRecompiler::UnpackMslModuleWords(specialized).source == ShaderRecompiler::MslSpecializationDefine(12u, 7u) + source, "a constant the module does not name changes its text");
+    auto other = constants;
+    other[0].value = 6u;
+    other[2].value = 10u;
+    Expect(ShaderRecompiler::SpecializeMslModule(words, other) == specialized, "two values of an unnamed constant split the module");
+    other[1].value = 8u;
+    Expect(ShaderRecompiler::SpecializeMslModule(words, other) != specialized, "two values of a named constant share one module");
+}
+
 void AppendOutputsTravelWithTheModule() {
     ShaderRecompiler::MslProgram program{Source, "fill", {Group, 1, 1}, {}};
     program.appends.push_back({2, 4, {{0, 0, 0}, {1, 0, 0}, {-1, 8, 4}}});
@@ -458,6 +472,7 @@ void AModuleRunsOnTheDevice() {
 int main() {
     try {
         ModulesPackAndUnpack();
+        SpecializationWritesOnlyNamedConstants();
         AppendOutputsTravelWithTheModule();
         RequestsReachTheSource();
         StoresComeFromTheModule();

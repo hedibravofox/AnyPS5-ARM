@@ -2,6 +2,7 @@
 #include "prx/libc/include/FileStream.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "tests/TemporaryFile.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include <array>
 #include <cstdarg>
 #include <cstdint>
@@ -15,8 +16,8 @@ extern FileStream* __stdinp_nid_postfix;
 
 }
 
-#define APS5_VA_BEGIN(last) std::va_list args; va_start(args, last)
-#define APS5_VA_END() va_end(args)
+#define HOST_VA_BEGIN(last) std::va_list args; va_start(args, last)
+#define HOST_VA_END() va_end(args)
 
 static void Require(bool value, const char* what) {
     if (value) return;
@@ -25,51 +26,51 @@ static void Require(bool value, const char* what) {
 }
 
 static int APS5_VABI ScanStream(FileStream* stream, const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfwscanf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfwscanf_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanStreamSized(FileStream* stream, const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfwscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfwscanf_s_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanInput(const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vwscanf_nid_postfix(format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vwscanf_nid_postfix(format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanInputSized(const char16_t* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vwscanf_s_nid_postfix(format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vwscanf_s_nid_postfix(format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanNarrow(FileStream* stream, const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfscanf_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfscanf_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanNarrowSized(FileStream* stream, const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vfscanf_s_nid_postfix(stream, format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vfscanf_s_nid_postfix(stream, format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 
 static int APS5_VABI ScanNarrowInput(const char* format, ...) {
-    APS5_VA_BEGIN(format);
-    const int result = vscanf_nid_postfix(format, reinterpret_cast<VaList*>(args));
-    APS5_VA_END();
+    HOST_VA_BEGIN(format);
+    const int result = vscanf_nid_postfix(format, LibcDetail::GuestArgumentList(args));
+    HOST_VA_END();
     return result;
 }
 

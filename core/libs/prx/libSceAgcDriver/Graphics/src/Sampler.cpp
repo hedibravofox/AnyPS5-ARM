@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Sampler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
 #include "PipelineSpecialization.hpp"
@@ -136,7 +137,7 @@ namespace AgcDriver::Graphics {
             custom.pNext = info.pNext;
             info.pNext = &custom;
         }
-        const auto created = context.Function<PFN_vkCreateSampler>("vkCreateSampler")(context.device, &info, nullptr, &sampler);
+        const auto created = NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &info, nullptr, &sampler);
         if (created != VK_SUCCESS && customBorder) {
             context.customBorderColorSamplers->fetch_sub(1);
             customBorder = false;
@@ -149,7 +150,7 @@ namespace AgcDriver::Graphics {
     }
 
     void Sampler::release() noexcept {
-        if (sampler) context.Function<PFN_vkDestroySampler>("vkDestroySampler")(context.device, sampler, nullptr);
+        if (sampler) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
         if (customBorder) context.customBorderColorSamplers->fetch_sub(1);
     }
 

@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h"
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libc/include/HostThread.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameDumpIo.hpp"
@@ -19,6 +20,7 @@
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #endif
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Float16ConversionProbe.hpp"
@@ -592,7 +594,7 @@ struct ScratchPool {
 
 void ZeroScratchPoolHeader(const Graphics::Context& context, const ScratchPool& pool) {
     Graphics::CommandBatch batch(context);
-    context.Resolved(&Graphics::DeviceFunctions::cmdFillBuffer, "vkCmdFillBuffer")(batch.Handle(), pool.buffer->Handle(), 0, pool.headerBytes, 0u);
+    Graphics::FillBuffer(context, batch.Handle(), pool.buffer->Handle(), 0, pool.headerBytes, 0u);
     Graphics::RecordMemoryBarrier(context, batch.Handle(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     batch.SubmitAndWait();
 }
@@ -1140,15 +1142,32 @@ struct VulkanDevice::State {
         std::memset(markerMapping, 0, buffer.size);
     }
 
+    void ReleaseUpload() {
+#ifdef __APPLE__
+        uploadMapping = nullptr;
+        if (uploadBuffer) Metal::DestroyBuffer(device, uploadBuffer);
+        uploadBuffer = VK_NULL_HANDLE;
+        if (uploadMemory) {
+            Graphics::MemoryAccounting::Forget(device, uploadMemory);
+            Metal::FreeMemory(device, uploadMemory);
+        }
+#else
+        if (uploadMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, uploadMemory);
+        uploadMapping = nullptr;
+        if (uploadBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, uploadBuffer, nullptr);
+        uploadBuffer = VK_NULL_HANDLE;
+        if (uploadMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, uploadMemory);
+#endif
+        uploadMemory = VK_NULL_HANDLE;
+        uploadSize = 0;
+    }
+
     void Upload(std::span<const std::byte> pixels) {
         if (uploadSize < pixels.size()) {
-            if (uploadMapping) DeviceFunction<PFN_vkUnmapMemory>("vkUnmapMemory")(device, uploadMemory);
-            uploadMapping = nullptr;
-            if (uploadBuffer) DeviceFunction<PFN_vkDestroyBuffer>("vkDestroyBuffer")(device, uploadBuffer, nullptr);
-            uploadBuffer = VK_NULL_HANDLE;
-            if (uploadMemory) Graphics::MemoryAccounting::Free(DeviceFunction<PFN_vkFreeMemory>("vkFreeMemory"), device, uploadMemory);
-            uploadMemory = VK_NULL_HANDLE;
-            uploadSize = 0;
+            ReleaseUpload();
+#ifdef __APPLE__
+            const VkMemoryRequirements requirements{(pixels.size() + Metal::BufferAlignment - 1) / Metal::BufferAlignment * Metal::BufferAlignment, Metal::BufferAlignment, (1u << memoryProperties.memoryTypeCount) - 1u};
+#else
             VkBufferCreateInfo buffer{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
             buffer.size = pixels.size();
             buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -1156,6 +1175,7 @@ struct VulkanDevice::State {
             check(DeviceFunction<PFN_vkCreateBuffer>("vkCreateBuffer")(device, &buffer, nullptr, &uploadBuffer), "vkCreateBuffer display upload");
             VkMemoryRequirements requirements{};
             DeviceFunction<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(device, uploadBuffer, &requirements);
+#endif
             std::uint32_t memoryType = memoryProperties.memoryTypeCount;
             const auto flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
@@ -1168,10 +1188,19 @@ struct VulkanDevice::State {
             VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = memoryType;
+#ifdef __APPLE__
+            Metal::MadeBuffer made;
+            check(Metal::MakeBuffer(device, allocation.allocationSize, pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, memoryType, made), "vkAllocateMemory display upload");
+            uploadBuffer = made.buffer;
+            uploadMemory = made.memory;
+            uploadMapping = made.contents;
+            Graphics::MemoryAccounting::Record(device, uploadMemory, allocation, memoryProperties, "display upload");
+#else
             check(DeviceFunction<PFN_vkAllocateMemory>("vkAllocateMemory")(device, &allocation, nullptr, &uploadMemory), "vkAllocateMemory display upload");
             Graphics::MemoryAccounting::Record(device, uploadMemory, allocation, memoryProperties, "display upload");
             check(DeviceFunction<PFN_vkBindBufferMemory>("vkBindBufferMemory")(device, uploadBuffer, uploadMemory, 0), "vkBindBufferMemory display upload");
             check(DeviceFunction<PFN_vkMapMemory>("vkMapMemory")(device, uploadMemory, 0, pixels.size(), 0, &uploadMapping), "vkMapMemory display upload");
+#endif
             uploadSize = pixels.size();
         }
         std::memcpy(uploadMapping, pixels.data(), pixels.size());
@@ -1438,9 +1467,7 @@ struct VulkanDevice::State {
                 if (semaphore) destroySemaphore(device, semaphore, nullptr);
             }
             DestroyRetiredSwapchains();
-            if (uploadMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, uploadMemory);
-            if (uploadBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, uploadBuffer, nullptr);
-            if (uploadMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, uploadMemory);
+            ReleaseUpload();
             if (markerMapping) reinterpret_cast<PFN_vkUnmapMemory>(deviceProc(device, "vkUnmapMemory"))(device, markerMemory);
             if (markerBuffer) reinterpret_cast<PFN_vkDestroyBuffer>(deviceProc(device, "vkDestroyBuffer"))(device, markerBuffer, nullptr);
             if (markerMemory) Graphics::MemoryAccounting::Free(reinterpret_cast<PFN_vkFreeMemory>(deviceProc(device, "vkFreeMemory")), device, markerMemory);
@@ -1628,24 +1655,16 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     state->compileOnly = compileOnly;
     const bool hostReport = !compileOnly && ParseHostReportSetting(std::getenv("ANYPS5_HOST_REPORT"));
     APS5_LOG_OUT("VulkanDevice constructor window=%p", static_cast<const void*>(window));
-#if defined(__APPLE__)
-    if (!Metal::VulkanOnMetalSelected()) state->library = SDL_LoadObject("libvulkan.1.dylib");
+#ifdef __APPLE__
+    state->instanceProc = Metal::VulkanOnMetalInstanceProcAddr();
+    APS5_LOG_OUT("Vulkan on Metal backend=%s", "metal");
 #else
     state->library = SDL_LoadObject("libvulkan.so.1");
-#endif
-#ifdef __APPLE__
-    if (Metal::VulkanOnMetalSelected()) {
-        state->instanceProc = Metal::VulkanOnMetalInstanceProcAddr();
-        APS5_LOG_OUT("Vulkan on Metal selected backend=%s", "metal");
-    } else {
-#endif
     if (state->library == nullptr) {
         throw VulkanUnavailable(std::string("Vulkan loader: ") + SDL_GetError());
     }
     APS5_LOG_OUT("Vulkan loader loaded library=%p", state->library);
     state->instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(state->library, "vkGetInstanceProcAddr"));
-#ifdef __APPLE__
-    }
 #endif
     if (state->instanceProc == nullptr) {
         throw std::runtime_error("Vulkan loader: vkGetInstanceProcAddr missing");
@@ -1680,25 +1699,6 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
             state->swapchainColorSpaces = true;
         }
     }
-#ifdef __APPLE__
-    // MoltenVK is a portability driver: the loader lists it only for instances that opt in.
-    instanceExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-    create.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-    const std::int32_t metalArgumentBuffers = 1;
-    const VkLayerSettingEXT moltenSetting{"MoltenVK", "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", VK_LAYER_SETTING_TYPE_INT32_EXT, 1, &metalArgumentBuffers};
-    const VkLayerSettingsCreateInfoEXT moltenSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1, &moltenSetting};
-    if (std::getenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS") == nullptr) {
-        std::uint32_t layerExtensionCount = 0;
-        const auto enumerateLayerExtensions = state->InstanceFunction<PFN_vkEnumerateInstanceExtensionProperties>("vkEnumerateInstanceExtensionProperties");
-        check(enumerateLayerExtensions(nullptr, &layerExtensionCount, nullptr), "vkEnumerateInstanceExtensionProperties");
-        std::vector<VkExtensionProperties> layerExtensions(layerExtensionCount);
-        check(enumerateLayerExtensions(nullptr, &layerExtensionCount, layerExtensions.data()), "vkEnumerateInstanceExtensionProperties");
-        if (std::any_of(layerExtensions.begin(), layerExtensions.end(), [](const auto& item) { return std::strcmp(item.extensionName, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) == 0; })) {
-            instanceExtensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
-            create.pNext = &moltenSettings;
-        }
-    }
-#endif
     create.enabledExtensionCount = static_cast<std::uint32_t>(instanceExtensions.size());
     create.ppEnabledExtensionNames = instanceExtensions.empty() ? nullptr : instanceExtensions.data();
     const VkResult instanceResult = state->InstanceFunction<PFN_vkCreateInstance>("vkCreateInstance")(&create, nullptr, &state->instance);
@@ -1707,11 +1707,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     APS5_LOG_OUT("Vulkan instance created instance=%p", reinterpret_cast<void*>(state->instance));
     if (window != nullptr) {
 #ifdef __APPLE__
-        if (Metal::VulkanOnMetalSelected()) {
-            state->surface = Metal::VulkanOnMetalSurface(state->instance, window->metalLayer != nullptr ? window->metalLayer(window->context) : nullptr);
-        } else {
-            state->surface = window->createSurface(window->context, state->instance);
-        }
+        state->surface = Metal::VulkanOnMetalSurface(state->instance, window->metalLayer != nullptr ? window->metalLayer(window->context) : nullptr);
 #else
         state->surface = window->createSurface(window->context, state->instance);
 #endif
@@ -3857,13 +3853,12 @@ bool VulkanDevice::FillBuffer(std::uint64_t address, std::size_t bytes, std::spa
             std::memcpy(seed->Bytes().data(), pattern.data(), 16);
             recorder.Keep(seed);
             const auto chain = recorder.Commands();
-            const auto copyBuffer = context.Resolved(&Graphics::DeviceFunctions::cmdCopyBuffer, "vkCmdCopyBuffer");
             const VkBufferCopy first{0, 0, 16};
-            copyBuffer(chain, seed->Handle(), patternBuffer->Handle(), 1, &first);
+            Graphics::CopyBuffer(context, chain, seed->Handle(), patternBuffer->Handle(), 1, &first);
             for (std::size_t done = 16; done < PatternBufferBytes; done *= 2) {
                 Graphics::RecordMemoryBarrier(context, chain, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
                 const VkBufferCopy copy{0, done, done};
-                copyBuffer(chain, patternBuffer->Handle(), patternBuffer->Handle(), 1, &copy);
+                Graphics::CopyBuffer(context, chain, patternBuffer->Handle(), patternBuffer->Handle(), 1, &copy);
             }
             Graphics::RecordMemoryBarrier(context, chain, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             if (buffers.size() >= PatternBuffersKept) buffers.erase(buffers.begin());
@@ -3894,12 +3889,12 @@ bool VulkanDevice::FillBuffer(std::uint64_t address, std::size_t bytes, std::spa
     const auto offset = Graphics::HostImportOffset(*import, address);
     if (uniform) {
         ++uniformFills;
-        context.Resolved(&Graphics::DeviceFunctions::cmdFillBuffer, "vkCmdFillBuffer")(commands, import->buffer, offset, bytes, pattern[0]);
+        Graphics::FillBuffer(context, commands, import->buffer, offset, bytes, pattern[0]);
     } else if (patternBuffer != nullptr) {
         ++patternFills;
         std::vector<VkBufferCopy> copies;
         for (std::size_t done = 0; done < bytes; done += PatternBufferBytes) copies.push_back({0, offset + done, std::min(PatternBufferBytes, bytes - done)});
-        context.Resolved(&Graphics::DeviceFunctions::cmdCopyBuffer, "vkCmdCopyBuffer")(commands, patternBuffer->Handle(), import->buffer, static_cast<std::uint32_t>(copies.size()), copies.data());
+        Graphics::CopyBuffer(context, commands, patternBuffer->Handle(), import->buffer, static_cast<std::uint32_t>(copies.size()), copies.data());
     } else {
         ++patternFills;
         // A 16-byte pattern is seeded once and doubled in place until the range is covered.
@@ -3907,14 +3902,13 @@ bool VulkanDevice::FillBuffer(std::uint64_t address, std::size_t bytes, std::spa
         std::memcpy(seed->Bytes().data(), pattern.data(), 16);
         recorder.Keep(seed);
         const VkBufferCopy first{0, offset, 16};
-        const auto copyBuffer = context.Resolved(&Graphics::DeviceFunctions::cmdCopyBuffer, "vkCmdCopyBuffer");
-        copyBuffer(commands, seed->Handle(), import->buffer, 1, &first);
+        Graphics::CopyBuffer(context, commands, seed->Handle(), import->buffer, 1, &first);
         for (std::size_t done = 16; done < bytes;) {
             const auto chunk = std::min(done, bytes - done);
             Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             Graphics::Recorder::CountBarriers(CommandClass::Fill);
             const VkBufferCopy copy{offset, offset + done, chunk};
-            copyBuffer(commands, import->buffer, import->buffer, 1, &copy);
+            Graphics::CopyBuffer(context, commands, import->buffer, import->buffer, 1, &copy);
             done += chunk;
             ++doublingSteps;
         }
@@ -4204,7 +4198,7 @@ VulkanDevice::CopyOutcome VulkanDevice::CopyBuffer(std::uint64_t destination, st
     }
     const auto gpuTiming = recorder.BeginGpuTiming(programAddress);
     const VkBufferCopy region{Graphics::HostImportOffset(*sourceImport, source), Graphics::HostImportOffset(*destinationImport, destination), bytes};
-    context.Resolved(&Graphics::DeviceFunctions::cmdCopyBuffer, "vkCmdCopyBuffer")(commands, sourceImport->buffer, destinationImport->buffer, 1, &region);
+    Graphics::CopyBuffer(context, commands, sourceImport->buffer, destinationImport->buffer, 1, &region);
     recorder.EndGpuTiming(gpuTiming, bytes);
     // The copied bytes are visible to everything recorded after and to the host, as after a fill.
     constexpr VkAccessFlags copiedAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_HOST_READ_BIT;
@@ -5458,11 +5452,13 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
     target.deviceScopeLdsMemoryBarriers = !state->workgroupScopeFences;
     target.ldsLockFences = state->ldsLockFences;
     target.coherentBufferAtomics = state->coherentBufferAtomics;
+#ifdef __APPLE__
     static const bool mslModules = [] {
         const char* backend = std::getenv("APS5_SHADER_BACKEND");
         return backend != nullptr && std::string_view(backend) == "msl";
     }();
-    target.mslModules = mslModules && Metal::VulkanOnMetalSelected();
+    target.mslModules = mslModules;
+#endif
     target.laneOrderedLdsAtomics = state->laneOrderedLdsAtomics;
     target.deviceAtomicWorkgroupMemoryBarriers = state->deviceAtomicWorkgroupMemoryBarriers;
     target.meshWindowBuffer = state->driverId == VK_DRIVER_ID_NVIDIA_PROPRIETARY && std::getenv("APS5_NO_MESH_WINDOW_BUFFER") == nullptr;
@@ -6114,8 +6110,9 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
     std::set<VkImage> seen;
     for (const auto& [image, written] : resources.StorageImages()) {
         if (!written || !seen.insert(image).second) continue;
+#ifdef __APPLE__
         Metal::ImageShape shape;
-        if (!Metal::VulkanOnMetalSelected() || !Metal::VulkanOnMetalImageShape(image, shape)) {
+        if (!Metal::VulkanOnMetalImageShape(image, shape)) {
             SkipMslVerify("storage image without a known shape");
             return false;
         }
@@ -6126,6 +6123,10 @@ bool RecordMslVerifiedDispatch(const Graphics::Context& context, Graphics::Recor
             pending.images.push_back({image, level, extent, layers, bytes, total});
             total += (bytes + 3u) & ~VkDeviceSize{3u};
         }
+#else
+        SkipMslVerify("storage image without a known shape");
+        return false;
+#endif
     }
     if (total == 0) {
         SkipMslVerify("no writes");
@@ -7059,14 +7060,14 @@ void VulkanDevice::recordSplitSelect(const Graphics::Context& context, VkCommand
     const auto selectBuffer = state->splitSelectMemory->buffer->Handle();
     Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     if (slice.selectBegin) {
-        context.Function<PFN_vkCmdFillBuffer>("vkCmdFillBuffer")(commands, selectBuffer, 0, SplitSelectWords * sizeof(std::uint32_t), 0u);
+        Graphics::FillBuffer(context, commands, selectBuffer, 0, SplitSelectWords * sizeof(std::uint32_t), 0u);
         Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         std::vector<std::uint32_t> targets;
         for (const auto target : slice.selectTargets) {
             targets.push_back(static_cast<std::uint32_t>(target));
             targets.push_back(static_cast<std::uint32_t>(target >> 32u));
         }
-        context.Resolved(&Graphics::DeviceFunctions::cmdUpdateBuffer, "vkCmdUpdateBuffer")(commands, selectBuffer, SplitSelectTargetWords * sizeof(std::uint32_t), targets.size() * sizeof(std::uint32_t), targets.data());
+        Graphics::UpdateBuffer(context, commands, selectBuffer, SplitSelectTargetWords * sizeof(std::uint32_t), targets.size() * sizeof(std::uint32_t), targets.data());
         Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
     context.BindComputePipeline(commands, state->splitSelectPipeline);
@@ -7207,9 +7208,9 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
             threadArguments = std::make_shared<Graphics::Buffer>(context, 24, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             Graphics::Require(recorder.RecordDispatchArguments(commands, argumentImport->address + (arguments - argumentImport->base), threadArguments->DeviceAddress(), &record.threadGroup), "Vulkan dispatch: thread-dimension indirect arguments need the argument kernel");
             const VkBufferCopy limit{12, limitByte, 12};
-            if (readsLimit) context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer")(commands, threadArguments->Handle(), data, 1, &limit);
+            if (readsLimit) Graphics::CopyBuffer(context, commands, threadArguments->Handle(), data, 1, &limit);
         } else if (readsLimit) {
-            context.Resolved(&Graphics::DeviceFunctions::cmdUpdateBuffer, "vkCmdUpdateBuffer")(commands, data, limitByte, sizeof(record.threadLimit), record.threadLimit.data());
+            Graphics::UpdateBuffer(context, commands, data, limitByte, sizeof(record.threadLimit), record.threadLimit.data());
         }
         if (readsLimit) resources.forgetShaderDataWords(*record.shader);
         covered = 0;
@@ -7278,10 +7279,10 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
         const auto listed = slice.listed >= 0;
         const std::array<std::uint32_t, 7> header{slice.capacity, slice.groupBase, record.x, record.y, record.z, listed ? 1u : 0u, static_cast<std::uint32_t>(listed ? listBase + static_cast<std::uint64_t>(slice.listed) * slice.groups : 0u)};
         Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-        context.Resolved(&Graphics::DeviceFunctions::cmdUpdateBuffer, "vkCmdUpdateBuffer")(commands, memory->buffer->Handle(), 0, sizeof(header), header.data());
+        Graphics::UpdateBuffer(context, commands, memory->buffer->Handle(), 0, sizeof(header), header.data());
         if (argumentImport != nullptr) {
             const VkBufferCopy counts{indirectOffset, ShaderRecompiler::SplitStateAbi::GroupCountDword * sizeof(std::uint32_t), 3 * sizeof(std::uint32_t)};
-            context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer")(commands, indirectBuffer, memory->buffer->Handle(), 1, &counts);
+            Graphics::CopyBuffer(context, commands, indirectBuffer, memory->buffer->Handle(), 1, &counts);
             splitGroups = slice.groups;
         } else {
             const std::uint64_t total = static_cast<std::uint64_t>(record.x) * record.y * record.z;
@@ -7293,8 +7294,8 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
     }
     const bool storePages = record.objects->storePages && resources.StorePages();
     context.BindComputePipeline(commands, storePages ? specializedComputePipeline(context, *record.shader->program, *record.objects, {0u, 0u, 0u}, true, record.programAddress) : record.objects->pipeline);
-    if (record.bindings != nullptr) Graphics::Require(record.bindings->allocation.set != VK_NULL_HANDLE, "dispatch overlay has no descriptor set");
-    if (record.bindings != nullptr) context.Resolved(&Graphics::DeviceFunctions::cmdBindDescriptorSets, "vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout, 0, 1, &record.bindings->allocation.set, 0, nullptr);
+    if (record.bindings != nullptr) Graphics::Require(record.bindings->MainBound(), "dispatch overlay has no descriptor set");
+    if (record.bindings != nullptr) resources.BindDrawBindings(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout, *record.bindings);
     else resources.Bind(commands, VK_PIPELINE_BIND_POINT_COMPUTE, record.objects->layout);
     if (const auto dwords = record.shader->program->workgroupMemoryDwords; dwords != 0) {
         auto memory = state->WorkgroupMemoryFor(context, record.x, record.y, record.z, dwords);
@@ -7393,7 +7394,7 @@ void VulkanDevice::recordDispatch(RecordedDispatch& record) {
             if (state->splitTargets == nullptr || state->splitTargets->Bytes().size() < state->splitTargetBytes) state->splitTargets = std::make_shared<Graphics::Buffer>(context, static_cast<std::size_t>(state->splitTargetBytes), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             const std::array<VkBufferCopy, 2> copies{{{0, 0, headerBytes}, {headerBytes + static_cast<std::uint64_t>(splitSlice->targetSlot) * splitSlice->capacity * sizeof(std::uint32_t), headerBytes, targetBytes}}};
-            context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer")(commands, splitStateBuffer, state->splitTargets->Handle(), static_cast<std::uint32_t>(copies.size()), copies.data());
+            Graphics::CopyBuffer(context, commands, splitStateBuffer, state->splitTargets->Handle(), static_cast<std::uint32_t>(copies.size()), copies.data());
             Graphics::RecordMemoryBarrier(context, commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
             recorder.Keep(state->splitTargets);
         }
@@ -7797,7 +7798,7 @@ VulkanDevice::IndirectOutcome VulkanDevice::dispatch(const ShaderRecompiler::Rec
                     }
                     if (moved.has_value() && !moved->empty()) {
                         overlay = cached->PrepareDrawBindings(*state->recorder, *moved, true);
-                        if (overlay != nullptr && overlay->allocation.set == VK_NULL_HANDLE) overlay.reset();
+                        if (overlay != nullptr && !overlay->MainBound()) overlay.reset();
                         if (overlay == nullptr) {
                             proof.refusal = Graphics::ShaderResources::MoveRefusal::Bindings;
                             moved.reset();

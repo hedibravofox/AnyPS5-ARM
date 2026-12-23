@@ -1,0 +1,37 @@
+#pragma once
+
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
+
+namespace AgcDriver::Metal {
+
+struct TestHooks {
+    bool (*hideDevices)() = nullptr;
+    PFN_vkVoidFunction (*deviceFunction)(VkDevice device, const char* name) = nullptr;
+    bool (*makeBuffer)(VkDevice device, std::uint64_t memoryBytes, std::uint64_t bufferBytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made, VkResult& result) = nullptr;
+    bool (*importHostBuffer)(VkDevice device, void* host, std::uint64_t bytes, VkBufferUsageFlags usage, std::uint32_t memoryType, MadeBuffer& made, VkResult& result) = nullptr;
+    bool (*bindBuffer)(VkDevice device, VkDeviceMemory memory, std::uint64_t offset, std::uint64_t bufferBytes, VkBufferUsageFlags usage, VkBuffer& buffer, VkResult& result) = nullptr;
+    bool (*bufferAddress)(VkDevice device, VkBuffer buffer, VkDeviceAddress& address) = nullptr;
+    bool (*destroyBuffer)(VkDevice device, VkBuffer buffer) = nullptr;
+    bool (*freeMemory)(VkDevice device, VkDeviceMemory memory) = nullptr;
+    bool (*memoryBarrier)(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) = nullptr;
+    bool (*copyBuffer)(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) = nullptr;
+    bool (*fillBuffer)(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) = nullptr;
+    bool (*pipelineBarrier)(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, std::span<const VkMemoryBarrier> memory, std::span<const VkBufferMemoryBarrier> buffers, std::span<const VkImageMemoryBarrier> images) = nullptr;
+    bool (*copyBufferToImage)(VkCommandBuffer commands, VkBuffer source, VkImage destination, std::span<const VkBufferImageCopy> regions) = nullptr;
+    bool (*copyImageToBuffer)(VkCommandBuffer commands, VkImage source, VkBuffer destination, std::span<const VkBufferImageCopy> regions) = nullptr;
+    bool (*copyImage)(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageCopy> regions) = nullptr;
+    bool (*blitImage)(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageBlit> regions, VkFilter filter) = nullptr;
+    bool (*resolveImage)(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageResolve> regions) = nullptr;
+    bool (*clearColorImage)(VkCommandBuffer commands, VkImage image, const VkClearColorValue& color, std::span<const VkImageSubresourceRange> ranges) = nullptr;
+    bool (*clearDepthStencilImage)(VkCommandBuffer commands, VkImage image, const VkClearDepthStencilValue& value, std::span<const VkImageSubresourceRange> ranges) = nullptr;
+    bool (*updateBuffer)(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) = nullptr;
+};
+
+inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";
+
+using FindTestHooks = const TestHooks* (*)();
+
+const TestHooks* ActiveTestHooks();
+
+}

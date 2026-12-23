@@ -9,6 +9,9 @@
 #include <string>
 #include <thread>
 #include <sys/mman.h>
+#include <unistd.h>
+
+static std::size_t PageSize() { return static_cast<std::size_t>(getpagesize()); }
 
 static void Check(bool value, int line) {
     if (!value) {
@@ -205,10 +208,10 @@ static void Pixels() {
 }
 
 static unsigned char* PageBeforeHole() {
-    void* mapped = mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* mapped = mmap(nullptr, 2 * PageSize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     Require(mapped != MAP_FAILED);
     auto* pages = static_cast<unsigned char*>(mapped);
-    Require(mprotect(pages + 4096, 4096, PROT_NONE) == 0);
+    Require(mprotect(pages + PageSize(), PageSize(), PROT_NONE) == 0);
     return pages;
 }
 
@@ -222,7 +225,7 @@ static void PixelFaults() {
     glBindFramebuffer_nid_postfix(0x8d40, framebuffer);
 
     glPixelStorei_nid_postfix(0x0cf5, 8);
-    unsigned char* source = pages + 4096 - 28;
+    unsigned char* source = pages + PageSize() - 28;
     for (unsigned i = 0; i < 28; ++i) source[i] = static_cast<unsigned char>(i + 1);
     glTexImage2D_nid_postfix(0x0de1, 0, 0x1908, 3, 2, 0, 0x1908, 0x1401, source);
     Error(0);
@@ -248,7 +251,7 @@ static void PixelFaults() {
     glReadPixels_nid_postfix(0, 0, 3, 2, 0x1908, 0x1401, read.data());
     Require(read == expected);
 
-    unsigned char* destination = pages + 4096 - 24;
+    unsigned char* destination = pages + PageSize() - 24;
     glReadPixels_nid_postfix(0, 0, 3, 2, 0x1908, 0x1401, destination);
     Error(0);
     Require(std::memcmp(destination, expected.data(), expected.size()) == 0);
@@ -261,9 +264,9 @@ static void PixelFaults() {
     errno = 71;
     glReadPixels_nid_postfix(0, 0, 3, 2, 0x1908, 0x1401, unmapped);
     Error(0x0501);
-    glReadPixels_nid_postfix(0, 0, 3, 2, 0x1908, 0x1401, pages + 4096 - 12);
+    glReadPixels_nid_postfix(0, 0, 3, 2, 0x1908, 0x1401, pages + PageSize() - 12);
     Error(0x0501);
-    glReadPixels_nid_postfix(-1, 0, 3, 2, 0x1908, 0x1401, pages + 4096 - 12);
+    glReadPixels_nid_postfix(-1, 0, 3, 2, 0x1908, 0x1401, pages + PageSize() - 12);
     Error(0x0501);
     Require(errno == 71);
 
@@ -272,7 +275,7 @@ static void PixelFaults() {
     glDeleteFramebuffers_nid_postfix(1, &framebuffer);
     glDeleteTextures_nid_postfix(1, &texture);
     Error(0);
-    munmap(pages, 8192);
+    munmap(pages, 2 * PageSize());
 }
 
 static void Shaders() {

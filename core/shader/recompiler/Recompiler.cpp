@@ -428,16 +428,12 @@ IrProgram PrepareResourceProgram(const RecompileRequest& request, ShaderPreparat
     if (stageKind == ShaderStageKind::Pixel && !translateOptions.fragmentShaderBarycentricEnabled && !HostInterpolationChecker{}.Lower(program, *inputInfo.pixel, request.target.fragmentBarycentricBuiltins && !hostInterpolationFirst, !hostInterpolationFirst)) {
         const auto& capabilities = request.target.supportedCapabilities;
         // Host interpolation first falls back to the device's own barycentrics, which need no geometry stage.
-        if (hostInterpolationFirst || std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityGeometry)) != capabilities.end()) {
+        if (hostInterpolationFirst || request.target.tessellation.has_value() || std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(spv::CapabilityGeometry)) != capabilities.end()) {
             translateOptions.fragmentShaderBarycentricEnabled = true;
             program = translator.Translate(decoded, cfg, translateOptions);
             program.Metadata().barycentricEmulation = !hostInterpolationFirst;
             simplify();
         } else {
-            // Without geometry shaders (MoltenVK) the emulating stage cannot run: keep host interpolation.
-            // The tessellation route (BuildBarycentricTessellationShaders) forwards clip distances as
-            // separate ClipDistance variables, which MoltenVK's shader conversion rejects
-            // ("no member named 'gl_ClipDistance' in 'main0_out'").
             translateOptions.hostInterpolationOnly = true;
             program = translator.Translate(decoded, cfg, translateOptions);
             simplify();

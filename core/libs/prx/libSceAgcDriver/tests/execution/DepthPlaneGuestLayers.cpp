@@ -1,4 +1,5 @@
 #include "../PortabilitySubset.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -10,6 +11,7 @@
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "FixtureDeviceSelection.hpp"
+#include "FixtureVulkanLoader.hpp"
 #include <SDL_loadso.h>
 #include <sys/mman.h>
 #include <algorithm>
@@ -86,15 +88,9 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL CountingDeviceProc(VkDevice device, con
 class Device {
 public:
     Device() {
-#if defined(__APPLE__)
-        library = SDL_LoadObject("libvulkan.1.dylib");
-#else
-        library = SDL_LoadObject("libvulkan.so.1");
-#endif
-        Require(library != nullptr, "cannot load Vulkan");
+        instanceProc = LoadFixtureVulkan(library);
+        Require(instanceProc != nullptr, "cannot load Vulkan");
         try {
-            instanceProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_LoadFunction(library, "vkGetInstanceProcAddr"));
-            Require(instanceProc != nullptr, "missing Vulkan instance resolver");
             VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             application.apiVersion = VK_API_VERSION_1_1;
             VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -637,6 +633,12 @@ void RunCubeArrayGather(const Context& base, const WatchedBlock& block) {
 
 }
 
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
+
 int main() {
     try {
         setenv("APS5_DEPTH_PLANE_COPY_MIB", "1", 1);
@@ -652,6 +654,9 @@ int main() {
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return Skipped;
         }
+#ifdef __APPLE__
+        const MockCommandProcScope commands(&CountingDeviceProc);
+#endif
         {
             TextureDetiler detiler(device->GetContext());
             auto context = device->GetContext();

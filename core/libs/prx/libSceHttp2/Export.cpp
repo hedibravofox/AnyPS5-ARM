@@ -11,6 +11,7 @@
 #include "prx/libc/include/Api.hpp"
 #include "prx/libSceHttp/include/Http.hpp"
 #include <atomic>
+#include <cerrno>
 #include <mutex>
 #include <memory>
 #include <limits>
@@ -29,6 +30,11 @@ static constexpr int SSL_ERROR_INVALID_ID = static_cast<int>(0x8095F006);
 static constexpr int ERROR_NOT_CONNECTED = static_cast<int>(0x817B1065);
 static constexpr int ERROR_UNSUPPORTED_SCHEME = static_cast<int>(0x817B1061);
 static constexpr std::uint32_t WEBSOCKET_MIN_PERIOD = 1000000;
+
+struct ErrnoGuard {
+    int saved = errno;
+    ~ErrnoGuard() { errno = saved; }
+};
 static constexpr int ERROR_HTTP2_ASYNC_NOT_SUPPORTED = static_cast<int>(0x80436063);
 
 static std::mutex g_completionsMutex;
@@ -247,6 +253,7 @@ int APS5_VABI sceHttp2DeleteTemplate(int tmpl_id) {
 }
 
 int APS5_VABI sceHttp2GetAllResponseHeaders(int req_id, char** header, size_t* header_size) {
+    const ErrnoGuard errnoGuard;
     {
         std::lock_guard lock(g_handlesMutex);
         const auto* handle = FindHandle(req_id, Http2Kind::Request);
@@ -258,11 +265,13 @@ int APS5_VABI sceHttp2GetAllResponseHeaders(int req_id, char** header, size_t* h
 }
 
 int APS5_VABI sceHttp2GetAllTrailingHeaders(int req_id, char** header, size_t* header_size) {
+    const ErrnoGuard errnoGuard;
     const auto request = Transport(req_id, false);
     return request ? request->TrailingHeaders(header, header_size) : ERROR_INVALID_ID;
 }
 
 int APS5_VABI sceHttp2GetResponseContentLength(int req_id, int* result, uint64_t* content_length) {
+    const ErrnoGuard errnoGuard;
     {
         std::lock_guard lock(g_handlesMutex);
         const auto* handle = FindHandle(req_id, Http2Kind::Request);
@@ -274,6 +283,7 @@ int APS5_VABI sceHttp2GetResponseContentLength(int req_id, int* result, uint64_t
 }
 
 int APS5_VABI sceHttp2GetStatusCode(int req_id, int* status_code) {
+    const ErrnoGuard errnoGuard;
     const auto request = Transport(req_id, false);
     if (!request) return ERROR_INVALID_ID;
     if (!status_code) return request->Status(status_code);
@@ -297,6 +307,7 @@ int APS5_VABI sceHttp2Init(int libnet_mem_id, int libssl_ctx_id, size_t pool_siz
 }
 
 int APS5_VABI sceHttp2ReadData(int req_id, void* data, size_t size) {
+    const ErrnoGuard errnoGuard;
     const auto request = Transport(req_id, false);
     return request ? request->Read(data, size) : ERROR_INVALID_ID;
 }
@@ -306,6 +317,7 @@ int APS5_VABI sceHttp2ReadDataAsync(int req_id, void* data, size_t size, void* k
 }
 
 int APS5_VABI sceHttp2SendRequest(int req_id, const void* post_data, size_t size) {
+    const ErrnoGuard errnoGuard;
     const auto request = Transport(req_id, true);
     return request ? request->Send(post_data, size) : ERROR_INVALID_ID;
 }
@@ -450,6 +462,7 @@ int APS5_VABI sceHttp2WaitAsync(int req_id, Http2AsyncResult* result, uint32_t* 
 }
 
 int APS5_VABI sceHttp2AbortRequest(int req_id) {
+    const ErrnoGuard errnoGuard;
     const auto request = Transport(req_id, !IsWebSocket(req_id));
     if (!request) return ERROR_INVALID_ID;
     request->Cancel();

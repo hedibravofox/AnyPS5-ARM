@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include "prx/libc/include/X87Math.hpp"
 #endif
 
 struct ExpectedGamma {
@@ -480,7 +481,7 @@ static int CheckFirstTrap() {
             const auto control = static_cast<std::uint16_t>(((GuestCpu::X87Control() & ~0xf00u) | precision | 0x3fu) & ~static_cast<unsigned>(GuestInexact));
             *TrapError = 91;
             GuestCpu::SetX87Control(control);
-            const volatile long double result = lgammal_nid_postfix(0x1p16380L);
+            const APS5_X87_VOLATILE X87LongDouble result = lgammal_nid_postfix(0x1p16380_x87);
             asm volatile("fwait");
             (void)result;
             _exit(2);
@@ -502,12 +503,12 @@ int main(int argc, char** argv) {
 #endif
     if (argc != 1) return 1;
 
-    static_assert(std::numeric_limits<long double>::digits == 64);
+    static_assert(std::numeric_limits<X87LongDouble>::digits == 64);
     const auto savedControl = GuestCpu::X87Control();
     const auto savedSse = GuestCpu::Mxcsr();
     unsigned checked = 0;
     for (const auto& item : Cases) {
-        long double input{};
+        X87LongDouble input{};
         std::memcpy(&input, &item.mantissa, sizeof(item.mantissa));
         std::memcpy(reinterpret_cast<unsigned char*>(&input) + 8, &item.exponent, sizeof(item.exponent));
         for (const auto& expected : item.expected) {
@@ -516,7 +517,7 @@ int main(int argc, char** argv) {
             GuestCpu::SetX87Control(control);
             GuestCpu::SetMxcsr(GuestCpu::Mxcsr() | 0x1f80u);
             feclearexcept_nid_postfix(0x3f);
-            const long double result = lgammal_nid_postfix(input);
+            const X87LongDouble result = lgammal_nid_postfix(input);
             const int flags = fetestexcept_nid_postfix(GuestAllExceptions);
             std::uint64_t mantissa{};
             std::uint16_t exponent{};

@@ -9,7 +9,7 @@ reference is built without optimization.
 
 The run ends with "Native fixtures: <passed>/<run>", which the translator's CI job and the fork's
 progress page read."""
-import argparse, contextlib, io, json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import argparse, contextlib, io, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -23,6 +23,7 @@ from import_fixture import fixture as import_fixture
 import package_native_title
 
 
+PT_LOAD, PT_GNU_STACK = 1, 0x6474e551
 VECTOR_FLAGS = ["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mlzcnt", "-mpopcnt"]
 
 
@@ -63,6 +64,18 @@ def module_start(directory):
     guesttools.link_executable([part], [str(directory / "afirst.elf"), stubs], str(directory / "eboot.elf"))
 
 
+def add_unmapped_segment(path):
+    """Gives the ELF a last PT_LOAD without access, as a console executable has for its linking data. It is
+    not part of the native image, so what follows the image in memory lies at its addresses."""
+    data = bytearray(path.read_bytes())
+    start, count = struct.unpack_from("<Q", data, 32)[0], struct.unpack_from("<H", data, 56)[0]
+    headers = {start + 56 * index: struct.unpack_from("<IIQQQQQQ", data, start + 56 * index) for index in range(count)}
+    end = max(vaddr + size for kind, _, _, vaddr, _, _, size, _ in headers.values() if kind == PT_LOAD)
+    spare = next(at for at, header in headers.items() if header[0] == PT_GNU_STACK)
+    struct.pack_into("<IIQQQQQQ", data, spare, PT_LOAD, 0, 0, (end + 0x3fff) & ~0x3fff, 0, 0, 0x200000, 0x4000)
+    path.write_bytes(data)
+
+
 MODULE_UNWIND = {"thrower": "THROWER", "jumper": "JUMPER"}
 
 
@@ -81,6 +94,8 @@ def module_unwind(directory):
         else:
             guesttools.link_module([str(directory / f"{name}.nid.o")], [stubs], str(directory / f"{name}.elf"), f"{name}.prx")
             needed.append(str(directory / f"{name}.elf"))
+    for name in ("eboot", *MODULE_UNWIND):
+        add_unmapped_segment(directory / f"{name}.elf")
 
 
 LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND}

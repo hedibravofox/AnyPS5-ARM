@@ -988,6 +988,9 @@ struct CompiledShaderArtifact {
     bool layerReplaySafe = false;
     std::uint32_t stencilReferenceDword = 0xffffffffu;
     std::uint64_t variantId = 0;
+
+    [[nodiscard]] std::span<const std::uint32_t> ModuleWords() const { return msl.empty() ? spirv.Words() : msl.Words(); }
+    [[nodiscard]] SpirvContentHash ModuleHash() const { return msl.empty() ? spirv.ContentHash() : msl.ContentHash(); }
 };
 
 struct ShaderInvocation {

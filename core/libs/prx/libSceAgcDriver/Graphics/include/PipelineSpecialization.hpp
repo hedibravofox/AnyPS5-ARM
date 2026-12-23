@@ -15,14 +15,21 @@ namespace AgcDriver::Graphics {
 class PipelineSpecialization {
 public:
     static void Validate(const ShaderRecompiler::RecompileResult& shader) {
+        std::set<std::uint32_t> supplied;
+        for (const auto& constant : shader.specialization) Require(supplied.insert(constant.id).second, "duplicate pipeline specialization ID");
+        if (!shader.msl.empty()) {
+            for (std::uint32_t word = 0; shader.facts.declaresAtomicLockTable && word < ShaderRecompiler::PipelineSpecialization::AtomicLockTableWords; ++word) {
+                Require(supplied.contains(ShaderRecompiler::PipelineSpecialization::AtomicLockTableBase + word), "required pipeline specialization value is missing");
+            }
+            Require(!shader.facts.declaresStorePages || supplied.contains(ShaderRecompiler::PipelineSpecialization::StorePages), "required pipeline specialization value is missing");
+            return;
+        }
         const auto& words = shader.spirv;
         Require(words.size() >= 5 && words[0] == spv::MagicNumber && words[3] != 0, "invalid specialization module header");
         std::set<std::uint32_t> unsignedTypes;
         std::map<std::uint32_t, std::uint32_t> constants;
         std::map<std::uint32_t, std::uint32_t> decorations;
         std::set<std::uint32_t> constantIds;
-        std::set<std::uint32_t> supplied;
-        for (const auto& constant : shader.specialization) Require(supplied.insert(constant.id).second, "duplicate pipeline specialization ID");
         for (std::size_t cursor = 5; cursor < words.size();) {
             const auto count = words[cursor] >> 16u;
             const auto op = static_cast<spv::Op>(words[cursor] & 0xffffu);

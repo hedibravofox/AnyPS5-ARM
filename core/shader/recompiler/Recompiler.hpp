@@ -1010,10 +1010,13 @@ struct MeshEmulationSlots {
     std::uint32_t primitives;
 };
 
+inline constexpr std::uint32_t SpirvModuleMagic = 0x07230203u;
+
 struct CompiledShaderArtifact {
     std::vector<VertexInputPatch> vertexInputPatches;
     SharedSpirv spirv;
     SharedSpirv msl;
+    std::uint32_t emittedSpirvWords = 0;
     std::string mslRefusal;
     ShaderModuleFacts facts;
     std::uint32_t memoryOffsetDword = 0;
@@ -1054,6 +1057,8 @@ struct CompiledShaderArtifact {
     std::uint32_t stencilReferenceDword = 0xffffffffu;
     std::uint64_t variantId = 0;
 
+    [[nodiscard]] bool HasModule() const { return !msl.empty() || (spirv.size() >= 5u && spirv[0] == SpirvModuleMagic); }
+    [[nodiscard]] std::size_t SpirvWords() const { return spirv.empty() ? emittedSpirvWords : spirv.size(); }
     [[nodiscard]] std::span<const std::uint32_t> ModuleWords() const { return msl.empty() ? spirv.Words() : msl.Words(); }
     [[nodiscard]] SpirvContentHash ModuleHash() const { return msl.empty() ? spirv.ContentHash() : msl.ContentHash(); }
 };

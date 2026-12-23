@@ -122,7 +122,7 @@ final class JoinChoiceTests: XCTestCase {
 
         let older = model.joinBlockedRows(block(.updateYours, host: stable, yours: "0.2.35-arm-0123456789ab"))
         XCTAssertEqual(older.first?.detail?.components(separatedBy: "\n").last, "Mira plays on a newer AnyPS5. Update this one, then join")
-        XCTAssertEqual(older.first { $0.id == "blocked-update" }?.title, "Check for Updates")
+        XCTAssertFalse(older.contains { $0.id == "blocked-update" })
 
         let channel = model.joinBlockedRows(block(.hostNightly, host: "0.2.37-arm-nightly.20261112.1-0123456789ab", yours: stable))
         XCTAssertEqual(channel.first?.detail?.components(separatedBy: "\n").last, "Mira plays on a nightly build newer than this release. Use the same update channel on both")

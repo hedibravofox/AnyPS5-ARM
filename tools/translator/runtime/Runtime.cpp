@@ -9,6 +9,7 @@
 #include <chrono>
 #include <thread>
 #include <cinttypes>
+#include <condition_variable>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include <unordered_map>
 #include <vector>
 #include <string>
+#include <strings.h>
 #include <sys/mman.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -74,6 +76,15 @@ struct GuestModule {
 [[gnu::weak]] extern const GuestModule* const aps5_guest_modules[1] = {nullptr};
 [[gnu::weak]] extern const std::uint64_t aps5_guest_module_count = 0;
 
+struct GuestDependencies {
+    const char* fileName;
+    const char* const* needed;
+    std::uint64_t neededCount;
+    std::uint64_t hasEntry;
+};
+[[gnu::weak]] extern const GuestDependencies* const aps5_guest_module_dependencies[1] = {nullptr};
+[[gnu::weak]] extern const GuestDependencies* const aps5_guest_program_dependencies = nullptr;
+
 void aps5_host_bridge(GuestState* state, std::uint64_t target);
 void aps5_host_bridge_stack(GuestState* state, std::uint64_t target, const void* stack, std::uint64_t bytes);
 void aps5_host_bridge_result(GuestState* state, std::uint64_t target);
@@ -100,23 +111,43 @@ struct Aps5VariadicExport {
     unsigned fixedFp;
 };
 
+struct GuestContext {
+    std::uint64_t gpr[16];
+    std::uint64_t rip;
+    std::uint64_t rflags;
+    alignas(16) std::uint8_t fxsave[512];
+};
+
+static_assert(offsetof(GuestContext, rip) == 128 && offsetof(GuestContext, fxsave) == 144 && sizeof(GuestContext) == 656);
+
 void aps5_host_call_frame(Aps5HostFrame* frame, std::uint64_t target);
 void aps5_enter();
 void aps5_set_mxcsr(std::uint32_t mxcsr);
+std::uint32_t aps5_get_mxcsr(std::uint32_t stored);
 double aps5_x87_load80(const std::uint8_t* memory);
 void aps5_x87_store80(std::uint8_t* memory, double value);
+void aps5_fxsave_slot(std::uint8_t* memory, double value, std::uint8_t mmx);
+void aps5_fxrstor_slot(const std::uint8_t* memory, double* value, std::uint8_t* mmx);
 }
 
 namespace {
 
 constexpr std::size_t GuestStackBytes = 8u << 20;
+constexpr std::size_t GuestStackPage = 0x4000;
 constexpr std::size_t TcbBytes = 0x100;
 constexpr std::uint64_t StackGuard = 0x5a17c0de2b6e4d91ull;
 
 thread_local GuestState* threadState = nullptr;
 thread_local GuestState* ownState = nullptr;
+thread_local std::uint64_t ownStackLow = 0;
+thread_local std::uint64_t ownStackBytes = 0;
 thread_local GuestState* bridgedState = nullptr;
 thread_local std::uint64_t hostCallBoundary = 0;
+thread_local volatile std::uint64_t leavingTo = 0;
+thread_local volatile bool runningTranslated = false;
+thread_local void (*volatile pendingInterrupt)(GuestContext*) = nullptr;
+
+std::atomic<void (*)(const GuestContext*)> contextJump {nullptr};
 
 constexpr std::uint64_t VariadicCallMark = 0x4150533556415247ull;
 
@@ -186,20 +217,24 @@ std::uint64_t NewThreadPointer() {
     return threadPointer;
 }
 
-GuestState* NewState() {
+GuestState* NewState(std::size_t stackBytes) {
     auto* state = static_cast<GuestState*>(std::aligned_alloc(alignof(GuestState), sizeof(GuestState)));
     std::memset(state, 0, sizeof(*state));
     state->mxcsr = 0x1f80;
     state->fcw = 0x37f;
-    void* stack = mmap(nullptr, GuestStackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (stack == MAP_FAILED) Fail("cannot map a guest stack for", 0);
-    state->gpr[Rsp] = reinterpret_cast<std::uint64_t>(stack) + GuestStackBytes - 64;
+    const auto mapped = GuestStackPage + (stackBytes + GuestStackPage - 1) / GuestStackPage * GuestStackPage;
+    void* stack = mmap(nullptr, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stack == MAP_FAILED) Fail("cannot map a guest stack of", stackBytes);
+    if (mprotect(stack, GuestStackPage, PROT_NONE) != 0) Fail("cannot protect the guard of the guest stack at", reinterpret_cast<std::uint64_t>(stack));
+    ownStackLow = reinterpret_cast<std::uint64_t>(stack) + GuestStackPage;
+    ownStackBytes = stackBytes;
+    state->gpr[Rsp] = ((ownStackLow + stackBytes) & ~std::uint64_t(15)) - 64;
     state->fsBase = NewThreadPointer();
     return state;
 }
 
 GuestState* ThreadState() {
-    if (threadState == nullptr) threadState = ownState = NewState();
+    if (threadState == nullptr) threadState = ownState = NewState(GuestStackBytes);
     return threadState;
 }
 
@@ -490,7 +525,7 @@ void ReportHostCalls() {
     }
 }
 
-void Redirect(int signal, siginfo_t* info, void* context) {
+bool ClaimFault(int signal, void* context) {
     auto* machine = static_cast<ucontext_t*>(context)->uc_mcontext;
     const auto pc = static_cast<std::uint64_t>(machine->__ss.__pc);
     const auto faultPc = static_cast<std::uint64_t>(machine->__ss.__pc);
@@ -507,7 +542,7 @@ void Redirect(int signal, siginfo_t* info, void* context) {
                 }
             }
         }
-        return;
+        return true;
     }
     if (const auto* function = Find(pc)) {
         machine->__ss.__x[16] = reinterpret_cast<std::uint64_t>(function->code);
@@ -515,8 +550,15 @@ void Redirect(int signal, siginfo_t* info, void* context) {
         if (countingHostCalls) faultRedirects.fetch_add(1, std::memory_order_relaxed);
         if (tracing) std::fprintf(stderr, "[translator] host call into guest offset 0x%" PRIx64 "\n", pc - ImageBase());
         if (countingRedirects) CountRedirect(pc - ImageBase());
-        return;
+        return true;
     }
+    return false;
+}
+
+void Redirect(int signal, siginfo_t* info, void* context) {
+    if (ClaimFault(signal, context)) return;
+    auto* machine = static_cast<ucontext_t*>(context)->uc_mcontext;
+    const auto pc = static_cast<std::uint64_t>(machine->__ss.__pc);
     const auto& previous = signal == SIGBUS ? previousBus : previousSegv;
     if ((previous.sa_flags & SA_SIGINFO) != 0 && previous.sa_sigaction != nullptr) {
         previous.sa_sigaction(signal, info, context);
@@ -540,6 +582,11 @@ void Redirect(int signal, siginfo_t* info, void* context) {
 void AbortBacktrace(int signal) {
     static const char header[] = "[translator] SIGABRT, backtrace:\n";
     write(2, header, sizeof(header) - 1);
+    if (leavingTo != 0) {
+        char text[96];
+        const int length = std::snprintf(text, sizeof(text), "[translator] no frame resumes at guest address 0x%" PRIx64 "\n", static_cast<std::uint64_t>(leavingTo));
+        write(2, text, static_cast<std::size_t>(length));
+    }
     void* frames[64];
     const int count = backtrace(frames, 64);
     backtrace_symbols_fd(frames, count, 2);
@@ -674,6 +721,8 @@ void* aps5_host_callable(const void* pointer) {
     return trampoline;
 }
 
+void DeliverInterrupt(GuestState* state, std::uint64_t pc);
+
 void aps5_call(GuestState* state, std::uint64_t target) {
     if (const auto* function = Find(target)) {
         function->code(state);
@@ -704,12 +753,15 @@ void aps5_call(GuestState* state, std::uint64_t target) {
         GuestState* outer;
         std::uint64_t outerBoundary;
         ~Bridged() {
+            runningTranslated = true;
             bridgedState = outer;
             hostCallBoundary = outerBoundary;
         }
     } bridged {bridgedState, hostCallBoundary};
     bridgedState = state;
     hostCallBoundary = reinterpret_cast<std::uint64_t>(__builtin_frame_address(0));
+    runningTranslated = false;
+    if (pendingInterrupt != nullptr) DeliverInterrupt(state, 0);
     const auto* layout = FindHostLayout(target);
     if (layout == nullptr) aps5_host_bridge(state, target);
     else if (layout->variadic != nullptr) BridgeVariadic(state, target, *layout->variadic);
@@ -730,6 +782,11 @@ constexpr std::uint64_t HostFrameReturn = 0xfffffffffffff000;
 
 void aps5_enter_guest(EnterFrame* frame, void (*code)(GuestState*)) {
     auto* state = ThreadState();
+    struct Running {
+        bool outer;
+        ~Running() { runningTranslated = outer; }
+    };
+    if (!runningTranslated && pendingInterrupt != nullptr) DeliverInterrupt(state, 0);
     static constexpr unsigned arguments[] = {Rdi, Rsi, Rdx, Rcx, R8, R9};
     for (unsigned i = 0; i < 6; ++i) state->gpr[arguments[i]] = frame->x[i];
     for (unsigned i = 0; i < 8; ++i) {
@@ -744,12 +801,17 @@ void aps5_enter_guest(EnterFrame* frame, void (*code)(GuestState*)) {
     const std::uint64_t returnAddress = bridgedState == state ? HostFrameReturn : 0;
     std::memcpy(reinterpret_cast<void*>(rsp), &returnAddress, 8);
     state->gpr[Rsp] = rsp;
-    code(state);
-    state->gpr[Rsp] = saved;
+    {
+        const Running running {runningTranslated};
+        runningTranslated = true;
+        code(state);
+        state->gpr[Rsp] = saved;
+    }
     frame->x[0] = state->gpr[Rax];
     frame->x[1] = state->gpr[Rdx];
     std::memcpy(frame->q[0], state->ymm[0], 16);
     std::memcpy(frame->q[1], state->ymm[1], 16);
+    if (!runningTranslated && pendingInterrupt != nullptr) DeliverInterrupt(state, 0);
 }
 
 struct GuestUnwind {
@@ -782,11 +844,37 @@ bool aps5_guest_unwind_host_frame(std::uint64_t* registers) {
     return registers[16] != 0;
 }
 
+static void JumpToContext(const GuestState& state, std::uint64_t target);
+
+void aps5_guest_context_jump_handler(void (*handler)(const GuestContext*)) {
+    contextJump.store(handler);
+}
+
 [[noreturn]] void aps5_guest_unwind_resume(const std::uint64_t* registers) {
     auto* state = bridgedState;
     if (state == nullptr) Fail("guest unwind resume with no guest call running, to", registers[16]);
     for (unsigned i = 0; i < 16; ++i) state->gpr[DwarfRegisters[i]] = registers[i];
+    JumpToContext(*state, registers[16]);
     throw GuestUnwind {registers[7], registers[16]};
+}
+
+void aps5_guest_leave(GuestState* state, std::uint64_t target) {
+    JumpToContext(*state, target);
+    leavingTo = target;
+    throw GuestUnwind {state->gpr[Rsp], target};
+}
+
+void aps5_guest_jump(GuestState* state, std::uint64_t target) {
+    if (Find(target) != nullptr || !InGuestImage(target)) {
+        aps5_call(state, target);
+        return;
+    }
+    aps5_guest_leave(state, target);
+}
+
+void aps5_guest_return(GuestState* state, std::uint64_t target) {
+    if (!InGuestImage(target)) Fail("guest code returned on another stack to", target);
+    aps5_guest_jump(state, target);
 }
 
 std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp, std::uint64_t frameTop) {
@@ -794,8 +882,16 @@ std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp, std::u
     const auto* type = abi::__cxa_current_exception_type();
     if (type == nullptr || *type != typeid(GuestUnwind) || thrown->rsp < rsp || thrown->rsp >= frameTop) abi::__cxa_rethrow();
     const auto pc = thrown->pc;
+    leavingTo = 0;
     abi::__cxa_end_catch();
     return pc;
+}
+
+void aps5_guest_thread_stack(std::size_t requestedBytes, std::uintptr_t* low, std::size_t* bytes) {
+    if (threadState == nullptr && requestedBytes != 0) threadState = ownState = NewState(requestedBytes);
+    ThreadState();
+    *low = ownStackLow;
+    *bytes = ownStackBytes;
 }
 
 void aps5_guest_fp_control(std::uint32_t* mxcsr, std::uint16_t* fcw) {
@@ -809,6 +905,22 @@ void aps5_guest_set_fp_control(std::uint32_t mxcsr, std::uint16_t fcw) {
     state->mxcsr = mxcsr;
     state->fcw = fcw;
     aps5_set_mxcsr(mxcsr);
+}
+
+void aps5_guest_fp_state(std::uint32_t* mxcsr, std::uint16_t* fcw, std::uint16_t* fsw) {
+    const auto* state = bridgedState != nullptr ? bridgedState : ThreadState();
+    *mxcsr = aps5_get_mxcsr(state->mxcsr);
+    *fcw = state->fcw;
+    *fsw = static_cast<std::uint16_t>((state->fsw & ~0x3800u) | (state->x87Top & 7) << 11);
+}
+
+void aps5_guest_set_fp_state(std::uint32_t mxcsr, std::uint16_t fcw, std::uint16_t fsw) {
+    auto* state = bridgedState != nullptr ? bridgedState : ThreadState();
+    state->mxcsr = mxcsr;
+    aps5_set_mxcsr(mxcsr);
+    state->fcw = fcw;
+    state->fsw = fsw;
+    state->x87Top = (fsw >> 11) & 7;
 }
 
 void aps5_guest_fiber_start(void** handle, std::uint64_t stackTop) {
@@ -846,15 +958,6 @@ void aps5_guest_fiber_destroy(void* handle) {
     std::free(handle);
 }
 
-struct GuestContext {
-    std::uint64_t gpr[16];
-    std::uint64_t rip;
-    std::uint64_t rflags;
-    alignas(16) std::uint8_t fxsave[512];
-};
-
-static_assert(offsetof(GuestContext, rip) == 128 && offsetof(GuestContext, fxsave) == 144 && sizeof(GuestContext) == 656);
-
 constexpr std::uint64_t ReservedFlag = 0x2, InterruptFlag = 0x200;
 
 std::uint64_t PackFlags(const GuestState& state) {
@@ -881,7 +984,10 @@ void SaveFloatingPoint(const GuestState& state, std::uint8_t* area) {
     area[4] = 0xFF;
     std::memcpy(area + 24, &state.mxcsr, 4);
     std::memcpy(area + 28, &mask, 4);
-    for (unsigned i = 0; i < 8; ++i) aps5_x87_store80(area + 32 + 16 * i, state.st[(state.x87Top + i) & 7]);
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto physical = (state.x87Top + i) & 7;
+        aps5_fxsave_slot(area + 32 + 16 * i, state.st[physical], state.mmx[physical]);
+    }
     for (unsigned i = 0; i < 16; ++i) std::memcpy(area + 160 + 16 * i, state.ymm[i], 16);
 }
 
@@ -895,8 +1001,22 @@ void LoadFloatingPoint(GuestState& state, const std::uint8_t* area) {
     state.x87Top = (fsw >> 11) & 7;
     state.mxcsr = mxcsr;
     aps5_set_mxcsr(mxcsr);
-    for (unsigned i = 0; i < 8; ++i) state.st[(state.x87Top + i) & 7] = aps5_x87_load80(area + 32 + 16 * i);
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto physical = (state.x87Top + i) & 7;
+        aps5_fxrstor_slot(area + 32 + 16 * i, &state.st[physical], &state.mmx[physical]);
+    }
     for (unsigned i = 0; i < 16; ++i) std::memcpy(state.ymm[i], area + 160 + 16 * i, 16);
+}
+
+static void JumpToContext(const GuestState& state, std::uint64_t target) {
+    const auto handler = contextJump.load();
+    if (handler == nullptr) return;
+    GuestContext context {};
+    for (unsigned i = 0; i < 16; ++i) context.gpr[i] = state.gpr[i];
+    context.rip = target;
+    context.rflags = PackFlags(state);
+    SaveFloatingPoint(state, context.fxsave);
+    handler(&context);
 }
 
 void LoadContext(GuestState& state, const GuestContext& context) {
@@ -925,6 +1045,74 @@ bool aps5_guest_context_capture(GuestContext* context) {
     throw GuestUnwind {context->gpr[Rsp], context->rip};
 }
 
+void DeliverInterrupt(GuestState* state, std::uint64_t pc) {
+    state->interrupt = 0;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    const auto handler = pendingInterrupt;
+    pendingInterrupt = nullptr;
+    if (handler == nullptr) return;
+    struct Interrupted {
+        GuestState* outer = bridgedState;
+        std::uint64_t outerBoundary = hostCallBoundary;
+        bool translated = runningTranslated;
+        ~Interrupted() {
+            runningTranslated = translated;
+            hostCallBoundary = outerBoundary;
+            bridgedState = outer;
+        }
+    } interrupted;
+    state->mxcsr = aps5_get_mxcsr(state->mxcsr);
+    const GuestState saved = *state;
+    GuestContext before {};
+    std::memcpy(before.gpr, state->gpr, sizeof(before.gpr));
+    before.rflags = PackFlags(*state);
+    SaveFloatingPoint(*state, before.fxsave);
+    if (pc != 0) {
+        before.rip = pc;
+        const auto rsp = ((state->gpr[Rsp] - 128) & ~std::uint64_t(15)) - 8;
+        std::memcpy(reinterpret_cast<void*>(rsp), &pc, 8);
+        state->gpr[Rsp] = rsp;
+    } else if (interrupted.outer == state) {
+        std::memcpy(&before.rip, reinterpret_cast<const void*>(state->gpr[Rsp]), 8);
+        before.gpr[Rsp] += 8;
+    }
+    bridgedState = state;
+    hostCallBoundary = reinterpret_cast<std::uint64_t>(__builtin_frame_address(0));
+    runningTranslated = false;
+    GuestContext after = before;
+    handler(&after);
+    std::memcpy(state, &saved, offsetof(GuestState, interrupt));
+    if (after.rip != before.rip || after.gpr[Rsp] != before.gpr[Rsp]) Fail("an exception handler moved the interrupted guest code to", after.rip);
+    std::memcpy(state->gpr, after.gpr, sizeof(after.gpr));
+    state->gpr[Rsp] = saved.gpr[Rsp];
+    if (std::memcmp(after.fxsave, before.fxsave, sizeof(after.fxsave)) != 0) LoadFloatingPoint(*state, after.fxsave);
+    else aps5_set_mxcsr(state->mxcsr);
+}
+
+void aps5_guest_poll(GuestState* state, std::uint64_t pc) {
+    DeliverInterrupt(state, pc);
+}
+
+bool aps5_guest_claim_fault(int signal, void* context) {
+    return ClaimFault(signal, context);
+}
+
+void aps5_guest_interrupt(void* context, void (*handler)(GuestContext*)) {
+    pendingInterrupt = handler;
+    auto* state = threadState;
+    if (state == nullptr || runningTranslated) {
+        if (state != nullptr) state->interrupt = 1;
+        return;
+    }
+    auto& host = static_cast<ucontext_t*>(context)->uc_mcontext->__ns;
+    std::uint64_t fpcr = host.__fpcr, fpsr = host.__fpsr;
+    asm volatile("msr fpcr, %0\n msr fpsr, %1" : : "r"(fpcr), "r"(fpsr));
+    DeliverInterrupt(state, 0);
+    asm volatile("mrs %0, fpcr\n mrs %1, fpsr" : "=r"(fpcr), "=r"(fpsr));
+    host.__fpcr = static_cast<std::uint32_t>(fpcr);
+    host.__fpsr = static_cast<std::uint32_t>(fpsr);
+}
+
 int aps5_guest_code_kind(std::uint64_t address) {
     if (Find(address) != nullptr) return 1;
     return InGuestImage(address) ? 2 : 0;
@@ -935,6 +1123,7 @@ int aps5_guest_code_kind(std::uint64_t address) {
     LoadContext(*state, *context);
     if (const auto* function = Find(context->rip)) {
         bridgedState = nullptr;
+        runningTranslated = true;
         function->code(state);
         std::uint64_t returnAddress = 0;
         std::memcpy(&returnAddress, reinterpret_cast<const void*>(state->gpr[Rsp] - 8), 8);
@@ -1038,6 +1227,8 @@ void aps5_cpuid(GuestState* state) {
     state->gpr[Rdx] = found.edx;
 }
 
+constexpr std::uint32_t MxcsrFlagOfFpsrBit[5] = {0x01, 0x04, 0x08, 0x10, 0x20};
+
 void aps5_set_mxcsr(std::uint32_t mxcsr) {
     std::uint64_t fpcr = 0;
     asm volatile("mrs %0, fpcr" : "=r"(fpcr));
@@ -1046,6 +1237,23 @@ void aps5_set_mxcsr(std::uint32_t mxcsr) {
     fpcr |= RoundingOf[(mxcsr >> 13) & 3] << 22;
     if ((mxcsr & 0x8040) != 0) fpcr |= 1ull << 24;
     asm volatile("msr fpcr, %0" : : "r"(fpcr));
+    std::uint64_t fpsr = 0;
+    asm volatile("mrs %0, fpsr" : "=r"(fpsr));
+    fpsr &= ~0x9full;
+    for (unsigned bit = 0; bit < 5; ++bit) {
+        if ((mxcsr & MxcsrFlagOfFpsrBit[bit]) != 0) fpsr |= 1ull << bit;
+    }
+    asm volatile("msr fpsr, %0" : : "r"(fpsr));
+}
+
+std::uint32_t aps5_get_mxcsr(std::uint32_t stored) {
+    std::uint64_t fpsr = 0;
+    asm volatile("mrs %0, fpsr" : "=r"(fpsr));
+    std::uint32_t flags = (fpsr & 0x80) != 0 ? 0x02u : 0u;
+    for (unsigned bit = 0; bit < 5; ++bit) {
+        if ((fpsr & 1ull << bit) != 0) flags |= MxcsrFlagOfFpsrBit[bit];
+    }
+    return (stored & ~0x3du) | flags;
 }
 
 std::uint64_t aps5_random64() {
@@ -1092,6 +1300,37 @@ void aps5_x87_store80(std::uint8_t* memory, double value) {
     }
     std::memcpy(memory, &mantissa, 8);
     std::memcpy(memory + 8, &signExponent, 2);
+}
+
+std::uint64_t aps5_x87_mantissa(std::uint64_t bits) {
+    double value = 0;
+    std::memcpy(&value, &bits, 8);
+    std::uint8_t extended[10];
+    aps5_x87_store80(extended, value);
+    std::uint64_t mantissa = 0;
+    std::memcpy(&mantissa, extended, 8);
+    return mantissa;
+}
+
+void aps5_fxsave_slot(std::uint8_t* memory, double value, std::uint8_t mmx) {
+    if (mmx == 0) {
+        aps5_x87_store80(memory, value);
+        return;
+    }
+    constexpr std::uint16_t signExponent = 0xFFFF;
+    std::memcpy(memory, &value, 8);
+    std::memcpy(memory + 8, &signExponent, 2);
+}
+
+void aps5_fxrstor_slot(const std::uint8_t* memory, double* value, std::uint8_t* mmx) {
+    std::uint64_t mantissa = 0;
+    std::uint16_t signExponent = 0;
+    std::memcpy(&mantissa, memory, 8);
+    std::memcpy(&signExponent, memory + 8, 2);
+    const bool x87 = signExponent != 0xFFFF || mantissa == 0x8000000000000000ull || mantissa == 0xC000000000000000ull;
+    *mmx = x87 ? 0 : 1;
+    if (x87) *value = aps5_x87_load80(memory);
+    else std::memcpy(value, &mantissa, 8);
 }
 
 double aps5_x87_prem(double dividend, double divisor, std::uint32_t ieee, std::uint32_t* quotient) {
@@ -1228,9 +1467,80 @@ void ApplyAllFixups() {
     for (std::uint64_t i = 0; i < ModuleCount(); ++i) ApplyFixups(aps5_guest_modules[i]->image, aps5_guest_modules[i]->fixups, aps5_guest_modules[i]->fixupCount);
 }
 
+enum class ModuleStart { Waiting, Running, Done, Failed };
+
+struct ModuleStarts {
+    std::mutex lock;
+    std::condition_variable changed;
+    std::vector<ModuleStart> state = std::vector<ModuleStart>(ModuleCount(), ModuleStart::Waiting);
+    std::vector<std::thread::id> owner = std::vector<std::thread::id>(ModuleCount());
+};
+
+ModuleStarts& Starts() {
+    static auto* starts = new ModuleStarts;
+    return *starts;
+}
+
+int FindModule(const char* fileName) {
+    for (std::uint64_t i = 0; i < ModuleCount(); ++i) {
+        const char* name = aps5_guest_module_dependencies[i]->fileName;
+        if (*name != '\0' && strcasecmp(name, fileName) == 0) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int StartModule(int index, std::size_t bytes, const void* argument);
+
+void StartNeeded(const GuestDependencies& dependencies) {
+    for (std::uint64_t i = 0; i < dependencies.neededCount; ++i) {
+        if (const int needed = FindModule(dependencies.needed[i]); needed >= 0) StartModule(needed, 0, nullptr);
+    }
+}
+
+void FinishStart(int index, ModuleStart state) {
+    auto& starts = Starts();
+    {
+        const std::lock_guard lock(starts.lock);
+        starts.state[index] = state;
+        starts.owner[index] = {};
+    }
+    starts.changed.notify_all();
+}
+
+int StartModule(int index, std::size_t bytes, const void* argument) {
+    using Entry = int (*)(std::size_t, const void*, void*);
+    auto& starts = Starts();
+    {
+        std::unique_lock lock(starts.lock);
+        while (starts.state[index] == ModuleStart::Running) {
+            if (starts.owner[index] == std::this_thread::get_id()) return 0;
+            starts.changed.wait(lock);
+        }
+        if (starts.state[index] == ModuleStart::Done) return 0;
+        if (starts.state[index] == ModuleStart::Failed) Fail("an earlier start failed for the guest module at", reinterpret_cast<std::uint64_t>(aps5_guest_modules[index]->image));
+        starts.state[index] = ModuleStart::Running;
+        starts.owner[index] = std::this_thread::get_id();
+    }
+    const auto* module = aps5_guest_modules[index];
+    const auto& dependencies = *aps5_guest_module_dependencies[index];
+    int result = 0;
+    try {
+        StartNeeded(dependencies);
+        for (std::uint64_t k = 0; k < module->initializerCount; ++k) {
+            const auto entry = reinterpret_cast<Entry>(module->image + module->initializers[k]);
+            if (k == 0 && dependencies.hasEntry != 0) result = entry(bytes, argument, nullptr);
+            else entry(0, nullptr, nullptr);
+        }
+    } catch (...) {
+        FinishStart(index, ModuleStart::Failed);
+        throw;
+    }
+    FinishStart(index, ModuleStart::Done);
+    return result;
+}
+
 void InitializeModules() {
     using Register = void (*)(void*);
-    using Initializer = int (*)(std::size_t, const void*, void*);
     for (std::uint64_t i = 0; i < ModuleCount(); ++i) {
         const auto* module = aps5_guest_modules[i];
         if (module->tls != nullptr) {
@@ -1238,8 +1548,26 @@ void InitializeModules() {
             if (registerTls == nullptr) Fail("no Aps5GuestTlsRegister for the guest module at", reinterpret_cast<std::uint64_t>(module->image));
             registerTls(module->tls);
         }
-        for (std::uint64_t k = 0; k < module->initializerCount; ++k) reinterpret_cast<Initializer>(module->image + module->initializers[k])(0, nullptr, nullptr);
     }
+    if (aps5_guest_program_dependencies != nullptr) StartNeeded(*aps5_guest_program_dependencies);
+}
+
+extern "C" {
+
+int aps5_guest_module_find(const char* fileName) {
+    return FindModule(fileName);
+}
+
+bool aps5_guest_module_started(int index) {
+    auto& starts = Starts();
+    const std::lock_guard lock(starts.lock);
+    return starts.state[index] == ModuleStart::Running || starts.state[index] == ModuleStart::Done;
+}
+
+int aps5_guest_module_start(int index, std::size_t bytes, const void* argument) {
+    return StartModule(index, bytes, argument);
+}
+
 }
 
 int main(int argc, char** argv, char** envp) {

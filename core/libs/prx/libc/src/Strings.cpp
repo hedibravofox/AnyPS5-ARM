@@ -26,6 +26,7 @@
 
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/SonyCrt.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -518,7 +519,7 @@ double RoundHexadecimalSubnormal(const HexadecimalSubject& exact, bool negative)
     const std::uint64_t remainder = exact.significand & ((1ull << shift) - 1);
     const std::uint64_t half = 1ull << (shift - 1);
     std::uint64_t bits = exact.significand >> shift;
-    switch (std::fegetround()) {
+    switch (X87Math::fegetround()) {
     case FE_UPWARD: bits += remainder != 0 && !negative; break;
     case FE_DOWNWARD: bits += remainder != 0 && negative; break;
     case FE_TOWARDZERO: break;
@@ -563,16 +564,16 @@ TFloat ParseFloat(const char* text, char** end, TFloat (*parse)(const char*, cha
         if (subject[0] != '-') return TFloat{0};
         if constexpr (std::is_same_v<TFloat, float>) return subject[1] == '\0' ? TFloat{0} : -TFloat{0};
         const bool special = std::strchr("iInN", subject[1]) != nullptr && subject[1] != '\0';
-        return std::is_same_v<TFloat, long double> && !special ? -TFloat{0} : TFloat{0};
+        return std::is_same_v<TFloat, X87LongDouble> && !special ? -TFloat{0} : TFloat{0};
     }
     if (*subject == '+' || *subject == '-') ++subject;
     const bool hexadecimal = subject[0] == '0' && (subject[1] == 'x' || subject[1] == 'X') && parsedEnd > subject + 2;
     if constexpr (std::is_same_v<TFloat, float>) {
         const float magnitude = value < 0 ? -value : value;
         if (value != 0 && magnitude < std::numeric_limits<float>::min()) {
-            const long double exact = std::strtold(text, nullptr);
+            const X87LongDouble exact = X87Math::strtold(text, nullptr);
             const bool roundedUp = magnitude == std::numeric_limits<float>::denorm_min() && (exact < 0 ? -exact : exact) < magnitude;
-            errno = hexadecimal ? (roundedUp ? ERANGE : saved) : (static_cast<long double>(value) != exact ? ERANGE : saved);
+            errno = hexadecimal ? (roundedUp ? ERANGE : saved) : (static_cast<X87LongDouble>(value) != exact ? ERANGE : saved);
         }
         return value;
     }
@@ -581,7 +582,7 @@ TFloat ParseFloat(const char* text, char** end, TFloat (*parse)(const char*, cha
             const std::uint64_t bits = std::bit_cast<std::uint64_t>(value);
             if (FlushToZeroEnabled() && (bits & 0x7fffffffffffffffull) != 0 && (bits & 0x7ff0000000000000ull) == 0) {
                 errno = ERANGE;
-                return std::signbit(value) ? -TFloat{0} : TFloat{0};
+                return X87Math::signbit(value) ? -TFloat{0} : TFloat{0};
             }
         }
         return value;
@@ -590,14 +591,14 @@ TFloat ParseFloat(const char* text, char** end, TFloat (*parse)(const char*, cha
         const HexadecimalSubject exact = ReadHexadecimalSubject(subject + 2, parsedEnd);
         const long long leadingExponent = exact.exponent + 63;
         if (exact.significand == 0 || leadingExponent > -1075) {
-            if (std::isfinite(value)) errno = saved;
+            if (X87Math::isfinite(value)) errno = saved;
             if (exact.significand == 0 || leadingExponent > -1023) return value;
-            return RoundHexadecimalSubnormal(exact, std::signbit(value));
+            return RoundHexadecimalSubnormal(exact, X87Math::signbit(value));
         }
         errno = ERANGE;
         const bool smallest = leadingExponent == -1075 && (exact.significand & 0x7fffffffffffffffull) >= (1ull << 11);
         const double magnitude = smallest ? std::numeric_limits<double>::denorm_min() : 0.0;
-        return std::signbit(value) ? -magnitude : magnitude;
+        return X87Math::signbit(value) ? -magnitude : magnitude;
     } else if (errno == ERANGE) {
         errno = saved;
     }
@@ -844,11 +845,9 @@ double APS5_VABI atof_nid_postfix(const char* str) { return strtod_nid_postfix(s
 float APS5_VABI strtof_nid_postfix(const char* str, char** endptr) {
     return ParseFloat<float>(str, endptr, std::strtof);
 }
-long double APS5_VABI strtold_nid_postfix(const char* str, char** endptr) { APS5_X87_LONG_DOUBLE_EXPORT
-#if !defined(__aarch64__)
-    static_assert(sizeof(long double) == 16, "Guest long double requires x87 extended precision storage");
-#endif
-    return ParseFloat<long double>(str, endptr, std::strtold);
+X87LongDouble APS5_VABI strtold_nid_postfix(const char* str, char** endptr) {
+    static_assert(sizeof(X87LongDouble) == 16, "Guest long double requires x87 extended precision storage");
+    return ParseFloat<X87LongDouble>(str, endptr, X87Math::strtold);
 }
 
 int APS5_VABI atoi_nid_postfix(const char* str) {
@@ -1185,12 +1184,12 @@ float APS5_VABI wcstof_nid_postfix(const char16_t* str, char16_t** endptr) {
     return ParseAsciiPrefix(str, endptr, [](const char* text, char** end) { return ParseFloat<float>(text, end, std::strtof); });
 }
 
-long double APS5_VABI wcstold_nid_postfix(const char16_t* str, char16_t** endptr) { APS5_X87_LONG_DOUBLE_EXPORT
-#if !defined(__EMSCRIPTEN__) && !defined(__aarch64__)
-    static_assert(sizeof(long double) == 16);
-    static_assert(std::numeric_limits<long double>::digits == 64);
+X87LongDouble APS5_VABI wcstold_nid_postfix(const char16_t* str, char16_t** endptr) {
+#if !defined(__EMSCRIPTEN__)
+    static_assert(sizeof(X87LongDouble) == 16);
+    static_assert(std::numeric_limits<X87LongDouble>::digits == 64);
 #endif
-    return ParseAsciiPrefix(str, endptr, [](const char* text, char** end) { return ParseFloat<long double>(text, end, std::strtold); });
+    return ParseAsciiPrefix(str, endptr, [](const char* text, char** end) { return ParseFloat<X87LongDouble>(text, end, X87Math::strtold); });
 }
 
 unsigned long long APS5_VABI wcstoul_nid_postfix(const char16_t* str, char16_t** endptr, int base) {
@@ -1309,7 +1308,7 @@ float APS5_VABI _WStof_nid_postfix(const char16_t* str, char16_t** endptr, std::
     return ParseAsciiPrefix(str, endptr, [pten](const char* text, char** end) { return _Stofx_nid_postfix(text, end, pten, nullptr); });
 }
 
-long double APS5_VABI _WStold_nid_postfix(const char16_t* str, char16_t** endptr, std::int64_t pten) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI _WStold_nid_postfix(const char16_t* str, char16_t** endptr, std::int64_t pten) {
     return ParseAsciiPrefix(str, endptr, [pten](const char* text, char** end) { return _Stoldx_nid_postfix(text, end, pten, nullptr); });
 }
 

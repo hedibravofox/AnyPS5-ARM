@@ -1,5 +1,6 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libSceNKWebKit/libSceNKWebKit.hpp"
+#include "prx/libSceNKWebKit/tests/HiddenResult.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,9 +22,9 @@ namespace {
 using NKWebKit::WebCoreAbi::ExceptionData;
 using NKWebKit::WtfAbi::String;
 
-using IsolatedCopy = ExceptionData* (APS5_VABI *)(void*, const ExceptionData*);
-
-const auto isolatedCopy = std::bit_cast<IsolatedCopy>(&_ZNK7WebCore13ExceptionData12isolatedCopyEv);
+ExceptionData* isolatedCopy(void* storage, const ExceptionData* source) {
+    return CallWithHiddenResult<ExceptionData, const ExceptionData*>(&_ZNK7WebCore13ExceptionData12isolatedCopyEv, storage, source);
+}
 
 void Require(bool condition, const char* message, std::source_location location = std::source_location::current()) {
     if (!condition) {

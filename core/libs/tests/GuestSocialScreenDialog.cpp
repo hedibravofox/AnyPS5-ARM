@@ -22,22 +22,29 @@ constexpr int kResultUserCanceled = 1;
 constexpr std::int32_t kSentinel = static_cast<std::int32_t>(0x5a5a5a5a);
 constexpr int kRaceRounds = 200000;
 
+void AwaitRound(std::atomic<int>& value, const int expected) {
+    for (int spin = 0; spin < 4096 && value.load() != expected; ++spin) {}
+    for (int seen = value.load(); seen != expected; seen = value.load()) value.wait(seen);
+}
+
 template <typename Finish>
 void RequireTerminateWins(Finish finish) {
     std::atomic<int> round{0};
     std::atomic<int> done{0};
     std::thread terminator([&] {
         for (int i = 1; i <= kRaceRounds; ++i) {
-            while (round.load() != i) std::this_thread::yield();
+            AwaitRound(round, i);
             sceSocialScreenDialogTerminate();
             done.fetch_add(1);
+            done.notify_one();
         }
     });
     for (int i = 1; i <= kRaceRounds; ++i) {
         Require(sceSocialScreenDialogInitialize() == 0);
         round.store(i);
+        round.notify_one();
         finish();
-        while (done.load() != i) std::this_thread::yield();
+        AwaitRound(done, i);
         Require(sceSocialScreenDialogGetStatus() == kStatusNone);
     }
     terminator.join();

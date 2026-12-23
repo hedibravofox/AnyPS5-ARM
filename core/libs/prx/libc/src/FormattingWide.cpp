@@ -22,6 +22,7 @@
 
 #include <unistd.h>
 #include "prx/libc/include/HostArguments.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -275,21 +276,25 @@ void FormatWideHostInto(std::u16string& out, const char16_t* format, VaList* sou
             const char narrow = static_cast<char>(conversion);
             const bool hexadecimal = narrow == 'a' || narrow == 'A';
             if (length == "L") {
-                const long double value = args.Next<long double>();
-                if (std::isnan(value)) {
-                    AppendPadded(out, WideNanText(spec, std::signbit(value), conversion < u'a'), left, width);
-                } else if (std::isfinite(value)) {
+                const X87LongDouble value = args.Next<X87LongDouble>();
+                if (X87Math::isnan(value)) {
+                    AppendPadded(out, WideNanText(spec, X87Math::signbit(value), conversion < u'a'), left, width);
+                } else if (X87Math::isfinite(value)) {
                     const std::string text = hexadecimal ? LibcDetail::HexFloat(spec, narrow, value) : LibcDetail::DecimalFloat(spec, narrow, value);
                     out.append(text.begin(), text.end());
                 } else {
+#if defined(__aarch64__)
+                    AppendNumber(out, spec + narrow, static_cast<double>(value));
+#else
                     AppendNumber(out, spec + "L" + narrow, value);
+#endif
                 }
             } else {
                 if (!length.empty() && length != "l") throw std::invalid_argument("Invalid floating length");
                 const double value = args.Next<double>();
-                if (std::isnan(value)) {
-                    AppendPadded(out, WideNanText(spec, std::signbit(value), conversion < u'a'), left, width);
-                } else if (std::isfinite(value)) {
+                if (X87Math::isnan(value)) {
+                    AppendPadded(out, WideNanText(spec, X87Math::signbit(value), conversion < u'a'), left, width);
+                } else if (X87Math::isfinite(value)) {
                     const std::string text = hexadecimal ? LibcDetail::HexFloat(spec, narrow, value) : LibcDetail::DecimalFloat(spec, narrow, value);
                     out.append(text.begin(), text.end());
                 } else {

@@ -36,3 +36,23 @@ template<typename T> struct ResourceSlot {
 #define PUSH_UINT4(dword) (uint4(PUSH_UINT2(dword), PUSH_UINT2((dword) + 2)))
 #define PUSH_INT(dword) (int(aps5_push[dword]))
 #define PUSH_INT2(dword) (int2(PUSH_UINT2(dword)))
+
+inline uint atomicOr(device uint* word, uint value) {
+    return atomic_fetch_or_explicit(reinterpret_cast<device atomic_uint*>(word), value, memory_order_relaxed);
+}
+
+inline uint atomicAnd(device uint* word, uint value) {
+    return atomic_fetch_and_explicit(reinterpret_cast<device atomic_uint*>(word), value, memory_order_relaxed);
+}
+
+inline uint atomicAdd(device uint* word, uint value) {
+    return atomic_fetch_add_explicit(reinterpret_cast<device atomic_uint*>(word), value, memory_order_relaxed);
+}
+
+inline uint atomicCompareExchange(device uint* word, uint expected, uint desired) {
+    uint found;
+    do {
+        found = expected;
+    } while (!atomic_compare_exchange_weak_explicit(reinterpret_cast<device atomic_uint*>(word), &found, desired, memory_order_relaxed, memory_order_relaxed) && found == expected);
+    return found;
+}

@@ -1243,6 +1243,71 @@ void CheckAlias() {
     ::alarm(0);
 }
 
+void CheckAliasMany() {
+    ::alarm(60);
+    constexpr std::size_t Pairs = 4096;
+    constexpr std::size_t Far = 64 * 256;
+    constexpr int Collections = 8000;
+    Region region(Pairs);
+    Region far(Far);
+    Region wide(8);
+    const auto page = region.page;
+    const auto remap = [](const Region& source) {
+        mach_vm_address_t mirror = 0;
+        vm_prot_t current = VM_PROT_NONE;
+        vm_prot_t maximum = VM_PROT_NONE;
+        Require(mach_vm_remap(mach_task_self(), &mirror, source.bytes, 0, VM_FLAGS_ANYWHERE, mach_task_self(), reinterpret_cast<mach_vm_address_t>(source.base), FALSE, &current, &maximum, VM_INHERIT_NONE) == KERN_SUCCESS, "cannot map a second view");
+        return static_cast<std::uintptr_t>(mirror);
+    };
+    struct Unmap {
+        std::uintptr_t address;
+        std::size_t bytes;
+        ~Unmap() {
+            GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<const void*>(address), bytes);
+            mach_vm_deallocate(mach_task_self(), address, bytes);
+        }
+    };
+    const auto mirror = remap(region);
+    Unmap unmapMirror{mirror, region.bytes};
+    const auto wideMirror = remap(wide);
+    Unmap unmapWide{wideMirror, wide.bytes};
+    for (const auto& [address, bytes] : {std::pair{region.Address(0), region.bytes}, std::pair{mirror, region.bytes}, std::pair{far.Address(0), far.bytes}, std::pair{wide.Address(0), wide.bytes}, std::pair{wideMirror, wide.bytes}}) {
+        GuestWriteWatchRegister_nid_postfix(reinterpret_cast<const void*>(address), bytes);
+        static_cast<void>(CollectAt(address, bytes, page));
+    }
+    Require(GuestWriteWatchAlias_nid_postfix(wide.base, reinterpret_cast<const void*>(wideMirror), wide.bytes), "the wide views were not linked");
+    std::mt19937 random(77);
+    std::vector<std::size_t> order(Pairs);
+    for (std::size_t index = 0; index < Pairs; ++index) order[index] = index;
+    std::shuffle(order.begin(), order.end(), random);
+    for (const auto index : order) Require(GuestWriteWatchAlias_nid_postfix(region.base + index * page, reinterpret_cast<const void*>(mirror + index * page), page), "a page pair was not linked");
+    const auto started = std::chrono::steady_clock::now();
+    for (int round = 0; round < Collections; ++round) Require(CollectAt(far.Address(0), far.bytes, page).empty(), "an untouched range far from every link reports writes");
+    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    if (seconds > 1.0) throw std::runtime_error("collecting a range no link overlaps took " + std::to_string(seconds) + " s for " + std::to_string(Collections) + " collections beside " + std::to_string(2 * Pairs + 2) + " links: each chunk scans every link");
+    for (const auto index : {std::size_t{0}, Pairs / 2, Pairs - 1}) {
+        reinterpret_cast<volatile std::uint8_t*>(mirror)[index * page + 1] = 1;
+        Require(CollectAt(region.Address(0), region.bytes, page) == std::set<std::uintptr_t>{region.Address(index), mirror + index * page}, "a store through one view of a page pair among many links is not reported at both views");
+    }
+    reinterpret_cast<volatile std::uint8_t*>(wideMirror)[5 * page] = 2;
+    Require(CollectAt(wide.Address(0) + 4 * page, 4 * page, page) == std::set<std::uintptr_t>{wide.Address(5), wideMirror + 5 * page}, "a store under a link longer than its neighbours is not reported at both views");
+    far.base[3 * 64 * page] = 3;
+    Require(CollectAt(far.Address(0), far.bytes, page) == std::set<std::uintptr_t>{far.Address(3 * 64)}, "a store in a range no link overlaps is lost");
+    for (std::size_t index = 0; index < Pairs; index += 2) Require(GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<const void*>(mirror + index * page), page), "a linked page cannot leave the watch");
+    region.base[Pairs / 2 * page] = 4;
+    region.base[(Pairs / 2 + 1) * page] = 5;
+    Require(CollectAt(region.Address(0), region.bytes, page) == std::set<std::uintptr_t>{region.Address(Pairs / 2), region.Address(Pairs / 2 + 1), mirror + (Pairs / 2 + 1) * page}, "cutting every other link lost or kept the wrong views");
+    Require(GuestWriteWatchUnregister_nid_postfix(reinterpret_cast<const void*>(wideMirror + 2 * page), page), "the middle of a linked view cannot leave the watch");
+    for (std::size_t index = 0; index < 8; ++index) wide.base[index * page] = 6;
+    std::set<std::uintptr_t> split;
+    for (std::size_t index = 0; index < 8; ++index) {
+        split.insert(wide.Address(index));
+        if (index != 2) split.insert(wideMirror + index * page);
+    }
+    Require(CollectAt(wide.Address(0), wide.bytes, page) == split, "a link cut in its middle does not report both views of its two halves");
+    ::alarm(0);
+}
+
 void CheckChunks() {
     constexpr std::size_t Chunk = 64;
     constexpr std::size_t Pages = 4 * Chunk + 10;
@@ -1355,7 +1420,7 @@ void CheckReadTrapStop() {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, paused-writer, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-held-open, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, alias, chunks or chunks-random");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, paused-writer, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-held-open, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, alias, alias-many, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1383,6 +1448,7 @@ int main(int argc, char** argv) {
         else if (mode == "fault-ahead") CheckFaultAhead(true);
         else if (mode == "fault-ahead-off") CheckFaultAhead(false);
         else if (mode == "alias") CheckAlias();
+        else if (mode == "alias-many") CheckAliasMany();
         else if (mode == "read-trap") CheckReadTrap();
         else if (mode == "read-trap-generation") CheckReadTrapGeneration();
         else if (mode == "read-trap-threads") CheckReadTrapThreads();

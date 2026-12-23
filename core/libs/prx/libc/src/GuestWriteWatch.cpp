@@ -207,8 +207,9 @@ public:
         if (!_available || bytes == 0 || first == second || (first | second | bytes) % _page != 0) return false;
         const Lock lock(_lock, SiteTraps);
         if (!covers(first, first + bytes) || !covers(second, second + bytes) || trapCovers(first, first + bytes) || trapCovers(second, second + bytes)) return false;
-        _links.push_back({first, first + bytes, second});
-        _links.push_back({second, second + bytes, first});
+        for (const auto& link : {Link{first, first + bytes, second}, Link{second, second + bytes, first}})
+            _links.insert(std::ranges::upper_bound(_links, link.begin, {}, &Link::begin), link);
+        _longestLink = std::max(_longestLink, bytes);
         return true;
     }
 
@@ -271,8 +272,10 @@ public:
             const Lock lock(_lock, SiteCollect);
             if (take != Take::Fresh && !covers(begin, end)) return false;
             std::vector<Link> links;
-            for (const auto& link : _links)
-                if (link.begin < end && begin < link.end) links.push_back(link);
+            anyLink(begin, end, [&](const Link& link) {
+                links.push_back(link);
+                return false;
+            });
             const auto wanted = [&](std::uint8_t state) {
                 if ((state & Written) == 0) return false;
                 const bool fresh = (state & Fresh) != 0;
@@ -1220,8 +1223,7 @@ private:
             const auto to = static_cast<std::size_t>((last - it->first) / _page);
             for (auto chunk = from / ChunkPages; chunk * ChunkPages < to; ++chunk) {
                 const auto chunkAddress = it->first + chunk * ChunkPages * _page;
-                const bool linked = std::any_of(_links.begin(), _links.end(), [&](const Link& link) { return link.begin < chunkAddress + ChunkPages * _page && chunkAddress < link.end; });
-                if (range.chunks[chunk] == 0 && !linked) continue;
+                if (range.chunks[chunk] == 0 && !linked(chunkAddress, chunkAddress + ChunkPages * _page)) continue;
                 range.chunks[chunk] = 0;
                 const auto chunkBegin = chunk * ChunkPages;
                 const auto chunkEnd = std::min(chunkBegin + ChunkPages, range.pages.size());
@@ -1269,8 +1271,16 @@ private:
         return false;
     }
 
+    template <typename TFunction>
+    bool anyLink(std::uintptr_t begin, std::uintptr_t end, TFunction function) const {
+        const auto from = begin > _longestLink ? begin - _longestLink : 0;
+        for (auto it = std::ranges::lower_bound(_links, from, {}, &Link::begin); it != _links.end() && it->begin < end; ++it)
+            if (begin < it->end && function(*it)) return true;
+        return false;
+    }
+
     bool linked(std::uintptr_t begin, std::uintptr_t end) const {
-        return std::any_of(_links.begin(), _links.end(), [&](const Link& link) { return link.begin < end && begin < link.end; });
+        return anyLink(begin, end, [](const Link&) { return true; });
     }
 
     void cutLinks(std::uintptr_t begin, std::uintptr_t end) {
@@ -1301,6 +1311,9 @@ private:
             }
             _links = std::move(next);
         }
+        std::ranges::sort(_links, {}, &Link::begin);
+        _longestLink = 0;
+        for (const auto& link : _links) _longestLink = std::max(_longestLink, link.end - link.begin);
     }
 
     bool erase(std::uintptr_t begin, std::uintptr_t end) {
@@ -1346,6 +1359,7 @@ private:
     Mutex _lock;
     std::map<std::uintptr_t, Range> _ranges;
     std::vector<Link> _links;
+    std::uintptr_t _longestLink = 0;
     // Covers' copy of the ranges, coalesced and sorted.
     std::shared_ptr<const std::vector<std::pair<std::uintptr_t, std::uintptr_t>>> _coverage;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> _hostWrites;

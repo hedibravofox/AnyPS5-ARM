@@ -6,42 +6,9 @@
 
 ## English
 
-### Games that run
-
-| Dreaming Sarah | AnyPS5 Breakout | Stray (WIP) |
-|---|---|---|
-| ![Dreaming Sarah](../screenshots/dreaming-sarah-gameplay.jpg) | ![AnyPS5 Breakout](../screenshots/breakout.jpg) | ![Stray](../screenshots/stray-brightness.jpg) |
-| PPSA02929 · 60 fps, playable | Test title · 60 fps, video, pad and audio | PPSA02100 · Unreal Engine 4 · about 1 fps, **work in progress** |
-
-All three run on a MacBook Pro M3 Pro with macOS 26.6.2.
-
-#### Dreaming Sarah
-
-The menu and gameplay run at 60 fps (about 18 fps before the macOS write watch).
-
-| Main menu | Opening scene |
-|---|---|
-| ![Main menu at 59.95 fps](../screenshots/dreaming-sarah-menu.jpg) | ![Opening scene at 60 fps](../screenshots/dreaming-sarah-intro.jpg) |
-
-#### Stray: work in progress
-
-Stray is the first Unreal Engine 4 title to render on macOS here. It boots through the studio logo to the brightness setup screen at about 10 fps, and past it into loading. Getting there took these fixes:
-
-- larger shader image and sampler heaps
-- a SPIR-V loop shape that MoltenVK's shader translator turned into an infinite loop and a GPU hang
-- depth and stencil surfaces read as storage images
-- draws the Metal backend cannot run (geometry shaders, the depth bounds test) skipped instead of stopping the game
-- the guest's own `libc.prx` bound before the host libraries, write-watch fixes, a smaller SPIR-V output that the Metal compiler can build, and relaxed float semantics on MoltenVK
-
-It runs with the default settings now. A few letters of its font are missing (glyphs the GPU adds to the font atlas later), and it still stops on the loading after the brightness screen.
-
-| Studio logo | Brightness setup |
-|---|---|
-| ![Stray: the BlueTwelve logo](../screenshots/stray-boot-logo.jpg) | ![Stray: the brightness setup screen](../screenshots/stray-brightness.jpg) |
-
 ### Compatibility
 
-The [compatibility list](COMPATIBILITY.md) has every game tested on macOS, its status and its frame rate. Players' own reports, for macOS, Windows and Linux, are on the [community compatibility list](https://anytogether.net/compatibility) (see [How did it run?](#anytogether)).
+The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's native arm64 engine, their state and frame rate. Players' own reports, for macOS, Windows and Linux, are on the [community compatibility list](https://anytogether.net/compatibility) (see [How did it run?](#anytogether)).
 
 ### Status
 
@@ -51,14 +18,11 @@ The [compatibility list](COMPATIBILITY.md) has every game tested on macOS, its s
 
 <sub>* System libraries: the share of the functions the project knows so far (declared in [core/libs/prx](../../core/libs/prx)) that are implemented, not of every PS5 system function. GPU shader instructions: the share of the RDNA instructions the shader recompiler translates. Regenerate them with `python3 tools/progress.py <directory>` and copy the three SVG files to `docs/progress/`.</sub>
 
-| Check | Result |
-|---|---|
-| Guest fixtures (TLS, exceptions, threads, modules) | 10 of 10 pass |
-| Test suite on MoltenVK | 477 of 484 pass |
-
-Measured with Vulkan SDK 1.4.363.0. The 7 failing tests hit Apple GPU or Metal limits, such as 64-bit buffer atomics and 32 KiB threadgroup memory. [MACOS_PORT.md](../dev/MACOS_PORT.md) lists them, along with every change this fork makes.
+The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt).
 
 ### The AnyPS5 app
+
+This section describes AnyTogether's launcher and its downloads. They bring AnyTogether's own engine, which runs games as x86-64 programs under Rosetta 2, not this fork's native engine. To use this fork, see [Building from source](#building-from-source).
 
 **AnyPS5.app** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them: no Terminal, no build, no Vulkan SDK.
 
@@ -129,7 +93,7 @@ The launcher writes the layout to `~/Library/Application Support/AnyPS5/Controls
 
 **Engine versions.** **Settings → Engine** lists the engine builds published with this project's releases, with their date and notes. Select one to download it (it is checked against its checksum, and again before each use), then choose it as the **Default Engine** for every game, or pick an engine for one game in its options; the row also says which engine unlocked the game. **Engine Folder** uses an engine you built yourself. A game unlocked with another engine than the one chosen for it offers **Update and Play**, which unlocks it again with the chosen engine and keeps its saves and trophies. **Delete Unused Engines** removes downloads no game uses.
 
-**Update from Git.** **Engine Folder** also takes a git checkout of AnyPS5-ARM, with a build folder set up once as the [build guide](../dev/MACOS_PORT.md) shows (`build-mac`). **Update from Git** runs `git pull --ff-only`, updates the submodules, builds with `ninja relinker libs` and makes an engine of the build. That engine becomes **Your Own Build** and the default engine. Games unlocked with the build before then offer **Relink All Installed Games**. It needs the Xcode Command Line Tools, Git, CMake and Ninja. When one is missing, the row says which. A checkout with uncommitted changes is not pulled.
+**Update from Git.** **Engine Folder** also takes a git checkout of AnyPS5-ARM, with a build folder set up once (`build-mac`). It works with AnyTogether's repository; a checkout of this fork builds for arm64 only, which the launcher cannot use yet. **Update from Git** runs `git pull --ff-only`, updates the submodules, builds with `ninja relinker libs` and makes an engine of the build. That engine becomes **Your Own Build** and the default engine. Games unlocked with the build before then offer **Relink All Installed Games**. It needs the Xcode Command Line Tools, Git, CMake and Ninja. When one is missing, the row says which. A checkout with uncommitted changes is not pulled.
 
 **Personalizing.** Settings change the theme, the accent color, the background (the theme animation, your own picture or a looping video), the selected game's artwork behind the home screen, animations, interface sounds and the profile name. The **Glass** theme makes the launcher's window see-through: your desktop and the windows behind it show through, blurred under a light tint so the wallpaper's colors glow, with the text on soft dark plates and panels of glass so it reads over any wallpaper (Apple's Liquid Glass on macOS 26, a frosted blur on earlier versions). **Settings → Appearance → Glass Transparency** sets how much shows through (0 % is solid) and **Show Game Art Behind** lays the selected game's artwork over the desktop; in full screen the desktop picture is drawn behind the glass. With **Reduce transparency** on in macOS's Accessibility settings the window and its panels turn solid. **Settings → Appearance → Themes** also lists the themes people share on the Theme Hub (see [AnyTogether](#anytogether)).
 
@@ -163,72 +127,67 @@ The launcher is driven with the arrow keys, Return and Esc, a game controller (D
 
 ### About the project
 
-AnyPS5-ARM is the macOS port of [AnyPS5](https://github.com/boykopovar/AnyPS5). AnyPS5 is not an emulator. Its relinker turns a PS5 executable into a native program, and its system libraries are reimplemented as ordinary shared libraries the program links against. This fork makes that work on Apple silicon:
+This is a macOS fork of [AnyPS5](https://github.com/boykopovar/AnyPS5). AnyPS5 is not an emulator. It turns a PS5 executable into a native program, and its system libraries are reimplemented as ordinary shared libraries the program links against. This fork does that for Apple silicon with as few layers as possible:
 
-- **CPU:** the game's x86-64 code runs under **Rosetta 2**. A [native arm64 mode](https://github.com/AnyTogether/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md) that translates the code ahead of time, with no Rosetta, is in development on the `native-arm64` branch.
-- **Executable:** the relinker writes a **Mach-O** executable.
-- **Graphics:** the PS5 graphics driver runs on **Vulkan through MoltenVK**, which runs on Metal.
+- **CPU:** the game's x86-64 code is translated once, when the app is made, into **native arm64** code ([native mode](NATIVE.md)). Rosetta 2 is not used.
+- **Graphics:** the PS5 graphics driver runs on the in-tree **Metal** driver.
 - **Distribution:** the result is packaged as a normal **`.app`** you open from Finder.
 
 ### Building from source
 
 #### Requirements
 
-- A Mac with Apple silicon (M1 or newer)
-- Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
+- A Mac with Apple silicon (M1 or newer), macOS 15 or later
 - Xcode command-line tools: `xcode-select --install`
-- CMake and Ninja: `brew install cmake ninja`
-- A **decrypted dump of a game you own**. It needs a plain ELF executable; a signed SELF does not work.
+- CMake, Ninja and LLVM, which the translator uses: `brew install cmake ninja llvm`
+- A **decrypted dump of a game you own**
 
 #### 1. Build
 
 ```sh
-git clone --recursive https://github.com/AnyTogether/AnyPS5-ARM.git
-cd AnyPS5-ARM
-cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64
-ninja -C build-mac all libs
+git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
+cd AnyPS5-ARM-native
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build-arm64 all libs
+cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm
+ninja -C build-translator
 ```
 
-`CMAKE_OSX_ARCHITECTURES=x86_64` is required, because the system libraries have to match the game's x86-64 code. The build produces:
+The build produces:
 
-- the relinker at `build-mac/core/relinker/relinker`
-- the system libraries in `build-mac/core/libs/libs/`
+- the system libraries in `build-arm64/core/libs/libs/`
+- the translator in `build-translator/`
 
-#### 2. Convert a game
+#### 2. Translate a game
 
 The dump folder holds the executable, its bundled modules and the game's data:
 
 ```text
 MyGame/
-    eboot.bin        decrypted ELF executable
+    eboot.bin        decrypted executable
     sce_module/      the game's bundled modules (libc.prx, ...)
     sce_sys/         param.json, icon0.png, ...
     ...              the game's data files
 ```
 
-Relink the executable for macOS:
+Translate the executable and the game's modules. The dump is only read; the translated parts go to `work`:
 
 ```sh
-build-mac/core/relinker/relinker --macos --to-rosetta MyGame/eboot.bin out/eboot
+python3 tools/package_native_title.py prepare --dump MyGame --work work
+python3 tools/package_native_title.py translate --work work --translator build-translator
 ```
 
-- `--macos` writes a Mach-O executable.
-- `--to-rosetta` rewrites the AMD-only instructions and the ones Rosetta lacks (RDSEED, RDPID, CLWB).
-- The converted modules are written to `out/app0/sce_module/`.
+A large game takes long. `translate` continues where it stopped.
 
 #### 3. Package it as an app
 
 ```sh
-python3 tools/package_macos_app.py \
-    --relinked out \
-    --game MyGame \
-    --libs build-mac/core/libs/libs \
-    "My Game.app"
+python3 tools/package_native_title.py link --work work --libs build-arm64/core/libs/libs --translator build-translator
+python3 tools/package_native_title.py bundle --work work --libs build-arm64/core/libs/libs --dump MyGame "My Game.app"
+python3 tools/package_native_title.py check "My Game.app"
 ```
 
-The bundle contains everything it needs: the game and the system libraries. Its name and icon come from `sce_sys/param.json` and `icon0.png`. You can move it to `/Applications` and start it from Finder or Launchpad. The app is not signed: if macOS refuses to open it, right-click it and choose **Open** once.
-
-To build AnyPS5.app itself from this build, run `tools/macos/build_launcher_app.sh build-mac dist`. `AnyPS5.app/Contents/MacOS/AnyPS5 --render-preview <folder> <games folder>` draws its screens into PNG files without opening a window.
+The app contains the program and the system libraries, and links to the dump for the game's data; `bundle --copy-game` copies the data into the app instead. Its name and icon come from `sce_sys/param.json` and `icon0.png`. The app is not notarized: if macOS refuses to open it, right-click it and choose **Open** once. Each step is explained in [native mode](NATIVE.md).
 
 #### 4. Play
 
@@ -260,15 +219,16 @@ Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, wor
 
 #### Limitations
 
-- The game's code runs under Rosetta 2. Apple has announced that macOS 27 is the last release with full Rosetta support.
+- The translator and the libraries on main are not yet enough for the commercial games tried so far; the changes they need are in open pull requests.
 - Games may stop at a function or GPU feature that is not implemented yet. See the [compatibility list](COMPATIBILITY.md).
-- MoltenVK has no geometry shaders, mesh shaders, 64-bit atomics or 64-bit floats. Mesh-shader draws run as a compute shader followed by a pass-through vertex shader (`APS5_NO_MESH_EMULATION=1` skips them instead); indirect ones read their records on the CPU and run the same way, one record at a time (`APS5_NO_INDIRECT_MESH_EMULATION=1` skips them); draws that need geometry shaders are skipped, and shaders that need the others do not run.
+- The Metal driver has no geometry shaders, mesh shaders or 64-bit floats. Mesh-shader draws run as a compute shader followed by a pass-through vertex shader (`APS5_NO_MESH_EMULATION=1` skips them instead); indirect ones read their records on the CPU and run the same way, one record at a time (`APS5_NO_INDIRECT_MESH_EMULATION=1` skips them); draws that need geometry shaders are skipped, and shaders that need the others do not run.
 - Known costs of the macOS port are listed in [TechnicalDebt.md](../dev/TechnicalDebt.md).
 
 ### Documentation
 
-- [macOS port: status and changes](../dev/MACOS_PORT.md)
-- [Native arm64 mode: design and plan](https://github.com/AnyTogether/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md)
+- [Native mode: making an app from a game](NATIVE.md)
+- [Native arm64: design and plan](../dev/NATIVE_ARM64.md)
+- [macOS port: changes to the engine](../dev/MACOS_PORT.md)
 - [Relinker usage](USAGE.md)
 - [Input mapping](INPUT_MAPPING.md)
 - [Architecture](../dev/ARCHITECTURE.md)
@@ -284,42 +244,9 @@ Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, wor
 
 ## Türkçe
 
-### Çalışan oyunlar
-
-| Dreaming Sarah | AnyPS5 Breakout | Stray (geliştiriliyor) |
-|---|---|---|
-| ![Dreaming Sarah](../screenshots/dreaming-sarah-gameplay.jpg) | ![AnyPS5 Breakout](../screenshots/breakout.jpg) | ![Stray](../screenshots/stray-brightness.jpg) |
-| PPSA02929 · 60 FPS, oynanabilir | Test oyunu · 60 FPS, görüntü, kol ve ses | PPSA02100 · Unreal Engine 4 · yaklaşık 1 FPS, **üzerinde çalışılıyor** |
-
-Üçü de macOS 26.6.2 çalışan bir MacBook Pro M3 Pro'da çalışıyor.
-
-#### Dreaming Sarah
-
-Menü ve oynanış 60 FPS'te çalışıyor (macOS yazma izleme eklenmeden önce yaklaşık 18 FPS).
-
-| Ana menü | Açılış sahnesi |
-|---|---|
-| ![Ana menü, 59.95 FPS](../screenshots/dreaming-sarah-menu.jpg) | ![Açılış sahnesi, 60 FPS](../screenshots/dreaming-sarah-intro.jpg) |
-
-#### Stray: üzerinde çalışılıyor
-
-Stray, burada macOS'ta görüntü veren ilk Unreal Engine 4 oyunu. Stüdyo logosundan parlaklık ayar ekranına yaklaşık 10 FPS ile geliyor ve onu geçip yüklemeye giriyor. Bunun için şu düzeltmeler yapıldı:
-
-- daha büyük shader image ve sampler heap'leri
-- MoltenVK'nın shader çeviricisinin sonsuz döngüye ve GPU kilitlenmesine çevirdiği bir SPIR-V döngü biçimi
-- storage image olarak okunan depth ve stencil yüzeyleri
-- Metal'in çalıştıramadığı çizimlerin (geometry shader'lar, depth bounds testi) oyunu durdurmak yerine atlanması
-- oyunun kendi `libc.prx`'inin host kütüphanelerinden önce bağlanması, write watch düzeltmeleri, Metal derleyicisinin derleyebildiği daha küçük SPIR-V çıktısı ve MoltenVK'da gevşek float kuralları
-
-Artık varsayılan ayarlarla çalışıyor. Yazı tipinin bazı harfleri eksik (GPU'nun font atlasına sonradan eklediği harfler) ve parlaklık ekranından sonraki yüklemede hâlâ duruyor.
-
-| Stüdyo logosu | Parlaklık ayarı |
-|---|---|
-| ![Stray: BlueTwelve logosu](../screenshots/stray-boot-logo.jpg) | ![Stray: parlaklık ayar ekranı](../screenshots/stray-brightness.jpg) |
-
 ### Uyumluluk
 
-[Uyumluluk listesi](COMPATIBILITY.md#türkçe), macOS'ta test edilen her oyunu, durumunu ve FPS'ini gösterir. Oyuncuların macOS, Windows ve Linux için gönderdiği raporlar [topluluk uyumluluk listesinde](https://anytogether.net/compatibility) toplanır (bkz. [Nasıl çalıştı?](#anytogether-1)).
+[Uyumluluk listesi](COMPATIBILITY.md#türkçe), bu fork'un yerel arm64 motorunda test edilen oyunları, durumlarını ve FPS'lerini gösterir. Oyuncuların macOS, Windows ve Linux için gönderdiği raporlar [topluluk uyumluluk listesinde](https://anytogether.net/compatibility) toplanır (bkz. [Nasıl çalıştı?](#anytogether-1)).
 
 ### Durum
 
@@ -329,14 +256,11 @@ Artık varsayılan ayarlarla çalışıyor. Yazı tipinin bazı harfleri eksik (
 
 <sub>* Sistem kütüphaneleri: projenin şimdiye kadar bildiği fonksiyonların ([core/libs/prx](../../core/libs/prx) içinde tanımlananlar) ne kadarının yazıldığı; PS5'in bütün sistem fonksiyonlarının değil. GPU shader komutları: shader derleyicisinin çevirebildiği RDNA komutlarının oranı. Yeniden üretmek için `python3 tools/progress.py <klasör>` çalıştırıp üç SVG dosyasını `docs/progress/` klasörüne kopyala.</sub>
 
-| Kontrol | Sonuç |
-|---|---|
-| Misafir testleri (TLS, istisnalar, thread'ler, modüller) | 10/10 geçiyor |
-| MoltenVK üzerinde test paketi | 484 testin 477'si geçiyor |
-
-Ölçümler Vulkan SDK 1.4.363.0 ile yapıldı. Geçmeyen 7 test, Apple GPU'sunun veya Metal'in sınırlarına takılıyor; örneğin 64-bit buffer atomikleri ve 32 KiB threadgroup belleği. [MACOS_PORT.md](../dev/MACOS_PORT.md) bu testleri ve bu fork'un yaptığı tüm değişiklikleri listeler.
+macOS'ta geçmeyen testler [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt) dosyasındadır.
 
 ### AnyPS5 uygulaması
+
+Bu bölüm AnyTogether'ın launcher'ını ve indirmelerini anlatır. Bunlar bu fork'un yerel motorunu değil, oyunları Rosetta 2 altında x86-64 olarak çalıştıran AnyTogether'ın kendi motorunu getirir. Bu fork'u kullanmak için [Kaynak koddan derleme](#kaynak-koddan-derleme) bölümüne bak.
 
 **AnyPS5.app**, PS5 ana ekranı gibi tasarlanmış bir launcher. Bir klasördeki oyun dump'larını bulur, Mac için kilidini açar (dönüştürür) ve başlatır: Terminal, derleme ya da Vulkan SDK gerekmez.
 
@@ -392,7 +316,7 @@ Oyunlar/
 
 **Motor sürümleri.** **Ayarlar → Motor**, bu projenin sürümleriyle yayımlanan motor derlemelerini tarihleri ve notlarıyla listeler. Birini seçince indirilir (sağlama toplamıyla, her kullanımdan önce de yeniden denetlenir); sonra onu her oyun için **Varsayılan Motor** yap ya da bir oyunun seçeneklerinden yalnızca o oyuna motor seç; aynı satır oyunun kilidini hangi motorun açtığını da söyler. **Motor Klasörü** kendi derlediğin bir motoru kullanır. Kendisi için seçilenden başka bir motorla açılmış oyun **Güncelle ve Oyna**'yı önerir: kilidi seçilen motorla yeniden açılır, kayıtları ve kupaları korunur. **Kullanılmayan Motorları Sil**, hiçbir oyunun kullanmadığı indirmeleri siler.
 
-**Git'ten Güncelle.** **Motor Klasörü** olarak AnyPS5-ARM'ın bir git klonu da seçilebilir ([derleme kılavuzu](../dev/MACOS_PORT.md), örneğin `build-mac` ile bir kez kurulmuş). **Git'ten Güncelle** `git pull --ff-only` yapar, alt modülleri günceller, `ninja relinker libs` ile derler ve derlemeden bir motor hazırlar. Bu motor **Kendi Derlemen** ve varsayılan motor olur. Önceki derlemeyle açılmış oyunlar için **Kurulu Tüm Oyunları Yeniden Bağla** çıkar. Xcode Command Line Tools, Git, CMake ve Ninja gerekir. Biri eksikse satır hangisinin eksik olduğunu söyler. Commit'lenmemiş değişiklikleri olan bir klon çekilmez.
+**Git'ten Güncelle.** **Motor Klasörü** olarak AnyPS5-ARM'ın bir git klonu da seçilebilir (derleme klasörü `build-mac` ile bir kez kurulmuş). Bu, AnyTogether'ın deposuyla çalışır; bu fork'un klonu yalnızca arm64 için derlenir ve launcher bunu henüz kullanamaz. **Git'ten Güncelle** `git pull --ff-only` yapar, alt modülleri günceller, `ninja relinker libs` ile derler ve derlemeden bir motor hazırlar. Bu motor **Kendi Derlemen** ve varsayılan motor olur. Önceki derlemeyle açılmış oyunlar için **Kurulu Tüm Oyunları Yeniden Bağla** çıkar. Xcode Command Line Tools, Git, CMake ve Ninja gerekir. Biri eksikse satır hangisinin eksik olduğunu söyler. Commit'lenmemiş değişiklikleri olan bir klon çekilmez.
 
 **Kişiselleştirme.** Ayarlar'dan tema, vurgu rengi, arka plan (tema animasyonu, kendi resmin ya da döngüdeki bir video), seçili oyunun ana ekrandaki görseli, animasyonlar, arayüz sesleri ve profil adı değiştirilir. **Cam** teması launcher penceresini saydam yapar: masaüstün ve arkadaki pencereler hafif bir renk tonunun altında bulanık görünür, duvar kağıdının renkleri parlar; yazılar her duvar kağıdında okunsun diye yumuşak koyu plakaların ve cam panellerin üstünde durur (macOS 26'da Apple'ın Liquid Glass'ı, önceki sürümlerde buzlu bir bulanıklık). **Ayarlar → Görünüm → Cam Saydamlığı** ne kadarının görüneceğini ayarlar (%0 tam opak), **Oyun Görselini Arkada Göster** seçili oyunun görselini masaüstünün üstüne serer; tam ekranda camın arkasına masaüstü resmi çizilir. macOS'un Erişilebilirlik ayarlarında **Saydamlığı azalt** açıkken pencere ve paneller düz renk olur. **Ayarlar → Görünüm → Temalar**, insanların Tema Hub'da paylaştığı temaları da listeler (bkz. [AnyTogether](#anytogether-1)).
 
@@ -426,72 +350,67 @@ Launcher ok tuşları, Return ve Esc ile, oyun kumandasıyla (yön tuşları, �
 
 ### Proje hakkında
 
-AnyPS5-ARM, [AnyPS5](https://github.com/boykopovar/AnyPS5)'in macOS sürümüdür. AnyPS5 bir emülatör değildir. Relinker'ı PS5 oyun dosyasını yerel bir programa dönüştürür. Sistem kütüphaneleri de yeniden yazılmıştır ve program bunlara normal paylaşımlı kütüphaneler gibi bağlanır. Bu fork, bunu Apple silicon'da çalışır hale getirir:
+Bu depo, [AnyPS5](https://github.com/boykopovar/AnyPS5)'in macOS fork'udur. AnyPS5 bir emülatör değildir. PS5 oyun dosyasını yerel bir programa dönüştürür. Sistem kütüphaneleri de yeniden yazılmıştır ve program bunlara normal paylaşımlı kütüphaneler gibi bağlanır. Bu fork bunu Apple silicon için olabildiğince az katmanla yapar:
 
-- **İşlemci:** Oyunun x86-64 kodu **Rosetta 2** altında çalışır. Kodu önceden arm64'e çeviren ve Rosetta gerektirmeyen bir [native arm64 modu](https://github.com/AnyTogether/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md), `native-arm64` dalında geliştiriliyor.
-- **Çalıştırılabilir dosya:** Relinker, oyunu bir **Mach-O** dosyası olarak yazar.
-- **Grafik:** PS5 grafik sürücüsü, **MoltenVK üzerinden Vulkan** ile çalışır. MoltenVK da Metal'i kullanır.
+- **İşlemci:** Oyunun x86-64 kodu, uygulama hazırlanırken bir kere **native arm64** koduna çevrilir ([native mod](tr/NATIVE.md)). Rosetta 2 kullanılmaz.
+- **Grafik:** PS5 grafik sürücüsü, bu depodaki **Metal** sürücüsüyle çalışır.
 - **Dağıtım:** Sonuç, Finder'dan açılan normal bir **`.app`** olarak paketlenir.
 
 ### Kaynak koddan derleme
 
 #### Gereksinimler
 
-- Apple silicon işlemcili bir Mac (M1 veya daha yenisi)
-- Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
+- Apple silicon işlemcili bir Mac (M1 veya daha yenisi), macOS 15 veya üstü
 - Xcode komut satırı araçları: `xcode-select --install`
-- CMake ve Ninja: `brew install cmake ninja`
-- **Sahip olduğun bir oyunun şifresi çözülmüş dump'ı.** Çalıştırılabilir dosya düz bir ELF olmalı; imzalı SELF çalışmaz.
+- CMake, Ninja ve çeviricinin kullandığı LLVM: `brew install cmake ninja llvm`
+- **Sahip olduğun bir oyunun şifresi çözülmüş dump'ı**
 
 #### 1. Derleme
 
 ```sh
-git clone --recursive https://github.com/AnyTogether/AnyPS5-ARM.git
-cd AnyPS5-ARM
-cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64
-ninja -C build-mac all libs
+git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
+cd AnyPS5-ARM-native
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build-arm64 all libs
+cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm
+ninja -C build-translator
 ```
 
-`CMAKE_OSX_ARCHITECTURES=x86_64` zorunlu, çünkü sistem kütüphanelerinin oyunun x86-64 koduyla aynı mimaride olması gerekiyor. Derleme şunları üretir:
+Derleme şunları üretir:
 
-- relinker: `build-mac/core/relinker/relinker`
-- sistem kütüphaneleri: `build-mac/core/libs/libs/`
+- sistem kütüphaneleri: `build-arm64/core/libs/libs/`
+- çevirici: `build-translator/`
 
-#### 2. Oyunu dönüştürme
+#### 2. Oyunu çevirme
 
 Dump klasöründe çalıştırılabilir dosya, oyunla gelen modüller ve oyunun verileri bulunur:
 
 ```text
 MyGame/
-    eboot.bin        şifresi çözülmüş ELF
+    eboot.bin        şifresi çözülmüş oyun dosyası
     sce_module/      oyunla gelen modüller (libc.prx, ...)
     sce_sys/         param.json, icon0.png, ...
     ...              oyunun veri dosyaları
 ```
 
-Çalıştırılabilir dosyayı macOS için dönüştür:
+Oyun dosyasını ve oyunun modüllerini çevir. Dump yalnızca okunur; çevrilen parçalar `work` klasörüne yazılır:
 
 ```sh
-build-mac/core/relinker/relinker --macos --to-rosetta MyGame/eboot.bin out/eboot
+python3 tools/package_native_title.py prepare --dump MyGame --work work
+python3 tools/package_native_title.py translate --work work --translator build-translator
 ```
 
-- `--macos`, Mach-O dosyası üretir.
-- `--to-rosetta`, AMD'ye özel komutları ve Rosetta'nın çalıştıramadığı komutları (RDSEED, RDPID, CLWB) dönüştürür.
-- Dönüştürülen modüller `out/app0/sce_module/` klasörüne yazılır.
+Büyük bir oyun uzun sürer. `translate` kaldığı yerden devam eder.
 
 #### 3. Uygulama olarak paketleme
 
 ```sh
-python3 tools/package_macos_app.py \
-    --relinked out \
-    --game MyGame \
-    --libs build-mac/core/libs/libs \
-    "My Game.app"
+python3 tools/package_native_title.py link --work work --libs build-arm64/core/libs/libs --translator build-translator
+python3 tools/package_native_title.py bundle --work work --libs build-arm64/core/libs/libs --dump MyGame "My Game.app"
+python3 tools/package_native_title.py check "My Game.app"
 ```
 
-Paket, çalışmak için gereken her şeyi içerir: oyun ve sistem kütüphaneleri. Adı ve simgesi `sce_sys/param.json` ile `icon0.png`'den alınır. Uygulamayı `/Applications` klasörüne taşıyıp Finder'dan ya da Launchpad'den açabilirsin. Uygulama imzasız: macOS açmayı reddederse, uygulamaya sağ tıklayıp bir kere **Aç**'ı seç.
-
-AnyPS5.app'in kendisini bu derlemeden üretmek için `tools/macos/build_launcher_app.sh build-mac dist` çalıştır. `AnyPS5.app/Contents/MacOS/AnyPS5 --render-preview <klasör> <oyun klasörü>` ekranlarını pencere açmadan PNG dosyalarına çizer.
+Uygulama programı ve sistem kütüphanelerini içerir, oyunun verileri için dump'a bağlanır; `bundle --copy-game` verileri uygulamanın içine kopyalar. Adı ve simgesi `sce_sys/param.json` ile `icon0.png`'den alınır. Uygulama Apple tarafından onaylı değil: macOS açmayı reddederse, uygulamaya sağ tıklayıp bir kere **Aç**'ı seç. Adımların açıklaması [native mod](tr/NATIVE.md) sayfasında.
 
 #### 4. Oynama
 
@@ -523,15 +442,16 @@ SDL'in tanıdığı kollar (DualSense, DualShock, Xbox kolları gibi) kendiliği
 
 #### Sınırlamalar
 
-- Oyun kodu Rosetta 2 altında çalışıyor. Apple, macOS 27'nin tam Rosetta desteği olan son sürüm olacağını duyurdu.
+- main'deki çevirici ve kütüphaneler, şimdiye kadar denenen ticari oyunlar için henüz yeterli değil; gereken değişiklikler açık pull request'lerde.
 - Oyunlar henüz yazılmamış bir fonksiyona ya da GPU özelliğine takılıp durabilir. [Uyumluluk listesine](COMPATIBILITY.md#türkçe) bak.
-- MoltenVK'de geometry shader, mesh shader, 64-bit atomic ve 64-bit float yok. Mesh shader çizimleri bir compute shader ve ardından bir geçiş vertex shader'ı olarak çalışır (`APS5_NO_MESH_EMULATION=1` bunları atlar); indirect olanların kayıtları CPU'da okunur ve her kayıt aynı yolla çizilir (`APS5_NO_INDIRECT_MESH_EMULATION=1` bunları atlar); geometry shader gerektiren çizimler atlanır, diğerlerini gerektiren shader'lar çalışmaz.
+- Metal sürücüsünde geometry shader, mesh shader ve 64-bit float yok. Mesh shader çizimleri bir compute shader ve ardından bir geçiş vertex shader'ı olarak çalışır (`APS5_NO_MESH_EMULATION=1` bunları atlar); indirect olanların kayıtları CPU'da okunur ve her kayıt aynı yolla çizilir (`APS5_NO_INDIRECT_MESH_EMULATION=1` bunları atlar); geometry shader gerektiren çizimler atlanır, diğerlerini gerektiren shader'lar çalışmaz.
 - macOS sürümünün bilinen maliyetleri [TechnicalDebt.md](../dev/TechnicalDebt.md) dosyasında listelenir.
 
 ### Belgeler
 
-- [macOS sürümü: durum ve değişiklikler](../dev/MACOS_PORT.md)
-- [Native arm64 modu: tasarım ve plan](https://github.com/AnyTogether/AnyPS5-ARM/blob/native-arm64/docs/dev/NATIVE_ARM64.md)
+- [Native mod: oyundan uygulama yapma](tr/NATIVE.md)
+- [Native arm64: tasarım ve plan](../dev/NATIVE_ARM64.md)
+- [macOS sürümü: motordaki değişiklikler](../dev/MACOS_PORT.md)
 - [Relinker kullanımı](USAGE.md)
 - [Tuş atamaları](INPUT_MAPPING.md)
 - [Mimari](../dev/ARCHITECTURE.md)

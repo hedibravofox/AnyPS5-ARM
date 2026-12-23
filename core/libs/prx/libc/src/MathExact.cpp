@@ -69,6 +69,7 @@
 #include "prx/libc/include/General.hpp"
 #include "prx/libc/include/ExtendedPrecisionParts.hpp"
 #include "prx/libc/include/GuestCpu.hpp"
+#include "prx/libc/include/X87Math.hpp"
 
 namespace {
 
@@ -90,7 +91,7 @@ TInteger ConvertAsSse(TFloat value, bool truncate) {
     const auto status = GuestCpu::Fpsr();
     volatile TFloat input = value;
     const TFloat original = input;
-    const TFloat whole = truncate ? std::trunc(original) : std::rint(original);
+    const TFloat whole = truncate ? X87Math::trunc(original) : X87Math::rint(original);
     if (!(whole >= -Limit && whole < Limit)) {
         GuestCpu::SetFpsr(status | GuestCpu::FpsrInvalid);
         return std::numeric_limits<TInteger>::min();
@@ -105,20 +106,20 @@ struct ExtendedBits {
     std::uint16_t signExponent;
 };
 
-ExtendedBits Bits(const long double& value) {
+ExtendedBits Bits(const X87LongDouble& value) {
     ExtendedBits bits;
-    unsigned char bytes[sizeof(long double)];
+    unsigned char bytes[sizeof(X87LongDouble)];
     std::memcpy(bytes, &value, sizeof(bytes));
     std::memcpy(&bits.mantissa, bytes, sizeof(bits.mantissa));
     std::memcpy(&bits.signExponent, bytes + 8, sizeof(bits.signExponent));
     return bits;
 }
 
-long double JoinExtended(std::uint64_t mantissa, std::uint16_t signExponent) {
-    unsigned char bytes[sizeof(long double)]{};
+X87LongDouble JoinExtended(std::uint64_t mantissa, std::uint16_t signExponent) {
+    unsigned char bytes[sizeof(X87LongDouble)]{};
     std::memcpy(bytes, &mantissa, sizeof(mantissa));
     std::memcpy(bytes + sizeof(mantissa), &signExponent, sizeof(signExponent));
-    long double value;
+    X87LongDouble value;
     std::memcpy(&value, bytes, sizeof(value));
     return value;
 }
@@ -135,25 +136,25 @@ short TestExtended(const ExtendedBits& bits) {
 
 void RaiseLibcError(int exceptions) {
     if ((exceptions & (FE_OVERFLOW | FE_UNDERFLOW)) != 0) exceptions |= FE_INEXACT;
-    std::feraiseexcept(exceptions);
+    X87Math::feraiseexcept(exceptions);
     const bool range = (exceptions & FE_INVALID) == 0 &&
         (exceptions & (FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW)) != 0;
     errno = range ? ERANGE : EDOM;
 }
 
 bool OverflowToInfinity(bool negative) {
-    const int mode = std::fegetround();
+    const int mode = X87Math::fegetround();
     return mode == FE_UPWARD ? !negative : mode == FE_DOWNWARD ? negative : mode == FE_TOWARDZERO ? false : true;
 }
 
-short OverflowScaled(long double& value, long double multiplier) {
-    const bool toInfinity = OverflowToInfinity(std::signbit(multiplier));
-    value = std::copysign(toInfinity ? std::numeric_limits<long double>::infinity() : std::numeric_limits<long double>::max(), multiplier);
+short OverflowScaled(X87LongDouble& value, X87LongDouble multiplier) {
+    const bool toInfinity = OverflowToInfinity(X87Math::signbit(multiplier));
+    value = X87Math::copysign(toInfinity ? std::numeric_limits<X87LongDouble>::infinity() : std::numeric_limits<X87LongDouble>::max(), multiplier);
     RaiseLibcError(FE_OVERFLOW);
     return toInfinity ? Infinite : Finite;
 }
 
-short ScaleExtended(long double& value, long long exponent) {
+short ScaleExtended(X87LongDouble& value, long long exponent) {
     const ExtendedBits parts = Bits(value);
     const std::uint16_t sign = parts.signExponent & 0x8000;
     if ((parts.signExponent & 0x7fff) == 0x7fff) {
@@ -177,13 +178,13 @@ short ScaleExtended(long double& value, long long exponent) {
     }
     const long long rightShift = 1 - biased;
     if (rightShift >= 65) {
-        value = 0.0L;
+        value = 0.0_x87;
         return Zero;
     }
     std::uint64_t kept = rightShift == 64 ? 0 : mantissa >> rightShift;
     const std::uint64_t lost = rightShift == 64 ? mantissa : mantissa << (64 - rightShift);
     bool roundUp = false;
-    switch (std::fegetround()) {
+    switch (X87Math::fegetround()) {
     case FE_UPWARD:
         roundUp = lost != 0 && sign == 0;
         break;
@@ -201,63 +202,63 @@ short ScaleExtended(long double& value, long long exponent) {
     return TestExtended(Bits(value));
 }
 
-short FinishExpScale(long double& value, long long exponent) {
+short FinishExpScale(X87LongDouble& value, long long exponent) {
     const short result = ScaleExtended(value, exponent);
     if (result == Infinite) RaiseLibcError(FE_OVERFLOW);
     if (result == Zero || result == Denormal) RaiseLibcError(FE_UNDERFLOW);
     return result;
 }
 
-short UnderflowScaled(long double& value, long double multiplier) {
-    value = std::copysign(0.0L, multiplier);
+short UnderflowScaled(X87LongDouble& value, X87LongDouble multiplier) {
+    value = X87Math::copysign(0.0_x87, multiplier);
     return Zero;
 }
 
-short ExpScaled(long double& x, long long scale, long double multiplier) {
-    std::fexcept_t entryFlags;
-    std::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
+short ExpScaled(X87LongDouble& x, long long scale, X87LongDouble multiplier) {
+    X87Math::fexcept_t entryFlags;
+    X87Math::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
     const int entryErrno = errno;
-    auto finalize = [&](long double value, short kind) -> short {
+    auto finalize = [&](X87LongDouble value, short kind) -> short {
         x = value;
         return kind;
     };
-    constexpr long double inverseLn2 = 0xb.8aa3b295c17f0bcp-3L;
-    constexpr long double ln2Low = -0xe.8e7bcd5e4f1d9ccp-35L;
-    constexpr long double tiny = 0x1p-66L;
+    constexpr X87LongDouble inverseLn2 = 0xb.8aa3b295c17f0bcp-3_x87;
+    constexpr X87LongDouble ln2Low = -0xe.8e7bcd5e4f1d9ccp-35_x87;
+    constexpr X87LongDouble tiny = 0x1p-66_x87;
     constexpr double ln2High = -0x1.62e42fecp-1;
-    constexpr long double p0 = 0xc.99bcb9bdeb30f49p-23L;
-    constexpr long double p1 = 0xa.578826a9b3aafa0p-13L;
-    constexpr long double p2 = 0xe.8b94728735d9363p-7L;
-    constexpr long double q0 = 0x8.45a5963c196b530p-17L;
-    constexpr long double q1 = 0xf.83a71f722cba3c4p-10L;
-    constexpr long double inputLimit = 29490.0L;
-    if (std::isinf(x)) {
-        if (x > 0.0L) {
-            if (multiplier == 0.0L) {
-                x = std::numeric_limits<long double>::quiet_NaN();
+    constexpr X87LongDouble p0 = 0xc.99bcb9bdeb30f49p-23_x87;
+    constexpr X87LongDouble p1 = 0xa.578826a9b3aafa0p-13_x87;
+    constexpr X87LongDouble p2 = 0xe.8b94728735d9363p-7_x87;
+    constexpr X87LongDouble q0 = 0x8.45a5963c196b530p-17_x87;
+    constexpr X87LongDouble q1 = 0xf.83a71f722cba3c4p-10_x87;
+    constexpr X87LongDouble inputLimit = 29490.0_x87;
+    if (X87Math::isinf(x)) {
+        if (x > 0.0_x87) {
+            if (multiplier == 0.0_x87) {
+                x = std::numeric_limits<X87LongDouble>::quiet_NaN();
                 RaiseLibcError(FE_INVALID);
                 return NotANumber;
             }
-            if (std::isinf(multiplier)) x = multiplier;
-            else x = std::copysign(std::numeric_limits<long double>::infinity(), multiplier);
+            if (X87Math::isinf(multiplier)) x = multiplier;
+            else x = X87Math::copysign(std::numeric_limits<X87LongDouble>::infinity(), multiplier);
             return Infinite;
         }
-        if (std::isinf(multiplier)) {
-            x = std::numeric_limits<long double>::quiet_NaN();
+        if (X87Math::isinf(multiplier)) {
+            x = std::numeric_limits<X87LongDouble>::quiet_NaN();
             RaiseLibcError(FE_INVALID);
             return NotANumber;
         }
-        return finalize(std::copysign(0.0L, multiplier), Zero);
+        return finalize(X87Math::copysign(0.0_x87, multiplier), Zero);
     }
-    if (std::isinf(multiplier)) {
+    if (X87Math::isinf(multiplier)) {
         x = multiplier;
         return Infinite;
     }
-    if (x == 0.0L) {
+    if (x == 0.0_x87) {
         if (scale == 0) return finalize(multiplier, Finite);
-        long double result = multiplier;
-        std::fexcept_t productFlags;
-        std::fegetexceptflag(&productFlags, FE_ALL_EXCEPT);
+        X87LongDouble result = multiplier;
+        X87Math::fexcept_t productFlags;
+        X87Math::fegetexceptflag(&productFlags, FE_ALL_EXCEPT);
         const short resultKind = ScaleExtended(result, scale);
         x = result;
         if (resultKind == Infinite) {
@@ -269,42 +270,42 @@ short ExpScaled(long double& x, long long scale, long double multiplier) {
             return Zero;
         }
         if (resultKind == Denormal) {
-            std::fesetexceptflag(&productFlags, FE_ALL_EXCEPT);
+            X87Math::fesetexceptflag(&productFlags, FE_ALL_EXCEPT);
             errno = entryErrno;
             return Finite;
         }
         return resultKind;
     }
-    if (scale == 0 && x == 1.0L && multiplier == 1.0L) {
-        x = 0xa.df85458a2bb4a9bp-2L;
+    if (scale == 0 && x == 1.0_x87 && multiplier == 1.0_x87) {
+        x = 0xa.df85458a2bb4a9bp-2_x87;
         return Finite;
     }
-    if (x < -inputLimit) return finalize(std::copysign(0.0L, multiplier), Zero);
+    if (x < -inputLimit) return finalize(X87Math::copysign(0.0_x87, multiplier), Zero);
     if (x > inputLimit) {
-        x = std::copysign(std::numeric_limits<long double>::infinity(), multiplier);
+        x = X87Math::copysign(std::numeric_limits<X87LongDouble>::infinity(), multiplier);
         RaiseLibcError(FE_OVERFLOW);
         return Infinite;
     }
-    const long double g = x * inverseLn2;
-    if (std::isnan(g)) {
+    const X87LongDouble g = x * inverseLn2;
+    if (X87Math::isnan(g)) {
         x = g;
         return NotANumber;
     }
-    const long long n = static_cast<long long>(g + (g < 0.0L ? -0.5L : 0.5L));
-    const long double nn = static_cast<long double>(n);
-    x += nn * static_cast<long double>(ln2High);
+    const long long n = static_cast<long long>(g + (g < 0.0_x87 ? -0.5_x87 : 0.5_x87));
+    const X87LongDouble nn = static_cast<X87LongDouble>(n);
+    x += nn * static_cast<X87LongDouble>(ln2High);
     x += nn * ln2Low;
     if (x > -tiny && x < tiny) {
-        x = 1.0L;
+        x = 1.0_x87;
     } else {
-        const long double w = x * x;
-        const long double even = ((p0 * w + p1) * w + p2) * w;
-        const long double odd = x * ((q0 * w + q1) * w + 0.5L);
-        x = ((even + odd) + 1.0L) / ((even - odd) + 1.0L);
+        const X87LongDouble w = x * x;
+        const X87LongDouble even = ((p0 * w + p1) * w + p2) * w;
+        const X87LongDouble odd = x * ((q0 * w + q1) * w + 0.5_x87);
+        x = ((even + odd) + 1.0_x87) / ((even - odd) + 1.0_x87);
     }
     x *= multiplier;
-    if (std::isinf(x)) {
-        x = std::copysign(std::numeric_limits<long double>::infinity(), multiplier);
+    if (X87Math::isinf(x)) {
+        x = X87Math::copysign(std::numeric_limits<X87LongDouble>::infinity(), multiplier);
         RaiseLibcError(FE_OVERFLOW);
         return Infinite;
     }
@@ -318,10 +319,10 @@ short ExpScaled(long double& x, long long scale, long double multiplier) {
         return Zero;
     }
     if (result == Denormal) {
-        const int raised = std::fetestexcept(FE_ALL_EXCEPT);
-        std::fesetexceptflag(&entryFlags, FE_ALL_EXCEPT);
+        const int raised = X87Math::fetestexcept(FE_ALL_EXCEPT);
+        X87Math::fesetexceptflag(&entryFlags, FE_ALL_EXCEPT);
         errno = entryErrno;
-        if ((raised & FE_INEXACT) != 0) std::feraiseexcept(FE_INEXACT);
+        if ((raised & FE_INEXACT) != 0) X87Math::feraiseexcept(FE_INEXACT);
         return Finite;
     }
     return result;
@@ -343,11 +344,11 @@ short TestFloat(TFloat value) {
 
 template <typename T>
 T Remainder(T x, T y) {
-    const bool domain = !std::isnan(x) && !std::isnan(y) && (std::isinf(x) || y == T(0));
+    const bool domain = !X87Math::isnan(x) && !X87Math::isnan(y) && (X87Math::isinf(x) || y == T(0));
     T result;
     {
         ErrnoGuard guard;
-        result = std::remainder(x, y);
+        result = X87Math::remainder(x, y);
     }
     if (domain) errno = EDOM;
     return result;
@@ -357,8 +358,8 @@ int Exponent(std::int64_t exponent) {
     return static_cast<int>(std::clamp<std::int64_t>(exponent, INT_MIN, INT_MAX));
 }
 
-void StoreExtended(long double* value, const ExtendedBits& bits) {
-    unsigned char bytes[sizeof(long double)] = {};
+void StoreExtended(X87LongDouble* value, const ExtendedBits& bits) {
+    unsigned char bytes[sizeof(X87LongDouble)] = {};
     std::memcpy(bytes, value, sizeof(bytes));
     std::memcpy(bytes, &bits.mantissa, sizeof(bits.mantissa));
     std::memcpy(bytes + 8, &bits.signExponent, sizeof(bits.signExponent));
@@ -371,13 +372,13 @@ bool ExtendedNan(const ExtendedBits& bits) {
 
 constexpr std::size_t ExtendedBytes = 10;
 
-long double LoadGuestExtended(const long double* value, const char* message) {
-    long double host = 0.0L;
+X87LongDouble LoadGuestExtended(const X87LongDouble* value, const char* message) {
+    X87LongDouble host = 0.0_x87;
     if (!GuestCopyIn_nid_no_patch(&host, value, ExtendedBytes)) throw std::invalid_argument(message);
     return host;
 }
 
-void StoreGuestExtended(long double* value, const long double& host, const char* message) {
+void StoreGuestExtended(X87LongDouble* value, const X87LongDouble& host, const char* message) {
     if (!GuestCopyOut_nid_no_patch(value, &host, ExtendedBytes)) throw std::invalid_argument(message);
 }
 
@@ -421,28 +422,28 @@ short DropFraction(void* value, short scale) {
 
 template<typename TFloat>
 short ResultCode(TFloat value) {
-    if (std::isinf(value)) return Infinite;
+    if (X87Math::isinf(value)) return Infinite;
     return value == 0 ? Zero : Finite;
 }
 
 template<typename TFloat>
 short ScaleBinary(TFloat* value, std::int64_t exponent) {
-    if (std::isnan(*value)) return NotANumber;
-    if (std::isinf(*value)) return Infinite;
+    if (X87Math::isnan(*value)) return NotANumber;
+    if (X87Math::isinf(*value)) return Infinite;
     if (*value == 0) return Zero;
     ErrnoGuard guard;
-    *value = std::ldexp(*value, static_cast<int>(std::clamp<std::int64_t>(exponent, -100000, 100000)));
+    *value = X87Math::ldexp(*value, static_cast<int>(std::clamp<std::int64_t>(exponent, -100000, 100000)));
     return ResultCode(*value);
 }
 
 template<typename TFloat>
 short UnscaleBinary(short* exponent, TFloat* value) {
     *exponent = 0;
-    if (std::isnan(*value)) return NotANumber;
-    if (std::isinf(*value)) return Infinite;
+    if (X87Math::isnan(*value)) return NotANumber;
+    if (X87Math::isinf(*value)) return Infinite;
     if (*value == 0) return Zero;
     int unscaled = 0;
-    *value = std::frexp(*value, &unscaled);
+    *value = X87Math::frexp(*value, &unscaled);
     *exponent = static_cast<short>(unscaled);
     return Finite;
 }
@@ -539,10 +540,10 @@ short UnscaleFieldBits(short* exponent, void* value) {
 }
 
 template<typename TFloat>
-TFloat ExpUnderflow(TFloat y) { return std::copysign(std::numeric_limits<TFloat>::min(), y) * std::numeric_limits<TFloat>::min(); }
+TFloat ExpUnderflow(TFloat y) { return X87Math::copysign(std::numeric_limits<TFloat>::min(), y) * std::numeric_limits<TFloat>::min(); }
 
 template<typename TFloat>
-TFloat ExpOverflow(TFloat y) { return std::copysign(std::numeric_limits<TFloat>::max(), y) * std::numeric_limits<TFloat>::max(); }
+TFloat ExpOverflow(TFloat y) { return X87Math::copysign(std::numeric_limits<TFloat>::max(), y) * std::numeric_limits<TFloat>::max(); }
 
 template<typename TFloat>
 struct ExpConstants;
@@ -612,19 +613,19 @@ short VersionedExp(TFloat* value, TFloat y, short scale, TScale scaleBits) {
     whole = ConvertAsSse<int>(rounded, true);
 #endif
     const TFloat count = static_cast<TFloat>(static_cast<short>(whole));
-    x = std::fma(count, Constants::highLog, x);
-    x = std::fma(count, Constants::lowLog, x);
+    x = X87Math::fma(count, Constants::highLog, x);
+    x = X87Math::fma(count, Constants::lowLog, x);
     TFloat result = y;
     if (!(x > -Constants::tiny && Constants::tiny > x)) {
         const TFloat square = x * x;
         TFloat even;
         TFloat odd;
         if constexpr (single) {
-            even = std::fma(square, 12.015174865722656f, 120.18228912353516f);
+            even = X87Math::fma(square, 12.015174865722656f, 120.18228912353516f);
             odd = x * (square + 60.09114456176758f);
         } else {
-            even = std::fma(square, std::fma(square, 30.01511290683317, 3362.7215441655303), 30265.401893609498);
-            odd = x * std::fma(square, square + 420.3023598491063, 15132.700946804747);
+            even = X87Math::fma(square, X87Math::fma(square, 30.01511290683317, 3362.7215441655303), 30265.401893609498);
+            odd = x * X87Math::fma(square, square + 420.3023598491063, 15132.700946804747);
         }
         TFloat ratio = (even + odd) / (even - odd);
         ratio += ratio;
@@ -654,7 +655,7 @@ int Compare(TFloat x, TFloat y) {
 template<typename TFloat>
 TFloat FusedPolynomial(TFloat x, const TFloat* table, int degree) {
     TFloat result = table[0];
-    for (int index = 1; index <= degree; ++index) result = std::fma(result, x, table[index]);
+    for (int index = 1; index <= degree; ++index) result = X87Math::fma(result, x, table[index]);
     return result;
 }
 
@@ -663,12 +664,12 @@ bool NanBits(double value) { return (std::bit_cast<std::uint64_t>(value) & 0x7ff
 double QuietNan(double value) { return std::bit_cast<double>(std::bit_cast<std::uint64_t>(value) | 0x0008000000000000ull); }
 
 double OperandOrderFma(double accumulator, double x, double addend) {
-    const double fused = std::fma(accumulator, x, addend);
+    const double fused = X87Math::fma(accumulator, x, addend);
     if (!NanBits(fused)) return fused;
     if (NanBits(x)) return QuietNan(x);
     if (NanBits(accumulator)) return QuietNan(accumulator);
     if (NanBits(addend)) return QuietNan(addend);
-    return fused;
+    return std::bit_cast<double>(0xfff8000000000000ull);
 }
 
 template<typename TFloat, typename TCoefficient, typename TLogarithm>
@@ -692,112 +693,112 @@ TFloat LanczosLogGamma(TFloat x, TLogarithm logarithm, TCoefficient series, TCoe
     const TFloat half = x + static_cast<TFloat>(0.5);
     TFloat rest;
     if constexpr (sizeof(TFloat) > sizeof(double)) rest = shifted - half * logShifted;
-    else rest = GuestCpu::GeneratedNan(std::fma(-half, logShifted, shifted), half, logShifted, shifted);
+    else rest = GuestCpu::GeneratedNan(X87Math::fma(-half, logShifted, shifted), half, logShifted, shifted);
     const TFloat logarithmOfSeries = logarithm(sum * root / x);
     return GuestCpu::GeneratedNan(logarithmOfSeries - rest, logarithmOfSeries, rest);
 }
 
 /* Adapted from FreeBSD release/9.0.0 lib/msun/src/s_fmal.c: https://github.com/freebsd/freebsd-src/blob/release/9.0.0/lib/msun/src/s_fmal.c */
 struct ExtendedPair {
-    long double hi;
-    long double lo;
+    X87LongDouble hi;
+    X87LongDouble lo;
 };
 
-ExtendedPair AddExact(long double a, long double b) {
+ExtendedPair AddExact(X87LongDouble a, X87LongDouble b) {
     ExtendedPair result;
     result.hi = a + b;
-    const long double shift = result.hi - a;
+    const X87LongDouble shift = result.hi - a;
     result.lo = (a - (result.hi - shift)) + (b - shift);
     return result;
 }
 
-ExtendedPair MultiplyExact(long double a, long double b) {
-    constexpr long double Split = 0x1p32L + 1.0L;
-    long double p = a * Split;
-    long double ha = a - p;
+ExtendedPair MultiplyExact(X87LongDouble a, X87LongDouble b) {
+    constexpr X87LongDouble Split = 0x1.00000001p32_x87;
+    X87LongDouble p = a * Split;
+    X87LongDouble ha = a - p;
     ha += p;
-    const long double la = a - ha;
+    const X87LongDouble la = a - ha;
     p = b * Split;
-    long double hb = b - p;
+    X87LongDouble hb = b - p;
     hb += p;
-    const long double lb = b - hb;
+    const X87LongDouble lb = b - hb;
     p = ha * hb;
-    const long double q = ha * lb + la * hb;
+    const X87LongDouble q = ha * lb + la * hb;
     ExtendedPair result;
     result.hi = p + q;
     result.lo = p - result.hi + q + la * lb;
     return result;
 }
 
-long double LogNearUnitMagnitude(long double a, long double b) {
-    constexpr long double Epsilon = std::numeric_limits<long double>::epsilon();
-    if (a == 1.0L) {
-        if (b <= Epsilon) return (b * 0.5L) * b;
-        return 0.5L * std::log1p(b * b);
+X87LongDouble LogNearUnitMagnitude(X87LongDouble a, X87LongDouble b) {
+    constexpr X87LongDouble Epsilon = std::numeric_limits<X87LongDouble>::epsilon();
+    if (a == 1.0_x87) {
+        if (b <= Epsilon) return (b * 0.5_x87) * b;
+        return 0.5_x87 * X87Math::log1p(b * b);
     }
-    if (b < Epsilon * Epsilon) return std::log(a);
-    const int rounding = std::fegetround();
-    if (rounding != FE_TONEAREST) std::fesetround(FE_TONEAREST);
-    volatile long double major = a, minor = b;
+    if (b < Epsilon * Epsilon) return X87Math::log(a);
+    const int rounding = X87Math::fegetround();
+    if (rounding != FE_TONEAREST) X87Math::fesetround(FE_TONEAREST);
+    APS5_X87_VOLATILE X87LongDouble major = a, minor = b;
     const ExtendedPair xSquare = MultiplyExact(major, major);
     const ExtendedPair ySquare = MultiplyExact(minor, minor);
     const ExtendedPair norm = AddExact(xSquare.hi, ySquare.hi);
-    const ExtendedPair centered = AddExact(norm.hi, -1.0L);
+    const ExtendedPair centered = AddExact(norm.hi, -1.0_x87);
     const ExtendedPair offset = AddExact(centered.hi, centered.lo + norm.lo);
     const ExtendedPair residual = AddExact(xSquare.lo, ySquare.lo);
     const ExtendedPair high = AddExact(offset.hi, residual.hi);
     const ExtendedPair low = AddExact(offset.lo, residual.lo);
     const ExtendedPair total = AddExact(high.hi, high.lo + low.hi);
-    volatile long double head = total.hi, tail = low.lo + total.lo;
-    if (rounding != FE_TONEAREST) std::fesetround(rounding);
-    return 0.5L * std::log1p(head + tail);
+    APS5_X87_VOLATILE X87LongDouble head = total.hi, tail = low.lo + total.lo;
+    if (rounding != FE_TONEAREST) X87Math::fesetround(rounding);
+    return 0.5_x87 * X87Math::log1p(head + tail);
 }
 
-long double ComplexLogMagnitude(long double x, long double y) {
-    if (!std::isfinite(x) || !std::isfinite(y)) return std::log(std::hypot(x, y));
-    const long double ax = std::fabs(x), ay = std::fabs(y);
-    const long double a = std::max(ax, ay), b = std::min(ax, ay);
-    if (a >= 0.5L && a <= 2.0L) return LogNearUnitMagnitude(a, b);
-    const long double logA = std::log(a);
-    if (b == 0.0L || std::ilogb(a) - std::ilogb(b) > std::numeric_limits<long double>::digits) return logA;
-    const long double ratio = b / a;
-    return logA + 0.5L * std::log1p(ratio * ratio);
+X87LongDouble ComplexLogMagnitude(X87LongDouble x, X87LongDouble y) {
+    if (!X87Math::isfinite(x) || !X87Math::isfinite(y)) return X87Math::log(X87Math::hypot(x, y));
+    const X87LongDouble ax = X87Math::fabs(x), ay = X87Math::fabs(y);
+    const X87LongDouble a = std::max(ax, ay), b = std::min(ax, ay);
+    if (a >= 0.5_x87 && a <= 2.0_x87) return LogNearUnitMagnitude(a, b);
+    const X87LongDouble logA = X87Math::log(a);
+    if (b == 0.0_x87 || X87Math::ilogb(a) - X87Math::ilogb(b) > std::numeric_limits<X87LongDouble>::digits) return logA;
+    const X87LongDouble ratio = b / a;
+    return logA + 0.5_x87 * X87Math::log1p(ratio * ratio);
 }
 
-long double FmaProductDominates(long double x, long double y, long double z, int rounding) {
-    std::feraiseexcept(FE_INEXACT);
-    constexpr long double Infinity = std::numeric_limits<long double>::infinity();
-    const auto stepped = [&](long double toward) {
-        std::fenv_t environment;
-        std::feholdexcept(&environment);
-        volatile long double product = x * y;
-        long double result = product;
-        if (!std::fetestexcept(FE_INEXACT)) result = nextafterl_nid_postfix(result, toward);
-        std::feupdateenv(&environment);
+X87LongDouble FmaProductDominates(X87LongDouble x, X87LongDouble y, X87LongDouble z, int rounding) {
+    X87Math::feraiseexcept(FE_INEXACT);
+    constexpr X87LongDouble Infinity = std::numeric_limits<X87LongDouble>::infinity();
+    const auto stepped = [&](X87LongDouble toward) {
+        X87Math::fenv_t environment;
+        X87Math::feholdexcept(&environment);
+        APS5_X87_VOLATILE X87LongDouble product = x * y;
+        X87LongDouble result = product;
+        if (!X87Math::fetestexcept(FE_INEXACT)) result = nextafterl_nid_postfix(result, toward);
+        X87Math::feupdateenv(&environment);
         return result;
     };
     switch (rounding) {
     case FE_TONEAREST:
         return x * y;
     case FE_TOWARDZERO:
-        return ((x > 0.0L) != (y < 0.0L)) != (z < 0.0L) ? x * y : stepped(0.0L);
+        return ((x > 0.0_x87) != (y < 0.0_x87)) != (z < 0.0_x87) ? x * y : stepped(0.0_x87);
     case FE_DOWNWARD:
-        return z > 0.0L ? x * y : stepped(-Infinity);
+        return z > 0.0_x87 ? x * y : stepped(-Infinity);
     default:
-        return z < 0.0L ? x * y : stepped(Infinity);
+        return z < 0.0_x87 ? x * y : stepped(Infinity);
     }
 }
 
-long double FmaFarApart(long double x, long double y, long double z, int rounding) {
-    std::feraiseexcept(FE_INEXACT);
-    if (!std::isnormal(z)) std::feraiseexcept(FE_UNDERFLOW);
-    constexpr long double Infinity = std::numeric_limits<long double>::infinity();
-    const bool productPositive = (x > 0.0L) == (y > 0.0L);
+X87LongDouble FmaFarApart(X87LongDouble x, X87LongDouble y, X87LongDouble z, int rounding) {
+    X87Math::feraiseexcept(FE_INEXACT);
+    if (!X87Math::isnormal(z)) X87Math::feraiseexcept(FE_UNDERFLOW);
+    constexpr X87LongDouble Infinity = std::numeric_limits<X87LongDouble>::infinity();
+    const bool productPositive = (x > 0.0_x87) == (y > 0.0_x87);
     switch (rounding) {
     case FE_TONEAREST:
         return z;
     case FE_TOWARDZERO:
-        return productPositive == (z > 0.0L) ? z : nextafterl_nid_postfix(z, 0.0L);
+        return productPositive == (z > 0.0_x87) ? z : nextafterl_nid_postfix(z, 0.0_x87);
     case FE_DOWNWARD:
         return productPositive ? z : nextafterl_nid_postfix(z, -Infinity);
     default:
@@ -805,25 +806,25 @@ long double FmaFarApart(long double x, long double y, long double z, int roundin
     }
 }
 
-long double FmaScaled(long double xs, long double ys, long double zs, int spread, int rounding) {
-    std::fesetround(FE_TONEAREST);
-    volatile long double vxs = xs;
+X87LongDouble FmaScaled(X87LongDouble xs, X87LongDouble ys, X87LongDouble zs, int spread, int rounding) {
+    X87Math::fesetround(FE_TONEAREST);
+    APS5_X87_VOLATILE X87LongDouble vxs = xs;
     const ExtendedPair xy = MultiplyExact(vxs, ys);
     const ExtendedPair sum = AddExact(xy.hi, zs);
-    volatile long double rest = sum.lo + xy.lo;
+    APS5_X87_VOLATILE X87LongDouble rest = sum.lo + xy.lo;
     const ExtendedBits bits = Bits(sum.hi);
-    const unsigned exponent = sum.hi == 0.0L ? 0x80000000u : static_cast<unsigned>((bits.signExponent & 0x7fff) - 16383);
+    const unsigned exponent = sum.hi == 0.0_x87 ? 0x80000000u : static_cast<unsigned>((bits.signExponent & 0x7fff) - 16383);
     if (static_cast<int>(static_cast<unsigned>(spread) + exponent) > -16383) {
-        volatile long double high = sum.hi;
-        std::fesetround(rounding);
+        APS5_X87_VOLATILE X87LongDouble high = sum.hi;
+        X87Math::fesetround(rounding);
         return scalbnl_nid_postfix(high + rest, spread);
     }
-    const long double floor = scalbnl_nid_postfix(std::copysign(0x1p-16382L, sum.hi), -spread);
+    const X87LongDouble floor = scalbnl_nid_postfix(X87Math::copysign(0x1p-16382_x87, sum.hi), -spread);
     const ExtendedPair lifted = AddExact(sum.hi, floor);
-    volatile long double high = lifted.hi;
-    volatile long double low = lifted.lo + rest;
-    volatile long double anchor = floor;
-    std::fesetround(rounding);
+    APS5_X87_VOLATILE X87LongDouble high = lifted.hi;
+    APS5_X87_VOLATILE X87LongDouble low = lifted.lo + rest;
+    APS5_X87_VOLATILE X87LongDouble anchor = floor;
+    X87Math::fesetround(rounding);
     return scalbnl_nid_postfix((high + low) - anchor, spread);
 }
 
@@ -831,44 +832,42 @@ long double FmaScaled(long double xs, long double ys, long double zs, int spread
 
 extern "C" {
 
-__complex__ long double APS5_VABI clogl_nid_postfix(__complex__ long double z) { APS5_X87_LONG_DOUBLE_EXPORT
-    const long double x = __real__ z;
-    const long double y = __imag__ z;
-    __real__ z = ComplexLogMagnitude(x, y);
-    __imag__ z = std::atan2(y, x);
-    return z;
+X87Complex APS5_VABI clogl_nid_postfix(X87Complex z) {
+    const X87LongDouble x = X87Real(z);
+    const X87LongDouble y = X87Imag(z);
+    return X87MakeComplex(ComplexLogMagnitude(x, y), X87Math::atan2(y, x));
 }
 
-long double APS5_VABI copysignl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT return std::copysign(x, y); }
-long double APS5_VABI fdiml_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI copysignl_nid_postfix(X87LongDouble x, X87LongDouble y) { return X87Math::copysign(x, y); }
+X87LongDouble APS5_VABI fdiml_nid_postfix(X87LongDouble x, X87LongDouble y) {
     if (ExtendedNan(Bits(x))) return x;
     if (ExtendedNan(Bits(y))) return y;
-    const volatile long double difference = x - y;
-    return x > y ? difference : 0.0L;
+    const APS5_X87_VOLATILE X87LongDouble difference = x - y;
+    return x > y ? difference : 0.0_x87;
 }
 
-long double APS5_VABI fmodl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
-    if (!std::isfinite(x) || y == 0.0L || std::isnan(y)) {
+X87LongDouble APS5_VABI fmodl_nid_postfix(X87LongDouble x, X87LongDouble y) {
+    if (!X87Math::isfinite(x) || y == 0.0_x87 || X87Math::isnan(y)) {
         errno = EDOM;
         return (x * y) / (x * y);
     }
     ErrnoGuard guard;
-    return std::fmod(x, y);
+    return X87Math::fmod(x, y);
 }
 
-long double APS5_VABI remainderl_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI remainderl_nid_postfix(X87LongDouble x, X87LongDouble y) {
     return Remainder(x, y);
 }
 
-long double APS5_VABI remquol_nid_postfix(long double x, long double y, int* quotient) { APS5_X87_LONG_DOUBLE_EXPORT
-    const bool domain = !std::isnan(x) && !std::isnan(y) && (std::isinf(x) || y == 0.0L);
+X87LongDouble APS5_VABI remquol_nid_postfix(X87LongDouble x, X87LongDouble y, int* quotient) {
+    const bool domain = !X87Math::isnan(x) && !X87Math::isnan(y) && (X87Math::isinf(x) || y == 0.0_x87);
     int bits = 0;
-    long double result;
+    X87LongDouble result;
     {
         ErrnoGuard guard;
-        result = std::remquo(x, y, &bits);
+        result = X87Math::remquo(x, y, &bits);
     }
-    if (!std::isnan(result)) {
+    if (!X87Math::isnan(result)) {
         const int low = bits < 0 ? -(-bits & 7) : (bits & 7);
         if (!GuestCopyOut_nid_no_patch(quotient, &low, sizeof(low))) throw std::invalid_argument("remquol: unwritable quotient");
     }
@@ -876,12 +875,12 @@ long double APS5_VABI remquol_nid_postfix(long double x, long double y, int* quo
     return result;
 }
 
-long double APS5_VABI logbl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI logbl_nid_postfix(X87LongDouble x) {
     ErrnoGuard guard;
-    return std::logb(x);
+    return X87Math::logb(x);
 }
 
-int APS5_VABI ilogbl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+int APS5_VABI ilogbl_nid_postfix(X87LongDouble x) {
     const ExtendedBits bits = Bits(x);
     const int field = bits.signExponent & 0x7fff;
     if (field == 0x7fff) return INT_MAX;
@@ -889,52 +888,52 @@ int APS5_VABI ilogbl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
     return bits.mantissa != 0 ? static_cast<int>(std::bit_width(bits.mantissa)) - 16446 : INT_MIN;
 }
 
-long double APS5_VABI rintl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return std::rint(x); }
-long double APS5_VABI roundl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI rintl_nid_postfix(X87LongDouble x) { return X87Math::rint(x); }
+X87LongDouble APS5_VABI roundl_nid_postfix(X87LongDouble x) {
     if ((Bits(x).signExponent & 0x7fff) == 0x7fff) return x;
-    const bool negative = !(x >= 0.0L);
-    const long double whole = floorl_nid_postfix(negative ? -x : x);
-    const long double difference = negative ? x + whole : whole - x;
-    const volatile long double above = 1.0L + whole;
-    const long double rounded = -0.5L < difference ? whole : above;
+    const bool negative = !(x >= 0.0_x87);
+    const X87LongDouble whole = floorl_nid_postfix(negative ? -x : x);
+    const X87LongDouble difference = negative ? x + whole : whole - x;
+    const APS5_X87_VOLATILE X87LongDouble above = 1.0_x87 + whole;
+    const X87LongDouble rounded = -0.5_x87 < difference ? whole : above;
     return negative ? -rounded : rounded;
 }
 
-std::int64_t APS5_VABI lroundl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return llroundl_nid_postfix(x); }
+std::int64_t APS5_VABI lroundl_nid_postfix(X87LongDouble x) { return llroundl_nid_postfix(x); }
 
-std::int64_t APS5_VABI lrintl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+std::int64_t APS5_VABI lrintl_nid_postfix(X87LongDouble x) {
     ErrnoGuard guard;
-    return std::llrint(x);
+    return X87Math::llrint(x);
 }
 
-long long APS5_VABI llrintl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+long long APS5_VABI llrintl_nid_postfix(X87LongDouble x) {
     ErrnoGuard guard;
-    return std::llrint(x);
+    return X87Math::llrint(x);
 }
 
-long double APS5_VABI sqrtl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI sqrtl_nid_postfix(X87LongDouble x) {
     const auto bits = Bits(x);
     const int field = bits.signExponent & 0x7fff;
     const bool negative = (bits.signExponent & 0x8000u) != 0 && (field != 0x7fff ? field != 0 || bits.mantissa != 0 : bits.mantissa == 0x8000000000000000ull);
     if (negative) {
-        std::fenv_t environment;
-        std::fegetenv(&environment);
-        const long double result = std::sqrt(x);
-        std::fesetenv(&environment);
-        std::feraiseexcept(FE_INVALID);
+        X87Math::fenv_t environment;
+        X87Math::fegetenv(&environment);
+        const X87LongDouble result = X87Math::sqrt(x);
+        X87Math::fesetenv(&environment);
+        X87Math::feraiseexcept(FE_INVALID);
         errno = EDOM;
         return result;
     }
-    return std::sqrt(x);
+    return X87Math::sqrt(x);
 }
 
 /* Adapted from FreeBSD release/11.4.0 lib/msun/src/s_modfl.c: https://github.com/freebsd/freebsd-src/blob/release/11.4.0/lib/msun/src/s_modfl.c */
-long double APS5_VABI modfl_nid_postfix(long double x, long double* integral) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI modfl_nid_postfix(X87LongDouble x, X87LongDouble* integral) {
     const ExtendedBits bits = Bits(x);
     const int exponent = (bits.signExponent & 0x7fff) - 16383;
-    const long double zero = JoinExtended(0, static_cast<std::uint16_t>(bits.signExponent & 0x8000));
-    long double whole = x;
-    long double fraction = zero;
+    const X87LongDouble zero = JoinExtended(0, static_cast<std::uint16_t>(bits.signExponent & 0x8000));
+    X87LongDouble whole = x;
+    X87LongDouble fraction = zero;
     if (exponent < 0) {
         whole = zero;
         fraction = x;
@@ -947,33 +946,33 @@ long double APS5_VABI modfl_nid_postfix(long double x, long double* integral) { 
     if (!GuestCopyOut_nid_no_patch(integral, &whole, sizeof(whole))) throw std::invalid_argument("modfl: unwritable integral");
     return fraction;
 }
-long double APS5_VABI nanl_nid_postfix(const char*) { APS5_X87_LONG_DOUBLE_EXPORT return std::numeric_limits<long double>::quiet_NaN(); }
+X87LongDouble APS5_VABI nanl_nid_postfix(const char*) { return std::numeric_limits<X87LongDouble>::quiet_NaN(); }
 
-long double APS5_VABI scalblnl_nid_postfix(long double x, std::int64_t exponent) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI scalblnl_nid_postfix(X87LongDouble x, std::int64_t exponent) {
     ErrnoGuard guard;
-    return std::scalbn(x, static_cast<int>(exponent));
+    return X87Math::scalbn(x, static_cast<int>(exponent));
 }
 
-long double APS5_VABI fmal_nid_postfix(long double x, long double y, long double z) { APS5_X87_LONG_DOUBLE_EXPORT
-    if (x == 0.0L || y == 0.0L) return x * y + z;
-    if (z == 0.0L) return x * y;
-    if (!std::isfinite(x) || !std::isfinite(y)) return x * y + z;
-    if (!std::isfinite(z)) return z;
+X87LongDouble APS5_VABI fmal_nid_postfix(X87LongDouble x, X87LongDouble y, X87LongDouble z) {
+    if (x == 0.0_x87 || y == 0.0_x87) return x * y + z;
+    if (z == 0.0_x87) return x * y;
+    if (!X87Math::isfinite(x) || !X87Math::isfinite(y)) return x * y + z;
+    if (!X87Math::isfinite(z)) return z;
     int xExponent = 0, yExponent = 0, zExponent = 0;
-    const long double xs = std::frexp(x, &xExponent);
-    const long double ys = std::frexp(y, &yExponent);
-    const long double zs = std::frexp(z, &zExponent);
-    const int rounding = std::fegetround();
+    const X87LongDouble xs = X87Math::frexp(x, &xExponent);
+    const X87LongDouble ys = X87Math::frexp(y, &yExponent);
+    const X87LongDouble zs = X87Math::frexp(z, &zExponent);
+    const int rounding = X87Math::fegetround();
     const int spread = xExponent + yExponent - zExponent;
-    if (spread > std::numeric_limits<long double>::digits * 2) return FmaProductDominates(x, y, z, rounding);
-    if (spread < -std::numeric_limits<long double>::digits) return FmaFarApart(x, y, z, rounding);
+    if (spread > std::numeric_limits<X87LongDouble>::digits * 2) return FmaProductDominates(x, y, z, rounding);
+    if (spread < -std::numeric_limits<X87LongDouble>::digits) return FmaFarApart(x, y, z, rounding);
     return FmaScaled(xs, ys, scalbnl_nid_postfix(zs, -spread), xExponent + yExponent, rounding);
 }
 
-double APS5_VABI rint_nid_postfix(double x) { return std::isnan(x) ? x + x : std::rint(x); }
-float APS5_VABI rintf_nid_postfix(float x) { return std::isnan(x) ? x + x : std::rint(x); }
-float APS5_VABI nearbyintf_nid_postfix(float x) { return std::isnan(x) ? x + x : std::rintf(x); }
-double APS5_VABI nearbyint_nid_postfix(double x) { return std::isnan(x) ? x + x : std::rint(x); }
+double APS5_VABI rint_nid_postfix(double x) { return X87Math::isnan(x) ? x + x : X87Math::rint(x); }
+float APS5_VABI rintf_nid_postfix(float x) { return X87Math::isnan(x) ? x + x : X87Math::rint(x); }
+float APS5_VABI nearbyintf_nid_postfix(float x) { return X87Math::isnan(x) ? x + x : X87Math::rintf(x); }
+double APS5_VABI nearbyint_nid_postfix(double x) { return X87Math::isnan(x) ? x + x : X87Math::rint(x); }
 
 #if defined(__x86_64__)
 std::int64_t APS5_VABI lrint_nid_postfix(double x) { return _mm_cvtsd_si64(_mm_set_sd(x)); }
@@ -1003,52 +1002,52 @@ float APS5_VABI dremf_nid_postfix(float x, float y) {
 
 double APS5_VABI scalbln_nid_postfix(double x, std::int64_t exponent) {
     ErrnoGuard guard;
-    return std::scalbn(x, Exponent(exponent));
+    return X87Math::scalbn(x, Exponent(exponent));
 }
 
 float APS5_VABI scalblnf_nid_postfix(float x, std::int64_t exponent) {
     ErrnoGuard guard;
-    return std::scalbn(x, Exponent(exponent));
+    return X87Math::scalbn(x, Exponent(exponent));
 }
 
 double APS5_VABI scalb_nid_postfix(double x, double exponent) {
     ErrnoGuard guard;
-    if (std::isnan(x) || std::isnan(exponent)) return x * exponent;
-    if (std::isinf(exponent)) return exponent > 0 ? x * exponent : x / -exponent;
-    if (std::rint(exponent) != exponent) return GuestCpu::GeneratedNan((exponent - exponent) / (exponent - exponent), exponent);
-    if (exponent > 65000.0) return std::scalbn(x, 65000);
-    if (exponent < -65000.0) return std::scalbn(x, -65000);
-    return std::scalbn(x, static_cast<int>(exponent));
+    if (X87Math::isnan(x) || X87Math::isnan(exponent)) return x * exponent;
+    if (X87Math::isinf(exponent)) return exponent > 0 ? x * exponent : x / -exponent;
+    if (X87Math::rint(exponent) != exponent) return GuestCpu::GeneratedNan((exponent - exponent) / (exponent - exponent), exponent);
+    if (exponent > 65000.0) return X87Math::scalbn(x, 65000);
+    if (exponent < -65000.0) return X87Math::scalbn(x, -65000);
+    return X87Math::scalbn(x, static_cast<int>(exponent));
 }
 
 float APS5_VABI scalbf_nid_postfix(float x, float exponent) {
     ErrnoGuard guard;
-    if (std::isnan(x) || std::isnan(exponent)) return x * exponent;
-    if (std::isinf(exponent)) return exponent > 0 ? x * exponent : x / -exponent;
-    if (std::rint(exponent) != exponent) return GuestCpu::GeneratedNan((exponent - exponent) / (exponent - exponent), exponent);
-    if (exponent > 65000.0f) return std::scalbn(x, 65000);
-    if (exponent < -65000.0f) return std::scalbn(x, -65000);
-    return std::scalbn(x, static_cast<int>(exponent));
+    if (X87Math::isnan(x) || X87Math::isnan(exponent)) return x * exponent;
+    if (X87Math::isinf(exponent)) return exponent > 0 ? x * exponent : x / -exponent;
+    if (X87Math::rint(exponent) != exponent) return GuestCpu::GeneratedNan((exponent - exponent) / (exponent - exponent), exponent);
+    if (exponent > 65000.0f) return X87Math::scalbn(x, 65000);
+    if (exponent < -65000.0f) return X87Math::scalbn(x, -65000);
+    return X87Math::scalbn(x, static_cast<int>(exponent));
 }
 
-int APS5_VABI finite_nid_postfix(double x) { return std::isfinite(x) ? 1 : 0; }
-int APS5_VABI finitef_nid_postfix(float x) { return std::isfinite(x) ? 1 : 0; }
+int APS5_VABI finite_nid_postfix(double x) { return X87Math::isfinite(x) ? 1 : 0; }
+int APS5_VABI finitef_nid_postfix(float x) { return X87Math::isfinite(x) ? 1 : 0; }
 
-int APS5_VABI __fpclassifyl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+int APS5_VABI __fpclassifyl_nid_postfix(X87LongDouble x) {
     const ExtendedBits bits = Bits(x);
     const int exponent = bits.signExponent & 0x7fff;
     if (exponent == 0) return bits.mantissa != 0 ? Denormal : Zero;
     return exponent != 0x7fff ? Finite : TestExtended(bits);
 }
-int APS5_VABI __isinfl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return TestExtended(Bits(x)) == Infinite ? 1 : 0; }
-int APS5_VABI __isnanl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return TestExtended(Bits(x)) == NotANumber ? 1 : 0; }
+int APS5_VABI __isinfl_nid_postfix(X87LongDouble x) { return TestExtended(Bits(x)) == Infinite ? 1 : 0; }
+int APS5_VABI __isnanl_nid_postfix(X87LongDouble x) { return TestExtended(Bits(x)) == NotANumber ? 1 : 0; }
 
-int APS5_VABI __isnormall_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+int APS5_VABI __isnormall_nid_postfix(X87LongDouble x) {
     const int exponent = Bits(x).signExponent & 0x7fff;
     return exponent != 0 && exponent != 0x7fff ? 1 : 0;
 }
 
-short APS5_VABI _LDtest_nid_postfix(const long double* value) { APS5_X87_LONG_DOUBLE_EXPORT
+short APS5_VABI _LDtest_nid_postfix(const X87LongDouble* value) {
     return TestExtended(Bits(LoadGuestExtended(value, "_LDtest: unreadable value")));
 }
 
@@ -1056,33 +1055,33 @@ short APS5_VABI _LDtest_nid_postfix(const long double* value) { APS5_X87_LONG_DO
 
 namespace {
 
-short ExtendedExp(long double* value, long double y, std::int64_t offset) {
+short ExtendedExp(X87LongDouble* value, X87LongDouble y, std::int64_t offset) {
     offset = std::clamp<std::int64_t>(offset, -200000, 200000);
-    const long double x = *value;
+    const X87LongDouble x = *value;
     const short xKind = TestExtended(Bits(x));
-    const short yKind = (std::isnan(y) ? NotANumber : std::isinf(y) ? Infinite : (y == 0.0L ? Zero : TestExtended(Bits(y))));
+    const short yKind = (X87Math::isnan(y) ? NotANumber : X87Math::isinf(y) ? Infinite : (y == 0.0_x87 ? Zero : TestExtended(Bits(y))));
     if (xKind == NotANumber) return NotANumber;
     if (yKind == NotANumber) {
         *value = y;
         return NotANumber;
     }
     if (xKind == Infinite) {
-        if (x > 0.0L) {
+        if (x > 0.0_x87) {
             if (yKind == Zero) {
-                *value = std::numeric_limits<long double>::quiet_NaN();
+                *value = std::numeric_limits<X87LongDouble>::quiet_NaN();
                 RaiseLibcError(FE_INVALID);
                 return NotANumber;
             }
             if (yKind == Infinite) *value = y;
-            else *value = std::copysign(std::numeric_limits<long double>::infinity(), y);
+            else *value = X87Math::copysign(std::numeric_limits<X87LongDouble>::infinity(), y);
             return Infinite;
         }
         if (yKind == Infinite) {
-            *value = std::numeric_limits<long double>::quiet_NaN();
+            *value = std::numeric_limits<X87LongDouble>::quiet_NaN();
             RaiseLibcError(FE_INVALID);
             return NotANumber;
         }
-        *value = std::copysign(0.0L, y);
+        *value = X87Math::copysign(0.0_x87, y);
         return Zero;
     }
     if (yKind == Zero) {
@@ -1098,9 +1097,9 @@ short ExtendedExp(long double* value, long double y, std::int64_t offset) {
             *value = y;
             return Finite;
         }
-        long double result = y;
-        std::fexcept_t entryFlags;
-        std::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
+        X87LongDouble result = y;
+        X87Math::fexcept_t entryFlags;
+        X87Math::fegetexceptflag(&entryFlags, FE_ALL_EXCEPT);
         const int entryErrno = errno;
         const short resultKind = ScaleExtended(result, offset);
         *value = result;
@@ -1113,19 +1112,19 @@ short ExtendedExp(long double* value, long double y, std::int64_t offset) {
             return Zero;
         }
         if (resultKind == Denormal) {
-            const int raised = std::fetestexcept(FE_ALL_EXCEPT);
-            std::fesetexceptflag(&entryFlags, FE_ALL_EXCEPT);
+            const int raised = X87Math::fetestexcept(FE_ALL_EXCEPT);
+            X87Math::fesetexceptflag(&entryFlags, FE_ALL_EXCEPT);
             errno = entryErrno;
-            if ((raised & FE_INEXACT) != 0) std::feraiseexcept(FE_INEXACT);
+            if ((raised & FE_INEXACT) != 0) X87Math::feraiseexcept(FE_INEXACT);
             return Finite;
         }
         return resultKind;
     }
-    if (offset == 0 && x == 1.0L && y == 1.0L) {
-        *value = 0xa.df85458a2bb4a9bp-2L;
+    if (offset == 0 && x == 1.0_x87 && y == 1.0_x87) {
+        *value = 0xa.df85458a2bb4a9bp-2_x87;
         return Finite;
     }
-    long double result = x;
+    X87LongDouble result = x;
     const short resultKind = ExpScaled(result, offset, y);
     *value = result;
     return resultKind;
@@ -1135,36 +1134,36 @@ short ExtendedExp(long double* value, long double y, std::int64_t offset) {
 
 extern "C" {
 
-short APS5_VABI _LExp_nid_postfix(long double* value, long double y, std::int64_t offset) { APS5_X87_LONG_DOUBLE_EXPORT
+short APS5_VABI _LExp_nid_postfix(X87LongDouble* value, X87LongDouble y, std::int64_t offset) {
     if (value == nullptr) throw std::invalid_argument("_LExp: null value");
-    long double host = LoadGuestExtended(value, "_LExp: unreadable value");
+    X87LongDouble host = LoadGuestExtended(value, "_LExp: unreadable value");
     const bool stores = TestExtended(Bits(host)) != NotANumber;
     const short kind = ExtendedExp(&host, y, offset);
     if (stores) StoreGuestExtended(value, host, "_LExp: unwritable value");
     return kind;
 }
 
-long double APS5_VABI expl_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
+X87LongDouble APS5_VABI expl_nid_postfix(X87LongDouble x) {
     const short kind = TestExtended(Bits(x));
-    if (kind == Zero) return 1.0L;
-    if (kind == Infinite) return std::signbit(x) ? 0.0L : x;
-    if (kind != NotANumber) ExtendedExp(&x, 1.0L, 0);
+    if (kind == Zero) return 1.0_x87;
+    if (kind == Infinite) return X87Math::signbit(x) ? 0.0_x87 : x;
+    if (kind != NotANumber) ExtendedExp(&x, 1.0_x87, 0);
     return x;
 }
 
-long double APS5_VABI expm1l_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    static constexpr long double Numerator[] = {0xd604ba2248d1f283p-87L, 0x8c644368eb68debap-81L, 0xa5fd526b77ad1728p-76L, 0x839385147e87dc88p-73L,
-                                                0xf148c91f229b672ep-69L, 0x87add5d3a52caaf7p-68L, 0xec187027092759ecp-64L};
-    static constexpr long double Denominator[] = {0xd3d1dbe234e341eap-84L, -0x9c869fafd283aadfp-78L, 0xd990d690d0ca448bp-74L, -0xb39c668b5bbb81c0p-70L,
-                                                  0xb7cc5cece575eafdp-67L, -0xdb22b56c9481c48ep-65L, 0xec187027092759ecp-64L};
-    constexpr long double Tiny = 0x1p-66L;
-    constexpr long double Ln2 = 0xb17217f7d1cf79acp-64L;
-    constexpr long double Ln1Point5 = 0xcf991f65fcc25f96p-65L;
-    constexpr long double Ln3 = 0x8c9f53d5681854bbp-63L;
-    constexpr long double Ln5 = 0xce020fbf6c699b58p-63L;
-    const auto ratio = [](long double reduced) {
-        long double top = Numerator[0];
-        long double bottom = Denominator[0];
+X87LongDouble APS5_VABI expm1l_nid_postfix(X87LongDouble x) {
+    static constexpr X87LongDouble Numerator[] = {0xd604ba2248d1f283p-87_x87, 0x8c644368eb68debap-81_x87, 0xa5fd526b77ad1728p-76_x87, 0x839385147e87dc88p-73_x87,
+                                                0xf148c91f229b672ep-69_x87, 0x87add5d3a52caaf7p-68_x87, 0xec187027092759ecp-64_x87};
+    static constexpr X87LongDouble Denominator[] = {0xd3d1dbe234e341eap-84_x87, -0x9c869fafd283aadfp-78_x87, 0xd990d690d0ca448bp-74_x87, -0xb39c668b5bbb81c0p-70_x87,
+                                                  0xb7cc5cece575eafdp-67_x87, -0xdb22b56c9481c48ep-65_x87, 0xec187027092759ecp-64_x87};
+    constexpr X87LongDouble Tiny = 0x1p-66_x87;
+    constexpr X87LongDouble Ln2 = 0xb17217f7d1cf79acp-64_x87;
+    constexpr X87LongDouble Ln1Point5 = 0xcf991f65fcc25f96p-65_x87;
+    constexpr X87LongDouble Ln3 = 0x8c9f53d5681854bbp-63_x87;
+    constexpr X87LongDouble Ln5 = 0xce020fbf6c699b58p-63_x87;
+    const auto ratio = [](X87LongDouble reduced) {
+        X87LongDouble top = Numerator[0];
+        X87LongDouble bottom = Denominator[0];
         for (int index = 1; index < 7; ++index) {
             top = top * reduced + Numerator[index];
             bottom = bottom * reduced + Denominator[index];
@@ -1172,21 +1171,21 @@ long double APS5_VABI expm1l_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_E
         return top * reduced / bottom;
     };
     const short kind = TestExtended(Bits(x));
-    if (kind == Infinite) return std::signbit(x) ? -1.0L : x;
+    if (kind == Infinite) return X87Math::signbit(x) ? -1.0_x87 : x;
     if (kind != Finite) return x;
     if (!(x < -Tiny) && !(Tiny < x)) return x;
-    if (-Ln2 > x || !(Ln5 > x)) return expl_nid_postfix(x) + -1.0L;
+    if (-Ln2 > x || !(Ln5 > x)) return expl_nid_postfix(x) + -1.0_x87;
     if (Ln1Point5 > x) return ratio(x);
     if (Ln3 > x) {
-        const long double half = ratio(x + -Ln2);
-        return half + half + 1.0L;
+        const X87LongDouble half = ratio(x + -Ln2);
+        return half + half + 1.0_x87;
     }
-    return ratio(x + -(Ln2 + Ln2)) * 4.0L + 3.0L;
+    return ratio(x + -(Ln2 + Ln2)) * 4.0_x87 + 3.0_x87;
 }
 int APS5_VABI _Dclass_nid_postfix(double x) { return TestFloat(x); }
 int APS5_VABI _FDclass_nid_postfix(float x) { return TestFloat(x); }
-int APS5_VABI _LDclass_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return TestExtended(Bits(x)); }
-short APS5_VABI _LDsign_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT return static_cast<short>(Bits(x).signExponent & 0x8000); }
+int APS5_VABI _LDclass_nid_postfix(X87LongDouble x) { return TestExtended(Bits(x)); }
+short APS5_VABI _LDsign_nid_postfix(X87LongDouble x) { return static_cast<short>(Bits(x).signExponent & 0x8000); }
 
 short APS5_VABI _Dint_nid_postfix(double* value, short scale) { return DropFraction<std::uint64_t, 52, 11>(value, scale); }
 short APS5_VABI _FDint_nid_postfix(float* value, short scale) { return DropFraction<std::uint32_t, 23, 8>(value, scale); }
@@ -1200,7 +1199,7 @@ using LibcDetail::ScaleExtendedBits;
 using LibcDetail::TruncateExtended;
 using LibcDetail::UnscaleExtended;
 
-using PowerLogarithm = std::array<long double, 3>;
+using PowerLogarithm = std::array<X87LongDouble, 3>;
 
 const std::array<PowerLogarithm, 257>& PowerLogarithms() {
     static const std::array<PowerLogarithm, 257> table = [] {
@@ -1241,123 +1240,123 @@ void StorePowerScale(short* scale, short value) {
     if (!GuestCopyOut_nid_no_patch(scale, &value, sizeof(value))) throw std::invalid_argument("_LPow: unwritable exponent");
 }
 
-long double PowerExtended(long double x, long double y, short* scale) {
-    static constexpr long double Log2EParts[] = {0xb8aa3b29p-31L, 0xb82fe176p-64L, 0xbe87fed0p-95L, 0xd23a7d10p-128L};
-    constexpr long double SquareRootOfHalf = 0xb504f333f9de6484p-64L;
-    constexpr long double Log2E = 0xb8aa3b295c17f0bcp-63L;
-    constexpr long double Ln2 = 0xb17217f7d1cf79acp-64L;
-    const long double infinity = std::numeric_limits<long double>::infinity();
-    const auto negative = [](long double value) { return (Bits(value).signExponent & 0x8000) != 0; };
-    if (y == 1.0L) return x;
-    long double fraction = x;
-    long double whole = y;
+X87LongDouble PowerExtended(X87LongDouble x, X87LongDouble y, short* scale) {
+    static constexpr X87LongDouble Log2EParts[] = {0xb8aa3b29p-31_x87, 0xb82fe176p-64_x87, 0xbe87fed0p-95_x87, 0xd23a7d10p-128_x87};
+    constexpr X87LongDouble SquareRootOfHalf = 0xb504f333f9de6484p-64_x87;
+    constexpr X87LongDouble Log2E = 0xb8aa3b295c17f0bcp-63_x87;
+    constexpr X87LongDouble Ln2 = 0xb17217f7d1cf79acp-64_x87;
+    const X87LongDouble infinity = std::numeric_limits<X87LongDouble>::infinity();
+    const auto negative = [](X87LongDouble value) { return (Bits(value).signExponent & 0x8000) != 0; };
+    if (y == 1.0_x87) return x;
+    X87LongDouble fraction = x;
+    X87LongDouble whole = y;
     short exponent = 0;
     const short xKind = UnscaleExtended(exponent, fraction).code;
     const short yKind = TruncateExtended(whole, 0).code;
     const auto odd = [&whole] { return TruncateExtended(whole, -1).code < 0; };
     StorePowerScale(scale, 0);
-    if (yKind == Zero && y == 0.0L) return 1.0L;
-    if (xKind < 0 && exponent == 1 && (fraction == 0.5L || (yKind == Infinite && fraction == -0.5L))) return 1.0L;
+    if (yKind == Zero && y == 0.0_x87) return 1.0_x87;
+    if (xKind < 0 && exponent == 1 && (fraction == 0.5_x87 || (yKind == Infinite && fraction == -0.5_x87))) return 1.0_x87;
     if (!(xKind < 0 && yKind <= 0)) {
         if (xKind == NotANumber) return fraction;
         if (yKind == NotANumber) return y;
         if (xKind == Infinite) {
-            if (!negative(fraction)) return negative(y) ? 0.0L : infinity;
-            if (negative(y)) return yKind == Zero && odd() ? -0.0L : 0.0L;
+            if (!negative(fraction)) return negative(y) ? 0.0_x87 : infinity;
+            if (negative(y)) return yKind == Zero && odd() ? -0.0_x87 : 0.0_x87;
             return yKind == Zero && odd() ? -infinity : infinity;
         }
-        if (yKind == Infinite) return negative(y) == (exponent <= 0) ? infinity : 0.0L;
+        if (yKind == Infinite) return negative(y) == (exponent <= 0) ? infinity : 0.0_x87;
         if (negative(y)) {
             _Feraise_nid_postfix(0x04);
             return yKind == Zero && odd() && negative(fraction) ? -infinity : infinity;
         }
-        return yKind == Zero && odd() && negative(fraction) ? -0.0L : 0.0L;
+        return yKind == Zero && odd() && negative(fraction) ? -0.0_x87 : 0.0_x87;
     }
     if (negative(fraction) && yKind < 0) {
         _Feraise_nid_postfix(0x01);
-        return std::numeric_limits<long double>::quiet_NaN();
+        return std::numeric_limits<X87LongDouble>::quiet_NaN();
     }
     bool negate = false;
-    if (!(fraction > 0.0L)) {
+    if (!(fraction > 0.0_x87)) {
         fraction = -fraction;
         negate = TruncateExtended(whole, -1).code != 0;
     }
     const std::array<PowerLogarithm, 257>& logarithms = PowerLogarithms();
-    long double base = fraction;
-    long double centre = 1.0L;
+    X87LongDouble base = fraction;
+    X87LongDouble centre = 1.0_x87;
     int index = 0;
     if (exponent == 1 && SquareRootOfHalf > fraction) {
         base = fraction + fraction;
     } else {
-        index = static_cast<int>(fraction * 512.0L + 0.5L) - 256;
-        centre = 0.5L + static_cast<long double>(index) * 0x1p-9L;
+        index = static_cast<int>(fraction * 512.0_x87 + 0.5_x87) - 256;
+        centre = 0.5_x87 + static_cast<X87LongDouble>(index) * 0x1p-9_x87;
     }
-    const long double offset = base - centre;
-    const long double ratio = offset / (base + centre);
-    const long double square = ratio * ratio;
-    long double series = LibcDetail::LogPolynomial[0];
+    const X87LongDouble offset = base - centre;
+    const X87LongDouble ratio = offset / (base + centre);
+    const X87LongDouble square = ratio * ratio;
+    X87LongDouble series = LibcDetail::LogPolynomial[0];
     for (std::size_t term = 1; term < std::size(LibcDetail::LogPolynomial); ++term) series = series * square + LibcDetail::LogPolynomial[term];
-    const long double gap = 1.0L - centre;
-    const long double correction = (series * square - offset) + (gap + gap);
-    const long double scaledCorrection = correction * ratio;
-    const long double logarithm = scaledCorrection + offset;
-    const long double leading = logarithms[index][0] + static_cast<long double>(exponent);
-    const long double product = (Log2E * logarithm + leading) * y;
-    long double result;
+    const X87LongDouble gap = 1.0_x87 - centre;
+    const X87LongDouble correction = (series * square - offset) + (gap + gap);
+    const X87LongDouble scaledCorrection = correction * ratio;
+    const X87LongDouble logarithm = scaledCorrection + offset;
+    const X87LongDouble leading = logarithms[index][0] + static_cast<X87LongDouble>(exponent);
+    const X87LongDouble product = (Log2E * logarithm + leading) * y;
+    X87LongDouble result;
     std::int64_t shift = 0;
-    if (-32768.0L > product) {
+    if (-32768.0_x87 > product) {
         _Feraise_nid_postfix(0x10);
-        return negate ? -0.0L : 0.0L;
+        return negate ? -0.0_x87 : 0.0_x87;
     }
-    if (product >= -16.0L && 16.0L >= product && y > -40.0L && 40.0L > y) {
-        shift = static_cast<std::int64_t>(product + (0.0L > product ? -0.5L : 0.5L));
-        const long double scaled = logarithm * y;
-        const long double tail = (logarithms[index][1] + logarithms[index][2]) * y * Ln2 + scaled;
-        result = (y * leading - static_cast<long double>(shift)) * Ln2 + tail;
-    } else if (product > 32768.0L) {
+    if (product >= -16.0_x87 && 16.0_x87 >= product && y > -40.0_x87 && 40.0_x87 > y) {
+        shift = static_cast<std::int64_t>(product + (0.0_x87 > product ? -0.5_x87 : 0.5_x87));
+        const X87LongDouble scaled = logarithm * y;
+        const X87LongDouble tail = (logarithms[index][1] + logarithms[index][2]) * y * Ln2 + scaled;
+        result = (y * leading - static_cast<X87LongDouble>(shift)) * Ln2 + tail;
+    } else if (product > 32768.0_x87) {
         _Feraise_nid_postfix(0x08);
         return negate ? -infinity : infinity;
     } else {
-        std::array<long double, 4> sum{}, factor{}, total{}, term{};
-        std::array<long double, 2> low{};
+        std::array<X87LongDouble, 4> sum{}, factor{}, total{}, term{};
+        std::array<X87LongDouble, 2> low{};
         LibcDetail::SetWide(sum.data(), 4, offset);
         LibcDetail::SetWide(low.data(), 2, scaledCorrection);
         LibcDetail::AddWide(sum.data(), 4, low.data(), 2);
-        if (sum[0] == 0.0L) {
-            LibcDetail::SetWide(total.data(), 4, 0.0L);
+        if (sum[0] == 0.0_x87) {
+            LibcDetail::SetWide(total.data(), 4, 0.0_x87);
         } else {
             std::copy_n(Log2EParts, 4, total.begin());
             LibcDetail::MultiplyHalf(total.data(), 4, sum[0]);
-            for (int part = 1; part < 4 && sum[part] != 0.0L; ++part) {
+            for (int part = 1; part < 4 && sum[part] != 0.0_x87; ++part) {
                 std::copy_n(Log2EParts, 4, term.begin());
                 LibcDetail::MultiplyHalf(term.data(), 4, sum[part]);
                 LibcDetail::AddWide(total.data(), 4, term.data(), 4);
             }
         }
         LibcDetail::AddWide(total.data(), 4, logarithms[index].data(), 3);
-        LibcDetail::AddHalf(total.data(), 4, static_cast<long double>(exponent));
+        LibcDetail::AddHalf(total.data(), 4, static_cast<X87LongDouble>(exponent));
         LibcDetail::SetWide(factor.data(), 2, y);
-        std::array<long double, 4> scaled = total;
+        std::array<X87LongDouble, 4> scaled = total;
         LibcDetail::MultiplyHalf(scaled.data(), 4, factor[0]);
-        if (factor[1] != 0.0L) {
+        if (factor[1] != 0.0_x87) {
             term = total;
             LibcDetail::MultiplyHalf(term.data(), 4, factor[1]);
             LibcDetail::AddWide(scaled.data(), 4, term.data(), 4);
         }
-        long double integral = scaled[0];
-        if (scaled[0] != 0.0L && scaled[1] != 0.0L) integral = (scaled[1] + scaled[2]) + scaled[0];
+        X87LongDouble integral = scaled[0];
+        if (scaled[0] != 0.0_x87 && scaled[1] != 0.0_x87) integral = (scaled[1] + scaled[2]) + scaled[0];
         TruncateExtended(integral, 0);
         LibcDetail::AddHalf(scaled.data(), 4, -integral);
-        result = LibcDetail::GetWide<long double>(scaled.data(), 4) * Ln2;
+        result = LibcDetail::GetWide<X87LongDouble>(scaled.data(), 4) * Ln2;
         shift = static_cast<std::int64_t>(integral);
     }
     if (scale != nullptr) {
         StorePowerScale(scale, static_cast<short>(static_cast<std::uint16_t>(shift)));
         shift = 0;
     }
-    const short state = ExtendedExp(&result, 1.0L, shift);
-    if (state == Zero || (state == Infinite && 0.0L > result)) {
-        result = 0.0L;
+    const short state = ExtendedExp(&result, 1.0_x87, shift);
+    if (state == Zero || (state == Infinite && 0.0_x87 > result)) {
+        result = 0.0_x87;
         _Feraise_nid_postfix(0x10);
     } else if (state == Infinite) {
         result = infinity;
@@ -1370,22 +1369,22 @@ long double PowerExtended(long double x, long double y, short* scale) {
 
 extern "C" {
 
-short APS5_VABI _LDint_nid_postfix(long double* value, short scale) { APS5_X87_LONG_DOUBLE_EXPORT
-    long double host = LoadGuestExtended(value, "_LDint: unreadable value");
+short APS5_VABI _LDint_nid_postfix(X87LongDouble* value, short scale) {
+    X87LongDouble host = LoadGuestExtended(value, "_LDint: unreadable value");
     const ExtendedStep step = TruncateExtended(host, scale);
     if (step.stored) StoreGuestExtended(value, host, "_LDint: unwritable value");
     return step.code;
 }
 
-long double APS5_VABI powl_nid_postfix(long double base, long double exp) { APS5_X87_LONG_DOUBLE_EXPORT return PowerExtended(base, exp, nullptr); }
+X87LongDouble APS5_VABI powl_nid_postfix(X87LongDouble base, X87LongDouble exp) { return PowerExtended(base, exp, nullptr); }
 
-long double PowerScaled_nid_no_patch(long double base, long double exp, short* scale) { APS5_X87_LONG_DOUBLE_EXPORT return PowerExtended(base, exp, scale); }
+X87LongDouble PowerScaled_nid_no_patch(X87LongDouble base, X87LongDouble exp, short* scale) { return PowerExtended(base, exp, scale); }
 
 short APS5_VABI _Dscale_nid_postfix(double* value, std::int64_t exponent) { return ScaleBinary(value, exponent); }
 short APS5_VABI _FDscale_nid_postfix(float* value, std::int64_t exponent) { return ScaleBinary(value, exponent); }
 
-short APS5_VABI _LDscale_nid_postfix(long double* value, std::int64_t exponent) { APS5_X87_LONG_DOUBLE_EXPORT
-    long double host = LoadGuestExtended(value, "_LDscale: unreadable value");
+short APS5_VABI _LDscale_nid_postfix(X87LongDouble* value, std::int64_t exponent) {
+    X87LongDouble host = LoadGuestExtended(value, "_LDscale: unreadable value");
     const ExtendedStep step = ScaleExtendedBits(host, exponent);
     if (step.stored) StoreGuestExtended(value, host, "_LDscale: unwritable value");
     return step.code;
@@ -1394,8 +1393,8 @@ short APS5_VABI _LDscale_nid_postfix(long double* value, std::int64_t exponent) 
 short APS5_VABI _Dunscale_nid_postfix(short* exponent, double* value) { return UnscaleBinary(exponent, value); }
 short APS5_VABI _FDunscale_nid_postfix(short* exponent, float* value) { return UnscaleBinary(exponent, value); }
 
-short APS5_VABI _LDunscale_nid_postfix(short* exponent, long double* value) { APS5_X87_LONG_DOUBLE_EXPORT
-    long double host = LoadGuestExtended(value, "_LDunscale: unreadable value");
+short APS5_VABI _LDunscale_nid_postfix(short* exponent, X87LongDouble* value) {
+    X87LongDouble host = LoadGuestExtended(value, "_LDunscale: unreadable value");
     short scaled = 0;
     const ExtendedStep step = UnscaleExtended(scaled, host);
     if (!GuestCopyOut_nid_no_patch(exponent, &scaled, sizeof(scaled))) throw std::invalid_argument("_LDunscale: unwritable exponent");
@@ -1441,15 +1440,15 @@ short APS5_VABI _ZNSt8__sce_v26_LDintEPes_nid_postfix(double* value, short scale
 short APS5_VABI _ZNSt8__sce_v26_DnormEPNS_5_DvalE_nid_postfix(std::uint16_t* words) { return _Dnorm_nid_postfix(words); }
 short APS5_VABI _ZNSt8__sce_v27_FDnormEPNS_5_FvalE_nid_postfix(std::uint16_t* words) { return _FDnorm_nid_postfix(words); }
 
-int APS5_VABI _Fpcomp_nid_postfix(double x, double y) { return std::isnan(x) || std::isnan(y) ? 0 : Compare(x, y); }
-int APS5_VABI _FFpcomp_nid_postfix(float x, float y) { return std::isnan(x) || std::isnan(y) ? 0 : Compare(x, y); }
-int APS5_VABI _LFpcomp_nid_postfix(long double x, long double y) { APS5_X87_LONG_DOUBLE_EXPORT return ExtendedNan(Bits(x)) || ExtendedNan(Bits(y)) ? 0 : Compare(x, y); }
+int APS5_VABI _Fpcomp_nid_postfix(double x, double y) { return X87Math::isnan(x) || X87Math::isnan(y) ? 0 : Compare(x, y); }
+int APS5_VABI _FFpcomp_nid_postfix(float x, float y) { return X87Math::isnan(x) || X87Math::isnan(y) ? 0 : Compare(x, y); }
+int APS5_VABI _LFpcomp_nid_postfix(X87LongDouble x, X87LongDouble y) { return ExtendedNan(Bits(x)) || ExtendedNan(Bits(y)) ? 0 : Compare(x, y); }
 
 double APS5_VABI _Poly_nid_postfix(double x, const double* table, int degree) { return FusedPolynomial(x, table, degree); }
 float APS5_VABI _FPoly_nid_postfix(float x, const float* table, int degree) { return FusedPolynomial(x, table, degree); }
 
-long double APS5_VABI _LPoly_nid_postfix(long double x, const long double* table, int degree) { APS5_X87_LONG_DOUBLE_EXPORT
-    return EvaluateGuestPolynomial(table, degree, "_LPoly: unreadable coefficient table", [x](long double result, long double coefficient) {
+X87LongDouble APS5_VABI _LPoly_nid_postfix(X87LongDouble x, const X87LongDouble* table, int degree) {
+    return EvaluateGuestPolynomial(table, degree, "_LPoly: unreadable coefficient table", [x](X87LongDouble result, X87LongDouble coefficient) {
         result *= x;
         result += coefficient;
         return result;
@@ -1464,8 +1463,8 @@ double APS5_VABI _ZNSt8__sce_v25_PolyEdPKdi_nid_postfix(double x, const double* 
 float APS5_VABI _ZNSt8__sce_v28_XLgammaEf_nid_postfix(float x) { return LanczosLogGamma<float, float>(x, logf_nid_postfix, 1.0f, 2.5066282746310007f); }
 double APS5_VABI _ZNSt8__sce_v28_XLgammaEd_nid_postfix(double x) { return LanczosLogGamma<double, double>(x, log_nid_postfix, 1.000000000190015, 2.5066282746310007); }
 
-long double APS5_VABI _ZNSt8__sce_v28_XLgammaEe_nid_postfix(long double x) { APS5_X87_LONG_DOUBLE_EXPORT
-    return LanczosLogGamma<long double, double>(x, logl_nid_postfix, 1.000000000190015, 2.5066282746310007);
+X87LongDouble APS5_VABI _ZNSt8__sce_v28_XLgammaEe_nid_postfix(X87LongDouble x) {
+    return LanczosLogGamma<X87LongDouble, double>(x, logl_nid_postfix, 1.000000000190015, 2.5066282746310007);
 }
 
 }

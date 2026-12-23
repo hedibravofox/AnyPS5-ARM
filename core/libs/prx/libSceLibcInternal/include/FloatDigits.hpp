@@ -2,6 +2,7 @@
 
 #include "SceTypes.hpp"
 #include <cstdint>
+#include "prx/libc/include/X87Math.hpp"
 
 extern "C" {
 
@@ -11,6 +12,6 @@ int APS5_VABI _WStoflt_nid_postfix(const char16_t* start, const char16_t* text, 
 int APS5_VABI _WStoxflt_nid_postfix(const char16_t* start, const char16_t* text, char16_t** end, std::int64_t* words, int maxWords);
 double APS5_VABI _WStodx_nid_postfix(const char16_t* text, char16_t** end, std::int64_t pten, int* error);
 float APS5_VABI _WStofx_nid_postfix(const char16_t* text, char16_t** end, std::int64_t pten, int* error);
-long double APS5_VABI _WStoldx_nid_postfix(const char16_t* text, char16_t** end, std::int64_t pten, int* error);
+X87LongDouble APS5_VABI _WStoldx_nid_postfix(const char16_t* text, char16_t** end, std::int64_t pten, int* error);
 
 }

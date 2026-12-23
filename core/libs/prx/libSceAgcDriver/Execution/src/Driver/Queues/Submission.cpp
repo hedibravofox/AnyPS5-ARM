@@ -931,6 +931,7 @@ void Driver::executeRewindTail(const Submission& stalled) {
 }
 
 void Driver::SubmitFlip(const FlipInfo& info) {
+    awaitJournalBeforeFirstFlip();
     const auto argument = static_cast<std::uint64_t>(info.argument);
     std::array<std::uint32_t, FlipPacketWords> words{FlipPacketHeader, info.handle, static_cast<std::uint32_t>(info.index), info.mode, static_cast<std::uint32_t>(argument), static_cast<std::uint32_t>(argument >> 32u)};
     const Packet packet{words.data(), static_cast<std::uint32_t>(words.size()), 0, {}};

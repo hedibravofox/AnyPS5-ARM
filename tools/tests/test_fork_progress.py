@@ -1,11 +1,32 @@
+import contextlib
 import importlib.util
+import io
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("fork_progress", Path(__file__).resolve().parents[1] / "fork_progress.py")
 fork_progress = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fork_progress)
+
+DRAW = "core/libs/prx/libSceAgcDriver/Graphics/src/Draw.cpp"
+OTHER = "core/libs/prx/libSceAgcDriver/Graphics/src/Other.cpp"
+METAL = "core/libs/prx/libSceAgcDriver/Execution/src/MetalDraw.mm"
+FLOW = "core/shader/recompiler/SpirvBackend/src/SpirvFlowEmitter.cpp"
+MSL = "core/shader/recompiler/MslBackend/src/MslEmitter.cpp"
+DEVICE = "core/libs/prx/libSceAgcDriver/Execution/src/VulkanDevice.cpp"
+RECOMPILER = "core/shader/recompiler/Recompiler.cpp"
+WORKFLOW = ".github/workflows/anytogether-ci.yml"
+KNOWN = ".github/anytogether-ci/ctest-known-failures.txt"
+DEFAULT = 'static const bool mslModules = [] {\n const char* backend = std::getenv("APS5_SHADER_BACKEND");\n return backend != nullptr && std::string_view(backend) == "msl";\n}();\n'
+GATE = "if (request.target.mslModules && request.shader.stage == ShaderStage::Compute) {\n}\n"
+
+
+def call(name):
+    return 'context.Function<PFN_vk' + name + '>("vk' + name + '")(commands);\n'
 
 
 def tree(files):
@@ -18,7 +39,170 @@ def tree(files):
     return directory, root
 
 
-class ForkProgressTests(unittest.TestCase):
+def change(label, files):
+    return {"label": label, "files": {Path(name): texts for name, texts in files.items()}}
+
+
+def graphics(files, changes=None, start=10):
+    directory, root = tree(files)
+    with directory, mock.patch.dict(fork_progress.GRAPHICS_START, calls=start):
+        return fork_progress.graphics(root, changes)
+
+
+def platform(files, changes=None):
+    directory, root = tree(files)
+    with directory, mock.patch.dict(fork_progress.PLATFORM_START, linux=6, x86_64=4):
+        return fork_progress.platform(root, changes)
+
+
+def shaders(files, changes=None):
+    directory, root = tree(files)
+    with directory:
+        return fork_progress.shaders(root, changes)
+
+
+class Repository:
+    def __init__(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.run("init", "-q", "-b", "main")
+        self.run("config", "user.email", "t@example.invalid")
+        self.run("config", "user.name", "t")
+
+    def run(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files):
+        for name, text in files.items():
+            path = self.root / name
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.run("add", "-A")
+        self.run("commit", "-q", "--allow-empty", "-m", "c")
+        return self.run("rev-parse", "HEAD")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.directory.cleanup()
+
+
+class GraphicsTests(unittest.TestCase):
+    def test_each_call_site_counts_once_and_messages_and_tables_do_not(self):
+        text = "\n".join([
+            'check(context.Function<PFN_vkCreateFence>("vkCreateFence")(device), "vkCreateFence");',
+            'context.Resolved(&DeviceFunctions::cmdDraw, "vkCmdDraw")(commands);',
+            'context.tracked(&DeviceFunctions::cmdSetScissor, "vkCmdSetScissor")(commands);',
+            'function(cmdDispatch, "vkCmdDispatch")(commands);',
+            'reinterpret_cast<PFN_vkDestroyDevice>(deviceProc(device, "vkDestroyDevice"))(device);',
+            'NativeFunction<PFN_vkCreateImage>(context,\n    "vkCreateImage")(device);',
+            'vkQueueSubmit(queue);',
+            'return "vkBindBufferMemory";',
+            'std::array names{"vkCmdDraw", "vkCmdDispatch"};',
+            'use("vkCmdDraw", &CmdDraw);',
+            'Wrapper<Slot::CmdDraw, PFN_vkCmdDraw>("vkCmdDraw", &checkpointed);',
+            '// vkCmdCopyBuffer(a, b)',
+        ])
+        self.assertEqual(fork_progress.vulkan_calls(Path(DRAW), text), 7)
+
+    def test_the_share_is_what_is_gone_since_the_start(self):
+        area = graphics({DRAW: call("CmdDraw") * 6 + "Metal::Dispatch(commands);\n"})
+        self.assertEqual((area["converted"], area["total"], area["problem"]), (4, 10, None))
+        self.assertIn("1 direct Metal calls", area["note"])
+
+    def test_it_reaches_the_end_only_without_vulkan_calls(self):
+        self.assertEqual(graphics({DRAW: call("CmdDraw")})["converted"], 9)
+        done = graphics({DRAW: "Metal::Dispatch(commands);\n"})
+        self.assertEqual((done["converted"], done["total"]), (10, 10))
+
+    def test_adding_metal_code_does_not_raise_the_share(self):
+        before = graphics({DRAW: call("CmdDraw") * 6})
+        after = graphics({DRAW: call("CmdDraw") * 6 + "Metal::Dispatch(c);\n" * 50, METAL: "id<MTLDevice> device;\n" * 500})
+        self.assertEqual((before["converted"], before["total"]), (after["converted"], after["total"]))
+
+    def test_moving_calls_into_a_metal_file_does_not_raise_the_share(self):
+        self.assertEqual(graphics({DRAW: "", METAL: call("CmdDraw") * 6})["converted"], graphics({DRAW: call("CmdDraw") * 6})["converted"])
+
+    def test_more_calls_than_at_the_start_are_no_progress(self):
+        area = graphics({DRAW: call("CmdDraw") * 12})
+        self.assertEqual((area["converted"], area["total"]), (0, 12))
+
+    def test_tests_are_not_counted_and_missing_sources_are_not_a_finished_goal(self):
+        self.assertEqual(graphics({DRAW: "", "core/libs/prx/libSceAgcDriver/tests/T.cpp": call("CmdDraw")})["converted"], 10)
+        self.assertIsNotNone(graphics({})["problem"])
+
+    def test_open_work_counts_once_per_file_and_never_more_than_main_has(self):
+        three = call("A") * 3
+        area = graphics({DRAW: three, OTHER: call("A")}, [
+            change(1, {DRAW: (three + call("A"), "")}),
+            change(2, {DRAW: (three, call("A")), OTHER: (call("A"), "")}),
+        ])
+        self.assertEqual((area["waiting"], area["waiting_from"]), (4, "#1 #2"))
+        self.assertEqual({row["name"]: row["state"] for row in area["rows"]}, {DRAW: "waiting", OTHER: "waiting"})
+
+    def test_open_work_that_only_moves_calls_is_not_waiting(self):
+        for target in (OTHER, METAL):
+            area = graphics({DRAW: call("A") * 3}, [change(1, {DRAW: (call("A") * 3, ""), target: ("", call("A") * 3)})])
+            self.assertEqual(area["waiting"], 0)
+            self.assertEqual(area["rows"][0]["state"], "original")
+
+    def test_open_work_on_part_of_a_file_is_in_progress(self):
+        area = graphics({DRAW: call("A") * 2}, [change(9, {DRAW: (call("A") * 2, call("A"))})])
+        row = area["rows"][0]
+        self.assertEqual((row["state"], row["prs"], area["waiting"]), ("progress", [9], 1))
+
+
+class ShaderTests(unittest.TestCase):
+    SPIRV = ("switch (op) {\ncase IrOpcode::Add: return Invoke(EmitAdd, ctx);\ncase IrOpcode::Swap:\ncase IrOpcode::Min: return InvokeSharedAtomic(EmitSwap, ctx);\n"
+             "case IrOpcode::GetExec: return Invoke(EmitGetExec, ctx);\ncase IrOpcode::Unreachable: return Invoke(EmitUnreachable, ctx);\n}\nvoid EmitAdd(int a) {\n    Write(a);\n}\nvoid EmitSwap(int a) { Write(a); }\nvoid EmitGetExec(int a) {\n    EmitUnreachable(a);\n}\nvoid EmitUnreachable(int a) {\n    ctx.Fail(a, \"no\");\n}\n")
+
+    def test_only_operations_spirv_writes_are_counted(self):
+        area = shaders({FLOW: self.SPIRV, MSL: 'case IrOpcode::Add: return Define("+");\ncase IrOpcode::GetExec: return Define("e");\n'})
+        self.assertEqual((area["converted"], area["total"]), (1, 3))
+
+    def test_adding_msl_code_without_an_operation_does_not_raise_the_share(self):
+        text = 'case IrOpcode::Add: return Define("+");\n'
+        more = text + "int helper();\n" * 900 + "case IrOpcode::Swap:\ncase IrOpcode::Min: return true;\ncase IrOpcode::Min: throw MslNotYet();\n"
+        self.assertEqual(shaders({FLOW: self.SPIRV, MSL: more})["converted"], shaders({FLOW: self.SPIRV, MSL: text})["converted"])
+
+    def test_open_work_shows_the_operations_it_adds_once(self):
+        added = 'case IrOpcode::Min: return Define("min");\n'
+        area = shaders({FLOW: self.SPIRV, MSL: ""}, [change(4, {MSL: ("", added)}), change(5, {MSL: ("", added)})])
+        self.assertEqual((area["converted"], area["waiting"], area["waiting_from"]), (0, 1, "#4 #5"))
+
+    def test_a_missing_spirv_list_is_unavailable(self):
+        self.assertIsNotNone(shaders({MSL: 'case IrOpcode::Add: return Define("+");\n'})["problem"])
+
+    def test_the_default_route_is_read_from_the_code(self):
+        directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE})
+        with directory:
+            area = fork_progress.shader_default(root)
+        self.assertEqual((area["converted"], area["total"], area["problem"]), (0, 3, None))
+        self.assertEqual([("APS5_SHADER_BACKEND" in row["detail"]) for row in area["rows"]], [True, False, False])
+
+    def test_each_stage_with_an_msl_route_is_named(self):
+        directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE + GATE.replace("Compute", "Vertex") + GATE.replace("Compute", "Fragment")})
+        with directory:
+            area = fork_progress.shader_default(root)
+        self.assertEqual((area["converted"], [("APS5_SHADER_BACKEND" in row["detail"]) for row in area["rows"]]), (0, [True, True, True]))
+
+    def test_a_changed_default_is_unavailable_instead_of_a_guess(self):
+        for files in ({DEVICE: DEFAULT.replace("backend != nullptr &&", "backend == nullptr ||"), RECOMPILER: GATE}, {DEVICE: DEFAULT}, {}):
+            directory, root = tree(files)
+            with directory:
+                area = fork_progress.shader_default(root)
+            self.assertIsNotNone(area["problem"])
+            self.assertIsNone(area["total"])
+
+
+class PlatformTests(unittest.TestCase):
+    SOURCE = "core/libs/prx/libc/src/a.cpp"
+    LINUX = "#ifdef __linux__\nx\ny\n#endif\n"
+
     def test_conditioned_lines_follow_branches_and_negation(self):
         text = "\n".join([
             "#if defined(__linux__)", "a", "b", "#else", "c", "#endif",
@@ -26,253 +210,275 @@ class ForkProgressTests(unittest.TestCase):
             "#ifdef __aarch64__", "#if 1", "g", "#endif", "#elif defined(__x86_64__)", "h", "#endif",
             "#ifdef _WIN32", "i", "#endif", "j",
         ])
-        counts = fork_progress.conditioned_lines(text)
-        self.assertEqual(counts, {"linux": 2, "x86_64": 3, "windows": 1, "arm64": 1})
+        self.assertEqual(fork_progress.conditioned_lines(text), {"linux": 2, "x86_64": 3, "windows": 1, "arm64": 1})
 
-    def test_native_reads_the_arm64_target_list_and_open_pull_requests(self):
-        directory, root = tree({
-            ".github/workflows/anytogether-ci.yml": "env:\n  ARM64_TARGETS: relinker libc\n  ARM64_TESTS: 'libc_.*'\n",
-            "core/libs/prx/libc/CMakeLists.txt": "",
-            "core/libs/prx/libkernel/CMakeLists.txt": "",
-            "core/libs/prx/libSceAudio/CMakeLists.txt": "",
-            "core/libs/prx/notalibrary/readme.txt": "",
-        })
-        with directory:
-            area = fork_progress.native(root, {"libkernel": [7, 7], "libc": [8]})
-        states = {row["name"]: (row["state"], row["prs"]) for row in area["rows"]}
-        self.assertEqual(states, {"libc": ("direct", []), "libkernel": ("progress", [7]), "libSceAudio": ("original", [])})
-        self.assertEqual((area["converted"], area["total"]), (1, 3))
-        self.assertIn("libc_.*", area["note"])
+    def test_the_share_is_what_is_gone_and_arm64_code_does_not_raise_it(self):
+        plain = platform({self.SOURCE: self.LINUX})
+        more = platform({self.SOURCE: self.LINUX + "#ifdef __aarch64__\n" + "z\n" * 500 + "#endif\n"})
+        self.assertEqual((plain["converted"], plain["total"]), (8, 10))
+        self.assertEqual((more["converted"], more["total"]), (8, 10))
+        self.assertIn("500 lines are for arm64 only", more["note"])
 
-    def test_graphics_counts_vulkan_and_direct_metal_calls_outside_the_layer(self):
-        directory, root = tree({
-            "CMakeLists.txt": "find_library(MOLTENVK MoltenVK)\n",
-            "core/libs/prx/libSceAgcDriver/Execution/src/Draw.cpp": "f<PFN_vkCmdDraw>(); f<PFN_vkCmdDispatch>();\n",
-            "core/libs/prx/libSceAgcDriver/Execution/src/Direct.mm": "id<MTLDevice> d; MTLCreateSystemDefaultDevice();\n",
-            "core/libs/prx/libSceAgcDriver/Execution/src/MetalVulkanCommands.mm": "PFN_vkCmdDraw MTLBuffer\nx\n",
-            "core/libs/prx/libSceAgcDriver/tests/Draw.cpp": "PFN_vkCmdDraw\n",
-        })
-        with directory:
-            area = fork_progress.graphics(root, None)
-        self.assertEqual((area["converted"], area["total"]), (2, 4))
-        states = {row["name"]: row["state"] for row in area["rows"]}
-        self.assertEqual(states["MoltenVK in the build"], "original")
-        self.assertEqual(states["core/libs/prx/libSceAgcDriver/Execution/src/MetalVulkanCommands.mm"], "original")
-        self.assertEqual(states["core/libs/prx/libSceAgcDriver/Execution/src/Direct.mm"], "direct")
-        self.assertNotIn("core/libs/prx/libSceAgcDriver/tests/Draw.cpp", states)
+    def test_moving_lines_is_neither_progress_nor_waiting(self):
+        other = "core/libs/prx/libkernel/src/b.cpp"
+        self.assertEqual(platform({self.SOURCE: "", other: self.LINUX})["converted"], 8)
+        area = platform({self.SOURCE: self.LINUX}, [change(1, {self.SOURCE: (self.LINUX, ""), other: ("", self.LINUX)})])
+        self.assertEqual(area["waiting"], 0)
 
-    def test_moltenvk_absent_is_removed(self):
-        directory, root = tree({"CMakeLists.txt": "project(x)\n"})
-        with directory:
-            area = fork_progress.graphics(root, None)
-        self.assertEqual(area["rows"][0]["state"], "removed")
-
-    def test_shaders_share_is_the_direct_backend_lines(self):
-        directory, root = tree({
-            "core/shader/recompiler/SpirvBackend/a.cpp": "1\n2\n3\n",
-            "core/shader/recompiler/MslBackend/b.cpp": "1\n",
-        })
-        with directory:
-            area = fork_progress.shaders(root, None)
-        self.assertEqual((area["converted"], area["total"]), (1, 4))
-
-    def test_render_has_a_legend_with_symbols_and_no_progress_claim_without_pull_requests(self):
-        directory, root = tree({"CMakeLists.txt": ""})
-        with directory:
-            html = fork_progress.render(fork_progress.measure(root, None), False)
-        for label, symbol in fork_progress.STATES.values():
-            self.assertIn(symbol + " " + label, html)
-        self.assertIn("In progress is not shown", html)
-        self.assertIn("Done, waiting to merge is not shown", html)
+    def test_open_work_that_removes_lines_is_waiting(self):
+        area = platform({self.SOURCE: self.LINUX}, [change(4, {self.SOURCE: (self.LINUX, "")})])
+        self.assertEqual((area["waiting"], area["waiting_from"]), (2, "#4"))
+        self.assertEqual({row["name"]: row["state"] for row in area["rows"]}["core/libs/prx/libc"], "waiting")
 
 
-    def test_tools_lists_non_library_arm64_targets_and_the_test_count(self):
-        directory, root = tree({
-            ".github/workflows/anytogether-ci.yml": "env:\n  ARM64_TARGETS: relinker libc write_watch_tests\n  ARM64_TESTS: '^(write_watch_.*)$'\n",
-            "core/libs/prx/libc/CMakeLists.txt": "",
-        })
-        with directory:
-            area = fork_progress.tools(root, {"passed": 12, "total": 12, "commit": "abc", "url": "u"})
-            without = fork_progress.tools(root, None)
-        self.assertEqual([row["name"] for row in area["rows"]], ["relinker", "write_watch_tests", "^(write_watch_.*)$"])
-        self.assertTrue(all(row["state"] == "direct" for row in area["rows"]))
-        self.assertIn("12 of 12 tests passed", area["rows"][-1]["detail"])
+class NativeTests(unittest.TestCase):
+    COUNTS = "Registered tests: ordinary 9 (known failures 3, could hang 0, window 1), GPU 7 (known failures 1, could hang 2, window 1)"
+    LOG = "\n".join([
+        "2026-12-23T03:00:00.1Z \x1b[36;1mctest --test-dir build -N | python3 tools/fork_progress.py --count-tests\x1b[0m",
+        "2026-12-23T03:00:00.1Z " + COUNTS,
+        "2026-12-23T03:00:00.1Z 80% tests passed, 1 tests failed out of 5",
+        "2026-12-23T03:00:00.1Z The following tests did not run:",
+        "2026-12-23T03:00:00.1Z \t  3 - guest_c (Skipped)",
+        "2026-12-23T03:00:00.1Z The following tests FAILED:",
+        "2026-12-23T03:00:00.1Z \t  4 - guest_d (Failed)",
+        "2026-12-23T03:00:00.1Z 100% tests passed out of 3",
+        "2026-12-23T03:00:00.1Z \t  8 - agc_two (Skipped)",
+    ])
+    NAMES = ["guest_a", "guest_b_1", "guest_b_2", "guest_c", "guest_d", "guest_e", "guest_f", "guest_g", "guest_window", "agc_one", "agc_two", "agc_three", "agc_known", "agc_hang_1", "agc_hang_2", "agc_window"]
+    LIST = "# comment\nall guest_a fails\narm64 guest_b_.* fails\nmetal agc_known fails\nmetal agc_hang_.* Can hang an Apple GPU.\nvm guest_e slow\n"
+
+    def run_of(self, log=None, **changed):
+        runs = {"schedule": [{"databaseId": 1, "headSha": "a" * 40, "url": "u", "createdAt": "2026-12-22T03:41:00Z"}],
+                "workflow_dispatch": [{"databaseId": 2, "headSha": "b" * 40, "url": "u", "createdAt": "2026-12-22T20:00:00Z"}]}
+
+        def gh(*args):
+            if args[:2] == ("run", "list"):
+                return json.dumps(runs[args[args.index("--event") + 1]])
+            if args[:2] == ("run", "view"):
+                return json.dumps({"jobs": [{"name": fork_progress.ARM64_JOB, "conclusion": changed.get("conclusion", "success"), "databaseId": 9}]})
+            if "--allow-escape-sequences" in args and changed.get("old_gh"):
+                raise subprocess.CalledProcessError(1, "gh")
+            return self.LOG if log is None else log
+        with mock.patch.object(fork_progress, "gh", gh):
+            return fork_progress.full_test_run("o/r")
+
+    def areas(self, log=None):
+        run, problem = self.run_of(log)
+        return [fork_progress.native_tests(run, problem, kind) for kind in ("ordinary", "gpu")]
+
+    def listing(self):
+        return "Test project /build\n" + "".join("  Test " + "#{}: ".format(index).rjust(8) + name + "\n" for index, name in enumerate(self.NAMES)) + "\nTotal Tests: " + str(len(self.NAMES)) + "\n"
+
+    def test_the_job_counts_every_registered_test_once(self):
+        directory, root = tree({WORKFLOW: "env:\n  GPU_TESTS: '^(agc_)'\n  WINDOW_TESTS: '^(guest_window$|agc_window)'\n", KNOWN: self.LIST})
+        output = io.StringIO()
+        with directory, mock.patch("sys.stdin", io.StringIO(self.listing())), contextlib.redirect_stdout(output):
+            self.assertEqual(fork_progress.main(["--count-tests", "--root", str(root)]), 0)
+        self.assertEqual(output.getvalue(), self.COUNTS + "\n")
+
+    def test_the_newest_full_run_gives_both_summaries(self):
+        for old_gh in (False, True):
+            run, problem = self.run_of(old_gh=old_gh)
+            self.assertIsNone(problem)
+            self.assertEqual(run["commit"], "b" * 40)
+            self.assertEqual(run["ordinary"], {"ran": 5, "failed": 1, "skipped": 1})
+            self.assertEqual(run["gpu"], {"ran": 3, "failed": 0, "skipped": 1})
+
+    def test_every_registered_test_is_passed_failed_left_out_or_skipped(self):
+        ordinary, gpu = self.areas()
+        self.assertEqual((ordinary["converted"], ordinary["total"], ordinary["problem"]), (3, 9, None))
+        self.assertEqual((gpu["converted"], gpu["total"], gpu["problem"]), (2, 7, None))
+        for area in (ordinary, gpu):
+            self.assertEqual(sum(int(row["detail"].split()[0]) for row in area["rows"]), area["total"])
+
+    def test_window_tests_that_ran_are_a_figure_of_their_own_and_count_once(self):
+        def measured(log):
+            run, problem = self.run_of(log)
+            return [fork_progress.native_tests(run, problem, kind) for kind in ("ordinary", "gpu", "window")]
+        areas = measured(self.LOG + "\n2026-12-23T03:00:00.1Z 50% tests passed, 1 tests failed out of 2\n")
+        self.assertEqual([(area["converted"], area["total"], area["problem"]) for area in areas], [(3, 8, None), (2, 6, None), (1, 2, None)])
+        self.assertEqual(sum(area["total"] for area in areas), len(self.NAMES))
+        window = measured(self.LOG)[2]
+        self.assertIsNone(window["total"])
+        self.assertIn("did not run these tests", window["problem"])
+
+    def test_without_the_count_of_tests_there_is_no_share(self):
+        area = self.areas(self.LOG.replace("Registered tests:", "Other:"))[0]
         self.assertIsNone(area["total"])
-        self.assertEqual(len(without["rows"]), 2)
+        self.assertIn("3 tests pass", area["problem"])
+        self.assertIn("did not print how many tests", area["problem"])
 
-    def test_ctest_summary_adds_every_summary_line(self):
-        log = "x 90% tests passed, 1 tests failed out of 10\ny 100% tests passed, 0 tests failed out of 22\n"
-        self.assertEqual(fork_progress.ctest_summary(log), {"passed": 31, "total": 32})
-        self.assertEqual(fork_progress.ctest_summary("100% tests passed out of 411\n"), {"passed": 411, "total": 411})
-        self.assertIsNone(fork_progress.ctest_summary("no summary"))
+    def test_counts_that_do_not_add_up_give_no_share(self):
+        ordinary, gpu = self.areas(self.LOG.replace("ordinary 9", "ordinary 10"))
+        self.assertIsNone(ordinary["total"])
+        self.assertIn("do not add up", ordinary["problem"])
+        self.assertIsNone(gpu["problem"])
 
-    def test_port_labels_read_the_labels_of_open_pull_requests_only(self):
-        heads = [{"label": 129, "sha": "a", "labels": ["arm64-port:libc", "other"]},
-                 {"label": "native-arm64", "sha": "b", "labels": ["arm64-port:libkernel"]}]
-        self.assertEqual(fork_progress.port_labels(heads), {"libc": [129]})
-        self.assertIsNone(fork_progress.port_labels(None))
+    def test_a_run_without_both_summaries_is_unavailable(self):
+        for log in ("", "100% tests passed out of 3\n"):
+            run, problem = self.run_of(log)
+            self.assertIsNone(run)
+            self.assertIn("no daily or manual run", problem)
+        self.assertIsNone(self.run_of(conclusion="cancelled")[0])
 
-    def test_native_marks_libraries_open_work_adds_to_the_arm64_build_as_waiting(self):
-        directory, root = tree({
-            ".github/workflows/anytogether-ci.yml": "env:\n  ARM64_TARGETS: libc\n",
-            "core/libs/prx/libc/CMakeLists.txt": "",
-            "core/libs/prx/libkernel/CMakeLists.txt": "",
-            "core/libs/prx/libSceFiber/CMakeLists.txt": "",
-            "core/libs/prx/libSceAudio/CMakeLists.txt": "",
-        })
-        changes = [{"label": 148, "targets": {"libkernel", "libc"}, "files": {}},
-                   {"label": "native-arm64", "targets": {"libkernel"}, "files": {}}]
+    def test_unreadable_runs_say_so(self):
+        with mock.patch.object(fork_progress, "gh", side_effect=subprocess.CalledProcessError(1, "gh")):
+            self.assertIn("could not be read", fork_progress.full_test_run("o/r")[1])
+            self.assertIn("could not be read", fork_progress.translator_run(Path("."), "o/r")[1])
+            self.assertIsNone(fork_progress.open_heads("o/r"))
+            self.assertIsNone(fork_progress.latest_steps("o/r"))
+
+    def test_libraries_are_built_only_when_the_job_exists(self):
+        library = {"core/libs/prx/libc/CMakeLists.txt": "", "core/libs/prx/readme/readme.txt": ""}
+        directory, root = tree({**library, WORKFLOW: "    name: " + fork_progress.ARM64_JOB + "\n"})
         with directory:
-            area = fork_progress.native(root, {"libSceFiber": [164], "libkernel": [148]}, changes)
-        states = {row["name"]: (row["state"], row["prs"]) for row in area["rows"]}
-        self.assertEqual(states["libc"], ("direct", []))
-        self.assertEqual(states["libkernel"], ("waiting", [148, "native-arm64"]))
-        self.assertEqual(states["libSceFiber"], ("progress", [164]))
-        self.assertEqual(states["libSceAudio"], ("original", []))
-        self.assertEqual((area["converted"], area["total"], area["waiting"]), (1, 4, 1))
-        self.assertEqual(area["waiting_from"], "#148 native-arm64")
-
-    def test_graphics_waiting_counts_calls_open_work_removes_once_and_never_beyond_main(self):
-        draw = "core/libs/prx/libSceAgcDriver/Execution/src/Draw.cpp"
-        other = "core/libs/prx/libSceAgcDriver/Execution/src/Other.cpp"
-        directory, root = tree({
-            draw: "PFN_vkCmdDraw PFN_vkCmdDispatch PFN_vkCmdCopy\n",
-            other: "PFN_vkCmdDraw\n",
-        })
-        three = "PFN_vkA PFN_vkB PFN_vkC PFN_vkD\n"
-        changes = [
-            {"label": 1, "targets": set(), "files": {Path(draw): (three, "PFN_vkA\n")}},
-            {"label": 2, "targets": set(), "files": {Path(draw): (three, "PFN_vkA PFN_vkB\n"), Path(other): ("PFN_vkA\n", "")}},
-            {"label": 3, "targets": set(), "files": {Path("core/libs/prx/libSceAgcDriver/Execution/src/MetalVulkanCommands.mm"): ("PFN_vkA\n", "")}},
-        ]
+            area = fork_progress.native(root)
+        self.assertEqual((area["converted"], area["total"], area["problem"]), (1, 1, None))
+        directory, root = tree(library)
         with directory:
-            area = fork_progress.graphics(root, None, changes)
-        self.assertEqual((area["converted"], area["total"]), (0, 4))
-        self.assertEqual(area["waiting"], 4)
-        self.assertEqual(area["waiting_from"], "#1 #2")
-        rows = {row["name"]: row for row in area["rows"]}
-        self.assertEqual(rows[draw]["state"], "waiting")
-        self.assertEqual(rows[other]["state"], "waiting")
+            self.assertIsNotNone(fork_progress.native(root)["problem"])
 
-    def test_partial_waiting_leaves_the_row_original(self):
-        draw = "core/libs/prx/libSceAgcDriver/Execution/src/Draw.cpp"
-        directory, root = tree({draw: "PFN_vkCmdDraw PFN_vkCmdDispatch\n"})
-        changes = [{"label": 9, "targets": set(), "files": {Path(draw): ("PFN_vkA PFN_vkB\n", "PFN_vkA\n")}}]
-        with directory:
-            area = fork_progress.graphics(root, None, changes)
-        row = {r["name"]: r for r in area["rows"]}[draw]
-        self.assertEqual((row["state"], row["prs"], area["waiting"]), ("original", [9], 1))
-        self.assertIn("open work removes 1 Vulkan calls", row["detail"])
 
-    def test_shaders_and_platform_count_removed_original_lines_as_waiting(self):
-        directory, root = tree({
-            "core/shader/recompiler/SpirvBackend/a.cpp": "1\n2\n3\n",
-            "core/shader/recompiler/MslBackend/b.cpp": "1\n",
-            "core/libs/prx/libc/src/a.cpp": "#ifdef __linux__\nx\ny\n#endif\n",
-        })
-        changes = [{"label": 4, "targets": set(), "files": {
-            Path("core/shader/recompiler/SpirvBackend/a.cpp"): ("1\n2\n3\n", "1\n"),
-            Path("core/shader/recompiler/MslBackend/b.cpp"): ("1\n2\n", ""),
-            Path("core/libs/prx/libc/src/a.cpp"): ("#ifdef __linux__\nx\ny\n#endif\n", ""),
-        }}]
-        with directory:
-            shader_area = fork_progress.shaders(root, None, changes)
-            platform_area = fork_progress.platform(root, None, changes)
-        self.assertEqual((shader_area["converted"], shader_area["total"], shader_area["waiting"]), (1, 4, 2))
-        self.assertEqual((platform_area["waiting"], platform_area["waiting_from"]), (2, "#4"))
-        self.assertEqual({r["name"]: r["state"] for r in platform_area["rows"]}["core/libs/prx/libc"], "waiting")
+class TranslatorTests(unittest.TestCase):
+    def run_of(self, log, runs=None, changed=False):
+        seen = []
 
-    def test_lowest_keeps_only_the_bottom_of_a_stack(self):
-        directory, root = tree({})
-        with directory:
-            def run(*args):
-                return fork_progress.subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
-            run("init", "-q", "-b", "main")
-            run("config", "user.email", "t@example.invalid")
-            run("config", "user.name", "t")
-            shas = []
-            for name in ("a", "b", "c"):
-                (root / name).write_text(name)
-                run("add", "-A")
-                run("commit", "-q", "-m", name)
-                shas.append(run("rev-parse", "HEAD"))
-            run("checkout", "-q", "-b", "side", shas[0])
-            (root / "d").write_text("d")
-            run("add", "-A")
-            run("commit", "-q", "-m", "d")
-            side = run("rev-parse", "HEAD")
-            changes = [{"label": 2, "sha": shas[1]}, {"label": 3, "sha": shas[2]}, {"label": 4, "sha": side}, {"label": 5}]
-            self.assertEqual([c["label"] for c in fork_progress.lowest(root, changes)], [2, 4, 5])
+        def gh(*args):
+            seen.append(args[-1])
+            if "/runs?" in args[-1]:
+                return json.dumps({"workflow_runs": runs or [{"id": 1, "event": "push", "conclusion": "cancelled", "head_sha": "a" * 40}, {"id": 2, "event": "push", "conclusion": "success", "head_sha": "b" * 40}]})
+            if args[-1].endswith("/jobs"):
+                return json.dumps({"jobs": [{"name": fork_progress.FEX_JOB, "conclusion": "success", "id": 3}]})
+            return log
+        with mock.patch.object(fork_progress, "gh", gh), mock.patch.object(fork_progress, "translator_changed", return_value=changed):
+            return fork_progress.translator_run(Path("."), "o/r"), seen
 
-    def test_render_keeps_mains_figure_and_draws_waiting_as_its_own_shade(self):
-        area = {"title": "Graphics", "what": "w", "note": "n", "command": "c", "unit": "call sites",
-                "converted": 25, "total": 100, "waiting": 90, "waiting_from": "#7", "rows": []}
-        html = fork_progress.render([area], True, None, True)
-        self.assertIn("<strong>Graphics</strong> 25.0% <span class=\"muted\">(25 of 100 call sites direct engine on main)</span>", html)
+    def test_the_count_comes_from_mains_last_finished_run(self):
+        (run, problem), seen = self.run_of("2026-12-23T01:12:16.4Z FEX asm: 12/20\n2026-12-23T01:12:16.4Z FEX asm: 1345/1390\n2026-12-23T01:12:16.4Z Native fixtures: 48/49\n")
+        self.assertIn("branch=main", seen[0])
+        self.assertEqual((run["fex"], run["fixtures"], run["commit"], problem), ((1345, 1390), (48, 49), "b" * 11, None))
+        fex, fixtures = fork_progress.translator(run, problem)
+        self.assertEqual((fex["converted"], fex["total"], fixtures["converted"], fixtures["total"]), (1345, 1390, 48, 49))
+
+    def test_missing_results_are_unavailable(self):
+        (run, problem), _ = self.run_of("nothing")
+        self.assertIsNone(run)
+        for area in fork_progress.translator(run, problem):
+            self.assertIsNone(area["total"])
+            self.assertTrue(area["problem"])
+        fixtures = fork_progress.translator({"fex": (1, 2), "fixtures": None, "commit": "c"}, None)[1]
+        self.assertIn("does not run these programs yet", fixtures["problem"])
+
+    def test_a_run_of_an_older_translator_is_unavailable(self):
+        (run, problem), _ = self.run_of("FEX asm: 1243/1390\n", changed=True)
+        self.assertIsNone(run)
+        self.assertIn("has changed since", problem)
+        with Repository() as repository:
+            first = repository.commit({"tools/translator/a.cpp": "a"})
+            repository.commit({"other": "b"})
+            self.assertFalse(fork_progress.translator_changed(repository.root, first))
+            repository.commit({"tools/translator/a.cpp": "b"})
+            self.assertTrue(fork_progress.translator_changed(repository.root, first))
+            self.assertTrue(fork_progress.translator_changed(repository.root, "0" * 40))
+
+    def test_no_run_of_a_pull_request_counts(self):
+        (run, _), _ = self.run_of("FEX asm: 1/1\n", [{"id": 1, "event": "pull_request", "conclusion": "success", "head_sha": "a" * 40}])
+        self.assertIsNone(run)
+
+
+class OpenWorkTests(unittest.TestCase):
+    def test_heads_are_open_pull_requests_only(self):
+        with mock.patch.object(fork_progress, "gh", return_value='[{"number": 7, "headRefOid": "a"}]') as gh:
+            self.assertEqual(fork_progress.open_heads("o/r"), [{"label": 7, "sha": "a"}])
+        self.assertEqual(gh.call_count, 1)
+
+    def test_each_head_is_read_against_where_it_left_main(self):
+        with Repository() as repository:
+            repository.commit({DRAW: call("A") * 2, OTHER: call("A")})
+            repository.run("checkout", "-q", "-b", "work")
+            head = repository.commit({DRAW: call("A"), OTHER: None, METAL: "x\n", "core/libs/prx/libc/tests/T.cpp": "x\n"})
+            repository.run("checkout", "-q", "main")
+            repository.commit({"README": "main moved on\n"})
+            changes, unread = fork_progress.pending_changes(repository.root, [{"label": 5, "sha": head}, {"label": 6, "sha": "0" * 40}], remote="none")
+        self.assertEqual(unread, [6])
+        self.assertEqual([(c["label"], c["sha"]) for c in changes], [(5, head)])
+        self.assertEqual(changes[0]["files"], {Path(DRAW): (call("A") * 2, call("A")), Path(OTHER): (call("A"), ""), Path(METAL): ("", "x\n")})
+        self.assertEqual(fork_progress.pending_changes(Path("."), None), (None, []))
+
+    def test_a_page_built_from_an_older_main_gives_no_credit_for_mains_own_work(self):
+        with Repository() as origin, tempfile.TemporaryDirectory() as clone:
+            origin.commit({DRAW: call("A") * 2})
+            subprocess.run(["git", "clone", "-q", str(origin.root), clone], check=True, capture_output=True)
+            origin.commit({DRAW: call("A")})
+            origin.run("checkout", "-q", "-b", "work")
+            head = origin.commit({OTHER: "x\n"})
+            origin.run("checkout", "-q", "main")
+            origin.run("config", "uploadpack.allowAnySHA1InWant", "true")
+            changes, unread = fork_progress.pending_changes(Path(clone), [{"label": 5, "sha": head}])
+        self.assertEqual(unread, [])
+        self.assertEqual(changes[0]["files"], {Path(OTHER): ("", "x\n")})
+
+    def test_a_file_that_cannot_be_read_is_not_taken_as_removed(self):
+        real = fork_progress.git
+        with Repository() as repository:
+            repository.commit({DRAW: call("A")})
+            repository.run("checkout", "-q", "-b", "work")
+            head = repository.commit({DRAW: call("A") * 2})
+            repository.run("checkout", "-q", "main")
+            with mock.patch.object(fork_progress, "git", lambda root, *args: None if args[0] == "show" and args[1].startswith(head) else real(root, *args)):
+                self.assertEqual(fork_progress.pending_changes(repository.root, [{"label": 5, "sha": head}], remote="none"), ([], [5]))
+
+    def test_only_the_top_of_a_stack_is_measured(self):
+        with Repository() as repository:
+            shas = [repository.commit({name: name}) for name in ("a", "b", "c")]
+            repository.run("checkout", "-q", "-b", "side", shas[0])
+            shas.append(repository.commit({"d": "d"}))
+            changes = [{"label": label, "sha": sha} for label, sha in zip((2, 3, 4), shas[1:])] + [{"label": 5}]
+            self.assertEqual([c["label"] for c in fork_progress.highest(repository.root, changes)], [3, 4, 5])
+
+
+class PageTests(unittest.TestCase):
+    AREA = {"title": "Graphics", "means": "m", "note": "n", "command": "c", "unit": "calls removed", "problem": None,
+            "converted": 25, "total": 100, "waiting": 90, "waiting_from": "#7", "uses_open_work": True, "rows": []}
+
+    def test_mains_share_and_open_work_are_drawn_apart(self):
+        html = fork_progress.render([self.AREA], [], [])
+        self.assertIn('<strong>Graphics</strong> 25.0% <span class="muted">(25 of 100 calls removed on main)</span>', html)
         self.assertIn(fork_progress.state_cell("waiting") + " +75.0%", html)
         self.assertIn('class="b-direct" style="width:25.00%"', html)
         self.assertIn('class="b-waiting" style="width:75.00%"', html)
-        self.assertIn('class="b-original" style="width:0.00%"', html)
-        self.assertIn("never counted as direct engine", html)
-        without = fork_progress.render([dict(area, waiting=0)], True, None, False)
-        self.assertNotIn('class="b-waiting"', without)
-        self.assertIn("Done, waiting to merge is not shown", without)
+        self.assertNotIn('class="b-original"', html)
 
-    def test_pending_changes_read_each_head_against_its_merge_base(self):
-        directory, root = tree({})
-        with directory:
-            def run(*args):
-                return fork_progress.subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
-            run("init", "-q", "-b", "main")
-            run("config", "user.email", "t@example.invalid")
-            run("config", "user.name", "t")
-            draw = root / "core/libs/prx/libSceAgcDriver/src/Draw.cpp"
-            draw.parent.mkdir(parents=True)
-            draw.write_text("PFN_vkA PFN_vkB\n")
-            workflow = root / ".github/workflows/anytogether-ci.yml"
-            workflow.parent.mkdir(parents=True)
-            workflow.write_text("env:\n  ARM64_TARGETS: libc\n")
-            run("add", "-A")
-            run("commit", "-q", "-m", "base")
-            run("checkout", "-q", "-b", "work")
-            draw.write_text("PFN_vkA\n")
-            workflow.write_text("env:\n  ARM64_TARGETS: libc libkernel\n")
-            (root / "core/libs/prx/libc/tests").mkdir(parents=True)
-            (root / "core/libs/prx/libc/tests/T.cpp").write_text("x\n")
-            run("commit", "-q", "-am", "work")
-            run("add", "-A")
-            run("commit", "-q", "-m", "test")
-            head = run("rev-parse", "HEAD")
-            run("checkout", "-q", "main")
-            (root / "README").write_text("main moved on\n")
-            run("add", "-A")
-            run("commit", "-q", "-m", "main")
-            changes = fork_progress.pending_changes(root, [{"label": 5, "sha": head, "labels": []}], remote="none")
-        self.assertEqual(len(changes), 1)
-        self.assertEqual(changes[0]["sha"], head)
-        self.assertEqual(changes[0]["targets"], {"libkernel"})
-        self.assertEqual(changes[0]["files"], {Path("core/libs/prx/libSceAgcDriver/src/Draw.cpp"): ("PFN_vkA PFN_vkB\n", "PFN_vkA\n")})
-        self.assertIsNone(fork_progress.pending_changes(root, None))
+    def test_unreadable_figures_say_so_and_are_never_zero(self):
+        html = fork_progress.render([dict(self.AREA, converted=0, total=None, problem="the runs could not be read")], None, None)
+        self.assertIn("<strong>Graphics</strong> not available: the runs could not be read.", html)
+        self.assertNotIn("0.0%", html)
+        self.assertNotIn('class="bar"', html)
+        self.assertIn("The open pull requests could not be read", html)
+        self.assertIn("What waits to merge is not available", html)
+        self.assertIn("the merged pull requests could not be read", html)
 
-    def test_render_lists_latest_steps_and_a_line_without_a_bar(self):
-        directory, root = tree({".github/workflows/anytogether-ci.yml": "env:\n  ARM64_TARGETS: relinker\n"})
+    def test_pull_requests_that_were_not_read_are_named(self):
+        html = fork_progress.render([self.AREA], [], [{"label": 1}], [8])
+        self.assertIn("1 open pull requests were read", html)
+        self.assertIn("Could not be read, so missing here: #8.", html)
+
+    def test_only_a_finished_goal_reads_100_percent(self):
+        self.assertEqual([fork_progress.percent(value) for value in (0, 0.0004, 0.15586, 0.9999, 1)], ["0.0%", "under 0.1%", "15.6%", "99.9%", "100.0%"])
+
+    def test_every_figure_says_what_it_means_and_there_is_no_total(self):
+        directory, root = tree({DRAW: call("A"), FLOW: ShaderTests.SPIRV})
         with directory:
-            html = fork_progress.render(fork_progress.measure(root, {}), True, [{"number": 5, "title": "feat: a <b>", "mergedAt": "2026-12-20T10:00:00Z"}])
-        self.assertIn("<h2>Latest steps</h2>", html)
+            areas = fork_progress.measure(root)
+        html = fork_progress.render(areas, [{"number": 5, "title": "feat: a <b>", "mergedAt": "2026-12-20T10:00:00Z"}], [])
+        self.assertEqual(len(areas), 10)
+        for area in areas:
+            self.assertTrue(area["means"])
+            self.assertIn(fork_progress.escape(area["means"]), html)
+        self.assertIn("so there is no total", html)
+        self.assertIn("without Rosetta or MoltenVK", html)
         self.assertIn("2026-12-20 &nbsp; #5 feat: a &lt;b&gt;", html)
-        self.assertIn("<strong>Tools and tests on arm64</strong>", html)
-        self.assertLess(html.index("Latest steps"), html.index("Converted share"))
 
-    def test_translator_reads_the_fex_summary_or_says_not_yet_in_ci(self):
-        self.assertEqual(fork_progress.fex_summary("x\nFEX asm: 12/20\nFEX asm: 1243/1390\n"), {"passed": 1243, "run": 1390})
-        self.assertIsNone(fork_progress.fex_summary("nothing"))
-        ran = fork_progress.translator({"passed": 1243, "run": 1390, "commit": "abc"})
-        self.assertEqual((ran["converted"], ran["total"], ran["rows"][0]["state"]), (1243, 1390, "direct"))
-        waiting = fork_progress.translator(None)
-        self.assertIsNone(waiting["total"])
-        self.assertEqual(waiting["rows"][0]["detail"], "not yet in CI")
-        html = fork_progress.render([waiting], True)
-        self.assertIn("<strong>Translator: FEX tests</strong> " + fork_progress.state_cell("original"), html)
 
 if __name__ == "__main__":
     unittest.main()

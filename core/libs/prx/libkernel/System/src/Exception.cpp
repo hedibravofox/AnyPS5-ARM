@@ -199,6 +199,34 @@ constexpr std::size_t FxsaveRegisterBytes = 416;
 void FromHost(const mcontext_t&, GuestMcontext&) { NotImplemented_nid_no_patch("the guest's register context of an exception on arm64"); }
 
 void ToHost(const GuestMcontext&, mcontext_t&) { NotImplemented_nid_no_patch("the guest's register context of an exception on arm64"); }
+
+struct GuestContext {
+    std::uint64_t gpr[16];
+    std::uint64_t rip;
+    std::uint64_t rflags;
+    alignas(16) std::uint8_t fxsave[512];
+};
+
+static_assert(offsetof(GuestContext, rip) == 128 && offsetof(GuestContext, fxsave) == 144 && sizeof(GuestContext) == 656);
+
+constexpr std::array<std::uint64_t GuestMcontext::*, 16> GuestRegisters {
+    &GuestMcontext::rax, &GuestMcontext::rcx, &GuestMcontext::rdx, &GuestMcontext::rbx, &GuestMcontext::rsp, &GuestMcontext::rbp, &GuestMcontext::rsi, &GuestMcontext::rdi,
+    &GuestMcontext::r8, &GuestMcontext::r9, &GuestMcontext::r10, &GuestMcontext::r11, &GuestMcontext::r12, &GuestMcontext::r13, &GuestMcontext::r14, &GuestMcontext::r15,
+};
+constexpr std::uint64_t UserCodeSelector = 0x43;
+
+struct InterruptRuntime {
+    void (*interrupt)(void*, void (*)(GuestContext*)) = nullptr;
+    bool (*claimFault)(int, void*) = nullptr;
+};
+
+const InterruptRuntime& Runtime() {
+    static const InterruptRuntime runtime {
+        reinterpret_cast<void (*)(void*, void (*)(GuestContext*))>(dlsym(RTLD_DEFAULT, "aps5_guest_interrupt")),
+        reinterpret_cast<bool (*)(int, void*)>(dlsym(RTLD_DEFAULT, "aps5_guest_claim_fault")),
+    };
+    return runtime;
+}
 #elif defined(__APPLE__)
 // macOS's mcontext_t points at the thread state; __fs starts with two reserved words and then
 // holds the FXSAVE image from __fpu_fcw on.
@@ -310,8 +338,7 @@ void ToHost(const GuestMcontext& m, mcontext_t& host) {
 }
 #endif
 
-void Deliver(int signum, siginfo_t*, void* context) {
-    if (TimedWait::DeferDelivery(signum)) return;
+GuestExceptionHandler RaisedHandler() {
     const auto handler = Handler(RaisedSignal);
     if (handler == nullptr) {
         static constexpr char message[] = "sceKernelRaiseException: the handler was removed before the signal was delivered\n";
@@ -319,12 +346,49 @@ void Deliver(int signum, siginfo_t*, void* context) {
         (void)written;
         std::abort();
     }
+    return handler;
+}
+
+#if defined(__APPLE__) && defined(__aarch64__)
+void DeliverToGuest(GuestContext* guest) {
+    sigset_t raised;
+    sigset_t previous;
+    sigemptyset(&raised);
+    sigaddset(&raised, HostSignal);
+    pthread_sigmask(SIG_BLOCK, &raised, &previous);
+    GuestUcontext ucontext{};
+    auto& m = ucontext.mcontext;
+    for (std::size_t i = 0; i < GuestRegisters.size(); ++i) m.*GuestRegisters[i] = guest->gpr[i];
+    m.rip = guest->rip;
+    m.rflags = guest->rflags;
+    m.cs = UserCodeSelector;
+    m.len = sizeof(GuestMcontext);
+    static_assert(sizeof(guest->fxsave) <= sizeof(m.fpstate));
+    std::memcpy(m.fpstate, guest->fxsave, sizeof(guest->fxsave));
+    CallHandler(RaisedHandler(), RaisedSignal, ucontext);
+    for (std::size_t i = 0; i < GuestRegisters.size(); ++i) guest->gpr[i] = m.*GuestRegisters[i];
+    guest->rip = m.rip;
+    guest->rflags = m.rflags;
+    std::memcpy(guest->fxsave, m.fpstate, FxsaveRegisterBytes);
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+}
+
+void Deliver(int signum, siginfo_t*, void* context) {
+    if (TimedWait::DeferDelivery(signum)) return;
+    if (Runtime().interrupt == nullptr) NotImplemented_nid_no_patch("the guest's register context of an exception on arm64");
+    Runtime().interrupt(context, DeliverToGuest);
+}
+#else
+void Deliver(int signum, siginfo_t*, void* context) {
+    if (TimedWait::DeferDelivery(signum)) return;
+    const auto handler = RaisedHandler();
     auto& host = static_cast<ucontext_t*>(context)->uc_mcontext;
     GuestUcontext ucontext{};
     FromHost(host, ucontext.mcontext);
     CallHandler(handler, RaisedSignal, ucontext);
     ToHost(ucontext.mcontext, host);
 }
+#endif
 
 #if defined(__linux__) || defined(__APPLE__)
 constexpr std::array<int, 4> FaultSignals{SIGSEGV, SIGBUS, SIGILL, SIGFPE};
@@ -541,6 +605,9 @@ void DeliverFault(int hostSignal, siginfo_t* info, void* context) {
     if (hostSignal == SIGILL && info->si_code > 0 && cache_flush::EmulateContext(host)) return;
 #endif
     Fault fault{};
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (Runtime().claimFault != nullptr && Runtime().claimFault(hostSignal, context)) return;
+#endif
 #ifdef __APPLE__
     const bool deliverable = info->si_code > 0 && Classify(hostSignal, *info, host, fault);
     const auto handler = deliverable ? Handler(fault.signum) : nullptr;
@@ -578,6 +645,9 @@ void InstallFaultDelivery() {
     static const bool installed = [] {
 #ifdef __APPLE__
         mainImage = _dyld_get_image_header(0);
+#if defined(__aarch64__)
+        Runtime();
+#endif
         // The write watch installs its handler when it is first used; started first, it stays behind
         // this one, which offers it SIGSEGV and SIGBUS before a guest handler.
         GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
@@ -608,6 +678,9 @@ void RebindFaultDelivery(int hostSignal, void (*superseded)(int)) {
 
 void InstallDelivery() {
     static const bool installed = [] {
+#if defined(__APPLE__) && defined(__aarch64__)
+        Runtime();
+#endif
         struct sigaction action{};
         action.sa_sigaction = Deliver;
         action.sa_flags = SA_SIGINFO | SA_RESTART;

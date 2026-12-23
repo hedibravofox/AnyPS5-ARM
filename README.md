@@ -16,11 +16,11 @@ Today (main):
 flowchart TB
     subgraph tcode["Game code"]
         direction LR
-        a1["PS5 game<br/>(x86-64)"] --> a2["Relinked Mac<br/>program (x86-64)"] --> a3["Rosetta 2"] --> a4["Apple CPU"]
+        a1["PS5 game<br/>(x86-64)"] --> a2["Translated once to arm64<br/>at conversion"] --> a3["Apple CPU"]
     end
     subgraph tcmd["Graphics commands"]
         direction LR
-        c1["PS5 graphics<br/>commands"] --> c2["AnyPS5 driver<br/>(Vulkan)"] --> c3["MoltenVK"] --> c4["Metal"] --> c5["Apple GPU"]
+        c1["PS5 graphics<br/>commands"] --> c2["AnyPS5 driver<br/>(Vulkan)"] --> c3["In-tree Vulkan<br/>subset on Metal"] --> c4["Metal"] --> c5["Apple GPU"]
     end
     subgraph tsh["Shaders"]
         direction LR
@@ -35,7 +35,7 @@ Goal of this fork:
 flowchart TB
     subgraph gcode["Game code"]
         direction LR
-        g1["PS5 game<br/>(x86-64)"] --> g2["Translated once to arm64<br/>at conversion (in development)"] --> g3["Apple CPU"]
+        g1["PS5 game<br/>(x86-64)"] --> g2["Translated once to arm64<br/>at conversion"] --> g3["Apple CPU"]
     end
     subgraph gcmd["Graphics commands"]
         direction LR
@@ -50,7 +50,7 @@ flowchart TB
 
 ## How it works: PS5, engine, macOS
 
-**Game code.** The [relinker](core/relinker) reads the game's decrypted ELF executable and its bundled modules and writes a Mach-O program for macOS ([usage](docs/user/USAGE.md)). The game's code stays x86-64, so on main it runs under Rosetta 2. Translating it once, when the game is converted, into native arm64 code is in development: the translator is on this fork's [`native-arm64`](https://github.com/hedibravofox/AnyPS5-ARM-native/tree/native-arm64) branch ([design](https://github.com/hedibravofox/AnyPS5-ARM-native/blob/native-arm64/docs/dev/NATIVE_ARM64.md)), and the engine's arm64 build is coming to main through pull requests. None of it is on main yet.
+**Game code.** The [translator](tools/translator) reads the game's decrypted executable and its bundled modules and translates their x86-64 code once, when the game is converted, into native arm64 code that is linked into one Mac program ([design](docs/dev/NATIVE_ARM64.md), [usage](docs/user/NATIVE.md)). Rosetta 2 is not used. The translator and the engine's arm64 build are on main; more of the work that games need is on the [`native-arm64`](https://github.com/hedibravofox/AnyPS5-ARM-native/tree/native-arm64) branch and in open pull requests.
 
 **System libraries.** The PS5's system modules are reimplemented as ordinary shared libraries under [core/libs/prx](core/libs/prx), which the relinked program links against. A function that is not implemented yet stops the game with an error naming it; it never pretends to succeed. Known gaps are listed per library in [docs/dev/debt](docs/dev/debt) ([how they are kept](docs/dev/TechnicalDebt.md)).
 
@@ -61,49 +61,60 @@ flowchart TB
 ## State today
 
 What main builds and runs:
-- The engine is x86-64 and runs under Rosetta 2. The full build refuses any other architecture on macOS.
+- The engine builds for native arm64 only ([how](docs/dev/BUILD.md)); the build refuses x86-64. The [relinker](core/relinker), which writes x86-64 programs, still builds on its own.
 - Graphics go through the in-tree Metal driver; MoltenVK is no longer used.
-- The build targets macOS 14 or later; the Metal driver needs macOS 15.
-- On every pull request that changes the engine, automatic checks build it and run its tests on GitHub's Mac runners under Rosetta. The graphics tests run there too, on the runner's Metal device. Nothing is built or tested on Linux any more.
+- The build targets macOS 15 or later. On an older macOS the launcher and every game refuse to open and say that macOS 15 is needed.
+- On every pull request that changes the engine, automatic checks build it for arm64 and run the tests the change reaches, natively, on the maintainer's Mac (self-hosted runners); the graphics tests run there too, on its Apple GPU. Every test runs once a day, and the tests that open windows run only then, on GitHub's hosted Mac runners. Tests known to fail are [listed](.github/anytogether-ci/ctest-known-failures.txt) and left out. Pull requests from other forks run on GitHub's hosted Mac runners. Nothing is built or tested on Linux any more.
 
-In development, not on main:
-- Native arm64 translation of the game's code (`native-arm64` branch and open pull requests).
-- The Metal driver as the default, and the direct Metal driver and shader path described above.
+In development:
+- Native arm64 translation of whole games: the [translator](tools/translator) and the packaging steps below are on main, but the games tried so far also need changes from open pull requests.
+- The direct Metal driver and shader path described above.
 
-Tested titles on this fork: GTA V (PPSA04263) runs its opening on the Metal driver with the game's code translated to native arm64, in local testing on an Apple silicon Mac with branches that are not yet on main. It is not playable from a build of main today. The game pages in [docs/games](docs/games) and the list in [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md) come from AnyTogether's builds and have not been repeated on this fork.
+### Tested games
+
+Run with the game's code translated to native arm64 and graphics on the Metal driver; shaders still go through SPIR-V. This is a local test with branches that are not all on main yet, so a build of main does not reproduce them today.
+
+| Game | Title ID | Mac |
+|---|---|---|
+| Hollow Knight: Voidheart Edition | PPSA34971 | MacBook Pro (M5 Pro) |
+
+The full list, and how to add a result: [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md).
 
 ## Build from source on macOS
 
 This fork has no releases of its own: the install scripts and downloads of AnyTogether's project fetch their builds, not this fork's.
 
 Requirements:
-- A Mac with Apple silicon, macOS 14 or later (macOS 15 or later for the Metal driver)
-- Rosetta 2: `softwareupdate --install-rosetta --agree-to-license`
+- A Mac with Apple silicon, macOS 15 or later
 - Xcode command-line tools: `xcode-select --install`
-- CMake 3.24 or later and Ninja: `brew install cmake ninja`
-- A decrypted dump of a game you own, with a plain ELF executable (a signed SELF does not work)
+- CMake 3.24 or later, Ninja and LLVM, which the translator uses: `brew install cmake ninja llvm`
+- A decrypted dump of a game you own
 
-Build the relinker and the system libraries (on macOS the build is x86-64 by default):
+Build the system libraries and the translator, both for arm64:
 
 ```sh
 git clone --recursive https://github.com/hedibravofox/AnyPS5-ARM-native.git
-cd AnyPS5-ARM
-cmake -S . -B build-mac -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build-mac
-cmake --build build-mac --target libs
+cd AnyPS5-ARM-native
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-arm64
+cmake --build build-arm64 --target libs
+cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"
+cmake --build build-translator
 ```
 
-This gives the relinker at `build-mac/core/relinker/relinker` and the libraries in `build-mac/core/libs/libs/`. More options, tests and tools: [docs/dev/BUILD.md](docs/dev/BUILD.md).
+This gives the libraries in `build-arm64/core/libs/libs/` and the translator in `build-translator/`. More options, tests and tools: [docs/dev/BUILD.md](docs/dev/BUILD.md).
 
-Convert a game and package it as an app:
+Translate a game and package it as an app:
 
 ```sh
-build-mac/core/relinker/relinker --macos --to-rosetta MyGame/eboot.bin out/eboot
-python3 tools/package_macos_app.py --relinked out --game MyGame \
-    --libs build-mac/core/libs/libs "My Game.app"
+python3 tools/package_native_title.py prepare --dump MyGame --work work
+python3 tools/package_native_title.py translate --work work --translator build-translator
+python3 tools/package_native_title.py link --work work --libs build-arm64/core/libs/libs --translator build-translator
+python3 tools/package_native_title.py bundle --work work --libs build-arm64/core/libs/libs --dump MyGame "My Game.app"
+python3 tools/package_native_title.py check "My Game.app"
 ```
 
-`--to-rosetta` rewrites the instructions Rosetta lacks. The steps, the dump's layout, the controls and the logs are in the [guide](docs/user/GUIDE.md#building-from-source); [docs/dev/MACOS_PORT.md](docs/dev/MACOS_PORT.md) lists what the macOS port changes.
+The dump is only read, and the app links to it unless `bundle` is given `--copy-game`. Translating a large game takes a long time; `translate` continues where it stopped. Each step is explained in [native mode](docs/user/NATIVE.md), and the controls and logs are in the [guide](docs/user/GUIDE.md).
 
 ## Contributing
 
@@ -114,7 +125,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md), the [conventions](docs/dev/CONVENTIONS.
 - **[AnyPS5](https://github.com/boykopovar/AnyPS5) by boykopovar** is where the core comes from: the relinker, the reimplemented system libraries and the shader recompiler. Every engine feature here starts from that work.
 - **[mugurc's community macOS port](https://github.com/mugurc/AnyPS5/tree/macos-port)** of AnyPS5 added the Mach-O output that the macOS port builds on.
 - **[AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM)** is the macOS port this fork comes from. It also holds the launcher (AnyPS5.app), the phone app and AnyTogether's online play, whose sources are still in this tree but are not part of this fork's work; see that project for them and for its own credits.
-- **[MoltenVK](https://github.com/KhronosGroup/MoltenVK)** (Khronos, Apache-2.0) runs the driver's Vulkan on Metal by default; **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)** (Apache-2.0) turns the shaders into Metal's shading language for the Metal driver; **[SDL](https://github.com/libsdl-org/SDL)** (zlib) reads the controllers.
+- **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)** (Apache-2.0) turns the shaders into Metal's shading language for the Metal driver; **[SDL](https://github.com/libsdl-org/SDL)** (zlib) reads the controllers.
 - **[AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)** (Copyright (c) 2021 Advanced Micro Devices, Inc., MIT) is the FSR 1 upscaler: its `ffx_a.h` and `ffx_fsr1.h` are in [3rdparty/FidelityFX-FSR](3rdparty/FidelityFX-FSR) unchanged, with AMD's licence.
 - The other third-party code is in [3rdparty](3rdparty), one submodule each, with its own licence.
 

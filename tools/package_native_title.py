@@ -2,7 +2,7 @@
 
     python3 tools/package_native_title.py prepare --dump <dump> --work <dir>
     python3 tools/package_native_title.py translate --work <dir> --translator <dir> [--jobs 4] [--shards 24]
-    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir> [--build <dir>]
+    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir> [--build <dir>] [--jobs 4]
     python3 tools/package_native_title.py bundle --work <dir> --libs <arm64 prx dir> --dump <dump> [--copy-game] <Title.app>
     python3 tools/package_native_title.py check <Title.app>
     python3 tools/package_native_title.py stage-translator --translator <build dir> <output dir>
@@ -555,7 +555,7 @@ def link(arguments):
     records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
     (out / "modules.c").write_text(link_native.module_table(records))
     print(f"{len(records)} guest modules beside the program: {' '.join(name[len('aps5_record_'):] for name in records) or 'none'}")
-    run(sys.executable, TOOLS / "translator" / "host_abi.py", out / "host_abi.c", "--build", build, "--report", out / "host_abi.txt")
+    run(sys.executable, TOOLS / "translator" / "host_abi.py", out / "host_abi.c", "--build", build, "--report", out / "host_abi.txt", "--jobs", arguments.jobs)
     start, size = GUEST_WINDOW
     (out / "window.s").write_text(f"\t.zerofill __APS5WIN,__window,_aps5_guest_window,{size:#x},14\n")
     parts = [compile_source(out / "stubs.c"), compile_source(out / "thunks.s"), compile_source(out / "resolver.c", "-O2"), compile_source(out / "modules.c"), compile_source(out / "host_abi.c", "-O1"), compile_source(out / "window.s")]
@@ -744,6 +744,7 @@ def main():
     step.add_argument("--libs", required=True, type=Path)
     step.add_argument("--translator", required=True, type=Path)
     step.add_argument("--build", type=Path, help="the engine build that made --libs, when --libs is not inside it")
+    step.add_argument("--jobs", type=int, default=4, help="engine sources compiled at once to learn how to call them")
     step.add_argument("--incomplete", action="store_true", help="link although translations are missing; the result does not run")
     step.set_defaults(action=link)
     step = steps.add_parser("bundle")

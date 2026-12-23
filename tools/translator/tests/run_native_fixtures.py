@@ -110,7 +110,7 @@ def package(build, libraries, directory, table):
         if not any((work / "objects").glob("*-shard1.o")):
             return "no module was translated in parts"
         try:
-            package_native_title.link(argparse.Namespace(work=work, libs=directory / "libs", translator=build, build=libraries.resolve().parents[2], incomplete=False))
+            package_native_title.link(argparse.Namespace(work=work, libs=directory / "libs", translator=build, build=libraries.resolve().parents[2], jobs=2, incomplete=False))
         except (package_native_title.Failure, subprocess.CalledProcessError) as error:
             return f"link failed: {error}"
     shutil.copy2(work / "link" / "eboot", directory / "eboot")

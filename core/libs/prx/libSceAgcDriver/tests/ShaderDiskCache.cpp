@@ -522,19 +522,18 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
     require(WriteFileAtomically(path, packBytes({{key, EncodeEntry(key, variant)}})), "cannot write the ownership test pack");
     CompiledVariant first, second;
     PackLoadTimings timings;
-    const std::uint32_t* words = nullptr;
     {
         CachePack pack(path);
         require(pack.Valid(), "the ownership test pack is invalid");
         require(pack.Load(key, first, timings) == LoadStatus::Loaded, "cannot load the first packed variant");
         require(pack.Load(key, second, timings) == LoadStatus::Loaded, "cannot load the second packed variant");
-        words = first.artifact.spirv.Words().data();
-        require(!first.artifact.spirv.empty() && words == second.artifact.spirv.Words().data(), "packed SPIR-V was copied instead of sharing its mapping");
+        require(!first.artifact.spirv.empty() && first.artifact.spirv.Mapped() && first.artifact.spirv.StoredBytes().data() == second.artifact.spirv.StoredBytes().data(), "packed SPIR-V was copied instead of sharing its mapping");
+        require(!first.artifact.msl.empty() && first.artifact.msl.Mapped() && first.artifact.msl.StoredBytes().data() == second.artifact.msl.StoredBytes().data(), "packed MSL was copied instead of sharing its mapping");
     }
     requireSameVariant(variant, first, "packed variant outlives its pack");
     auto edited = first.artifact.spirv;
     edited[0] ^= 1u;
-    require(edited.Words().data() != words && edited.Words()[0] != first.artifact.spirv.Words()[0], "editing packed SPIR-V modified the shared mapping");
+    require(edited.Words().data() != first.artifact.spirv.Words().data() && edited.Words()[0] != first.artifact.spirv.Words()[0], "editing packed SPIR-V modified the shared mapping");
     first = {};
     requireSameVariant(variant, second, "last packed variant retains its mapping");
     std::vector<std::byte> published;
@@ -556,7 +555,9 @@ void verifyPrebuiltPackOwnership(const std::filesystem::path& directory) {
         CachePack pack(path);
         require(pack.Valid(), "an unaligned packed entry was rejected");
         require(pack.Load(key, first, timings) == LoadStatus::Loaded && pack.Load(key, second, timings) == LoadStatus::Loaded, "an unaligned packed entry did not load");
-        require(first.artifact.spirv.Words().data() != second.artifact.spirv.Words().data(), "an unaligned packed module did not use aligned owned storage");
+        const auto stored = first.artifact.spirv.StoredBytes().data();
+        require(first.artifact.spirv.Mapped() && stored == second.artifact.spirv.StoredBytes().data(), "an unaligned packed module was copied instead of sharing its mapping");
+        require(reinterpret_cast<std::uintptr_t>(first.artifact.spirv.Words().data()) % alignof(std::uint32_t) == 0u, "an unaligned packed module did not unpack into aligned storage");
     }
     requireSameVariant(variant, first, "unaligned packed variant outlives its pack");
     requireSameVariant(variant, second, "second unaligned packed variant outlives its pack");

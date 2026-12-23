@@ -22,7 +22,7 @@ def compiled(source, flags=()):
 
 
 def compiled_guest(directory, source, flags):
-    guesttools.compile(str(HERE / source), str(directory / "main.o"), extra=["-x", "c", *flags])
+    guesttools.compile(str(HERE / source), str(directory / "main.o"), extra=[*(["-x", "c"] if source.endswith(".c") else ["-std=c++20"]), *flags])
     names = guesttools.symbols(str(directory / "main.o"), "-u")
     guesttools.nidify(str(directory / "main.o"), str(directory / "main.nid.o"))
     guesttools.stub_library(names, str(directory / "libc.prx"), "libc.prx")
@@ -96,7 +96,8 @@ def abi_library(directory):
 
 
 LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
-EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
+SIGNAL_FIXTURES = ["signal-sets", "underscore-jumps", "signal-context", "signal-handler-mask"]
+EXTRA_LIBRARIES = {**{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
                    "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "fenv": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
@@ -170,6 +171,7 @@ def main():
         cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
         cases.append(("thread-stack", compiled("thread_stack_smoke.c"), 0, ""))
         cases.append(("module-start", module_start, 0, ""))
+        cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
         cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
         cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
         cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))

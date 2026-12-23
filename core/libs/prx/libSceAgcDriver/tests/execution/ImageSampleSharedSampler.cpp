@@ -157,8 +157,12 @@ void CheckNormalizedProducts(AgcDriver::VulkanDevice& device) {
             }
         }
         const auto sample = Run(device, Code, format, true);
+        Require(sample.msl.empty() == !device.Target().mslModules, "the sampled shader was not built in the language the device asks for");
         if (sampledFirst.spirv.empty()) sampledFirst = sample;
-        else Require(sampledFirst.spirv.ContentHash() == sample.spirv.ContentHash() && sampledFirst.Identity() == sample.Identity(), "format transition split a sampled shader with no bounded NaN query");
+        else {
+            Require(sampledFirst.spirv.ContentHash() == sample.spirv.ContentHash() && sampledFirst.ModuleHash() == sample.ModuleHash(), "format transition split a sampled shader with no bounded NaN query");
+            Require(sampledFirst.Identity() == sample.Identity(), "two requests that build the same module got different pipeline identities");
+        }
         std::array<std::uint32_t, 4> sampled{};
         std::copy_n(Output.begin() + 4u, 4u, sampled.begin());
         const auto result = Run(device, ProductCode, format, true);

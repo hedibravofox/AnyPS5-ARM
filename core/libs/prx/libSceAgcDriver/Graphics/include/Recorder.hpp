@@ -1051,7 +1051,6 @@ private:
     VkDescriptorSetLayout boundChangedCopySetLayout = VK_NULL_HANDLE;
     VkPipelineLayout boundChangedCopyLayout = VK_NULL_HANDLE;
     VkPipeline boundChangedCopyPipeline = VK_NULL_HANDLE;
-    PFN_vkCmdPushDescriptorSetKHR cmdPushChangedCopySet = nullptr;
     int sampleCounterState = 0;
     std::unique_ptr<Buffer> sampleCounter;
     VkPipelineLayout sampleLayout = VK_NULL_HANDLE;
@@ -1078,7 +1077,6 @@ private:
     PFN_vkGetSemaphoreCounterValueKHR getSemaphoreCounterValue = nullptr;
     PFN_vkResetFences resetFences = nullptr;
     PFN_vkWaitForFences waitForFences = nullptr;
-    PFN_vkCmdUpdateBuffer cmdUpdateBuffer = nullptr;
     PFN_vkBeginCommandBuffer beginCommandBuffer = nullptr;
     PFN_vkEndCommandBuffer endCommandBuffer = nullptr;
     PFN_vkQueueSubmit queueSubmit = nullptr;
@@ -1087,8 +1085,6 @@ private:
     PFN_vkCmdEndQuery cmdEndQuery = nullptr;
     PFN_vkCmdResetQueryPool cmdResetQueryPool = nullptr;
     PFN_vkCmdCopyQueryPoolResults cmdCopyQueryPoolResults = nullptr;
-    PFN_vkCmdPushConstants cmdPushConstants = nullptr;
-    PFN_vkCmdDispatch cmdDispatch = nullptr;
     template<typename TFunction>
     TFunction function(TFunction resolved, FunctionName name) const {
         return resolved != nullptr ? resolved : context.Function<TFunction>(name);

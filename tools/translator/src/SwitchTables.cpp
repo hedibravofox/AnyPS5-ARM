@@ -8,6 +8,18 @@
 
 namespace Translator {
 
+std::uint16_t WrittenRegisters(const Instruction& instruction) {
+    if (instruction.id == X86_INS_SYSCALL) return 0xffff;
+    auto written = instruction.implicitWrites;
+    if (instruction.id == X86_INS_CMP || instruction.id == X86_INS_TEST) return written;
+    for (unsigned index = 0; index < instruction.x86.op_count; ++index) {
+        const auto& operand = instruction.Op(index);
+        if (operand.type != X86_OP_REG || operand.access == CS_AC_READ) continue;
+        if (const auto reg = RegisterOf(operand.reg); reg.kind == Register::Gpr) written |= static_cast<std::uint16_t>(1u << reg.index);
+    }
+    return written;
+}
+
 namespace {
 
 struct Value {
@@ -29,18 +41,6 @@ bool IsGpr(const cs_x86_op& operand, unsigned bits) {
     if (operand.type != X86_OP_REG) return false;
     const auto reg = RegisterOf(operand.reg);
     return reg.kind == Register::Gpr && reg.bits == bits && reg.shift == 0;
-}
-
-std::uint16_t WrittenRegisters(const Instruction& instruction) {
-    if (instruction.id == X86_INS_SYSCALL) return 0xffff;
-    auto written = instruction.implicitWrites;
-    if (instruction.id == X86_INS_CMP || instruction.id == X86_INS_TEST) return written;
-    for (unsigned index = 0; index < instruction.x86.op_count; ++index) {
-        const auto& operand = instruction.Op(index);
-        if (operand.type != X86_OP_REG || operand.access == CS_AC_READ) continue;
-        if (const auto reg = RegisterOf(operand.reg); reg.kind == Register::Gpr) written |= static_cast<std::uint16_t>(1u << reg.index);
-    }
-    return written;
 }
 
 bool FixesHighHalf(const Instruction& instruction, unsigned reg) {

@@ -1,0 +1,22 @@
+# TechnicalDebt
+
+## add Functional
+
+- The [translator](../../tools/translator/src/LiftX87.cpp) keeps the eight x87 registers as doubles, like FEX's reduced-precision X87_F64 mode: a 53-bit mantissa and the double exponent range. `fld m80` rounds, `fstp m80` widens, every operation rounds to nearest at double precision, and the precision and rounding control fields count only when converting to an integer. `fild m64` above 2^53 loses its low bits. This affects guest code that computes on the x87 stack: `long double` math, `fild`/`fistp` of 64-bit integers and the x87 transcendentals. A `long double` that the guest copies with integer or SSE moves reaches a host export whole; one an export returns is rounded when it is pushed onto st0. Closes when: the registers hold 80-bit values, for example through SoftFloat's extFloat80.
+- The [translator](../../tools/translator/src/LiftX87.cpp) keeps no x87 tag word and no instruction or data pointers: `fnstenv` and `fxsave` report every register empty and the pointers as zero, and `fldenv` and `fxrstor` ignore them. Unmasked x87 and SSE exceptions never trap, so a guest that unmasks one and raises it, or restores a pending one with `fesetenv` or `feupdateenv`, gets no SIGFPE. [fenv_smoke.c](../../tools/translator/tests/fenv_smoke.c) checks only the control and status words, TOP and MXCSR. Closes when: the guest state holds the tags and unmasked exceptions trap.
+- The [translator](../../tools/translator/src/LiftMmx.cpp) keeps MMX values in the x87 registers' slots with a mark. MMX code that reads an x87 value gets its mantissa, rounded to a double's precision. x87 code that reads an MMX value takes its 64 bits as a double, where hardware gives a NaN or an infinity, and an `fxch` or `fst` of such a register drops the mark. Closes when: the registers hold 80-bit values.
+- The [translator](../../tools/translator/src/Lifter.cpp) names a linked guest module after the file name its ELF records from its build (its original file name, or its `DT_SONAME`), and the [runtime](../../tools/translator/runtime/Runtime.cpp) compares that with the names other modules need and the paths the title loads. A module that a title ships under another name is never started. Two threads that start two modules which need each other wait for each other forever. Closes when: modules are matched by the file they were translated from, and a start cycle is detected.
+- The [translator runtime](../../tools/translator/runtime/Runtime.cpp) gives a raised exception to a thread in translated code at its next loop head or host call. An innermost loop with a constant step has no check, so a long one delays the handler until it ends, and a wait loop that counts down is delayed the same way unless it holds a `pause`. An exception handler that leaves by `longjmp` or moves `rip` or `rsp` ends the process. A fault inside translated code has no guest registers to give. Closes when: the guest state can be read at any translated instruction.
+- The [translator](../../tools/translator/src/Lifter.cpp) keeps arithmetic flags inside each function, so a function that `setcontext` or `sigreturn` starts does not see the context's `mc_rflags`, and `getcontext` saves flags that are not the caller's. Closes when: the flags are stored in the guest state at context calls.
+- A title's own unwinder, translated by the [translator](../../tools/translator/src/Lifter.cpp), stops at a host function that called back into guest code, such as `qsort`: it finds no frame information there and treats the exception as uncaught. The engine's unwinder continues past it. Closes when: the guest's unwinder finds frame information for host callbacks.
+- The [translator](../../tools/translator/src/RoutineTables.cpp) finds routine tables with 16-byte entries of {code offset, code size, metadata offset, metadata size}, at least 16 routines, 32-byte alignment and `int3` padding. Other V8 versions use other layouts; their routines are not translated, and calling one ends the program with "call into untranslated guest code". Closes when: the layouts of the V8 versions that titles ship are covered.
+
+## remove 38 of the 107 not translated, MMX registers
+
+## remove 41 of the 107 not translated, MMX registers
+
+## remove 28 of the 107 not translated, MMX registers
+
+## add Translator: FEX instruction tests that fail
+
+- 5 not translated, `xsave`: `Secondary/xsave/xsave.asm`, `Secondary/xsave/xsave_avx.asm`, `Secondary/xsave/xsave_avx_x87.asm`, `Secondary/xsave/xsave_sse.asm`, `Secondary/xsave/xsave_x87.asm`

@@ -1,4 +1,5 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Shaders/ShaderRegistry.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
@@ -525,6 +526,12 @@ void Overdraw(AgcDriver::VulkanDevice& device, Block& block, const ColorTargetLa
 
 }
 
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
+
 int main() {
     try {
         const auto device = OpenVulkanTestDevice();
@@ -595,6 +602,9 @@ int main() {
         const auto thirdTarget = DecodeTarget(thirdPair, Unorm88Info, 0);
         const auto fourthTarget = DecodeTarget(fourthPair, Unorm88Info, 1);
         const auto recovering = RecoveryAtImageCreation::Install(AgcDriver::VulkanDeviceTestAccess::ContextOf(*device));
+#ifdef __APPLE__
+        const MockProcScope routed(recovering.deviceProc);
+#endif
         RunTwoTargets(*device, "two 8_8 UNORM targets in one draw whose MRT1 image creation releases the texture caches as an out-of-memory allocation does, evicting MRT0's resident image", {&thirdPair, &fourthPair}, {&pairLayout, &pairLayout}, {thirdTarget, fourthTarget},
             {{{"with an out-of-range source and alpha", over, {0.75f, -0.5f, 2.0f, 1.5f}, true}, {"with an out-of-range source", over, {1.5f, 0.25f, -1.0f, 0.5f}, true}}}, 505u, {.context = &recovering}, [&] {
                 static_cast<void>(AgcDriver::Graphics::CachedStorageSurface(recovering, AgcDriver::Graphics::SurfaceForTarget(thirdTarget)));

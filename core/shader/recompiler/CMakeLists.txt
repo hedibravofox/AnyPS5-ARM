@@ -279,6 +279,8 @@ function(add_shader_recompiler target runtimeTarget)
             LayoutBarycentricEmulation
             MslBufferFormatBytes
             MslModuleAppends
+            MslModuleExpandsRectLists
+            MslModuleReadsBarycentrics
             MslModuleStoresMemory
             MslSpecializationDefine
             MeshBarycentricLayoutOf
@@ -288,6 +290,8 @@ function(add_shader_recompiler target runtimeTarget)
             NoteNanSpeculationFallback
             NoteShaderRoute
             PackMslModuleWords
+            RuntimeAbi::BindingNumber
+            SharedSpirv
             ReportShaderRoutes
             UnpackMslModuleWords
             RestoreNanSpeculation

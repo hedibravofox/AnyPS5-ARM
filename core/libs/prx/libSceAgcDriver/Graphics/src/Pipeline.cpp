@@ -19,6 +19,8 @@
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
 #include "prx/libc/include/HostThreadLocal.hpp"
 #include "MslBackend/MslEmitter.hpp"
+#include "BdaAbi.hpp"
+#include "RuntimeAbi.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include <algorithm>
 #include <array>
@@ -32,6 +34,9 @@
 #include <deque>
 #include <list>
 #include <mutex>
+#include <memory>
+#include <tuple>
+#include <map>
 #include <sstream>
 #include <spirv/unified1/GLSL.std.450.h>
 #include <spirv/unified1/spirv.hpp>
@@ -342,6 +347,58 @@ bool LastVertexPatches(const State& state, std::span<const CompiledShader> shade
     if (shaders.size() != 2u || shaders[0].stage != ShaderRecompiler::ShaderStage::Vertex || shaders[1].stage != ShaderRecompiler::ShaderStage::Fragment || shaders[0].program == nullptr || shaders[1].program == nullptr) return false;
     if (!ReadsProvokingVertex(*shaders[1].program) || WritesProvokingVertexBuiltIn(*shaders[0].program)) return false;
     return (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && (!state.primitiveRestart || !primitiveListRestart)) || (state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && (!state.primitiveRestart || !indexed));
+}
+
+bool RectListCorners(const State& state, std::span<const CompiledShader> shaders) {
+    return state.rectList && std::none_of(shaders.begin(), shaders.end(), [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::TessellationControl; });
+}
+
+bool ExpandsRectList(const State& state, const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool indexed, bool indirect, const ShaderRecompiler::SpirvTarget& target) {
+    if (!state.rectList || indexed || indirect || !target.mslModules || InstalledDrawVerifier() != nullptr) return false;
+    if (state.stages.tessellation || state.perSampleShading || vertex.msl.empty() || pixel.msl.empty() || pixel.barycentricEmulation.active || ShaderRecompiler::MslModuleReadsBarycentrics(pixel.msl.Words())) return false;
+    if (std::any_of(pixel.fragmentParameters.begin(), pixel.fragmentParameters.end(), [](const ShaderRecompiler::FragmentParameter& input) { return input.perVertex || input.sourceLocation >= 32u; })) return false;
+    return ShaderRecompiler::MslModuleExpandsRectLists(vertex.msl.Words());
+}
+
+namespace {
+std::atomic<std::uint64_t> expandedRectListDraws{0};
+}
+
+std::uint64_t ExpandedRectListDraws() {
+    return expandedRectListDraws.load(std::memory_order_relaxed);
+}
+
+ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::RecompileResult& vertex, const ShaderRecompiler::RecompileResult& pixel, bool lastVertex) {
+    expandedRectListDraws.fetch_add(1, std::memory_order_relaxed);
+    std::uint32_t flat = 0;
+    for (const auto& input : pixel.fragmentParameters) {
+        if (input.flat) flat |= 1u << input.sourceLocation;
+    }
+    const std::uint32_t flatVertex = lastVertex && flat != 0u ? 2u : 0u;
+    using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t>;
+    static std::mutex mutex;
+    static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
+    const auto hash = vertex.msl.ContentHash();
+    const Key key{hash.low, hash.high, flat, flatVertex};
+    ShaderRecompiler::RecompileResult result = vertex;
+    {
+        std::lock_guard lock(mutex);
+        auto found = built.find(key);
+        if (found == built.end()) {
+            auto program = ShaderRecompiler::UnpackMslModuleWords(vertex.msl.Words());
+            Require(program.expandsRectLists, "a vertex program that cannot expand rect lists was chosen to expand one");
+            program.source.insert(0, "#define APS5_MSL_RECT_LIST 1\n#define APS5_MSL_RECT_FLAT " + std::to_string(flat) + "u\n#define APS5_MSL_RECT_FLAT_VERTEX " + std::to_string(flatVertex) + "u\n");
+            program.storesMemory = true;
+            found = built.emplace(key, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
+        }
+        result.msl = found->second;
+    }
+    const auto faultBinding = ShaderRecompiler::RuntimeAbi::BindingNumber(ShaderRecompiler::RuntimeAbi::Stage::Main, ShaderRecompiler::RuntimeAbi::Binding::FaultBuffer);
+    if (std::none_of(result.bindings.begin(), result.bindings.end(), [](const ShaderRecompiler::DescriptorBinding& binding) { return binding.role == ShaderRecompiler::DescriptorRole::FaultBuffer; })) {
+        result.bindings.push_back({ShaderRecompiler::DescriptorKind::StorageBuffer, ShaderRecompiler::DescriptorRole::FaultBuffer, 0, faultBinding, 1, {}});
+    }
+    if (result.bdaAbiVersion == 0) result.bdaAbiVersion = ShaderRecompiler::BdaAbi::Version;
+    return result;
 }
 
 void ValidateProvokingVertex(const Context& context, const State& state, std::span<const CompiledShader> shaders) {
@@ -1036,7 +1093,8 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
     Require(!state.truncatedCoverage || (context.truncatedCoverageSampleCounts & state.samples) != 0, "one-sample color targets beside a multisampled depth target require VK_AMD_mixed_attachment_samples or VK_NV_framebuffer_mixed_samples with truncated coverage reduction");
     Require(state.conservativeRasterization == VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT || context.conservativeRasterization, "conservative rasterization requires VK_EXT_conservative_rasterization with at most 1/256 pixel of overestimation and degenerate triangles rasterized");
     ValidateProvokingVertex(context, state, shaders);
-    if (state.rectList) Require(context.tessellationShader && context.limits.maxTessellationPatchSize >= 4, "rect-list requires tessellation with four output control points");
+    const bool rectCorners = RectListCorners(state, shaders);
+    if (state.rectList && !rectCorners) Require(context.tessellationShader && context.limits.maxTessellationPatchSize >= 4, "rect-list requires tessellation with four output control points");
     const bool barycentricPatches = BarycentricPatches(state, shaders);
     if (barycentricPatches) Require(context.tessellationShader && ((state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && (!state.primitiveRestart || !context.primitiveListRestart)) || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP), "emulated barycentrics through tessellation require a triangle list or strip, with primitive restart in a list only on a device without VK_EXT_primitive_topology_list_restart");
     if (std::any_of(shaders.begin(), shaders.end(), [](const CompiledShader& shader) { return shader.stage == ShaderRecompiler::ShaderStage::Geometry; })) Require(context.geometryShader, "device does not support geometry shaders");
@@ -1070,15 +1128,16 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         const bool quantizeDepth16 = QuantizesDepth16(context, state);
         const bool maskAfterEarlyTests = SampleMaskAfterEarlyTests(context, state, shaders);
         Require(!quantizeDepth16 || !maskAfterEarlyTests, "a sample mask applied in the pixel shader, from a pixel program with early depth or stencil tests that writes memory, is not implemented on a 16-bit depth target with stencil that the device stores in another depth format");
-        const bool mslStages = InstalledDrawVerifier() == nullptr && !state.stages.tessellation && !state.rectList && !barycentricPatches && !state.perSampleShading;
+        const bool mslStages = InstalledDrawVerifier() == nullptr && !state.stages.tessellation && (!state.rectList || rectCorners) && !barycentricPatches && !state.perSampleShading;
         VkShaderStageFlags patchedStages = 0;
         for (std::uint32_t i = 0; i < shaders.size(); ++i) {
             const auto& shader = *shaders[i].program;
             const bool fragment = shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment;
-            const auto patched = (barycentricPatches || state.rectList) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{};
+            const auto patched = (barycentricPatches || (state.rectList && !rectCorners)) && shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex ? DemoteVertexLayerOutput(shader.spirv.Words()) : quantizeDepth16 && fragment ? QuantizeFragmentDepth16(shaders[i]) : maskAfterEarlyTests && fragment && !DeclaresEarlyFragmentTests(shader) ? WithEarlyFragmentTests(shader.spirv.Words()) : std::vector<std::uint32_t>{};
             const bool written = mslStages && patched.empty() && !shader.msl.empty() && (fragment || shaders[i].stage == ShaderRecompiler::ShaderStage::Vertex);
+            Require(!rectCorners || shaders[i].stage != ShaderRecompiler::ShaderStage::Vertex || written, "a rect list drawn as two triangles per rectangle needs its MSL vertex function");
             if (!shader.msl.empty() || !shader.mslRefusal.empty()) {
-                const char* pipelineRefusal = state.stages.tessellation ? "in a tessellated pipeline" : state.rectList ? "in a rect-list pipeline" : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
+                const char* pipelineRefusal = state.stages.tessellation ? "in a tessellated pipeline" : state.rectList && !rectCorners ? "in a rect-list pipeline" : barycentricPatches ? "with emulated barycentrics" : state.perSampleShading ? "with per-sample shading" : !patched.empty() ? "patched for this pipeline" : InstalledDrawVerifier() != nullptr ? "kept for the draw checker" : "stage not written as MSL";
                 ShaderRecompiler::NoteShaderRoute(RouteStage(shaders[i].stage), shader.spirv.ContentHash().low, written ? std::string_view{} : !shader.mslRefusal.empty() ? std::string_view(shader.mslRefusal) : std::string_view(pipelineRefusal));
             }
             const auto words = written ? shader.msl.Words() : patched.empty() ? shader.spirv.Words() : std::span<const std::uint32_t>(patched);
@@ -1214,7 +1273,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         input.pVertexAttributeDescriptions = vertexInput.attributes.data();
         VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         const bool patches = BarycentricPatches(state, shaders);
-        assembly.topology = patches ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : state.topology;
+        assembly.topology = patches ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : RectListCorners(state, shaders) ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST : state.topology;
         const bool listTopology = state.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST || state.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         assembly.primitiveRestartEnable = !patches && state.primitiveRestart && (!listTopology || context.primitiveListRestart) ? VK_TRUE : VK_FALSE;
         // Viewport and scissor are set per draw (Begin), so they do not multiply pipelines; the depth
@@ -1328,7 +1387,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
         pipelineInfo.stageCount = static_cast<std::uint32_t>(stages.size());
         pipelineInfo.pStages = stages.data();
         VkPipelineTessellationStateCreateInfo tessellation{VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO};
-        if (state.rectList || state.stages.tessellation || barycentricPatches) {
+        if ((state.rectList && !rectCorners) || state.stages.tessellation || barycentricPatches) {
             tessellation.patchControlPoints = state.stages.tessellation ? state.stages.tessellation->inputControlPoints : 3u;
             pipelineInfo.pTessellationState = &tessellation;
         }
@@ -1367,7 +1426,7 @@ Pipeline::Pipeline(const Context& context, const State& state, const VertexInput
             prebuilt = true;
             return;
         }
-        const VkPipelineCache pipelineCache = (state.stages.tessellation || barycentricPatches || state.rectList) && !context.tessellationPipelineCache ? VK_NULL_HANDLE : context.pipelineCache;
+        const VkPipelineCache pipelineCache = (state.stages.tessellation || barycentricPatches || (state.rectList && !rectCorners)) && !context.tessellationPipelineCache ? VK_NULL_HANDLE : context.pipelineCache;
         if (PipelineBuildStartLogging()) LogPipelineBuildStart(libraries ? "graphics libraries" : "graphics", shaders);
         if (libraries) pipeline = LinkPipelineFromLibraries(context, pipelineInfo, rendering, layoutInfo, keys, &optimized, false, _modules);
         else {

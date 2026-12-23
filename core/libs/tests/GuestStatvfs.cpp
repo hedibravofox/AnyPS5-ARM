@@ -55,19 +55,9 @@ static void RequireError(const char* path, int error) {
 }
 
 static std::size_t OpenHandles() {
-#if defined(__APPLE__)
     // macOS has no procfs; /dev/fd lists the process's open descriptors.
     return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator("/dev/fd"),
         std::filesystem::directory_iterator{}));
-#else
-#ifdef __APPLE__
-    const std::filesystem::path descriptors = "/dev/fd";
-#else
-    const std::filesystem::path descriptors = "/proc/self/fd";
-#endif
-    return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(descriptors),
-        std::filesystem::directory_iterator{}));
-#endif
 }
 
 int main() {

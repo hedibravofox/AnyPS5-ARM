@@ -16,54 +16,9 @@
 #include "prx/libkernel/KernelErrors.hpp"
 #include "prx/libkernel/Module/EhFrame.hpp"
 #include "prx/libkernel/Module/ModuleArgs.hpp"
-#if defined(__APPLE__)
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
-#elif !defined(__EMSCRIPTEN__)
-#include <string_view>
-#include "prx/libc/include/specifics/linux/HostMapping.hpp"
-#endif
-
-#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-
-namespace {
-struct ImageSearch {
-  std::uint64_t address;
-  bool relinked;
-};
-
-int FindRelinkedImage(dl_phdr_info* image, std::size_t, void* data) {
-  auto& search = *static_cast<ImageSearch*>(data);
-  bool contains = false;
-  for (std::uint16_t index = 0; index < image->dlpi_phnum; ++index) {
-    const auto& header = image->dlpi_phdr[index];
-    const auto start = image->dlpi_addr + header.p_vaddr;
-    if (header.p_type == PT_LOAD && search.address >= start && search.address - start < header.p_memsz) contains = true;
-  }
-  if (!contains) return 0;
-  const std::string_view name = image->dlpi_name != nullptr ? image->dlpi_name : "";
-  search.relinked = name.empty() || name.ends_with(".guest.prx");
-  return 1;
-}
-
-bool IsRelinkedImage(std::uint64_t address) {
-  ImageSearch search{address, false};
-  dl_iterate_phdr(FindRelinkedImage, &search);
-  return search.relinked;
-}
-
-void FillGuestUnwindInfo(std::uint64_t address, ModuleInfoForUnwind* info) {
-  ModuleInfoEx module{};
-  module.st_size = sizeof(ModuleInfoEx);
-  if (sceKernelGetModuleInfoFromAddr(address, 1, &module) != 0)
-    throw std::runtime_error("sceKernelGetModuleInfoForUnwind: failed to query guest module information");
-  info->eh_frame_hdr_addr = module.eh_frame_hdr_addr;
-  info->eh_frame_addr = module.eh_frame_addr;
-  info->eh_frame_size = module.eh_frame_size;
-}
-}
-#endif
 
 namespace {
 constexpr int kRtldNow = 2;
@@ -80,11 +35,9 @@ std::optional<std::string> SystemLibraryPath(std::string_view path) {
 }
 }
 
-#if !defined(__EMSCRIPTEN__)
 namespace {
 
 int FindModuleInfoForUnwind(uint64_t addr, ModuleInfoForUnwind* info) {
-#if defined(__APPLE__)
   struct Search {
     std::uint64_t address;
     ModuleInfoForUnwind* info;
@@ -142,24 +95,9 @@ int FindModuleInfoForUnwind(uint64_t addr, ModuleInfoForUnwind* info) {
   info->seg0_addr = reinterpret_cast<std::uint64_t>(image.dli_fbase);
   info->seg0_size = textSize;
   return 0;
-#else
-  const auto mapping = HostMapping::Find(addr, "sceKernelGetModuleInfoForUnwind");
-  if (!mapping) return SCE_KERNEL_ERROR_ESRCH;
-  info->st_size = sizeof(ModuleInfoForUnwind);
-  std::strncpy(info->name, mapping->path.c_str(), sizeof(info->name) - 1);
-  info->name[sizeof(info->name) - 1] = '\0';
-  info->eh_frame_hdr_addr = 0;
-  info->eh_frame_addr = 0;
-  info->eh_frame_size = 0;
-  info->seg0_addr = mapping->start;
-  info->seg0_size = mapping->end - mapping->start;
-  if (IsRelinkedImage(addr)) FillGuestUnwindInfo(addr, info);
-  return 0;
-#endif
 }
 
 }
-#endif
 
 extern "C" {
 
@@ -174,12 +112,6 @@ int APS5_VABI sceKernelDlsym(KernelModule handle, const char* symbol, void** add
 }
 
 int APS5_VABI sceKernelGetModuleInfoForUnwind(uint64_t addr, int flags, ModuleInfoForUnwind* info) {
-#if defined(__EMSCRIPTEN__)
-  static_cast<void>(addr);
-  static_cast<void>(flags);
-  if (!info) return SCE_KERNEL_ERROR_EFAULT;
-  NotImplemented_nid_no_patch(__func__);
-#else
   if (flags != 1 && flags != 2) {
     if (!info) throw std::invalid_argument("sceKernelGetModuleInfoForUnwind: a null output with flags other than 1 or 2, which the console clears without checking");
     std::memset(info, 0, sizeof(ModuleInfoForUnwind));
@@ -195,7 +127,6 @@ int APS5_VABI sceKernelGetModuleInfoForUnwind(uint64_t addr, int flags, ModuleIn
   }
   info->st_size = size;
   return 0;
-#endif
 }
 
 namespace {

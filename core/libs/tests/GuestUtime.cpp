@@ -24,11 +24,7 @@ static LibcUtimbuf ReadTimes(const std::filesystem::path& path, bool wholeSecond
     struct stat info{};
     Check(::stat(path.c_str(), &info) == 0);
     if (wholeSeconds) {
-#ifdef __APPLE__
         Check(info.st_atimespec.tv_nsec == 0 && info.st_mtimespec.tv_nsec == 0);
-#else
-        Check(info.st_atim.tv_nsec == 0 && info.st_mtim.tv_nsec == 0);
-#endif
     }
     return {info.st_atime, info.st_mtime};
 }

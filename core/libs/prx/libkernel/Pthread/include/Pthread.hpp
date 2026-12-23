@@ -152,12 +152,8 @@ struct PthreadPrivate {
     int cpuClockThread = 0;
     bool cpuClockRetired = false;
     std::atomic<bool> initialThread{false};
-#ifdef __APPLE__
     // macOS reads another thread's CPU time from its Mach thread, not from a clock id.
     unsigned hostMachThread = 0;
-#else
-    clockid_t hostCpuClock{};
-#endif
     bool hostCpuClockBound = false;
     void* guestStack = nullptr;
     std::size_t guestStackBytes = 0;
@@ -218,8 +214,5 @@ bool SetLiveGuestThreadSched_nid_no_patch(std::int64_t tid, int policy, int prio
 int SetLiveGuestThreadAffinity_nid_no_patch(std::int64_t tid, KernelCpumask mask);
 extern "C" std::size_t GetDefaultStackSize_nid_no_patch();
 extern "C" bool SetDefaultStackSize_nid_no_patch(std::size_t size);
-#if defined(__linux__)
-extern "C" [[noreturn]] void APS5_VABI EnterGuestMainStack_nid_no_patch(void* arguments, void (APS5_VABI* entry)(void*));
-#endif
 
 #endif

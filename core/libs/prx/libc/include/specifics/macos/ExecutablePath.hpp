@@ -1,7 +1,6 @@
 #ifndef PRX_LIBC_INCLUDE_SPECIFICS_MACOS_EXECUTABLEPATH_HPP
 #define PRX_LIBC_INCLUDE_SPECIFICS_MACOS_EXECUTABLEPATH_HPP
 
-#ifdef __APPLE__
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -17,6 +16,5 @@ inline std::filesystem::path MacOsExecutablePath() {
     path.resize(std::strlen(path.c_str()));
     return std::filesystem::canonical(path);
 }
-#endif
 
 #endif

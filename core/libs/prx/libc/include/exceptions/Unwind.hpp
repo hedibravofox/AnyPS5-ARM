@@ -258,12 +258,10 @@ struct Frame {
     std::intptr_t dataAlign {};
     unsigned returnRegister {};
     bool signal {};
-#ifdef __APPLE__
     bool useCompact {};
     std::uint32_t compactEncoding {};
     Word functionStart {};
     Word functionEnd {};
-#endif
 };
 
 inline bool DecodeRange(Frame& frame, const Lookup& query, const Byte*& p, const char*& augmentation, Byte& lsdaEncoding) {

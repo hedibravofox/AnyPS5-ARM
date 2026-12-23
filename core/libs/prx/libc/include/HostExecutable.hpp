@@ -9,9 +9,7 @@
 #include <system_error>
 #include <vector>
 
-#if defined(__APPLE__)
 #include <mach-o/dyld.h>
-#endif
 
 namespace HostExecutable {
 
@@ -32,7 +30,6 @@ std::string ConvertedName(std::string_view guest, Fail fail) {
 }
 
 inline std::filesystem::path Own(const char* function) {
-#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
@@ -41,12 +38,6 @@ inline std::filesystem::path Own(const char* function) {
     if (_NSGetExecutablePath(executable.data(), &size) == 0) own = std::filesystem::canonical(executable.data(), error);
     if (own.empty()) throw std::runtime_error(std::string(function) + ": cannot locate the executable");
     return own;
-#else
-    std::error_code error;
-    auto own = std::filesystem::read_symlink("/proc/self/exe", error);
-    if (error) throw std::system_error(error, std::string(function) + ": cannot read /proc/self/exe");
-    return own;
-#endif
 }
 
 

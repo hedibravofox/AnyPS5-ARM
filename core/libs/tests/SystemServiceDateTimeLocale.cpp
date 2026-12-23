@@ -384,17 +384,6 @@ void RequirePosixSource() {
     RequirePosixUnavailable({{"LANG", "POSIXLY"}}, "the locale \"POSIXLY\" from LANG is not installed", "POSIX prefix without a separator");
 }
 
-#if !defined(__APPLE__)
-void RequireRealLangInfo() {
-    const auto c = SystemServiceDateTime::ReadLangInfo("C");
-    Require(c.available, "the C locale reads");
-    Require(c.dateFormat == "%m/%d/%y", "C D_FMT is " + c.dateFormat);
-    Require(c.timeFormat == "%H:%M:%S", "C T_FMT is " + c.timeFormat);
-    Require(!SystemServiceDateTime::ReadLangInfo("no_SUCH_locale.nothing").available, "an unknown locale does not read");
-}
-#endif
-
-#if defined(__APPLE__)
 void RequireMacLocale(const char* name, int date, int time) {
     CFStringRef identifier = CFStringCreateWithCString(kCFAllocatorDefault, name, kCFStringEncodingUTF8);
     CFLocaleRef locale = CFLocaleCreate(kCFAllocatorDefault, identifier);
@@ -423,7 +412,6 @@ void RequireMacLocales() {
     Require(current.available, "the macOS current locale gives patterns: " + current.source);
     Require(current.source == "the macOS current locale", "current locale source: " + current.source);
 }
-#endif
 
 void RequireSetting(const char* configured, int expected, const std::string& what) {
     int hostCalls = 0;
@@ -499,12 +487,7 @@ int main() {
     RequireResolver();
     RequireNoticeText();
     RequirePosixSource();
-#if !defined(__APPLE__)
-    RequireRealLangInfo();
-#endif
-#if defined(__APPLE__)
     RequireMacLocales();
-#endif
     RequireConsoleTimeZone();
     RequireSettings();
     if (failures != 0) return 1;

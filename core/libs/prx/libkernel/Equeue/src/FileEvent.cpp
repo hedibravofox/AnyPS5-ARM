@@ -16,45 +16,22 @@
 #include <utility>
 #include <vector>
 
-#if defined(__APPLE__)
 #include <fcntl.h>
 #include <sys/event.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#elif defined(__EMSCRIPTEN__)
-#include <unistd.h>
-#else
-#include <dirent.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <sys/inotify.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <unordered_map>
-#endif
 
 namespace {
 
 constexpr int GUEST_EBADF = 9;
 constexpr int GUEST_EINVAL = 22;
-#ifdef __APPLE__
 static_assert(NOTE_DELETE == 0x0001 && NOTE_WRITE == 0x0002 && NOTE_EXTEND == 0x0004 && NOTE_ATTRIB == 0x0008 &&
     NOTE_LINK == 0x0010 && NOTE_RENAME == 0x0020);
-#else
-constexpr std::uint32_t NOTE_DELETE = 0x0001;
-constexpr std::uint32_t NOTE_WRITE = 0x0002;
-constexpr std::uint32_t NOTE_EXTEND = 0x0004;
-constexpr std::uint32_t NOTE_ATTRIB = 0x0008;
-constexpr std::uint32_t NOTE_LINK = 0x0010;
-constexpr std::uint32_t NOTE_RENAME = 0x0020;
-#endif
 constexpr std::uint32_t MAPPED_NOTES = NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK | NOTE_RENAME;
 
 class VnodeWatch {
 public:
     VnodeWatch(const KernelEqueueRef& owner, std::uintptr_t descriptor, std::uint32_t notes) : queue(owner), ident(descriptor), interest(notes) {
-#if defined(__APPLE__)
         int ends[2];
         if (::pipe(ends) != 0) {
             throw std::runtime_error("EVFILT_VNODE: pipe failed, errno=" + std::to_string(errno));
@@ -63,22 +40,11 @@ public:
         stopSignal = ends[1];
         ::fcntl(stopEvent, F_SETFD, FD_CLOEXEC);
         ::fcntl(stopSignal, F_SETFD, FD_CLOEXEC);
-#elif defined(__EMSCRIPTEN__)
-#else
-        stopEvent = ::eventfd(0, EFD_CLOEXEC);
-        if (stopEvent < 0) {
-            throw std::runtime_error("EVFILT_VNODE: eventfd failed, errno=" + std::to_string(errno));
-        }
-#endif
     }
 
     ~VnodeWatch() {
-#if defined(__APPLE__)
         ::close(stopEvent);
         ::close(stopSignal);
-#else
-        ::close(stopEvent);
-#endif
     }
 
     VnodeWatch(const VnodeWatch&) = delete;
@@ -86,15 +52,9 @@ public:
 
     void Stop() {
         stopped.store(true);
-#if defined(__APPLE__)
         const char one = 1;
         const auto written = ::write(stopSignal, &one, sizeof(one));
         static_cast<void>(written);
-#else
-        const std::uint64_t one = 1;
-        const auto written = ::write(stopEvent, &one, sizeof(one));
-        static_cast<void>(written);
-#endif
     }
 
     void Deliver(std::uint32_t hint);
@@ -109,12 +69,8 @@ private:
     std::uintptr_t ident;
     std::atomic<std::uint32_t> interest;
     std::atomic<bool> stopped{false};
-#if defined(__APPLE__)
     int stopEvent = -1;
     int stopSignal = -1;
-#else
-    int stopEvent = -1;
-#endif
 };
 
 struct VnodeHint {
@@ -133,8 +89,6 @@ void VnodeWatch::Deliver(std::uint32_t hint) {
     VnodeHint message{this, hint};
     owner->TriggerEvent(ident, EVFILT_VNODE, &message);
 }
-
-#if defined(__APPLE__)
 
 struct HostWatch {
     int notify = -1;
@@ -207,232 +161,6 @@ int OpenHostWatch(int descriptor, std::uint32_t, HostWatch& host) {
     }
     return 0;
 }
-
-#elif defined(__EMSCRIPTEN__)
-
-struct HostWatch {};
-
-void CloseHostWatch(HostWatch&) {}
-
-void RunHostWatch(std::shared_ptr<VnodeWatch>, HostWatch) {}
-
-int OpenHostWatch(int, std::uint32_t, HostWatch&) {
-    NotImplemented_nid_no_patch("EVFILT_VNODE in WebAssembly");
-    return GUEST_EINVAL;
-}
-
-#else
-
-struct HostWatch {
-    int notify = -1;
-    int target = -1;
-    int entries = -1;
-    bool directory = false;
-    struct stat last {};
-};
-
-struct HostEvent {
-    std::uint32_t mask;
-    std::uint32_t cookie;
-};
-
-void CloseHostWatch(HostWatch& host) {
-    for (int* descriptor : {&host.notify, &host.target, &host.entries}) {
-        if (*descriptor >= 0) {
-            ::close(*descriptor);
-            *descriptor = -1;
-        }
-    }
-}
-
-std::uint32_t AttributeHint(HostWatch& host) {
-    struct stat current {};
-    if (::fstat(host.target, &current) != 0) {
-        return NOTE_ATTRIB;
-    }
-    std::uint32_t hint = NOTE_ATTRIB;
-    if (current.st_nlink > host.last.st_nlink) {
-        hint = NOTE_LINK;
-    } else if (current.st_nlink < host.last.st_nlink) {
-        hint = host.directory && current.st_nlink != 0 ? NOTE_LINK : NOTE_DELETE;
-    }
-    host.last = current;
-    return hint;
-}
-
-std::uint32_t ModifyHint(HostWatch& host) {
-    struct stat current {};
-    if (::fstat(host.target, &current) != 0) {
-        return NOTE_WRITE;
-    }
-    std::uint32_t hint = NOTE_WRITE;
-    if (current.st_size > host.last.st_size) {
-        hint = NOTE_WRITE | NOTE_EXTEND;
-    } else if (current.st_size < host.last.st_size) {
-        hint = NOTE_ATTRIB;
-    }
-    host.last = current;
-    return hint;
-}
-
-int ReadHostEvents(const HostWatch& host, std::vector<HostEvent>& events) {
-    alignas(inotify_event) char buffer[16384];
-    for (;;) {
-        const auto length = ::read(host.notify, buffer, sizeof(buffer));
-        if (length < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return errno == EAGAIN ? 0 : errno;
-        }
-        if (length == 0) {
-            return 0;
-        }
-        for (char* cursor = buffer; cursor < buffer + length;) {
-            const auto* event = reinterpret_cast<const inotify_event*>(cursor);
-            events.push_back({event->mask, event->cookie});
-            cursor += sizeof(inotify_event) + event->len;
-        }
-    }
-}
-
-std::unordered_map<std::uint32_t, int> CountMoves(const std::vector<HostEvent>& events) {
-    std::unordered_map<std::uint32_t, int> moves;
-    for (const auto& event : events) {
-        if ((event.mask & (IN_MOVED_FROM | IN_MOVED_TO)) != 0) {
-            ++moves[event.cookie];
-        }
-    }
-    return moves;
-}
-
-bool HasUnpairedMove(const std::vector<HostEvent>& events, std::size_t first) {
-    const auto moves = CountMoves(events);
-    for (std::size_t index = first; index < events.size(); ++index) {
-        if ((events[index].mask & IN_MOVED_FROM) != 0 && moves.at(events[index].cookie) == 1) {
-            return true;
-        }
-    }
-    return false;
-}
-
-int WaitForRenamesInProgress(const HostWatch& host) {
-    char entries[1024];
-    if (::getdents64(host.entries, entries, sizeof(entries)) < 0 && errno != ENOENT) {
-        return errno;
-    }
-    return 0;
-}
-
-int ReadSettledHostEvents(const HostWatch& host, std::vector<HostEvent>& events) {
-    if (const int error = ReadHostEvents(host, events)) {
-        return error;
-    }
-    for (std::size_t settled = 0; HasUnpairedMove(events, settled);) {
-        settled = events.size();
-        if (const int error = WaitForRenamesInProgress(host)) {
-            return error;
-        }
-        if (const int error = ReadHostEvents(host, events)) {
-            return error;
-        }
-    }
-    return 0;
-}
-
-void RunHostWatch(std::shared_ptr<VnodeWatch> watch, HostWatch host) {
-    pollfd waits[2] = {{host.notify, POLLIN, 0}, {watch->StopEvent(), POLLIN, 0}};
-    bool watching = true;
-    while (watching) {
-        if (::poll(waits, 2, -1) < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            CloseHostWatch(host);
-            throw std::runtime_error("EVFILT_VNODE: poll failed, errno=" + std::to_string(errno));
-        }
-        if (waits[1].revents != 0) {
-            break;
-        }
-        std::vector<HostEvent> events;
-        if (const int error = ReadSettledHostEvents(host, events)) {
-            CloseHostWatch(host);
-            throw std::runtime_error("EVFILT_VNODE: reading inotify failed, errno=" + std::to_string(error));
-        }
-        const auto moves = CountMoves(events);
-        std::vector<std::uint32_t> hints;
-        for (const auto& event : events) {
-            const std::uint32_t link = (event.mask & IN_ISDIR) != 0 ? NOTE_LINK : 0;
-            if ((event.mask & IN_MODIFY) != 0) {
-                hints.push_back(ModifyHint(host));
-            }
-            if ((event.mask & IN_ATTRIB) != 0) {
-                hints.push_back(AttributeHint(host));
-            }
-            if ((event.mask & (IN_CREATE | IN_DELETE)) != 0) {
-                hints.push_back(NOTE_WRITE | link);
-            }
-            if ((event.mask & (IN_MOVED_FROM | IN_MOVED_TO)) != 0) {
-                hints.push_back(moves.at(event.cookie) > 1 ? NOTE_WRITE : NOTE_WRITE | NOTE_EXTEND | link);
-            }
-            if ((event.mask & IN_MOVE_SELF) != 0) {
-                hints.push_back(NOTE_RENAME);
-            }
-            if ((event.mask & IN_DELETE_SELF) != 0) {
-                hints.push_back(NOTE_DELETE);
-            }
-            if ((event.mask & IN_IGNORED) != 0) {
-                watching = false;
-            }
-        }
-        for (const auto hint : hints) {
-            watch->Deliver(hint);
-        }
-    }
-    CloseHostWatch(host);
-}
-
-int OpenHostWatch(int descriptor, std::uint32_t, HostWatch& host) {
-    struct stat status {};
-    if (::fstat(descriptor, &status) != 0) {
-        return GUEST_EBADF;
-    }
-    if (S_ISFIFO(status.st_mode) || S_ISSOCK(status.st_mode)) {
-        return GUEST_EINVAL;
-    }
-    if (!S_ISREG(status.st_mode) && !S_ISDIR(status.st_mode)) {
-        NotImplemented_nid_no_patch("EVFILT_VNODE: a descriptor that is not a file or a directory");
-    }
-    host.directory = S_ISDIR(status.st_mode);
-    const auto path = "/proc/self/fd/" + std::to_string(descriptor);
-    host.target = ::open(path.c_str(), O_PATH | O_CLOEXEC);
-    if (host.target < 0 || ::fstat(host.target, &host.last) != 0) {
-        const int error = errno;
-        CloseHostWatch(host);
-        throw std::runtime_error("EVFILT_VNODE: opening the watched file failed, errno=" + std::to_string(error));
-    }
-    if (host.directory) {
-        host.entries = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (host.entries < 0) {
-            const int error = errno;
-            CloseHostWatch(host);
-            throw std::runtime_error("EVFILT_VNODE: opening the watched directory failed, errno=" + std::to_string(error));
-        }
-    }
-    host.notify = ::inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-    std::uint32_t mask = IN_MODIFY | IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF;
-    if (host.directory) {
-        mask |= IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
-    }
-    if (host.notify < 0 || ::inotify_add_watch(host.notify, path.c_str(), mask) < 0) {
-        const int error = errno;
-        CloseHostWatch(host);
-        throw std::runtime_error("EVFILT_VNODE: inotify failed, errno=" + std::to_string(error));
-    }
-    return 0;
-}
-
-#endif
 
 void TriggerVnode(KernelEqueueEvent* event, void* data) {
     const auto* message = static_cast<const VnodeHint*>(data);

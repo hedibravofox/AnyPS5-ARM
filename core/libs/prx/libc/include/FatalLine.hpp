@@ -10,11 +10,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <unistd.h>
-#if defined(__APPLE__)
 #include <sys/ucontext.h>
-#else
-#include <ucontext.h>
-#endif
 
 namespace FatalLine {
 
@@ -52,12 +48,10 @@ inline char* AppendDecimal(char* out, char* end, unsigned value) {
 
 inline std::uint64_t InstructionPointer(void* context) {
     if (context == nullptr) return 0;
-#if defined(__APPLE__) && defined(__x86_64__)
+#if defined(__x86_64__)
     return static_cast<ucontext_t*>(context)->uc_mcontext->__ss.__rip;
-#elif defined(__APPLE__) && defined(__aarch64__)
+#elif defined(__aarch64__)
     return static_cast<ucontext_t*>(context)->uc_mcontext->__ss.__pc;
-#elif defined(__linux__) && defined(__x86_64__)
-    return static_cast<std::uint64_t>(static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_RIP]);
 #else
     return 0;
 #endif

@@ -1185,10 +1185,8 @@ float APS5_VABI wcstof_nid_postfix(const char16_t* str, char16_t** endptr) {
 }
 
 X87LongDouble APS5_VABI wcstold_nid_postfix(const char16_t* str, char16_t** endptr) {
-#if !defined(__EMSCRIPTEN__)
     static_assert(sizeof(X87LongDouble) == 16);
     static_assert(std::numeric_limits<X87LongDouble>::digits == 64);
-#endif
     return ParseAsciiPrefix(str, endptr, [](const char* text, char** end) { return ParseFloat<X87LongDouble>(text, end, X87Math::strtold); });
 }
 

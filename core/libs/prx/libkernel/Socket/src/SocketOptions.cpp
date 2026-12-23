@@ -2,10 +2,8 @@
 #include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#ifdef __APPLE__
 #include <libproc.h>
 #include <unistd.h>
-#endif
 #include "prx/libkernel/Socket/include/SocketError.hpp"
 #include "prx/libkernel/Socket/include/SocketOptions.hpp"
 #include "prx/libc/include/General.hpp"
@@ -82,9 +80,7 @@ constexpr int ErrorNotConnected = 57;
 constexpr int MaximumReservation = 5592405;
 constexpr int MaximumBuffer = 524288;
 constexpr int MaximumLinger = 65535;
-#ifdef __APPLE__
 constexpr int LongestHostLinger = 327;
-#endif
 constexpr std::int64_t LongestTimeout = 0x7fffffffffffffffLL;
 
 static_assert(sizeof(LingerValue) == 8);
@@ -198,12 +194,8 @@ int SetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
         linger request{};
         request.l_onoff = guest.enabled != 0 ? 1 : 0;
         request.l_linger = guest.seconds;
-#ifdef __APPLE__
         if (guest.seconds > LongestHostLinger) NotImplemented_nid_no_patch("setsockopt: SO_LINGER above 327 seconds on macOS");
         if (::setsockopt(handle, SOL_SOCKET, SO_LINGER_SEC, &request, sizeof(request))) return HostError();
-#else
-        if (::setsockopt(handle, SOL_SOCKET, SO_LINGER, reinterpret_cast<NativeOptionValue>(&request), sizeof(request))) return HostError();
-#endif
         return 0;
     }
     if (option == GuestSendTimeout || option == GuestReceiveTimeout) {
@@ -278,16 +270,9 @@ int SetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
 }
 
 bool NativeListening(std::uintptr_t native, bool& listening) {
-#ifdef __APPLE__
     socket_fdinfo info{};
     if (proc_pidfdinfo(getpid(), static_cast<int>(native), PROC_PIDFDSOCKETINFO, &info, sizeof(info)) != static_cast<int>(sizeof(info))) return false;
     listening = (info.psi.soi_options & SO_ACCEPTCONN) != 0;
-#else
-    int accepting = 0;
-    socklen_t size = sizeof(accepting);
-    if (::getsockopt(static_cast<NativeHandle>(native), SOL_SOCKET, SO_ACCEPTCONN, reinterpret_cast<NativeOptionOutput>(&accepting), &size)) return false;
-    listening = accepting != 0;
-#endif
     return true;
 }
 
@@ -301,11 +286,7 @@ int GetSocketLevelOption(std::uintptr_t native, SocketOptionState& state, int fa
     if (option == GuestLinger) {
         linger current{};
         socklen_t size = sizeof(current);
-#ifdef __APPLE__
         if (::getsockopt(handle, SOL_SOCKET, SO_LINGER_SEC, &current, &size)) return HostError();
-#else
-        if (::getsockopt(handle, SOL_SOCKET, SO_LINGER, reinterpret_cast<NativeOptionOutput>(&current), &size)) return HostError();
-#endif
         const LingerValue guest{current.l_onoff != 0 ? GuestLinger : 0, static_cast<std::int32_t>(current.l_linger)};
         return Copy(value, length, &guest, sizeof(guest));
     }
@@ -412,7 +393,6 @@ bool MulticastOption(int option) {
         option == GuestIpAddMembership || option == GuestIpDropMembership;
 }
 
-#if defined(__APPLE__)
 // Winsock reads such an address as an interface index, and macOS answers IP_MULTICAST_IF with EINVAL
 // (CI run 45627992676); FreeBSD 11.4 looks it up as an interface address and finds none.
 bool ZeroNetworkAddress(const in_addr& address) {
@@ -420,7 +400,6 @@ bool ZeroNetworkAddress(const in_addr& address) {
     std::memcpy(&bits, &address, sizeof(bits));
     return bits != 0 && reinterpret_cast<const unsigned char*>(&address)[0] == 0;
 }
-#endif
 
 int SetIpLevelOption(std::uintptr_t native, SocketOptionState& state, bool ipv4, bool datagram, int option, const void* value, std::uint32_t length) {
     if (!ipv4) return ErrorInvalid;
@@ -447,9 +426,7 @@ int SetIpLevelOption(std::uintptr_t native, SocketOptionState& state, bool ipv4,
             const auto joinedInterface = static_cast<std::uint32_t>(*found);
             std::memcpy(&request.imr_interface, &joinedInterface, sizeof(joinedInterface));
         }
-#if defined(__APPLE__)
         if (ZeroNetworkAddress(request.imr_interface)) return ErrorAddressNotAvailable;
-#endif
         if (::setsockopt(handle, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, reinterpret_cast<NativeOptionValue>(&request), sizeof(request))) {
             if (errno == ENODEV) return ErrorAddressNotAvailable;
             return HostError();
@@ -471,9 +448,7 @@ int SetIpLevelOption(std::uintptr_t native, SocketOptionState& state, bool ipv4,
         } else {
             if (const int fault = ReadValue(&address, value, sizeof(address))) return fault;
         }
-#if defined(__APPLE__)
         if (ZeroNetworkAddress(address)) return ErrorAddressNotAvailable;
-#endif
         if (::setsockopt(handle, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<NativeOptionValue>(&address), sizeof(address))) return HostError();
         std::memcpy(&state.multicastInterface, &address, sizeof(address));
         return 0;

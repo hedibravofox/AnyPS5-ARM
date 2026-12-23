@@ -1,6 +1,5 @@
 #include "prx/libc/include/PreciseWait.hpp"
 
-#ifdef __APPLE__
 #include <cerrno>
 #include <sys/event.h>
 #include <unistd.h>
@@ -33,4 +32,3 @@ bool PreciseKernelTimerSleep_nid_no_patch(std::uint64_t wakeNanos) {
         if (errno != EINTR) return false;
     }
 }
-#endif

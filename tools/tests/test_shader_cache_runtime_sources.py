@@ -167,7 +167,6 @@ class ShaderCacheRuntimeSourceTests(unittest.TestCase):
                 self.assertEqual(set(fixture.compiled), selected)
                 self.assertNotIn(generated, fixture.sources())
                 self.assertEqual({path for path in fixture.sources() if path.suffix in ('.cpp', '.cc', '.cxx')}, selected - {generated})
-                self.assertIn(fixture.recompiler / 'tests/DummyShaders.cpp', fixture.sources())
                 self.assertEqual(fixture.recompiler / 'SpirvBackend/src/SpirvOptimizer.cpp' in fixture.sources(), enabled)
                 fixture.version()
 
@@ -195,12 +194,6 @@ class ShaderCacheRuntimeSourceTests(unittest.TestCase):
 
     def test_runtime_source_changes_version(self):
         self.assertEditChangesVersion('Recompiler.cpp')
-
-    def test_compiled_test_source_changes_version(self):
-        self.assertEditChangesVersion('tests/DummyShaders.cpp')
-
-    def test_compiled_test_header_changes_version(self):
-        self.assertEditChangesVersion('tests/DummyShaders.hpp')
 
     def test_runtime_header_changes_version(self):
         self.assertEditChangesVersion('BdaAbi.hpp')

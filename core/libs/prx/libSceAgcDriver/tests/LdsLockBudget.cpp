@@ -1,3 +1,4 @@
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include "SpirvBackend/SpirvEmitterHelpers.hpp"
 #include <spirv/unified1/spirv.hpp>
@@ -135,9 +136,26 @@ RecompileResult compile(std::uint32_t waveSize, std::uint32_t limit, bool int64A
     request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
     request.target.maxWorkgroupInvocations = 1024;
     request.target.maxWorkgroupSharedMemoryBytes = limit;
+    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     return Recompile(request);
+}
+
+void verifyMetalBudget(const RecompileResult& result, std::uint32_t limit) {
+    constexpr std::uint32_t lockedBytes = 68u;
+    if (limit < lockedBytes) {
+        if (result.msl.empty()) {
+            require(result.mslRefusal == "LDS in device memory", "the Metal writer refused LDS above the limit for another reason: " + result.mslRefusal);
+            return;
+        }
+        require(MslThreadgroupBytes(MslMain(MslSource(result, "LDS atomic"), "LDS atomic")) <= limit, "the Metal function exceeds the threadgroup limit " + std::to_string(limit));
+        return;
+    }
+    const auto text = MslMain(MslSource(result, "LDS atomic"), "LDS atomic");
+    const auto inBudget = [&](const std::string& body) { return MslThreadgroupBytes(body) == lockedBytes; };
+    RequireMslText(text, ReplaceText(text, "aps5_lds[17];", "aps5_lds[16];"), "the Metal function does not declare its 16 LDS dwords and the lock: " + std::to_string(MslThreadgroupBytes(text)) + " bytes", inBudget);
+    RequireMslText(text, ReplaceText(text, "    threadgroup uint aps5_lds[17];", "    threadgroup uint aps5_lds[17];\n    threadgroup uint aps5_extra[1];"), "the Metal function declares threadgroup memory beside its LDS and the lock", inBudget);
 }
 
 void verify(std::uint32_t waveSize, std::uint32_t limit, bool int64Atomics) {
@@ -151,6 +169,7 @@ void verify(std::uint32_t waveSize, std::uint32_t limit, bool int64Atomics) {
     const bool native = int64Atomics && limit < 68u;
     require(widths.contains(64u) == native, native ? "device-memory LDS did not use a 64-bit compare exchange" : "a 64-bit compare exchange appeared without device-memory LDS and shaderBufferInt64Atomics");
     require(widths.contains(32u) != native, native ? "device-memory LDS with shaderBufferInt64Atomics kept the workgroup lock" : "the 64-bit LDS atomic lost its workgroup lock");
+    verifyMetalBudget(result, limit);
     require(result.bdaAbiVersion == 1u, "a 64-bit LDS atomic did not get the fault buffer for a misaligned address at limit " + std::to_string(limit));
 }
 

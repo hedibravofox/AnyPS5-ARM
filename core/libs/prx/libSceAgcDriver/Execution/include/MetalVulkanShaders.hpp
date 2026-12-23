@@ -53,6 +53,15 @@ struct ShaderBinding {
     bool immutable = false;
 };
 
+struct PulledAttribute {
+    std::uint32_t location = 0;
+    std::uint32_t buffer = 0;
+    std::uint32_t offset = 0;
+    std::uint32_t stride = 0;
+    bool perInstance = false;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+};
+
 struct ShaderRequest {
     std::span<const std::uint32_t> spirv;
     std::string entryPoint;
@@ -76,6 +85,7 @@ struct ShaderRequest {
     std::vector<InterfaceVariable> outputs;
     std::vector<std::uint32_t> keptBuiltins;
     TessellationModes modes;
+    std::vector<PulledAttribute> pulledAttributes;
 };
 
 struct ShaderTranslation {

@@ -3310,6 +3310,7 @@ ShaderRecompiler::PipelineIdentity DescribedPipelineIdentity(const ShaderRecompi
         identity.high = (identity.high ^ (value + 0x7f4a7c159e3779b9ull)) * 0xc2b2ae3d27d4eb4full;
         identity.high ^= identity.high >> 31u;
     };
+    if (!shader.msl.empty()) mix(ShaderRecompiler::MslModuleIdentity);
     mix(shader.specialization.size());
     for (const auto& constant : shader.specialization) mix(constant.id | (static_cast<std::uint64_t>(constant.value) << 32u));
     mix(shader.hostSubgroupSize | (shader.fullSubgroups ? 0x10000u : 0u) | (static_cast<std::uint64_t>(shader.workgroupMemoryDwords) << 32u));

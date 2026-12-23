@@ -6612,6 +6612,7 @@ struct MockVulkan {
     std::vector<bool> fragmentLibraryMultisample;
     std::vector<bool> preRasterizationBiasEnableDynamic;
     std::uint32_t pipelineCreateCount = 0;
+    std::vector<std::uint32_t> moduleMagics;
     struct DiscardPipeline {
         std::size_t fragmentStages = 0;
         std::uint32_t colorAttachments = ~0u;
@@ -6919,7 +6920,8 @@ VKAPI_ATTR void VKAPI_CALL mockDestroyPipelineLayout(VkDevice, VkPipelineLayout,
     --mock.live;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL mockCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo*, const VkAllocationCallbacks*, VkShaderModule* module) {
+VKAPI_ATTR VkResult VKAPI_CALL mockCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* module) {
+    if (info != nullptr && info->pCode != nullptr && info->codeSize >= sizeof(std::uint32_t)) mock.moduleMagics.push_back(info->pCode[0]);
     *module = makeHandle<VkShaderModule>();
     ++mock.live;
     return VK_SUCCESS;
@@ -15447,6 +15449,76 @@ void pipelineStoreReplayGrowthTests() {
     Require(mock.live == 0, "pipeline store replay growth tests leaked Vulkan objects");
 }
 
+void pipelineJournalShaderTypeTests(bool mslFirst) {
+    using namespace AgcDriver::Graphics;
+    constexpr std::uint32_t mslMagic = 0x314c534du;
+    constexpr std::uint32_t spirvMagic = 0x07230203u;
+    constexpr std::uint64_t fingerprint = 0x5eed'0000'0000'0003ull;
+    const auto root = std::filesystem::temp_directory_path() / ("aps5-pipeline-journal-type-" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(root);
+    struct Cleanup {
+        std::filesystem::path directory;
+        ~Cleanup() {
+            ShaderRecompiler::ShaderDiskCache::Shutdown();
+            std::error_code error;
+            std::filesystem::remove_all(directory, error);
+        }
+    } cleanup{root};
+    setenv("ANYPS5_NO_SHADER_CACHE", "0", 1);
+    setenv("ANYPS5_SHADER_CACHE_DIR", root.string().c_str(), 1);
+    setenv("APS5_PIPELINE_JOURNAL_THREADS", "1", 1);
+    Require(PipelineJournalEnabled(), "the journal is disabled with a shader cache directory set");
+    const auto run = [&](bool msl, std::uint32_t expectedLoaded, bool expectedBuilt) {
+        const auto what = std::string(msl ? "MSL" : "SPIR-V") + (mslFirst ? " (MSL recorded first)" : " (SPIR-V recorded first)");
+        mock = MockVulkan{};
+        auto context = mockContext();
+        context.device = makeHandle<VkDevice>();
+        context.graphicsPipelineLibrary = true;
+        context.pipelineLinkTimeOptimization = false;
+        context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+        ShaderRecompiler::RecompileResult vertex, fragment;
+        vertex.spirv = makeModule({});
+        fragment.spirv = makeModule({.fragment = true});
+        if (msl) {
+            vertex.msl = std::vector<std::uint32_t>{mslMagic, 1u};
+            fragment.msl = std::vector<std::uint32_t>{mslMagic, 2u};
+        }
+        auto compute = vertex;
+        const std::array<CompiledShader, 2> shaders{{{ShaderRecompiler::ShaderStage::Vertex, &vertex, 0}, {ShaderRecompiler::ShaderStage::Fragment, &fragment, PipelinePushSlotBytes}}};
+        auto cache = std::make_unique<DescriptorCache>(context);
+        context.descriptorCache = cache.get();
+        const auto layouts = DescribeSetLayouts(context, shaders);
+        std::mutex computeMutex;
+        std::uint32_t sameCompute = 0;
+        auto replay = StartPipelineJournalReplay(context, fingerprint, {[&](const ShaderRecompiler::RecompileResult& shader, bool) {
+            std::lock_guard lock(computeMutex);
+            if (DescribedPipelineIdentity(shader) == DescribedPipelineIdentity(compute)) {
+                Require(shader.msl.empty() == !msl, "a replayed compute program of the other shader type took the identity of the " + what + " program");
+                ++sameCompute;
+            }
+            return true;
+        }});
+        Require(replay != nullptr, "the " + what + " replay did not start");
+        replay->Wait();
+        Require(PipelineJournalTotals().loadedRecipes == expectedLoaded, "the " + what + " run loaded " + std::to_string(PipelineJournalTotals().loadedRecipes) + " recorded pipelines instead of " + std::to_string(expectedLoaded));
+        Require(sameCompute == (expectedBuilt ? 0u : 1u), "the " + what + " run did not get its own compute program from the journal");
+        mock.moduleMagics.clear();
+        bool built = false;
+        Require(CachedPipeline(context, State{}, VertexInputLayout{}, layouts.View(), shaders, VK_IMAGE_LAYOUT_GENERAL, &built) != nullptr && built == expectedBuilt, "the " + what + " draw " + (expectedBuilt ? "took a pipeline of the other shader type" : "did not find its own pipeline"));
+        if (expectedBuilt) Require(mock.moduleMagics.size() == 2 && std::ranges::all_of(mock.moduleMagics, [&](std::uint32_t magic) { return magic == (msl ? mslMagic : spirvMagic); }), "the " + what + " pipeline was built from modules of the other shader type");
+        RecordComputePipeline(compute, false);
+        FlushPipelineJournal();
+        ClearCachedPipelines(context.device);
+        context.descriptorCache = nullptr;
+        cache.reset();
+        Require(mock.live == 0, "the pipeline journal shader type test leaked Vulkan objects");
+    };
+    run(mslFirst, 0, true);
+    run(!mslFirst, 2, true);
+    run(mslFirst, 4, false);
+    run(!mslFirst, 4, false);
+}
+
 #if defined(__APPLE__)
 int currentThreadPriority() {
 #if defined(__APPLE__)
@@ -16745,6 +16817,11 @@ int main(int argc, char** argv) {
             return 0;
         }
 #endif
+        if (argc == 2 && (std::string_view(argv[1]) == "--pipeline-journal-spirv-then-msl" || std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv")) {
+            pipelineJournalShaderTypeTests(std::string_view(argv[1]) == "--pipeline-journal-msl-then-spirv");
+            std::cout << "each shader type replays and builds its own pipelines from one journal\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--pipeline-store-replay-growth") {
             pipelineStoreReplayGrowthTests();
             std::cout << "a replayed journal longer than the store bound stays resident\n";

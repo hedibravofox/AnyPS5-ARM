@@ -98,7 +98,7 @@ def module_unwind(directory):
         add_unmapped_segment(directory / f"{name}.elf")
 
 
-LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND}
+LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND, "reserved-window": {}}
 PACKAGED = {"module-start-packaged": MODULE_START}
 
 
@@ -139,7 +139,7 @@ def link_modules(build, directory, table):
     (directory / "objects").mkdir()
     shutil.copy2(directory / "guest.o", directory / "objects" / "guest.o")
     linked = subprocess.run([sys.executable, str(HERE.parent / "link_native.py"), "--objects", str(directory / "objects"), "--libs", str(directory / "libs"), "--translator", str(build),
-                             "--output", str(directory / "eboot"), "--guest-window", "", *objects, "--module", str(table)], capture_output=True, text=True)
+                             "--output", str(directory / "eboot"), *([] if directory.name == "reserved-window" else ["--guest-window", ""]), *objects, "--module", str(table)], capture_output=True, text=True)
     return None if linked.returncode == 0 else f"link failed: {linked.stderr.strip()[-300:]}"
 
 
@@ -161,7 +161,7 @@ def abi_library(directory):
 LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
 SIGNAL_FIXTURES = ["signal-sets", "underscore-jumps", "signal-context", "signal-handler-mask", "raise-exception", "raise-exception-posix", "raise-in-callback"]
 EXTRA_LIBRARIES = {**{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in ("signals", *(f"signals-reject-{kind}" for kind in range(3)))}, **{name: ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"] for name in ("user-context", "user-context-exit")}, "routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
-                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "module-start-packaged": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
+                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "reserved-window": ["libkernel.prx"], "module-start-packaged": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):
@@ -243,6 +243,7 @@ def main():
     cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
     cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
     cases.append(("module-unwind", module_unwind, 0, ""))
+    cases.append(("reserved-window", compiled("reserved_window_smoke.c"), 0, ""))
     cases.append(("routine-table", compiled("routine_table_smoke.cpp"), 0, ""))
     cases.append(("signals", compiled("signals_smoke.cpp"), 0, ""))
     cases += [(f"signals-reject-{kind}", compiled("signals_smoke.cpp", [f"-DREJECT={kind}"]), -6, "") for kind in range(3)]

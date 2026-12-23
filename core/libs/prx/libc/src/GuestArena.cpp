@@ -14,6 +14,8 @@
 #include <string>
 #include <sys/mman.h>
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #endif
@@ -281,8 +283,25 @@ private:
 #endif
 
 #if defined(__linux__) || defined(__APPLE__)
+#ifdef __APPLE__
+    static void ReleaseReservedWindow() {
+        const auto* window = getsegbyname("__APS5WIN");
+        if (window == nullptr || window->vmsize == 0) return;
+        for (std::uint32_t index = 0; index < _dyld_image_count(); ++index) {
+            const auto* header = _dyld_get_image_header(index);
+            if (header == nullptr || header->filetype != MH_EXECUTE) continue;
+            const auto start = static_cast<std::uintptr_t>(window->vmaddr) + static_cast<std::uintptr_t>(_dyld_get_image_vmaddr_slide(index));
+            if (munmap(reinterpret_cast<void*>(start), window->vmsize) != 0)
+                throw std::system_error(errno, std::system_category(), "guest arena: cannot release the window the executable reserves for the guest");
+            return;
+        }
+        throw std::runtime_error("guest arena: no main executable among the loaded images");
+    }
+#endif
+
     void SeedHostUsedRanges() {
 #ifdef __APPLE__
+        ReleaseReservedWindow();
         for (const auto& [begin, end] : HostMappings(&_sealedRegions)) {
 #else
         for (const auto& [begin, end] : HostMappings()) {

@@ -1473,7 +1473,7 @@ public:
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
-            if (readsHelper) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
+            if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else {
@@ -1588,6 +1588,7 @@ private:
     bool usesLinearBarycentric = false;
     bool readsHelper = false;
     bool pixelValidMask = false;
+    bool writesFromPixels = false;
     bool readsCoverage = false;
     bool writesCoverage = false;
     std::set<std::uint32_t> preparedAttributes;
@@ -4619,11 +4620,28 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")";
     }
 
-    void LdsLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t components) {
-        const auto address = LdsAddress(instruction);
+    struct SharedWords {
+        std::string address;
+        std::string words;
+        std::string limit;
+    };
+
+    SharedWords SharedWordAccess(const IrValue& instruction, const std::string& name, std::uint32_t bits) {
+        const auto& memory = Memory(instruction);
+        if (memory.kind != ResourceKind::Gds || bits != 32u) {
+            const auto address = LdsAddress(instruction);
+            return {address, "aps5_lds", Hex(ldsDwords)};
+        }
+        const auto binding = UseBinding(RuntimeAbi::Binding::Gds, 0u);
+        Line("APS5_COHERENT device uint* const " + name + "_g = APS5_BUFFER_0_" + binding + "(0);");
+        Line("const uint " + name + "_n = uint(APS5_BUFFER_BYTES_0_" + binding + "(0) >> 2u);");
+        return {memory.offset == 0u ? Arg(instruction, 0) : "(" + Arg(instruction, 0) + " + " + Hex(memory.offset) + ")", name + "_g", name + "_n"};
+    }
+
+    void SharedLoad(const IrValue& instruction, std::uint32_t bits, std::uint32_t components) {
         const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
         const auto name = Name(instruction);
-        const auto limit = Hex(ldsDwords);
+        const auto [address, words, limit] = SharedWordAccess(instruction, name, bits);
         Line("const uint " + name + "_a = " + address + ";");
         std::string values[4];
         for (std::uint32_t component = 0; component < components; ++component) {
@@ -4631,7 +4649,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto value = name + "_v" + Decimal(component);
             Line("const uint " + index + " = " + (component == 0u ? name + "_a" : "(" + name + "_a + " + Hex(component * 4u) + ")") + " >> 2u;");
             Line("uint " + value + " = 0u;");
-            Line("if (" + active + " && " + index + " < " + limit + ") " + value + " = aps5_lds[" + index + "];");
+            Line("if (" + active + " && " + index + " < " + limit + ") " + value + " = " + words + "[" + index + "];");
             values[component] = value;
         }
         if (bits != 32u) {
@@ -4871,7 +4889,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             operands.addressSpace = "threadgroup";
             operands.index = Hex(memory.offset >> 2u);
         }
-        if (masksWrites) {
+        if (pixelStage) {
+            operands.condition += (operands.condition.empty() ? "" : " && ") + PixelWrites();
+        } else if (masksWrites) {
             const auto stopped = halves == 2u ? "((" + operands.prefix + "f & 32u) != 0u ? " + Faulted(1u) + " : " + Faulted(0u) + ")" : Faulted(0u);
             operands.condition += (operands.condition.empty() ? "!" : " && !") + stopped;
         }
@@ -4973,18 +4993,17 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line(LdsFence());
     }
 
-    void LdsStore(const IrValue& instruction, std::uint32_t components) {
-        const auto address = LdsAddress(instruction);
+    void SharedStore(const IrValue& instruction, std::uint32_t components) {
         const auto active = Arg(instruction, instruction.ArgumentCount() - 1u);
         const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
-        const auto limit = Hex(ldsDwords);
         Line("if (" + active + ") {");
         ++indent;
+        const auto [address, words, limit] = SharedWordAccess(instruction, name, 32u);
         Line("const uint " + name + "_a = " + address + ";");
         for (std::uint32_t component = 0; component < components; ++component) {
             const auto index = name + "_i" + Decimal(component);
             Line("const uint " + index + " = " + (component == 0u ? name + "_a" : "(" + name + "_a + " + Hex(component * 4u) + ")") + " >> 2u;");
-            Line("if (" + index + " < " + limit + ") aps5_lds[" + index + "] = " + Arg(instruction, components == 1u ? instruction.ArgumentCount() - 2u : component + 1u) + ";");
+            Line("if (" + index + " < " + limit + ") " + words + "[" + index + "] = " + Arg(instruction, components == 1u ? instruction.ArgumentCount() - 2u : component + 1u) + ";");
         }
         --indent;
         Line("}");
@@ -5502,8 +5521,32 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
     }
 
+    std::string PixelWrites() const {
+        std::string writes = "!aps5_helper";
+        if (inputInfo.pixel->QuadMasked()) writes += " && !aps5_uncovered";
+        if (masksWrites) writes += " && !" + Faulted(0u);
+        return writes;
+    }
+
+    void EmitPixelWrite(const IrValue& instruction) {
+        writesFromPixels = true;
+        if (IsMslDataCounter(instruction.Opcode())) {
+            EmitInstruction(instruction);
+            return;
+        }
+        if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        Line("if (" + PixelWrites() + ") {");
+        ++indent;
+        EmitInstruction(instruction);
+        --indent;
+        Line("}");
+    }
+
     void EmitGuarded(const IrValue& instruction) {
-        if (pixelStage && WritesGuestMemory(instruction.Opcode())) throw MslNotYet("memory writes in a pixel function");
+        if (pixelStage && WritesGuestMemory(instruction.Opcode()) && instruction.Opcode() != IrOpcode::GuestAcquire && instruction.Opcode() != IrOpcode::GuestRelease) {
+            EmitPixelWrite(instruction);
+            return;
+        }
         if (!masksWrites || !WritesGuestMemory(instruction.Opcode()) || IsMslDataCounter(instruction.Opcode())) {
             EmitInstruction(instruction);
             return;
@@ -6673,18 +6716,18 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::SharedAtomicMskor32:
         case IrOpcode::SharedAtomicWrap32:
         case IrOpcode::SharedAtomicFMax32: return SharedFloatAtomic(instruction);
-        case IrOpcode::LoadSharedU8: return LdsLoad(instruction, 8u, 1u);
-        case IrOpcode::LoadSharedU16: return LdsLoad(instruction, 16u, 1u);
-        case IrOpcode::LoadSharedU32: return LdsLoad(instruction, 32u, 1u);
-        case IrOpcode::LoadSharedU32x2: return LdsLoad(instruction, 32u, 2u);
-        case IrOpcode::LoadSharedU32x3: return LdsLoad(instruction, 32u, 3u);
-        case IrOpcode::LoadSharedU32x4: return LdsLoad(instruction, 32u, 4u);
+        case IrOpcode::LoadSharedU8: return SharedLoad(instruction, 8u, 1u);
+        case IrOpcode::LoadSharedU16: return SharedLoad(instruction, 16u, 1u);
+        case IrOpcode::LoadSharedU32: return SharedLoad(instruction, 32u, 1u);
+        case IrOpcode::LoadSharedU32x2: return SharedLoad(instruction, 32u, 2u);
+        case IrOpcode::LoadSharedU32x3: return SharedLoad(instruction, 32u, 3u);
+        case IrOpcode::LoadSharedU32x4: return SharedLoad(instruction, 32u, 4u);
         case IrOpcode::WriteSharedU8: return LdsSubwordStore(instruction, 8u);
         case IrOpcode::WriteSharedU16: return LdsSubwordStore(instruction, 16u);
-        case IrOpcode::WriteSharedU32: return LdsStore(instruction, 1u);
-        case IrOpcode::WriteSharedU32x2: return LdsStore(instruction, 2u);
-        case IrOpcode::WriteSharedU32x3: return LdsStore(instruction, 3u);
-        case IrOpcode::WriteSharedU32x4: return LdsStore(instruction, 4u);
+        case IrOpcode::WriteSharedU32: return SharedStore(instruction, 1u);
+        case IrOpcode::WriteSharedU32x2: return SharedStore(instruction, 2u);
+        case IrOpcode::WriteSharedU32x3: return SharedStore(instruction, 3u);
+        case IrOpcode::WriteSharedU32x4: return SharedStore(instruction, 4u);
         case IrOpcode::Barrier:
             if (half == 0u) Line("threadgroup_barrier(mem_flags::mem_threadgroup);");
             return;
@@ -7191,7 +7234,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
         std::string keep = "aps5_valid != 0u";
         if (readsHelper) keep += " || aps5_helper";
-        text += pixelValidMask ? "#define APS5_PIXEL_RETURN { if (!(" + keep + ")) discard_fragment(); APS5_COVERAGE_FINISH return aps5_out; }\n" : "#define APS5_PIXEL_RETURN { APS5_COVERAGE_FINISH return aps5_out; }\n";
+        const std::string kill = pixelValidMask ? "if (!(" + keep + ")) discard_fragment(); " : std::string();
+        const std::string stop = masksWrites ? "if (" + Faulted(0u) + ") { discard_fragment(); return aps5_out; } " : std::string();
+        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }
 

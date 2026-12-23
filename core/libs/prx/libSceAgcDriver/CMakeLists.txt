@@ -126,20 +126,15 @@ foreach(agcReadbackKind IN ITEMS Uint Depth)
     list(APPEND agcReadbackHeaders ${agcReadbackHeader})
 endforeach()
 
-set(agcMultisampleUploadSpv ${agcTextureDetileGeneratedDir}/MultisampleUpload.spv)
-set(agcMultisampleUploadHeader ${agcTextureDetileGeneratedDir}/MultisampleUpload_spv.h)
 set(agcMultisampleUploadFragSpv ${agcTextureDetileGeneratedDir}/MultisampleUploadFrag.spv)
 set(agcMultisampleUploadFragHeader ${agcTextureDetileGeneratedDir}/MultisampleUploadFrag_spv.h)
 add_custom_command(
-        OUTPUT "${agcMultisampleUploadHeader}" "${agcMultisampleUploadFragHeader}"
+        OUTPUT "${agcMultisampleUploadFragHeader}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcMultisampleUploadSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleUpload.comp"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcMultisampleUploadSpv} -DOUTPUT=${agcMultisampleUploadHeader}
-        -DSYMBOL=MULTISAMPLE_UPLOAD_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -S frag -DCOLOR_ATTACHMENT_UPLOAD=1 -o "${agcMultisampleUploadFragSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleUpload.comp"
+        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -S frag -o "${agcMultisampleUploadFragSpv}" "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleUpload.frag"
         COMMAND ${CMAKE_COMMAND} -DINPUT=${agcMultisampleUploadFragSpv} -DOUTPUT=${agcMultisampleUploadFragHeader}
         -DSYMBOL=MULTISAMPLE_UPLOAD_FRAG_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleUpload.comp" glslang-standalone
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/MultisampleUpload.frag" glslang-standalone
         VERBATIM
 )
 
@@ -152,19 +147,6 @@ add_custom_command(
         COMMAND ${CMAKE_COMMAND} -DINPUT=${agcMeshArgumentsShaderSpv} -DOUTPUT=${agcMeshArgumentsShaderHeader}
         -DSYMBOL=MESH_ARGUMENTS_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
         DEPENDS "${agcMeshArgumentsShaderSource}" glslang-standalone
-        VERBATIM
-)
-
-set(agcPackedMergeShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/PackedMerge.comp)
-set(agcPackedMergeShaderSpv ${agcTextureDetileGeneratedDir}/PackedMerge.spv)
-set(agcPackedMergeShaderHeader ${agcTextureDetileGeneratedDir}/PackedMerge_spv.h)
-add_custom_command(
-        OUTPUT "${agcPackedMergeShaderHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-        COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 -o "${agcPackedMergeShaderSpv}" "${agcPackedMergeShaderSource}"
-        COMMAND ${CMAKE_COMMAND} -DINPUT=${agcPackedMergeShaderSpv} -DOUTPUT=${agcPackedMergeShaderHeader}
-        -DSYMBOL=PACKED_MERGE_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-        DEPENDS "${agcPackedMergeShaderSource}" glslang-standalone
         VERBATIM
 )
 
@@ -299,6 +281,10 @@ agc_embed_msl(HtileClearCheck HTILE_CLEAR_CHECK_MSL)
 agc_embed_msl(MeshArguments MESH_ARGUMENTS_MSL)
 agc_embed_msl(MultisampleReadback MULTISAMPLE_READBACK_DEPTH_MSL VARIANT Depth DEFINES READ_DEPTH)
 agc_embed_msl(MultisampleReadback MULTISAMPLE_READBACK_UINT_MSL VARIANT Uint)
+agc_embed_msl(TextureDetile TEXTURE_DETILE_MSL)
+agc_embed_msl(TextureDetile TEXTURE_DETILE_IMAGE_MSL VARIANT Image DEFINES LINEAR_IMAGE)
+agc_embed_msl(TextureDetile TEXTURE_DETILE_WORDS_MSL VARIANT Words DEFINES WORD_GROUPS)
+agc_embed_msl(TextureDetile TEXTURE_DETILE_IMAGE_WORDS_MSL VARIANT ImageWords DEFINES LINEAR_IMAGE WORD_GROUPS)
 agc_embed_msl(MultisampleUploadFrag MULTISAMPLE_UPLOAD_FRAG_MSL)
 agc_embed_msl(PerformanceOverlayFrag PERFORMANCE_OVERLAY_FRAG_MSL)
 agc_embed_msl(PerformanceOverlayVert PERFORMANCE_OVERLAY_VERT_MSL)
@@ -453,25 +439,6 @@ foreach(agcPresentationStage IN ITEMS Vert Frag)
             VERBATIM
     )
     list(APPEND agcPresentationShaderHeaders ${agcPresentationShaderHeader})
-endforeach()
-foreach(agcSampleOrderVariant IN ITEMS "R8;comp;-DTEXEL_FORMAT=r8ui" "R16;comp;-DTEXEL_FORMAT=r16ui" "R32;comp;-DTEXEL_FORMAT=r32ui" "RG32;comp;-DTEXEL_FORMAT=rg32ui" "RGBA32;comp;-DTEXEL_FORMAT=rgba32ui" "Vertex;vert;-DPLAIN=1" "Depth;frag;-DPLAIN=1" "StencilExport;frag;-DSTENCIL_EXPORT=1" "StencilBits;frag;-DSTENCIL_BITS=1")
-    list(GET agcSampleOrderVariant 0 agcSampleOrderName)
-    list(GET agcSampleOrderVariant 1 agcSampleOrderExtension)
-    list(GET agcSampleOrderVariant 2 agcSampleOrderDefine)
-    string(TOUPPER "${agcSampleOrderName}" agcSampleOrderSymbol)
-    set(agcSampleOrderShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/SampleOrder.${agcSampleOrderExtension})
-    set(agcSampleOrderShaderSpv ${agcTextureDetileGeneratedDir}/SampleOrder${agcSampleOrderName}.spv)
-    set(agcSampleOrderShaderHeader ${agcTextureDetileGeneratedDir}/SampleOrder${agcSampleOrderName}_spv.h)
-    add_custom_command(
-            OUTPUT "${agcSampleOrderShaderHeader}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND "$<TARGET_FILE:glslang-standalone>" -V --target-env vulkan1.1 ${agcSampleOrderDefine} -o "${agcSampleOrderShaderSpv}" "${agcSampleOrderShaderSource}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${agcSampleOrderShaderSpv} -DOUTPUT=${agcSampleOrderShaderHeader}
-            -DSYMBOL=SAMPLE_ORDER_${agcSampleOrderSymbol}_SPV -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_spirv.cmake"
-            DEPENDS "${agcSampleOrderShaderSource}" glslang-standalone
-            VERBATIM
-    )
-    list(APPEND agcSampleOrderShaderHeaders ${agcSampleOrderShaderHeader})
 endforeach()
 foreach(agcFirstSampleClass IN ITEMS Float Uint Sint Packed)
     string(TOUPPER "${agcFirstSampleClass}" agcFirstSampleSymbol)
@@ -667,20 +634,16 @@ set(agcDriverSources
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/PassHazards.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/RecordingPool.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/SampleOrder.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/StagedMerge.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/BarrierBatch.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/UnitShadow.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/Sampler.cpp
-        ${agcSampleOrderShaderHeaders}
         ${agcTextureDetileShaderHeader}
         ${agcReadbackHeaders}
-        ${agcMultisampleUploadHeader}
         ${agcMultisampleUploadFragHeader}
         ${agcCmaskClearShaderHeader}
         ${agcHtileClearShaderHeaders}
         ${agcFrameGenHeaders}
         ${agcFsrHeaders}
-        ${agcPackedMergeShaderHeader}
         ${agcMeshArgumentsShaderHeader}
         ${agcStagingCopyBackShaderHeader}
         ${agcTextureDetileImageShaderHeader}

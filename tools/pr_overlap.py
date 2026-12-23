@@ -15,9 +15,9 @@ from itertools import combinations
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+import base_ref
 import nid_names
 
-PARENT = 'if .parent then "\\(.parent.owner.login)/\\(.parent.name)" else .nameWithOwner end'
 EXPORT = re.compile(r"^[+-].*\bAPS5_VABI\s+(\w+)\s*\(")
 NID_DISAMBIG = re.compile(r"_nid_disambig[0-9]+$")
 NAME_NOISE = re.compile(r"[\s\x00-\x1f\x7f]")
@@ -144,7 +144,7 @@ def gh(*args, attempts=3, delay=0.5):
 
 
 def upstream():
-    return os.environ.get("GITHUB_REPOSITORY") or gh("repo", "view", "--json", "nameWithOwner,parent", "--jq", PARENT).strip()
+    return os.environ.get("GITHUB_REPOSITORY") or base_ref.PROJECT
 
 
 def depends_on(body):
@@ -1186,7 +1186,7 @@ def main(argv=None):
     parser.add_argument("--branch", help="check a local branch against the open pull requests instead")
     parser.add_argument("--names", nargs="+", metavar="NAME",
                         help="before writing code, show whether each function is implemented on the base and which open pull requests add it or edit its body")
-    parser.add_argument("--repo", help="owner/name; defaults to the upstream of the current checkout")
+    parser.add_argument("--repo", help="owner/name; defaults to $GITHUB_REPOSITORY, then hedibravofox/AnyPS5-ARM-native")
     parser.add_argument("--jobs", type=int, default=8, help="number of pull request comparisons to run at once")
     parser.add_argument("--head-repo", help="head repository owner/name for --branch with the same branch name; must be the correct fork because its matching pull request is excluded")
     args = parser.parse_args(argv)

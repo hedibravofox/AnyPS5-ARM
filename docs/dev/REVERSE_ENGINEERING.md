@@ -21,7 +21,7 @@ When sources disagree, say so in the pull request and in the debt entry.
 
 [prosper](https://github.com/mattias800/prosper)'s console oracle has published such measurements for libSceRtc, libc, libSceHttp, libSceNet, libSceUserService, libkernel and libSceAgc's packet builders. `python3 tools/library-oracle/library_oracle.py` replays them against the built modules, after `cmake --build build --target library_oracle_replay libs`, which builds the replay executable and the unpatched modules it loads from `build/core/libs/libs/unpatched`: it downloads the measurements from a pinned commit, checks their digest and fails on a result that is not in [known.tsv](../../tools/library-oracle/known.tsv). A pull request that fixes a listed case removes its line, and one that adds a difference explains it there.
 
-`python3 tools/run_job_manager_reference.py` runs the CPU JobManager fixtures of [JobManagerReference.cpp](../../core/libs/tests/JobManagerReference.cpp) through native relinker startup on Linux, against an owned `libSceJobManager.prx` (`--module`, a decrypted SELF or ELF) or the host fallback (`--host`). It needs `--build` (a build directory with `core/libs/libs`) and `--relinker`. Every fixture runs by default; `--cases` runs the named ones instead, and `--suite parity` leaves out `node_pool` and `worker_wait`, which stall with the owned module on host kernel services. Each fixture gets `--timeout` seconds (20 by default, at most 30) and prints one JSON result line. The per-fixture logs and `results.json` go to `--output`, which must not exist yet, or to a temporary directory whose path is printed. The exit status is 0 when every fixture passes, 1 when one fails or times out, and 2 when the arguments, staging or relinking fail.
+`python3 tools/run_job_manager_reference.py` runs the CPU JobManager fixtures of [JobManagerReference.cpp](../../core/libs/tests/JobManagerReference.cpp) through native relinker startup, on x86-64 Linux only, against an owned `libSceJobManager.prx` (`--module`, a decrypted SELF or ELF) or the host fallback (`--host`). It needs `--build` (a build directory with `core/libs/libs`) and `--relinker`. Every fixture runs by default; `--cases` runs the named ones instead, and `--suite parity` leaves out `node_pool` and `worker_wait`, which stall with the owned module on host kernel services. Each fixture gets `--timeout` seconds (20 by default, at most 30) and prints one JSON result line. The per-fixture logs and `results.json` go to `--output`, which must not exist yet, or to a temporary directory whose path is printed. The exit status is 0 when every fixture passes, 1 when one fails or times out, and 2 when the arguments, staging or relinking fail.
 
 ## Public source baselines
 
@@ -104,8 +104,8 @@ buffer did not, so the export still throws. A silent stub is allowed only when i
    disassembly for every executable segment and writes `<prefix>.asm`, `<prefix>.imports.txt` and
    `<prefix>.exports.txt`. It names each import call, PLT stub, GOT reference and export entry from the module's NIDs
    through the database of `tools/nid_names.py`, which is downloaded on first use unless `--db` names a CSV or
-   `--no-names` prints the NIDs instead. Disassembly requires GNU binutils `objdump` with x86-64 support. On ARM Linux,
-   put `x86_64-linux-gnu-objdump` on `PATH` if the host `objdump` cannot disassemble x86-64.
+   `--no-names` prints the NIDs instead. Disassembly requires GNU binutils `objdump` with x86-64 support. macOS's
+   own `objdump` is LLVM's, so put a GNU one on `PATH` as `gobjdump` or `x86_64-elf-objdump`.
 
    In the assembly listing, `LEA` instructions that compute the exact address of an exported function or data
    object relative to the instruction pointer show `; address of <name>`. This also covers zero-initialized

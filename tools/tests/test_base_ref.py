@@ -33,15 +33,36 @@ class BaseRefTests(unittest.TestCase):
         else:
             self.git("update-ref", ref, commit)
 
-    def test_upstream_main_is_preferred_over_a_stale_origin_main(self):
-        stale = self.commit("first")
+    def test_the_remote_of_this_project_is_preferred_whatever_its_name(self):
+        other = self.commit("first")
         current = self.commit("second")
-        self.point("refs/remotes/origin/main", stale)
-        self.point("refs/remotes/upstream/main", current)
-        self.point("refs/heads/main", current)
-        self.assertEqual(base_ref.resolve(self.repo), "refs/remotes/upstream/main")
+        self.point("refs/remotes/origin/main", other)
+        self.point("refs/remotes/upstream/main", other)
+        self.point("refs/remotes/mine/main", current)
+        for url in ("https://github.com/hedibravofox/AnyPS5-ARM-native.git", "https://github.com/hedibravofox/anyps5-arm-native",
+                    "git@github.com:hedibravofox/AnyPS5-ARM-native.git", "ssh://git@github.com/hedibravofox/AnyPS5-ARM-native.git"):
+            with self.subTest(url=url):
+                self.git("config", "remote.mine.url", url)
+                self.assertEqual(base_ref.resolve(self.repo), "refs/remotes/mine/main")
 
-    def test_origin_main_is_used_without_an_upstream_remote(self):
+    def test_another_project_named_upstream_is_never_the_base(self):
+        other = self.commit("first")
+        current = self.commit("second")
+        for url in ("https://github.com/boykopovar/AnyPS5.git", "https://github.com/hedibravofox/AnyPS5-ARM-native-copy.git",
+                    "https://example.com/hedibravofox/AnyPS5-ARM-native.git"):
+            with self.subTest(url=url):
+                self.git("config", "remote.upstream.url", url)
+                self.point("refs/remotes/upstream/main", other)
+                self.point("refs/remotes/origin/main", current)
+                self.assertEqual(base_ref.resolve(self.repo), "refs/remotes/origin/main")
+
+    def test_the_project_remote_without_a_fetched_main_falls_back(self):
+        commit = self.commit("first")
+        self.git("config", "remote.mine.url", "https://github.com/hedibravofox/AnyPS5-ARM-native.git")
+        self.point("refs/remotes/origin/main", commit)
+        self.assertEqual(base_ref.resolve(self.repo), "refs/remotes/origin/main")
+
+    def test_origin_main_is_used_without_a_remote_of_this_project(self):
         commit = self.commit("first")
         self.point("refs/remotes/origin/main", commit)
         self.point("refs/heads/main", commit)
@@ -75,7 +96,7 @@ class BaseRefTests(unittest.TestCase):
         self.commit("first")
         with self.assertRaises(ValueError) as caught:
             base_ref.resolve(self.repo)
-        for candidate in base_ref.CANDIDATES:
+        for candidate in base_ref.candidates(self.repo):
             self.assertIn(candidate, str(caught.exception))
 
 

@@ -646,7 +646,7 @@ def main(argv=None):
                         help="a configured Ninja build directory of this checkout (default: build)")
     parser.add_argument("--jobs", type=positive_integer, default=1, metavar="N",
                         help="check up to N translation units concurrently; diagnostics retain input order (default 1)")
-    parser.add_argument("--base", help="branch the change is against (default: upstream/main, then origin/main, then main)")
+    parser.add_argument("--base", help="branch the change is against (default: this fork's main: the remote for hedibravofox/AnyPS5-ARM-native, then origin/main, then main)")
     parser.add_argument("paths", nargs="*", help="files to check instead of the changed ones")
     parser.add_argument("--headers", action="store_true",
                         help="include headers using recorded Ninja dependencies from an existing build")

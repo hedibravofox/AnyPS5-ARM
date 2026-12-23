@@ -21,7 +21,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/DccMetadata.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DepthSurface.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
-#include "prx/libSceAgcDriver/Graphics/include/StagedMerge.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RecordingPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RuntimeSwitches.hpp"
@@ -3163,14 +3162,6 @@ void keepRecordedDraw(Recorder& recorder, const std::shared_ptr<ShaderResources>
 // resident targets with their views, the indirect records (null for a direct draw), how the
 // completion work is handled (`listed`, `completion`, `waited`: see Draw) and, from a recipe, the
 // push constant block (else assembled from the stages).
-struct StagedWrite {
-    std::shared_ptr<StagedTemporary> temporary;
-    VkImageView target = VK_NULL_HANDLE;
-    std::uint16_t mask = 0;
-    std::uint32_t samples = 1;
-    VkRect2D area{};
-};
-
 class RecorderVerification final : public VerifiedRecording {
 public:
     explicit RecorderVerification(Recorder& recorder) : recorder(recorder) {}
@@ -3246,7 +3237,6 @@ struct BorrowedDraw {
     std::vector<std::shared_ptr<void>> multisampleTargets;
     std::vector<std::shared_ptr<StorageTexture>> proxies;
     std::vector<VkImage> multisampleImages;
-    std::vector<StagedWrite> staged;
     const IndirectRecord* indirect = nullptr;
     std::span<const ShaderResources::MovedBuffer> moved;
     bool listed = false;
@@ -3255,8 +3245,6 @@ struct BorrowedDraw {
     const std::array<std::byte, PipelinePushConstantBytes>* pushBytes = nullptr;
     VkShaderStageFlags pushStages = 0;
     std::vector<std::pair<std::uint32_t, std::shared_ptr<Pipeline>>> stencilReplay;
-    std::vector<SampleOrderTarget> reordered;
-    SampleOrderPass reorderPass;
     std::optional<DepthSampleLocations> depthLocations;
     std::shared_ptr<std::shared_ptr<const void>>* spaceKeep = nullptr;
 };
@@ -3681,11 +3669,11 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     const auto* drawVerifier = InstalledDrawVerifier();
     const char* verifySkip = nullptr;
     if (drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE) {
-        verifySkip = parallelThis ? "parallel" : !record.stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, !record.reordered.empty() || record.depthLocations || !record.multisampleImages.empty(), !record.staged.empty() || capture);
+        verifySkip = parallelThis ? "parallel" : !record.stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, record.indirect != nullptr, inputs.emulatedMesh != nullptr || !inputs.restartTable.empty() || captured, record.depthLocations || !record.multisampleImages.empty(), capture);
         if (verifySkip != nullptr && drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }
     const bool verifyThis = drawVerifier != nullptr && record.pipeline->Twin() != VK_NULL_HANDLE && verifySkip == nullptr;
-    const auto start = recorder->StartDrawPass(passKey, verifyThis || inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || inputs.emulatedMesh != nullptr || !record.staged.empty() || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
+    const auto start = recorder->StartDrawPass(passKey, verifyThis || inputs.indexInputBehindGpuWrite || capture || readsTarget || gpuIndirect || meshIndirect || captured || inputs.emulatedMesh != nullptr || PixelFunctionLdsSubgroup(shaders) != 0u, fenced, passAccess, parallelThis);
     if (record.spaceKeep != nullptr) *record.spaceKeep = reserveSpaceKeep(*recorder, resources);
     for (const auto& target : record.multisampleTargets) KeepMultisampleTarget_nid_no_patch(target);
     const bool continued = start.continued;
@@ -3772,12 +3760,6 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
         if (inputs.emulatedMesh != nullptr) meshBuffers = recordMeshEmulation(context, cb, *recorder, state, draw, shaders, inputs, record, resources, drawBindings, meshArguments, countBarrier);
         // Earlier recorded work (dispatches, the previous draw) wrote the images in the general
         // layout, which a lean draw renders in: no transitions.
-        if (!record.reordered.empty()) {
-            std::vector<std::shared_ptr<void>> kept;
-            RecordSampleOrder(context, rec, record.reorderPass, record.reordered, true, kept);
-            for (auto& object : kept) recorder->Keep(std::move(object));
-        }
-        for (const auto& write : record.staged) RecordStagedClear(context, cb, *write.temporary);
         APS5_LOG_OUT_DEBUG("Beginning pipeline renderExtent=%ux%u", state.renderExtent.width, state.renderExtent.height);
         record.pipeline->Begin(rec, *record.framebuffer, state.renderExtent, state, record.masked, secondaryContents);
     }
@@ -3880,17 +3862,12 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     APS5_LOG_CHARS_OUT_DEBUG("Draw recorded");
     timer.phase(PhaseRecCommands);
     std::function<void(CommandState&)> storeProxies;
-    if (!continued && (!record.proxies.empty() || !record.reordered.empty() || record.depthLocations)) {
-        storeProxies = [proxies = record.proxies, reordered = record.reordered, reorderPass = record.reorderPass, depthLocations = record.depthLocations, context, recorder](CommandState& passRecording) {
+    if (!continued && (!record.proxies.empty() || record.depthLocations)) {
+        storeProxies = [proxies = record.proxies, depthLocations = record.depthLocations, context, recorder](CommandState& passRecording) {
             const auto passCommands = passRecording.Commands();
             for (const auto& proxy : proxies) {
                 proxy->RecordAttachmentProxyStore(passCommands, VK_IMAGE_LAYOUT_GENERAL);
                 Recorder::CountBarriers(Recorder::CommandClass::Draw, 2);
-            }
-            if (!reordered.empty()) {
-                std::vector<std::shared_ptr<void>> kept;
-                RecordSampleOrder(context, passRecording, reorderPass, reordered, false, kept);
-                for (auto& object : kept) recorder->Keep(std::move(object));
             }
             if (depthLocations) {
                 RecordDepthSampleLocations(context, passCommands, *depthLocations);
@@ -3908,13 +3885,6 @@ void recordDraw(const Context& context, const State& state, const Pm4::DrawParam
     timer.phase(PhaseRecord);
     keepRecordedDraw(*recorder, record.resources, record.pipeline, record.framebuffer, inputs, record.targets, record.targetSlices, state.scissor, std::move(scratch), std::move(checkRecords), record.listed, record.completion, outcome, drawUse, record.spaceKeep != nullptr && *record.spaceKeep != nullptr ? record.spaceKeep->get() : nullptr, drawBindings.get());
     timer.phase(PhaseKeep);
-    if (!record.staged.empty()) {
-        const auto merged = recorder->Commands();
-        for (auto& write : record.staged) {
-            RecordStagedMerge(context, merged, *write.temporary, write.target, write.mask, write.samples, write.area);
-            recorder->Keep(write.temporary);
-        }
-    }
     if (record.waited) {
         // The wait the dispatch path makes for such work (source 3, "address-based"): the
         // write-back runs before the next packet, so the CPU never reads copied results or
@@ -3997,8 +3967,6 @@ struct TargetBinding {
     bool multisampled = false;
     VkImage multisampleImage = VK_NULL_HANDLE;
     std::shared_ptr<void> multisampleOwner;
-    std::shared_ptr<StagedTemporary> stagedTemporary;
-    VkImageView stagedTarget = VK_NULL_HANDLE;
     std::unique_ptr<Buffer> dump;
 };
 
@@ -4040,8 +4008,6 @@ struct PreparedDraw {
     std::vector<std::shared_ptr<StorageTexture>> owners;
     std::vector<std::shared_ptr<void>> framebufferOwners;
     std::shared_ptr<Framebuffer> framebuffer;
-    std::vector<SampleOrderTarget> reordered;
-    SampleOrderPass reorderPass;
     std::optional<DepthSampleLocations> depthLocations;
     std::shared_ptr<std::shared_ptr<const void>> spaceKeep;
 };
@@ -4339,7 +4305,7 @@ void rememberAttachments(const Context& context, const State& state, const Prepa
     auto& memo = attachmentMemo();
     const auto* recorder = prepared.recorder;
     const auto epoch = GuestMemory::CollectEpoch();
-    const bool eligible = epoch != 0 && recorder != nullptr && recorder->RenderPassOpen() && prepared.dumpLimit == 0 && (!state.depth || state.depth->samples == 1u) && prepared.targetViews.size() == prepared.targets.size() + (state.depth ? 1u : 0u) && std::ranges::all_of(prepared.targets, [](const TargetBinding& binding) { return !binding.multisampled && binding.resident != nullptr && binding.target == nullptr && binding.stagedTemporary == nullptr && binding.dump == nullptr && !binding.color.staged && binding.color.partialWriteMask == 0; });
+    const bool eligible = epoch != 0 && recorder != nullptr && recorder->RenderPassOpen() && prepared.dumpLimit == 0 && (!state.depth || state.depth->samples == 1u) && prepared.targetViews.size() == prepared.targets.size() + (state.depth ? 1u : 0u) && std::ranges::all_of(prepared.targets, [](const TargetBinding& binding) { return !binding.multisampled && binding.resident != nullptr && binding.target == nullptr && binding.dump == nullptr && !binding.color.staged && binding.color.partialWriteMask == 0; });
     if (!eligible) {
         memo.valid = false;
         noteAttachments(AttachmentEvent::Ineligible);
@@ -4754,17 +4720,7 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
             if (color.samples > 1) {
                 binding.multisampled = true;
                 timer.phase(PhaseSetup);
-                if (color.staged) {
-                    const auto packed = StagedMergeTarget(color);
-                    binding.stagedTemporary = AcquireStagedTemporary(context, color.extent, color.samples);
-                    PrepareMultisampleTargetForDraw_nid_no_patch(context, packed);
-                    static_cast<void>(MultisampleTargetView(context, packed, binding.multisampleOwner, &binding.multisampleImage));
-                    binding.stagedTarget = MultisampleTargetStorageView(context, TargetMergeSurface(packed));
-                    Require(MultisampleTargetStorable(context, packed), "a partial write of a multisampled packed color target needs a multisample image of this form to allow storage");
-                    targetViews.push_back(binding.stagedTemporary->View());
-                    timer.phase(PhaseReadTarget);
-                    continue;
-                }
+                Require(!color.staged, "a partial write of a multisampled packed color target needs shaderStorageImageMultisample");
                 PrepareMultisampleTargetForDraw_nid_no_patch(context, color);
                 targetViews.push_back(MultisampleTargetView(context, color, binding.multisampleOwner, &binding.multisampleImage));
                 timer.phase(PhaseReadTarget);
@@ -5146,7 +5102,7 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
     // The state is copied only when a mask must change.
     auto& masked = prepared.masked;
     masked = maskedState(state, inputs.fragmentOutputs);
-    if (std::any_of(targets.begin(), targets.end(), [](const TargetBinding& binding) { return binding.proxied || binding.stagedTemporary != nullptr || binding.dump != nullptr; })) recipeOut = nullptr;
+    if (std::any_of(targets.begin(), targets.end(), [](const TargetBinding& binding) { return binding.proxied || binding.dump != nullptr; })) recipeOut = nullptr;
     for (std::size_t index = 0; index < targets.size(); ++index) {
         if (!targets[index].proxied) continue;
         if (!masked.has_value()) masked = state;
@@ -5204,19 +5160,8 @@ bool prepareDraw(const Context& context, const State& state, const Pm4::DrawPara
         owners.push_back(binding.resident);
         framebufferOwners.push_back(binding.multisampled ? binding.multisampleOwner : binding.resident);
     }
-    Require(!pipeline->ReordersSamples() || std::ranges::none_of(state.colors, [](const ColorTarget& color) { return color.staged; }), "a partial write of a multisampled packed color target on a device that puts the guest's samples in order is not implemented");
     auto& framebuffer = prepared.framebuffer;
     framebuffer = pipeline->AcquireFramebuffer(targetViews, framebufferOwners, state.renderExtent, state.renderLayers);
-    auto& reordered = prepared.reordered;
-    auto& reorderPass = prepared.reorderPass;
-    if (pipeline->ReordersSamples()) {
-        reorderPass = SampleOrderPassFor(context, pipelineState, pipeline->HostSampleOrder());
-        for (const auto& step : PlanSampleOrder(context, state, pipeline->HostSampleOrder())) {
-            if (step.attachment < targets.size()) reordered.push_back(MultisampleTargetOrderTarget(context, targets[step.attachment].color));
-            else reordered.push_back(DepthSurfaceOrderTarget(context, *state.depth));
-            Require(reordered.back().method == step.method, "a reordered attachment's surface disagrees with the planned way of putting its samples in order");
-        }
-    }
     prepared.depthLocations = passDepthLocations(context, pipelineState, *pipeline);
     timer.phase(PhasePipeline);
     APS5_LOG_CHARS_OUT_DEBUG("Pipeline created");
@@ -5259,8 +5204,6 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     const auto& pipeline = prepared.pipeline;
     const auto& owners = prepared.owners;
     const auto& framebuffer = prepared.framebuffer;
-    const auto& reordered = prepared.reordered;
-    const auto& reorderPass = prepared.reorderPass;
     const auto& depthLocations = prepared.depthLocations;
     InlineList<std::pair<std::uint32_t, std::uint32_t>, 8> slices;
     for (const auto& binding : targets) slices.EmplaceBack(binding.color.arraySlice, binding.color.arrayLastSlice != 0 ? binding.color.layers : 1u);
@@ -5277,26 +5220,12 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
                 record.multisampleImages.push_back(binding.multisampleImage);
                 record.multisampleTargets.push_back(binding.multisampleOwner);
             }
-            if (binding.stagedTemporary != nullptr) {
-                record.multisampleImages.push_back(binding.stagedTemporary->Image());
-                const auto& color = binding.color;
-                const auto bounds = VkRect2D{{0, 0}, color.extent};
-                auto area = state.scissor;
-                area.offset.x = std::max(area.offset.x, bounds.offset.x);
-                area.offset.y = std::max(area.offset.y, bounds.offset.y);
-                const auto right = std::min<std::int64_t>(static_cast<std::int64_t>(state.scissor.offset.x) + state.scissor.extent.width, color.extent.width);
-                const auto bottom = std::min<std::int64_t>(static_cast<std::int64_t>(state.scissor.offset.y) + state.scissor.extent.height, color.extent.height);
-                area.extent = {static_cast<std::uint32_t>(std::max<std::int64_t>(right - area.offset.x, 0)), static_cast<std::uint32_t>(std::max<std::int64_t>(bottom - area.offset.y, 0))};
-                record.staged.push_back({binding.stagedTemporary, binding.stagedTarget, color.stagedMask, color.samples, area});
-            }
         }
         record.indirect = args != nullptr ? &indirect : nullptr;
         record.listed = listed;
         record.completion = completion;
         record.waited = outcome.waited;
         record.stencilReplay = stencilReplay;
-        record.reordered = reordered;
-        record.reorderPass = reorderPass;
         record.depthLocations = depthLocations;
         record.spaceKeep = &prepared.spaceKeep;
         record.masked = prepared.masked.has_value() ? &*prepared.masked : nullptr;
@@ -5306,7 +5235,7 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
         // only a template the resource cache serves under this content key (reusable: no lease,
         // no copied writes, every direct region import- or mirror-served) of a direct draw, so a
         // hit's proof is the template's ProveCurrent and nothing needs completion work.
-        if (recipeOut != nullptr && DrawRecipes() && cacheable && contentKey != nullptr && !outcome.waited && args == nullptr && resources->Reusable() && !resources->SpaceReuse() && inputs.emulatedMesh == nullptr && !pipeline->ReordersSamples() &&
+        if (recipeOut != nullptr && DrawRecipes() && cacheable && contentKey != nullptr && !outcome.waited && args == nullptr && resources->Reusable() && !resources->SpaceReuse() && inputs.emulatedMesh == nullptr &&
             (!multisampled || std::ranges::all_of(targets, &TargetBinding::multisampled))) {
             auto recipe = std::make_shared<DrawRecipe>();
             recipe->device = context.device;
@@ -5452,13 +5381,11 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
         PerformanceTrace::Amount("Graphics.Copy.bytes", binding.original.size());
         imageBarrier(context, commands, binding.target->Image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     }
-    std::vector<std::shared_ptr<void>> reorderKept;
-    RecordSampleOrder(context, recording, reorderPass, reordered, true, reorderKept);
     APS5_LOG_OUT_DEBUG("Beginning pipeline renderExtent=%ux%u", state.renderExtent.width, state.renderExtent.height);
     const auto* drawVerifier = InstalledDrawVerifier();
     std::shared_ptr<VerifiedDraw> verified;
     if (drawVerifier != nullptr && pipeline->Twin() != VK_NULL_HANDLE) {
-        const char* verifySkip = !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, !reordered.empty() || depthLocations.has_value(), false);
+        const char* verifySkip = !stencilReplay.empty() ? "stencil replay" : DrawVerifySkip(state, shaders, args != nullptr, !inputs.restartTable.empty() || inputs.emulatedMesh != nullptr, depthLocations.has_value(), false);
         if (verifySkip == nullptr) verified = MakeVerifiedDraw(context, framebuffer->Views(), pipeline->DepthFormat(), state, shaders, *resources);
         else if (drawVerifier->skipped != nullptr) drawVerifier->skipped(verifySkip);
     }
@@ -5514,14 +5441,10 @@ void recordPreparedDraw(const Context& context, const State& state, const Pm4::D
     APS5_LOG_CHARS_OUT_DEBUG("Draw recorded");
     if (recorded) recorder->EndPassSamples();
     EndRenderPass(context, commands);
-    RecordSampleOrder(context, recording, reorderPass, reordered, false, reorderKept);
     if (depthLocations) {
         RecordDepthSampleLocations(context, commands, *depthLocations);
         countBarrier(2);
-        reorderKept.push_back(depthLocations->keep);
-    }
-    if (recorded) {
-        for (auto& object : reorderKept) recorder->Keep(std::move(object));
+        if (recorded) recorder->Keep(depthLocations->keep);
     }
     if (verified != nullptr) drawVerifier->after(*verified, *verification);
     APS5_LOG_CHARS_OUT_DEBUG("Render pass ended");
@@ -5781,7 +5704,7 @@ DrawResult Draw(const Context& context, const State& state, const Pm4::DrawParam
                 keepHeldSpace(prepared);
                 return DrawResult::Handled;
             }
-            sharePrepared = !draw.indirect && prepared.lean && !prepared.multisampled && prepared.stencilReplay.empty() && prepared.resolved.resources != nullptr && !prepared.resolved.resources->SpaceReuse() && !prepared.targets.empty() && std::none_of(prepared.targets.begin(), prepared.targets.end(), [](const TargetBinding& binding) { return binding.resident == nullptr || binding.proxied || binding.stagedTemporary != nullptr || binding.dump != nullptr; });
+            sharePrepared = !draw.indirect && prepared.lean && !prepared.multisampled && prepared.stencilReplay.empty() && prepared.resolved.resources != nullptr && !prepared.resolved.resources->SpaceReuse() && !prepared.targets.empty() && std::none_of(prepared.targets.begin(), prepared.targets.end(), [](const TargetBinding& binding) { return binding.resident == nullptr || binding.proxied || binding.dump != nullptr; });
             const bool finalCompletion = prepared.completion;
             const bool finalWaited = prepared.outcome.waited;
             if (sharePrepared) {

@@ -83,6 +83,8 @@ Lease GuestAllocationsAcquire_nid_postfix();
 // lock a mutation may wait for, such as the GPU mutex, must not wait for the registry).
 bool GuestAllocationsTryAcquire_nid_postfix(Lease& lease);
 Lease GuestAllocationsAcquireMapped_nid_no_patch(const Mapped& mapped);
+bool GuestAllocationsTryFindReadable_nid_no_patch(std::uint64_t address, Range& range);
+bool GuestAllocationsTryVisitReadable_nid_no_patch(void (*visit)(void* context, const Range& range), void* context);
 Lease GuestAllocationsAcquireAll_nid_postfix();
 Lease GuestAllocationsAcquireRegistered_nid_postfix();
 std::shared_ptr<const Range> GuestAllocationsLookup_nid_postfix(std::uintptr_t address, bool next);
@@ -96,7 +98,7 @@ std::uint64_t GuestAllocationsMapGeneration_nid_postfix();
 // range whose mapping or protection changed (registry mutations and guest heap decommits).
 void GuestAllocationsSetInvalidator_nid_postfix(void (*callback)(std::uintptr_t address, std::size_t bytes));
 void GuestAllocationsInvalidate_nid_postfix(std::uintptr_t address, std::size_t bytes);
-bool GuestAllocationsChangesSince_nid_no_patch(std::uint64_t since, std::vector<std::pair<std::uint64_t, std::uint64_t>>& spans, std::uint64_t& current);
+bool GuestAllocationsChangesSince_nid_no_patch(std::uint64_t since, std::vector<std::pair<std::uint64_t, std::uint64_t>>& spans, std::vector<std::pair<std::uint64_t, std::uint64_t>>& retiring, std::uint64_t& current);
 // A mutation of a range that GPU work still leases waits for the lease (RequireUnpinned). The
 // waiter, set by the GPU driver, is called on the mutating thread with the registry lock released
 // and finishes the GPU work that holds leases; it returns whether it finished any (a round that found

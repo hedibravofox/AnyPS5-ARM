@@ -27,9 +27,15 @@ std::uint64_t Generation() {
     return GuestAllocations::GuestAllocationsGeneration_nid_postfix();
 }
 
-bool Since(std::uint64_t since, Spans& spans, std::uint64_t& current) {
+bool Since(std::uint64_t since, Spans& spans, Spans& retiring, std::uint64_t& current) {
     spans.clear();
-    return GuestAllocations::GuestAllocationsChangesSince_nid_no_patch(since, spans, current);
+    retiring.clear();
+    return GuestAllocations::GuestAllocationsChangesSince_nid_no_patch(since, spans, retiring, current);
+}
+
+bool Since(std::uint64_t since, Spans& spans, std::uint64_t& current) {
+    Spans retiring;
+    return Since(since, spans, retiring, current) && retiring.empty();
 }
 
 bool Covers(Spans spans, std::uint64_t begin, std::uint64_t end) {
@@ -130,17 +136,74 @@ void Retiring(const Region& region) {
         mutation.Remove(region.base);
         done.store(true);
     });
-    bool refused = false;
+    Spans retiring;
+    bool listed = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!refused && std::chrono::steady_clock::now() < deadline) {
-        refused = !Since(before, spans, current);
-        if (!refused) std::this_thread::yield();
+    while (!listed && std::chrono::steady_clock::now() < deadline) {
+        Require(Since(before, spans, retiring, current), "changes are refused while a range waits for its lease");
+        listed = !retiring.empty();
+        if (!listed) std::this_thread::yield();
     }
-    Require(refused, "changes are answered while a range waits for its lease");
+    Require(listed && Covers(retiring, region.At(0), region.At(0x10000)), "a range waiting for its lease is not listed");
+    Require(spans.empty() && current == before, "a range waiting for its lease is reported as changed");
+    GuestAllocations::Range found{};
+    while (!GuestAllocations::GuestAllocationsTryFindReadable_nid_no_patch(region.At(0x100), found)) std::this_thread::yield();
+    Require(found.bytes == 0, "a range waiting for its lease is found as readable");
+    GuestAllocations::GuestAllocationsInvalidate_nid_postfix(region.At(0x30000), 0x1000);
+    Require(Since(before, spans, retiring, current) && current == before + 1 && Covers(spans, region.At(0x30000), region.At(0x31000)) && !retiring.empty(), "a change elsewhere is not logged while a range waits for its lease");
     Require(!done.load(), "a leased range was removed");
     lease.clear();
     remover.join();
     Require(Since(before, spans, current) && Covers(spans, region.At(0), region.At(0x10000)), "the removal after the lease is not logged");
+}
+
+void Readable(const Region& region) {
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Add(region.base, 0x4000, true, true, false);
+        mutation.Add(region.base + 0x4000, 0x4000, true, false, false);
+        mutation.Add(region.base + 0x8000, 0x4000, false, false, false);
+        mutation.Add(region.base + 0xc000, 0x4000, false, false, true, true);
+    }
+    const auto find = [&](std::size_t offset) {
+        GuestAllocations::Range range{};
+        Require(GuestAllocations::GuestAllocationsTryFindReadable_nid_no_patch(region.At(offset), range), "an uncontended registry refuses a lookup");
+        return range;
+    };
+    Require(find(0x3fff).address == region.At(0) && find(0x3fff).bytes == 0x4000 && find(0x3fff).writable, "a writable range is not found by its last byte");
+    Require(find(0x4000).address == region.At(0x4000) && !find(0x4000).writable, "a read-only range is not found by its first byte");
+    Require(find(0x8000).bytes == 0, "a range without read access is found as readable");
+    Require(find(0xc000).address == region.At(0xc000), "GPU-only memory is not found as readable");
+    Require(find(0x10000).bytes == 0, "an address past every range is found");
+    std::vector<GuestAllocations::Range> visited;
+    const auto visit = [](void* context, const GuestAllocations::Range& range) { static_cast<std::vector<GuestAllocations::Range>*>(context)->push_back(range); };
+    Require(GuestAllocations::GuestAllocationsTryVisitReadable_nid_no_patch(visit, &visited), "an uncontended registry refuses a visit");
+    const auto lease = GuestAllocations::GuestAllocationsAcquire_nid_postfix();
+    Require(visited.size() == lease.size() && std::equal(visited.begin(), visited.end(), lease.begin(), [](const auto& range, const auto& leased) { return range.address == leased->address && range.bytes == leased->bytes && range.writable == leased->writable; }), "a visit and a lease disagree on the readable ranges");
+    std::thread([&] {
+        const GuestAllocations::Mutation mutation;
+        std::thread([&] {
+            GuestAllocations::Range range{};
+            Require(!GuestAllocations::GuestAllocationsTryFindReadable_nid_no_patch(region.At(0), range), "a lookup answers inside another thread's mutation");
+            Require(!GuestAllocations::GuestAllocationsTryVisitReadable_nid_no_patch(visit, &visited), "a visit answers inside another thread's mutation");
+        }).join();
+    }).join();
+}
+
+void ReadableUnpinned(const Region& region) {
+    GuestAllocations::GuestAllocationsSetPinWaiter_nid_postfix([](std::uintptr_t, std::size_t) -> bool {
+        Require(false, "a lookup or a visit pins a range");
+        return false;
+    });
+    GuestAllocations::Range range{};
+    std::vector<GuestAllocations::Range> visited;
+    Require(GuestAllocations::GuestAllocationsTryFindReadable_nid_no_patch(region.At(0), range) && range.bytes != 0, "a range is not found");
+    Require(GuestAllocations::GuestAllocationsTryVisitReadable_nid_no_patch([](void* context, const GuestAllocations::Range& each) { static_cast<std::vector<GuestAllocations::Range>*>(context)->push_back(each); }, &visited) && !visited.empty(), "no range is visited");
+    {
+        GuestAllocations::Mutation mutation;
+        for (std::size_t offset = 0; offset < 0x10000; offset += 0x4000) mutation.Remove(region.base + offset);
+    }
+    GuestAllocations::GuestAllocationsSetPinWaiter_nid_postfix(nullptr);
 }
 
 void Untracked() {
@@ -164,6 +227,8 @@ int main() {
     GpuOnlyLease(region);
     Overflow(region);
     Retiring(region);
+    Readable(region);
+    ReadableUnpinned(region);
     Untracked();
     return 0;
 }

@@ -10183,27 +10183,6 @@ void sampleLocationGridFallbackTests() {
     mock = MockVulkan{};
 }
 
-std::string varyingIndex(std::span<const std::uint32_t> code) {
-    Require(code.size() > 5 && code[0] == spv::MagicNumber, "a sample order shader is not a SPIR-V module");
-    std::set<std::uint32_t> constants;
-    for (std::size_t at = 5; at < code.size();) {
-        const auto count = code[at] >> 16u;
-        const auto opcode = static_cast<spv::Op>(code[at] & 0xffffu);
-        Require(count != 0 && at + count <= code.size(), "a sample order shader holds a malformed instruction");
-        if (opcode == spv::OpConstant) constants.insert(code[at + 2]);
-        if (opcode == spv::OpVectorExtractDynamic || opcode == spv::OpVectorInsertDynamic) return "a vector component chosen per invocation (opcode " + std::to_string(opcode) + ")";
-        if (opcode == spv::OpAccessChain || opcode == spv::OpInBoundsAccessChain || opcode == spv::OpPtrAccessChain || opcode == spv::OpInBoundsPtrAccessChain) {
-            for (std::size_t operand = 4; operand < count; ++operand) {
-                if (!constants.contains(code[at + operand])) return "an access chain into %" + std::to_string(code[at + 3]) + " through the non-constant index %" + std::to_string(code[at + operand]);
-            }
-        }
-        at += count;
-    }
-    return {};
-}
-
-VkSampleCountFlags orderStorageCounts = VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
-bool orderSixteenBitStencil = true;
 std::vector<VkSampleMask> pipelineSampleMasks;
 
 VKAPI_ATTR VkResult VKAPI_CALL sampleOrderImageProperties(VkPhysicalDevice, VkFormat, VkImageType, VkImageTiling, VkImageUsageFlags usage, VkImageCreateFlags, VkImageFormatProperties* properties) {
@@ -10211,13 +10190,12 @@ VKAPI_ATTR VkResult VKAPI_CALL sampleOrderImageProperties(VkPhysicalDevice, VkFo
     properties->maxExtent = {16384, 16384, 1};
     properties->maxMipLevels = 1;
     properties->maxArrayLayers = 1;
-    properties->sampleCounts = (usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 ? orderStorageCounts : VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
+    properties->sampleCounts = (usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 ? VK_SAMPLE_COUNT_1_BIT : VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
     return VK_SUCCESS;
 }
 
-VKAPI_ATTR void VKAPI_CALL sampleOrderFormatProperties(VkPhysicalDevice, VkFormat format, VkFormatProperties* properties) {
+VKAPI_ATTR void VKAPI_CALL sampleOrderFormatProperties(VkPhysicalDevice, VkFormat, VkFormatProperties* properties) {
     *properties = {};
-    if (format == VK_FORMAT_D16_UNORM_S8_UINT && !orderSixteenBitStencil) return;
     properties->optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
 }
 
@@ -10233,7 +10211,6 @@ PFN_vkVoidFunction VKAPI_CALL sampleOrderProc(VkDevice device, const char* name)
 }
 
 struct DepthOrderEvent {
-    bool copy = false;
     VkImage image = VK_NULL_HANDLE;
     VkImageLayout from = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout to = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -10244,35 +10221,10 @@ struct DepthOrderEvent {
 
 std::vector<DepthOrderEvent> depthOrderEvents;
 
-VKAPI_ATTR VkResult VKAPI_CALL depthOrderCreateImage(VkDevice, const VkImageCreateInfo*, const VkAllocationCallbacks*, VkImage* image) {
-    *image = makeHandle<VkImage>();
-    ++mock.live;
-    return VK_SUCCESS;
-}
-
-VKAPI_ATTR void VKAPI_CALL depthOrderDestroyImage(VkDevice, VkImage, const VkAllocationCallbacks*) { --mock.live; }
-VKAPI_ATTR void VKAPI_CALL depthOrderImageRequirements(VkDevice, VkImage, VkMemoryRequirements* requirements) { *requirements = {256, 1, 1}; }
-
-VKAPI_ATTR void VKAPI_CALL depthOrderImageRequirements2(VkDevice device, const VkImageMemoryRequirementsInfo2* info, VkMemoryRequirements2* requirements) {
-    depthOrderImageRequirements(device, info->image, &requirements->memoryRequirements);
-    auto* dedicated = static_cast<VkMemoryDedicatedRequirements*>(requirements->pNext);
-    dedicated->prefersDedicatedAllocation = VK_FALSE;
-    dedicated->requiresDedicatedAllocation = VK_FALSE;
-}
-VKAPI_ATTR VkResult VKAPI_CALL depthOrderBindImage(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) { return VK_SUCCESS; }
-
-VKAPI_ATTR VkResult VKAPI_CALL depthOrderCreateView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView* view) {
-    *view = makeHandle<VkImageView>();
-    ++mock.live;
-    return VK_SUCCESS;
-}
-
-VKAPI_ATTR void VKAPI_CALL depthOrderDestroyView(VkDevice, VkImageView, const VkAllocationCallbacks*) { --mock.live; }
-
 VKAPI_ATTR void VKAPI_CALL depthOrderBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, std::uint32_t, const VkMemoryBarrier*, std::uint32_t, const VkBufferMemoryBarrier*, std::uint32_t count, const VkImageMemoryBarrier* barriers) {
     for (std::uint32_t index = 0; index < count; ++index) {
         const auto& barrier = barriers[index];
-        DepthOrderEvent event{false, barrier.image, barrier.oldLayout, barrier.newLayout, barrier.subresourceRange.aspectMask, {}, {}};
+        DepthOrderEvent event{barrier.image, barrier.oldLayout, barrier.newLayout, barrier.subresourceRange.aspectMask, {}, {}};
         const auto* locations = static_cast<const VkSampleLocationsInfoEXT*>(barrier.pNext);
         if (locations != nullptr && locations->sType == VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT) {
             event.grid = locations->sampleLocationGridSize;
@@ -10282,39 +10234,10 @@ VKAPI_ATTR void VKAPI_CALL depthOrderBarrier(VkCommandBuffer, VkPipelineStageFla
     }
 }
 
-VKAPI_ATTR void VKAPI_CALL depthOrderCopy(VkCommandBuffer, VkImage source, VkImageLayout layout, VkImage, VkImageLayout, std::uint32_t, const VkImageCopy*) {
-    depthOrderEvents.push_back({true, source, layout, layout, 0, {}, {}});
-}
-
-VKAPI_ATTR void VKAPI_CALL depthOrderEndPass(VkCommandBuffer) {}
-VKAPI_ATTR void VKAPI_CALL depthOrderDraw(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
-VKAPI_ATTR void VKAPI_CALL depthOrderStencil(VkCommandBuffer, VkStencilFaceFlags, std::uint32_t) {}
-
-bool CopyLayoutIs(VkImageLayout recorded, VkImageLayout expected) {
-#ifdef __APPLE__
-    static_cast<void>(recorded);
-    static_cast<void>(expected);
-    return true;
-#else
-    return recorded == expected;
-#endif
-}
 
 PFN_vkVoidFunction VKAPI_CALL depthOrderProc(VkDevice device, const char* name) {
     static const std::map<std::string_view, PFN_vkVoidFunction> table{
-        {"vkCreateImage", reinterpret_cast<PFN_vkVoidFunction>(depthOrderCreateImage)},
-        {"vkDestroyImage", reinterpret_cast<PFN_vkVoidFunction>(depthOrderDestroyImage)},
-        {"vkGetImageMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(depthOrderImageRequirements)},
-        {"vkGetImageMemoryRequirements2", reinterpret_cast<PFN_vkVoidFunction>(depthOrderImageRequirements2)},
-        {"vkBindImageMemory", reinterpret_cast<PFN_vkVoidFunction>(depthOrderBindImage)},
-        {"vkCreateImageView", reinterpret_cast<PFN_vkVoidFunction>(depthOrderCreateView)},
-        {"vkDestroyImageView", reinterpret_cast<PFN_vkVoidFunction>(depthOrderDestroyView)},
-        {"vkCmdPipelineBarrier", reinterpret_cast<PFN_vkVoidFunction>(depthOrderBarrier)},
-        {"vkCmdCopyImage", reinterpret_cast<PFN_vkVoidFunction>(depthOrderCopy)},
-        {"vkCmdEndRenderPass", reinterpret_cast<PFN_vkVoidFunction>(depthOrderEndPass)},
-        {"vkCmdDraw", reinterpret_cast<PFN_vkVoidFunction>(depthOrderDraw)},
-        {"vkCmdSetStencilWriteMask", reinterpret_cast<PFN_vkVoidFunction>(depthOrderStencil)},
-        {"vkCmdSetStencilReference", reinterpret_cast<PFN_vkVoidFunction>(depthOrderStencil)}
+        {"vkCmdPipelineBarrier", reinterpret_cast<PFN_vkVoidFunction>(depthOrderBarrier)}
     };
     const auto it = table.find(name);
     return it != table.end() ? it->second : sampleLocationProc(device, name);
@@ -10359,13 +10282,6 @@ void sampleOrderTests() {
     Require(HostSampleBits(0x1u, 0x76543201u) == 0x2u && HostSampleBits(0x1u, 0x76540132u) == 0x8u && HostSampleBits(0xffffffffu, 0x76540132u) == 0xffffffffu, "a guest sample mask did not move to the host samples at its guest samples' locations");
     Require(ReordersSamples(rowSwap) && !ReordersSamples(SampleOrder{}) && !ReordersSamples(SampleOrder{KeptSampleOrder, KeptSampleOrder, KeptSampleOrder, KeptSampleOrder}), "a sample order that keeps every index counted as a reordering");
     Require(!HostsSampleLocationGrid({0, 0}) && !HostsSampleLocationGrid({1, 1}) && !HostsSampleLocationGrid({2, 1}) && !HostsSampleLocationGrid({3, 2}) && HostsSampleLocationGrid({2, 2}) && HostsSampleLocationGrid({4, 2}), "a device's largest sample location grid was taken for one that holds a 2x2 grid, or not, wrongly");
-    std::size_t module = 0;
-    for (const auto code : SampleOrderShaderModules()) {
-        const auto varying = varyingIndex(code);
-        Require(varying.empty(), "sample order shader " + std::to_string(module) + " picks a pixel's order word or a held sample through " + varying);
-        ++module;
-    }
-
     const auto capable = [] {
         auto context = mockContext();
         context.physical = makeHandle<VkPhysicalDevice>();
@@ -10378,7 +10294,6 @@ void sampleOrderTests() {
         context.formatProperties = sampleOrderFormatProperties;
         context.sampleLocationSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
         context.sampleLocationGridSampleCounts = 0;
-        context.storageImageMultisample = true;
         context.sampleRateShading = true;
         context.shaderStencilExport = true;
         context.limits.framebufferNoAttachmentsSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
@@ -10415,65 +10330,11 @@ void sampleOrderTests() {
     {
         const auto context = capable();
         const auto host = HostSampleLocationsFor(context, withStencil);
-        Require(host.grid.width == 1 && host.grid.height == 1 && host.order == rowSwap, "a 2x checkerboard on a device without a 2x2 grid that can reorder samples did not take the stand-in with its odd rows reordered");
+        Require(host.grid.width == 1 && host.grid.height == 1 && !ReordersSamples(host.order), "a 2x checkerboard on a device without a 2x2 grid did not take pixel (0,0)'s locations in every pixel, in the guest's sample order");
         auto gridded = context;
         gridded.sampleLocationGridSampleCounts = VK_SAMPLE_COUNT_2_BIT;
         const auto native = HostSampleLocationsFor(gridded, withStencil);
         Require(native.grid.width == 2 && native.grid.height == 2 && !ReordersSamples(native.order), "a 2x checkerboard on a device with a 2x2 grid was reordered");
-        Require(!ReordersSamples(HostSampleLocationsFor(context, attached(uniform, VK_FORMAT_D32_SFLOAT, false)).order) && !ReordersSamples(HostSampleLocationsFor(context, attached(moved, VK_FORMAT_D32_SFLOAT, false)).order), "a uniform pattern, or one whose pixels hold other positions, was reordered");
-        const auto refused = [&](Context device, const State& state, std::string_view reason, const std::string& what) {
-            Require(!ReordersSamples(HostSampleLocationsFor(device, state).order), what + " was reordered");
-            Require(SampleOrderRefusal(device, state).find(reason) != std::string::npos, what + " was not refused for " + std::string(reason) + ": " + SampleOrderRefusal(device, state));
-        };
-        auto noStorage = context;
-        noStorage.storageImageMultisample = false;
-        auto depthOnly = withStencil;
-        depthOnly.colors.clear();
-        depthOnly.blends.clear();
-        depthOnly.hasColorTarget = false;
-        Require(ReordersSamples(HostSampleLocationsFor(context, depthOnly).order), "a depth-only pass on a device with multisampled storage images was not reordered");
-        refused(noStorage, depthOnly, "lacks shaderStorageImageMultisample", "a depth-only pass on a device without multisampled storage images");
-        Require(HostSampleLocationsFor(noStorage, depthOnly).order == HostSampleLocationsFor(noStorage, withStencil).order, "a depth-only pass and a color pass on one depth target took different sample orders on a device without multisampled storage images");
-        refused(noStorage, withStencil, "lacks shaderStorageImageMultisample", "a color target on a device without multisampled storage images");
-        auto noSampleShading = context;
-        noSampleShading.sampleRateShading = false;
-        refused(noSampleShading, withStencil, "sampleRateShading", "a device without sample-rate shading");
-        orderStorageCounts = VK_SAMPLE_COUNT_4_BIT;
-        refused(context, withStencil, "has no storage view at 2 samples", "a color format without 2x storage");
-        orderStorageCounts = VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
-        auto twentyFour = context;
-        twentyFour.physical = makeHandle<VkPhysicalDevice>();
-        orderSixteenBitStencil = false;
-        refused(twentyFour, attached(village, VK_FORMAT_D16_UNORM_S8_UINT, true), "is not written back exactly", "16-bit depth with stencil kept as 24-bit depth");
-        orderSixteenBitStencil = true;
-        auto sixteen = context;
-        sixteen.physical = makeHandle<VkPhysicalDevice>();
-        Require(ReordersSamples(HostSampleLocationsFor(sixteen, attached(village, VK_FORMAT_D16_UNORM_S8_UINT, true)).order), "16-bit depth with stencil kept as 16-bit depth was not reordered");
-
-        using Method = SampleOrderMethod;
-        const auto steps = [](const std::vector<SampleOrderStep>& plan, std::initializer_list<SampleOrderStep> expected, const std::string& what) {
-            Require(plan.size() == expected.size(), what + " planned " + std::to_string(plan.size()) + " attachments");
-            std::size_t index = 0;
-            for (const auto& step : expected) {
-                const auto& planned = plan[index++];
-                Require(planned.attachment == step.attachment && planned.method == step.method && planned.toHost == step.toHost && planned.toGuest == step.toGuest, what + " planned attachment " + std::to_string(planned.attachment) + " differently");
-            }
-        };
-        steps(PlanSampleOrder(context, withStencil, rowSwap), {{0, Method::Storage, true, true}, {1, Method::DepthStencilExport, true, true}}, "a color and depth-stencil pass with stencil export");
-        auto noExport = context;
-        noExport.shaderStencilExport = false;
-        steps(PlanSampleOrder(noExport, withStencil, rowSwap), {{0, Method::Storage, true, true}, {1, Method::DepthStencilBits, true, true}}, "a color and depth-stencil pass without stencil export");
-        steps(PlanSampleOrder(context, attached(village, VK_FORMAT_D32_SFLOAT, false), rowSwap), {{0, Method::Storage, true, true}, {1, Method::Depth, true, true}}, "a color and depth pass");
-        steps(PlanSampleOrder(context, attached(village, VK_FORMAT_D32_SFLOAT_S8_UINT, false), rowSwap), {{0, Method::Storage, true, true}, {1, Method::Depth, true, true}}, "a depth target whose host format has stencil but the guest's has none");
-        steps(PlanSampleOrder(context, withStencil, rowSwap, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE), {{0, Method::Storage, false, true}, {1, Method::DepthStencilExport, false, true}}, "a pass that clears its attachments");
-        steps(PlanSampleOrder(context, withStencil, rowSwap, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE), {{0, Method::Storage, true, false}, {1, Method::DepthStencilExport, true, false}}, "a pass that discards its attachments");
-        steps(PlanSampleOrder(context, withStencil, rowSwap, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE), {}, "a pass that neither loads nor stores");
-        steps(PlanSampleOrder(context, withStencil, SampleOrder{}), {}, "a pass that keeps the guest's order");
-        auto single = withStencil;
-        single.samples = 1;
-        single.colors[0].samples = 1;
-        single.depth->samples = 1;
-        steps(PlanSampleOrder(context, single, rowSwap), {}, "a single-sampled pass");
     }
 
     auto masked = attached(village, VK_FORMAT_UNDEFINED, false);
@@ -10499,8 +10360,7 @@ void sampleOrderTests() {
         const std::array<CompiledShader, 1> writing{{{ShaderRecompiler::ShaderStage::Fragment, &memoryWriter, 0}}};
         const std::array<CompiledShader, 1> notWriting{{{ShaderRecompiler::ShaderStage::Fragment, &memoryKeeper, 0}}};
         const auto context = capable();
-        Require(SampleMaskFollowsOrder(earlyTested, HostSampleLocationsFor(context, earlyTested).order), "a uniform mask of sample 0 with a depth target did not move to the pixel shader under the checkerboard's order");
-        expectFailure([&] { ValidateSampleMask(context, earlyTested, writing); }, "from a pixel program with early depth or stencil tests that writes memory, is unsupported when it removes some but not all samples of a pixel");
+        ValidateSampleMask(context, earlyTested, writing);
         ValidateSampleMask(context, earlyTested, notWriting);
         auto gridded = context;
         gridded.sampleLocationGridSampleCounts = VK_SAMPLE_COUNT_2_BIT;
@@ -10526,11 +10386,11 @@ void sampleOrderTests() {
             context.pipelineLinkTimeOptimization = false;
             auto state = maskedPass ? masked : attached(village, VK_FORMAT_UNDEFINED, false);
             const PipelineSetLayouts resources{makeHandle<VkDescriptorSetLayout>(), VK_NULL_HANDLE, false, mainKey, {}};
-            std::size_t reorderedMasks = 0;
+            std::size_t standInMasks = 0;
             {
                 Pipeline pipeline(context, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
-                Require(pipeline.ReordersSamples() && pipeline.HostSampleOrder() == rowSwap, "a 2x checkerboard pipeline on a device without a 2x2 grid did not reorder its odd rows");
-                reorderedMasks = pipelineSampleMasks.size();
+                Require(!pipeline.ReordersSamples(), "a 2x checkerboard pipeline on a device without a 2x2 grid reordered its samples");
+                standInMasks = pipelineSampleMasks.size();
                 auto gridded = context;
                 gridded.sampleLocationGridSampleCounts = VK_SAMPLE_COUNT_2_BIT;
                 Pipeline native(gridded, state, VertexInputLayout{}, resources, shaders, VK_IMAGE_LAYOUT_GENERAL);
@@ -10538,12 +10398,12 @@ void sampleOrderTests() {
             }
             ClearPipelineLibraries(context.device);
             Require(mock.live == 0, "sample order pipeline tests leaked Vulkan objects");
-            Require(!pipelineSampleLocations.empty(), "the reordered pipeline took no sample locations");
+            Require(!pipelineSampleLocations.empty(), "the stand-in pipeline took no sample locations");
             const auto& standIn = pipelineSampleLocations.front();
-            Require(standIn.grid.width == 1 && standIn.grid.height == 1 && standIn.locations.size() == 2 && standIn.locations[0].x == pixelZero[0].x && standIn.locations[1].x == pixelZero[1].x, "the reordered pipeline did not draw with pixel (0,0)'s locations");
+            Require(standIn.grid.width == 1 && standIn.grid.height == 1 && standIn.locations.size() == 2 && standIn.locations[0].x == pixelZero[0].x && standIn.locations[1].x == pixelZero[1].x, "the stand-in pipeline did not draw with pixel (0,0)'s locations");
             const auto keepsMask = [&](std::size_t begin, std::size_t end) { return std::any_of(pipelineSampleMasks.begin() + static_cast<std::ptrdiff_t>(begin), pipelineSampleMasks.begin() + static_cast<std::ptrdiff_t>(end), [](VkSampleMask mask) { return mask == 1u; }); };
-            Require(reorderedMasks != 0 && !keepsMask(0, reorderedMasks), "the reordered pipeline kept a static sample mask its odd rows would apply to the other sample");
-            Require(keepsMask(reorderedMasks, pipelineSampleMasks.size()) == maskedPass, "the pipeline on a device with a 2x2 grid did not keep the static sample mask exactly when the pass has one");
+            Require(standInMasks != 0 && keepsMask(0, standInMasks) == maskedPass, "the stand-in pipeline did not keep the static sample mask exactly when the pass has one");
+            Require(keepsMask(standInMasks, pipelineSampleMasks.size()) == maskedPass, "the pipeline on a device with a 2x2 grid did not keep the static sample mask exactly when the pass has one");
         }
     }
     mock = MockVulkan{};
@@ -10563,7 +10423,6 @@ void sampleOrderTests() {
         context.memory.memoryTypes[0].propertyFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         const auto commands = makeHandle<VkCommandBuffer>();
         const auto depthImage = makeHandle<VkImage>();
-        const SampleOrderTarget target{depthImage, makeHandle<VkImageView>(), VK_FORMAT_D32_SFLOAT_S8_UINT, {16, 8}, 2, SampleOrderMethod::Depth, nullptr};
         const auto onTarget = [&] {
             std::vector<DepthOrderEvent> events;
             for (const auto& event : depthOrderEvents) {
@@ -10572,49 +10431,12 @@ void sampleOrderTests() {
             return events;
         };
         const auto located = [](const DepthOrderEvent& event, VkImageLayout from, VkImageLayout to, VkImageAspectFlags aspects, VkExtent2D grid, std::span<const VkSampleLocationEXT> locations) {
-            if (event.copy || event.from != from || event.to != to || event.aspects != aspects || event.grid.width != grid.width || event.grid.height != grid.height || event.locations.size() != locations.size()) return false;
+            if (event.from != from || event.to != to || event.aspects != aspects || event.grid.width != grid.width || event.grid.height != grid.height || event.locations.size() != locations.size()) return false;
             for (std::size_t index = 0; index < locations.size(); ++index) {
                 if (event.locations[index].x != locations[index].x || event.locations[index].y != locations[index].y) return false;
             }
             return true;
         };
-        constexpr VkImageAspectFlags depthStencil = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-        std::vector<std::shared_ptr<void>> kept;
-        for (const bool standIn : {true, false}) {
-            depthOrderEvents.clear();
-            SampleOrderPass pass{rowSwap, {16, 8}, {}, standIn};
-            std::copy(pixelZero.begin(), pixelZero.end(), pass.locations.begin());
-            CommandStateLog::stateLog.clear();
-            CommandStateLog::statePipelines.clear();
-            const auto drawPipeline = makeHandle<VkPipeline>();
-            CommandState tracker;
-            tracker.Begin(commands);
-            CommandStateLog::stateTrackedDraw(tracker, context, drawPipeline);
-            Require(tracker.Known(CommandState::Viewport) && tracker.BoundPipeline() == drawPipeline, "the sample order test could not give its tracker a known state");
-            const auto drawLines = CommandStateLog::stateTrackedDrawLines(drawPipeline);
-            CommandStateLog::expectStateLog(drawLines, "the draw before recording the sample order");
-            RecordSampleOrder(context, tracker, pass, std::span(&target, 1u), false, kept);
-            const auto reorderPipeline = tracker.BoundPipeline();
-            Require(reorderPipeline != VK_NULL_HANDLE && reorderPipeline != drawPipeline, "recording the sample order did not leave its pipeline bound in the tracker");
-            Require(tracker.Known(CommandState::Viewport) && tracker.Known(CommandState::Scissor) && tracker.Known(CommandState::WriteMaskFront) && tracker.Known(CommandState::WriteMaskBack) && tracker.Known(CommandState::ReferenceFront) && tracker.Known(CommandState::ReferenceBack), "recording the sample order left a dynamic state it set unknown");
-            Require(!tracker.Known(CommandState::DepthBias) && !tracker.Known(CommandState::CullMode) && !tracker.Known(CommandState::StencilOpFront), "recording the sample order kept dynamic state its pipeline does not declare");
-            CommandStateLog::expectStateLog({CommandStateLog::stateLine("viewport", 0.0f, 0.0f, 16.0f, 8.0f, 0.0f, 1.0f), CommandStateLog::stateLine("scissor", 0, 0, 16u, 8u), CommandStateLog::stateLine("bind", 0u, reorderPipeline), CommandStateLog::stateLine("writemask", 3u, 0xffu), CommandStateLog::stateLine("reference", 3u, 0u)}, "the sample order pass");
-            const auto library = CommandState::DynamicSlots(PipelineLibraryDynamicStates());
-            tracker.BindPipeline(context, drawPipeline, library);
-            tracker.SetViewport(context, VkViewport{0.0f, 0.0f, 16.0f, 8.0f, 0.0f, 1.0f});
-            tracker.SetScissor(context, VkRect2D{{0, 0}, {16, 8}});
-            tracker.SetStencilWriteMask(context, VK_STENCIL_FACE_FRONT_AND_BACK, 0xffu);
-            tracker.SetStencilReference(context, VK_STENCIL_FACE_FRONT_AND_BACK, 0u);
-            CommandStateLog::expectStateLog({CommandStateLog::stateLine("bind", 0u, drawPipeline)}, "a draw repeating the state the sample order pass left");
-            tracker.SetViewport(context, VkViewport{0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f});
-            CommandStateLog::expectStateLog({CommandStateLog::stateLine("viewport", 0.0f, 0.0f, 64.0f, 32.0f, 0.0f, 1.0f)}, "a draw changing only the viewport after the sample order pass");
-            const auto events = onTarget();
-            if (standIn) {
-                Require(events.size() == 3 && located(events[0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, depthStencil, {1, 1}, pixelZero) && events[1].copy && CopyLayoutIs(events[1].from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) && located(events[2], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, depthStencil, {1, 1}, pixelZero), "the depth swap did not copy its target between transitions that name the stand-in sample locations it was rendered with");
-            } else {
-                Require(events.size() == 1 && events[0].copy && CopyLayoutIs(events[0].from, VK_IMAGE_LAYOUT_GENERAL), "the depth swap of a pass without sample locations transitioned its target");
-            }
-        }
         depthOrderEvents.clear();
         DepthSampleLocations depth;
         depth.image = depthImage;
@@ -10626,9 +10448,7 @@ void sampleOrderTests() {
         RecordDepthSampleLocations(context, commands, depth);
         const auto events = onTarget();
         Require(events.size() == 2 && located(events[0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT, {2, 2}, grid) && located(events[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT, {2, 2}, grid), "a depth target drawn on a 2x2 sample location grid was not left in the general layout through transitions that name that grid's locations");
-        kept.clear();
-        ClearSampleOrders(context.device);
-        Require(mock.live == 0, "the depth swap tests leaked Vulkan objects");
+        Require(mock.live == 0, "the depth sample location tests leaked Vulkan objects");
         depthOrderEvents.clear();
     }
     mock = MockVulkan{};

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <type_traits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -344,6 +345,18 @@ PFN_vkVoidFunction RoutedHandleFunction(const void* handle, const char* name) {
     return found;
 }
 
+template<typename TFunction, PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes, typename... TArguments>
+bool RouteDeviceCall(VkDevice device, const char* name, VkResult* result, TArguments... arguments) {
+    const auto found = RoutedDeviceFunction<Proc, HostVisibleTypes>(device, name);
+    if (found == nullptr) return false;
+    if constexpr (std::is_same_v<decltype(reinterpret_cast<TFunction>(found)(arguments...)), void>) {
+        reinterpret_cast<TFunction>(found)(arguments...);
+    } else {
+        *result = reinterpret_cast<TFunction>(found)(arguments...);
+    }
+    return true;
+}
+
 template<PFN_vkGetDeviceProcAddr Proc, std::uint32_t HostVisibleTypes = ~0u>
 const AgcDriver::Metal::TestHooks* MockBufferHooks() {
     static const AgcDriver::Metal::TestHooks hooks{
@@ -616,6 +629,68 @@ const AgcDriver::Metal::TestHooks* MockBufferHooks() {
         },
         .setColorWriteMasks = +[](VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks) {
             return RouteCommand<PFN_vkCmdSetColorWriteMaskEXT>(Proc, "vkCmdSetColorWriteMaskEXT", &AgcDriver::Graphics::DeviceFunctions::cmdSetColorWriteMask, commands, first, static_cast<std::uint32_t>(masks.size()), masks.data());
+        },
+        .createFence = +[](VkDevice device, bool signaled, VkFence& fence, VkResult& result) {
+            const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, signaled ? static_cast<VkFenceCreateFlags>(VK_FENCE_CREATE_SIGNALED_BIT) : 0u};
+            return RouteDeviceCall<PFN_vkCreateFence, Proc, HostVisibleTypes>(device, "vkCreateFence", &result, device, &info, static_cast<const VkAllocationCallbacks*>(nullptr), &fence);
+        },
+        .destroyFence = +[](VkDevice device, VkFence fence) {
+            return RouteDeviceCall<PFN_vkDestroyFence, Proc, HostVisibleTypes>(device, "vkDestroyFence", nullptr, device, fence, static_cast<const VkAllocationCallbacks*>(nullptr));
+        },
+        .resetFences = +[](VkDevice device, std::span<const VkFence> fences, VkResult& result) {
+            return RouteDeviceCall<PFN_vkResetFences, Proc, HostVisibleTypes>(device, "vkResetFences", &result, device, static_cast<std::uint32_t>(fences.size()), fences.data());
+        },
+        .fenceStatus = +[](VkDevice device, VkFence fence, VkResult& result) {
+            return RouteDeviceCall<PFN_vkGetFenceStatus, Proc, HostVisibleTypes>(device, "vkGetFenceStatus", &result, device, fence);
+        },
+        .waitForFences = +[](VkDevice device, std::span<const VkFence> fences, bool all, std::uint64_t timeout, VkResult& result) {
+            return RouteDeviceCall<PFN_vkWaitForFences, Proc, HostVisibleTypes>(device, "vkWaitForFences", &result, device, static_cast<std::uint32_t>(fences.size()), fences.data(), static_cast<VkBool32>(all ? VK_TRUE : VK_FALSE), timeout);
+        },
+        .createSemaphore = +[](VkDevice device, bool timeline, std::uint64_t initial, VkSemaphore& semaphore, VkResult& result) {
+            const VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, nullptr, timeline ? VK_SEMAPHORE_TYPE_TIMELINE : VK_SEMAPHORE_TYPE_BINARY, initial};
+            const VkSemaphoreCreateInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type, 0};
+            return RouteDeviceCall<PFN_vkCreateSemaphore, Proc, HostVisibleTypes>(device, "vkCreateSemaphore", &result, device, &info, static_cast<const VkAllocationCallbacks*>(nullptr), &semaphore);
+        },
+        .destroySemaphore = +[](VkDevice device, VkSemaphore semaphore) {
+            return RouteDeviceCall<PFN_vkDestroySemaphore, Proc, HostVisibleTypes>(device, "vkDestroySemaphore", nullptr, device, semaphore, static_cast<const VkAllocationCallbacks*>(nullptr));
+        },
+        .semaphoreValue = +[](VkDevice device, VkSemaphore semaphore, std::uint64_t& value, VkResult& result) {
+            return RouteDeviceCall<PFN_vkGetSemaphoreCounterValueKHR, Proc, HostVisibleTypes>(device, "vkGetSemaphoreCounterValueKHR", &result, device, semaphore, &value);
+        },
+        .signalSemaphore = +[](VkDevice device, VkSemaphore semaphore, std::uint64_t value, VkResult& result) {
+            const VkSemaphoreSignalInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, semaphore, value};
+            return RouteDeviceCall<PFN_vkSignalSemaphoreKHR, Proc, HostVisibleTypes>(device, "vkSignalSemaphoreKHR", &result, device, &info);
+        },
+        .waitSemaphores = +[](VkDevice device, std::span<const VkSemaphore> semaphores, std::span<const std::uint64_t> values, bool any, std::uint64_t timeout, VkResult& result) {
+            const VkSemaphoreWaitInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, any ? static_cast<VkSemaphoreWaitFlags>(VK_SEMAPHORE_WAIT_ANY_BIT) : 0u, static_cast<std::uint32_t>(semaphores.size()), semaphores.data(), values.data()};
+            return RouteDeviceCall<PFN_vkWaitSemaphoresKHR, Proc, HostVisibleTypes>(device, "vkWaitSemaphoresKHR", &result, device, &info, timeout);
+        },
+        .createQueryPool = +[](VkDevice device, VkQueryType type, std::uint32_t count, VkQueryPool& pool, VkResult& result) {
+            VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            info.queryType = type;
+            info.queryCount = count;
+            return RouteDeviceCall<PFN_vkCreateQueryPool, Proc, HostVisibleTypes>(device, "vkCreateQueryPool", &result, device, static_cast<const VkQueryPoolCreateInfo*>(&info), static_cast<const VkAllocationCallbacks*>(nullptr), &pool);
+        },
+        .destroyQueryPool = +[](VkDevice device, VkQueryPool pool) {
+            return RouteDeviceCall<PFN_vkDestroyQueryPool, Proc, HostVisibleTypes>(device, "vkDestroyQueryPool", nullptr, device, pool, static_cast<const VkAllocationCallbacks*>(nullptr));
+        },
+        .queryPoolResults = +[](VkDevice device, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::span<std::byte> data, std::uint64_t stride, VkQueryResultFlags flags, VkResult& result) {
+            return RouteDeviceCall<PFN_vkGetQueryPoolResults, Proc, HostVisibleTypes>(device, "vkGetQueryPoolResults", &result, device, pool, first, count, data.size(), static_cast<void*>(data.data()), static_cast<VkDeviceSize>(stride), flags);
+        },
+        .resetQueryPool = +[](VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count) {
+            return RouteUnobservedCommand<PFN_vkCmdResetQueryPool>(Proc, "vkCmdResetQueryPool", commands, pool, first, count);
+        },
+        .beginQuery = +[](VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query, bool precise) {
+            return RouteUnobservedCommand<PFN_vkCmdBeginQuery>(Proc, "vkCmdBeginQuery", commands, pool, query, precise ? static_cast<VkQueryControlFlags>(VK_QUERY_CONTROL_PRECISE_BIT) : 0u);
+        },
+        .endQuery = +[](VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) {
+            return RouteUnobservedCommand<PFN_vkCmdEndQuery>(Proc, "vkCmdEndQuery", commands, pool, query);
+        },
+        .writeTimestamp = +[](VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) {
+            return RouteUnobservedCommand<PFN_vkCmdWriteTimestamp>(Proc, "vkCmdWriteTimestamp", commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, query);
+        },
+        .copyQueryPoolResults = +[](VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, std::uint64_t offset, std::uint64_t stride, VkQueryResultFlags flags) {
+            return RouteUnobservedCommand<PFN_vkCmdCopyQueryPoolResults>(Proc, "vkCmdCopyQueryPoolResults", commands, pool, first, count, destination, static_cast<VkDeviceSize>(offset), static_cast<VkDeviceSize>(stride), flags);
         },
     };
     return &hooks;

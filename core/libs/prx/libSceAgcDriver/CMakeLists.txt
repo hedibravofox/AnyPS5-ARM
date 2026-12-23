@@ -728,7 +728,6 @@ if(APPLE)
         add_subdirectory(${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross ${CMAKE_BINARY_DIR}/3rdparty/SPIRV-Cross EXCLUDE_FROM_ALL)
     endif()
     set(agcMetalSources
-            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalDevice.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLibraryStore.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalArguments.mm

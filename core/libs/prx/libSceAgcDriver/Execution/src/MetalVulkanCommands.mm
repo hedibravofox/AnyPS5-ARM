@@ -1,5 +1,7 @@
+#include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <deque>
@@ -12,6 +14,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
+#include <vector>
+#include <tuple>
+#include <span>
+#include <cstddef>
 
 namespace AgcDriver::Metal {
 
@@ -1505,51 +1511,15 @@ void VKAPI_CALL CmdPipelineBarrier(VkCommandBuffer buffer, VkPipelineStageFlags,
 }
 
 void VKAPI_CALL CmdCopyBuffer(VkCommandBuffer buffer, VkBuffer source, VkBuffer destination, std::uint32_t count, const VkBufferCopy* regions) {
-    std::vector<std::tuple<id<MTLBuffer>, NSUInteger, id<MTLBuffer>, NSUInteger, NSUInteger>> copies;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const auto from = Located(source, regions[i].srcOffset);
-        const auto to = Located(destination, regions[i].dstOffset);
-        copies.emplace_back(from.first, from.second, to.first, to.second, static_cast<NSUInteger>(regions[i].size));
-    }
-    Record(buffer, [copies = std::move(copies)](Encoding& encoding) {
-        auto blit = encoding.Blit();
-        for (const auto& [from, fromOffset, to, toOffset, size] : copies) [blit copyFromBuffer:from sourceOffset:fromOffset toBuffer:to destinationOffset:toOffset size:size];
-    });
+    CopyBuffer(buffer, source, destination, std::span(regions, count));
 }
 
 void VKAPI_CALL CmdFillBuffer(VkCommandBuffer buffer, VkBuffer destination, VkDeviceSize offset, VkDeviceSize size, std::uint32_t data) {
-    const auto* bound = As<Buffer>(destination);
-    if (size == VK_WHOLE_SIZE) size = (bound->size - offset) & ~VkDeviceSize{3};
-    const auto located = Located(destination, offset);
-    const auto byte = static_cast<std::uint8_t>(data);
-    if (data == byte * 0x01010101u) {
-        Record(buffer, [located, size, byte](Encoding& encoding) {
-            [encoding.Blit() fillBuffer:located.first range:NSMakeRange(located.second, static_cast<NSUInteger>(size)) value:byte];
-        });
-        return;
-    }
-    auto* owner = As<CommandBuffer>(buffer);
-    std::vector<std::uint32_t> words(static_cast<std::size_t>(size / 4), data);
-    id<MTLBuffer> upload = [owner->device->metal newBufferWithBytes:words.data() length:std::max<NSUInteger>(words.size() * 4, 4) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-    owner->uploads.push_back(upload);
-    Record(buffer, [located, size, upload](Encoding& encoding) {
-        [encoding.Blit() copyFromBuffer:upload sourceOffset:0 toBuffer:located.first destinationOffset:located.second size:static_cast<NSUInteger>(size)];
-    });
+    FillBuffer(buffer, destination, offset, size == VK_WHOLE_SIZE ? ToEnd : size, data);
 }
 
 void VKAPI_CALL CmdUpdateBuffer(VkCommandBuffer buffer, VkBuffer destination, VkDeviceSize offset, VkDeviceSize size, const void* data) {
-    auto* owner = As<CommandBuffer>(buffer);
-    const auto located = Located(destination, offset);
-    id<MTLBuffer> upload = [owner->device->metal newBufferWithBytes:data length:static_cast<NSUInteger>(size) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-    owner->uploads.push_back(upload);
-    const bool label = As<Buffer>(destination)->memory->imported;
-    Record(buffer, [located, size, upload, label](Encoding& encoding) {
-        if (label) {
-            encoding.StoreLabel(upload, located.first, located.second, static_cast<NSUInteger>(size));
-            return;
-        }
-        [encoding.Blit() copyFromBuffer:upload sourceOffset:0 toBuffer:located.first destinationOffset:located.second size:static_cast<NSUInteger>(size)];
-    });
+    UpdateBuffer(buffer, destination, offset, std::span(static_cast<const std::byte*>(data), static_cast<std::size_t>(size)));
 }
 
 struct Block {
@@ -2911,6 +2881,110 @@ void Queue::CommitReady() {
 
 VkResult SettleQueue(Queue& queue) {
     return Settle(queue);
+}
+
+
+void PipelineBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, std::span<const VkMemoryBarrier> memory, std::span<const VkBufferMemoryBarrier> buffers, std::span<const VkImageMemoryBarrier> images) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->pipelineBarrier != nullptr && hooks->pipelineBarrier(commands, sourceStages, destinationStages, memory, buffers, images)) return;
+    Barrier(commands);
+}
+
+void CopyBufferToImage(VkCommandBuffer commands, VkBuffer source, VkImage destination, std::span<const VkBufferImageCopy> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyBufferToImage != nullptr && hooks->copyBufferToImage(commands, source, destination, regions)) return;
+    CmdCopyBufferToImage(commands, source, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void CopyImageToBuffer(VkCommandBuffer commands, VkImage source, VkBuffer destination, std::span<const VkBufferImageCopy> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyImageToBuffer != nullptr && hooks->copyImageToBuffer(commands, source, destination, regions)) return;
+    CmdCopyImageToBuffer(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void CopyImage(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageCopy> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyImage != nullptr && hooks->copyImage(commands, source, destination, regions)) return;
+    CmdCopyImage(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void BlitImage(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageBlit> regions, VkFilter filter) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->blitImage != nullptr && hooks->blitImage(commands, source, destination, regions, filter)) return;
+    CmdBlitImage(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data(), filter);
+}
+
+void ResolveImage(VkCommandBuffer commands, VkImage source, VkImage destination, std::span<const VkImageResolve> regions) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->resolveImage != nullptr && hooks->resolveImage(commands, source, destination, regions)) return;
+    CmdResolveImage(commands, source, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_GENERAL, static_cast<std::uint32_t>(regions.size()), regions.data());
+}
+
+void ClearColorImage(VkCommandBuffer commands, VkImage image, const VkClearColorValue& color, std::span<const VkImageSubresourceRange> ranges) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->clearColorImage != nullptr && hooks->clearColorImage(commands, image, color, ranges)) return;
+    CmdClearColorImage(commands, image, VK_IMAGE_LAYOUT_GENERAL, &color, static_cast<std::uint32_t>(ranges.size()), ranges.data());
+}
+
+void ClearDepthStencilImage(VkCommandBuffer commands, VkImage image, const VkClearDepthStencilValue& value, std::span<const VkImageSubresourceRange> ranges) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->clearDepthStencilImage != nullptr && hooks->clearDepthStencilImage(commands, image, value, ranges)) return;
+    CmdClearDepthStencilImage(commands, image, VK_IMAGE_LAYOUT_GENERAL, &value, static_cast<std::uint32_t>(ranges.size()), ranges.data());
+}
+
+void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->memoryBarrier != nullptr && hooks->memoryBarrier(commands, sourceStages, destinationStages, sourceAccess, destinationAccess)) return;
+    Barrier(commands);
+}
+
+void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->copyBuffer != nullptr && hooks->copyBuffer(commands, source, destination, copies)) return;
+    std::vector<std::tuple<id<MTLBuffer>, NSUInteger, id<MTLBuffer>, NSUInteger, NSUInteger>> located;
+    located.reserve(copies.size());
+    for (const auto& copy : copies) {
+        const auto from = Located(source, copy.srcOffset);
+        const auto to = Located(destination, copy.dstOffset);
+        located.emplace_back(from.first, from.second, to.first, to.second, static_cast<NSUInteger>(copy.size));
+    }
+    Record(commands, [located = std::move(located)](Encoding& encoding) {
+        auto blit = encoding.Blit();
+        for (const auto& [from, fromOffset, to, toOffset, size] : located) [blit copyFromBuffer:from sourceOffset:fromOffset toBuffer:to destinationOffset:toOffset size:size];
+    });
+}
+
+void CopyBuffer(VkCommandBuffer commands, VkBuffer source, std::uint64_t from, VkBuffer destination, std::uint64_t to, std::uint64_t bytes) {
+    const VkBufferCopy copy{from, to, bytes};
+    CopyBuffer(commands, source, destination, std::span(&copy, 1));
+}
+
+void FillBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::uint64_t bytes, std::uint32_t word) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->fillBuffer != nullptr && hooks->fillBuffer(commands, destination, offset, bytes, word)) return;
+    const auto* bound = As<Buffer>(destination);
+    if (bytes == ToEnd) bytes = (bound->size - offset) & ~std::uint64_t{3};
+    const auto located = Located(destination, offset);
+    const auto byte = static_cast<std::uint8_t>(word);
+    if (word == byte * 0x01010101u) {
+        Record(commands, [located, bytes, byte](Encoding& encoding) {
+            [encoding.Blit() fillBuffer:located.first range:NSMakeRange(located.second, static_cast<NSUInteger>(bytes)) value:byte];
+        });
+        return;
+    }
+    auto* owner = As<CommandBuffer>(commands);
+    std::vector<std::uint32_t> words(static_cast<std::size_t>(bytes / 4), word);
+    id<MTLBuffer> upload = [owner->device->metal newBufferWithBytes:words.data() length:std::max<NSUInteger>(words.size() * 4, 4) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    owner->uploads.push_back(upload);
+    Record(commands, [located, bytes, upload](Encoding& encoding) {
+        [encoding.Blit() copyFromBuffer:upload sourceOffset:0 toBuffer:located.first destinationOffset:located.second size:static_cast<NSUInteger>(bytes)];
+    });
+}
+
+void UpdateBuffer(VkCommandBuffer commands, VkBuffer destination, std::uint64_t offset, std::span<const std::byte> bytes) {
+    if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->updateBuffer != nullptr && hooks->updateBuffer(commands, destination, offset, bytes)) return;
+    auto* owner = As<CommandBuffer>(commands);
+    const auto located = Located(destination, offset);
+    id<MTLBuffer> upload = [owner->device->metal newBufferWithBytes:bytes.data() length:static_cast<NSUInteger>(bytes.size()) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    owner->uploads.push_back(upload);
+    const bool label = As<Buffer>(destination)->memory->imported;
+    const auto size = static_cast<NSUInteger>(bytes.size());
+    Record(commands, [located, size, upload, label](Encoding& encoding) {
+        if (label) {
+            encoding.StoreLabel(upload, located.first, located.second, size);
+            return;
+        }
+        [encoding.Blit() copyFromBuffer:upload sourceOffset:0 toBuffer:located.first destinationOffset:located.second size:size];
+    });
 }
 
 void BindArguments(VkCommandBuffer commands, VkPipelineBindPoint point, std::uint32_t index, const ArgumentSlice& slice) {

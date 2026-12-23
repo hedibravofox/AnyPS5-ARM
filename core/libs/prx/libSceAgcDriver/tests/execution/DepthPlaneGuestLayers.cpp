@@ -1,4 +1,5 @@
 #include "../PortabilitySubset.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
@@ -632,6 +633,12 @@ void RunCubeArrayGather(const Context& base, const WatchedBlock& block) {
 
 }
 
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
+
 int main() {
     try {
         setenv("APS5_DEPTH_PLANE_COPY_MIB", "1", 1);
@@ -647,6 +654,9 @@ int main() {
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return Skipped;
         }
+#ifdef __APPLE__
+        const MockCommandProcScope commands(&CountingDeviceProc);
+#endif
         {
             TextureDetiler detiler(device->GetContext());
             auto context = device->GetContext();

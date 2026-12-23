@@ -34,6 +34,8 @@ foreach(mode collect fresh armed register mapped host empty protection overlaps 
 endforeach()
 
 if(APPLE)
+    add_test(NAME write_watch_paused-writer COMMAND write_watch_tests paused-writer)
+    set_tests_properties(write_watch_paused-writer PROPERTIES TIMEOUT 30)
     add_test(NAME write_watch_read-trap-generation COMMAND write_watch_tests read-trap-generation)
     set_tests_properties(write_watch_read-trap-generation PROPERTIES TIMEOUT 30)
 endif()

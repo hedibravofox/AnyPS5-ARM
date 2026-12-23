@@ -3301,7 +3301,7 @@ DescribedSetLayouts DescribeSetLayouts(const Context& context, std::span<const C
 }
 
 ShaderRecompiler::PipelineIdentity DescribedPipelineIdentity(const ShaderRecompiler::RecompileResult& shader) {
-    const auto hash = shader.spirv.ContentHash();
+    const auto hash = shader.ModuleHash();
     if (hash == ShaderRecompiler::SpirvContentHash{}) return {};
     ShaderRecompiler::PipelineIdentity identity{hash.low, hash.high};
     const auto mix = [&](std::uint64_t value) {

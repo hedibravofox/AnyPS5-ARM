@@ -1044,7 +1044,7 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
     std::vector<std::uint32_t> shaderDataUserWords;
     [[nodiscard]] std::uint64_t PipelineVariantId() const { return specializationId != 0 ? specializationId : variantId; }
     [[nodiscard]] PipelineIdentity Identity() const {
-        const auto hash = spirv.ContentHash();
+        const auto hash = ModuleHash();
         if (hash == SpirvContentHash{}) return {};
         PipelineIdentity identity{hash.low, hash.high};
         const auto mix = [&](std::uint64_t value) {

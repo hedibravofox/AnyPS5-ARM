@@ -86,7 +86,6 @@ arm64   agc_driver_msaa_dcc_clear_2                          Fails natively (ful
 arm64   agc_driver_msaa_dcc_clear_4                          Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_msaa_dcc_clear_8                          Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_cmask_fast_clear                          Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_depth_plane_cpu_write_after_page_unwatch  Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_graphics_profile_draw                            Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_graphics                                  Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_image_table_packed_guards                 Fails natively (full run of 2026-12-22); cause not known yet.
@@ -105,7 +104,6 @@ arm64   agc_linked_code_dependencies_recover_watched         Fails natively (ful
 arm64   agc_linked_code_dependencies_recover_stamp           Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_shader_table_snapshot_reuse                      Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_shader_table_snapshot_reuse_unmasked             Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_write_tracking                                   Fails natively (full run of 2026-12-22); cause not known yet.
 
 # GitHub's hosted runners.
 vm      guest_filesystem                Aborts on GitHub's macOS 15 runner; passes on the self-hosted Mac.

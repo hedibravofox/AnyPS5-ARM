@@ -2146,7 +2146,8 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     for (auto it = first; it != state.imports.end() && it->first < base + bytes; ++it) {
         if (held(it->second)) {
             oweGrowth(context, state, lease, base, bytes, GrowthBlock::Held, budget);
-            return stepDown ? importAllocation(context, state, address, lease, requester, end, evict, bytes / 2) : nullptr;
+            if (stepDown) return importAllocation(context, state, address, lease, requester, end, evict, bytes / 2);
+            return run.ranges.size() > 1 && containing != run.ranges.end() ? importAllocation(context, state, address, lease, requester, end, evict, (*containing)->bytes) : nullptr;
         }
         if (!it->second.label) replaced += it->second.pinnedBytes;
     }

@@ -37,3 +37,23 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 -I tools/check_conventions.py --base HEAD --head "$HEAD_SHA"
+
+  source-tests:
+    name: Source tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install the pinned run report validator
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-virtualenv -r tools/requirements-run-report.txt
+      - name: Run the tests that need only the source tree and Python
+        run: |
+          quick=--quick
+          if git diff --no-renames --name-only HEAD^1 HEAD | grep -E '^(tools|\.github|core/libs/nid)/' > tools-changed.txt; then quick=; fi
+          rm tools-changed.txt
+          "$RUNNER_TEMP/venv/bin/python" tools/run_source_tests.py $quick

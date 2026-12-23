@@ -98,9 +98,10 @@ int main() {
         }
         RequireReason(StoreLabel(*device, unregistered.Address() + 8, 0x5a5a0001u, 1), 0, "a label in unregistered host memory");
         Require(unregistered.Words()[2] == 0, "unregistered label: the label landed before its batch was submitted");
-        Require(mprotect(reinterpret_cast<void*>(unregistered.Address() + 4096), 4096, PROT_READ) == 0, "unregistered label: cannot protect the read-only page");
-        const int readOnlyReason = StoreLabel(*device, unregistered.Address() + 4096 + 8, 0x5a5a0003u, 3);
-        Require(mprotect(reinterpret_cast<void*>(unregistered.Address() + 4096), 4096, PROT_READ | PROT_WRITE) == 0, "unregistered label: cannot make the read-only page writable again");
+        const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+        Require(mprotect(reinterpret_cast<void*>(unregistered.Address() + page), page, PROT_READ) == 0, "unregistered label: cannot protect the read-only page");
+        const int readOnlyReason = StoreLabel(*device, unregistered.Address() + page + 8, 0x5a5a0003u, 3);
+        Require(mprotect(reinterpret_cast<void*>(unregistered.Address() + page), page, PROT_READ | PROT_WRITE) == 0, "unregistered label: cannot make the read-only page writable again");
         RequireReason(readOnlyReason, 3, "a label in read-only unregistered memory");
         RequireMappedLabelsRefused(*device);
         RequireReason(StoreLabel(*device, labels.Address() + 4, 0x5a5a0004u, 4), 0, "a label in registered GPU memory");

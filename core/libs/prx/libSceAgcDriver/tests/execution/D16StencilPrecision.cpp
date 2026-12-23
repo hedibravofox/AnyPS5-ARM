@@ -121,6 +121,7 @@ struct FragExportSpec {
     float exportedDepth = 0.5f;
     float clampMin = 0.0f;
     float clampMax = 1.0f;
+    ShaderRecompiler::ConservativeZExport conservative = ShaderRecompiler::ConservativeZExport::AnyZ;
 };
 
 struct FragExportShader {
@@ -188,6 +189,7 @@ void CompileFragExportShader(AgcDriver::VulkanDevice& device, const Shaders& bas
     pixel.depthExportEnable = true;
     pixel.depthExportMin = out.spec.clampMin;
     pixel.depthExportMax = out.spec.clampMax;
+    pixel.conservativeZExport = out.spec.conservative;
     std::vector<std::uint32_t> pixelUserData(4, 0u);
     const std::array<ShaderRecompiler::MemoryRegion, 1> pixelMemory{{{reinterpret_cast<std::uintptr_t>(out.code.data()), std::as_bytes(std::span(out.code))}}};
     ShaderRecompiler::RecompileRequest fragment{
@@ -239,9 +241,9 @@ VkStencilOpState MakeStencil(VkCompareOp compare, VkStencilOp passOp, VkStencilO
 std::vector<CaseSpec> BuildCases(std::vector<FragExportSpec>& fragSpecs, const Context& context) {
     std::vector<CaseSpec> cases;
 
-    const auto addFragSpec = [&](float exportedDepth, float clampMin, float clampMax) {
+    const auto addFragSpec = [&](float exportedDepth, float clampMin, float clampMax, ShaderRecompiler::ConservativeZExport conservative = ShaderRecompiler::ConservativeZExport::AnyZ) {
         const int index = static_cast<int>(fragSpecs.size());
-        fragSpecs.push_back({exportedDepth, clampMin, clampMax});
+        fragSpecs.push_back({exportedDepth, clampMin, clampMax, conservative});
         return index;
     };
 
@@ -705,6 +707,28 @@ std::vector<CaseSpec> BuildCases(std::vector<FragExportSpec>& fragSpecs, const C
         fdMinClamp.steps = {sClampMin, sTestMin};
         fdMinClamp.expectedCovered = 0u;
         cases.push_back(std::move(fdMinClamp));
+
+        const auto addExportThenEqual = [&](std::string name, TriangleSpec exportTriangle, int fragIndex, float testDepth, std::uint32_t expected) {
+            CaseSpec spec;
+            spec.name = std::move(name);
+            StepSpec write;
+            write.triangle = exportTriangle;
+            write.fragExportIndex = fragIndex;
+            write.depthWrite = true;
+            write.depthCompare = VK_COMPARE_OP_ALWAYS;
+            StepSpec test;
+            test.triangle = FlatTriangle(testDepth);
+            test.depthWrite = false;
+            test.depthCompare = VK_COMPARE_OP_EQUAL;
+            spec.steps = {write, test};
+            spec.expectedCovered = expected;
+            cases.push_back(std::move(spec));
+        };
+        const float roundsUp = BucketOffset(32768u, -0.4f);
+        const float roundsDown = BucketOffset(32768u, 0.4f);
+        addExportThenEqual("fragDepth_NaN_EQUAL_zero", FlatTriangle(0.5f), addFragSpec(std::numeric_limits<float>::quiet_NaN(), 0.0f, 1.0f), 0.0f, Covered);
+        addExportThenEqual("fragDepth_conservative_less_rounds_up_EQUAL", FlatTriangle(roundsUp), addFragSpec(roundsUp, 0.0f, 1.0f, ShaderRecompiler::ConservativeZExport::LessThanZ), BucketCenter(32768u), Covered);
+        addExportThenEqual("fragDepth_conservative_greater_rounds_down_EQUAL", FlatTriangle(roundsDown), addFragSpec(roundsDown, 0.0f, 1.0f, ShaderRecompiler::ConservativeZExport::GreaterThanZ), BucketCenter(32768u), Covered);
     }
 
     if (context.depthBounds) {

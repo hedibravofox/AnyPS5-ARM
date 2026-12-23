@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ShaderResources.hpp"
 #include <array>
 #include <cstddef>
@@ -195,6 +196,12 @@ bool KeptSetFailure() {
     return objects.layouts == 0 && objects.pools == 0;
 }
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<Resolve>();
+}
+#endif
 
 int main() {
     int failures = 0;

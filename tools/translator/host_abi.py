@@ -467,14 +467,14 @@ def plan(types_x86, guest, types_arm64, host):
         raise Unsupported("hidden result on arm64 only")
     result_differs = x86_result_place != ("memory", None) and arm64_result_place != ("memory", None) and \
         [(o, s, l[0]) for o, s, l in x86_result_place[1] or []] != [(o, s, {"x": "gpr", "v": "xmm"}[l[0]]) for o, s, l in arm64_result_place[1] or []]
-    if not aggregate and not result_differs and not x86_sret and not arm64_sret:
-        return None
     if x86_sret:
         x86 = [{"kind": "registers", "pieces": [(0, ("scalar", "ptr"))], "result": True}] + x86
     x86_stack = place_x86(types_x86, x86)
     if x86_sret:
         x86 = x86[1:]
     arm64_stack = place_arm64(types_arm64, arm64)
+    if not aggregate and not result_differs and not x86_sret and not arm64_sret and arm64_stack == 0:
+        return None
     return {"x86": x86, "arm64": arm64, "x86_sret": x86_sret, "arm64_sret": arm64_sret, "x86_result": x86_result_place,
             "arm64_result": arm64_result_place, "stack": (arm64_stack + 15) // 16 * 16, "x86_stack": x86_stack}
 
@@ -744,7 +744,7 @@ def main():
                     if entry is None or not needs_plan(entry):
                         continue
                     simple_hidden = entry["x86_sret"] and entry["arm64_sret"] and not any(
-                        group.get("aggregate") or group["kind"] in ("memory", "indirect") for group in entry["x86"] + entry["arm64"])
+                        group.get("aggregate") or group["kind"] in ("memory", "indirect") for group in entry["x86"] + entry["arm64"]) and entry["stack"] == 0
                     if simple_hidden:
                         hidden[nid(exported)] = exported
                         continue

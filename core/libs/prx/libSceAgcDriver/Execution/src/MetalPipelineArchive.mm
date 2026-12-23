@@ -175,13 +175,19 @@ std::vector<std::filesystem::path> GpuArchiverClaim::Take() {
     const auto after = GpuArchiverFolders(directory);
     std::vector<std::string> names;
     std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(names));
-    if (names.empty()) return created;
+    before = after;
+    if (names.size() != 1u) {
+        if (names.size() > 1u) {
+            static std::atomic<int> reported{0};
+            if (reported.fetch_add(1) < 4) std::fprintf(stderr, "[metal-archive] %zu archiver folders appeared during one archive step; another program made some of them, so none is removed\n", names.size());
+        }
+        return created;
+    }
     const auto journal = OwnJournal(directory);
     auto entries = JournalEntries(journal);
     entries.insert(entries.end(), names.begin(), names.end());
     WriteJournal(journal, entries);
     for (const auto& name : names) created.push_back(directory / name);
-    before = after;
     return created;
 }
 

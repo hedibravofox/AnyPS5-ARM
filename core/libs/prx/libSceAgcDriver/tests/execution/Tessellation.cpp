@@ -1,5 +1,6 @@
 #include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ShaderInputState.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "SceShaders.hpp"
@@ -826,12 +827,12 @@ void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRe
         spirv[length + 1] = 0xbf810000u;
         const auto compile = [&](const ShaderRecompiler::SpirvTarget& route, std::span<const std::uint32_t> pixel) {
             std::uint32_t cursor = 0u;
-            return Stages{
-                Compile(route, ShaderStage::Local, LocalCode, cursor),
-                Compile(route, ShaderStage::TessellationControl, HullCode, cursor),
-                Compile(route, ShaderStage::TessellationEvaluation, DomainCode, cursor),
-                Compile(route, ShaderStage::Fragment, pixel, cursor, Triangles, 0u, &info),
-            };
+            auto local = Compile(route, ShaderStage::Local, LocalCode, cursor);
+            auto hull = Compile(route, ShaderStage::TessellationControl, HullCode, cursor);
+            auto domain = Compile(route, ShaderStage::TessellationEvaluation, DomainCode, cursor);
+            const auto inputs = AgcDriver::Graphics::DefaultUnexportedInputs(info, domain.parameterExports);
+            auto fragment = Compile(route, ShaderStage::Fragment, pixel, cursor, Triangles, 0u, &inputs);
+            return Stages{std::move(local), std::move(hull), std::move(domain), std::move(fragment)};
         };
         const auto onMetal = compile(target, std::span(metal).first(length + 1));
         Require(!onMetal.fragment.msl.empty(), std::string(input.name) + ": the pixel program has no MSL module: " + onMetal.fragment.mslRefusal);
@@ -863,10 +864,16 @@ void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRe
             }
         }
         Require(covered != 0, std::string(input.name) + ": the draw covered no pixel");
+        if (input.setting & 1u) {
+            for (std::size_t offset = 0; offset < Pixels.size(); offset += 4) {
+                const auto pixel = PixelAt(static_cast<std::uint32_t>(offset / 4 % Width), static_cast<std::uint32_t>(offset / 4 / Width));
+                Require(pixel == Background || pixel == std::array<std::uint8_t, 4>{0, 0, 0, 0}, std::string(input.name) + ": an unexported input does not read its default (0, 0, 0, 0) but " + PixelText(pixel));
+            }
+        }
     }
     const auto routes = ShaderRecompiler::ShaderRouteSummary();
-    Require(drawn != 0 && routes.find("pixel in a tessellated pipeline") == std::string::npos && routes.find("pixel " + std::to_string(drawn)) != std::string::npos, "the pixel programs of the tessellated pipelines did not take their MSL modules: " + routes);
-    std::printf("Tessellation unwritten pixel inputs: %u drawn equal and %u refused alike on MSL and SPIR-V\n", drawn, refused);
+    Require(drawn == UnwrittenInputs.size() && refused == 0 && routes.find("pixel in a tessellated pipeline") == std::string::npos && routes.find("(pixel ") != std::string::npos, "the pixel programs of the tessellated pipelines did not take their MSL modules: " + routes);
+    std::printf("Tessellation unwritten pixel inputs: %u drawn equal on MSL and SPIR-V\n", drawn);
 }
 
 std::uint32_t CoveredPixels(std::uint32_t patch, bool interior) {

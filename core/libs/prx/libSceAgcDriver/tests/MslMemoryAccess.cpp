@@ -1,0 +1,188 @@
+#include "BdaAbi.hpp"
+#include "MslText.hpp"
+#include "Recompiler.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <span>
+#include <spirv/unified1/spirv.hpp>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace ShaderRecompiler;
+
+constexpr std::array<std::uint32_t, 21> Publication{
+    0x34040082u, 0x7e020281u, 0xe0705000u, 0x80000102u, 0xbbfd0000u, 0xe0705100u, 0x80000102u,
+    0xe0305200u, 0x80000302u, 0xbf8c3f70u, 0xe1c80000u, 0x00000000u, 0xe1c40000u, 0x00000000u,
+    0xe0305300u, 0x80000402u, 0xbf8c3f70u, 0x4a060903u, 0xe0705400u, 0x80000302u, 0xbf810000u,
+};
+constexpr std::array<std::uint32_t, 7> PlainCopy{0x34040082u, 0xe0301000u, 0x80000302u, 0xbf8c3f70u, 0xe0701400u, 0x80000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 13> AcquireBetweenLoads{
+    0x34040082u, 0xe0305000u, 0x80000302u, 0xbf8c3f70u, 0xe1c40000u, 0x00000000u,
+    0xe0305004u, 0x80000402u, 0xbf8c3f70u, 0x4a060903u, 0xe0705400u, 0x80000302u, 0xbf810000u,
+};
+constexpr std::array<std::uint32_t, 17> LdsLoads{
+    0x34040082u, 0xd8d80040u, 0x03000002u, 0xd8e80001u, 0x04000002u, 0xd8f00002u, 0x05000002u, 0xdbfc0080u, 0x08000002u,
+    0xbf8cc07fu, 0x4a060903u, 0x4a060b03u, 0x4a061103u, 0x4a061703u, 0xe0701000u, 0x80000302u, 0xbf810000u,
+};
+constexpr std::array<std::uint32_t, 7> BufferLoad{0x34040082u, 0xe0301000u, 0x80000302u, 0xbf8c3f70u, 0xd8340000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 5> BufferAtomic{0x34040082u, 0x7e020281u, 0xe0c81000u, 0x80000102u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 7> GlobalLoad{0x34040082u, 0xdc308000u, 0x03000002u, 0xbf8c3f70u, 0xd8340000u, 0x00000302u, 0xbf810000u};
+constexpr std::array<std::uint32_t, 4> GlobalStore{0x34040082u, 0xdc708000u, 0x00000202u, 0xbf810000u};
+
+void Check(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+RecompileResult Compile(std::span<const std::uint32_t> code, bool coherentBufferAtomics) {
+    static constexpr std::array<std::uint32_t, 5> capabilities{
+        spv::CapabilityShader, spv::CapabilityInt64, spv::CapabilityGroupNonUniform, spv::CapabilityPhysicalStorageBufferAddresses, spv::CapabilityStorageBuffer8BitAccess,
+    };
+    static constexpr std::array<std::string_view, 3> extensions{"SPV_KHR_storage_buffer_storage_class", "SPV_KHR_physical_storage_buffer", "SPV_KHR_8bit_storage"};
+    static constexpr std::array<std::uint32_t, 4> descriptor{0x1000u, 0u, 2048u, 0x31016facu};
+    RecompileRequest request{};
+    request.shader = {ShaderStage::Compute, 0x20000u, code, 0, {}};
+    request.context.waveSize = 32;
+    request.context.userData = descriptor;
+    request.context.compute = ShaderComputeStageInfo{{64u, 1u, 1u}, 512u, {false, false, false}, false, 1u};
+    request.target.vulkanVersion = 0x00403000u;
+    request.target.spirvVersion = 0x00010600u;
+    request.target.subgroupSize = 32;
+    request.target.bdaAbiVersion = BdaAbi::Version;
+    request.target.supportedCapabilities = capabilities;
+    request.target.supportedExtensions = extensions;
+    request.target.maxWorkgroupSize = {1024u, 1024u, 64u};
+    request.target.maxWorkgroupInvocations = 1024;
+    request.target.maxWorkgroupSharedMemoryBytes = 49152;
+    request.target.coherentBufferAtomics = coherentBufferAtomics;
+    request.target.mslModules = true;
+    request.layout = {0, 0, 0, 128};
+    request.useCache = false;
+    return Recompile(request);
+}
+
+constexpr std::string_view DeviceFence = "atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);";
+
+std::string AccessOrder(const std::string& text) {
+    const std::array<std::pair<std::string_view, char>, 4> marks{{{"aps5_write_dword(", 'S'}, {"aps5_read_dword(", 'L'}, {DeviceFence, 'F'}, {"atomic_thread_fence(", 'x'}}};
+    std::string order;
+    for (std::size_t at = 0; at < text.size(); ++at) {
+        for (const auto& [mark, letter] : marks) {
+            if (text.compare(at, mark.size(), mark) != 0) continue;
+            order += letter;
+            break;
+        }
+    }
+    order.erase(std::unique(order.begin(), order.end(), [](char left, char right) { return left == 'F' && right == 'F'; }), order.end());
+    return order;
+}
+
+std::string MainText(std::span<const std::uint32_t> code, bool coherentBufferAtomics, const std::string& name) {
+    return MslMain(MslSource(Compile(code, coherentBufferAtomics), name), name);
+}
+
+void CheckFences() {
+    const auto ordered = [](std::string_view expected) {
+        return [=](const std::string& text) { return AccessOrder(text) == expected; };
+    };
+    const auto flagged = MainText(Publication, true, "publication");
+    const std::string message = "release and acquire are not device fences between the payload and the token: " + AccessOrder(flagged);
+    RequireMslText(flagged, ReplaceText(flagged, DeviceFence, ""), message, ordered("SFSLFLS"));
+    RequireMslText(flagged, ReplaceText(flagged, "thread_scope_device", "thread_scope_threadgroup"), message, ordered("SFSLFLS"));
+    const auto unflagged = MainText(Publication, false, "publication");
+    RequireMslText(unflagged, flagged, "a target without coherent buffer atomics got fences", ordered("SSLLS"));
+    const auto acquire = MainText(AcquireBetweenLoads, true, "acquire");
+    RequireMslText(acquire, ReplaceText(acquire, DeviceFence, ""), "buffer_gl0_inv does not keep two neighbouring coherent loads apart: " + AccessOrder(acquire), ordered("LFLS"));
+}
+
+void CheckAccessModes() {
+    const auto modes = [](std::string_view mode, std::size_t count) {
+        return [=](const std::string& text) { return CountText(text, "b.access = " + std::string(mode)) == count && CountText(text, "b.access = ") == count; };
+    };
+    const auto coherent = MainText(Publication, true, "coherent accesses");
+    RequireMslText(coherent, ReplaceText(coherent, "b.access = 2u;", "b.access = 1u;"), "glc buffer accesses are not atomic on a target with coherent buffer atomics", modes("2u;", 5));
+    const auto ordered = MainText(Publication, false, "coherent accesses");
+    RequireMslText(ordered, ReplaceText(ordered, "b.access = 1u;", "b.access = 0u;"), "glc buffer accesses are not coherent on a target without coherent buffer atomics", modes("1u;", 5));
+    const auto plain = MainText(PlainCopy, true, "plain accesses");
+    RequireMslText(plain, ReplaceText(plain, "b.access = 0u;", "b.access = 2u;"), "buffer accesses without glc or dlc became coherent", modes("0u;", 2));
+
+    const auto source = MslSource(Compile(Publication, true), "coherent accesses");
+    const auto function = [&](const std::string& name) {
+        const auto begin = source.find(name + "(aps5_buffer b,");
+        Check(begin != std::string::npos, "the Metal text has no " + name);
+        return source.substr(begin, source.find("\n}\n", begin) - begin);
+    };
+    const auto load = function("aps5_load_word");
+    RequireMslText(load, ReplaceText(load, "atomic_load_explicit", "plain_load"), "the atomic access mode does not load with an atomic", [](const std::string& body) {
+        const auto mode = body.find("b.access == 2u");
+        const auto atomic = body.find("atomic_load_explicit(");
+        return mode != std::string::npos && atomic != std::string::npos && mode < atomic;
+    });
+    const auto store = function("aps5_write_dword");
+    RequireMslText(store, ReplaceText(store, "atomic_store_explicit", "plain_store"), "the atomic access mode does not store with an atomic", [](const std::string& body) {
+        const auto mode = body.find("b.access == 2u");
+        const auto atomic = body.find("atomic_store_explicit(");
+        return mode != std::string::npos && atomic != std::string::npos && mode < atomic;
+    });
+}
+
+void CheckLdsBounds() {
+    const auto text = MainText(LdsLoads, true, "LDS loads");
+    const auto guarded = [](const std::string& body) {
+        std::size_t loads = 0;
+        for (auto at = body.find("= aps5_lds["); at != std::string::npos; at = body.find("= aps5_lds[", at + 1u)) {
+            const auto index = body.substr(at + 11u, body.find(']', at) - at - 11u);
+            const auto line = body.rfind('\n', at) + 1u;
+            if (body.substr(line, at - line).find(index + " < 0x200u") == std::string::npos) return false;
+            ++loads;
+        }
+        return loads == 7u && CountText(body, "threadgroup uint aps5_lds[512];") == 1u;
+    };
+    RequireMslText(text, ReplaceText(text, " < 0x200u", " < 0x201u"), "an LDS load is not limited to the 512 dwords of the array", guarded);
+    RequireMslText(text, ReplaceText(text, "aps5_lds[512]", "aps5_lds[511]"), "the LDS array does not have the program's 512 dwords", guarded);
+}
+
+void CheckReportedStores() {
+    struct Program {
+        const char* name;
+        std::span<const std::uint32_t> code;
+        bool stores;
+        bool addresses;
+    };
+    const std::array<Program, 5> programs{{
+        {"a buffer load", BufferLoad, false, false},
+        {"a buffer store", PlainCopy, true, false},
+        {"a buffer atomic", BufferAtomic, true, false},
+        {"a global load", GlobalLoad, false, false},
+        {"a global store", GlobalStore, true, true},
+    }};
+    for (const auto& program : programs) {
+        const auto result = Compile(program.code, true);
+        (void)MslSource(result, program.name);
+        const auto module = UnpackMslModuleWords(result.msl.Words());
+        if (program.stores) Check(module.storesMemory, std::string(program.name) + " is not reported as storing memory");
+    }
+}
+
+}
+
+int main() {
+    try {
+        CheckFences();
+        CheckAccessModes();
+        CheckLdsBounds();
+        CheckReportedStores();
+        std::puts("Metal memory access tests passed");
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}

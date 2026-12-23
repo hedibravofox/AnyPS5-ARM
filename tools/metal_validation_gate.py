@@ -13,15 +13,14 @@ import time
 import xml.etree.ElementTree as ET
 
 
-FORCED = {"ANYPS5_REQUIRE_METAL": "1", "ANYPS5_NO_SHADER_CACHE": "1",
-          "VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation", "VK_LOADER_DEBUG": "layer"}
-PUBLIC_ENV = ("ANYPS5_GPU", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_LAYER_PATH")
-DIAGNOSTIC = re.compile(r"\b(VUID-[A-Za-z0-9_-]+|SYNC-HAZARD-[A-Za-z0-9_-]+)")
-VALIDATION_ID = re.compile(
-    r"Validation (?:Error|(?:Performance )?Warning):\s*\[\s*([^]\r\n]+?)\s*\]"
-    rf"|{DIAGNOSTIC.pattern}\s*\((?:ERROR|WARNING)\s*/")
-MISSING_LAYER = "was not found but was requested by env var VK_INSTANCE_LAYERS"
-INSERTED_LAYER = 'Insert instance layer "VK_LAYER_KHRONOS_validation"'
+FORCED = {"ANYPS5_REQUIRE_METAL": "1", "ANYPS5_NO_SHADER_CACHE": "1", "MTL_DEBUG_LAYER": "1",
+          "MTL_DEBUG_LAYER_ERROR_MODE": "nslog", "MTL_DEBUG_LAYER_WARNING_MODE": "ignore"}
+VALIDATION_ON = "Metal API Validation Enabled"
+LOGGED = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ .+?\[\d+:[0-9a-f]+\] (.*)")
+ASSERTED = re.compile(r"-\[\S+ \S+\]:\d+: failed assertion [`'](.*)")
+ADDRESS = re.compile(r"0x[0-9a-fA-F]{5,}")
+KNOWN_FAILURES = Path(".github/anytogether-ci/ctest-known-failures.txt")
+MAC_GPU_LISTS = {"all", "macos", "arm64", "metal"}
 
 
 class GateError(Exception):
@@ -139,6 +138,44 @@ def check_timeouts(tests, limit):
                     raise GateError(f"{test['name']}: TIMEOUT must be positive and at most {limit} seconds")
 
 
+def left_out(source):
+    path = source / KNOWN_FAILURES
+    if not path.is_file():
+        return []
+    fields = [line.split(maxsplit=2) for line in path.read_text(encoding="utf-8").splitlines()
+              if line.strip() and not line.startswith("#")]
+    return [entry[1] for entry in fields if len(entry) > 1 and MAC_GPU_LISTS & set(entry[0].split(","))]
+
+
+def refuse_left_out(sources, names):
+    patterns = {pattern for source in sources for pattern in left_out(source)}
+    refused = sorted(name for name in names if any(re.fullmatch(pattern, name) for pattern in patterns))
+    if refused:
+        raise GateError(f"tests that {KNOWN_FAILURES} leaves out, some of which can hang the GPU: {', '.join(refused)}")
+
+
+def validation_errors(lines):
+    errors = collections.Counter()
+    enabled = False
+    for index, line in enumerate(lines):
+        match = LOGGED.fullmatch(line) or ASSERTED.fullmatch(line)
+        if not match:
+            continue
+        title = match.group(1).strip()
+        if title == VALIDATION_ON:
+            enabled = True
+            continue
+        details = []
+        if title.endswith("Validation"):
+            for line in lines[index + 1:]:
+                if not line.strip("' ") or line.startswith("[") or LOGGED.fullmatch(line) or ASSERTED.fullmatch(line):
+                    break
+                details.append(f"{title}: {line.strip()}")
+        for text in details or [title]:
+            errors[ADDRESS.sub("ADDRESS", text.rstrip("'"))] += 1
+    return errors, enabled
+
+
 def parse_report(path, expected):
     root = ET.parse(path).getroot()
     if root.tag not in ("testsuite", "testsuites"):
@@ -148,24 +185,16 @@ def parse_report(path, expected):
         name = case.get("name")
         if not name or name in results:
             raise GateError(f"{path}: missing or duplicate testcase name")
-        messages = collections.Counter()
-        missing = []
-        inserted = False
+        messages, enabled = collections.Counter(), False
         for channel in ("system-out", "system-err"):
-            for line in (case.findtext(channel) or "").splitlines():
-                if match := VALIDATION_ID.search(line):
-                    diagnostic = (match.group(1) or match.group(2)).strip()
-                    if diagnostic:
-                        messages[diagnostic] += 1
-                if MISSING_LAYER in line:
-                    missing.append(line)
-                inserted = inserted or INSERTED_LAYER in line
+            found, seen = validation_errors((case.findtext(channel) or "").splitlines())
+            messages.update(found)
+            enabled = enabled or seen
         failed = (case.find("failure") is not None or case.find("error") is not None
                   or case.find("skipped") is not None or case.get("status", "run") != "run")
-        if failed or missing or not inserted:
+        if failed or not enabled:
             problems.append(name)
-        results[name] = {"diagnostics": dict(messages), "missing_layers": missing, "layer_inserted": inserted,
-                         "failed_or_skipped": failed}
+        results[name] = {"diagnostics": dict(messages), "validation_enabled": enabled, "failed_or_skipped": failed}
     if set(results) != set(expected):
         problems.append("test coverage differs: missing=" + repr(sorted(set(expected) - set(results)))
                         + " extra=" + repr(sorted(set(results) - set(expected))))
@@ -197,13 +226,12 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    parser = argparse.ArgumentParser(description="Build and repeatedly compare focused Vulkan CTests on two pinned clean worktrees")
+    parser = argparse.ArgumentParser(description="Build and repeatedly compare focused GPU CTests under Metal API validation on two pinned clean worktrees")
     parser.add_argument("--baseline", nargs=2, required=True, metavar=("SOURCE", "COMMIT"))
     parser.add_argument("--candidate", nargs=2, required=True, metavar=("SOURCE", "COMMIT"))
     parser.add_argument("--output", type=Path, required=True, help="new directory outside both source worktrees")
     parser.add_argument("--target", action="append", required=True, help="explicit CMake build target; repeat as needed")
     parser.add_argument("--tests", required=True, help="CTest regular expression; both builds must select the same nonempty test-name set")
-    parser.add_argument("--gpu", required=True, help="expected ANYPS5_GPU selection; this is not independent hardware verification")
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--timeout", type=positive, default=600, help="outer timeout per configure/build/CTest command")
     parser.add_argument("--test-timeout", type=positive, default=30)
@@ -219,7 +247,7 @@ def main(argv=None):
     if any(not re.fullmatch(r"-D[A-Za-z_][A-Za-z0-9_]*(?::[A-Z]+)?=.*", value) for value in args.cmake_arg):
         parser.error("--cmake-arg accepts only -D cache definitions")
     report = {"status": "incomplete", "iterations": [], "builds": {},
-              "limits": "GPU selection is requested, not independently verified. Only selected command files and explicit --runtime paths are hashed; other dynamic dependencies are not inventoried."}
+              "limits": "Only API validation runs, not shader validation. Only selected command files and explicit --runtime paths are hashed; other dynamic dependencies are not inventoried."}
     created = False
     try:
         output = args.output.resolve()
@@ -231,8 +259,8 @@ def main(argv=None):
                 raise GateError("output and source worktrees must be separate trees")
         output.mkdir(parents=True, exist_ok=False)
         created = True
-        environment = {**os.environ, **FORCED, "ANYPS5_GPU": args.gpu}
-        report["environment"] = {key: environment[key] for key in (*FORCED, *PUBLIC_ENV) if key in environment}
+        environment = {**{key: value for key, value in os.environ.items() if not key.startswith("MTL_")}, **FORCED}
+        report["environment"] = {key: environment[key] for key in FORCED}
         report["options"] = {"targets": args.target, "tests": args.tests, "repeat": args.repeat,
                              "cmake_args": args.cmake_arg, "runtime": args.runtime}
         listings, hashes, contexts = {}, {}, {}
@@ -269,13 +297,14 @@ def main(argv=None):
             names = [test["name"] for test in tests]
             if not names or len(names) != len(set(names)):
                 raise GateError(f"{side}: expected nonempty unique test names")
+            refuse_left_out([path for path, _ in sources.values()], names)
             check_timeouts(tests, args.test_timeout)
             for test in tests:
                 for prop in test.get("properties", []):
                     if prop["name"] in ("ENVIRONMENT", "ENVIRONMENT_MODIFICATION"):
                         for setting in prop["value"]:
                             key, _, value = setting.partition("=")
-                            if key in (*FORCED, *PUBLIC_ENV) and (prop["name"] == "ENVIRONMENT_MODIFICATION" or value != environment.get(key)):
+                            if (key in FORCED or key.startswith("MTL_")) and (prop["name"] == "ENVIRONMENT_MODIFICATION" or value != environment.get(key)):
                                 raise GateError(f"{test['name']}: test property overrides required environment {key}")
             listings[side] = tests
             record["tests"] = tests

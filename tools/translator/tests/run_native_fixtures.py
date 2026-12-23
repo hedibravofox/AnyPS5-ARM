@@ -59,7 +59,7 @@ def abi_library(directory):
 
 LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
 EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
-                   "fenv": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
+                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "fenv": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):
@@ -126,6 +126,7 @@ def main():
         cases.append(("host-abi", compiled("abi_smoke.c"), 0, "", abi_library))
         cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
         cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
+        cases.append(("thread-stack", compiled("thread_stack_smoke.c"), 0, ""))
         cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
         cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
         cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))

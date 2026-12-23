@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PageDigest.hpp"
 #include "prx/libc/include/GuestArena.hpp"
+#include "tests/EmptySharedRange.hpp"
 #include "prx/libc/include/GuestAllocations.hpp"
 #include <algorithm>
 #include <array>
@@ -285,6 +286,22 @@ void CutPageTests() {
     std::puts("page digests over released cut pages passed");
 }
 
+#ifdef __APPLE__
+void EmptySharedRangeTests() {
+    constexpr std::size_t bytes = 65536;
+    const auto address = FindEmptySharedRange(bytes);
+    if (address == 0) {
+        std::puts("this host keeps no empty range in its shared region");
+        return;
+    }
+    Require(!AgcDriver::GuestMemory::Accessible(reinterpret_cast<const void*>(address), sizeof(std::uint64_t)), "an empty range of the host's shared region passes for readable");
+    std::vector<std::byte> read(bytes, std::byte{0xff});
+    AgcDriver::GuestMemory::ReadCommittedUnsynced(address, read);
+    for (const auto byte : read) Require(byte == std::byte{}, "a read of an empty range of the host's shared region did not return zeros");
+    std::puts("reads of an empty range in the host's shared region passed");
+}
+#endif
+
 void ThreadTests() {
     constexpr std::size_t threads = 4;
     constexpr std::size_t window = 64 * Page;
@@ -327,6 +344,9 @@ int main() {
         ReleasedPageTests();
         CutPageTests();
         ThreadTests();
+#ifdef __APPLE__
+        EmptySharedRangeTests();
+#endif
         std::puts("snapshot page digest tests passed");
         return 0;
     } catch (const std::exception& error) {

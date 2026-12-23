@@ -106,6 +106,7 @@ jobs:
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DANYPS5_VIDEO_OUT_TEST_DRIVER=${{ runner.environment == 'github-hosted' && 'offscreen' || 'cocoa' }}
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
         id: build
@@ -132,6 +133,7 @@ jobs:
           echo "CTEST_EXCLUDE=$exclude" >> "$GITHUB_ENV"
           echo "Left out: $exclude"
           exclude="^($(left_out "${known}metal,"))\$"
+          echo "WINDOW_EXCLUDE=$exclude" >> "$GITHUB_ENV"
           if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then exclude="$exclude|$WINDOW_TESTS"; fi
           echo "METAL_EXCLUDE=$exclude" >> "$GITHUB_ENV"
           echo "Left out on Metal: $exclude"
@@ -222,6 +224,14 @@ jobs:
           "${run[@]}" --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$GPU_TESTS" -E "$METAL_EXCLUDE" --output-on-failure --output-junit ctest-metal.xml | tail -400
         env:
           ANYPS5_REQUIRE_VULKAN: 1
+      - name: Run the on-screen window tests
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && env.RUN_LOCK_HELD == '1' }}
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          ctest --test-dir build --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$WINDOW_TESTS" -E "$WINDOW_EXCLUDE" --output-on-failure --output-junit ctest-window.xml | tail -400
+        env:
+          ANYPS5_REQUIRE_VULKAN: 1
       - name: Release the Mac's run lock
         if: always() && env.RUN_LOCK_HELD == '1'
         run: |
@@ -246,7 +256,7 @@ jobs:
       - name: List the failed tests
         if: ${{ failure() && github.event_name != 'push' }}
         run: |
-          python3 - build/ctest.xml build/ctest-core.xml build/ctest-metal.xml <<'P' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 - build/ctest.xml build/ctest-core.xml build/ctest-metal.xml build/ctest-window.xml <<'P' | tee -a "$GITHUB_STEP_SUMMARY"
           import os, sys, xml.etree.ElementTree as ET
           names, found = set(), False
           for path in sys.argv[1:]:
@@ -276,55 +286,6 @@ jobs:
             build/ctest.xml
             build/ctest-core.xml
             build/ctest-metal.xml
-            build/Testing/Temporary/LastTest.log
-          if-no-files-found: ignore
-
-  window-tests-macos:
-    name: On-screen window tests (macOS)
-    needs: eligibility
-    if: needs.eligibility.outputs.engine == 'true' && github.event_name != 'pull_request' && github.event_name != 'push'
-    runs-on: macos-latest
-    timeout-minutes: 150
-    env:
-      CCACHE_MAXSIZE: 1G
-      CCACHE_COMPILERCHECK: content
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 2
-          submodules: recursive
-          persist-credentials: false
-      - name: Install Ninja
-        run: brew install ninja
-      - uses: hendrikmuhs/ccache-action@v1.2.24
-        with:
-          key: window-tests-macos-arm64
-          max-size: 1G
-          save: ${{ github.ref == 'refs/heads/main' }}
-      - id: ffmpeg
-        run: echo "commit=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6.1.0
-        with:
-          path: build/externals
-          key: ffmpeg-macos-arm64-${{ steps.ffmpeg.outputs.commit }}
-      - name: Configure
-        run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          -DCMAKE_OSX_ARCHITECTURES=arm64
-          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Build everything and the tests
-        run: cmake --build build
-      - name: Build the patched libraries
-        run: cmake --build build --target libs
-      - name: Run the window tests
-        run: |
-          pattern=$(awk -v p=macos '!/^#/ && NF >= 2 && ($1 == "all" || index("," $1 ",", "," p ",")) { printf "%s%s", sep, $2; sep = "|" }' "$KNOWN_FAILURES")
-          ctest --test-dir build --output-on-failure --timeout 120 --parallel 3 --no-tests=error --repeat until-pass:3 -R "$WINDOW_TESTS" -E "^($pattern)\$" --output-junit ctest-window.xml
-      - uses: actions/upload-artifact@v7.0.2
-        if: failure()
-        with:
-          name: ctest-window-macos
-          path: |
             build/ctest-window.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore

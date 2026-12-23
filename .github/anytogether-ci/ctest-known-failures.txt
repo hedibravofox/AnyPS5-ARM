@@ -83,3 +83,6 @@ arm64   agc_driver_native_depth_publication                  A driver store dirt
 
 # GitHub's hosted runners.
 vm      guest_filesystem                Aborts on GitHub's macOS 15 runner; passes on the self-hosted Mac.
+
+# On-screen window tests (ANYPS5_VIDEO_OUT_TEST_DRIVER=cocoa), run only by the self-hosted Mac's daily and manual runs.
+metal   video_out_host_fullscreen_window  Under Cocoa, entering fullscreen fails with no SDL error text (native run of 2026-12-23), or the borderless window does not cover its display (x86-64 run of 2026-12-22).

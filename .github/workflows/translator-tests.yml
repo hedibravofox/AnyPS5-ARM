@@ -47,7 +47,7 @@ jobs:
           fixtures=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
-            grep -Eq '^(tools/translator/|\.github/workflows/translator-tests\.yml$|core/libs/prx/(libc|libkernel|libkernel_sys|libSceLibcInternal|libSceFiber)/)' "$RUNNER_TEMP/changed.txt" || fixtures=false
+            grep -Eq '^(tools/translator/|\.github/workflows/translator-tests\.yml$|core/libs/prx/(libc|libkernel|libkernel_sys|libSceLibcInternal|libSceFiber|libpng16)/)' "$RUNNER_TEMP/changed.txt" || fixtures=false
           fi
           echo "NATIVE_FIXTURES=$fixtures" | tee -a "$GITHUB_ENV"
       - name: Fetch the FEX tests and Capstone at their pinned commits
@@ -76,7 +76,7 @@ jobs:
         run: |
           git -c submodule.3rdparty/FEX.update=none submodule update --init --recursive --depth 1 --jobs 8
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build --target core/libs/libs/{libc,libkernel,libkernel_sys,libSceLibcInternal,libSceFiber}.prx
+          cmake --build build --target core/libs/libs/{libc,libkernel,libkernel_sys,libSceLibcInternal,libSceFiber,libpng16}.prx
       - name: Native fixtures
         if: ${{ !cancelled() && hashFiles('build/core/libs/libs/libSceFiber.prx') != '' }}
         run: |

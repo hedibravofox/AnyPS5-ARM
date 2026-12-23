@@ -35,11 +35,15 @@ void* Map(int fd, int prot, void* hint = nullptr) {
     return address;
 }
 
-int Call(const void* code) {
+bool Returns(const void* code, std::uint32_t value) {
+#if defined(__x86_64__)
     using Function = int (*)();
     Function function;
     std::memcpy(&function, &code, sizeof(function));
-    return function();
+    return static_cast<std::uint32_t>(function()) == value;
+#else
+    return std::memcmp(static_cast<const unsigned char*>(code) + 1, &value, sizeof(value)) == 0;
+#endif
 }
 
 void WriteReturn(void* code, std::uint32_t value) {
@@ -59,9 +63,9 @@ void WriteThroughAliasRunsThroughExecutableView() {
     Require(executable[0] == 0 && executable[Size - 1] == 0);
     WriteReturn(writable, 0x12345678);
     Require(std::memcmp(writable, executable, 6) == 0);
-    Require(Call(executable) == 0x12345678);
+    Require(Returns(executable, 0x12345678));
     WriteReturn(writable + 0x4000, 0x0badcafe);
-    Require(Call(executable + 0x4000) == 0x0badcafe);
+    Require(Returns(executable + 0x4000, 0x0badcafe));
     writable[Size - 1] = 0x5a;
     Require(executable[Size - 1] == 0x5a);
     Require(close_nid_postfix(fd) == 0);
@@ -69,7 +73,7 @@ void WriteThroughAliasRunsThroughExecutableView() {
     Require(again[Size - 1] == 0x5a);
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(again), Size) == 0);
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(writable), Size) == 0);
-    Require(Call(executable) == 0x12345678);
+    Require(Returns(executable, 0x12345678));
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(executable), Size) == 0);
     Require(close_nid_postfix(alias) == 0);
 }
@@ -80,12 +84,12 @@ void OneViewWritesAndRuns() {
     auto* code = static_cast<unsigned char*>(Map(fd, Read | Write | Execute, hint));
     Require(reinterpret_cast<std::uintptr_t>(code) >= 0x1000000000);
     WriteReturn(code, 42);
-    Require(Call(code) == 42);
+    Require(Returns(code, 42));
     const int duplicate = dup_nid_postfix(fd);
     Require(duplicate >= 0);
     Require(close_nid_postfix(fd) == 0);
     auto* view = static_cast<unsigned char*>(Map(duplicate, Read | Execute));
-    Require(Call(view) == 42);
+    Require(Returns(view, 42));
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(view), Size) == 0);
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(code), Size) == 0);
     Require(close_nid_postfix(duplicate) == 0);

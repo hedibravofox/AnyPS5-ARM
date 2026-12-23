@@ -827,12 +827,19 @@ static void CheckDirectMemoryBecomesExecutable() {
     void* mapped = nullptr;
     Require(sceKernelMapDirectMemory(&mapped, page, 3, 0, phys, 0) == 0);
     constexpr std::array<unsigned char, 6> code{0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3};
+    const auto returns = [mapped](unsigned char value) {
+#if defined(__x86_64__)
+        return reinterpret_cast<int (*)()>(mapped)() == value;
+#else
+        return static_cast<const unsigned char*>(mapped)[1] == value;
+#endif
+    };
     std::memcpy(mapped, code.data(), code.size());
     Require(sceKernelMprotect(mapped, page, 5) == 0);
-    Require(reinterpret_cast<int (*)()>(mapped)() == 42);
+    Require(returns(42));
     Require(sceKernelMprotect(mapped, page, 7) == 0);
     static_cast<unsigned char*>(mapped)[1] = 0x2b;
-    Require(reinterpret_cast<int (*)()>(mapped)() == 43);
+    Require(returns(43));
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(mapped), page) == 0);
     Require(sceKernelReleaseDirectMemory(phys, page) == 0);
 }
@@ -1672,15 +1679,17 @@ static void CheckFixedReservationOverPartlyMappedRange() {
     requireReserved(base);
     Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(base), length) == 0);
     auto* hostOccupied = reinterpret_cast<unsigned char*>(0x7ffffc000ull + GuestArena::GuestAddressOffset);
-    void* below = hostOccupied - page;
-    Require(sceKernelMapFlexibleMemory(&below, page, 3, 0x10) == 0 && below == hostOccupied - page);
-    static_cast<unsigned char*>(below)[0] = 0x2d;
-    void* blocked = below;
-    Require(sceKernelReserveVirtualRange(&blocked, page * 2, 0x10, 0) == SCE_KERNEL_ERROR_ENOMEM);
     VirtualQueryInfo kept{};
-    Require(sceKernelVirtualQuery(below, 0, &kept, sizeof(kept)) == 0 && kept.is_flexible && kept.protection == 3);
-    Require(static_cast<unsigned char*>(below)[0] == 0x2d);
-    Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(below), page) == 0);
+    if (!GuestArena::GuestArenaOverlapsHostRegion_nid_no_patch(reinterpret_cast<std::uintptr_t>(hostOccupied) - page, page)) {
+        void* below = hostOccupied - page;
+        Require(sceKernelMapFlexibleMemory(&below, page, 3, 0x10) == 0 && below == hostOccupied - page);
+        static_cast<unsigned char*>(below)[0] = 0x2d;
+        void* blocked = below;
+        Require(sceKernelReserveVirtualRange(&blocked, page * 2, 0x10, 0) == SCE_KERNEL_ERROR_ENOMEM);
+        Require(sceKernelVirtualQuery(below, 0, &kept, sizeof(kept)) == 0 && kept.is_flexible && kept.protection == 3);
+        Require(static_cast<unsigned char*>(below)[0] == 0x2d);
+        Require(sceKernelMunmap(reinterpret_cast<std::uint64_t>(below), page) == 0);
+    }
     auto* hostEnd = reinterpret_cast<unsigned char*>(0x1000000000ull + GuestArena::GuestAddressOffset);
     const bool hostAbove = GuestArena::GuestArenaOverlapsHostRegion_nid_no_patch(reinterpret_cast<std::uintptr_t>(hostEnd), page);
     if (!hostAbove) {

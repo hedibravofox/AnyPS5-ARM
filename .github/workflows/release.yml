@@ -55,7 +55,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: ctest --test-dir build --output-on-failure --timeout 120 --stop-on-failure --no-tests=error -E '^precise_wait$'
         env:
-          ANYPS5_REQUIRE_VULKAN: 1
+          ANYPS5_REQUIRE_METAL: 1
           GALLIUM_OVERRIDE_CPU_CAPS: avx
       - name: Build patched libraries (Linux)
         if: matrix.platform == 'linux'

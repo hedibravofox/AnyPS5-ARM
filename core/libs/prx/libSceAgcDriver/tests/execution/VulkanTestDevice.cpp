@@ -50,10 +50,10 @@ int DevicePresentTests() {
     Require(healthy == Outcome::Device, "opening the default device failed: " + message);
     const std::string name = message;
 
-    SetVariable("ANYPS5_REQUIRE_VULKAN", "1");
-    Require(Open(message) == Outcome::Device, "ANYPS5_REQUIRE_VULKAN=1 did not open " + name + ": " + message);
+    SetVariable("ANYPS5_REQUIRE_METAL", "1");
+    Require(Open(message) == Outcome::Device, "ANYPS5_REQUIRE_METAL=1 did not open " + name + ": " + message);
 
-    SetVariable("ANYPS5_REQUIRE_VULKAN", "");
+    SetVariable("ANYPS5_REQUIRE_METAL", "");
     SetVariable("ANYPS5_GPU", "no such device 5c1e0b7a");
     const auto failed = Open(message);
     Require(failed != Outcome::Skipped, "a device construction failure on a host with " + name + " was reported as a skip");
@@ -64,16 +64,16 @@ int DevicePresentTests() {
 
 int NoDriverTests() {
     HideDevices = true;
-    SetVariable("ANYPS5_REQUIRE_VULKAN", "");
+    SetVariable("ANYPS5_REQUIRE_METAL", "");
     SetVariable("ANYPS5_GPU", "");
     std::string message;
     const auto optional = Open(message);
     Require(optional == Outcome::Skipped, "without a Metal device the optional device was not skipped: " + message);
 
-    SetVariable("ANYPS5_REQUIRE_VULKAN", "1");
+    SetVariable("ANYPS5_REQUIRE_METAL", "1");
     const auto required = Open(message);
-    Require(required != Outcome::Skipped, "without a Metal device ANYPS5_REQUIRE_VULKAN=1 was reported as a skip");
-    Require(required == Outcome::Unavailable, "without a Metal device ANYPS5_REQUIRE_VULKAN=1 failed with an unexpected error: " + message);
+    Require(required != Outcome::Skipped, "without a Metal device ANYPS5_REQUIRE_METAL=1 was reported as a skip");
+    Require(required == Outcome::Unavailable, "without a Metal device ANYPS5_REQUIRE_METAL=1 failed with an unexpected error: " + message);
     return 0;
 }
 

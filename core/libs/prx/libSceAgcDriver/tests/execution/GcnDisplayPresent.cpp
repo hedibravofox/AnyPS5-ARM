@@ -262,7 +262,7 @@ int Run(bool fileTrigger) {
     try {
         AgcDriverAttachWindow_nid_postfix(target);
     } catch (const AgcDriver::VulkanUnavailable& error) {
-        if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+        if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
         std::printf("skipped, no usable Vulkan device: %s\n", error.what());
         return SkipReturnCode;
     }

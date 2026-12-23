@@ -1372,10 +1372,11 @@ struct WindowCopy {
     std::span<const std::uint8_t> unknown;
 
     bool Holds(std::uintptr_t page) const {
-        if (held == StampKind::Driver) return page >= first && page - first <= image.size() && image.size() - (page - first) >= WritePageBytes && CompareMapped(page, image.subspan(page - first, WritePageBytes)) == Compare::Equal;
-        if (page < first || (page - first) / WritePageBytes >= hashes.size()) return false;
+        if (page < first) return false;
         const auto at = (page - first) / WritePageBytes;
-        return (at >= unknown.size() || unknown[at] == 0) && HashPage(reinterpret_cast<const std::byte*>(page)) == hashes[at];
+        if (at < unknown.size() && unknown[at] != 0) return false;
+        if (held == StampKind::Driver) return page - first <= image.size() && image.size() - (page - first) >= WritePageBytes && CompareMapped(page, image.subspan(page - first, WritePageBytes)) == Compare::Equal;
+        return at < hashes.size() && HashPage(reinterpret_cast<const std::byte*>(page)) == hashes[at];
     }
 };
 
@@ -3147,8 +3148,10 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     tracker.initialize();
     if (!tracker.watched || bytes > std::numeric_limits<std::uint64_t>::max() - address || !tracker.covers(address, bytes)) return stampStored(tracker, store({}));
     constexpr std::uint64_t page = 4096;
-    auto first = address & ~(page - 1);
-    auto stop = (address + bytes + page - 1) & ~(page - 1);
+    const auto pageFirst = address & ~(page - 1);
+    const auto pageStop = (address + bytes + page - 1) & ~(page - 1);
+    auto first = pageFirst;
+    auto stop = pageStop;
     auto hostFirst = first;
     auto hostBytes = static_cast<std::size_t>(stop - first);
     widenToHostPages(hostFirst, hostBytes);
@@ -3158,18 +3161,31 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     }
     const bool compare = ownStoreCompare.load(std::memory_order_acquire);
     std::vector<std::byte> image;
+    std::vector<std::uint8_t> unknown;
+    auto imageFirst = pageFirst;
     std::optional<WindowCopy> window;
     if (compare) {
-        if (imaged) {
-            image.resize(static_cast<std::size_t>(stop - first));
-            static_cast<void>(CopyMapped(first, image));
+        auto imageBytes = static_cast<std::size_t>(pageStop - pageFirst);
+        widenToHostPages(imageFirst, imageBytes);
+        const bool widened = imageBytes != pageStop - pageFirst;
+        if (imaged || widened) {
+            image.resize(imageBytes);
+            if (CopyMapped(imageFirst, image) != Compare::Equal && widened) {
+                imageFirst = pageFirst;
+                image.assign(imaged ? static_cast<std::size_t>(pageStop - pageFirst) : 0, std::byte{0});
+                if (imaged) static_cast<void>(CopyMapped(pageFirst, image));
+            }
         }
-        window = WindowCopy{first, {}, image, StampKind::Driver};
+        if (!imaged && !image.empty()) {
+            unknown.resize(image.size() / WritePageBytes);
+            std::fill_n(unknown.begin() + static_cast<std::ptrdiff_t>((pageFirst - imageFirst) / WritePageBytes), (pageStop - pageFirst) / WritePageBytes, std::uint8_t{1});
+        }
+        window = WindowCopy{imageFirst, {}, image, StampKind::Driver, unknown};
     }
     if (!walkWrites(tracker, first, stop, StampKind::Cpu)) return stampStored(tracker, store({}));
     const auto stored = [&] {
         const OwnStoreFaults faults(first, stop);
-        return store(image.empty() ? std::span<std::byte>{} : std::span<std::byte>(image).subspan(static_cast<std::size_t>(address - first), bytes));
+        return store(!imaged || image.empty() ? std::span<std::byte>{} : std::span<std::byte>(image).subspan(static_cast<std::size_t>(address - imageFirst), bytes));
     }();
     walkWrites(tracker, first, stop, StampKind::Driver, false, window ? &*window : nullptr);
     return stampStored(tracker, stored);

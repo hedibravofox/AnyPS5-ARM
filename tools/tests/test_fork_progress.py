@@ -21,8 +21,8 @@ DEVICE = "core/libs/prx/libSceAgcDriver/Execution/src/VulkanDevice.cpp"
 RECOMPILER = "core/shader/recompiler/Recompiler.cpp"
 WORKFLOW = ".github/workflows/anytogether-ci.yml"
 KNOWN = ".github/anytogether-ci/ctest-known-failures.txt"
-DEFAULT = 'static const bool mslModules = [] {\n const char* backend = std::getenv("APS5_SHADER_BACKEND");\n return backend != nullptr && std::string_view(backend) == "msl";\n}();\n'
-GATE = "if (request.target.mslModules && request.shader.stage == ShaderStage::Compute) {\n}\n"
+DEFAULT = 'static const bool mslModules = [] {\n const char* backend = std::getenv("APS5_SHADER_BACKEND");\n const std::string_view chosen = backend == nullptr || *backend == \'\\0\' ? "msl" : backend;\n return chosen == "msl";\n}();\n'
+GATE = 'if (request.target.mslModules) {\n const char* kind = request.shader.stage == ShaderStage::Compute ? "compute" : nullptr;\n}\n'
 
 
 def call(name):
@@ -181,17 +181,23 @@ class ShaderTests(unittest.TestCase):
         directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE})
         with directory:
             area = fork_progress.shader_default(root)
-        self.assertEqual((area["converted"], area["total"], area["problem"]), (0, 3, None))
+        self.assertEqual((area["converted"], area["total"], area["problem"]), (1, 3, None))
         self.assertEqual([("APS5_SHADER_BACKEND" in row["detail"]) for row in area["rows"]], [True, False, False])
 
     def test_each_stage_with_an_msl_route_is_named(self):
-        directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE + GATE.replace("Compute", "Vertex") + GATE.replace("Compute", "Fragment")})
+        directory, root = tree({DEVICE: DEFAULT, RECOMPILER: GATE.replace(": nullptr", ": stage == ShaderStage::Vertex ? \"vertex\" : stage == ShaderStage::Fragment ? \"pixel\" : nullptr")})
         with directory:
             area = fork_progress.shader_default(root)
-        self.assertEqual((area["converted"], [("APS5_SHADER_BACKEND" in row["detail"]) for row in area["rows"]]), (0, [True, True, True]))
+        self.assertEqual((area["converted"], [("APS5_SHADER_BACKEND" in row["detail"]) for row in area["rows"]]), (3, [True, True, True]))
+
+    def test_a_spirv_default_counts_nothing_as_converted(self):
+        directory, root = tree({DEVICE: DEFAULT.replace('? "msl"', '? "spirv"'), RECOMPILER: GATE})
+        with directory:
+            area = fork_progress.shader_default(root)
+        self.assertEqual((area["converted"], area["total"], area["problem"]), (0, 3, None))
 
     def test_a_changed_default_is_unavailable_instead_of_a_guess(self):
-        for files in ({DEVICE: DEFAULT.replace("backend != nullptr &&", "backend == nullptr ||"), RECOMPILER: GATE}, {DEVICE: DEFAULT}, {}):
+        for files in ({DEVICE: DEFAULT.replace("backend == nullptr ||", "backend != nullptr &&"), RECOMPILER: GATE}, {DEVICE: DEFAULT}, {}):
             directory, root = tree(files)
             with directory:
                 area = fork_progress.shader_default(root)

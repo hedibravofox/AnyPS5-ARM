@@ -24,6 +24,7 @@
 #include <atomic>
 #include <bit>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -33,8 +34,10 @@
 #include <mutex>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace ShaderRecompiler {
 
@@ -7119,6 +7122,90 @@ void NoteMslCoverage(const char* outcome) {
         count = ++counts[outcome];
     }
     if (std::has_single_bit(count)) std::fprintf(stderr, "[msl-emitter] %s: %llu\n", outcome, static_cast<unsigned long long>(count));
+}
+
+
+static const char* RouteStage(IrShaderStage stage) {
+    switch (stage) {
+    case IrShaderStage::Compute: return "compute";
+    case IrShaderStage::Vertex: return "vertex";
+    case IrShaderStage::Pixel: return "pixel";
+    case IrShaderStage::Mesh: return "mesh";
+    case IrShaderStage::Local: return "local";
+    case IrShaderStage::TessellationControl: return "tessellation control";
+    case IrShaderStage::TessellationEvaluation: return "tessellation evaluation";
+    default: return "other";
+    }
+}
+
+struct ShaderRoutes {
+    std::mutex mutex;
+    std::set<std::tuple<std::uint64_t, IrShaderStage, bool>> seen;
+    std::map<IrShaderStage, std::uint64_t> written;
+    std::map<std::string, std::uint64_t, std::less<>> refused;
+    std::uint64_t refusals = 0;
+    std::atomic<bool> changed{false};
+    std::chrono::steady_clock::time_point reported{};
+};
+
+static ShaderRoutes& Routes() {
+    static auto* routes = new ShaderRoutes;
+    return *routes;
+}
+
+static std::string RouteSummary(const ShaderRoutes& routes) {
+    std::uint64_t total = 0;
+    std::string stages;
+    for (const auto& [stage, count] : routes.written) {
+        total += count;
+        stages += (stages.empty() ? " (" : ", ") + std::string(RouteStage(stage)) + " " + std::to_string(count);
+    }
+    if (!stages.empty()) stages += ")";
+    std::vector<std::pair<std::string, std::uint64_t>> reasons(routes.refused.begin(), routes.refused.end());
+    std::ranges::stable_sort(reasons, [](const auto& left, const auto& right) { return left.second > right.second; });
+    std::string why;
+    for (const auto& [reason, count] : reasons) why += (why.empty() ? ": " : ", ") + reason + " " + std::to_string(count);
+    return "programs on MSL " + std::to_string(total) + stages + ", on SPIR-V " + std::to_string(routes.refusals) + why;
+}
+
+void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_view refusal) {
+    auto& routes = Routes();
+    static const int registered = std::atexit([] {
+        auto& all = Routes();
+        std::lock_guard lock(all.mutex);
+        std::fprintf(stderr, "[shader-route] at exit: %s\n", RouteSummary(all).c_str());
+    });
+    static_cast<void>(registered);
+    std::lock_guard lock(routes.mutex);
+    if (!routes.seen.emplace(program, stage, refusal.empty()).second) return;
+    if (refusal.empty()) {
+        ++routes.written[stage];
+    } else {
+        ++routes.refusals;
+        ++routes.refused[std::string(RouteStage(stage)) + " " + std::string(refusal)];
+    }
+    routes.changed.store(true, std::memory_order_relaxed);
+}
+
+std::string ShaderRouteSummary() {
+    auto& routes = Routes();
+    std::lock_guard lock(routes.mutex);
+    return RouteSummary(routes);
+}
+
+void ReportShaderRoutes() {
+    auto& routes = Routes();
+    if (!routes.changed.load(std::memory_order_relaxed)) return;
+    std::string summary;
+    {
+        std::lock_guard lock(routes.mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (now - routes.reported < std::chrono::seconds(10)) return;
+        routes.reported = now;
+        routes.changed.store(false, std::memory_order_relaxed);
+        summary = RouteSummary(routes);
+    }
+    std::fprintf(stderr, "[shader-route] %s\n", summary.c_str());
 }
 
 }

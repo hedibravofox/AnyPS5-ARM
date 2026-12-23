@@ -12,6 +12,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ShaderRecompiler {
@@ -55,6 +56,9 @@ std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants);
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value);
 void NoteMslCoverage(const char* outcome);
+void NoteShaderRoute(IrShaderStage stage, std::uint64_t program, std::string_view refusal);
+std::string ShaderRouteSummary();
+void ReportShaderRoutes();
 
 }
 

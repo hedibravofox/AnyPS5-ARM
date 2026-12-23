@@ -5461,7 +5461,9 @@ ShaderRecompiler::SpirvTarget VulkanDevice::buildTarget() const {
 #ifdef __APPLE__
     static const bool mslModules = [] {
         const char* backend = std::getenv("APS5_SHADER_BACKEND");
-        return backend != nullptr && std::string_view(backend) == "msl";
+        const std::string_view chosen = backend == nullptr || *backend == '\0' ? "msl" : backend;
+        if (chosen != "msl" && chosen != "spirv") throw std::runtime_error("APS5_SHADER_BACKEND is \"" + std::string(chosen) + "\": it takes msl or spirv");
+        return chosen == "msl";
     }();
     target.mslModules = mslModules;
     if (target.mslModules && VerifyMslDispatches()) Metal::InstallMslDrawVerifier();
@@ -7506,6 +7508,7 @@ std::shared_ptr<ComputePipelineObjects> VulkanDevice::createComputePipeline(cons
     objects->destroyLayout = state->DeviceFunction<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
     objects->destroyPipeline = state->DeviceFunction<PFN_vkDestroyPipeline>("vkDestroyPipeline");
     const auto& moduleWords = shader.msl.empty() ? shader.spirv : shader.msl;
+    if (!shader.msl.empty() || !shader.mslRefusal.empty()) ShaderRecompiler::NoteShaderRoute(ShaderRecompiler::IrShaderStage::Compute, shader.spirv.ContentHash().low, shader.mslRefusal);
     objects->module = Graphics::CreateShaderModule(state->DeviceFunction<PFN_vkCreateShaderModule>("vkCreateShaderModule"), state->device, state->graphicsPipelineLibrary, moduleWords.data(), moduleWords.size() * sizeof(std::uint32_t), "vkCreateShaderModule");
     objects->resourcesLayout = setLayout;
     const auto words = shader.spirv.Words();

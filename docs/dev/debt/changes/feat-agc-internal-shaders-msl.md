@@ -1,0 +1,6 @@
+# libSceAgcDriver
+
+## add Functional
+
+- [Internal shaders in two languages](../../../core/libs/prx/libSceAgcDriver/Graphics/src/InternalShader.cpp) (libSceAgcDriver, macOS) - the driver's own small shaders that are ported to MSL still have their GLSL source and SPIR-V, which `APS5_INTERNAL_SHADERS=spirv` selects; `agc_driver_internal_shaders` compares both versions. Remove when: MSL is the default for game shaders and a full test run of `main` has passed with it; one commit then deletes the GLSL files, their build steps, the switch and its row in ENVIRONMENT.md, and the test keeps its CPU reference.
+- [Texture released while in use](../../../core/libs/prx/libSceAgcDriver/Execution/src/MetalVulkanCommands.mm) (libSceAgcDriver, macOS) - Metal API validation reports in `agc_driver_own_refresh_repack_alias`, four times per run, that a 128x128 `MTLPixelFormatR32Uint` texture `is being destroyed while still required to be alive by the command buffer`. Command buffers are made with `retainedReferences = NO`, so the driver has to keep every object alive until the buffer completes. The test passes; the owner that releases the texture early is not found yet. Closes when: the test runs without the message.

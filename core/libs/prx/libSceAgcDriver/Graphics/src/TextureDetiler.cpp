@@ -2,6 +2,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
@@ -12,10 +13,12 @@
 #include "prx/libSceAgcDriver/Graphics/shaders/HtileClearCheck_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/TextureRepack_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DepthConvert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImageWords_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileWords_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/Bc1Decode_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/Bc1Decode_msl.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -449,7 +452,7 @@ void TextureDetiler::DispatchRepack(VkCommandBuffer commands, VkBuffer source, s
     sourceOffset -= sourceOffset % 4u;
     destinationOffset -= destinationOffset % 4u;
     if (repackPipeline == VK_NULL_HANDLE) {
-        repackModule = CreateShaderModule(context, TEXTURE_REPACK_SPV, sizeof(TEXTURE_REPACK_SPV), "vkCreateShaderModule repack");
+        repackModule = CreateInternalShader(context, TEXTURE_REPACK_MSL, {64, 1, 1}, TEXTURE_REPACK_SPV, "vkCreateShaderModule repack");
         VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         stage.module = repackModule;
@@ -802,7 +805,7 @@ void TextureDetiler::DispatchBc1Decode(VkCommandBuffer commands, VkBuffer source
         const auto create = NativeFunction<PFN_vkCreateComputePipelines>(context, "vkCreateComputePipelines");
         const auto destroy = NativeFunction<PFN_vkDestroyShaderModule>(context, "vkDestroyShaderModule");
         auto pipelineCacheLock = context.LockPipelineCacheForUse();
-        const auto shader = CreateShaderModule(context, BC1_DECODE_SPV, sizeof(BC1_DECODE_SPV), "vkCreateShaderModule BC1 decode");
+        const auto shader = CreateInternalShader(context, BC1_DECODE_MSL, {64, 1, 1}, BC1_DECODE_SPV, "vkCreateShaderModule BC1 decode");
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, shader, "main", nullptr};
         info.layout = pipelineLayout;

@@ -1,0 +1,10 @@
+if(NOT DEFINED INPUT OR NOT DEFINED COMMON OR NOT DEFINED OUTPUT OR NOT DEFINED SYMBOL)
+    message(FATAL_ERROR "embed_msl.cmake requires INPUT, COMMON, OUTPUT, and SYMBOL")
+endif()
+
+file(READ "${COMMON}" common)
+file(READ "${INPUT}" source)
+if("${common}${source}" MATCHES "\\)msl\"")
+    message(FATAL_ERROR "the shader source ends its own string literal: ${INPUT}")
+endif()
+file(WRITE "${OUTPUT}" "#pragma once\ninline constexpr char ${SYMBOL}[] = R\"msl(${common}\n${source})msl\";\n")

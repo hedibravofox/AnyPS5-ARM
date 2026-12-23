@@ -5,6 +5,7 @@
 #include "GraphicsTests.hpp"
 #include "CommandStateLog.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalDriver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Memory/DrawWriteRanges.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -9210,6 +9211,7 @@ void textureBudgetsWithoutHostImportsTests() {
     constexpr std::uint64_t GiB = 1ull << 30u;
     const bool moltenVk = HostImportsInHeapUsage(VK_DRIVER_ID_MOLTENVK);
     Require(moltenVk, "MoltenVK, whose heap usage counts host imports, was not treated as counting them");
+    Require(HostImportsInHeapUsage(AgcDriver::MetalDriverId), "the Metal driver, whose heap usage counts host imports, was not treated as counting them");
     for (const auto driver : {VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_MESA_RADV, VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_KOSMICKRISP, VK_DRIVER_ID_MESA_LLVMPIPE}) Require(!HostImportsInHeapUsage(driver), "a driver not shown to count host imports in its heap usage was treated as counting them");
     VkPhysicalDeviceMemoryProperties unified{};
     unified.memoryHeapCount = 1;

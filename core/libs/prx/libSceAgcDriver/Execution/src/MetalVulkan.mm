@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalArguments.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalDevice.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalDriver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanEntryPoints.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
@@ -346,7 +347,7 @@ void VKAPI_CALL GetPhysicalDeviceProperties(VkPhysicalDevice physical, VkPhysica
 void VKAPI_CALL GetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysicalDeviceProperties2* properties) {
     properties->properties = AsPhysical(physical)->properties;
     if (auto* driver = Find<VkPhysicalDeviceDriverProperties>(properties->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES)) {
-        driver->driverID = VK_DRIVER_ID_MOLTENVK;
+        driver->driverID = MetalDriverId;
         CopyName(driver->driverName, sizeof(driver->driverName), "AnyPS5 Metal");
         CopyName(driver->driverInfo, sizeof(driver->driverInfo), "Vulkan subset on Metal");
         driver->conformanceVersion = {};

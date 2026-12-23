@@ -2312,11 +2312,11 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
             [commands encodeSignalEvent:signal.semaphore->event value:signal.value];
             submission.signals.push_back(signal);
         }
-        if (!uploads.empty()) {
-            [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
-                (void)uploads;
-            }];
-        }
+        const auto lists = part.lists;
+        [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
+            (void)uploads;
+            (void)lists;
+        }];
         pending.push_back(std::move(submission));
         last = commands;
     }
@@ -2840,7 +2840,8 @@ void BeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo& beginI
         attach(color, index, pass.attachments[index].loadOp);
         if (pass.resolves[i] != VK_ATTACHMENT_UNUSED) {
             if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
-            color.resolveTexture = As<ImageView>(framebuffer.views.at(pass.resolves[i]))->texture;
+            const auto* resolve = As<ImageView>(framebuffer.views.at(pass.resolves[i]));
+            color.resolveTexture = resolve->attachment != nil ? resolve->attachment : resolve->texture;
             color.resolveLevel = 0;
             color.resolveSlice = 0;
             color.storeAction = color.storeAction == MTLStoreActionStore ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;

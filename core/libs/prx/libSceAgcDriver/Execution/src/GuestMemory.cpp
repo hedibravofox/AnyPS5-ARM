@@ -976,17 +976,29 @@ bool describePages(std::uintptr_t address, std::size_t bytes, Emit&& emit, bool 
             struct ReadableRangesStorage {};
             auto& readable = HostThreadLocal<std::vector<ReadableRange>, ReadableRangesStorage>();
             thread_local std::uint64_t readableGeneration = ~std::uint64_t{0};
+            thread_local std::uint64_t askedGeneration = ~std::uint64_t{0};
+            thread_local unsigned asked = 0;
+            constexpr unsigned AsksBeforeCopy = 64;
             const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
-            if (generation != readableGeneration) {
-                // Without waiting for the registry lock: its holder may be waiting for the GPU mutex
-                // this thread holds. A busy registry leaves the ranges unused for this query.
-                readable.clear();
-                GuestAllocations::Lease lease;
-                if (GuestAllocations::GuestAllocationsTryAcquire_nid_postfix(lease)) {
-                    readable.reserve(lease.size());
-                    for (const auto& range : lease) readable.push_back({range->address, range->address + range->bytes, range->writable});
-                    readableGeneration = generation;
+            if (generation != askedGeneration) {
+                askedGeneration = generation;
+                asked = 0;
+            }
+            if (generation != readableGeneration && asked < AsksBeforeCopy) {
+                ++asked;
+                GuestAllocations::Range range{};
+                if (GuestAllocations::GuestAllocationsTryFindReadable_nid_no_patch(cursor, range) && range.bytes != 0 && range.writable) {
+                    const auto next = std::min<std::uintptr_t>(end, static_cast<std::uintptr_t>(range.address + range.bytes));
+                    if (!emit(PageRun{cursor, next, true, true})) return true;
+                    cursor = next;
+                    continue;
                 }
+            } else if (generation != readableGeneration) {
+                readable.clear();
+                const auto copy = [](void* context, const GuestAllocations::Range& range) {
+                    static_cast<std::vector<ReadableRange>*>(context)->push_back({range.address, range.address + range.bytes, range.writable});
+                };
+                if (GuestAllocations::GuestAllocationsTryVisitReadable_nid_no_patch(copy, &readable)) readableGeneration = generation;
             }
             const auto found = std::upper_bound(readable.begin(), readable.end(), static_cast<std::uint64_t>(cursor), [](std::uint64_t at, const ReadableRange& range) { return at < range.address; });
             // A range the registry holds read-only may still be writable on the host (memory added

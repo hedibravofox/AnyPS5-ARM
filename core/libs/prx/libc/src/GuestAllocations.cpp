@@ -129,7 +129,6 @@ bool isRetiring(const Range& range) {
 
 std::atomic<std::uint64_t> generation{1};
 std::atomic<std::uint64_t> mapGeneration{1};
-std::atomic<std::size_t> retiringRanges{0};
 
 struct ChangeEntry {
     std::uint64_t generation;
@@ -142,12 +141,25 @@ constexpr std::size_t ChangeLogEntries = 16384;
 struct ChangeLog {
     std::mutex mutex;
     std::deque<ChangeEntry> entries;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> retiring;
     std::uint64_t incompleteThrough = 1;
 };
 
 ChangeLog& changeLog() {
     static auto* value = new ChangeLog;
     return *value;
+}
+
+void logRetiring(std::uint64_t begin, std::uint64_t end) {
+    auto& log = changeLog();
+    std::lock_guard lock(log.mutex);
+    log.retiring.emplace_back(begin, end);
+}
+
+void logRetired(std::uint64_t begin, std::uint64_t end) {
+    auto& log = changeLog();
+    std::lock_guard lock(log.mutex);
+    log.retiring.erase(std::find(log.retiring.begin(), log.retiring.end(), std::pair{begin, end}));
 }
 
 std::uint64_t logChanges(std::span<const std::pair<std::uint64_t, std::uint64_t>> spans, bool complete) noexcept {
@@ -379,13 +391,14 @@ void GuestAllocationsInvalidate_nid_postfix(std::uintptr_t address, std::size_t 
     if (const auto callback = invalidator.load(std::memory_order_acquire)) callback(address, bytes);
 }
 
-bool GuestAllocationsChangesSince_nid_no_patch(std::uint64_t since, std::vector<std::pair<std::uint64_t, std::uint64_t>>& spans, std::uint64_t& current) {
+bool GuestAllocationsChangesSince_nid_no_patch(std::uint64_t since, std::vector<std::pair<std::uint64_t, std::uint64_t>>& spans, std::vector<std::pair<std::uint64_t, std::uint64_t>>& retiring, std::uint64_t& current) {
     auto& log = changeLog();
     std::lock_guard lock(log.mutex);
     current = generation.load(std::memory_order_acquire);
-    if (since < log.incompleteThrough || since > current || retiringRanges.load(std::memory_order_acquire) != 0) return false;
+    if (since < log.incompleteThrough || since > current) return false;
     const auto first = std::upper_bound(log.entries.begin(), log.entries.end(), since, [](std::uint64_t value, const ChangeEntry& entry) { return value < entry.generation; });
     for (auto it = first; it != log.entries.end(); ++it) spans.emplace_back(it->begin, it->end);
+    retiring.insert(retiring.end(), log.retiring.begin(), log.retiring.end());
     return true;
 }
 
@@ -621,7 +634,7 @@ void GuestAllocationsRequireUnpinned_nid_postfix(void* mutation, const void* poi
         if (!state->lock.owns_lock()) state->lock.lock();
         auto& retiring = registry().retiring;
         retiring.erase(std::find(retiring.begin(), retiring.end(), std::pair<std::uintptr_t, std::uintptr_t>{address, end}));
-        retiringRanges.fetch_sub(1, std::memory_order_release);
+        logRetired(address, end);
         setReadableLease(nullptr);
         registry().allLease.reset();
         marked = false;
@@ -650,8 +663,9 @@ void GuestAllocationsRequireUnpinned_nid_postfix(void* mutation, const void* poi
             return;
         }
         if (!marked && state != nullptr && state->lock.owns_lock()) {
+            registry().retiring.reserve(registry().retiring.size() + 1);
+            logRetiring(address, end);
             registry().retiring.emplace_back(address, end);
-            retiringRanges.fetch_add(1, std::memory_order_release);
             marked = true;
         }
         if (std::chrono::steady_clock::now() >= deadline) PinnedFailure(address, bytes, ("waited " + std::to_string(pinWait().count()) + " ms for the lease (APS5_PIN_WAIT_MS)").c_str());
@@ -1014,6 +1028,23 @@ bool GuestAllocationsTryAcquire_nid_postfix(Lease& lease) {
         return true;
     }
     lease = buildReadableLease();
+    return true;
+}
+
+bool GuestAllocationsTryFindReadable_nid_no_patch(std::uint64_t address, Range& range) {
+    std::unique_lock lock(registry().mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    const auto found = lookupLocked(address, false);
+    range = found != nullptr && found->HostReadable() && !isRetiring(*found) ? *found : Range{};
+    return true;
+}
+
+bool GuestAllocationsTryVisitReadable_nid_no_patch(void (*visit)(void*, const Range&), void* context) {
+    std::unique_lock lock(registry().mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    for (const auto& [address, range] : registry().ranges) {
+        if (range->HostReadable() && range->bytes != 0 && !isRetiring(*range)) visit(context, *range);
+    }
     return true;
 }
 

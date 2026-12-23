@@ -398,6 +398,9 @@ struct HostImports {
     std::uint64_t refreshedGeneration = 0;
     std::vector<RefreshedRange> refreshedRanges;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> loggedChanges;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> loggedRetiring;
+    std::uint64_t loggedRefreshes = 0;
+    std::uint64_t wholeRefreshes = 0;
     std::vector<const HostImport*> loggedImports;
     GuestAllocations::Mapped loggedMapped;
     std::uint64_t refreshedWindow = 0;
@@ -2479,6 +2482,7 @@ void refreshImports(const Context& context, HostImports& state, const GuestAlloc
     if (state.freeMemory == nullptr) state.freeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
     const auto generation = GuestAllocations::GuestAllocationsGeneration_nid_postfix();
     if (generation == state.refreshedGeneration) return;
+    ++state.wholeRefreshes;
     state.refreshedGeneration = generation;
     state.gateRefusals.clear();
     const auto budget = effectiveBudget(context, state);
@@ -2647,8 +2651,15 @@ bool refreshedFromLoggedChanges(const Context& context, HostImports& state) {
     if (state.device != context.device || window == 0 || window != state.refreshedWindow) return false;
     auto& spans = state.loggedChanges;
     spans.clear();
+    auto& retiring = state.loggedRetiring;
+    retiring.clear();
     std::uint64_t current = 0;
-    if (!GuestAllocations::GuestAllocationsChangesSince_nid_no_patch(state.refreshedGeneration, spans, current)) return false;
+    if (!GuestAllocations::GuestAllocationsChangesSince_nid_no_patch(state.refreshedGeneration, spans, retiring, current)) return false;
+    for (const auto& [begin, end] : retiring) {
+        const auto next = state.imports.lower_bound(end);
+        if (next != state.imports.begin() && std::prev(next)->first + std::prev(next)->second.bytes > begin) return false;
+    }
+    spans.insert(spans.end(), retiring.begin(), retiring.end());
     std::sort(spans.begin(), spans.end());
     std::size_t merged = 0;
     for (const auto& span : spans) {
@@ -2721,6 +2732,7 @@ bool refreshedFromLoggedChanges(const Context& context, HostImports& state) {
         if (run.blocked == GrowthBlock::Failed) run.blocked = GrowthBlock::Untried;
     }
     resetGrowthFloor(state);
+    ++state.loggedRefreshes;
     state.refreshedGeneration = current;
     state.gateRefusals.clear();
     state.pendingImports.clear();
@@ -4795,7 +4807,7 @@ const char* ImportRequesterName(ImportRequester requester) {
 HostImportCounts HostImportCounters() {
     auto& state = Imports();
     std::lock_guard lock(state.mutex);
-    return {state.imports.size(), state.liveBytes, state.counts, state.growth.size(), state.budgetChecks, retiredPinnedBytes.load(std::memory_order_acquire), state.credited, state.creditedBytes, state.labelBytes};
+    return {state.imports.size(), state.liveBytes, state.counts, state.growth.size(), state.budgetChecks, retiredPinnedBytes.load(std::memory_order_acquire), state.credited, state.creditedBytes, state.labelBytes, state.loggedRefreshes, state.wholeRefreshes};
 }
 
 std::string FormatHostImportCounts(const HostImportCounts& counts) {
@@ -4829,6 +4841,11 @@ std::string FormatHostImportCounts(const HostImportCounts& counts) {
         char label[64];
         std::snprintf(label, sizeof(label), "; %.1f MiB of label windows", counts.labelBytes / 1048576.0);
         requesters += label;
+    }
+    if (counts.loggedRefreshes != 0 || counts.wholeRefreshes != 0) {
+        char refreshes[128];
+        std::snprintf(refreshes, sizeof(refreshes), "; %llu registry changes checked from the log, %llu against the whole registry", static_cast<unsigned long long>(counts.loggedRefreshes), static_cast<unsigned long long>(counts.wholeRefreshes));
+        requesters += refreshes;
     }
     return text + requesters;
 }

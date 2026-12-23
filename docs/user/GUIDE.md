@@ -12,17 +12,17 @@ The [compatibility list](COMPATIBILITY.md) has the games tested on this fork's n
 
 ### Status
 
-[![libraries](../progress/badge-libraries.svg)](../progress/badge-libraries.svg) [![shaders](../progress/badge-shaders.svg)](../progress/badge-shaders.svg)
+[![libraries](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-libraries.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html) [![shaders](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-shaders.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html)
 
-[![progress map](../progress/progress.svg)](../progress/progress.svg)
+[![progress map](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html)
 
-<sub>* System libraries: the share of the functions the project knows so far (declared in [core/libs/prx](../../core/libs/prx)) that are implemented, not of every PS5 system function. GPU shader instructions: the share of the RDNA instructions the shader recompiler translates. Regenerate them with `python3 tools/progress.py <directory>` and copy the three SVG files to `docs/progress/`.</sub>
+<sub>* System libraries: the share of the functions the project knows so far (declared in [core/libs/prx](../../core/libs/prx)) that are implemented, not of every PS5 system function. GPU shader instructions: the share of the RDNA instructions the shader recompiler translates. The pictures come from the [progress page](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html), which every push to `main` updates.</sub>
 
 The tests that fail on macOS are in [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt).
 
 ### The AnyPS5 app
 
-This section describes AnyTogether's launcher and its downloads. They bring AnyTogether's own engine, which runs games as x86-64 programs under Rosetta 2, not this fork's native engine. To use this fork, see [Building from source](#building-from-source).
+This section describes AnyTogether's launcher and its downloads. They bring AnyTogether's own engine, which runs games as x86-64 programs under Rosetta 2, not this fork's native engine. The launcher in this repository cannot use the native engine yet either; it is being moved to it. To use this fork, see [Building from source](#building-from-source).
 
 **AnyPS5.app** is a launcher laid out like the PS5 home screen. It finds the game dumps in a folder, unlocks (converts) them for the Mac and starts them: no Terminal, no build, no Vulkan SDK.
 
@@ -215,11 +215,11 @@ Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, wor
 - **Crash report:** when a game stops on an error or a crash, the launcher offers its report at once; it is also in the game's options under **Last Session's Report**. **Export Report** saves `AnyPS5-<TITLE ID>-<date>.zip` (or `.txt`) with the log, macOS's crash report, the last unlock's output, the Mac, the versions and the game's settings. **Open Issue** shows what will be shared, then opens a filled-in GitHub issue; attach the exported file to it. Your home folder, names, e-mail addresses and AnyTogether tokens are taken out of both.
 - **Detailed logging:** the game's options have **Detailed Logging (Trace)** and **Play with Detailed Logging** (once). They start the game with `APS5_LOG_SYNC`, `APS5_LOG_TIMESTAMPS`, `APS5_TRACE_EXIT`, `APS5_TRACE_UNREADABLE`, `APS5_TRACE_MEMORY`, `APS5_SAVEDATA_TRACE`, `APS5_PROFILE_PRESENT` and `MVK_CONFIG_LOG_LEVEL=3`. The game runs slower; a log past 256 MB starts again with the earlier part kept as `<TITLE ID>.trace-1.log`.
 - **Shader cache:** `~/Library/Caches/org.anyps5.<title id>/shader_cache`. The first run compiles shaders, so it can stutter; later runs load them from the cache.
-- **Performance profile:** start the executable from a terminal with `APS5_PROFILE_DRAW=1`. Every 10 seconds the log gets a `[present]` line with the number of frames drawn and the GPU time per frame.
+- **Performance profile:** start the app with `open --env APS5_PROFILE_DRAW=1 "My Game.app"`. Every 10 seconds the log gets a `[present]` line with the number of frames drawn and the GPU time per frame.
 
 #### Limitations
 
-- The translator and the libraries on main are not yet enough for the commercial games tried so far; the changes they need are in open pull requests.
+- Few commercial games have been tried on the native engine so far, and some run slowly.
 - Games may stop at a function or GPU feature that is not implemented yet. See the [compatibility list](COMPATIBILITY.md).
 - The Metal driver has no geometry shaders, mesh shaders or 64-bit floats. Mesh-shader draws run as a compute shader followed by a pass-through vertex shader (`APS5_NO_MESH_EMULATION=1` skips them instead); indirect ones read their records on the CPU and run the same way, one record at a time (`APS5_NO_INDIRECT_MESH_EMULATION=1` skips them); draws that need geometry shaders are skipped, and shaders that need the others do not run.
 - Known costs of the macOS port are listed in [TechnicalDebt.md](../dev/TechnicalDebt.md).
@@ -227,7 +227,7 @@ Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, wor
 ### Documentation
 
 - [Native mode: making an app from a game](NATIVE.md)
-- [Native arm64: design and plan](../dev/NATIVE_ARM64.md)
+- [Native arm64: design](../dev/NATIVE_ARM64.md)
 - [macOS port: changes to the engine](../dev/MACOS_PORT.md)
 - [Relinker usage](USAGE.md)
 - [Input mapping](INPUT_MAPPING.md)
@@ -250,17 +250,17 @@ Controllers that SDL recognizes, such as DualSense, DualShock and Xbox pads, wor
 
 ### Durum
 
-[![libraries](../progress/badge-libraries.svg)](../progress/badge-libraries.svg) [![shaders](../progress/badge-shaders.svg)](../progress/badge-shaders.svg)
+[![libraries](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-libraries.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html) [![shaders](https://hedibravofox.github.io/AnyPS5-ARM-native/badge-shaders.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html)
 
-[![ilerleme haritası](../progress/progress.svg)](../progress/progress.svg)
+[![ilerleme haritası](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.svg)](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html)
 
-<sub>* Sistem kütüphaneleri: projenin şimdiye kadar bildiği fonksiyonların ([core/libs/prx](../../core/libs/prx) içinde tanımlananlar) ne kadarının yazıldığı; PS5'in bütün sistem fonksiyonlarının değil. GPU shader komutları: shader derleyicisinin çevirebildiği RDNA komutlarının oranı. Yeniden üretmek için `python3 tools/progress.py <klasör>` çalıştırıp üç SVG dosyasını `docs/progress/` klasörüne kopyala.</sub>
+<sub>* Sistem kütüphaneleri: projenin şimdiye kadar bildiği fonksiyonların ([core/libs/prx](../../core/libs/prx) içinde tanımlananlar) ne kadarının yazıldığı; PS5'in bütün sistem fonksiyonlarının değil. GPU shader komutları: shader derleyicisinin çevirebildiği RDNA komutlarının oranı. Resimler, `main` dalına her gönderimde yenilenen [ilerleme sayfasından](https://hedibravofox.github.io/AnyPS5-ARM-native/progress.html) gelir.</sub>
 
 macOS'ta geçmeyen testler [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt) dosyasındadır.
 
 ### AnyPS5 uygulaması
 
-Bu bölüm AnyTogether'ın launcher'ını ve indirmelerini anlatır. Bunlar bu fork'un yerel motorunu değil, oyunları Rosetta 2 altında x86-64 olarak çalıştıran AnyTogether'ın kendi motorunu getirir. Bu fork'u kullanmak için [Kaynak koddan derleme](#kaynak-koddan-derleme) bölümüne bak.
+Bu bölüm AnyTogether'ın launcher'ını ve indirmelerini anlatır. Bunlar bu fork'un yerel motorunu değil, oyunları Rosetta 2 altında x86-64 olarak çalıştıran AnyTogether'ın kendi motorunu getirir. Bu depodaki launcher da yerel motoru henüz kullanamıyor; ona geçirilecek. Bu fork'u kullanmak için [Kaynak koddan derleme](#kaynak-koddan-derleme) bölümüne bak.
 
 **AnyPS5.app**, PS5 ana ekranı gibi tasarlanmış bir launcher. Bir klasördeki oyun dump'larını bulur, Mac için kilidini açar (dönüştürür) ve başlatır: Terminal, derleme ya da Vulkan SDK gerekmez.
 
@@ -438,11 +438,11 @@ SDL'in tanıdığı kollar (DualSense, DualShock, Xbox kolları gibi) kendiliği
 - **Çökme raporu:** Bir oyun hatayla ya da çökerek kapanınca launcher raporunu hemen sunar; oyunun seçeneklerinde **Son Oturumun Raporu** altında da durur. **Raporu Dışa Aktar**, günlüğü, macOS'un çökme raporunu, son kilit açmanın çıktısını, Mac'i, sürümleri ve oyunun ayarlarını `AnyPS5-<TITLE ID>-<tarih>.zip` (ya da `.txt`) olarak kaydeder. **Sorun Bildir** önce neyin paylaşılacağını gösterir, sonra doldurulmuş bir GitHub bildirimi açar; dışa aktarılan dosyayı ona ekle. Ana klasörün, adların, e-posta adreslerin ve AnyTogether anahtarların ikisinden de çıkarılır.
 - **Ayrıntılı günlük:** Oyunun seçeneklerinde **Ayrıntılı Günlük (İz)** ve (bir kerelik) **Ayrıntılı Günlükle Oyna** var. Oyunu `APS5_LOG_SYNC`, `APS5_LOG_TIMESTAMPS`, `APS5_TRACE_EXIT`, `APS5_TRACE_UNREADABLE`, `APS5_TRACE_MEMORY`, `APS5_SAVEDATA_TRACE`, `APS5_PROFILE_PRESENT` ve `MVK_CONFIG_LOG_LEVEL=3` ile başlatır. Oyun yavaşlar; 256 MB'ı geçen günlük baştan başlar, önceki kısmı `<TITLE ID>.trace-1.log` olarak kalır.
 - **Shader önbelleği:** `~/Library/Caches/org.anyps5.<title id>/shader_cache`. İlk açılışta shader'lar derlendiği için takılmalar olabilir; sonraki açılışlarda önbellekten yüklenir.
-- **Performans ölçümü:** Çalıştırılabilir dosyayı terminalden `APS5_PROFILE_DRAW=1` ile başlat. Log dosyasına her 10 saniyede bir `[present]` satırı düşer; bu satırda çizilen kare sayısı ve kare başına GPU süresi yazar.
+- **Performans ölçümü:** Uygulamayı `open --env APS5_PROFILE_DRAW=1 "My Game.app"` ile başlat. Log dosyasına her 10 saniyede bir `[present]` satırı düşer; bu satırda çizilen kare sayısı ve kare başına GPU süresi yazar.
 
 #### Sınırlamalar
 
-- main'deki çevirici ve kütüphaneler, şimdiye kadar denenen ticari oyunlar için henüz yeterli değil; gereken değişiklikler açık pull request'lerde.
+- Yerel motorda şimdiye kadar az sayıda ticari oyun denendi ve bazıları yavaş çalışıyor.
 - Oyunlar henüz yazılmamış bir fonksiyona ya da GPU özelliğine takılıp durabilir. [Uyumluluk listesine](COMPATIBILITY.md#türkçe) bak.
 - Metal sürücüsünde geometry shader, mesh shader ve 64-bit float yok. Mesh shader çizimleri bir compute shader ve ardından bir geçiş vertex shader'ı olarak çalışır (`APS5_NO_MESH_EMULATION=1` bunları atlar); indirect olanların kayıtları CPU'da okunur ve her kayıt aynı yolla çizilir (`APS5_NO_INDIRECT_MESH_EMULATION=1` bunları atlar); geometry shader gerektiren çizimler atlanır, diğerlerini gerektiren shader'lar çalışmaz.
 - macOS sürümünün bilinen maliyetleri [TechnicalDebt.md](../dev/TechnicalDebt.md) dosyasında listelenir.
@@ -450,7 +450,7 @@ SDL'in tanıdığı kollar (DualSense, DualShock, Xbox kolları gibi) kendiliği
 ### Belgeler
 
 - [Native mod: oyundan uygulama yapma](tr/NATIVE.md)
-- [Native arm64: tasarım ve plan](../dev/NATIVE_ARM64.md)
+- [Native arm64: tasarım](../dev/NATIVE_ARM64.md)
 - [macOS sürümü: motordaki değişiklikler](../dev/MACOS_PORT.md)
 - [Relinker kullanımı](USAGE.md)
 - [Tuş atamaları](INPUT_MAPPING.md)

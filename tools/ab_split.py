@@ -300,10 +300,10 @@ def open_log(path):
         bom = raw.peek(4)[:4]
         if bom in (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE):
             raise ValueError(f"{path} is UTF-32; "
-                             'capture the run with cmd /d /c "<command> 2> run.log" instead')
+                             'convert it to UTF-8 or capture the run again with <command> 2> run.log')
         if bom[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
-            raise ValueError(f"{path} is UTF-16, as Windows PowerShell 5.1 writes a redirected 2>, which also wraps long lines; "
-                             'capture the run with cmd /d /c "<command> 2> run.log" instead')
+            raise ValueError(f"{path} is UTF-16; "
+                             'convert it to UTF-8 or capture the run again with <command> 2> run.log')
         return io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace")
     except BaseException:
         raw.close()

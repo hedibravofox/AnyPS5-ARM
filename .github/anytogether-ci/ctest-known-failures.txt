@@ -1,4 +1,4 @@
-# Engine tests that AnyTogether CI (.github/workflows/anytogether-ci.yml) leaves out of ctest.
+# Engine tests that this fork's CI (.github/workflows/anytogether-ci.yml) leaves out of ctest.
 #
 # Every line: <platforms> <test name, a regular expression for the whole name> <reason>
 #   platforms: all, or a comma list of
@@ -18,30 +18,27 @@ vm      net_dontwait_.*                 Non-blocking socket timing; fails since 
 # Timing tests: they measure wall-clock sleeps, which a shared runner cannot keep.
 vm      precise_wait                    Spin/sleep deadline test; upstream's own release job leaves it out too.
 
-# macOS: x86-64 under Rosetta in a virtual machine.
+# macOS. Most `vm` reasons were written when CI still ran the x86-64 build under Rosetta.
 macos   macos_fixtures                  Its x86-64 programs cannot load this fork's arm64 libraries; tools/translator/tests/run_engine_fixtures.py runs them translated.
 metal   agc_submit_progress(_no_timeline)?  Fails on the developers' Macs too.
 vm      nkwebkit_wtfparkinglot          New upstream check (2ae79d8437): 20 ParkingLot parks of 2 ms must end within 200 ms. On the runner's macOS VM any 2 ms timed wait takes 5 to 20 ms: in diagnostic run 47694949496 the 20 parks took 278 ms, 20 plain std::condition_variable::wait_for(2 ms) 313 ms and std::condition_variable_any 248 ms, so no timed wait can meet the bound there.
 macos   agc_driver_frame_replay_multisample_depth(_faults)?  Its 4-sample depth draw covers no texels on macOS before any capture starts.
 macos   agc_driver_frame_replay_cold_pipelines  Checks the Vulkan pipeline cache file, which the Metal subset does not write.
-vm      guest_memory_lifetime           Its exit probe times out under Rosetta on the runner.
+vm      guest_memory_lifetime           Its exit probe timed out on the runner.
 vm      guest_ssl_transport_(kernel|net)  On the runner a server certificate passes the initial verify without a loaded CA (its trust store differs); needs a look.
 vm      guest_avplayer                  Its EOF stop latency median must stay under 10 ms; on the macOS runner it is 12-14 ms, even on retries.
 vm      guest_itimer_short_expiry   Its 2 ms ITIMER_REAL median must stay near 2 ms; on the macOS runner it is 13-17 ms on every retry, on main too (passes on the developers' Macs).
 vm      guest_kqueue                    Its timer counts and gaps (GuestKqueue.cpp:1868, 1888, 1895) miss on every retry on the macOS runner since 2026-11-25: on main, on main from before the upstream merge #179 (run 45724103718) and run alone (#181). Passed on 2026-11-24 (run 45374365531). Needs a look (#180).
-vm      guest_avplayer_buffer_wait_accuracy  New upstream timing test: a 33 ms buffer wait has a 130 ms median on the macOS runner under Rosetta, on all three tries of run 46072361298 (as guest_avplayer above). Needs a look on real hardware (#192).
+vm      guest_avplayer_buffer_wait_accuracy  New upstream timing test: a 33 ms buffer wait had a 130 ms median on the macOS runner, on all three tries of run 46072361298 (as guest_avplayer above). Needs a look on real hardware (#192).
 vm      guest_poll                      Aborts on the macOS runner (virtual machine networking); needs a look on real hardware.
 vm      guest_socket_pair               Aborts on the macOS runner (virtual machine networking); needs a look on real hardware.
 
 # macOS: upstream tests that came in or changed with the October 27 upstream merge and fail only on macOS.
-vm      guest_job_manager_worker_spin(_scale_[0-9.]+)?  Upstream test, fails on macOS/Rosetta, tracked (upstream's new JobManager; about 19.7 s of its 20 s timeout on the runner).
-
-# macOS: upstream tests from the November 2 upstream merge that fail the same way on upstream's own tree
-# (1348026318, built for x86-64 on a Mac, without any AnyTogether change).
+vm      guest_job_manager_worker_spin(_scale_[0-9.]+)?  Upstream test, failed on the macOS runner (upstream's new JobManager; about 19.7 s of its 20 s timeout on the runner).
 
 # macOS: upstream tests that came in or changed with the November 29 upstream merge (#202) and fail on
-# all three tries on the macOS runner (run 46331638537, job 141562656558); Linux and Windows pass them.
-# Tracked in the merge's follow-up issue; each needs a look.
+# all three tries on the macOS runner (run 46331638537, job 141562656558).
+# Each needs a look.
 vm      guest_webrtc_thread             New upstream message loop test (5ccf2c8b87): "rtc thread check failed at line 312", 24 messages posted 15 ms ahead not all handled within a 60 ms processMessages, on all three tries on the macOS runner.
 
 # Metal: the GPU tests run on the runner's Metal device with the in-tree Metal subset. These fail on main

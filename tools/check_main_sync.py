@@ -9,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import base_ref
 
 PULL_REQUEST = re.compile(r"Merge pull request #(\d+)|\(#(\d+)\)$")
-BASES = base_ref.CANDIDATES
 PATHSPEC_CHUNK = 200
 PATHSPEC_CHARS = 24000
 
@@ -50,10 +49,11 @@ def names(repo, *args):
 
 
 def resolve_base(repo, name):
-    for candidate in (name,) if name else BASES:
+    names = (name,) if name else base_ref.candidates(repo)
+    for candidate in names:
         if git(repo, "rev-parse", "--verify", "--quiet", f"{candidate}^0", check=False).returncode == 0:
             return candidate
-    raise RuntimeError(f"no base ref found ({name or ', '.join(BASES)}); fetch the upstream remote first")
+    raise RuntimeError(f"no base ref found ({', '.join(names)}); fetch {base_ref.PROJECT} first")
 
 
 def git_version(repo):
@@ -133,8 +133,8 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
-    parser = argparse.ArgumentParser(description="report whether a branch is in step with the upstream main before you push or test")
-    parser.add_argument("--base", help="the main ref to compare against (default: upstream/main, then origin/main, then main)")
+    parser = argparse.ArgumentParser(description="report whether a branch is in step with this fork's main before you push or test")
+    parser.add_argument("--base", help="the main ref to compare against (default: this fork's main: the remote for hedibravofox/AnyPS5-ARM-native, then origin/main, then main)")
     parser.add_argument("--head", default="HEAD", help="the branch or commit to check (default: HEAD)")
     parser.add_argument("--repo", type=Path, default=Path("."), help="the repository to check (default: the current directory)")
     parser.add_argument("--fetch", action="store_true", help="fetch the base's remote first")
@@ -146,7 +146,7 @@ def main(argv=None):
             ref = ref.removeprefix("refs/remotes/")
             remote, _, branch = ref.partition("/")
             if not branch:
-                parser.error("--fetch needs a remote-tracking base such as upstream/main")
+                parser.error("--fetch needs a remote-tracking base such as origin/main")
             git(args.repo, "fetch", "--quiet", "--no-recurse-submodules", "--refmap=", "--", remote,
                 f"+refs/heads/{branch}:refs/remotes/{ref}")
 
@@ -155,7 +155,7 @@ def main(argv=None):
                 fetch(args.base)
             else:
                 remotes = set(lines(args.repo, "remote"))
-                for candidate in BASES:
+                for candidate in base_ref.candidates(args.repo):
                     if not candidate.startswith("refs/remotes/"):
                         continue
                     remote, _, branch = candidate.removeprefix("refs/remotes/").partition("/")

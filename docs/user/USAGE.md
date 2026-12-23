@@ -1,38 +1,9 @@
-# Relinker usage
+# Usage
 
-[**Web converter**](https://boykopovar.github.io/AnyPS5/) - files stay on your device.
+This page has two parts:
 
-The web converter also relinks ELF modules directly inside `Media/Modules/` and `Media/Plugins/`, with the same initialization behavior as the native relinker's `--module-dir` option.
-
-### Browser folder output
-
-The online converter can save Linux output as an uncompressed folder in supported browsers. It does not overwrite an existing destination folder. If conversion fails or is cancelled, it aborts the active file and attempts to remove the newly created output folder. If the browser prevents cleanup, the error names the folder that may contain incomplete files.
-
-### Browser game patches
-
-When converting one app, use **Game patch (optional)** to select one UTF-8 TOML file of up to 1 MiB. The browser uses the same patch parser and byte checks as the command line. Use the original executable file name or the module path relative to the app directory as the patch target. A patch that cannot be applied stops the conversion before packaging the output. The patch stays on your device.
-
-### Browser batch conversion
-
-Select or drop multiple app ZIP archives to convert them into one ZIP bundle. The converter inspects each app separately and puts its executable, libraries and `app0/` files in a numbered folder, so archives with the same filename remain separate. Batch output uses ZIP mode; saving to an uncompressed folder remains available for one Linux app at a time. The 256 MiB memory-download limit applies to the whole bundle, so use **Save ZIP to disk** for larger batches. If a batch is cancelled or any app fails, the converter aborts the incomplete bundle; any cleanup failure is reported instead of offering it as a completed result.
-
-For **Save ZIP to disk**, Cancel is available until the browser starts committing the completed ZIP.
-
-### Browser conversion receipt
-
-Each exported app includes `anyps5-conversion.json` next to the executable. The receipt records the release `tag` and full commit `revision`, the `target`, and whether the Intel translation option was enabled (`toIntel`). A batch ZIP has one receipt in each numbered app folder. The receipt contains no paths or input filenames. The converter also shows the release tag and revision when it finishes. If the release manifest has no valid revision, the receipt records `null` for `revision`.
-
-## Verify a release download
-
-Download the file from the [official AnyPS5 releases](https://github.com/boykopovar/AnyPS5/releases). Under **Assets** for that release, copy the `sha256:` digest next to the exact file name. If the file downloaded successfully, calculate its SHA-256 hash before opening it:
-
-- Linux: `sha256sum -- "path/to/downloaded-file"`
-
-- macOS: `shasum -a 256 -- "path/to/downloaded-file"`
-
-Compare the hash with the part after `sha256:`, ignoring letter case. If it differs, discard the file. A matching hash confirms that the file matches the published asset.
-
-If a browser or antivirus blocks the download, leave it blocked. Report the release link, file name, exact warning and the browser or antivirus that showed it. Include the file size in bytes and the hash if the file is available.
+- **Settings of a running game**, from [Runtime layout](#runtime-layout) on. They apply to every game. An app gets them with `open --env NAME=VALUE "My Game.app"`.
+- **The relinker**, up to there and in [Exit codes](#exit-codes), [Import audit](#import-audit) and [Patching imports](#patching-imports-of-native-applications). It is the older route, which writes x86-64 programs. They cannot load this fork's arm64 libraries. To make an app that runs on Apple silicon, use the translator: [native mode](NATIVE.md).
 
 ## Input and conversion
 
@@ -50,7 +21,7 @@ Use a clean ELF executable. Put its bundled ELF modules in `sce_module/`, `sce_m
 - Only files directly inside the module directories are processed.
 - SELF/fSELF containers are skipped with a warning. Unwrap them before relinking if they need to be included.
   - `tools/unwrap_self.py <input.self> <output.elf>` does that for a decrypted container. It places the segments at the offsets of the SELF segment records and restores `p_offset % p_align == p_vaddr % p_align`. It also refuses a container when every load segment looks encrypted or large, high-entropy segments account for most load bytes.
-- Backup copies are skipped with a message, both on the command line and in the online converter. An ELF module counts as a backup when its file name extends the name of another ELF module in the same directory and both have the same SONAME, or, when neither has a SONAME, both export the same module names. Example: a dumper's `libX.prx.esbak` or `libX.prxbak` beside an ELF `libX.prx`. A single backup beside a SELF container is still relinked.
+- Backup copies are skipped with a message, on the command line. An ELF module counts as a backup when its file name extends the name of another ELF module in the same directory and both have the same SONAME, or, when neither has a SONAME, both export the same module names. Example: a dumper's `libX.prx.esbak` or `libX.prxbak` beside an ELF `libX.prx`. A single backup beside a SELF container is still relinked.
 - `prx/` can exist together with either `sce_module/` or `sce_modules/`.
 - Having both `sce_module/` and `sce_modules/` is an error.
 - Having none of the three is an error, unless you give an explicit `--module-dir`.
@@ -110,24 +81,24 @@ Linux output:
 relinker source/input.elf app.elf
 ```
 
-macOS output (x86-64 Mach-O, which runs under Rosetta on Apple silicon):
+macOS output (x86-64 Mach-O; it needs prx libraries built for x86-64, which this fork does not build):
 
 ```sh
 relinker --macos source/input.elf eboot
 ```
 
-Packaged as an application:
+Packaged as an application, with such libraries in `--libs`:
 
 ```sh
 relinker --macos --to-rosetta source/input.elf out/eboot
-python3 tools/package_macos_app.py --relinked out --game source --libs build/core/libs/libs Title.app
+python3 tools/package_macos_app.py --relinked out --game source --libs /path/to/x86-64/libs Title.app
 ```
 
 The bundle holds the title and the prx libraries. It writes its shader cache to `~/Library/Caches/<bundle id>` and its output to `~/Library/Logs/AnyPS5/<title id>.log`.
 
 The executable and the module libraries carry an ad-hoc code signature that is marked linker-signed, so they run without `codesign` and `strip` re-signs them instead of invalidating them. One `install_name_tool -add_rpath` attempt on the output failed with `larger updated load commands do not fit` because the writer reserves no header padding; other edits were not measured on the output, and a binary with the same signature layout accepted both `-add_rpath` and `-delete_rpath` while staying valid. Signing one again with `codesign -s - -f` or your own identity replaces the signature and drops the linker-signed mark.
 
-Add `--to-intel` for Intel hosts, or `--to-rosetta` for Rosetta. A title that runs under Rosetta on Apple silicon is relinked with `--macos --to-rosetta`.
+Add `--to-intel` for Intel hosts, or `--to-rosetta` for Rosetta.
 
 - `--to-intel` rewrites AMD-specific instructions found in the executable and bundled modules. It cannot translate AMD-specific instructions that a title generates at runtime, so such titles need an AMD host. Without it, the first such instruction on a CPU that lacks it ends the run, and the crash report names the instruction on Linux. On Linux the report of an illegal instruction also lists the 16 bytes at `rip`, the instruction as the process holds it, since a relinked executable's file offsets are not its addresses. Every relink, with or without a conversion option, replaces the memory forms of the cache flushes CLFLUSH, CLFLUSHOPT and CLWB with NOPs of the same length: on the host a guest cache flush does nothing the runtime needs, and CLFLUSHOPT and CLWB are absent on many x86 CPUs.
 - The output format defaults to Linux ELF whatever the filename is.
@@ -140,24 +111,6 @@ Its executable is also not placed by address space layout randomization:
 
 - **Linux:** loaded at `0x400000` or at the `--linux-fixed-base` address, unless the deprecated `--lazy-binding` keeps it position independent.
 - **macOS:** the lowest ELF load page is loaded at `0x400000` or at the `--macos-fixed-base` address; the executable is written without `MH_PIE`. Below 4 GiB (`0x100000000`), the address range after the image stays taken: it is reserved (`__APS5LOW`, no access) up to `__LINKEDIT`, which ends at 4 GiB when it fits below it, so dyld, malloc and Rosetta place their memory above it, as they did when the image itself started at `0x140010000`.
-
-### CPU requirements
-
-Titles run natively, so the host CPU needs the extensions of the PS5's Zen 2 CPU that compiled code uses without checking. Among them are AVX2, FMA, F16C, BMI1, BMI2, LZCNT and MOVBE.
-
-On Linux, a converted title logs the host CPU's extensions at start-up. If one is absent, it stops before running any title code and names the CPU and the missing extensions ([list](../dev/debt/libkernel.md)).
-
-### Linux system requirements
-
-The Linux system libraries need glibc 2.38 or later and the C++ library of GCC 13 or later (`GLIBCXX_3.4.31`), as in Ubuntu 24.04, Debian 13, Fedora 39 and their later releases. On an older system, such as Ubuntu 22.04, Debian 12 or Fedora 38, none of them loads, and the title stops before it starts with a line such as:
-
-```text
-./app.elf: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by /path/to/libs/libc.prx)
-```
-
-The v0.1.4 and v0.1.5 `prx-linux` archives need glibc 2.43, as in Ubuntu 26.04 and Fedora 44.
-
-The Linux `relinker-<version>` release file is linked statically and also runs on older systems. A browser download has no execute permission, so run `chmod +x relinker-<version>` once.
 
 ### Output file collisions
 
@@ -351,6 +304,8 @@ Verify mode rejects the conversion options (`--macos`, `--to-intel`, `--rpath`, 
 
 ## Runtime layout
 
+In an app made with the translator, the working directory is `Contents/Resources/game`. It holds `app0/`, a link to the dump or a copy of it, and the folders the game writes, such as its saves. The libraries are in `Contents/MacOS/libs`. The rest of this section, up to mimalloc, describes the relinker's output.
+
 macOS output places the lowest ELF load page at `0x400000` without an option, where Ruffle (PPSA68091), VLC (PPSA85300) and XPSemu (PPSA97358) expect their image when they read their `app0/imports.txt`; `--macos-fixed-base` selects another address. Linux output places virtual address 0 at `0x400000` without an option, inside the 40-bit window that a title's own `sceLibcMspaceCreate` checks; `--linux-fixed-base` selects another address, and with `--lazy-binding` the executable stays position independent.
 
 The `--linux-fixed-base` and `--macos-fixed-base` addresses also apply to executables selected with `--executable`. Bundled PRX modules are not rebased.
@@ -376,21 +331,9 @@ Resources can also be packed into `app0.zar` beside `app0/`, a [ZArchive](https:
 
 For bundled title modules, use the `.guest.prx` files the relinker writes into `app0/` and lists in the layout it prints. `libs/` is for AnyPS5 system libraries, not the original PS5 `.prx` files. A module the title loads while it runs that was not relinked, such as one in a directory not given to `--module-dir`, is not loaded either: the title gets an error and continues, and the runtime prints `[module] dlopen: <path> was not relinked: ...` once for each file. Relink that module's directory with `--module-dir <dir>`.
 
-On Linux and macOS, `APS5_MIMALLOC=1` enables mimalloc. An unset or empty value, `0`, `false`, `off` or `no` disables it. The words are case-insensitive. Other nonempty values enable it. Unset `APS5_MIMALLOC` to disable it.
+`APS5_MIMALLOC=1` enables mimalloc. An unset or empty value, `0`, `false`, `off` or `no` disables it. The words are case-insensitive. Other nonempty values enable it. Unset `APS5_MIMALLOC` to disable it.
 
-On macOS, when mimalloc is enabled, the title starts again at once with `libmimalloc.dylib` from `libs/` loaded and allocates through mimalloc; the self-built `build/core/libs/libs` already contains it, and the launcher copies it into every game it unlocks. A game unlocked before the launcher copied it has no `libs/libmimalloc.dylib`: unlock it again. Without the file the title keeps the system allocator and prints nothing.
-
-On Linux, when mimalloc is enabled, the title starts again at once with `libmimalloc.so` from `libs/` in `LD_PRELOAD` and allocates through mimalloc; the release archives and the self-built `build/core/libs/libs` contain it. Without the file the title keeps the system allocator and prints nothing. A `libs/` path with a space or a colon cannot be listed in `LD_PRELOAD`: the title then prints one line and keeps the system allocator. After the restart `APS5_MIMALLOC` and `LD_PRELOAD` stay set, so the title's own environment and every process it starts carry them. mimalloc keeps more memory than the system allocator: in PPSA21564 about 0.9 GiB less host memory was available with it.
-
-On Linux, when the Vulkan driver imports dma-buf memory (not the NVIDIA proprietary driver), shared direct memory is imported through `/dev/udmabuf`, and the user who runs the game needs read-write access to it. Many distributions create it as `root:kvm` with mode `0660`: add the user to the `kvm` group and log in again (an ACL such as `setfacl -m u:$USER:rw /dev/udmabuf` lasts until the next reboot). Without access, startup prints `[gpu] open /dev/udmabuf: Permission denied`, these ranges are copied instead of imported, and GPU stores to them through FLAT/GLOBAL addresses fail with `BDA access failed`. A range larger than 64 MiB is imported as one sparse buffer over 64 MiB udmabuf buffers when the device binds sparse memory (RADV, ANV). Without sparse binding, or when the device's sparse block size is larger than 64 KiB, ranges above udmabuf's `size_limit_mb` (64 MiB by default) are copied as well.
-
-Linux:
-
-```sh
-./app.elf
-```
-
-The relinker writes `app.elf` and each `Executable file:` it lists with execute permission. A copy that lost its file mode, such as a browser download, needs `chmod +x` on each of them first; without it a title that starts another executable stops with `sceSystemServiceLoadExec: execv failed: Permission denied`.
+When mimalloc is enabled, the title starts again at once with `libmimalloc.dylib` from `libs/` loaded and allocates through mimalloc; `build-arm64/core/libs/libs` contains it. Without the file the title keeps the system allocator and prints nothing.
 
 ### Display resolution and window size
 
@@ -401,10 +344,6 @@ Set `ANYPS5_ASPECT=stretch` to fill the window, or the screen in fullscreen, wit
 `APS5_OUTPUT_RESOLUTION=<width>x<height>`, for example `APS5_OUTPUT_RESOLUTION=1920x1080`, makes the game's video output status report the 1080p class when the width is below 3840 and the height below 2160, and the 2160p class otherwise, instead of the class of the display's current mode. The two numbers must be positive integers separated by `x` or `X`. An empty value is the same as an unset one; any other value stops the game with an error that names the variable.
 
 `ANYPS5_DISPLAY_INDEX=<n>` opens the window centred on display `n`, counted from 0 in the order SDL lists the displays. Unset, the first display is used. A value that is not the index of a connected display, including an empty value, stops the game at start with an error that names the variable.
-
-On Linux, set `ANYPS5_HEADLESS=1` to present without creating a visible Vulkan window. This requires SDL's offscreen video driver and the Vulkan `VK_EXT_headless_surface` extension.
-
-On Linux, the bundled SDL2 requests server-side window decorations when the Wayland compositor advertises xdg-decoration. Compositors without xdg-decoration, including GNOME, use libdecor when it is available. If libdecor fails to configure the window within three seconds, AnyPS5 retries with xdg-shell. The retry can open without decorations, and startup reports an error if the compositor fails to configure that window too. Set `SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR=0` to disable libdecor, `SDL_VIDEO_WAYLAND_PREFER_LIBDECOR=1` to try it first, or `SDL_VIDEODRIVER=x11` to select X11 or XWayland.
 
 ### VR compatibility
 
@@ -571,9 +510,9 @@ By default a game's save data is never refused for lack of disk space, and the f
 
 Set `APS5_GAME_MODE=on` to ask the host for its game or performance mode for as long as the title runs. It is `off` by default, which leaves the host untouched: nothing is loaded and nothing is requested.
 
-On Linux the request goes to [Feral GameMode](https://github.com/FeralInteractive/gamemode): AnyPS5 loads `libgamemode.so.0` (then `libgamemode.so`) with `dlopen` when it starts, asks `gamemoded` to start game mode, and ends the request when the title exits. What `gamemoded` then changes (CPU governor, process priority, GPU settings) comes from its own configuration, `gamemode.ini`, not from AnyPS5. On macOS it holds a user-initiated, latency-critical `NSProcessInfo` activity, which keeps App Nap and timer coalescing away from the process.
+AnyPS5 holds a user-initiated, latency-critical `NSProcessInfo` activity, which keeps App Nap and timer coalescing away from the process.
 
-`APS5_GAME_MODE=auto` makes the same request but says nothing when the host cannot take it (no GameMode library, no Foundation). With `on`, a missing library is logged once as `[host-performance]`. In both modes a request the daemon refuses, for example because `gamemoded` is not running, is logged once, and the title keeps running either way. Any other value stops the title at start with an error that names `APS5_GAME_MODE`.
+`APS5_GAME_MODE=auto` makes the same request but says nothing when the host cannot take it. With `on`, a failure is logged once as `[host-performance]`. The title keeps running either way. Any other value stops the title at start with an error that names `APS5_GAME_MODE`.
 
 ### Add-on content and game updates
 
@@ -605,7 +544,7 @@ A game that asks for a web page with `sceSystemServiceLaunchWebBrowser` gets a f
 
 Browser requests are limited for all addresses and all game threads together: a request that arrives while a box or a launch is still active is refused at once, at most three boxes or launches happen in any 60 seconds, and after you press Cancel no further box or launch happens for 10 minutes. Refused requests fail like the default.
 
-Only `http://` and `https://` addresses of at most 2048 bytes open. The host refuses addresses with a user name or password, a space, a control character, a character outside ASCII (use punycode and percent escapes), a malformed or control-character percent escape, an empty host or a port outside 1 to 65535, and `psno:` addresses. The browser is started without a shell: `xdg-open` on Linux and `open` on macOS.
+Only `http://` and `https://` addresses of at most 2048 bytes open. The host refuses addresses with a user name or password, a space, a control character, a character outside ASCII (use punycode and percent escapes), a malformed or control-character percent escape, an empty host or a port outside 1 to 65535, and `psno:` addresses. The browser is started without a shell: with `open`.
 
 ### Console date and time format
 
@@ -659,7 +598,7 @@ Set `ANYPS5_AUDIO_IN_MUTE_ON_FOCUS_LOSS=1` to return silent microphone samples t
 
 The game runs on the first Vulkan 1.1 device with graphics and compute queues and swapchain presentation, preferring a discrete GPU over an integrated one. Set `ANYPS5_GPU` to a part of a device name, compared without regard to case, to run on another device; the names are printed at start-up in the `Physical device candidate` lines. When no usable device contains the text, the start fails and the error lists the device names.
 
-The window presents with vertical sync (`fifo`). Set `ANYPS5_PRESENT_MODE` to `fifo_latest_ready`, `mailbox` or `immediate` to keep the game from waiting for the display: `fifo_latest_ready` and `mailbox` still show whole frames at the display's refresh and drop the ones in between, `immediate` presents at once and can tear. The start fails on any other value and when the surface does not offer the mode (`fifo_latest_ready` needs `VK_KHR_present_mode_fifo_latest_ready` or its EXT form). A Wayland compositor can stop delivering frames to a window it does not show, for example one on another workspace: on Hyprland with the NVIDIA driver a `fifo` swapchain then presents about once per second, while `fifo_latest_ready` and `immediate` keep the game at its normal rate.
+The window presents with vertical sync (`fifo`). Set `ANYPS5_PRESENT_MODE` to `fifo_latest_ready`, `mailbox` or `immediate` to keep the game from waiting for the display: `fifo_latest_ready` and `mailbox` still show whole frames at the display's refresh and drop the ones in between, `immediate` presents at once and can tear. The start fails on any other value and when the surface does not offer the mode (`fifo_latest_ready` needs `VK_KHR_present_mode_fifo_latest_ready` or its EXT form).
 
 Set `ANYPS5_FPS_LIMIT` to a number of frames per second, from 0.5 to 1000000 with at most three decimals (`30`, `59.94`), to present at most that many. Each flip of the window waits for its turn before it is presented and the title's flip completes then, so the title is paced as by a display of that rate; the title is not told, and its vblank events and refresh rate stay those of the output. `0`, an empty value and an unset variable mean no limit, the behaviour without the variable. Any other value stops the game at its first flip with an error that names the variable.
 
@@ -677,11 +616,11 @@ When the chosen GPU lacks an extension or a feature the game requires (`VK_KHR_8
 
 ### HDR output
 
-HDR output is not available. On Linux and other hosts the output is always SDR, because the surface's formats do not show whether the display is in HDR. A title's BT.2100 PQ display buffers are converted to SDR.
+HDR output is not available: the output is always SDR. A title's BT.2100 PQ display buffers are converted to SDR.
 
 ### Shader cache
 
-Recompiled shaders and the Vulkan pipeline cache are kept in a `shader_cache/` directory beside the output executable, so later runs skip recompilation. Set `ANYPS5_SHADER_CACHE_DIR` to use another directory, or set `ANYPS5_NO_SHADER_CACHE` to any non-empty value other than `0` to disable both caches. Shaders are stored in a subdirectory named after the recompiler's source version; subdirectories of other versions unused for 14 days are removed the first time a run looks up a shader. The pipeline cache is one `vk-pipelines-*.bin` file per GPU and driver version in the same subdirectory, so it goes with the shaders it was built from. The same subdirectory also keeps each shader specialized for the resources and GPU it was first used with, so a later run does not specialize it again while it records the draw or dispatch; `APS5_NO_SPECIALIZED_CACHE=1` specializes every shader again instead. The `[shader-disk-cache]` line counts these entries as `specialized modules`. Entries of the current version are never removed and the directory has no size limit, so a title that compiles many shaders can add several GB within minutes. Deleting the directory is safe: it is rebuilt on the next run.
+Recompiled shaders and the Vulkan pipeline cache are kept in a `shader_cache/` directory, so later runs skip recompilation. An app keeps it in `~/Library/Caches/org.anyps5.<title id>/`; a program started without an app keeps it beside the executable. Set `ANYPS5_SHADER_CACHE_DIR` to use another directory, or set `ANYPS5_NO_SHADER_CACHE` to any non-empty value other than `0` to disable both caches. Shaders are stored in a subdirectory named after the recompiler's source version; subdirectories of other versions unused for 14 days are removed the first time a run looks up a shader. The pipeline cache is one `vk-pipelines-*.bin` file per GPU and driver version in the same subdirectory, so it goes with the shaders it was built from. The same subdirectory also keeps each shader specialized for the resources and GPU it was first used with, so a later run does not specialize it again while it records the draw or dispatch; `APS5_NO_SPECIALIZED_CACHE=1` specializes every shader again instead. The `[shader-disk-cache]` line counts these entries as `specialized modules`. Entries of the current version are never removed and the directory has no size limit, so a title that compiles many shaders can add several GB within minutes. Deleting the directory is safe: it is rebuilt on the next run.
 
 A first run can stop at one very large compute shader while the GPU driver compiles its pipeline: no new frames are shown and the driver's compiler keeps several CPU threads busy, which can last from minutes to hours for shaders of several million SPIR-V words. With `APS5_PROFILE_DRAW=1` the log names such a compile before it starts (`[dispatch] creating a pipeline for N SPIR-V words`, printed above 100000 words) and its time when it ends (`[dispatch] created a pipeline for N SPIR-V words in N ms`), with whether it was built ahead or at first use and how many functions, loops, switches, selections and calls the module has. The variants of such a pipeline for a workgroup offset or for store pages are logged the same way as `pipeline variant` lines. The title's committed memory can keep growing during the compile, so the system commit limit needs room for it. Later runs can reuse the driver's pipeline cache, and the pipeline journal rebuilds recorded pipelines on background threads, which can avoid the wait when they are first reached; neither guarantees the driver skips the compile, and a driver update or another GPU starts a separate cache.
 
@@ -771,7 +710,7 @@ Every run of a converted game writes `anyps5-report.json` when it ends through `
 
 The report is on by default. `--aps5-report=off` on the launch command line or `APS5_REPORT=0` in the environment turns it off, and `--aps5-report=on` or `APS5_REPORT=1` turns it on for a process that is not a converted game; the flag wins over the variable. The game sees the flag in its own arguments. With the report off nothing is collected and nothing is written.
 
-The report is written next to the game's executable. When that folder cannot be written it goes to `reports/<run id>/anyps5-report.json` in the data folder (`$XDG_DATA_HOME/AnyPS5` or `~/.local/share/AnyPS5` on Linux, `~/Library/Application Support/AnyPS5` on macOS). The `[run-report] wrote` line on standard error gives the full path of the file. A run that stops on an exception nothing catches (`std::terminate`), such as a call to a function that is not implemented, writes the report with exit `abort` before the terminate handler runs, or after it when the game installed its own handler. A run that is killed or crashes writes no report.
+The report is written next to the game's executable. When that folder cannot be written it goes to `reports/<run id>/anyps5-report.json` in `~/Library/Application Support/AnyPS5`. The `[run-report] wrote` line on standard error gives the full path of the file. A run that stops on an exception nothing catches (`std::terminate`), such as a call to a function that is not implemented, writes the report with exit `abort` before the terminate handler runs, or after it when the game installed its own handler. A run that is killed or crashes writes no report.
 
 Which milestones a run records depends on the system:
 
@@ -782,7 +721,7 @@ Which milestones a run records depends on the system:
 
 A missing milestone can mean the run ended earlier or that the system or conversion lacks support for it. Linux conversions can reach `first-draw` or `presents` with no `loaded` or `started`. Use `stage` and `framesPresented` to see how far the run was observed to get.
 
-To share a run, attach `anyps5-report.json` to the title's discussion. The runtime filters user names, home folders, host names, addresses and account numbers out of the report and never writes save data. That is a filter, not a guarantee, so read the file before you share it.
+To share a run, attach `anyps5-report.json`. The runtime filters user names, home folders, host names, addresses and account numbers out of the report and never writes save data. That is a filter, not a guarantee, so read the file before you share it.
 
 ### Performance overlay
 
@@ -800,8 +739,8 @@ F10 cycles a performance overlay over the presented image through three states: 
 | `DRAWS` | Draw packets per frame over the last second, or of the last frame below 1 fps, then dispatch packets per frame (`DISPATCH`), as the packet workers execute them; packets that predication skips are not counted. Shown once the title has submitted either. |
 | `SHADERS` | Pipelines created in the last second, or during the last frame below 1 fps, then since the start (`TOTAL`): a graphics pipeline for each draw state the pipeline cache had not seen and a compute pipeline for each new dispatch shader. A rise while the game stutters points at pipeline compilation. Shown once a pipeline was created. |
 | `VRAM` | Usage and budget of the GPU's largest device-local memory heap from `VK_EXT_memory_budget`, read once a second. Not shown when the driver lacks the extension. |
-| `CPU` | CPU package temperature in degrees Celsius, read once a second from the Linux sysfs thermal and hwmon sensors (`/sys/class`). Not shown when no sensor reports one. |
-| `RAM` | The process's private memory, read once a second: `RssAnon` plus `VmSwap` of `/proc/self/status` on Linux. The title's direct memory is shared memory and is not included. |
+| `CPU` | CPU package temperature in degrees Celsius, read once a second. Not shown on a Mac: only Linux's sensor files are read. |
+| `RAM` | The process's private memory, read once a second: the memory footprint that Activity Monitor shows. |
 | `RES` | The display buffer's size, then the window's swapchain size, for example `RES: 1920X1080 / 2560X1440`. Not shown for frames without a display buffer. |
 
 Times are shown with one decimal below 100 and as whole numbers above; anything above 9999 shows as 9999, so `FRAME` and `MIN/AVG/MAX` read 9999 for frames of 10 s or more. `FPS` has the same format, with two decimals below 1. Counts are whole numbers, in thousands (`12K`) from 10000 and in millions (`3M`) from a million. Memory is in GB of 2^30 bytes. While the overlay is hidden the presentation records nothing for it and the presented image is unchanged; while it is shown, one small render pass draws it over each presented frame. Each draw and dispatch packet and each pipeline creation is counted also while the overlay is hidden, with one increment of a counter that belongs to the packet worker or, for pipelines, a shared one; the memory and the counters are read only while the overlay is shown.
@@ -819,7 +758,7 @@ Page 2 is wider, 46 characters, and has no graph. It reads its sources once a se
 | `HIT %` | `DRAW CACHE`: the share of the draw cache's lookups in the last second that found an entry whose stages all matched. `PIPELINES`: the share of the pipeline cache's lookups that found the pipeline. Each is left out for a second without lookups. |
 | `FLIPS/S`, `PRESENTS/S` | The title's flips per second against the frames presented per second. |
 | `DROPPED/S`, `REPEATED/S` | Per second: flips not presented because no swapchain image was free (the `dropped` count of the `[present]` line of `APS5_PROFILE_DRAW=1`), and presents of the same display buffer as the present before. |
-| `COMMIT` | The system's commit charge against its commit limit, in GB: `Committed_AS` and `CommitLimit` of `/proc/meminfo` on Linux, where the limit is enforced only with `vm.overcommit_memory=2`. Then `FAULTS/S`, the process's page faults per second, soft ones included: minor plus major faults of `getrusage` on Linux and macOS. macOS reports no commit charge, so the line shows only `FAULTS/S` there. |
+| `COMMIT` | `FAULTS/S`, the process's page faults per second, soft ones included: minor plus major faults of `getrusage`. macOS reports no commit charge, so the line shows nothing else. |
 | `HOST IMPORTS` | Host memory imports in use, then their size against the import budget, in GB. Not shown on a device that can't import host memory. |
 | `CPU COPIES` | Guest memory copied per second by address-based resource builds, for the ranges that no host import or mirror serves, in MB of 2^20 bytes. `CAP`: the largest of those builds in the last second against the copy cap, `APS5_ADDRESS_COPY_MAX_MIB` (64 MiB unless set), past which a build stops the game. |
 | `UNIMPLEMENTED` | Calls per second to functions AnyPS5 doesn't implement, then their total since the start. Such a call throws an error, so a count above 0 means the title caught it and went on. |
@@ -840,11 +779,11 @@ ANYPS5_LOG_FILE=run.log ./app.elf
 - The file is opened when the executable loads, and created if it does not exist. A relative path is resolved against the working directory.
 - The file is appended to, never truncated, so a title that starts another converted executable keeps writing to the same file and a second run continues below the first. Each start writes one line `[log] ANYPS5_LOG_FILE: appending to this file, process <id>` to the file only. Delete the file first to begin a fresh log. There is no `{pid}` or date expansion in the path.
 - An empty value is the same as an unset variable. A path that cannot be opened (a missing directory, a directory, no permission) stops the executable before it runs, with status 1 and a message that names `ANYPS5_LOG_FILE`, the path and the operating system error.
-- A line produced by one `write` call is written to the file whole: a line of standard output never lands inside a line of standard error. Two threads writing lines longer than the pipe's atomic size (512 bytes on macOS, 4096 on Linux) to the same stream can still interleave, as they do on a terminal. The two streams are copied by two threads, so lines of one stream can come out a few lines before or after lines of the other that were written at nearly the same time. A last line without a newline gets one in the file when the process ends.
+- A line produced by one `write` call is written to the file whole: a line of standard output never lands inside a line of standard error. Two threads writing lines longer than the pipe's atomic size (512 bytes) to the same stream can still interleave, as they do on a terminal. The two streams are copied by two threads, so lines of one stream can come out a few lines before or after lines of the other that were written at nearly the same time. A last line without a newline gets one in the file when the process ends.
 - A crash or abort report, and the lines written before it, are written to the file before the process ends. A process ended from outside, by `SIGKILL` for example, loses what it had written in the last milliseconds.
 - The file has no size limit and grows for as long as the title logs.
 - If the file can no longer be written, for example because the disk is full, the executable prints one line saying so and goes on with the terminal output only.
-- While the variable is set the executable runs two extra threads and holds the standard streams in two pipes. A child process the title starts keeps its output in the same pipes, so output it writes after the title exits is lost, and on Linux and macOS the `SIGPIPE` of that write ends it unless it ignores the signal. When the title replaces itself with another executable through `sceSystemServiceLoadExec`, the real streams are handed over first.
+- While the variable is set the executable runs two extra threads and holds the standard streams in two pipes. A child process the title starts keeps its output in the same pipes, so output it writes after the title exits is lost, and the `SIGPIPE` of that write ends it unless it ignores the signal. When the title replaces itself with another executable through `sceSystemServiceLoadExec`, the real streams are handed over first.
 - With no console, only the file receives the log.
 
 ### Bug report bundle

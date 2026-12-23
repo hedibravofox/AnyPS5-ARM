@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include "tests/HostMainThread.hpp"
 
 static constexpr int SYSTEM_USER = 255;
 static constexpr int MAIN_BUS = 0;
@@ -16,7 +17,7 @@ static constexpr int INVALID_HANDLE = static_cast<int>(0x8029000B);
 
 static void Require(bool value) { if (!value) std::abort(); }
 
-int main() {
+int runTests(int, char**) {
     VideoOutTestEnvironment environment;
     std::array<std::uint8_t, 64> mode{};
     mode.fill(0xAA);
@@ -53,4 +54,8 @@ int main() {
     Require(sceVideoOutClose(handle) == 0);
     Require(sceVideoOutGetDeviceCapabilityInfo_(handle, info.data(), 8) == INVALID_HANDLE);
     return 0;
+}
+
+int main(int argc, char** argv) {
+    return RunWithHostMainThread<runTests>(argc, argv);
 }

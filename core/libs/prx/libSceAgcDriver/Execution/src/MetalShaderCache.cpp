@@ -24,7 +24,7 @@ constexpr std::uint32_t FileMagic = 0x4c534d41u;
 constexpr std::uint32_t FileFormat = 1;
 constexpr int PackLevel = 3;
 
-static_assert(sizeof(ShaderRequest) == 232, "ShaderRequest changed: add the new field to TranslationKeyOf");
+static_assert(sizeof(ShaderRequest) == 256, "ShaderRequest changed: add the new field to TranslationKeyOf");
 static_assert(sizeof(ShaderBinding) == 24, "ShaderBinding changed: add the new field to TranslationKeyOf");
 static_assert(sizeof(InterfaceVariable) == 16, "InterfaceVariable changed: add the new field to TranslationKeyOf");
 static_assert(sizeof(TessellationModes) == 20, "TessellationModes changed: add the new field to TranslationKeyOf");
@@ -156,6 +156,15 @@ TranslationKey TranslationKeyOf(const ShaderRequest& request) {
     digest.Value(request.modes.order);
     digest.Value(request.modes.pointMode);
     digest.Value(request.modes.outputVertices);
+    digest.Value(request.pulledAttributes.size());
+    for (const auto& attribute : request.pulledAttributes) {
+        digest.Value(attribute.location);
+        digest.Value(attribute.buffer);
+        digest.Value(attribute.offset);
+        digest.Value(attribute.stride);
+        digest.Value(attribute.perInstance);
+        digest.Value(attribute.format);
+    }
     return digest.Finish();
 }
 

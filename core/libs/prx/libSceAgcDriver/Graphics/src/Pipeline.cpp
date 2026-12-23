@@ -400,11 +400,12 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
         if (input.flat) flat |= 1u << input.sourceLocation;
     }
     const std::uint32_t flatVertex = lastVertex && flat != 0u ? 2u : 0u;
-    using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t>;
+    const bool pulls = !vertex.vertexAttributes.empty();
+    using Key = std::tuple<std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t, bool>;
     static std::mutex mutex;
     static auto& built = *new std::map<Key, ShaderRecompiler::SharedSpirv>;
     const auto hash = vertex.msl.ContentHash();
-    const Key key{hash.low, hash.high, flat, flatVertex};
+    const Key key{hash.low, hash.high, flat, flatVertex, pulls};
     ShaderRecompiler::RecompileResult result = vertex;
     {
         std::lock_guard lock(mutex);
@@ -414,6 +415,7 @@ ShaderRecompiler::RecompileResult RectListVertex(const ShaderRecompiler::Recompi
             Require(program.expandsRectLists, "a vertex program that cannot expand rect lists was chosen to expand one");
             program.source.insert(0, "#define APS5_MSL_RECT_LIST 1\n#define APS5_MSL_RECT_FLAT " + std::to_string(flat) + "u\n#define APS5_MSL_RECT_FLAT_VERTEX " + std::to_string(flatVertex) + "u\n");
             program.storesMemory = true;
+            program.pullsVertexAttributes = pulls;
             found = built.emplace(key, ShaderRecompiler::SharedSpirv(ShaderRecompiler::PackMslModuleWords(program))).first;
         }
         result.msl = found->second;

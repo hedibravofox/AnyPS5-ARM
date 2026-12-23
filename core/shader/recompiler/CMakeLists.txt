@@ -282,6 +282,7 @@ function(add_shader_recompiler target runtimeTarget)
             MslModuleAppends
             MslModuleExpandsRectLists
             MslModuleRectListRefusal
+            MslModulePullsVertexAttributes
             MslModuleReadsBarycentrics
             MslModuleStoresMemory
             MslSpecializationDefine

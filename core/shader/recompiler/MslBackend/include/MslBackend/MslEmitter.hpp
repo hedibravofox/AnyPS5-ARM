@@ -41,7 +41,6 @@ struct MslAppendOutput {
 enum class MslRectListRefusal : std::uint32_t {
     Unrecorded,
     NotVertex,
-    VertexAttributes,
     Layer,
     ViewportIndex,
     Resources,
@@ -56,6 +55,7 @@ struct MslProgram {
     bool expandsRectLists = false;
     MslRectListRefusal rectListRefusal = MslRectListRefusal::Unrecorded;
     bool readsBarycentrics = false;
+    bool pullsVertexAttributes = false;
     ShaderModuleFacts facts;
 };
 
@@ -65,6 +65,7 @@ inline constexpr std::size_t MslModuleHeaderWords = 9;
 inline constexpr std::uint32_t MslModuleStoresMemoryFlag = 1u;
 inline constexpr std::uint32_t MslModuleExpandsRectListsFlag = 2u;
 inline constexpr std::uint32_t MslModuleReadsBarycentricsFlag = 4u;
+inline constexpr std::uint32_t MslModulePullsVertexAttributesFlag = 8u;
 inline constexpr std::uint32_t MslModuleRectListRefusalShift = 8u;
 
 MslProgram EmitMsl(const IrProgram& program, const ShaderStageInputInfo& inputInfo, const CompiledBindingLayout& bindings, const SpirvTargetOptions& target);
@@ -76,6 +77,7 @@ bool MslModuleStoresMemory(std::span<const std::uint32_t> words);
 bool MslModuleExpandsRectLists(std::span<const std::uint32_t> words);
 std::string_view MslModuleRectListRefusal(std::span<const std::uint32_t> words);
 bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words);
+bool MslModulePullsVertexAttributes(std::span<const std::uint32_t> words);
 std::uint32_t MslBufferFormatBytes(std::uint32_t format);
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants);
 std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value);

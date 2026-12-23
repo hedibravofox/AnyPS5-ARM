@@ -141,7 +141,6 @@ void AppendOutputsTravelWithTheModule() {
     Expect(ShaderRecompiler::MslModuleRectListRefusal(readingWords) == "its vertex function cannot expand rect lists", "a module without a recorded reason does not say that it cannot expand rect lists");
     for (const auto& [refusal, reason] : std::initializer_list<std::pair<ShaderRecompiler::MslRectListRefusal, std::string_view>>{
              {ShaderRecompiler::MslRectListRefusal::NotVertex, "its program is not a vertex function"},
-             {ShaderRecompiler::MslRectListRefusal::VertexAttributes, "its vertex function fetches vertex attributes"},
              {ShaderRecompiler::MslRectListRefusal::Layer, "its vertex function writes the layer"},
              {ShaderRecompiler::MslRectListRefusal::ViewportIndex, "its vertex function writes the viewport index"},
              {ShaderRecompiler::MslRectListRefusal::Resources, "its vertex function writes memory or images"}}) {
@@ -151,6 +150,10 @@ void AppendOutputsTravelWithTheModule() {
         Expect(ShaderRecompiler::MslModuleRectListRefusal(refusedWords) == reason && ShaderRecompiler::MslModuleRectListRefusal(ShaderRecompiler::SpecializeMslModule(refusedWords, constants)) == reason, "a module does not give its reason for not expanding rect lists: " + std::string(reason));
         Expect(ShaderRecompiler::UnpackMslModuleWords(refusedWords).rectListRefusal == refusal && !ShaderRecompiler::MslModuleStoresMemory(refusedWords) && !ShaderRecompiler::MslModuleExpandsRectLists(refusedWords), "a module's reason for not expanding rect lists changes its other flags or does not unpack: " + std::string(reason));
     }
+    auto pulling = expanding;
+    pulling.pullsVertexAttributes = true;
+    const auto pullingWords = ShaderRecompiler::PackMslModuleWords(pulling);
+    Expect(ShaderRecompiler::MslModulePullsVertexAttributes(pullingWords) && !ShaderRecompiler::MslModulePullsVertexAttributes(expandingWords) && ShaderRecompiler::MslModulePullsVertexAttributes(ShaderRecompiler::SpecializeMslModule(pullingWords, constants)) && ShaderRecompiler::UnpackMslModuleWords(pullingWords).pullsVertexAttributes, "a module does not say whether it fetches its own vertex attributes, or specialization changes it");
     auto truncated = words;
     truncated.pop_back();
     Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(truncated); }), "a module with a truncated append output is read");
@@ -200,6 +203,12 @@ void RequestsReachTheSource() {
     bound.sizeSlots = {5};
     const auto boundSource = MslModuleTranslation(bound).source;
     Expect(boundSource.find("#define APS5_SLOT_0_62 3u\n") != std::string::npos && boundSource.find("#define APS5_SIZE_SLOT_0 5u\n") != std::string::npos, "a binding's slot or a set's size slot is not defined");
+    auto pulled = request;
+    pulled.pulledAttributes = {{3, 12, 4, 20, true, VK_FORMAT_R16G16_UINT}};
+    const auto pulledSource = MslModuleTranslation(pulled).source;
+    for (const auto* define : {"_FETCH aps5_fetch<ushort, uint, 2u>\n", "_BUFFER 12\n", "_OFFSET 0x4u\n", "_STRIDE 0x14u\n", "_PER_INSTANCE 0x1u\n"}) Expect(pulledSource.find(std::string("#define APS5_MSL_ATTRIBUTE_3") + define) != std::string::npos, std::string("a pulled attribute does not define ") + define);
+    pulled.pulledAttributes[0].format = VK_FORMAT_D32_SFLOAT;
+    Expect(Refused([&] { MslModuleTranslation(pulled); }), "a pulled attribute of a format without a fetch is accepted");
     auto main = request;
     main.entryPoint = "main";
     auto mainShader = Shader();

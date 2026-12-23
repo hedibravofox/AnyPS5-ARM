@@ -1469,7 +1469,7 @@ public:
             if (writesPointSize && inputInfo.vertex->pointList) result.source += "    aps5_out.point_size = " + FloatConstant(InitialPointSize()) + ";\n";
         } else if (pixelStage) {
             result.source += PixelInterface();
-            if (inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked()) result.source += "[[early_fragment_tests]] ";
+            if (DeclaresEarlyTests()) result.source += "[[early_fragment_tests]] ";
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
@@ -5410,7 +5410,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             for (const auto& [location, attribute] : vertexAttributes) facts.inputs.push_back(location);
         }
         if (pixelStage) {
-            facts.earlyFragmentTests = inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked();
+            facts.earlyFragmentTests = DeclaresEarlyTests();
             facts.readsFrontFacing = usesFrontFacing;
             facts.readsProvokingVertex = usesLayerInput || std::ranges::any_of(pixelInputs, [](const auto& input) { return input.second == "flat"; });
             for (const auto& [slot, qualifier] : pixelInputs) facts.inputs.push_back(slot);
@@ -7110,6 +7110,8 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return text;
     }
 
+    bool DeclaresEarlyTests() const { return inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked(); }
+
     void PreparePixel() {
         if (inputInfo.pixel == nullptr) throw std::runtime_error("MSL emitter: pixel input info is missing");
         const auto& pixel = *inputInfo.pixel;
@@ -7161,12 +7163,12 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
         for (const auto& output : program.Info().outputs) {
             if (output.kind == StageOutputKind::Depth) {
-                writesDepth = true;
+                writesDepth = !DeclaresEarlyTests();
                 continue;
             }
             if (output.kind == StageOutputKind::StencilRef) {
                 if (std::find(target.supportedCapabilities.begin(), target.supportedCapabilities.end(), static_cast<std::uint32_t>(spv::CapabilityStencilExportEXT)) == target.supportedCapabilities.end()) throw MslNotYet("stencil reference replay");
-                writesStencil = true;
+                writesStencil = !DeclaresEarlyTests();
                 continue;
             }
             if (output.kind == StageOutputKind::SampleMask) {

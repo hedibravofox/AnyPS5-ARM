@@ -1750,7 +1750,7 @@ int main(int argc, char** argv) {
             try {
                 AgcDriver::DriverDetail::DriverTestAccess::OpenDevice();
             } catch (const std::exception& error) {
-                if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+                if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
                 throw Inconclusive(std::string("no usable Vulkan device: ") + error.what());
             }
             test->second(argv[1]);

@@ -34,7 +34,7 @@ int main() {
         } catch (const std::exception& error) {
             const std::string_view message(error.what());
             const bool absent = (message.starts_with("Vulkan loader: ") && message != "Vulkan loader: vkGetInstanceProcAddr missing") || message == "Vulkan: no Vulkan 1.1 graphics and compute queue" || message == "vkCreateInstance: Vulkan result -9";
-            if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr || !absent) throw;
+            if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr || !absent) throw;
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return 77;
         }

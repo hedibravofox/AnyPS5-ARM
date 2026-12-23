@@ -3,6 +3,7 @@
 #include "CacheKey.hpp"
 #include "ShaderCachePack.hpp"
 #include "VertexInputSpecialization.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "SpirvBackend/SpirvSpecialization.hpp"
 #include "Optimization/ResourceMaterializer.hpp"
 #include "Optimization/ResourceProgram.hpp"
@@ -1247,6 +1248,49 @@ void verifyAcrossProcesses(const std::filesystem::path& self) {
     require(after.misses == before.misses + 1 && after.writes == before.writes + 1, "the first compile was not looked up and stored");
     require(!compiled.spirv.empty(), "the compile produced no SPIR-V");
     require(RunSelf(self, "--load") == 0, "the loading process failed");
+}
+
+struct ImageAtomicRequest {
+    static constexpr std::uint32_t Format8UInt = 5u;
+    static constexpr std::uint32_t Format32UInt = 20u;
+
+    ComputeRequest base;
+    std::vector<std::uint32_t> code{0x7e100280u, 0x7e120280u, 0x7e140281u, 0xf0442108u, 0x00000a08u, 0xbf810000u};
+    std::array<std::uint32_t, 8> texture;
+    std::array<std::uint32_t, 9> capabilities{1u, 11u, 55u, 56u, 61u, 63u, 64u, 5347u, 4448u};
+
+    ImageAtomicRequest(bool useCache, std::uint32_t format) : base(useCache), texture{0x00100000u, (format << 20u) | (3u << 30u), 3u | (15u << 14u), 0x90000facu, 0u, 0u, 0u, 0u} {
+        base.request.shader = {ShaderStage::Compute, 0x30000u, code, 0, {}};
+        base.request.context.userData = texture;
+        base.request.target.supportedCapabilities = capabilities;
+        base.request.target.mslModules = true;
+    }
+};
+
+void requireNarrowRefusal(bool useCache) {
+    const std::string reason = "8- or 16-bit image atomic";
+    ImageAtomicRequest wide(useCache, ImageAtomicRequest::Format32UInt);
+    const auto written = Recompile(wide.base.request);
+    require(!written.msl.empty() && written.mslRefusal.empty(), "a 32-bit image atomic has no MSL module: " + written.mslRefusal);
+    ImageAtomicRequest narrow(useCache, ImageAtomicRequest::Format8UInt);
+    const auto refused = Recompile(narrow.base.request);
+    require(!refused.spirv.empty() && refused.msl.empty() && refused.mslRefusal == reason, "an 8-bit image atomic does not keep SPIR-V with its reason: " + refused.mslRefusal);
+    ShaderRecompiler::NoteShaderRoute(ShaderRecompiler::IrShaderStage::Compute, refused.spirv.ContentHash().low, refused.mslRefusal);
+    const auto summary = ShaderRecompiler::ShaderRouteSummary();
+    require(summary.find("on SPIR-V 1: compute " + reason + " 1") != std::string::npos, "the shader route summary does not count the refused pipeline: " + summary);
+}
+
+int runNarrowRefusalProcess() {
+    requireNarrowRefusal(true);
+    const auto totals = ShaderDiskCache::Totals();
+    require(totals.hits != 0 && totals.misses == 0 && totals.loadFailures == 0, "the image atomic was not loaded from the disk cache (hits " + std::to_string(totals.hits) + ", misses " + std::to_string(totals.misses) + ")");
+    return 0;
+}
+
+void verifyNarrowRefusal(const std::filesystem::path& self) {
+    requireNarrowRefusal(true);
+    ShaderDiskCache::Flush();
+    require(RunSelf(self, "--load-narrow-refusal") == 0, "the refused image atomic changed when it was loaded from the disk cache");
 }
 
 void verifyKeepSpecializedSwitchNeutral(const std::filesystem::path& self) {
@@ -2939,6 +2983,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--large-file") return runLargeFileWrite();
         if (argc == 2 && std::string_view(argv[1]) == "--load") return runLoadingProcess();
         if (argc == 2 && std::string_view(argv[1]) == "--load-prebuilt") return runPrebuiltLoadingProcess();
+        if (argc == 2 && std::string_view(argv[1]) == "--load-narrow-refusal") return runNarrowRefusalProcess();
         if (argc == 2 && std::string_view(argv[1]) == "--no-failure-memo") return runWithoutFailureMemo();
         if (argc == 2 && std::string_view(argv[1]) == "--specialized-switch") return runSwitchedSpecialized();
         if (argc == 2 && std::string_view(argv[1]).starts_with("--load-plan")) return runPlanLoadingProcess(argv[1]);
@@ -2968,6 +3013,7 @@ int main(int argc, char** argv) {
         verifyPersist();
         verifyReleaseMapped();
         verifyAcrossProcesses(ArgumentPath(argv, 0));
+        verifyNarrowRefusal(ArgumentPath(argv, 0));
         verifyKeepSpecializedSwitchNeutral(ArgumentPath(argv, 0));
         verifyPrebuiltAcrossProcesses(ArgumentPath(argv, 0), directory);
         verifyPlanAcrossProcesses(ArgumentPath(argv, 0));

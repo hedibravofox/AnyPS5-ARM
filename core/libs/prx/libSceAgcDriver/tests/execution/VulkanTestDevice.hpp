@@ -19,6 +19,10 @@ inline bool TargetHasCapability(const ShaderRecompiler::SpirvTarget& target, spv
     return std::find(capabilities.begin(), capabilities.end(), static_cast<std::uint32_t>(capability)) != capabilities.end();
 }
 
+inline bool TargetRunsFloat64(const ShaderRecompiler::SpirvTarget& target) {
+    return target.mslModules || TargetHasCapability(target, spv::CapabilityFloat64);
+}
+
 inline std::unique_ptr<AgcDriver::VulkanDevice> OpenVulkanTestDevice() {
     try {
         return std::make_unique<AgcDriver::VulkanDevice>();

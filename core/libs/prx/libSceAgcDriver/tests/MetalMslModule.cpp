@@ -102,6 +102,11 @@ void AppendOutputsTravelWithTheModule() {
     const std::array<ShaderRecompiler::PipelineSpecializationConstant, 1> constants{{{0u, 1u}}};
     Expect(ShaderRecompiler::MslModuleAppends(ShaderRecompiler::SpecializeMslModule(words, constants)) == program.appends, "specialization drops the append outputs");
     Expect(ShaderRecompiler::MslModuleAppends(ShaderRecompiler::PackMslModuleWords({Source, "fill", {Group, 1, 1}, {}})).empty(), "a module without append outputs reports some");
+    auto reading = program;
+    reading.storesMemory = false;
+    const auto readingWords = ShaderRecompiler::PackMslModuleWords(reading);
+    Expect(ShaderRecompiler::MslModuleStoresMemory(words) && !ShaderRecompiler::MslModuleStoresMemory(readingWords), "a module does not say whether it stores memory");
+    Expect(!ShaderRecompiler::MslModuleStoresMemory(ShaderRecompiler::SpecializeMslModule(readingWords, constants)), "specialization changes whether a module stores memory");
     auto truncated = words;
     truncated.pop_back();
     Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(truncated); }), "a module with a truncated append output is read");

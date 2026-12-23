@@ -1384,6 +1384,7 @@ public:
         result.entryPoint = "main0";
         result.workgroup = hostWorkgroup;
         result.appends = AppendOutputs();
+        result.storesMemory = StoresMemory();
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
         result.source += singleLaneHost ? OneLanePrelude : SimdLanePrelude;
@@ -5159,6 +5160,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return appends;
     }
 
+    bool StoresMemory() const {
+        const auto& info = program.Info();
+        const auto stored = [](const auto& resource) { return resource.written || resource.atomic; };
+        if (faultBuffer || info.bdaWrites || std::ranges::any_of(info.buffers, stored) || std::ranges::any_of(info.images, stored)) return true;
+        return std::ranges::any_of(program.BlockOrder(), [&](const auto* block) {
+            return std::ranges::any_of(block->Instructions(), [&](const auto* instruction) { return WritesGuestMemory(instruction->Opcode()); });
+        });
+    }
+
     bool WritesGuestMemory(IrOpcode opcode) const {
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
@@ -7071,6 +7081,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
+    words[8] = program.storesMemory ? MslModuleStoresMemoryFlag : 0u;
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     words[MslModuleHeaderWords + entryWords + sourceWords] = static_cast<std::uint32_t>(appends.size());
@@ -7082,6 +7093,7 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     const auto layout = ModuleLayout(words);
     MslProgram program;
     program.workgroup = {words[3], words[4], words[5]};
+    program.storesMemory = (words[8] & MslModuleStoresMemoryFlag) != 0u;
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
     program.appends = ParseAppends(words.subspan(MslModuleHeaderWords + layout.entryWords + layout.sourceWords + 1u));
@@ -7091,6 +7103,11 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
 std::vector<MslAppendOutput> MslModuleAppends(std::span<const std::uint32_t> words) {
     const auto layout = ModuleLayout(words);
     return ParseAppends(words.subspan(MslModuleHeaderWords + layout.entryWords + layout.sourceWords + 1u));
+}
+
+bool MslModuleStoresMemory(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    return (words[8] & MslModuleStoresMemoryFlag) != 0u;
 }
 
 std::uint32_t MslBufferFormatBytes(std::uint32_t format) {

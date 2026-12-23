@@ -62,6 +62,7 @@ struct SpirvTargetOptions {
     bool spannedUnreachableStays = false;
     bool spannedUnreachableVerify = false;
     bool narrowReadFirstLaneExchange = true;
+    bool allowMissingFloat64 = false;
 };
 
 struct SpirvEmitInfo {
@@ -72,6 +73,7 @@ struct SpirvEmitInfo {
     std::uint32_t splitStateLanes = 0;
     std::uint32_t scratchPoolSlotDwords = 0;
     bool anySubgroupSize = false;
+    bool missingFloat64 = false;
     std::string keptPastUnreachable;
 };
 

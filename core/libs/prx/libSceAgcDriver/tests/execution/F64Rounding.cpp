@@ -146,7 +146,7 @@ int main() {
     try {
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
-        if (!TargetHasCapability(device->Target(), spv::CapabilityFloat64)) {
+        if (!TargetRunsFloat64(device->Target())) {
             std::puts("skipped, the device has no shaderFloat64");
             return VulkanTestSkipped;
         }

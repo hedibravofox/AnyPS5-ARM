@@ -1,5 +1,6 @@
 #include "MslBackend/MslEmitter.hpp"
 #include "MslBackend/MslDataCounters.hpp"
+#include "MslBackend/MslFloat64.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
 #include "MslBackend/MslWordAtomics.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
@@ -1398,6 +1399,7 @@ public:
         if (storesImages) result.source += StorePrelude();
         if (atomicImages) result.source += MslImageAtomicPrelude();
         if (wordAtomics) result.source += MslWordAtomicPrelude();
+        if (float64) result.source += MslFloat64Prelude();
         if (tables) result.source += TablePrelude();
         if (interpolates) result.source += InterpolatePrelude;
         if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
@@ -1485,6 +1487,7 @@ private:
     bool storesImages = false;
     bool atomicImages = false;
     bool wordAtomics = false;
+    bool float64 = false;
     std::set<std::pair<std::uint32_t, std::uint32_t>> refused;
     std::uint32_t ldsDwords = 0;
     bool usesWindow = false;
@@ -4763,6 +4766,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
+    void Float64(const IrValue& instruction) {
+        float64 = true;
+        std::vector<std::string> arguments;
+        for (std::size_t index = 0; index < instruction.ArgumentCount(); ++index) arguments.push_back(Arg(instruction, index));
+        Define(instruction, MslFloat64(instruction.Opcode(), arguments));
+    }
+
     void DataCounter(const IrValue& instruction) {
         CrossLane();
         if (half != 0u) return;
@@ -6401,6 +6411,32 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::FPOrdGreaterThanEqual32: return Define(instruction, Binary(instruction, ">="));
         case IrOpcode::FPUnordGreaterThanEqual32: return Define(instruction, "(!(" + a(0) + " < " + a(1) + "))");
         case IrOpcode::FPIsNan32: return Define(instruction, "aps5_nan_bits(" + Unsigned(a(0)) + ")");
+        case IrOpcode::FPAdd64:
+        case IrOpcode::FPMul64:
+        case IrOpcode::FPFma64:
+        case IrOpcode::FPFmaScale64:
+        case IrOpcode::FPFmaScale32:
+        case IrOpcode::FPMin64:
+        case IrOpcode::FPMax64:
+        case IrOpcode::FPSaturate64:
+        case IrOpcode::FPLdexp64:
+        case IrOpcode::FPRoundEven64:
+        case IrOpcode::FPFloor64:
+        case IrOpcode::FPCeil64:
+        case IrOpcode::FPTrunc64:
+        case IrOpcode::FPFract64:
+        case IrOpcode::FPFrexpMant64:
+        case IrOpcode::FPFrexpExp64:
+        case IrOpcode::FPRcp64:
+        case IrOpcode::FPRsq64:
+        case IrOpcode::FPSqrt64:
+        case IrOpcode::FPTrigPreop64:
+        case IrOpcode::ConvertF32F64:
+        case IrOpcode::ConvertF64F32:
+        case IrOpcode::ConvertF64S32:
+        case IrOpcode::ConvertF64U32:
+        case IrOpcode::ConvertS32F64:
+        case IrOpcode::ConvertU32F64: return Float64(instruction);
         case IrOpcode::FPAdd32: return Define(instruction, FAdd(a(0), a(1)));
         case IrOpcode::FPSub32: return Define(instruction, FSub(a(0), a(1)));
         case IrOpcode::FPMul32: return Define(instruction, FMul(a(0), a(1)));

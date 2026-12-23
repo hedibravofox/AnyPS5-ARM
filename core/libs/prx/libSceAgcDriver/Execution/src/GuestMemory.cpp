@@ -3148,28 +3148,37 @@ std::uint64_t storeOwn(std::uint64_t address, std::size_t bytes, bool imaged, co
     tracker.initialize();
     if (!tracker.watched || bytes > std::numeric_limits<std::uint64_t>::max() - address || !tracker.covers(address, bytes)) return stampStored(tracker, store({}));
     constexpr std::uint64_t page = 4096;
-    const auto first = address & ~(page - 1);
-    const auto stop = (address + bytes + page - 1) & ~(page - 1);
+    const auto pageFirst = address & ~(page - 1);
+    const auto pageStop = (address + bytes + page - 1) & ~(page - 1);
+    auto first = pageFirst;
+    auto stop = pageStop;
+    auto hostFirst = first;
+    auto hostBytes = static_cast<std::size_t>(stop - first);
+    widenToHostPages(hostFirst, hostBytes);
+    if (tracker.covers(hostFirst, hostBytes)) {
+        first = hostFirst;
+        stop = hostFirst + hostBytes;
+    }
     const bool compare = ownStoreCompare.load(std::memory_order_acquire);
     std::vector<std::byte> image;
     std::vector<std::uint8_t> unknown;
-    auto imageFirst = first;
+    auto imageFirst = pageFirst;
     std::optional<WindowCopy> window;
     if (compare) {
-        auto imageBytes = static_cast<std::size_t>(stop - first);
+        auto imageBytes = static_cast<std::size_t>(pageStop - pageFirst);
         widenToHostPages(imageFirst, imageBytes);
-        const bool widened = imageBytes != stop - first;
+        const bool widened = imageBytes != pageStop - pageFirst;
         if (imaged || widened) {
             image.resize(imageBytes);
             if (CopyMapped(imageFirst, image) != Compare::Equal && widened) {
-                imageFirst = first;
-                image.assign(imaged ? static_cast<std::size_t>(stop - first) : 0, std::byte{0});
-                if (imaged) static_cast<void>(CopyMapped(first, image));
+                imageFirst = pageFirst;
+                image.assign(imaged ? static_cast<std::size_t>(pageStop - pageFirst) : 0, std::byte{0});
+                if (imaged) static_cast<void>(CopyMapped(pageFirst, image));
             }
         }
         if (!imaged && !image.empty()) {
             unknown.resize(image.size() / WritePageBytes);
-            std::fill_n(unknown.begin() + static_cast<std::ptrdiff_t>((first - imageFirst) / WritePageBytes), (stop - first) / WritePageBytes, std::uint8_t{1});
+            std::fill_n(unknown.begin() + static_cast<std::ptrdiff_t>((pageFirst - imageFirst) / WritePageBytes), (pageStop - pageFirst) / WritePageBytes, std::uint8_t{1});
         }
         window = WindowCopy{imageFirst, {}, image, StampKind::Driver, unknown};
     }

@@ -46,6 +46,11 @@ namespace {
 
 constexpr std::string_view Prelude = R"(#include <metal_stdlib>
 using namespace metal;
+#if __METAL_VERSION__ >= 320
+#define APS5_COHERENT coherent
+#else
+#define APS5_COHERENT volatile
+#endif
 #pragma clang diagnostic ignored "-Wunused-variable"
 
 static inline uint aps5_f16_rte(float value)
@@ -371,8 +376,8 @@ static inline uint aps5_load_word(aps5_buffer b, uint index)
 {
     if (b.access == 2u) return atomic_load_explicit(reinterpret_cast<device atomic_uint*>(b.data + index), memory_order_relaxed);
     if (b.access == 1u) {
-        volatile device uint* volatileData = b.data;
-        return volatileData[index];
+        APS5_COHERENT device uint* coherentData = b.data;
+        return coherentData[index];
     }
     return b.data[index];
 }
@@ -434,8 +439,8 @@ static inline void aps5_write_dword(aps5_buffer b, uint address, uint value)
         if (b.access == 2u) {
             atomic_store_explicit(reinterpret_cast<device atomic_uint*>(b.data + index), value, memory_order_relaxed);
         } else if (b.access == 1u) {
-            volatile device uint* volatileData = b.data;
-            volatileData[index] = value;
+            APS5_COHERENT device uint* coherentData = b.data;
+            coherentData[index] = value;
         } else {
             b.data[index] = value;
         }
@@ -456,8 +461,8 @@ static inline void aps5_write_bits(aps5_buffer b, uint address, uint value, uint
         const uint first = (index << 2u) + b.misalignment + (address & 3u);
         for (uint byte = 0u; byte < bits / 8u; ++byte) {
             const uchar stored = uchar(value >> (byte * 8u));
-            if (b.access == 1u) {
-                volatile device uchar* bytes = reinterpret_cast<volatile device uchar*>(b.data);
+            if (b.access != 0u) {
+                APS5_COHERENT device uchar* bytes = reinterpret_cast<APS5_COHERENT device uchar*>(b.data);
                 bytes[first + byte] = stored;
             } else {
                 reinterpret_cast<device uchar*>(b.data)[first + byte] = stored;
@@ -1196,7 +1201,7 @@ uint aps5_bda_byte(aps5_bda b, ulong address, uint pc, bool ordered, thread bool
         stop = true;
         return 0u;
     }
-    if (ordered) return uint(*reinterpret_cast<volatile device uchar*>(physical));
+    if (ordered) return uint(*reinterpret_cast<APS5_COHERENT device uchar*>(physical));
     return uint(*reinterpret_cast<device uchar*>(physical));
 }
 
@@ -1277,10 +1282,10 @@ void aps5_bda_store_at(aps5_bda b, ulong address, uint bytes, uint value, uint p
     const ulong physical = aps5_bda_lookup(b, address, bytes, pc, WRITE, true);
     if (physical == 0ul) return;
     if (bytes == 1u) {
-        if (ordered) *reinterpret_cast<volatile device uchar*>(physical) = uchar(value);
+        if (ordered) *reinterpret_cast<APS5_COHERENT device uchar*>(physical) = uchar(value);
         else *reinterpret_cast<device uchar*>(physical) = uchar(value);
     } else {
-        if (ordered) *reinterpret_cast<volatile device uint*>(physical) = value;
+        if (ordered) *reinterpret_cast<APS5_COHERENT device uint*>(physical) = value;
         else *reinterpret_cast<device uint*>(physical) = value;
     }
     aps5_bda_note(b, address);
@@ -5781,7 +5786,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto value = [&](std::uint32_t dword) { return data + "." + "xyzw"[dword]; };
             const auto separate = [&](const std::string& indentText) {
                 for (std::uint32_t dword = 0; dword < dwords; ++dword) {
-                    Line(indentText + "*reinterpret_cast<" + (memory.coherent ? std::string("volatile ") : std::string()) + "device uint*>(" + prefix + "p + " + Decimal(dword * 4u) + "ul) = " + value(dword) + ";");
+                    Line(indentText + "*reinterpret_cast<" + (memory.coherent ? std::string("APS5_COHERENT ") : std::string()) + "device uint*>(" + prefix + "p + " + Decimal(dword * 4u) + "ul) = " + value(dword) + ";");
                 }
             };
             if (BdaByteReads()) {
@@ -5794,7 +5799,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
                 } else {
                     const auto vector = dwords == 2u ? std::string("uint2") : std::string("uint4");
                     Line("    if ((" + prefix + "p & " + Decimal(dwords * 4u - 1u) + "ul) == 0ul) {");
-                    Line("        *reinterpret_cast<" + (memory.coherent ? std::string("volatile ") : std::string()) + "device " + vector + "*>(" + prefix + "p) = " + data + ";");
+                    Line("        *reinterpret_cast<" + (memory.coherent ? std::string("APS5_COHERENT ") : std::string()) + "device " + vector + "*>(" + prefix + "p) = " + data + ";");
                     Line("    } else {");
                     separate("        ");
                     Line("    }");

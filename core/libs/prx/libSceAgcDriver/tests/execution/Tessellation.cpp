@@ -3,6 +3,7 @@
 #include "prx/libc/include/GuestAllocations.hpp"
 #include "Recompiler.hpp"
 #include "SceShaders.hpp"
+#include "MslBackend/MslEmitter.hpp"
 #include "VulkanTestDevice.hpp"
 #include <spirv/unified1/spirv.hpp>
 #include <algorithm>
@@ -578,7 +579,7 @@ struct Stages {
     ShaderRecompiler::RecompileResult fragment;
 };
 
-ShaderRecompiler::RecompileResult Compile(const ShaderRecompiler::SpirvTarget& target, ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t& pushCursor, const PatchDraw& patches = Triangles, std::uint32_t depthRemapMode = 0u) {
+ShaderRecompiler::RecompileResult Compile(const ShaderRecompiler::SpirvTarget& target, ShaderStage stage, std::span<const std::uint32_t> code, std::uint32_t& pushCursor, const PatchDraw& patches = Triangles, std::uint32_t depthRemapMode = 0u, const ShaderRecompiler::ShaderPixelStageInfo* pixelInfo = nullptr) {
     static const std::array<std::uint32_t, 8> domainUserData{};
     const std::array<ShaderRecompiler::MemoryRegion, 1> memory{{{reinterpret_cast<std::uintptr_t>(code.data()), std::as_bytes(code)}}};
     const bool hull = stage == ShaderStage::TessellationControl;
@@ -592,7 +593,7 @@ ShaderRecompiler::RecompileResult Compile(const ShaderRecompiler::SpirvTarget& t
         info.interpolatorSettings[0] = 0x400u;
         info.targetOutputMode[0] = 9;
         info.targetExportMapping.fill(0xe4u);
-        pixel = info;
+        pixel = pixelInfo != nullptr ? *pixelInfo : info;
     } else {
         vertex = ShaderRecompiler::ShaderVertexStageInfo{};
         vertex->depthRemapMode = depthRemapMode;
@@ -777,6 +778,95 @@ void RequireDepthRangeRemap(AgcDriver::VulkanDevice& device) {
         Require(covered() == (test.passes ? expected : 0u), "tessellation remap stored depth differs in case " + std::to_string(index));
     }
     std::puts("Tessellation depth remap: 14 clipping and stored-depth cases passed");
+}
+
+struct UnwrittenInput {
+    const char* name;
+    std::array<std::uint32_t, 12> code;
+    std::uint32_t setting;
+    std::uint32_t inputs;
+    bool noPerspective;
+};
+
+constexpr std::uint32_t UnwrittenExport = 0x05040302u;
+
+constexpr std::array<UnwrittenInput, 6> UnwrittenInputs{{
+    {"flat location 0", {0xc80a0002u, 0xc80e0102u, 0xc8120202u, 0xc8160302u, 0xf800180fu, UnwrittenExport, 0xbf810000u}, 0x400u, 0u, false},
+    {"flat location 1", {0xc80a0402u, 0xc80e0502u, 0xc8120602u, 0xc8160702u, 0xf800180fu, UnwrittenExport, 0xbf810000u}, 0x401u, 0u, false},
+    {"perspective location 0", {0xc8080000u, 0xc8090001u, 0xc80c0100u, 0xc80d0101u, 0xc8100200u, 0xc8110201u, 0xc8140300u, 0xc8150301u, 0xf800180fu, UnwrittenExport, 0xbf810000u}, 0x0u, ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::PerspectiveCenter), false},
+    {"perspective location 1", {0xc8080400u, 0xc8090401u, 0xc80c0500u, 0xc80d0501u, 0xc8100600u, 0xc8110601u, 0xc8140700u, 0xc8150701u, 0xf800180fu, UnwrittenExport, 0xbf810000u}, 0x1u, ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::PerspectiveCenter), false},
+    {"linear location 0", {0xc8080000u, 0xc8090001u, 0xc80c0100u, 0xc80d0101u, 0xc8100200u, 0xc8110201u, 0xc8140300u, 0xc8150301u, 0xf800180fu, UnwrittenExport, 0xbf810000u}, 0x0u, ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::LinearCenter), true},
+    {"linear location 1", {0xc8080400u, 0xc8090401u, 0xc80c0500u, 0xc80d0501u, 0xc8100600u, 0xc8110601u, 0xc8140700u, 0xc8150701u, 0xf800180fu, UnwrittenExport, 0xbf810000u}, 0x1u, ShaderRecompiler::PixelInputBit(ShaderRecompiler::PixelInput::LinearCenter), true},
+}};
+
+void RequireUnwrittenPixelInputs(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target) {
+    Require(target.mslModules, "the unwritten pixel input test needs the MSL writer");
+    auto spirvTarget = target;
+    spirvTarget.mslModules = false;
+    std::uint32_t drawn = 0;
+    std::uint32_t refused = 0;
+    for (const auto& input : UnwrittenInputs) {
+        ShaderRecompiler::ShaderPixelStageInfo info{};
+        const bool flat = input.inputs == 0u;
+        info.interpolatorCount = 2;
+        info.interpolatorSettings[0] = flat ? 0x400u : 0x0u;
+        info.interpolatorSettings[1] = input.setting;
+        info.inputAddr = input.inputs;
+        info.hasPerspectiveCenterVgpr = !flat && !input.noPerspective;
+        info.noPerspective = input.noPerspective;
+        info.targetOutputMode[0] = 9;
+        info.targetExportMapping.fill(0xe4u);
+        alignas(256) std::array<std::uint32_t, 13> metal{};
+        alignas(256) std::array<std::uint32_t, 13> spirv{};
+        const auto length = static_cast<std::size_t>(std::ranges::find(input.code, 0xbf810000u) - input.code.begin());
+        std::copy_n(input.code.begin(), length, metal.begin());
+        metal[length] = 0xbf810000u;
+        std::copy_n(input.code.begin(), length, spirv.begin());
+        spirv[length] = 0xbf800000u;
+        spirv[length + 1] = 0xbf810000u;
+        const auto compile = [&](const ShaderRecompiler::SpirvTarget& route, std::span<const std::uint32_t> pixel) {
+            std::uint32_t cursor = 0u;
+            return Stages{
+                Compile(route, ShaderStage::Local, LocalCode, cursor),
+                Compile(route, ShaderStage::TessellationControl, HullCode, cursor),
+                Compile(route, ShaderStage::TessellationEvaluation, DomainCode, cursor),
+                Compile(route, ShaderStage::Fragment, pixel, cursor, Triangles, 0u, &info),
+            };
+        };
+        const auto onMetal = compile(target, std::span(metal).first(length + 1));
+        Require(!onMetal.fragment.msl.empty(), std::string(input.name) + ": the pixel program has no MSL module: " + onMetal.fragment.mslRefusal);
+        const auto onSpirv = compile(spirvTarget, std::span(spirv).first(length + 2));
+        Require(onSpirv.fragment.msl.empty(), std::string(input.name) + ": the SPIR-V route compiled an MSL module");
+        const auto attempt = [&](const Stages& stages) {
+            try {
+                Draw(device, stages, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+            } catch (const std::exception& error) {
+                return std::string(error.what());
+            }
+            return std::string();
+        };
+        const auto metalOutcome = attempt(onMetal);
+        const auto fromMetal = Pixels;
+        const auto spirvOutcome = attempt(onSpirv);
+        Require(metalOutcome == spirvOutcome, std::string(input.name) + ": the routes disagree, MSL \"" + metalOutcome + "\", SPIR-V \"" + spirvOutcome + "\"");
+        std::printf("%s: %s\n", input.name, metalOutcome.empty() ? "drawn" : metalOutcome.c_str());
+        if (!metalOutcome.empty()) {
+            ++refused;
+            continue;
+        }
+        ++drawn;
+        std::size_t covered = 0;
+        for (std::size_t offset = 0; offset < Pixels.size(); offset += 4) {
+            if (PixelAt(static_cast<std::uint32_t>(offset / 4 % Width), static_cast<std::uint32_t>(offset / 4 / Width)) != Background) ++covered;
+            for (std::size_t c = 0; c < 4; ++c) {
+                Require(fromMetal[offset + c] == Pixels[offset + c], std::string(input.name) + ": pixel " + std::to_string(offset / 4) + " is " + PixelText(PixelAt(static_cast<std::uint32_t>(offset / 4 % Width), static_cast<std::uint32_t>(offset / 4 / Width))) + " on SPIR-V and differs on MSL");
+            }
+        }
+        Require(covered != 0, std::string(input.name) + ": the draw covered no pixel");
+    }
+    const auto routes = ShaderRecompiler::ShaderRouteSummary();
+    Require(drawn != 0 && routes.find("pixel in a tessellated pipeline") == std::string::npos && routes.find("pixel " + std::to_string(drawn)) != std::string::npos, "the pixel programs of the tessellated pipelines did not take their MSL modules: " + routes);
+    std::printf("Tessellation unwritten pixel inputs: %u drawn equal and %u refused alike on MSL and SPIR-V\n", drawn, refused);
 }
 
 std::uint32_t CoveredPixels(std::uint32_t patch, bool interior) {
@@ -1208,6 +1298,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "--depth-remap") {
             RequireDepthRangeRemap(*device);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--unwritten-inputs") {
+            RequireUnwrittenPixelInputs(*device, target);
             return 0;
         }
         RequireSingleControlPointHulls(target);

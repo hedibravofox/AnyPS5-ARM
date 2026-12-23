@@ -64,7 +64,7 @@ struct Instruction {
 };
 
 struct Register {
-    enum Kind { Invalid, Gpr, Vector, Rip } kind = Invalid;
+    enum Kind { Invalid, Gpr, Vector, Mmx, Rip } kind = Invalid;
     unsigned index = 0;
     unsigned bits = 0;
     unsigned shift = 0;
@@ -91,9 +91,12 @@ inline Register RegisterOf(unsigned reg) {
     }
     if (reg >= X86_REG_XMM0 && reg <= X86_REG_XMM15) return {Register::Vector, reg - X86_REG_XMM0, 128, 0};
     if (reg >= X86_REG_YMM0 && reg <= X86_REG_YMM15) return {Register::Vector, reg - X86_REG_YMM0, 256, 0};
+    if (reg >= X86_REG_MM0 && reg <= X86_REG_MM7) return {Register::Mmx, reg - X86_REG_MM0, 64, 0};
     if (reg == X86_REG_RIP) return {Register::Rip, 0, 64, 0};
     return {};
 }
+
+std::uint16_t WrittenRegisters(const Instruction& instruction);
 
 inline Condition ConditionOf(unsigned id) {
     switch (id) {
@@ -158,15 +161,30 @@ struct Lifter::Impl {
     void EmitTables();
     void EmitImageMetadata();
     void EmitModule();
+    void EmitDependencies();
     std::string GlobalName(const std::string& name) const;
     void SetMxcsr(llvm::Value* value) {
         builder.CreateStore(value, Field(StateLayout::Mxcsr));
         auto callee = module->getOrInsertFunction("aps5_set_mxcsr", llvm::FunctionType::get(builder.getVoidTy(), {builder.getInt32Ty()}, false));
         builder.CreateCall(callee, {value});
     }
+    llvm::Value* MxcsrValue() {
+        auto callee = module->getOrInsertFunction("aps5_get_mxcsr", llvm::FunctionType::get(builder.getInt32Ty(), {builder.getInt32Ty()}, false));
+        return builder.CreateCall(callee, {builder.CreateLoad(builder.getInt32Ty(), Field(StateLayout::Mxcsr))});
+    }
     void Census(const Instruction& instruction, Statistics& stats);
     void LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats);
     void Emit(const Instruction& instruction);
+    void EmitPoll(std::uint64_t address);
+    bool ReplacesStack(const std::set<std::uint64_t>& addresses) const;
+    void EmitReturn(std::uint64_t release);
+    bool UsesStack(const std::set<std::uint64_t>& addresses) const;
+    void LeaveTo(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* target);
+    void AddRoutines();
+    void Dispatch(llvm::Value* target, const std::vector<std::uint64_t>& destinations, llvm::BasicBlock* outside);
+    void EmitLinkedModule();
+    bool CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const;
+    std::set<std::uint64_t> PollAddresses(const std::set<std::uint64_t>& addresses) const;
     void Discard(llvm::BasicBlock* block, std::size_t keepBlocks);
 
     llvm::IntegerType* Int(unsigned bits) { return builder.getIntNTy(bits); }
@@ -250,10 +268,11 @@ struct Lifter::Impl {
     std::uint64_t exploreStart = 0, exploreEnd = ~0ull;
     std::map<std::uint64_t, std::uint64_t> unwindRanges;
     bool PlausibleStart(std::uint64_t address) const {
-        if (!trustUnwind || unwindStarts.count(address) != 0) return true;
+        if (unwindStarts.count(address) != 0) return true;
         auto after = unwindRanges.upper_bound(address);
         if (after == unwindRanges.begin()) return true;
         const auto& [start, end] = *std::prev(after);
+        if (!trustUnwind && routines.count(start) == 0) return true;
         return !(address >= start && address < end);
     }
     std::optional<std::uint64_t> EnclosingStart(std::uint64_t address) const {
@@ -264,6 +283,7 @@ struct Lifter::Impl {
         return std::nullopt;
     }
     std::map<std::uint64_t, std::set<std::uint64_t>> interiorTargets;
+    std::map<std::uint64_t, std::uint64_t> routines;
     std::set<std::uint64_t> landingPadFunctions;
     std::map<std::uint64_t, std::vector<CallSite>> callSites;
     std::optional<std::uint64_t> LandingPadOf(std::uint64_t returnAddress) const;
@@ -457,6 +477,9 @@ struct Lifter::Impl {
     bool EmitCrypto(const Instruction& instruction);
     bool EmitBits(const Instruction& instruction);
     bool EmitX87(const Instruction& instruction);
+    bool EmitMmx(const Instruction& instruction);
+    llvm::Value* ReadMmx(unsigned index);
+    void WriteMmx(unsigned index, llvm::Value* value);
     llvm::AllocaInst* EntryAlloca(llvm::Type* type) {
         llvm::IRBuilder<> entry(&current->getEntryBlock(), current->getEntryBlock().begin());
         return entry.CreateAlloca(type);
@@ -466,6 +489,9 @@ struct Lifter::Impl {
     llvm::Value* X87Slot(llvm::Value* top, unsigned index);
     llvm::Value* St(unsigned index);
     void SetSt(unsigned index, llvm::Value* value);
+    llvm::Value* X87Physical(llvm::Value* top, unsigned index);
+    llvm::Value* X87MmxTag(llvm::Value* top, unsigned index);
+    void X87Write(llvm::Value* top, unsigned index, llvm::Value* value);
     void X87Push(llvm::Value* value);
     void X87Pop();
     void X87Conditions(llvm::Value* c0, llvm::Value* c1, llvm::Value* c2, llvm::Value* c3);
@@ -499,12 +525,15 @@ struct Lifter::Impl {
     llvm::GlobalVariable* fixups = nullptr;
     std::uint64_t fixupCount = 0;
     std::map<std::uint64_t, llvm::Function*> lifted;
-    llvm::FunctionCallee callRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime, unwindCatchRuntime;
+    llvm::FunctionCallee callRuntime, jumpRuntime, returnRuntime, leaveRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime, unwindCatchRuntime;
     llvm::Function* personality = nullptr;
 
     llvm::Function* current = nullptr;
     std::uint64_t currentEntry = 0;
     llvm::Value* state = nullptr;
+    bool routine = false;
+    llvm::Value* entryRsp = nullptr;
+    llvm::Value* entryReturn = nullptr;
     llvm::Value* localFlags = nullptr;
     llvm::BasicBlock* dispatchBlock = nullptr;
     llvm::PHINode* dispatchTarget = nullptr;

@@ -385,7 +385,7 @@ bool Lifter::Impl::EmitCrypto(const Instruction& instruction) {
         return true;
     }
     if (op == "stmxcsr") {
-        Write(instruction, 0, builder.CreateLoad(Int(32), Field(StateLayout::Mxcsr)));
+        Write(instruction, 0, MxcsrValue());
         return true;
     }
     if (op == "cvtph2ps") {

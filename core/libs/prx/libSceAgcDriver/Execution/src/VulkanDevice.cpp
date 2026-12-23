@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
@@ -1221,11 +1222,10 @@ struct VulkanDevice::State {
 
     void DestroyRetiredSwapchains() {
         if (retiredSwapchains.empty()) return;
-        const auto destroySemaphore = DeviceFunction<PFN_vkDestroySemaphore>("vkDestroySemaphore");
         const auto destroySwapchain = DeviceFunction<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR");
         for (const auto& retired : retiredSwapchains) {
             for (auto semaphore : retired.rendered) {
-                if (semaphore) destroySemaphore(device, semaphore, nullptr);
+                if (semaphore) Metal::DestroySemaphore(device, semaphore);
             }
             destroySwapchain(device, retired.swapchain, nullptr);
         }
@@ -1247,7 +1247,7 @@ struct VulkanDevice::State {
         }
         if (slot.queries != VK_NULL_HANDLE) {
             std::uint64_t stamps[2] = {};
-            if (DeviceFunction<PFN_vkGetQueryPoolResults>("vkGetQueryPoolResults")(device, slot.queries, 0, 2, sizeof(stamps), stamps, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && stamps[1] > stamps[0]) {
+            if (Metal::QueryPoolResults(device, slot.queries, 0, 2, std::as_writable_bytes(std::span(stamps)), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && stamps[1] > stamps[0]) {
                 Graphics::Recorder::AddGpuTiming(Graphics::Recorder::CommandClass::PresentBlit, static_cast<double>(stamps[1] - stamps[0]) * properties.limits.timestampPeriod, slot.blitBytes);
             }
         }
@@ -1336,12 +1336,11 @@ struct VulkanDevice::State {
     void WaitPresentFence(VkFence fence) {
         static const bool poll = std::getenv("APS5_PRESENT_POLL_FENCE") != nullptr;
         if (!poll) {
-            check(DeviceFunction<PFN_vkWaitForFences>("vkWaitForFences")(device, 1, &fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences present");
+            check(Metal::WaitForFences(device, std::span(&fence, 1), true, Metal::WaitForever), "vkWaitForFences present");
             return;
         }
-        const auto status = DeviceFunction<PFN_vkGetFenceStatus>("vkGetFenceStatus");
         for (;;) {
-            const auto result = status(device, fence);
+            const auto result = Metal::FenceStatus(device, fence);
             if (result == VK_SUCCESS) return;
             if (result != VK_NOT_READY) check(result, "vkGetFenceStatus present");
             const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
@@ -1446,20 +1445,18 @@ struct VulkanDevice::State {
             pipelineCache.reset();
             context.bufferPool.reset();
             bufferPool.reset();
-            const auto destroyFence = reinterpret_cast<PFN_vkDestroyFence>(deviceProc(device, "vkDestroyFence"));
-            if (acquireFence) destroyFence(device, acquireFence, nullptr);
-            if (realFence) destroyFence(device, realFence, nullptr);
-            const auto destroyQueryPool = reinterpret_cast<PFN_vkDestroyQueryPool>(deviceProc(device, "vkDestroyQueryPool"));
+            const Graphics::FenceDestroyer destroyFence{device};
+            destroyFence(acquireFence);
+            destroyFence(realFence);
             for (const auto& slot : presentSlots) {
-                if (slot.fence) destroyFence(device, slot.fence, nullptr);
+                destroyFence(slot.fence);
                 if (slot.queries) {
-                    destroyQueryPool(device, slot.queries, nullptr);
+                    Metal::DestroyQueryPool(device, slot.queries);
                     Graphics::Recorder::ReturnTimestampPool();
                 }
             }
-            const auto destroySemaphore = reinterpret_cast<PFN_vkDestroySemaphore>(deviceProc(device, "vkDestroySemaphore"));
             for (auto semaphore : rendered) {
-                if (semaphore) destroySemaphore(device, semaphore, nullptr);
+                if (semaphore) Metal::DestroySemaphore(device, semaphore);
             }
             DestroyRetiredSwapchains();
             ReleaseUpload();
@@ -3062,9 +3059,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         state->images.resize(imageCount);
         check(getImages(state->device, state->swapchain, &imageCount, state->images.data()), "vkGetSwapchainImagesKHR");
         APS5_LOG_OUT("Swapchain created swapchain=%p extent=%ux%u images=%u", reinterpret_cast<void*>(state->swapchain), state->extent.width, state->extent.height, imageCount);
-        VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        const auto createFence = state->DeviceFunction<PFN_vkCreateFence>("vkCreateFence");
-        check(createFence(state->device, &fence, nullptr, &state->acquireFence), "vkCreateFence");
+        check(Metal::CreateFence(state->device, false, state->acquireFence), "vkCreateFence");
         state->images.resize(imageCount);
         state->rendered.resize(imageCount, VK_NULL_HANDLE);
         if (state->frameGeneration && imageCount < 3) {
@@ -3077,7 +3072,7 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
         allocation.commandBufferCount = 1;
         state->presentSlots.resize(FlipInFlight() + 1);
         for (auto& slot : state->presentSlots) {
-            check(createFence(state->device, &fence, nullptr, &slot.fence), "vkCreateFence present");
+            check(Metal::CreateFence(state->device, false, slot.fence), "vkCreateFence present");
             check(state->DeviceFunction<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(state->device, &allocation, &slot.commands), "vkAllocateCommandBuffers");
         }
         state->scaler = std::make_unique<PresentationScaler>(graphicsContext(), VK_FORMAT_B8G8R8A8_UNORM, state->surfaceFormat);
@@ -4738,9 +4733,7 @@ bool VulkanDevice::AcquireImage() {
     require(state->swapchain != VK_NULL_HANDLE, "device has no swapchain");
     require(state->extent.width != 0 && state->extent.height != 0, "output window is minimized");
     require(!state->imageAcquired, "the previously acquired image was not presented");
-    auto wait = state->DeviceFunction<PFN_vkWaitForFences>("vkWaitForFences");
-    auto reset = state->DeviceFunction<PFN_vkResetFences>("vkResetFences");
-    check(reset(state->device, 1, &state->acquireFence), "vkResetFences");
+    check(Metal::ResetFences(state->device, std::span(&state->acquireFence, 1)), "vkResetFences");
     APS5_LOG_CHARS_OUT_DEBUG("acquire fence reset");
     std::uint32_t index = 0;
     timing.Mark("fence_reset");
@@ -4757,7 +4750,7 @@ bool VulkanDevice::AcquireImage() {
     if (acquired != VK_SUBOPTIMAL_KHR) check(acquired, "vkAcquireNextImageKHR");
     timing.Mark("acquire_image");
     APS5_LOG_OUT_DEBUG("vkAcquireNextImageKHR index=%u imageCount=%zu", index, state->images.size());
-    check(wait(state->device, 1, &state->acquireFence, VK_TRUE, std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences acquire");
+    check(Metal::WaitForFences(state->device, std::span(&state->acquireFence, 1), true, Metal::WaitForever), "vkWaitForFences acquire");
     timing.Mark("acquire_fence_wait");
     APS5_LOG_OUT_DEBUG("Acquire fence complete index=%u", index);
     require(index < state->images.size() && index < state->rendered.size(), "acquired image index is out of range");
@@ -4765,8 +4758,7 @@ bool VulkanDevice::AcquireImage() {
     if (rendered != VK_NULL_HANDLE) {
         state->DestroyRetiredSwapchains();
     } else {
-        VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        check(state->DeviceFunction<PFN_vkCreateSemaphore>("vkCreateSemaphore")(state->device, &semaphore, nullptr, &rendered), "vkCreateSemaphore presentation");
+        check(Metal::CreateSemaphore(state->device, false, 0, rendered), "vkCreateSemaphore presentation");
     }
     timing.Mark("retired_swapchains");
     state->acquiredIndex = index;
@@ -4875,17 +4867,14 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     Graphics::Recorder::CountPresent();
     if (Graphics::Recorder::GpuTimingEnabled()) {
         if (slot.queries == VK_NULL_HANDLE && Graphics::Recorder::TakeTimestampPool(state->timestampPoolLimit)) {
-            VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            info.queryCount = 2;
-            if (state->DeviceFunction<PFN_vkCreateQueryPool>("vkCreateQueryPool")(state->device, &info, nullptr, &slot.queries) != VK_SUCCESS) {
+            if (Metal::CreateQueryPool(state->device, VK_QUERY_TYPE_TIMESTAMP, 2, slot.queries) != VK_SUCCESS) {
                 slot.queries = VK_NULL_HANDLE;
                 Graphics::Recorder::ReturnTimestampPool();
             }
         }
         if (slot.queries != VK_NULL_HANDLE) {
-            state->DeviceFunction<PFN_vkCmdResetQueryPool>("vkCmdResetQueryPool")(commands, slot.queries, 0, 2);
-            state->DeviceFunction<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queries, 0);
+            Metal::ResetQueryPool(commands, slot.queries, 0, 2);
+            Metal::WriteTimestamp(commands, slot.queries, 0);
         }
         slot.blitBytes = static_cast<std::uint64_t>(state->extent.width) * state->extent.height * 4;
     }
@@ -5105,7 +5094,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
             std::fprintf(stderr, "[present] frame generation off: %s\n", error.what());
         }
     }
-    if (slot.queries != VK_NULL_HANDLE) state->DeviceFunction<PFN_vkCmdWriteTimestamp>("vkCmdWriteTimestamp")(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot.queries, 1);
+    if (slot.queries != VK_NULL_HANDLE) Metal::WriteTimestamp(commands, slot.queries, 1);
     check(state->DeviceFunction<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands), "vkEndCommandBuffer");
     APS5_LOG_CHARS_OUT_DEBUG("Presentation command buffer recorded");
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -5115,7 +5104,7 @@ bool VulkanDevice::present(std::uint32_t width, std::uint32_t height, bool opaqu
     submit.pSignalSemaphores = &rendered;
     timing.Mark("command_record_scale");
     // The slot's fence signaled (retired above) or was never used: the reset cannot block.
-    check(state->DeviceFunction<PFN_vkResetFences>("vkResetFences")(state->device, 1, &slot.fence), "vkResetFences present");
+    check(Metal::ResetFences(state->device, std::span(&slot.fence, 1)), "vkResetFences present");
     check(state->DeviceFunction<PFN_vkQueueSubmit>("vkQueueSubmit")(state->queue, 1, &submit, slot.fence), "vkQueueSubmit clear");
     const auto submittedAt = std::chrono::steady_clock::now();
     timing.Mark("queue_submit");
@@ -5214,7 +5203,6 @@ double VulkanDevice::RetirePresents(std::size_t keepInFlight) {
     if (slots.empty()) return 0;
     PerformanceTimer timing("Vulkan.Retire");
     std::lock_guard lock(state->presentMutex);
-    const auto status = state->DeviceFunction<PFN_vkGetFenceStatus>("vkGetFenceStatus");
     auto inFlight = static_cast<std::size_t>(std::count_if(slots.begin(), slots.end(), [](const auto& slot) { return slot.inFlight; }));
     double waitedMs = 0;
     bool retired = false;
@@ -5224,7 +5212,7 @@ double VulkanDevice::RetirePresents(std::size_t keepInFlight) {
         auto& slot = slots[(state->presentCursor + i) % slots.size()];
         if (!slot.inFlight) continue;
         if (inFlight <= keepInFlight) {
-            const auto result = status(state->device, slot.fence);
+            const auto result = Metal::FenceStatus(state->device, slot.fence);
             if (result == VK_NOT_READY) break;
             check(result, "vkGetFenceStatus present");
             timing.Mark("poll");
@@ -5257,10 +5245,9 @@ bool VulkanDevice::AcquireRealImage() {
     state->realPending = false;
     if (!state->frameGenerator || state->swapchain == VK_NULL_HANDLE || state->extent.width == 0 || state->extent.height == 0) return false;
     if (state->realFence == VK_NULL_HANDLE) {
-        VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        check(state->DeviceFunction<PFN_vkCreateFence>("vkCreateFence")(state->device, &fence, nullptr, &state->realFence), "vkCreateFence frame");
+        check(Metal::CreateFence(state->device, false, state->realFence), "vkCreateFence frame");
     }
-    check(state->DeviceFunction<PFN_vkResetFences>("vkResetFences")(state->device, 1, &state->realFence), "vkResetFences frame");
+    check(Metal::ResetFences(state->device, std::span(&state->realFence, 1)), "vkResetFences frame");
     std::uint32_t index = 0;
     // The image the generated frame took is queued; the next one frees at the next vertical blank.
     const auto waitStart = std::chrono::steady_clock::now();
@@ -5272,7 +5259,7 @@ bool VulkanDevice::AcquireRealImage() {
     }
     if (acquired == VK_NOT_READY || acquired == VK_TIMEOUT) return false;
     if (acquired != VK_SUBOPTIMAL_KHR) check(acquired, "vkAcquireNextImageKHR frame");
-    check(state->DeviceFunction<PFN_vkWaitForFences>("vkWaitForFences")(state->device, 1, &state->realFence, VK_TRUE, std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences frame");
+    check(Metal::WaitForFences(state->device, std::span(&state->realFence, 1), true, Metal::WaitForever), "vkWaitForFences frame");
     {
         static const bool trace = std::getenv("APS5_FG_TRACE") != nullptr;
         static int traced = 0;
@@ -5286,8 +5273,7 @@ bool VulkanDevice::AcquireRealImage() {
     }
     require(index < state->images.size() && index < state->rendered.size(), "acquired frame image index is out of range");
     if (state->rendered[index] == VK_NULL_HANDLE) {
-        VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        check(state->DeviceFunction<PFN_vkCreateSemaphore>("vkCreateSemaphore")(state->device, &semaphore, nullptr, &state->rendered[index]), "vkCreateSemaphore frame");
+        check(Metal::CreateSemaphore(state->device, false, 0, state->rendered[index]), "vkCreateSemaphore frame");
     }
     state->realIndex = index;
     state->realAcquired = true;

@@ -4,6 +4,8 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalCompute.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalRender.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalSync.hpp"
+#include <utility>
 
 namespace AgcDriver::Metal {
 
@@ -69,6 +71,24 @@ struct TestHooks {
     bool (*setStencilTestEnable)(VkCommandBuffer commands, VkBool32 enable) = nullptr;
     bool (*setStencilOp)(VkCommandBuffer commands, VkStencilFaceFlags faces, VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp) = nullptr;
     bool (*setColorWriteMasks)(VkCommandBuffer commands, std::uint32_t first, std::span<const VkColorComponentFlags> masks) = nullptr;
+    bool (*createFence)(VkDevice device, bool signaled, VkFence& fence, VkResult& result) = nullptr;
+    bool (*destroyFence)(VkDevice device, VkFence fence) = nullptr;
+    bool (*resetFences)(VkDevice device, std::span<const VkFence> fences, VkResult& result) = nullptr;
+    bool (*fenceStatus)(VkDevice device, VkFence fence, VkResult& result) = nullptr;
+    bool (*waitForFences)(VkDevice device, std::span<const VkFence> fences, bool all, std::uint64_t timeout, VkResult& result) = nullptr;
+    bool (*createSemaphore)(VkDevice device, bool timeline, std::uint64_t initial, VkSemaphore& semaphore, VkResult& result) = nullptr;
+    bool (*destroySemaphore)(VkDevice device, VkSemaphore semaphore) = nullptr;
+    bool (*semaphoreValue)(VkDevice device, VkSemaphore semaphore, std::uint64_t& value, VkResult& result) = nullptr;
+    bool (*signalSemaphore)(VkDevice device, VkSemaphore semaphore, std::uint64_t value, VkResult& result) = nullptr;
+    bool (*waitSemaphores)(VkDevice device, std::span<const VkSemaphore> semaphores, std::span<const std::uint64_t> values, bool any, std::uint64_t timeout, VkResult& result) = nullptr;
+    bool (*createQueryPool)(VkDevice device, VkQueryType type, std::uint32_t count, VkQueryPool& pool, VkResult& result) = nullptr;
+    bool (*destroyQueryPool)(VkDevice device, VkQueryPool pool) = nullptr;
+    bool (*queryPoolResults)(VkDevice device, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::span<std::byte> data, std::uint64_t stride, VkQueryResultFlags flags, VkResult& result) = nullptr;
+    bool (*resetQueryPool)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count) = nullptr;
+    bool (*beginQuery)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query, bool precise) = nullptr;
+    bool (*endQuery)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) = nullptr;
+    bool (*writeTimestamp)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) = nullptr;
+    bool (*copyQueryPoolResults)(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, std::uint64_t offset, std::uint64_t stride, VkQueryResultFlags flags) = nullptr;
 };
 
 inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";
@@ -76,5 +96,11 @@ inline constexpr const char* TestHooksSymbol = "aps5_metal_test_hooks";
 using FindTestHooks = const TestHooks* (*)();
 
 const TestHooks* ActiveTestHooks();
+
+template<auto Hook, typename... TArguments>
+bool Hooked(TArguments&&... arguments) {
+    const auto* hooks = ActiveTestHooks();
+    return hooks != nullptr && hooks->*Hook != nullptr && (hooks->*Hook)(std::forward<TArguments>(arguments)...);
+}
 
 }

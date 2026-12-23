@@ -950,6 +950,11 @@ function(agc_add_draw_pipeline_test agcTestName)
     set_tests_properties(${agcTestName}_plan_verify PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=32;APS5_PIPELINE_DISPATCH=1;APS5_VERIFY_DRAW_PLAN=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endfunction()
 
+function(agc_test_without_pipeline_libraries)
+    set_property(TEST ${ARGV} APPEND PROPERTY ENVIRONMENT "APS5_NO_GPL=1")
+    set_tests_properties(${ARGV} PROPERTIES TIMEOUT 60)
+endfunction()
+
 function(agc_add_spirv_mode_tests agcTest)
     if(NOT TARGET ${agcTest})
         return()

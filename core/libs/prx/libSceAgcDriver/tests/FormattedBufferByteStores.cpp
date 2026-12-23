@@ -1,4 +1,5 @@
 #include "BdaAbi.hpp"
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include <array>
 #include <cstdio>
@@ -79,7 +80,7 @@ Counts Count(std::span<const std::uint32_t> words) {
     return counts;
 }
 
-Counts Compile(bool byteAccess, bool vertex = false) {
+RecompileResult Compile(bool byteAccess, bool vertex = false) {
     std::vector<std::uint32_t> code{0xe0000000u, 0x80020a00u, 0xbf8c3f70u, 0xe0100000u, 0x80020a00u};
     if (vertex) code.insert(code.end(), {0xf80008cfu, 0x03020100u});
     code.push_back(0xbf810000u);
@@ -96,20 +97,52 @@ Counts Compile(bool byteAccess, bool vertex = false) {
     if (vertex) request.context.vertex = ShaderVertexStageInfo{};
     else request.context.compute = ShaderComputeStageInfo{{32u, 1u, 1u}, 0u, {false, false, false}, false, 1u};
     request.context.memory = memory;
+    request.target.mslModules = true;
     request.useCache = false;
-    return Count(Recompile(request).spirv.Words());
+    return Recompile(request);
+}
+
+std::string WriteFunction(const std::string& source) {
+    const auto begin = source.find("static inline void aps5_write_bits(");
+    Check(begin != std::string::npos, "formatted buffer byte stores: the Metal text has no sub-dword store function");
+    const auto branch = source.find("if (byteStores) {", begin);
+    const auto end = source.find("\n    }\n", branch);
+    Check(branch != std::string::npos && end != std::string::npos, "formatted buffer byte stores: the Metal store function has no byte branch");
+    return source.substr(branch, end - branch);
+}
+
+void CheckMetal(const RecompileResult& bytes, const RecompileResult& dwords) {
+    const std::string name = "formatted buffer byte stores";
+    const auto source = MslSource(bytes, name);
+    const auto stores = [](const std::string& flag) {
+        return [=](const std::string& text) {
+            const auto matching = CountText(text, "u, " + flag + ");");
+            return CountText(text, "aps5_write_bits(") >= 4 && CountText(text, "aps5_write_bits(") == matching && CountText(text, "aps5_update(") == 0;
+        };
+    };
+    const auto text = MslMain(source, name);
+    RequireMslText(text, ReplaceText(text, "8u, true);", "8u, false);"), name + ": the 8-bit components are not stored as bytes in the Metal text", stores("true"));
+    const auto branch = WriteFunction(source);
+    RequireMslText(branch, ReplaceText(branch, "[first + byte] = stored;", "; aps5_update(b.data + index, 0xffu, stored);"), name + ": the Metal byte store still patches the dword", [](const std::string& body) {
+        return CountText(body, "[first + byte] = stored;") == 2 && CountText(body, "device uchar*") != 0 && CountText(body, "aps5_update(") == 0 && CountText(body, "atomic") == 0;
+    });
+    const auto patched = MslMain(MslSource(dwords, name), name);
+    RequireMslText(patched, ReplaceText(patched, "8u, false);", "8u, true);"), name + ": without StorageBuffer8BitAccess the Metal stores do not fall back to the dword patch", stores("false"));
 }
 
 }
 
 int main() {
     try {
-        const auto bytes = Compile(true);
+        const auto byteResult = Compile(true);
+        const auto bytes = Count(byteResult.spirv.Words());
         Check(bytes.compareExchanges == 0, "formatted buffer byte stores: a store still patches its dword with " + std::to_string(bytes.compareExchanges) + " compare-exchange loops");
         Check(bytes.byteBuffers && bytes.byteCapability && bytes.byteTypes == 1, "formatted buffer byte stores: the byte view of the buffers is not declared under StorageBuffer8BitAccess");
         Check(bytes.byteStores >= 4, "formatted buffer byte stores: the 8-bit components are stored with " + std::to_string(bytes.byteStores) + " byte stores, expected at least 4");
-        const auto dwords = Compile(false);
+        const auto dwordResult = Compile(false);
+        const auto dwords = Count(dwordResult.spirv.Words());
         Check(dwords.compareExchanges > 0 && !dwords.byteBuffers && !dwords.byteCapability, "formatted buffer byte stores: without StorageBuffer8BitAccess the stores do not fall back to the dword patch");
+        CheckMetal(byteResult, dwordResult);
         std::printf("formatted buffer byte stores tests passed (%zu byte stores, %zu compare-exchange loops without the capability)\n", bytes.byteStores, dwords.compareExchanges);
         return 0;
     } catch (const std::exception& error) {

@@ -122,6 +122,12 @@ std::uint32_t SampledImageFlags(const ShaderInfo& info, const ResourceSnapshot& 
     return sampled ? components : 0u;
 }
 
+bool shaderReadsImageSwizzle(const ShaderInfo& info, std::uint32_t index, const ImageResource& mode) {
+    const auto& image = info.images.at(index);
+    if (image.resourceClass != ImageResourceClass::Sampled || image.depthCompare || image.volumeGather || ResourceMaterializer::StorageReadImage(info, index) != NoTable) return true;
+    return mode.conversionFormat != IrBufferFormat::Invalid || mode.depthBits || mode.constantSwizzle;
+}
+
 DescriptorKind PhysicalKindFor(DescriptorBindingKind kind) {
     if (kind == DescriptorBindingKind::Samplers || kind == DescriptorBindingKind::SamplerTable) {
         return DescriptorKind::Sampler;
@@ -568,7 +574,8 @@ DescriptorBindingPlan DescriptorBindingBuilder::Prepare(const IrBindingLayout& l
             const auto kind = (flatMode != imageModes[index] ? RuntimeAbi::ImageKindCube : 0u) | (unorm16 ? RuntimeAbi::ImageKindUnorm16Reference : 0u);
             plan.imageKinds.at(*kindSlot / RuntimeAbi::ImageKindsPerDword) |= kind << (*kindSlot % RuntimeAbi::ImageKindsPerDword * RuntimeAbi::ImageKindBits);
         }
-        for (std::uint32_t component = 0; component < 4u; ++component) plan.specialization.push_back({first + 1u + component, (snapshot.images.at(index).dwords[3] >> (component * 3u)) & 7u});
+        const auto swizzle = shaderReadsImageSwizzle(info, index, modes.at(imageModes[index])) ? snapshot.images.at(index).dwords[3] : ShaderImageIdentitySwizzle;
+        for (std::uint32_t component = 0; component < 4u; ++component) plan.specialization.push_back({first + 1u + component, (swizzle >> (component * 3u)) & 7u});
         if (info.images[index].resourceClass == ImageResourceClass::Storage && (info.images[index].dimension == RdnaImageDimension::Dim2DMsaa || info.images[index].dimension == RdnaImageDimension::Dim2DMsaaArray)) plan.specialization.push_back({PipelineSpecialization::SampleShiftBase + index, (snapshot.images.at(index).dwords[3] >> 16u) & 0xfu});
         if (!info.images[index].depthBitsCompatible) {
             const auto texelFormat = (snapshot.images.at(index).dwords[1] >> 20u) & 0x1ffu;

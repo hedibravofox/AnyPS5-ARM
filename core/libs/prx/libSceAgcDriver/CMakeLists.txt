@@ -728,7 +728,6 @@ if(APPLE)
         add_subdirectory(${CMAKE_SOURCE_DIR}/3rdparty/SPIRV-Cross ${CMAKE_BINARY_DIR}/3rdparty/SPIRV-Cross EXCLUDE_FROM_ALL)
     endif()
     set(agcMetalSources
-            ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalDevice.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalVulkan.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalLibraryStore.mm
             ${CMAKE_CURRENT_SOURCE_DIR}/Execution/src/MetalArguments.mm
@@ -1082,7 +1081,8 @@ if(BUILD_TESTING)
                 BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
     endif()
     add_test(NAME agc_driver_depth_expand_out_of_place_inline COMMAND agc_driver_depth_expand_out_of_place_tests)
-    set_tests_properties(agc_driver_depth_expand_out_of_place_inline PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_PIPELINED_DRAWS=0" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set_property(TEST agc_driver_depth_expand_out_of_place agc_driver_linear_target_cpu_writes agc_driver_refresh_unwatch_hash APPEND PROPERTY ENVIRONMENT "APS5_DEFER_UNWATCHED_WRITEBACK=1")
+    set_tests_properties(agc_driver_depth_expand_out_of_place_inline PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_PIPELINED_DRAWS=0;APS5_DEFER_UNWATCHED_WRITEBACK=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
     add_test(NAME agc_driver_split_table_call_driver_gpu_rounds COMMAND agc_driver_split_table_call_driver_tests)
     add_test(NAME agc_driver_split_table_call_driver_cpu_rounds COMMAND agc_driver_split_table_call_driver_tests --cpu-rounds)

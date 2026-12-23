@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
@@ -323,7 +324,7 @@ struct ImportSettle {
     VkDeviceMemory settleMemory = VK_NULL_HANDLE;
     VkCommandBuffer settleCommands = VK_NULL_HANDLE;
     VkFence settleFence = VK_NULL_HANDLE;
-    PFN_vkDestroyFence destroyFence = nullptr;
+    FenceDestroyer destroyFence;
     PFN_vkDestroyBuffer settleDestroyBuffer = nullptr;
     PFN_vkFreeMemory settleFreeMemory = nullptr;
 };
@@ -1076,18 +1077,17 @@ bool createSparseDmaBufImport(const Context& context, HostImport& entry, int fil
     VkBindSparseInfo bind{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
     bind.bufferBindCount = 1;
     bind.pBufferBinds = &bufferBinds;
-    const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence = VK_NULL_HANDLE;
-    if (const auto result = NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &fence); result != VK_SUCCESS) fail("vkCreateFence", result);
+    if (const auto result = CreateFence(context, false, fence); result != VK_SUCCESS) fail("vkCreateFence", result);
     VkResult bound = VK_SUCCESS;
     VkResult waited = VK_SUCCESS;
     {
         std::unique_lock<std::mutex> queueLock;
         if (ownQueue) queueLock = std::unique_lock(*context.sparseQueueMutex);
         bound = context.Function<PFN_vkQueueBindSparse>("vkQueueBindSparse")(ownQueue ? context.sparseQueue : context.queue, 1, &bind, fence);
-        if (bound == VK_SUCCESS) waited = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (bound == VK_SUCCESS) waited = WaitForFence(context, fence, UINT64_MAX);
     }
-    NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
+    DestroyFence(context, fence);
     if (bound != VK_SUCCESS) fail("vkQueueBindSparse", bound);
     if (waited != VK_SUCCESS) fail("vkWaitForFences", waited);
     const VkBufferDeviceAddressInfo addressInfo{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
@@ -1174,7 +1174,7 @@ constexpr std::uint64_t writeWatchBlockBytes = 0x10000;
 
 ImportSettle& settleFor(const Context& context, HostImports& state) {
     auto& settle = state.settles[context.device];
-    settle.destroyFence = NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence");
+    settle.destroyFence = DestroyerOf(context);
     settle.settleDestroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
     settle.settleFreeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
     return settle;
@@ -1225,8 +1225,7 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
             settle.settleCommands = VK_NULL_HANDLE;
             return "vkAllocateCommandBuffers (settle)";
         }
-        const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if ((result = NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &settle.settleFence)) != VK_SUCCESS) {
+        if ((result = CreateFence(context, false, settle.settleFence)) != VK_SUCCESS) {
             settle.settleFence = VK_NULL_HANDLE;
             return "vkCreateFence (settle)";
         }
@@ -1235,7 +1234,7 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
     VkBuffer source = entry.buffer;
     VkBuffer alias = VK_NULL_HANDLE;
     const auto run = [&]() -> const char* {
-        if ((result = NativeFunction<PFN_vkResetFences>(context, "vkResetFences")(context.device, 1, &settle.settleFence)) != VK_SUCCESS) return "vkResetFences (settle)";
+        if ((result = ResetFence(context, settle.settleFence)) != VK_SUCCESS) return "vkResetFences (settle)";
         if ((result = NativeFunction<PFN_vkResetCommandBuffer>(context, "vkResetCommandBuffer")(settle.settleCommands, 0)) != VK_SUCCESS) return "vkResetCommandBuffer (settle)";
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1247,7 +1246,7 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &settle.settleCommands;
         if ((result = NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(context.settleQueue, 1, &submit, settle.settleFence)) != VK_SUCCESS) return "vkQueueSubmit (settle)";
-        if ((result = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &settle.settleFence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences (settle)";
+        if ((result = WaitForFence(context, settle.settleFence, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences (settle)";
         return nullptr;
     };
     const char* step = run();
@@ -4399,7 +4398,7 @@ void ClearHostImports(VkDevice device) {
     state.importedAtMap.clear();
     if (const auto found = state.settles.find(device); found != state.settles.end()) {
         const auto& settle = found->second;
-        if (settle.settleFence != VK_NULL_HANDLE) settle.destroyFence(device, settle.settleFence, nullptr);
+        if (settle.settleFence != VK_NULL_HANDLE) settle.destroyFence(settle.settleFence);
         if (settle.settleTarget != VK_NULL_HANDLE) ReleaseBuffer(device, settle.settleDestroyBuffer, settle.settleTarget);
         if (settle.settleMemory != VK_NULL_HANDLE) ReleaseMemory(device, settle.settleFreeMemory, settle.settleMemory);
         state.settles.erase(found);
@@ -4498,16 +4497,15 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
         if ((probe.result = NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer")(commands[2], &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer";
         FillBuffer(context, commands[2], import.buffer, 0, bytes, 0x05050505u);
         if ((probe.result = NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer")(commands[2])) != VK_SUCCESS) return "vkEndCommandBuffer";
-        const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if ((probe.result = NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &fence)) != VK_SUCCESS) return "vkCreateFence";
+        if ((probe.result = CreateFence(context, false, fence)) != VK_SUCCESS) return "vkCreateFence";
         const auto execute = [&](VkCommandBuffer buffer) -> const char* {
-            if ((probe.result = NativeFunction<PFN_vkResetFences>(context, "vkResetFences")(context.device, 1, &fence)) != VK_SUCCESS) return "vkResetFences";
+            if ((probe.result = ResetFence(context, fence)) != VK_SUCCESS) return "vkResetFences";
             VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &buffer;
             if ((probe.result = NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit")(context.queue, 1, &submit, fence)) != VK_SUCCESS) return "vkQueueSubmit";
             submitted = true;
-            if ((probe.result = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &fence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences";
+            if ((probe.result = WaitForFence(context, fence, 10'000'000'000ull)) != VK_SUCCESS) return "vkWaitForFences";
             submitted = false;
             return nullptr;
         };
@@ -4528,7 +4526,7 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
     };
     probe.failure = run();
     if (submitted) NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle")(context.queue);
-    if (fence != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
+    if (fence != VK_NULL_HANDLE) DestroyFence(context, fence);
     if (commands[0] != VK_NULL_HANDLE) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 3, commands);
     if (destination != VK_NULL_HANDLE) DestroyBuffer(context, destination);
     if (destinationMemory != VK_NULL_HANDLE) ReleaseMemory(context, destinationMemory);

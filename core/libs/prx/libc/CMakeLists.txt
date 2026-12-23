@@ -80,11 +80,7 @@ target_sources(libc PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/LogFile.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/RunReport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/gcc/StackGuard.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/x86_64/CallTrace.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/linux/CrashReport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/linux/DlIteratePhdr.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/linux/CacheFlushEmulation.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/linux/GuestFaultCopy.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/macos/GuestGs.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/macos/GuestImages.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/specifics/macos/HostUnwind.cpp
@@ -1191,29 +1187,6 @@ if(BUILD_TESTING)
     target_include_directories(guest_error_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_error_tests PRIVATE libc)
     add_test(NAME guest_errors COMMAND guest_error_tests)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test_executable(guest_call_trace_tests ${LIBS_INCLUDE_DIR}/tests/GuestCallTrace.cpp)
-        target_include_directories(guest_call_trace_tests PRIVATE ${LIBS_INCLUDE_DIR})
-        target_link_libraries(guest_call_trace_tests PRIVATE libc)
-        add_test(NAME guest_call_trace COMMAND guest_call_trace_tests)
-        add_test(NAME guest_call_trace_abort COMMAND guest_call_trace_tests abort)
-        set_tests_properties(guest_call_trace_abort PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION
-            "last traced system library calls[^~]*#1 thread [0-9]+ libTraced.prx Integers from [^~]*guest_call_trace_tests${CMAKE_EXECUTABLE_SUFFIX}[^~]*#2 thread [0-9]+ libOther.prx Blocks from[^~]*last traced calls of thread [0-9]+:[^~]*#1 libTraced.prx Integers from[^~]*#2 libOther.prx Blocks from[^~]*most called traced imports \\(2 calls in total\\):[^~]* 1 libTraced.prx Integers[^~]* 1 libOther.prx Blocks")
-        add_test(NAME guest_call_trace_abort_race COMMAND guest_call_trace_tests abort-race)
-        set_tests_properties(guest_call_trace_abort_race PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION
-            "last traced system library calls[^~]*#102 thread [0-9]+ libTraced.prx Integers from[^~]*most called traced imports \\(102 calls in total\\):[^~]* 101 libTraced.prx Integers[^~]* 1 libOther.prx Blocks")
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            add_test_executable(guest_call_trace_fixed_base_tests ${LIBS_INCLUDE_DIR}/tests/GuestCallTrace.cpp)
-            target_include_directories(guest_call_trace_fixed_base_tests PRIVATE ${LIBS_INCLUDE_DIR})
-            target_link_libraries(guest_call_trace_fixed_base_tests PRIVATE libc)
-            set_target_properties(guest_call_trace_fixed_base_tests PROPERTIES POSITION_INDEPENDENT_CODE OFF)
-            target_compile_options(guest_call_trace_fixed_base_tests PRIVATE -fno-pie)
-            target_link_options(guest_call_trace_fixed_base_tests PRIVATE -no-pie -fuse-ld=bfd)
-            add_test(NAME guest_call_trace_fixed_base_abort COMMAND guest_call_trace_fixed_base_tests abort)
-            set_tests_properties(guest_call_trace_fixed_base_abort PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION
-                "#1 thread [0-9]+ libTraced.prx Integers from 0x00000000004[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] guest_call_trace_fixed_base_tests\\+0x[0-9a-f]?[0-9a-f]?[0-9a-f]?[0-9a-f]?[0-9a-f][^0-9a-f]")
-        endif()
-    endif()
     add_test_executable(guest_syslog_tests ${LIBS_INCLUDE_DIR}/tests/GuestSyslog.cpp)
     target_include_directories(guest_syslog_tests PRIVATE ${LIBS_INCLUDE_DIR})
     target_link_libraries(guest_syslog_tests PRIVATE libkernel libc)
@@ -1494,21 +1467,6 @@ if(BUILD_TESTING)
         add_test_executable(cpu_topology_tests ${LIBS_INCLUDE_DIR}/tests/CpuTopology.cpp)
         target_include_directories(cpu_topology_tests PRIVATE ${LIBS_INCLUDE_DIR})
         add_test(NAME cpu_topology COMMAND cpu_topology_tests)
-        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-            add_test_executable(linux_crash_report_tests ${LIBS_INCLUDE_DIR}/tests/LinuxCrashReport.cpp)
-            target_include_directories(linux_crash_report_tests PRIVATE ${LIBS_INCLUDE_DIR})
-            target_link_libraries(linux_crash_report_tests PRIVATE ${CMAKE_DL_LIBS})
-            target_link_options(linux_crash_report_tests PRIVATE "-Wl,--export-dynamic-symbol=write" "-Wl,--export-dynamic-symbol=sigaltstack")
-            add_dependencies(linux_crash_report_tests libc)
-            add_test(NAME linux_crash_report COMMAND linux_crash_report_tests $<TARGET_FILE:libc> basic)
-            add_test(NAME linux_crash_report_handlers COMMAND linux_crash_report_tests $<TARGET_FILE:libc> handlers)
-            add_test(NAME linux_crash_report_logging COMMAND linux_crash_report_tests $<TARGET_FILE:libc> logging)
-            add_test(NAME linux_crash_report_hang COMMAND linux_crash_report_tests $<TARGET_FILE:libc> hang)
-            set_tests_properties(linux_crash_report linux_crash_report_handlers linux_crash_report_logging linux_crash_report_hang PROPERTIES TIMEOUT 30)
-            foreach(test linux_crash_report linux_crash_report_handlers linux_crash_report_logging linux_crash_report_hang)
-                add_asan_test_options(${test} handle_segv=0:handle_sigbus=0:handle_sigfpe=0:use_sigaltstack=0:detect_stack_use_after_return=0)
-            endforeach()
-        endif()
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
         add_test_executable(guest_backtrace_tests ${LIBS_INCLUDE_DIR}/tests/GuestBacktrace.cpp)

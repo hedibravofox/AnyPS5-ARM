@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ShaderRecompiler {
@@ -43,11 +44,12 @@ struct MslProgram {
     std::array<std::uint32_t, 3> workgroup{1, 1, 1};
     std::vector<MslAppendOutput> appends;
     bool storesMemory = true;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> refused;
     ShaderModuleFacts facts;
 };
 
 inline constexpr std::uint32_t MslModuleMagic = 0x314c534du;
-inline constexpr std::uint32_t MslModuleFormat = 4;
+inline constexpr std::uint32_t MslModuleFormat = 5;
 inline constexpr std::size_t MslModuleHeaderWords = 9;
 inline constexpr std::uint32_t MslModuleStoresMemoryFlag = 1u;
 

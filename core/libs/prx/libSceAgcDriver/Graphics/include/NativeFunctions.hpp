@@ -17,7 +17,6 @@ TFunction NativeFunction(const Context& context, const char* name) {
     const std::string_view function(name);
     if (function == "vkFreeMemory") return reinterpret_cast<TFunction>(DeferringNativeFreeMemory());
     if (function == "vkQueueSubmit") return reinterpret_cast<TFunction>(TrackedNativeQueueSubmit());
-    if (function == "vkDestroyFence") return reinterpret_cast<TFunction>(TrackedNativeDestroyFence());
     return reinterpret_cast<TFunction>(Metal::NativeDeviceFunction(name));
 #else
     return context.Function<TFunction>(name);

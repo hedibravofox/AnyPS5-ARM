@@ -17,7 +17,7 @@ bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory);
 #ifdef __APPLE__
 PFN_vkFreeMemory DeferringNativeFreeMemory();
 PFN_vkQueueSubmit TrackedNativeQueueSubmit();
-PFN_vkDestroyFence TrackedNativeDestroyFence();
+void ForgetSubmittedFence(VkFence fence);
 #endif
 std::size_t DeferredObjects(VkDevice device);
 

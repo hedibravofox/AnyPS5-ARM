@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <span>
+#include <stdexcept>
 
 namespace AgcDriver::Metal {
 
@@ -362,6 +364,63 @@ void FreeMemory(VkDevice device, VkDeviceMemory memory) {
     FreeMemory(device, memory, nullptr);
 }
 
+VkResult CreateFence(VkDevice device, bool signaled, VkFence& fence) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::createFence>(device, signaled, fence, result)) return result;
+    const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, signaled ? static_cast<VkFenceCreateFlags>(VK_FENCE_CREATE_SIGNALED_BIT) : 0u};
+    return CreateFence(device, &info, nullptr, &fence);
+}
+
+void DestroyFence(VkDevice device, VkFence fence) {
+    if (Hooked<&TestHooks::destroyFence>(device, fence)) return;
+    DestroyFence(device, fence, nullptr);
+}
+
+VkResult ResetFences(VkDevice device, std::span<const VkFence> fences) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::resetFences>(device, fences, result)) return result;
+    return ResetFences(device, static_cast<std::uint32_t>(fences.size()), fences.data());
+}
+
+VkResult FenceStatus(VkDevice device, VkFence fence) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::fenceStatus>(device, fence, result)) return result;
+    return GetFenceStatus(device, fence);
+}
+
+VkResult WaitForFences(VkDevice device, std::span<const VkFence> fences, bool all, std::uint64_t timeout) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::waitForFences>(device, fences, all, timeout, result)) return result;
+    if (fences.empty()) return VK_SUCCESS;
+    return WaitForFences(device, static_cast<std::uint32_t>(fences.size()), fences.data(), all ? VK_TRUE : VK_FALSE, timeout);
+}
+
+VkResult CreateSemaphore(VkDevice device, bool timeline, std::uint64_t initial, VkSemaphore& semaphore) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::createSemaphore>(device, timeline, initial, semaphore, result)) return result;
+    const VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, nullptr, timeline ? VK_SEMAPHORE_TYPE_TIMELINE : VK_SEMAPHORE_TYPE_BINARY, initial};
+    const VkSemaphoreCreateInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type, 0};
+    return CreateSemaphore(device, &info, nullptr, &semaphore);
+}
+
+void DestroySemaphore(VkDevice device, VkSemaphore semaphore) {
+    if (Hooked<&TestHooks::destroySemaphore>(device, semaphore)) return;
+    DestroySemaphore(device, semaphore, nullptr);
+}
+
+VkResult SemaphoreValue(VkDevice device, VkSemaphore semaphore, std::uint64_t& value) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::semaphoreValue>(device, semaphore, value, result)) return result;
+    return GetSemaphoreCounterValue(device, semaphore, &value);
+}
+
+VkResult SignalSemaphore(VkDevice device, VkSemaphore semaphore, std::uint64_t value) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::signalSemaphore>(device, semaphore, value, result)) return result;
+    const VkSemaphoreSignalInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, semaphore, value};
+    return SignalSemaphore(device, &info);
+}
+
+VkResult WaitSemaphores(VkDevice device, std::span<const VkSemaphore> semaphores, std::span<const std::uint64_t> values, bool any, std::uint64_t timeout) {
+    if (semaphores.size() != values.size()) throw std::invalid_argument("Metal backend: a semaphore wait needs one value per semaphore");
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::waitSemaphores>(device, semaphores, values, any, timeout, result)) return result;
+    const VkSemaphoreWaitInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, any ? static_cast<VkSemaphoreWaitFlags>(VK_SEMAPHORE_WAIT_ANY_BIT) : 0u, static_cast<std::uint32_t>(semaphores.size()), semaphores.data(), values.data()};
+    return WaitSemaphores(device, &info, timeout);
+}
+
 void RegisterMemoryFunctions(const Register& use) {
     use("vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(&AllocateMemory));
     use("vkGetMemoryHostPointerPropertiesEXT", reinterpret_cast<PFN_vkVoidFunction>(&GetMemoryHostPointerProperties));
@@ -374,19 +433,19 @@ void RegisterMemoryFunctions(const Register& use) {
     use("vkGetBufferMemoryRequirements", reinterpret_cast<PFN_vkVoidFunction>(&GetBufferMemoryRequirements));
     use("vkBindBufferMemory", reinterpret_cast<PFN_vkVoidFunction>(&BindBufferMemory));
     use("vkGetBufferDeviceAddressKHR", reinterpret_cast<PFN_vkVoidFunction>(&GetBufferDeviceAddress));
-    use("vkCreateFence", reinterpret_cast<PFN_vkVoidFunction>(&CreateFence));
-    use("vkDestroyFence", reinterpret_cast<PFN_vkVoidFunction>(&DestroyFence));
-    use("vkResetFences", reinterpret_cast<PFN_vkVoidFunction>(&ResetFences));
+    use("vkCreateFence", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkCreateFence>(&CreateFence)));
+    use("vkDestroyFence", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkDestroyFence>(&DestroyFence)));
+    use("vkResetFences", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkResetFences>(&ResetFences)));
     use("vkGetFenceStatus", reinterpret_cast<PFN_vkVoidFunction>(&GetFenceStatus));
-    use("vkWaitForFences", reinterpret_cast<PFN_vkVoidFunction>(&WaitForFences));
-    use("vkCreateSemaphore", reinterpret_cast<PFN_vkVoidFunction>(&CreateSemaphore));
-    use("vkDestroySemaphore", reinterpret_cast<PFN_vkVoidFunction>(&DestroySemaphore));
+    use("vkWaitForFences", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkWaitForFences>(&WaitForFences)));
+    use("vkCreateSemaphore", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkCreateSemaphore>(&CreateSemaphore)));
+    use("vkDestroySemaphore", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkDestroySemaphore>(&DestroySemaphore)));
     use("vkGetSemaphoreCounterValueKHR", reinterpret_cast<PFN_vkVoidFunction>(&GetSemaphoreCounterValue));
-    use("vkWaitSemaphoresKHR", reinterpret_cast<PFN_vkVoidFunction>(&WaitSemaphores));
-    use("vkWaitSemaphores", reinterpret_cast<PFN_vkVoidFunction>(&WaitSemaphores));
+    use("vkWaitSemaphoresKHR", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkWaitSemaphores>(&WaitSemaphores)));
+    use("vkWaitSemaphores", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkWaitSemaphores>(&WaitSemaphores)));
     use("vkGetSemaphoreCounterValue", reinterpret_cast<PFN_vkVoidFunction>(&GetSemaphoreCounterValue));
-    use("vkSignalSemaphoreKHR", reinterpret_cast<PFN_vkVoidFunction>(&SignalSemaphore));
-    use("vkSignalSemaphore", reinterpret_cast<PFN_vkVoidFunction>(&SignalSemaphore));
+    use("vkSignalSemaphoreKHR", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkSignalSemaphore>(&SignalSemaphore)));
+    use("vkSignalSemaphore", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkSignalSemaphore>(&SignalSemaphore)));
     use("vkCreateCommandPool", reinterpret_cast<PFN_vkVoidFunction>(&CreateCommandPool));
 }
 

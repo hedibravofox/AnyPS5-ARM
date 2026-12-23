@@ -307,17 +307,15 @@ Shader validation (`MTL_SHADER_VALIDATION=1`) is not used. It rewrites every sha
 
 ## Write watch tests
 
-On Linux the guest write watch needs the kernel's asynchronous `userfaultfd` write protection (`UFFD_FEATURE_WP_ASYNC`), available from Linux 6.7. On an older kernel the runtime falls back to comparing guest memory, and the tests that need the watch fail by design instead of skipping. WSL 2's default 5.15 kernel is such a host: run `wsl --update` before treating those failures as regressions.
-
 The macOS write watch can be built and tested separately, without submodules or the prx libraries:
 
 ```sh
-cmake -S core/libs/tests/write_watch -B build/write-watch -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64
+cmake -S core/libs/tests/write_watch -B build/write-watch -DCMAKE_BUILD_TYPE=Release
 cmake --build build/write-watch
 ctest --test-dir build/write-watch --output-on-failure
 ```
 
-With `CMAKE_OSX_ARCHITECTURES=x86_64` Apple silicon runs the tests through Rosetta, which is how relinked titles run; without it they run natively. The full `BUILD_TESTING` build on macOS also registers them.
+The tests run natively on Apple silicon. The full `BUILD_TESTING` build also registers them.
 
 ## Pipe write tests
 

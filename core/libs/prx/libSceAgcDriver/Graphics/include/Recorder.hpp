@@ -4,6 +4,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/BarrierBatch.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Context.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PassHazards.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Mutex.hpp"
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include <unordered_map>
@@ -1074,23 +1075,15 @@ private:
     // lookup per call, paid by every reap, store and submit otherwise. APS5_NO_PROC_TABLE=1 leaves
     // them null and resolves per call as before; vkWaitSemaphoresKHR stays a lazy lookup (timeline
     // semaphores are optional).
-    PFN_vkGetFenceStatus getFenceStatus = nullptr;
-    PFN_vkGetSemaphoreCounterValueKHR getSemaphoreCounterValue = nullptr;
-    PFN_vkResetFences resetFences = nullptr;
-    PFN_vkWaitForFences waitForFences = nullptr;
     PFN_vkBeginCommandBuffer beginCommandBuffer = nullptr;
     PFN_vkEndCommandBuffer endCommandBuffer = nullptr;
     PFN_vkQueueSubmit queueSubmit = nullptr;
     PFN_vkCmdPipelineBarrier cmdPipelineBarrier = nullptr;
-    PFN_vkCmdBeginQuery cmdBeginQuery = nullptr;
-    PFN_vkCmdEndQuery cmdEndQuery = nullptr;
-    PFN_vkCmdResetQueryPool cmdResetQueryPool = nullptr;
-    PFN_vkCmdCopyQueryPoolResults cmdCopyQueryPoolResults = nullptr;
     template<typename TFunction>
     TFunction function(TFunction resolved, FunctionName name) const {
         return resolved != nullptr ? resolved : context.Function<TFunction>(name);
     }
-    VkResult fenceStatus(VkFence fence) const { return function(getFenceStatus, "vkGetFenceStatus")(context.device, fence); }
+    VkResult fenceStatus(VkFence fence) const { return FenceStatus(context, fence); }
     bool gpuDone(const Batch& batch) const;
     std::uint64_t readTimeline() const;
     void recordBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) const;

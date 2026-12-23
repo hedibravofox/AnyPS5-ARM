@@ -976,6 +976,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
     targetOptions.float16NarrowNans = request.target.float16NarrowNans || request.target.relaxedFloat;
     targetOptions.meshInlineFunctions = request.target.meshInlineFunctions;
     targetOptions.coherentBufferAtomics = request.target.coherentBufferAtomics;
+    targetOptions.allowMissingFloat64 = request.target.mslModules;
     targetOptions.spannedShuffleThroughMemory = request.target.spannedShuffleThroughMemory;
     targetOptions.spannedUnreachableStays = request.target.spannedUnreachableStays || request.target.spannedUnreachableVerify;
     targetOptions.spannedUnreachableVerify = request.target.spannedUnreachableVerify;
@@ -1021,6 +1022,7 @@ CompiledVariant emitVariant(const RecompileRequest& request, IrProgram& program)
             }
         }
     }
+    if (emitted.missingFloat64 && result.msl.empty()) throw std::runtime_error("64-bit float instructions need the Float64 capability, which the device lacks, and the shader has no MSL module: " + result.mslRefusal);
     if (!emitted.keptPastUnreachable.empty()) std::fprintf(stderr, "[spanned-wave] 0x%llx keeps spanned waves past an OpUnreachable (APS5_SPANNED_UNREACHABLE_STAYS%s); counting it as an exit would refuse: %s\n", static_cast<unsigned long long>(request.shader.codeAddress), targetOptions.spannedUnreachableVerify ? ", verified as specialization-switch defaults" : "", emitted.keptPastUnreachable.c_str());
     result.registrationModule = registration;
     if (targetOptions.meshAsCompute) result.meshEmulation = MeshEmulationRole::Compute;
@@ -1810,6 +1812,7 @@ RecompileResult materializeResult(const CompiledVariant& variant, const Recompil
     }
     result.mslRefusal = artifact.mslRefusal;
     result.facts = artifact.facts;
+    if (!artifact.msl.empty() && result.msl.empty()) result.mslRefusal = "8- or 16-bit image atomic";
     const auto resolved = ResourceMaterializer::ResolveImageTablesShared(variant.info.info, snapshot, artifact.variantId);
     const auto& tables = *resolved;
     BindingAllocationResult bindings;

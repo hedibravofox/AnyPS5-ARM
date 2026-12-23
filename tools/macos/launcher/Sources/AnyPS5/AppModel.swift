@@ -546,6 +546,8 @@ final class AppModel: ObservableObject {
     var launcherReport: LauncherReportState?
     /// Opens a link in the browser; the tests keep it.
     var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var showFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    var launcherReportFolder = LauncherProblemReport.defaultFolder
     @Published private(set) var galleryShots: [URL] = []
     @Published var onboardingStep = 0
     @Published var onboardingChoices: [Int: Int] = [:]
@@ -1125,6 +1127,8 @@ final class AppModel: ObservableObject {
         lookUpUpdate(told: true)
     }
 
+    var updatesOff: Bool { ReleaseSource.repository == nil }
+
     func checkForUpdate() {
         guard persists, preferences.checkUpdates ?? true, updateProgress == nil, !checkingUpdates else { return }
         lookUpUpdate(told: false)
@@ -1147,6 +1151,7 @@ final class AppModel: ObservableObject {
     }
 
     private func lookUpUpdate(told: Bool) {
+        guard !updatesOff else { return }
         let current = AppModel.runningVersion
         let channel = updateChannel
         checkingUpdates = true
@@ -1178,6 +1183,8 @@ final class AppModel: ObservableObject {
                 } else if told {
                     self.show(T.format(.launcherUpToDate, current), symbol: "checkmark.circle.fill")
                 }
+            case .off:
+                break
             case .failed:
                 self.updateCheckFailed = true
                 if told { self.show(T.text(.updateCheckFailed), symbol: "exclamationmark.triangle.fill") }

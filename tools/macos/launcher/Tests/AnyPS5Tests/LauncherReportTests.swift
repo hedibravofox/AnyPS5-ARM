@@ -2,41 +2,76 @@
 import AnyPS5Core
 import XCTest
 
-/// After the launcher's own crash or a long stall, the next start offers Send Report: one press
-/// opens the filled-in issue, and nothing opens before it.
 @MainActor
 final class LauncherReportTests: XCTestCase {
     var opened: [URL] = []
+    var shown: [URL] = []
     var forgotten = 0
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-reports-\(UUID().uuidString)")
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+    }
 
     func model() throws -> AppModel {
         let model = try LauncherFixture.model()
         model.openLink = { [weak self] in self?.opened.append($0) }
+        model.showFile = { [weak self] in self?.shown.append($0) }
+        model.launcherReportFolder = folder
         return model
     }
 
     func found(_ model: AppModel, _ problem: LauncherProblem) async {
         model.launcherProblemFound(problem) { [weak self] in self?.forgotten += 1 }
         let end = Date().addingTimeInterval(5)
-        while model.launcherReport?.issue == nil && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
+        while model.launcherReport?.report == nil && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
         try? await Task.sleep(for: .milliseconds(20))
     }
 
     let crash = LauncherProblem(kind: .crash, at: Date(), version: "0.2.26", platform: "macOS", error: "Fatal signal SIGSEGV (a bad memory access)")
 
-    func testAfterACrashSendReportOpensTheIssueInOneStep() async throws {
+    func testAReportThatCannotBeWrittenStaysToBeSavedAgain() async throws {
+        let model = try model()
+        await found(model, crash)
+        try Data().write(to: folder)
+        XCTAssertTrue(model.handle(.select))
+        XCTAssertEqual(shown, [])
+        XCTAssertEqual(forgotten, 0)
+        XCTAssertNotNil(model.launcherReport)
+        XCTAssertEqual(model.overlay, .launcherReport)
+        try FileManager.default.removeItem(at: folder)
+        XCTAssertTrue(model.handle(.select))
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(forgotten, 1)
+        XCTAssertNil(model.launcherReport)
+    }
+
+    func testAfterACrashSaveReportKeepsAFileInOneStep() async throws {
         let model = try model()
         await found(model, crash)
         XCTAssertEqual(model.overlay, .launcherReport)
-        XCTAssertEqual(model.menuIndex, 0, "Send Report first")
+        XCTAssertEqual(model.menuIndex, 0, "Save Report first")
         XCTAssertEqual(model.launcherReport?.headline, "AnyPS5 closed unexpectedly")
-        XCTAssertEqual(opened, [], "nothing opens before the user presses it")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "nothing is written before the user presses it")
         XCTAssertTrue(model.handle(.select))
-        XCTAssertEqual(opened.count, 1)
-        XCTAssertTrue(opened.first?.absoluteString.contains("template=launcher_crash.yml") == true)
-        XCTAssertTrue(opened.first?.absoluteString.contains("SIGSEGV") == true)
+        XCTAssertEqual(opened, [], "no page opens")
+        let file = try XCTUnwrap(shown.first)
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(file.deletingLastPathComponent().path, folder.path)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("SIGSEGV"))
         XCTAssertNil(model.overlay)
         XCTAssertEqual(forgotten, 1, "not offered again")
+    }
+
+    func testAReportThatCannotBeSavedIsKept() async throws {
+        let model = try model()
+        try Data().write(to: folder)
+        await found(model, crash)
+        XCTAssertTrue(model.handle(.select))
+        XCTAssertEqual(shown, [])
+        XCTAssertEqual(forgotten, 0)
+        XCTAssertEqual(model.overlay, .launcherReport)
+        XCTAssertNotNil(model.launcherReport)
     }
 
     func testAStallShowsItsLength() async throws {

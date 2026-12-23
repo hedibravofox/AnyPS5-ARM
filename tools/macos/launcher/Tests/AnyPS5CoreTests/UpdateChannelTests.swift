@@ -105,7 +105,7 @@ final class UpdateChannelLookupTests: XCTestCase {
 
     /// Switching to Nightly finds the newest nightly at once.
     func testNightlyOffersTheNewestNightly() async {
-        let found = await Updates.lookup(current: "0.2.16-arm", channel: .nightly, session: session)
+        let found = await Updates.lookup(current: "0.2.16-arm", channel: .nightly, repository: "AnyTogether/AnyPS5-ARM", session: session)
         guard case .newer(let release) = found else { return XCTFail("no nightly offered: \(found)") }
         XCTAssertEqual(release.tag, "v0.2.17-arm-nightly.20261025.2")
         XCTAssertEqual(ChannelStub.asked, ["/repos/AnyTogether/AnyPS5-ARM/releases"])
@@ -113,7 +113,7 @@ final class UpdateChannelLookupTests: XCTestCase {
 
     /// Stable keeps asking for the latest release, as before the channels.
     func testStableAsksForTheLatestRelease() async {
-        let found = await Updates.lookup(current: "0.2.15-arm", channel: .stable, session: session)
+        let found = await Updates.lookup(current: "0.2.15-arm", channel: .stable, repository: "AnyTogether/AnyPS5-ARM", session: session)
         guard case .newer(let release) = found else { return XCTFail("no release offered: \(found)") }
         XCTAssertEqual(release.tag, "v0.2.16-arm")
         XCTAssertEqual(ChannelStub.asked, ["/repos/AnyTogether/AnyPS5-ARM/releases/latest"])
@@ -121,26 +121,26 @@ final class UpdateChannelLookupTests: XCTestCase {
 
     /// Back on Stable from a nightly: the older stable release is never offered...
     func testBackOnStableNeverGoesBack() async {
-        let found = await Updates.lookup(current: "0.2.17-arm-nightly.20261025.2", channel: .stable, session: session)
+        let found = await Updates.lookup(current: "0.2.17-arm-nightly.20261025.2", channel: .stable, repository: "AnyTogether/AnyPS5-ARM", session: session)
         XCTAssertEqual(found, .current)
     }
 
     /// ...but the release the nightly led to is.
     func testBackOnStableTakesTheNewerRelease() async {
         ChannelStub.latest = Data(#"{"tag_name":"v0.2.17-arm","html_url":"https://github.com/AnyTogether/AnyPS5-ARM/releases/tag/v0.2.17-arm","draft":false,"prerelease":false,"assets":[{"name":"AnyPS5-macOS.zip","browser_download_url":"https://example.com/a.zip","size":1}]}"#.utf8)
-        let found = await Updates.lookup(current: "0.2.17-arm-nightly.20261025.2", channel: .stable, session: session)
+        let found = await Updates.lookup(current: "0.2.17-arm-nightly.20261025.2", channel: .stable, repository: "AnyTogether/AnyPS5-ARM", session: session)
         guard case .newer(let release) = found else { return XCTFail("the release was not offered: \(found)") }
         XCTAssertEqual(release.version, "0.2.17")
     }
 
     func testTheNewestNightlyRunningIsUpToDate() async {
-        let found = await Updates.lookup(current: "0.2.17-arm-nightly.20261025.2", channel: .nightly, session: session)
+        let found = await Updates.lookup(current: "0.2.17-arm-nightly.20261025.2", channel: .nightly, repository: "AnyTogether/AnyPS5-ARM", session: session)
         XCTAssertEqual(found, .current)
     }
 
     func testAListThatIsNoListIsAFailure() async {
         ChannelStub.list = Data(#"{"message":"API rate limit exceeded"}"#.utf8)
-        let found = await Updates.lookup(current: "0.2.16-arm", channel: .nightly, session: session)
+        let found = await Updates.lookup(current: "0.2.16-arm", channel: .nightly, repository: "AnyTogether/AnyPS5-ARM", session: session)
         XCTAssertEqual(found, .failed)
     }
 }

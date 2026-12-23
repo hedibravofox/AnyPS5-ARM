@@ -2,7 +2,7 @@
 
     python3 tools/package_native_title.py prepare --dump <dump> --work <dir>
     python3 tools/package_native_title.py translate --work <dir> --translator <dir> [--jobs 4] [--shards 24]
-    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir>
+    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir> [--build <dir>] [--jobs 4]
     python3 tools/package_native_title.py bundle --work <dir> --libs <arm64 prx dir> --dump <dump> [--copy-game] <Title.app>
     python3 tools/package_native_title.py check <Title.app>
     python3 tools/package_native_title.py stage-translator --translator <build dir> <output dir>
@@ -14,16 +14,20 @@ system libraries a dump carries to start on an older firmware, which the engine'
 in tools/macos/patches are applied to the eboot's ELF, and <work>/title.json lists the modules. The dump
 is only read.
 
-translate runs aps5-translator: one discovery of the eboot, then the eboot in shards and each module as
-one object, at most --jobs at once, into <work>/objects. A job that ended keeps its object, so the step
-continues where an earlier run stopped.
+translate runs aps5-translator: one discovery of the eboot, then the eboot in --shards shards, at most
+--jobs at once, into <work>/objects. A module becomes one object, or, since a job's memory grows by about
+1 GB with each MiB of code, one shard for each 2 MiB of code after a discovery of its own. A job that ended
+keeps its object, so the step continues where an earlier run stopped.
 
 link binds every object into one arm64 program, <work>/link/eboot. A module's exports win over the
 engine libraries'; a name several modules export stays with the module whose library an importer names,
 else with the first, and inside the others. Each imported NID binds to the library the guest names for it; an NID no library
-exports is linked to a stub that names it and aborts, and <work>/link/stubbed.txt lists them. A missing
-shard stops the step; --incomplete links what is there for a check of the link alone, and the bundle
-made from it refuses to start.
+exports is linked to a stub that names it and aborts, and <work>/link/stubbed.txt lists them.
+tools/translator/host_abi.py reads the engine build the libraries come from (--build, by default the build
+folder that holds --libs) and writes how to call the exports whose arm64 calling convention differs from
+the console's; without these tables such a call passes its arguments wrongly. A missing object stops the
+step; --incomplete links what is there for a check of the link alone, and the bundle made from it refuses
+to start.
 
 bundle makes the application: the program, the engine libraries, a launch script that names the macOS it needs on an older one (CMakeLists.txt's ANYPS5_MACOS_MINIMUM), and the game data as a link to the dump or, with --copy-game, a copy. Every file is signed ad hoc.
 
@@ -62,6 +66,7 @@ ELF_MAGIC = b"\x7fELF"
 NID = re.compile(r"_[A-Za-z0-9+-]{11}")
 NID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
+MODULE_SHARD_CODE = 2 << 20
 TRANSLATOR_ARGUMENTS = "-enable-machine-outliner=never"
 GUEST_WINDOW = (0x7000000000, 0x8C00000000)
 IMPORT_LIBRARY = 0x61000049
@@ -265,22 +270,49 @@ def prepare(arguments):
     return 1 if any(state.startswith("skipped") for _, state in results) else 0
 
 
-def translation_jobs(work, shards):
-    """name -> (translator arguments, translator environment), in the order they start."""
+def module_shards(data):
+    """How many shards a module is translated in, from the bytes of code it loads."""
+    code = sum(size for kind, flags, _, _, _, size, _, _ in program_headers(data) if kind == 1 and flags & 1)
+    return max(1, -(-code // MODULE_SHARD_CODE))
+
+
+def planned_split(work, shards):
+    title = json.loads((work / "title.json").read_text())
+    return {"shards": shards, "modules": {module["name"]: module_shards((work / "inputs" / module["elf"]).read_bytes()) for module in title["modules"][1:]}}
+
+
+def translation_jobs(work, split):
+    """name -> (translator arguments, translator environment), in the order they start. A module that
+    already has its whole object is one job, whatever its split."""
     title = json.loads((work / "title.json").read_text())
     inputs, objects = work / "inputs", work / "objects"
-    eboot = str(inputs / "eboot.elf")
-    jobs = {"discovery": ([eboot, str(objects / "discovery.bin"), "--discover"], {})}
+    discoveries, translations = {}, {}
+
+    def add(prefix, elf, shards, environment):
+        discovery = f"{prefix}discovery"
+        discoveries[discovery] = ([str(elf), str(objects / f"{discovery}.partial"), "--discover"], environment)
+        for shard in range(shards):
+            name = f"{prefix}shard{shard}"
+            translations[name] = ([str(elf), str(objects / f"{name}.partial")],
+                                  {**environment, "APS5_TRANSLATOR_SHARD": f"{shard}/{shards}", "APS5_TRANSLATOR_DISCOVERY": str(objects / f"{discovery}.bin")})
+
     for module in title["modules"][1:]:
-        jobs[module["name"]] = ([str(inputs / module["elf"]), str(objects / f"{module['name']}.partial")], {"APS5_TRANSLATOR_MODULE": module["name"]})
-    for shard in range(shards):
-        jobs[f"shard{shard}"] = ([eboot, str(objects / f"shard{shard}.partial")],
-                                 {"APS5_TRANSLATOR_SHARD": f"{shard}/{shards}", "APS5_TRANSLATOR_DISCOVERY": str(objects / "discovery.bin")})
-    return jobs
+        name, elf, environment = module["name"], inputs / module["elf"], {"APS5_TRANSLATOR_MODULE": module["name"]}
+        shards = split["modules"].get(name, 1)
+        if shards == 1 or (objects / f"{name}.o").exists():
+            translations[name] = ([str(elf), str(objects / f"{name}.partial")], environment)
+        else:
+            add(f"{name}-", elf, shards, environment)
+    add("", inputs / "eboot.elf", split["shards"], {})
+    return {**discoveries, **translations}
+
+
+def job_output(objects, name, command):
+    return objects / (f"{name}.bin" if "--discover" in command else f"{name}.o")
 
 
 def pending_jobs(jobs, objects):
-    return [name for name in jobs if not (objects / ("discovery.bin" if name == "discovery" else f"{name}.o")).exists()]
+    return [name for name, (command, _) in jobs.items() if not job_output(objects, name, command).exists()]
 
 
 def translate(arguments):
@@ -289,10 +321,16 @@ def translate(arguments):
     objects.mkdir(exist_ok=True)
     logs.mkdir(exist_ok=True)
     state = work / "translation.json"
-    if state.exists() and json.loads(state.read_text())["shards"] != arguments.shards and any(objects.glob("shard*.o")):
-        raise Failure(f"{objects} holds shards of another split; remove them or pass the same --shards")
-    state.write_text(json.dumps({"shards": arguments.shards}) + "\n")
-    jobs = translation_jobs(work, arguments.shards)
+    split = planned_split(work, arguments.shards)
+    if state.exists():
+        earlier = json.loads(state.read_text())
+        if earlier["shards"] != split["shards"] and any(objects.glob("shard*.o")):
+            raise Failure(f"{objects} holds shards of another split; remove them or pass the same --shards")
+        for name, count in split["modules"].items():
+            if earlier.get("modules", {}).get(name, count) != count and any(objects.glob(f"{name}-shard*.o")):
+                raise Failure(f"{objects} holds shards of another split of {name}; remove {name}-*")
+    state.write_text(json.dumps(split) + "\n")
+    jobs = translation_jobs(work, split)
     names = pending_jobs(jobs, objects)
     translator = arguments.translator.resolve() / "aps5-translator"
     running = {}
@@ -322,7 +360,7 @@ def translate(arguments):
         process.returncode = code = os.waitstatus_to_exitcode(status)
         partial = objects / f"{name}.partial"
         if code == 0 and partial.exists():
-            partial.rename(objects / f"{name}.o")
+            partial.rename(job_output(objects, name, jobs[name][0]))
         note(f"{name} exit {code} | {time.monotonic() - began:.0f} s real {usage.ru_utime + usage.ru_stime:.0f} s cpu | peak {usage.ru_maxrss / 2**30:.2f} GB | done {time.strftime('%T')}")
         return code == 0
 
@@ -337,10 +375,11 @@ def translate(arguments):
                 note(f"stopped: {free:.0f} GB free, fewer than {arguments.min_free_gb}")
                 good = False
                 break
-            name = names.pop(0)
-            start(name)
-            if name == "discovery":
+            name = next((name for name in names if Path(jobs[name][1].get("APS5_TRANSLATOR_DISCOVERY", work)).exists()), None)
+            if name is None:
                 break
+            names.remove(name)
+            start(name)
         if running:
             good = collect() and good
     note(f"finished {time.strftime('%T')} after {time.monotonic() - began:.0f} s, {'all exit 0' if good else 'FAILED'}")
@@ -390,14 +429,26 @@ def exports_trie(library):
 
 
 def shard_state(work):
-    """(objects to link, shard numbers that are missing)."""
-    objects = work / "objects"
-    present = {int(path.stem[5:]) for path in objects.glob("shard*.o") if path.stem[5:].isdigit()}
-    state = work / "translation.json"
-    count = json.loads(state.read_text())["shards"] if state.exists() else max(present, default=-1) + 1
-    unfinished = {int(path.stem[5:]) for path in objects.glob("shard*.partial") if path.stem[5:].isdigit()}
-    missing = sorted((set(range(count)) | unfinished) - present)
-    return sorted(objects.glob("*.o")), missing
+    """(object name of the program or a module -> its files, names of the jobs whose object is missing)."""
+    objects, state = work / "objects", work / "translation.json"
+    title = json.loads((work / "title.json").read_text())
+    if state.exists():
+        split = {"modules": {}, **json.loads(state.read_text())}
+    else:
+        known = [path.stem[5:] for path in [*objects.glob("shard*.o"), *objects.glob("shard*.partial")]]
+        split = {"shards": max((int(number) for number in known if number.isdigit()), default=-1) + 1, "modules": {}}
+    jobs = translation_jobs(work, split)
+    groups = {module["name"]: [] for module in title["modules"]}
+    missing = []
+    for name, (command, environment) in jobs.items():
+        if "--discover" in command:
+            continue
+        path = job_output(objects, name, command)
+        if path.exists():
+            groups[environment.get("APS5_TRANSLATOR_MODULE", title["modules"][0]["name"])].append(path)
+        else:
+            missing.append(name)
+    return {name: paths for name, paths in groups.items() if paths}, missing
 
 
 def choose_providers(wanted, exported, expected):
@@ -449,13 +500,25 @@ def compile_source(source, *options):
     return target
 
 
+def engine_build(libs, build):
+    """The configured engine build whose sources describe the exports of `libs`."""
+    if build is None:
+        parents = libs.resolve().parents
+        build = parents[2] if len(parents) > 2 else libs
+    build = build.resolve()
+    if not (build / "CMakeCache.txt").is_file() or not (build / "build.ninja").is_file():
+        raise Failure(f"{build} is no engine build made with Ninja; pass the build that made {libs} as --build")
+    return build
+
+
 def link(arguments):
     work, translator = arguments.work.resolve(), arguments.translator.resolve()
-    objects, missing = shard_state(work)
-    if not objects:
+    groups, missing = shard_state(work)
+    if not groups:
         raise Failure(f"no objects in {work / 'objects'}")
     if missing and not arguments.incomplete:
-        raise Failure(f"shards missing: {' '.join(map(str, missing))}; run translate again, or pass --incomplete to check the link alone")
+        raise Failure(f"translations missing: {' '.join(missing)}; run translate again, or pass --incomplete to check the link alone")
+    build = engine_build(arguments.libs, arguments.build)
     out = work / "link"
     out.mkdir(exist_ok=True)
     title = json.loads((work / "title.json").read_text())
@@ -465,15 +528,17 @@ def link(arguments):
         own_libraries[module["name"]] = exported_libraries(data)
         for nid, libraries in import_libraries(data).items():
             expected[nid] |= libraries
-    exports = {path.stem: nid_symbols("-g", "-U", "-j", path) for path in objects if not path.stem.startswith("shard")}
+    program = title["modules"][0]["name"]
+    exports = {name: nid_symbols("-g", "-U", "-j", *paths) for name, paths in groups.items() if name != program}
     hidden = duplicate_exports(exports, own_libraries, expected)
-    for index, path in enumerate(objects):
-        if hidden.get(path.stem):
-            names = out / f"{path.stem}.private.txt"
-            names.write_text("".join(name + "\n" for name in sorted(hidden[path.stem])))
-            objects[index] = out / f"{path.stem}.o"
-            run("ld", "-r", "-arch", "arm64", path, "-unexported_symbols_list", names, "-o", objects[index])
-            print(f"{path.stem}: {len(hidden[path.stem])} names another module also exports stay inside it")
+    for module in hidden:
+        names = out / f"{module}.private.txt"
+        names.write_text("".join(name + "\n" for name in sorted(hidden[module])))
+        joined = out / f"{module}.o"
+        run("ld", "-r", "-arch", "arm64", *groups[module], "-unexported_symbols_list", names, "-o", joined)
+        groups[module] = [joined]
+        print(f"{module}: {len(hidden[module])} names another module also exports stay inside it")
+    objects = [path for paths in groups.values() for path in paths]
     undefined = set(output("nm", "-u", "-j", *objects).split())
     defined = set(output("nm", "-g", "-U", "-j", *objects).split())
     wanted = {name for name in undefined - defined if NID.fullmatch(name)}
@@ -491,17 +556,18 @@ def link(arguments):
     records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
     (out / "modules.c").write_text(link_native.module_table(records))
     print(f"{len(records)} guest modules beside the program: {' '.join(name[len('aps5_record_'):] for name in records) or 'none'}")
+    run(sys.executable, TOOLS / "translator" / "host_abi.py", out / "host_abi.c", "--build", build, "--report", out / "host_abi.txt", "--jobs", arguments.jobs)
     start, size = GUEST_WINDOW
     (out / "window.s").write_text(f"\t.zerofill __APS5WIN,__window,_aps5_guest_window,{size:#x},14\n")
-    parts = [compile_source(out / "stubs.c"), compile_source(out / "thunks.s"), compile_source(out / "resolver.c", "-O2"), compile_source(out / "modules.c"), compile_source(out / "window.s")]
+    parts = [compile_source(out / "stubs.c"), compile_source(out / "thunks.s"), compile_source(out / "resolver.c", "-O2"), compile_source(out / "modules.c"), compile_source(out / "host_abi.c", "-O1"), compile_source(out / "window.s")]
     response = out / "objects.txt"
     response.write_text("".join(f"{path}\n" for path in [*objects, *parts]))
     lenient = ["-Wl,-undefined,dynamic_lookup"] if missing else []
     run("clang++", "-arch", "arm64", "-Wl,-filelist," + str(response), f"-Wl,-segaddr,__APS5WIN,{start:#x}", "-Wl,-segprot,__APS5WIN,---,---", *lenient,
         translator / "libaps5-translator-runtime.a", *providers, "-Wl,-rpath,@executable_path/libs", "-o", out / "eboot")
     sign(out / "eboot")
-    (out / "state.json").write_text(json.dumps({"missingShards": missing}) + "\n")
-    print(f"{out / 'eboot'}: linked" + (f", NOT RUNNABLE: shards {' '.join(map(str, missing))} are missing" if missing else ""))
+    (out / "state.json").write_text(json.dumps({"missing": missing}) + "\n")
+    print(f"{out / 'eboot'}: linked" + (f", NOT RUNNABLE: {' '.join(missing)} missing" if missing else ""))
     return 0
 
 
@@ -512,7 +578,7 @@ def bundle(arguments):
         raise Failure(f"no linked program: {program}")
     if app.suffix != ".app":
         raise Failure(f"the bundle name must end in .app: {app}")
-    missing = json.loads((work / "link" / "state.json").read_text())["missingShards"]
+    missing = json.loads((work / "link" / "state.json").read_text())["missing"]
     libraries = sorted(arguments.libs.resolve().glob("*.prx")) + sorted(arguments.libs.resolve().glob("*.dylib"))
     if not libraries:
         raise Failure(f"no prx libraries in {arguments.libs}")
@@ -536,7 +602,7 @@ def bundle(arguments):
         (resources / "game" / "app0").symlink_to(dump)
     (macos / "app0").symlink_to(Path("..") / "Resources" / "game" / "app0")
     launch = macos / "launch"
-    launch.write_text(LAUNCH_INCOMPLETE.format(missing=" ".join(f"shard {shard}" for shard in missing)) if missing else LAUNCH.format(identifier=identifier, title_id=title_id, minimum=minimum[0]))
+    launch.write_text(LAUNCH_INCOMPLETE.format(missing=" ".join(missing)) if missing else LAUNCH.format(identifier=identifier, title_id=title_id, minimum=minimum[0]))
     launch.chmod(0o755)
     info = {"CFBundleName": name, "CFBundleDisplayName": name, "CFBundleIdentifier": identifier, "CFBundleExecutable": "launch", "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": version, "CFBundleVersion": version, "LSMinimumSystemVersion": minimum_macos.version_text(minimum),
@@ -552,6 +618,12 @@ def bundle(arguments):
 
 def dependencies(path):
     return [line.split()[0] for line in output("otool", "-arch", "arm64", "-L", path).splitlines()[1:] if line.strip()]
+
+
+def loaded_libraries(path):
+    """What `path` loads: otool -L also lists a library's own install name, which nothing has to provide."""
+    own = output("otool", "-arch", "arm64", "-D", path).splitlines()[1:]
+    return [dependency for dependency in dependencies(path) if dependency not in own]
 
 
 def exported_names(path):
@@ -600,7 +672,7 @@ def check(arguments):
             continue
         if subprocess.run(["codesign", "--verify", "--strict", str(path)], capture_output=True).returncode != 0:
             problems.append(f"{name}: signature not valid")
-        for dependency in dependencies(path):
+        for dependency in loaded_libraries(path):
             if dependency.startswith("@rpath/") and dependency[7:] not in paths:
                 problems.append(f"{name}: needs {dependency}, not in the bundle")
             elif dependency.startswith("/") and not dependency.startswith(SYSTEM_PREFIXES):
@@ -672,7 +744,9 @@ def main():
     step.add_argument("--work", required=True, type=Path)
     step.add_argument("--libs", required=True, type=Path)
     step.add_argument("--translator", required=True, type=Path)
-    step.add_argument("--incomplete", action="store_true", help="link although shards are missing; the result does not run")
+    step.add_argument("--build", type=Path, help="the engine build that made --libs, when --libs is not inside it")
+    step.add_argument("--jobs", type=int, default=4, help="engine sources compiled at once to learn how to call them")
+    step.add_argument("--incomplete", action="store_true", help="link although translations are missing; the result does not run")
     step.set_defaults(action=link)
     step = steps.add_parser("bundle")
     step.add_argument("--work", required=True, type=Path)

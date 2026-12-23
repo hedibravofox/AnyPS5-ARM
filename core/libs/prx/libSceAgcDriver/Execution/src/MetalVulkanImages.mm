@@ -160,6 +160,11 @@ VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo* info,
         const auto swap = [](MTLTextureSwizzle channel) { return channel == MTLTextureSwizzleRed ? MTLTextureSwizzleBlue : channel == MTLTextureSwizzleBlue ? MTLTextureSwizzleRed : channel; };
         swizzle = MTLTextureSwizzleChannelsMake(swap(swizzle.red), swap(swizzle.green), swap(swizzle.blue), swap(swizzle.alpha));
     }
+    const bool depthView = info->subresourceRange.aspectMask != VK_IMAGE_ASPECT_STENCIL_BIT && (pixel == MTLPixelFormatDepth16Unorm || pixel == MTLPixelFormatDepth32Float || pixel == MTLPixelFormatDepth24Unorm_Stencil8 || pixel == MTLPixelFormatDepth32Float_Stencil8);
+    if (depthView) {
+        const auto depthOnly = [](MTLTextureSwizzle channel) { return channel == MTLTextureSwizzleGreen || channel == MTLTextureSwizzleBlue ? MTLTextureSwizzleZero : channel == MTLTextureSwizzleAlpha ? MTLTextureSwizzleOne : channel; };
+        swizzle = MTLTextureSwizzleChannelsMake(depthOnly(swizzle.red), depthOnly(swizzle.green), depthOnly(swizzle.blue), depthOnly(swizzle.alpha));
+    }
     const auto sliceCount = image->type == VK_IMAGE_TYPE_3D ? 1u : layers;
     const auto viewType = image->type == VK_IMAGE_TYPE_3D ? MTLTextureType3D : ViewTypeOf(info->viewType, *image);
     view->texture = [image->texture newTextureViewWithPixelFormat:pixel textureType:viewType levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(image->type == VK_IMAGE_TYPE_3D ? 0 : info->subresourceRange.baseArrayLayer, sliceCount) swizzle:swizzle];

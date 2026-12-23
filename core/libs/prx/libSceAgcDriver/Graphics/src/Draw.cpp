@@ -729,7 +729,15 @@ bool materializeCmaskClear(const Context& context, const ColorTarget& color, con
     std::vector<std::uint32_t> cleared;
     const auto state = readCmask(color, layout, cleared);
     if (state == CmaskState::Expanded) {
-        proveCmask(color.cmaskAddress, bytes, collected);
+        std::vector<std::byte> current(bytes);
+        GuestMemory::Read(color.cmaskAddress, current, CmaskLayout::Alignment);
+        if (std::all_of(current.begin(), current.end(), [](std::byte value) { return value == std::byte{0xff}; })) {
+            proveCmask(color.cmaskAddress, bytes, collected);
+            return false;
+        }
+        const std::vector<std::byte> expanded(bytes, std::byte{0xff});
+        GuestMemory::Write(color.cmaskAddress, expanded, CmaskLayout::Alignment);
+        proveCmask(color.cmaskAddress, bytes, GuestMemory::CollectWrites(color.cmaskAddress, bytes));
         return false;
     }
     Require(color.dccAddress == 0, "CMASK fast clear of a DCC color target, whose clear belongs in its DCC keys");

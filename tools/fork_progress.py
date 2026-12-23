@@ -50,7 +50,8 @@ FEX_SUMMARY = re.compile(r"^(?:\S+Z )?FEX asm: (\d+)/(\d+)\s*$", re.MULTILINE)
 FIXTURE_SUMMARY = re.compile(r"^(?:\S+Z )?Native fixtures: (\d+)/(\d+)\s*$", re.MULTILINE)
 CTEST_SUMMARY = re.compile(r"\d+% tests passed(?:, (\d+) tests? failed)? out of (\d+)\s*$")
 NOT_RUN = re.compile(r"^(?:\S+Z )?\s*\d+ - \S+ \((?:Skipped|Disabled|Not Run)\)\s*$")
-LEFT_OUT = re.compile(r"^(?:\S+Z )?Left out( on Metal)?: (\^.*?)\s*$", re.MULTILINE)
+LISTED_TEST = re.compile(r"^\s*Test\s+#\d+: (\S+)")
+REGISTERED = re.compile(r"^(?:\S+Z )?Registered tests: ordinary (\d+) \(known failures (\d+), could hang (\d+), window (\d+)\), GPU (\d+) \(known failures (\d+), could hang (\d+), window (\d+)\)\s*$", re.MULTILINE)
 ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError)
 
@@ -130,9 +131,11 @@ def pending_changes(root, heads, remote="origin"):
         return None, []
     if heads:
         git(root, "fetch", "--quiet", "--no-tags", "--filter=blob:none", remote, *[head["sha"] for head in heads])
+    fetched = git(root, "fetch", "--quiet", "--no-tags", "--filter=blob:none", remote, "main") if heads else None
+    main = (git(root, "rev-parse", "FETCH_HEAD") if fetched is not None else None) or "HEAD"
     changes, unread = [], []
     for head in heads:
-        base = git(root, "merge-base", "HEAD", head["sha"])
+        base = git(root, "merge-base", main.strip(), head["sha"])
         files = changed_files(root, base.strip(), head["sha"]) if base else None
         if files is None:
             unread.append(head["label"])
@@ -198,11 +201,6 @@ def ctest_summaries(log):
     return summaries
 
 
-def left_out_patterns(log):
-    found = {("gpu" if metal else "ordinary"): pattern for metal, pattern in LEFT_OUT.findall(log)}
-    return found if set(found) == {"gpu", "ordinary"} else None
-
-
 def full_test_run(repository):
     if not repository:
         return None, "this build did not read the fork's CI runs"
@@ -216,9 +214,9 @@ def full_test_run(repository):
                 if job["name"] != ARM64_JOB or job["conclusion"] not in ("success", "failure"):
                     continue
                 log = job_log(repository, job["databaseId"])
-                summaries, patterns = ctest_summaries(log), left_out_patterns(log)
-                if len(summaries) == 2 and patterns:
-                    return {"ordinary": summaries[0], "gpu": summaries[1], "left_out": patterns, "commit": run["headSha"], "date": run["createdAt"][:10]}, None
+                summaries = ctest_summaries(log)
+                if len(summaries) == 2:
+                    return {"ordinary": summaries[0], "gpu": summaries[1], "registered": registered_tests(log), "commit": run["headSha"], "date": run["createdAt"][:10]}, None
         return None, "no daily or manual run of main has finished every native test yet; a push to main only builds"
     except READ_ERRORS:
         return None, "the fork's CI runs could not be read"
@@ -229,19 +227,47 @@ def known_failures(text):
     return [{"platforms": set(fields[0].split(",")), "pattern": re.compile(fields[1]), "hangs": len(fields) > 2 and fields[2].startswith("Can hang")} for fields in lines if len(fields) > 1]
 
 
-def test_names(path):
-    try:
-        return set(json.loads(read(path))["tests"]) or None if path else None
-    except READ_ERRORS:
+def count_tests(listing, known, is_gpu, is_window):
+    names = {match.group(1) for match in map(LISTED_TEST.match, listing.splitlines()) if match}
+    counts = {}
+    for kind in ("ordinary", "gpu"):
+        lines = [line for line in known if line["platforms"] & ({"all", "macos", "arm64", "metal"} if kind == "gpu" else {"all", "macos", "arm64"})]
+        found = counts[kind] = dict.fromkeys(("registered", "known", "hangs", "window"), 0)
+        for name in names:
+            if bool(is_gpu.search(name)) != (kind == "gpu"):
+                continue
+            found["registered"] += 1
+            matching = [line for line in lines if line["pattern"].fullmatch(name)]
+            if any(line["hangs"] for line in matching):
+                found["hangs"] += 1
+            elif matching:
+                found["known"] += 1
+            elif is_window.search(name):
+                found["window"] += 1
+    return counts
+
+
+def counts_line(counts):
+    def part(label, found):
+        return label + " " + str(found["registered"]) + " (known failures " + str(found["known"]) + ", could hang " + str(found["hangs"]) + ", window " + str(found["window"]) + ")"
+    return "Registered tests: " + part("ordinary", counts["ordinary"]) + ", " + part("GPU", counts["gpu"])
+
+
+def registered_tests(log):
+    found = REGISTERED.findall(log)
+    if not found:
         return None
+    numbers = list(map(int, found[-1]))
+    names = ("registered", "known", "hangs", "window")
+    return {"ordinary": dict(zip(names, numbers[:4])), "gpu": dict(zip(names, numbers[4:]))}
 
 
-def native_tests(root, run, problem, names, gpu):
+def native_tests(run, problem, gpu):
     kind = "gpu" if gpu else "ordinary"
     area = {
         "title": "Native tests: " + ("GPU" if gpu else "ordinary"),
         "means": "Of all registered " + ("GPU tests" if gpu else "tests that need no GPU") + ", the share that passes in the native arm64 build. It does not say how many games run; a test left out or skipped counts as not passed.",
-        "command": "ctest's summary and the 'Left out' patterns in the log of main's last daily or manual \"" + ARM64_JOB + "\" job; the test names come from main's newest saved test graph and the known failures from " + KNOWN_FAILURES.name,
+        "command": "ctest's summary and the line \"Registered tests:\" in the log of main's last daily or manual \"" + ARM64_JOB + "\" job, which counts ctest's full list before anything is left out",
         "note": "", "converted": 0, "total": None, "unit": "tests passing", "rows": [], "problem": problem,
     }
     if not run:
@@ -253,30 +279,19 @@ def native_tests(root, run, problem, names, gpu):
                     {"name": "Failed", "state": "original", "detail": str(counts["failed"]) + " " + source, "prs": []},
                     {"name": "Skipped by the test itself", "state": "original", "detail": str(counts["skipped"]) + " " + source, "prs": []}]
     area["note"] = str(passed) + " pass, " + str(counts["failed"]) + " fail and " + str(counts["skipped"]) + " skip themselves " + source + "."
-    text = git(root, "show", run["commit"] + ":" + KNOWN_FAILURES.as_posix())
-    if names is None or text is None:
-        area["problem"] = str(passed) + " tests pass " + source + ", but the list of all tests could not be read, so there is no share"
+    if not run["registered"]:
+        area["problem"] = str(passed) + " tests pass " + source + ", but that run did not print how many tests there are, so there is no share"
         return area
-    try:
-        is_gpu = re.compile(workflow_value(root, "GPU_TESTS"))
-        left_out = re.compile(run["left_out"][kind])
-    except (re.error, TypeError):
-        area["problem"] = "the workflow's test patterns could not be read"
+    found = run["registered"][kind]
+    left_out = found["known"] + found["hangs"] + found["window"]
+    if counts["ran"] + left_out != found["registered"]:
+        area["problem"] = str(passed) + " tests pass " + source + ", but its counts do not add up to all tests, so there is no share"
         return area
-    registered = [name for name in names if bool(is_gpu.search(name)) == gpu]
-    without = [name for name in registered if left_out.search(name)]
-    lines = [line for line in known_failures(text) if line["platforms"] & ({"all", "macos", "arm64", "metal"} if gpu else {"all", "macos", "arm64"})]
-    hangs = {name for name in without if any(line["hangs"] and line["pattern"].fullmatch(name) for line in lines)}
-    failing = {name for name in without if name not in hangs and any(line["pattern"].fullmatch(name) for line in lines)}
-    other = len(registered) - counts["ran"] - len(hangs) - len(failing)
-    if other < 0:
-        area["problem"] = str(passed) + " tests pass " + source + ", but the list of all tests is older than that run, so there is no share"
-        return area
-    area["rows"] += [{"name": "Known failures, left out", "state": "original", "detail": str(len(failing)) + " tests", "prs": []},
-                     {"name": "Not run: could hang the GPU", "state": "original", "detail": str(len(hangs)) + " tests", "prs": []},
-                     {"name": "Not run: on-screen window tests, or tests added since that run", "state": "original", "detail": str(other) + " tests", "prs": []}]
-    area["note"] += " Left out: " + str(len(failing)) + " known failures and " + str(len(hangs) + other) + " tests that were not run."
-    return dict(area, converted=passed, total=len(registered), problem=None)
+    area["rows"] += [{"name": "Known failures, left out", "state": "original", "detail": str(found["known"]) + " tests", "prs": []},
+                     {"name": "Not run: could hang the GPU", "state": "original", "detail": str(found["hangs"]) + " tests", "prs": []},
+                     {"name": "Not run: on-screen window tests", "state": "original", "detail": str(found["window"]) + " tests", "prs": []}]
+    area["note"] += " Left out: " + str(found["known"]) + " known failures and " + str(found["hangs"] + found["window"]) + " tests that were not run."
+    return dict(area, converted=passed, total=found["registered"], problem=None)
 
 
 def workflow_value(root, name):
@@ -580,22 +595,28 @@ def render(areas, steps=None, changes=None, unread=()):
     return "\n".join(out)
 
 
-def measure(root, changes=None, tests=(None, "this build did not read the fork's CI runs"), translated=(None, "this build did not read the fork's CI runs"), names=None):
+def measure(root, changes=None, tests=(None, "this build did not read the fork's CI runs"), translated=(None, "this build did not read the fork's CI runs")):
     top = highest(root, changes)
-    return [native(root), native_tests(root, *tests, names, False), native_tests(root, *tests, names, True), *translator(*translated), graphics(root, top), shaders(root, top), shader_default(root), platform(root, top)]
+    return [native(root), native_tests(*tests, False), native_tests(*tests, True), *translator(*translated), graphics(root, top), shaders(root, top), shader_default(root), platform(root, top)]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Count this fork's progress toward native arm64 code, direct Metal and no code for other platforms.")
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--open-prs-of", metavar="OWNER/REPO", help="read the fork's open and merged pull requests and main's CI runs (uses gh and git)")
     parser.add_argument("--remote", default="origin", help="git remote to fetch the open pull requests' heads from")
-    parser.add_argument("--test-graph", type=Path, help="main's saved test graph (tools/select_tests.py dump), for the names of all tests")
+    parser.add_argument("--count-tests", action="store_true", help="read `ctest -N` from standard input and print how many tests are registered and left out")
     args = parser.parse_args(argv)
+    if args.count_tests:
+        patterns = [re.compile(workflow_value(args.root, name)) for name in ("GPU_TESTS", "WINDOW_TESTS")]
+        print(counts_line(count_tests(sys.stdin.read(), known_failures(read(args.root / KNOWN_FAILURES)), *patterns)))
+        return 0
+    if args.output is None:
+        parser.error("an output directory is required")
     changes, unread = pending_changes(args.root, open_heads(args.open_prs_of), args.remote)
     steps = latest_steps(args.open_prs_of)
-    areas = measure(args.root, changes, full_test_run(args.open_prs_of), translator_run(args.root, args.open_prs_of), test_names(args.test_graph))
+    areas = measure(args.root, changes, full_test_run(args.open_prs_of), translator_run(args.root, args.open_prs_of))
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "fork-progress.html").write_text(render(areas, steps, changes, unread), encoding="utf-8")
     (args.output / "fork-progress.json").write_text(json.dumps({"areas": areas, "latest_steps": steps, "open_pull_requests_read": changes is not None, "unread_pull_requests": unread}, indent=1, sort_keys=True), encoding="utf-8")

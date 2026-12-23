@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import tempfile
@@ -230,10 +232,10 @@ class PlatformTests(unittest.TestCase):
 
 
 class NativeTests(unittest.TestCase):
+    COUNTS = "Registered tests: ordinary 9 (known failures 3, could hang 0, window 1), GPU 7 (known failures 1, could hang 2, window 1)"
     LOG = "\n".join([
-        "2026-12-23T03:00:00.1Z \x1b[36;1mecho \"Left out: $exclude\"\x1b[0m",
-        "2026-12-23T03:00:00.1Z Left out: ^(guest_a|guest_b_.*)$|^(agc_)|^(agc_window)",
-        "2026-12-23T03:00:00.1Z Left out on Metal: ^(agc_known|agc_hang_.*)$|^(agc_window)",
+        "2026-12-23T03:00:00.1Z \x1b[36;1mctest --test-dir build -N | python3 tools/fork_progress.py --count-tests\x1b[0m",
+        "2026-12-23T03:00:00.1Z " + COUNTS,
         "2026-12-23T03:00:00.1Z 80% tests passed, 1 tests failed out of 5",
         "2026-12-23T03:00:00.1Z The following tests did not run:",
         "2026-12-23T03:00:00.1Z \t  3 - guest_c (Skipped)",
@@ -242,7 +244,7 @@ class NativeTests(unittest.TestCase):
         "2026-12-23T03:00:00.1Z 100% tests passed out of 3",
         "2026-12-23T03:00:00.1Z \t  8 - agc_two (Skipped)",
     ])
-    NAMES = {"guest_a", "guest_b_1", "guest_b_2", "guest_c", "guest_d", "guest_e", "guest_f", "guest_g", "agc_one", "agc_two", "agc_three", "agc_known", "agc_hang_1", "agc_hang_2", "agc_window"}
+    NAMES = ["guest_a", "guest_b_1", "guest_b_2", "guest_c", "guest_d", "guest_e", "guest_f", "guest_g", "guest_window", "agc_one", "agc_two", "agc_three", "agc_known", "agc_hang_1", "agc_hang_2", "agc_window"]
     LIST = "# comment\nall guest_a fails\narm64 guest_b_.* fails\nmetal agc_known fails\nmetal agc_hang_.* Can hang an Apple GPU.\nvm guest_e slow\n"
 
     def run_of(self, log=None, **changed):
@@ -260,12 +262,19 @@ class NativeTests(unittest.TestCase):
         with mock.patch.object(fork_progress, "gh", gh):
             return fork_progress.full_test_run("o/r")
 
-    def areas(self, names, known=LIST):
-        with Repository() as repository:
-            sha = repository.commit({WORKFLOW: "env:\n  GPU_TESTS: '^(agc_)'\n", KNOWN: known})
-            run, problem = self.run_of()
-            run["commit"] = sha
-            return [fork_progress.native_tests(repository.root, run, problem, names, gpu) for gpu in (False, True)]
+    def areas(self, log=None):
+        run, problem = self.run_of(log)
+        return [fork_progress.native_tests(run, problem, gpu) for gpu in (False, True)]
+
+    def listing(self):
+        return "Test project /build\n" + "".join("  Test " + "#{}: ".format(index).rjust(8) + name + "\n" for index, name in enumerate(self.NAMES)) + "\nTotal Tests: " + str(len(self.NAMES)) + "\n"
+
+    def test_the_job_counts_every_registered_test_once(self):
+        directory, root = tree({WORKFLOW: "env:\n  GPU_TESTS: '^(agc_)'\n  WINDOW_TESTS: '^(guest_window$|agc_window)'\n", KNOWN: self.LIST})
+        output = io.StringIO()
+        with directory, mock.patch("sys.stdin", io.StringIO(self.listing())), contextlib.redirect_stdout(output):
+            self.assertEqual(fork_progress.main(["--count-tests", "--root", str(root)]), 0)
+        self.assertEqual(output.getvalue(), self.COUNTS + "\n")
 
     def test_the_newest_full_run_gives_both_summaries(self):
         for old_gh in (False, True):
@@ -275,21 +284,24 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(run["ordinary"], {"ran": 5, "failed": 1, "skipped": 1})
             self.assertEqual(run["gpu"], {"ran": 3, "failed": 0, "skipped": 1})
 
-    def test_every_registered_test_is_passed_failed_known_or_not_run(self):
-        ordinary, gpu = self.areas(self.NAMES)
-        self.assertEqual((ordinary["converted"], ordinary["total"], ordinary["problem"]), (3, 8, None))
+    def test_every_registered_test_is_passed_failed_left_out_or_skipped(self):
+        ordinary, gpu = self.areas()
+        self.assertEqual((ordinary["converted"], ordinary["total"], ordinary["problem"]), (3, 9, None))
         self.assertEqual((gpu["converted"], gpu["total"], gpu["problem"]), (2, 7, None))
         for area in (ordinary, gpu):
             self.assertEqual(sum(int(row["detail"].split()[0]) for row in area["rows"]), area["total"])
-        details = {row["name"]: row["detail"] for row in gpu["rows"]}
-        self.assertEqual(details["Known failures, left out"], "1 tests")
-        self.assertEqual(details["Not run: could hang the GPU"], "2 tests")
 
-    def test_without_the_list_of_tests_there_is_no_share(self):
-        for names in (None, {"guest_c"}):
-            area = self.areas(names)[0]
-            self.assertIsNone(area["total"])
-            self.assertIn("3 tests pass", area["problem"])
+    def test_without_the_count_of_tests_there_is_no_share(self):
+        area = self.areas(self.LOG.replace("Registered tests:", "Other:"))[0]
+        self.assertIsNone(area["total"])
+        self.assertIn("3 tests pass", area["problem"])
+        self.assertIn("did not print how many tests", area["problem"])
+
+    def test_counts_that_do_not_add_up_give_no_share(self):
+        ordinary, gpu = self.areas(self.LOG.replace("ordinary 9", "ordinary 10"))
+        self.assertIsNone(ordinary["total"])
+        self.assertIn("do not add up", ordinary["problem"])
+        self.assertIsNone(gpu["problem"])
 
     def test_a_run_without_both_summaries_is_unavailable(self):
         for log in ("", "100% tests passed out of 3\n"):
@@ -314,14 +326,6 @@ class NativeTests(unittest.TestCase):
         directory, root = tree(library)
         with directory:
             self.assertIsNotNone(fork_progress.native(root)["problem"])
-
-    def test_test_names_come_from_the_saved_graph(self):
-        directory, root = tree({"graph.json": '{"tests": {"a": {}, "b": {}}, "closures": {}}', "broken.json": "{"})
-        with directory:
-            self.assertEqual(fork_progress.test_names(root / "graph.json"), {"a", "b"})
-            self.assertIsNone(fork_progress.test_names(root / "broken.json"))
-            self.assertIsNone(fork_progress.test_names(root / "missing.json"))
-        self.assertIsNone(fork_progress.test_names(None))
 
 
 class TranslatorTests(unittest.TestCase):
@@ -389,6 +393,19 @@ class OpenWorkTests(unittest.TestCase):
         self.assertEqual([(c["label"], c["sha"]) for c in changes], [(5, head)])
         self.assertEqual(changes[0]["files"], {Path(DRAW): (call("A") * 2, call("A")), Path(OTHER): (call("A"), ""), Path(METAL): ("", "x\n")})
         self.assertEqual(fork_progress.pending_changes(Path("."), None), (None, []))
+
+    def test_a_page_built_from_an_older_main_gives_no_credit_for_mains_own_work(self):
+        with Repository() as origin, tempfile.TemporaryDirectory() as clone:
+            origin.commit({DRAW: call("A") * 2})
+            subprocess.run(["git", "clone", "-q", str(origin.root), clone], check=True, capture_output=True)
+            origin.commit({DRAW: call("A")})
+            origin.run("checkout", "-q", "-b", "work")
+            head = origin.commit({OTHER: "x\n"})
+            origin.run("checkout", "-q", "main")
+            origin.run("config", "uploadpack.allowAnySHA1InWant", "true")
+            changes, unread = fork_progress.pending_changes(Path(clone), [{"label": 5, "sha": head}])
+        self.assertEqual(unread, [])
+        self.assertEqual(changes[0]["files"], {Path(OTHER): ("", "x\n")})
 
     def test_a_file_that_cannot_be_read_is_not_taken_as_removed(self):
         real = fork_progress.git

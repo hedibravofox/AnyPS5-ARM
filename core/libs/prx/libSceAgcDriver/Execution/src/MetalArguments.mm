@@ -3,6 +3,8 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanObjects.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -18,6 +20,31 @@ ArgumentSlices ArgumentSliceMode() {
         return text == "0" || text == "off" ? ArgumentSlices::Off : ArgumentSlices::On;
     }();
     return mode;
+}
+
+namespace {
+
+std::array<std::atomic<VkDevice>, 16>& Devices() {
+    static std::array<std::atomic<VkDevice>, 16> devices{};
+    return devices;
+}
+
+}
+
+void NoteDevice(VkDevice device, bool alive) {
+    for (auto& slot : Devices()) {
+        auto expected = alive ? VK_NULL_HANDLE : device;
+        if (slot.compare_exchange_strong(expected, alive ? device : VK_NULL_HANDLE)) return;
+    }
+    if (alive) throw std::runtime_error("Metal backend: more than 16 Vulkan devices are alive at once");
+}
+
+bool OwnsDevice(VkDevice device) {
+    if (device == VK_NULL_HANDLE) return false;
+    for (const auto& slot : Devices()) {
+        if (slot.load(std::memory_order_acquire) == device) return true;
+    }
+    return false;
 }
 
 namespace {

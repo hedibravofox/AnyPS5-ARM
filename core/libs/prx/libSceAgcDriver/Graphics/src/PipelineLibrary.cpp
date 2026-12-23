@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineLibrary.hpp"
 #include "prx/libc/include/HostThread.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineJournal.hpp"
@@ -136,7 +137,7 @@ VkPipeline LinkPipelineFromLibraries(const Context& context, const VkGraphicsPip
     auto& device = store.devices[context.device];
     if (device.destroyPipeline == nullptr) {
         device.destroyPipeline = context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline");
-        device.destroyLayout = context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout");
+        device.destroyLayout = NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout");
         device.destroyModule = context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule");
     }
     const auto layoutFor = [&](const Key& key, std::optional<std::uint32_t> mask) {
@@ -151,7 +152,7 @@ VkPipeline LinkPipelineFromLibraries(const Context& context, const VkGraphicsPip
             info.pSetLayouts = sets.data();
         }
         VkPipelineLayout handle = VK_NULL_HANDLE;
-        Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &info, nullptr, &handle), "vkCreatePipelineLayout library");
+        Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &info, nullptr, &handle), "vkCreatePipelineLayout library");
         return device.layouts.emplace(key, handle).first->second;
     };
     const auto fullLayout = layoutFor(keys.layout, std::nullopt);

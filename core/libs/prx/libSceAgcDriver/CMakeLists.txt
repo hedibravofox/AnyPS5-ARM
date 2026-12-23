@@ -1161,10 +1161,17 @@ set_target_properties(agc_shader_replay PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(agc_frame_replay EXCLUDE_FROM_ALL
         tools/FrameReplay.cpp
+        tools/GuestWindow.cpp
         Execution/src/FrameCapture.cpp
 )
-target_include_directories(agc_frame_replay PRIVATE ${LIBS_INCLUDE_DIR})
+target_include_directories(agc_frame_replay PRIVATE ${LIBS_INCLUDE_DIR} ${CMAKE_SOURCE_DIR}/3rdparty/Vulkan-Headers/include)
 target_link_libraries(agc_frame_replay PRIVATE libSceAgcDriver libkernel libc libzstd_static)
+if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    target_link_options(agc_frame_replay PRIVATE "LINKER:-pagezero_size,0x10000")
+endif()
+if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+    target_link_options(agc_frame_replay PRIVATE "LINKER:-segaddr,__APS5WIN,0x7000000000" "LINKER:-segprot,__APS5WIN,---,---")
+endif()
 set_target_properties(agc_frame_replay PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(agc_pm4_replay EXCLUDE_FROM_ALL

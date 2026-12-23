@@ -30,6 +30,7 @@ extern char** environ;
 #include <sys/uio.h>
 #endif
 #ifdef __APPLE__
+#include "prx/libc/include/specifics/macos/HostMapping.hpp"
 #include <crt_externs.h>
 #endif
 
@@ -95,7 +96,7 @@ std::uint64_t flipValue(std::int64_t value) {
     return static_cast<std::uint64_t>(value);
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 std::uint32_t windowsProtection(const HostMapping::Mapping& mapping) {
     if (mapping.executable) return mapping.writable ? 0x40u : mapping.readable ? 0x20u : 0x10u;
     if (mapping.writable) return 0x04u;
@@ -104,12 +105,17 @@ std::uint32_t windowsProtection(const HostMapping::Mapping& mapping) {
 
 bool pageReadable(std::uint64_t address) {
     char byte = 0;
+#ifdef __APPLE__
+    mach_vm_size_t copied = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, 1, reinterpret_cast<mach_vm_address_t>(&byte), &copied) == KERN_SUCCESS && copied == 1;
+#else
     iovec local{&byte, 1};
     iovec remote{reinterpret_cast<void*>(static_cast<std::uintptr_t>(address)), 1};
     const auto read = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
     if (read == 1) return true;
     if (read < 0 && errno == EFAULT) return false;
     throw std::runtime_error(std::string("frame capture: cannot probe a file mapping with process_vm_readv: ") + (read < 0 ? std::strerror(errno) : "nothing was read"));
+#endif
 }
 
 std::uint64_t fileBackedEnd(const HostMapping::Mapping& mapping) {
@@ -154,6 +160,9 @@ FrameRecorder::FrameRecorder(std::filesystem::path directory, std::filesystem::p
     const auto stallMilliseconds = readNumber(std::getenv("APS5_FRAME_CAPTURE_STALL_MS"), DefaultStallMilliseconds);
     if (stallMilliseconds == 0 || stallMilliseconds > MaximumStallMilliseconds) throw std::runtime_error("frame capture: APS5_FRAME_CAPTURE_STALL_MS must be from 1 to 86400000");
     stall = std::chrono::milliseconds(stallMilliseconds);
+    const auto startWaitMilliseconds = readNumber(std::getenv("APS5_FRAME_CAPTURE_START_WAIT_MS"), DefaultStartWaitMilliseconds);
+    if (startWaitMilliseconds == 0 || startWaitMilliseconds > MaximumStallMilliseconds) throw std::runtime_error("frame capture: APS5_FRAME_CAPTURE_START_WAIT_MS must be from 1 to 86400000");
+    startWait = std::chrono::milliseconds(startWaitMilliseconds);
 }
 
 bool FrameRecorder::WaitWhileProgressing(const std::function<bool(std::chrono::milliseconds)>& wait, const std::function<std::pair<std::uint64_t, std::uint64_t>()>& progress, std::chrono::milliseconds stall) {
@@ -557,6 +566,11 @@ void FrameRecorder::settleTrapped(Range& range) {
     if (!range.trapped) return;
     GuestMemory::FlushGpuWrites(range.address, static_cast<std::size_t>(range.bytes));
     range.readable = GuestMemory::Accessible(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(range.address)), static_cast<std::size_t>(range.bytes));
+#ifdef __APPLE__
+    bool trapped = false;
+    GuestWriteWatch::GuestWriteWatchReadTraps_nid_postfix(static_cast<std::uintptr_t>(range.address), static_cast<std::size_t>(range.bytes), [](void* context, std::uintptr_t, std::uintptr_t) { *static_cast<bool*>(context) = true; }, &trapped);
+    range.readable = range.readable && !trapped;
+#endif
 }
 
 void FrameRecorder::snapshot(const Range& range) {
@@ -611,7 +625,7 @@ void FrameRecorder::start() {
     constexpr std::uint64_t WaitingReportEvery = 50;
     ++startAttempts;
     auto& driver = DriverDetail::Driver::Get();
-    if (unrecordedAccepts.load(std::memory_order_acquire) != 0 || !(startIdleWaitForTest ? startIdleWaitForTest() : driver.WaitIdleUnlessTitleWaitsFor(std::chrono::seconds(10)))) {
+    if (unrecordedAccepts.load(std::memory_order_acquire) != 0 || !(startIdleWaitForTest ? startIdleWaitForTest() : driver.WaitIdleUnlessTitleWaitsFor(startWait))) {
         if (startAttempts >= MaxStartAttempts) {
             std::fprintf(stderr, "[frame-capture] giving up: the driver was not idle, or a guest call was still being accepted, at all of %llu frame boundaries\n", static_cast<unsigned long long>(startAttempts));
             state = State::Done;
@@ -728,7 +742,7 @@ std::string FrameRecorder::header() const {
 }
 
 std::vector<FrameRecorder::Range> FrameRecorder::committedRanges() {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
     std::uintptr_t base = 0;
     std::size_t size = 0;
     GuestArena::GuestArenaRange_nid_postfix(&base, &size);
@@ -740,7 +754,7 @@ std::vector<FrameRecorder::Range> FrameRecorder::committedRanges() {
         const auto end = first + allocation->bytes;
         const auto firstRange = result.size();
         const bool host = first < base || end > base + size;
-        const auto access = (allocation->readable ? FrameRangeAccess::Readable : 0u) | (allocation->writable ? FrameRangeAccess::Writable : 0u) | (allocation->gpu ? FrameRangeAccess::Gpu : 0u);
+        const auto access = (allocation->readable ? FrameRangeAccess::Readable : 0u) | (allocation->writable ? FrameRangeAccess::Writable : 0u) | (allocation->gpu ? FrameRangeAccess::Gpu : 0u) | (allocation->gpuWritable ? FrameRangeAccess::GpuWritable : 0u);
         HostMapping::Walk(first, end, "frame capture", [&](const HostMapping::Mapping& mapping) {
             const auto add = [&](std::uint64_t address, std::uint64_t regionEnd, bool readable, std::uint32_t protection, bool trapped) {
                 if (address >= regionEnd) return;
@@ -776,7 +790,7 @@ std::vector<FrameRecorder::Range> FrameRecorder::committedRanges() {
     }
     return result;
 #else
-    throw std::runtime_error("frame capture: guest memory capture is implemented on Windows and Linux only");
+    throw std::runtime_error("frame capture: guest memory capture is implemented on Windows, Linux and macOS only");
 #endif
 }
 

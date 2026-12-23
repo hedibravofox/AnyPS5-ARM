@@ -3300,6 +3300,12 @@ void multisampledSingleClearTests() {
     auto unsized = userData;
     unsized[3] = 0;
     Require(!match(kernel, unsized, group), "a comp-to-single clear with no block size was recognized");
+    auto higher = kernel;
+    higher[1] = 0xbe830385u;
+    const auto elsewhere = match(higher, userData, group);
+    Require(elsewhere.has_value() && elsewhere->descriptor == 0x50f7f0008ull && elsewhere->color == clear->color, "a comp-to-single clear with another upper address half was not recognized with its own descriptor address");
+    higher[1] = 0xbe8303c1u;
+    Require(!match(higher, userData, group), "a comp-to-single clear with a negative upper address half was recognized");
     auto other = kernel;
     other[17] ^= 1u;
     Require(!match(other, userData, group), "a different kernel was taken for RADV's comp-to-single clear");

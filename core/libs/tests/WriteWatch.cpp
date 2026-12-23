@@ -342,6 +342,46 @@ void CheckThreads() {
     Require(region.Collect().empty(), "writes are reported after the writers stopped");
 }
 
+void CheckPausedWriter() {
+#if defined(__APPLE__)
+    constexpr std::size_t Writers = 8;
+    constexpr std::size_t PagesPerWriter = 64;
+    constexpr int Rounds = 40;
+    Region region(Writers * PagesPerWriter);
+    GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
+    Require(region.Collect() == All(Writers * PagesPerWriter), "a new range is not reported in full");
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> collections{0};
+    std::array<std::thread, Writers> writers;
+    for (std::size_t writer = 0; writer < Writers; ++writer) {
+        writers[writer] = std::thread([&, writer] {
+            for (std::size_t index = 0; !stop.load(); index = (index + 1) % PagesPerWriter) region.base[(writer * PagesPerWriter + index) * region.page] = static_cast<std::uint8_t>(index);
+        });
+    }
+    std::thread collector([&] {
+        while (!stop.load()) {
+            region.Collect();
+            collections.fetch_add(1);
+        }
+    });
+    int stalled = 0;
+    for (int round = 0; round < Rounds; ++round) {
+        const auto thread = pthread_mach_thread_np(writers[static_cast<std::size_t>(round) % Writers].native_handle());
+        const bool paused = thread_suspend(thread) == KERN_SUCCESS;
+        const auto from = collections.load();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+        while (collections.load() < from + 2 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::microseconds(100));
+        if (collections.load() < from + 2) ++stalled;
+        if (paused) thread_resume(thread);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    stop.store(true);
+    for (auto& writer : writers) writer.join();
+    collector.join();
+    Require(stalled <= Rounds / 2, "a paused writer that only waits for the watch stops the collections of the other threads");
+#endif
+}
+
 void CheckRearm() {
     Region region(2);
     GuestWriteWatchRegister_nid_postfix(region.base, region.bytes);
@@ -1264,7 +1304,7 @@ void CheckReadTrapStop() {
 
 int main(int argc, char** argv) {
     try {
-        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, chunks or chunks-random");
+        Require(argc == 2, "expected collect, fresh, armed, register, mapped, host, empty, protection, overlaps, threads, rearm, paused-writer, host-partial, chain, fatal, fatal-trap, fatal-illegal, raised, fault-ahead, fault-ahead-off, read-trap, read-trap-threads, read-trap-holder, read-trap-untrapped, read-trap-fault, read-trap-late, read-trap-stop, read-trap-fault-bound, chunks or chunks-random");
         const std::string_view mode(argv[1]);
         if (mode == "collect") CheckCollect();
         else if (mode == "fresh") CheckFresh();
@@ -1282,6 +1322,7 @@ int main(int argc, char** argv) {
         else if (mode == "overlaps") CheckOverlaps();
         else if (mode == "threads") CheckThreads();
         else if (mode == "rearm") CheckRearm();
+        else if (mode == "paused-writer") CheckPausedWriter();
         else if (mode == "host-partial") CheckHostPartial();
         else if (mode == "chain") CheckChain();
         else if (mode == "fatal") CheckFatal();

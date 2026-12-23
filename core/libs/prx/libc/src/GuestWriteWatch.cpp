@@ -1,6 +1,5 @@
 #include "prx/libc/include/GuestWriteWatch.hpp"
 #include "prx/libc/include/FatalLine.hpp"
-#include "prx/libc/include/PreciseWait.hpp"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -45,6 +44,7 @@
 #include <mach/mach_vm.h>
 #include <mach/semaphore.h>
 #include <memory>
+#include <os/lock.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -1766,41 +1766,37 @@ private:
     enum Site : std::uint8_t { SiteRegister, SiteUnregister, SiteCollect, SiteProtectionChanged, SiteBeginHost, SiteEndHost, SiteOpenImport, SiteCloseImport, SiteProtection, SiteFault, SiteCovers, SiteOverlaps, SiteTraps, SiteResolve, SiteCount };
     static constexpr const char* SiteNames[SiteCount] = {"register", "unregister", "collect", "protection change", "host write begin", "host write end", "import open", "import close", "protection query", "fault", "covers", "overlaps", "read traps", "read trap resolve"};
 
-    struct Turns {
-        std::atomic<std::uint64_t> next{0};
-        std::atomic<std::uint64_t> serving{0};
-        // Set once by the constructor: the lock is also taken in the fault handler, where a function
-        // static's first initialization must not run.
+    struct Mutex {
+        os_unfair_lock word = OS_UNFAIR_LOCK_INIT;
         bool profiled = false;
         std::atomic<std::uint8_t> holder{SiteCount};
         std::array<std::atomic<std::uint64_t>, SiteCount> waitsBehind{};
-        std::array<std::atomic<std::uint64_t>, SiteCount> yieldsBehind{};
+        std::array<std::atomic<std::uint64_t>, SiteCount> waitedNsBehind{};
     };
 
     struct Lock {
-        // The holds are short (a page table lookup), so a waiter spins before it yields: under Rosetta
-        // every sched_yield is a system call, and the queued waiters of a hot watch paid one per turn.
-        explicit Lock(Turns& turns, Site site) : _turns(turns), _turn(turns.next.fetch_add(1, std::memory_order_relaxed)) {
-            const bool profiled = turns.profiled;
-            std::uint8_t behind = SiteCount;
-            for (unsigned spins = 0; _turns.serving.load(std::memory_order_acquire) != _turn; ++spins) {
-                if (profiled && spins == 0) {
-                    behind = _turns.holder.load(std::memory_order_relaxed);
-                    if (behind < SiteCount) _turns.waitsBehind[behind].fetch_add(1, std::memory_order_relaxed);
-                }
-                if (spins < 2048) PreciseSpinPause();
-                else {
-                    if (profiled && behind < SiteCount) _turns.yieldsBehind[behind].fetch_add(1, std::memory_order_relaxed);
-                    ::sched_yield();
+        explicit Lock(Mutex& mutex, Site site) : _mutex(mutex) {
+            if (!_mutex.profiled) {
+                os_unfair_lock_lock_with_flags(&_mutex.word, OS_UNFAIR_LOCK_FLAG_ADAPTIVE_SPIN);
+                return;
+            }
+            if (!os_unfair_lock_trylock(&_mutex.word)) {
+                const auto behind = _mutex.holder.load(std::memory_order_relaxed);
+                const auto start = std::chrono::steady_clock::now();
+                os_unfair_lock_lock_with_flags(&_mutex.word, OS_UNFAIR_LOCK_FLAG_ADAPTIVE_SPIN);
+                if (behind < SiteCount) {
+                    _mutex.waitsBehind[behind].fetch_add(1, std::memory_order_relaxed);
+                    _mutex.waitedNsBehind[behind].fetch_add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
                 }
             }
-            if (profiled) _turns.holder.store(site, std::memory_order_relaxed);
+            _mutex.holder.store(site, std::memory_order_relaxed);
         }
         ~Lock() {
-            _turns.serving.store(_turn + 1, std::memory_order_release);
+            os_unfair_lock_unlock(&_mutex.word);
         }
-        Turns& _turns;
-        std::uint64_t _turn;
+        Lock(const Lock&) = delete;
+        Lock& operator=(const Lock&) = delete;
+        Mutex& _mutex;
     };
 
     Watch() {
@@ -2205,13 +2201,13 @@ private:
             std::string behind;
             for (std::size_t site = 0; site < SiteCount; ++site) {
                 const auto waits = _lock.waitsBehind[site].exchange(0, std::memory_order_relaxed);
-                const auto yields = _lock.yieldsBehind[site].exchange(0, std::memory_order_relaxed);
+                const auto waitedNs = _lock.waitedNsBehind[site].exchange(0, std::memory_order_relaxed);
                 if (waits == 0) continue;
                 char item[64];
-                std::snprintf(item, sizeof(item), " %s %llu/%llu", SiteNames[site], static_cast<unsigned long long>(waits), static_cast<unsigned long long>(yields));
+                std::snprintf(item, sizeof(item), " %s %llu/%.1f", SiteNames[site], static_cast<unsigned long long>(waits), static_cast<double>(waitedNs) / 1e6);
                 behind += item;
             }
-            std::fprintf(stderr, "[watch] collections (10 s): %llu walks over %llu pages, %llu faults recorded; %llu registers held the lock %.1f ms (longest %.1f ms, largest 0x%llx bytes); lock waits behind (waits/yields):%s\n", static_cast<unsigned long long>(stats.calls.exchange(0)), static_cast<unsigned long long>(stats.pages.exchange(0)), static_cast<unsigned long long>(stats.faults.exchange(0)), static_cast<unsigned long long>(stats.registers.exchange(0)), static_cast<double>(stats.registerUs.exchange(0)) / 1000.0, static_cast<double>(stats.registerMaxUs.exchange(0)) / 1000.0, static_cast<unsigned long long>(stats.registerMaxBytes.exchange(0)), behind.c_str());
+            std::fprintf(stderr, "[watch] collections (10 s): %llu walks over %llu pages, %llu faults recorded; %llu registers held the lock %.1f ms (longest %.1f ms, largest 0x%llx bytes); lock waits behind (waits/ms):%s\n", static_cast<unsigned long long>(stats.calls.exchange(0)), static_cast<unsigned long long>(stats.pages.exchange(0)), static_cast<unsigned long long>(stats.faults.exchange(0)), static_cast<unsigned long long>(stats.registers.exchange(0)), static_cast<double>(stats.registerUs.exchange(0)) / 1000.0, static_cast<double>(stats.registerMaxUs.exchange(0)) / 1000.0, static_cast<unsigned long long>(stats.registerMaxBytes.exchange(0)), behind.c_str());
         }
     }
 
@@ -2427,7 +2423,7 @@ private:
     std::size_t _faultAhead = 32;
     // APS5_WRITE_WATCH_NO_HOT: every written page is protected again at collection, never left open as hot.
     bool _available = false;
-    Turns _lock;
+    Mutex _lock;
     std::map<std::uintptr_t, Range> _ranges;
     std::vector<Link> _links;
     // Covers' copy of the ranges, coalesced and sorted.

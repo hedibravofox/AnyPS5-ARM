@@ -2279,11 +2279,11 @@ void EncodeSubmission(Queue& owner, const std::vector<SubmitPart>& parts, Fence*
             [commands encodeSignalEvent:signal.semaphore->event value:signal.value];
             submission.signals.push_back(signal);
         }
-        if (!uploads.empty()) {
-            [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
-                (void)uploads;
-            }];
-        }
+        const auto lists = part.lists;
+        [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
+            (void)uploads;
+            (void)lists;
+        }];
         pending.push_back(std::move(submission));
         last = commands;
     }

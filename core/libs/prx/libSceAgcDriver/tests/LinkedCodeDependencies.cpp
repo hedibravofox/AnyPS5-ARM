@@ -111,8 +111,8 @@ alignas(256) constexpr std::array<std::uint32_t, 21> NestedCaller{
     0x34040082u, 0x7e0202ffu, 0x00000055u, 0xf4080200u, 0xfa000000u, 0xbf8cc07fu, 0xf4281204u, 0xfa000040u, 0xbf8cc07fu, 0xbe880381u, 0x8f6a8408u,
     0xf4280224u, 0xd4000000u, 0xbf8cc07fu, 0xbe8e0308u, 0xbe8f0309u, 0xbe8e210eu, 0xe0701000u, 0x80010102u, 0xbf810000u, 0xbf9f0000u};
 struct Inputs {
-    alignas(4096) std::array<std::uint32_t, 1024> first{};
-    alignas(4096) std::array<std::uint32_t, 1024> second{};
+    alignas(4096) std::array<std::uint32_t, 4096> first{};
+    alignas(4096) std::array<std::uint32_t, 4096> second{};
     alignas(16) std::array<std::uint64_t, 4> table{};
     alignas(16) std::array<std::uint64_t, 4> otherTable{};
     alignas(16) std::array<std::uint32_t, 4> descriptor{};

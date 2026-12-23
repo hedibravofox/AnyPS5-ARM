@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 #include <sys/mman.h>
+#include <unistd.h>
 
 using AgcDriver::DisplayBuffer;
 using AgcDriver::Graphics::DccKeys;
@@ -114,15 +115,21 @@ GuestTextureResource Surface(std::uint32_t width, std::uint32_t height, std::uin
     return surface;
 }
 
+std::size_t HostPageBytes() {
+    return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+}
+
 std::uint8_t* ReserveKeys(std::size_t writable, std::size_t reserved) {
+    const auto page = HostPageBytes();
+    const auto open = (writable + page - 1u) / page * page;
     void* mapped = mmap(nullptr, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mapped == MAP_FAILED || mprotect(mapped, writable, PROT_READ | PROT_WRITE) != 0) return nullptr;
-    auto* block = static_cast<std::uint8_t*>(mapped);
-    return block;
+    if (mapped == MAP_FAILED || mprotect(mapped, open, PROT_READ | PROT_WRITE) != 0) return nullptr;
+    return static_cast<std::uint8_t*>(mapped) + (open - writable);
 }
 
 void ReleaseKeys(std::uint8_t* block, std::size_t reserved) {
-    munmap(block, reserved);
+    const auto base = reinterpret_cast<std::uintptr_t>(block) / HostPageBytes() * HostPageBytes();
+    munmap(reinterpret_cast<void*>(base), reserved);
 }
 
 void KeyCountTests() {

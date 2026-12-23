@@ -1,3 +1,6 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
@@ -139,7 +142,7 @@ FrameGenerator::FrameGenerator(const Graphics::Context& context, VkFormat format
         samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         samplerInfo.addressModeU = samplerInfo.addressModeV = samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.maxLod = 0.0f;
-        check(context.Function<PFN_vkCreateSampler>("vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler");
+        check(NativeFunction<PFN_vkCreateSampler>(context, "vkCreateSampler")(context.device, &samplerInfo, nullptr, &sampler), "vkCreateSampler");
 
         std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
         for (std::uint32_t binding = 0; binding < bindings.size(); ++binding) {
@@ -252,22 +255,22 @@ FrameGenerator::Image FrameGenerator::makeImage(VkFormat imageFormat, VkExtent2D
     info.usage = usage;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
+    check(NativeFunction<PFN_vkCreateImage>(context, "vkCreateImage")(context.device, &info, nullptr, &made.image), "vkCreateImage");
     try {
         VkMemoryRequirements requirements{};
-        context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
+        NativeFunction<PFN_vkGetImageMemoryRequirements>(context, "vkGetImageMemoryRequirements")(context.device, made.image, &requirements);
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         made.memory = Graphics::AllocateImageMemory(context, allocation, requirements.memoryTypeBits, "vkAllocateMemory frame generation", &made.memoryType);
         made.bytes = allocation.allocationSize;
-        check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
+        check(NativeFunction<PFN_vkBindImageMemory>(context, "vkBindImageMemory")(context.device, made.image, made.memory, 0), "vkBindImageMemory");
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = made.image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = imageFormat;
         viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &viewInfo, nullptr, &made.view), "vkCreateImageView");
+        check(NativeFunction<PFN_vkCreateImageView>(context, "vkCreateImageView")(context.device, &viewInfo, nullptr, &made.view), "vkCreateImageView");
     } catch (...) {
         destroy(made);
         throw;
@@ -276,8 +279,8 @@ FrameGenerator::Image FrameGenerator::makeImage(VkFormat imageFormat, VkExtent2D
 }
 
 void FrameGenerator::destroy(Image& image) noexcept {
-    if (image.view != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, image.view, nullptr);
-    if (image.image != VK_NULL_HANDLE) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image.image, nullptr);
+    if (image.view != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImageView>(context, "vkDestroyImageView")(context.device, image.view, nullptr);
+    if (image.image != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyImage>(context, "vkDestroyImage")(context.device, image.image, nullptr);
     Graphics::ReleaseImageMemory(context, image.memory, image.bytes, image.memoryType);
     image = Image{};
 }
@@ -309,7 +312,7 @@ void FrameGenerator::release() noexcept {
     pipelineLayout = VK_NULL_HANDLE;
     if (setLayout != VK_NULL_HANDLE) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, setLayout, nullptr);
     setLayout = VK_NULL_HANDLE;
-    if (sampler != VK_NULL_HANDLE) context.Function<PFN_vkDestroySampler>("vkDestroySampler")(context.device, sampler, nullptr);
+    if (sampler != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroySampler>(context, "vkDestroySampler")(context.device, sampler, nullptr);
     sampler = VK_NULL_HANDLE;
     for (auto& frame : history) destroy(frame);
     for (Image* image : {&previousL1, &currentL1, &previousL2, &currentL2, &coarse, &fine, &smooth, &output}) destroy(*image);
@@ -325,7 +328,7 @@ void FrameGenerator::transition(VkCommandBuffer commands, Image& image, VkImageL
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image.image;
     barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, from, to, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    PipelineBarrierFunction(context)(commands, from, to, 0, 0, nullptr, 0, nullptr, 1, &barrier);
     image.layout = layout;
 }
 
@@ -333,7 +336,7 @@ void FrameGenerator::computeBarrier(VkCommandBuffer commands) {
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    PipelineBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, std::span<const VkMemoryBarrier>(&barrier, 1), {}, true);
 }
 
 void FrameGenerator::dispatch(VkCommandBuffer commands, Pass pass, VkDescriptorSet set, VkExtent2D threads, const std::array<std::int32_t, 8>& integers, float t) {
@@ -349,7 +352,7 @@ void FrameGenerator::dispatch(VkCommandBuffer commands, Pass pass, VkDescriptorS
 }
 
 void FrameGenerator::RecordCapture(VkCommandBuffer commands, VkImage image) {
-    const auto barrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+    const auto barrier = PipelineBarrierFunction(context);
     const std::uint32_t slot = newest ^ 1u;
     auto& frame = history[slot];
     VkImageMemoryBarrier source{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -369,7 +372,7 @@ void FrameGenerator::RecordCapture(VkCommandBuffer commands, VkImage image) {
     copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.extent = {extent.width, extent.height, 1};
-    context.Function<PFN_vkCmdCopyImage>("vkCmdCopyImage")(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    CopyImage(context, commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     source.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
     source.dstAccessMask = 0;
     source.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -393,7 +396,7 @@ void FrameGenerator::RecordBetween(VkCommandBuffer commands, VkImage target) {
     VkMemoryBarrier start{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     start.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     start.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &start, 0, nullptr, 0, nullptr);
+    PipelineBarrier(context, commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, std::span<const VkMemoryBarrier>(&start, 1), {}, true);
     const auto& set = sets[newest];
     const auto w = static_cast<std::int32_t>(extent.width), h = static_cast<std::int32_t>(extent.height);
     const auto w1 = static_cast<std::int32_t>(level1.width), h1 = static_cast<std::int32_t>(level1.height);
@@ -422,7 +425,7 @@ void FrameGenerator::RecordBetween(VkCommandBuffer commands, VkImage target) {
     blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.srcOffsets[1] = {w, h, 1};
     blit.dstOffsets[1] = {w, h, 1};
-    context.Function<PFN_vkCmdBlitImage>("vkCmdBlitImage")(commands, output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+    BlitImage(context, commands, output.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
     transition(commands, swapchain, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
 }
 
@@ -432,7 +435,7 @@ void FrameGenerator::recordNewest(VkCommandBuffer commands, VkImage target) {
     if (kept == 0) {
         const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(commands, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        ClearColorImage(context, commands, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
     } else {
         auto& frame = history[newest];
         transition(commands, frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -440,7 +443,7 @@ void FrameGenerator::recordNewest(VkCommandBuffer commands, VkImage target) {
         copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.extent = {extent.width, extent.height, 1};
-        context.Function<PFN_vkCmdCopyImage>("vkCmdCopyImage")(commands, frame.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        CopyImage(context, commands, frame.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         transition(commands, frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
     }
     transition(commands, swapchain, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);

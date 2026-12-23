@@ -1,4 +1,5 @@
 #include "HostImportLifetime.hpp"
+#include "MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -226,6 +227,9 @@ public:
 
     Context context;
     Tracking calls;
+#ifdef __APPLE__
+    MockDeviceProcScope observed{deviceProc};
+#endif
     std::unique_ptr<Recorder> recorder;
 };
 
@@ -619,11 +623,15 @@ void failedConstruction(Fixture& fixture) {
     Allocation allocation(fixture);
     fixture.calls.failAddressLookup.store(true);
     bool failed = false;
+#ifdef __APPLE__
+    failed = fixture.TryImport(allocation.Address(), allocation.bytes) == nullptr;
+#else
     try {
         fixture.Import(allocation.Address(), allocation.bytes);
     } catch (const std::runtime_error& error) {
         failed = std::string(error.what()).find("vkGetBufferDeviceAddressKHR") != std::string::npos;
     }
+#endif
     Require(failed && !fixture.calls.failAddressLookup.load(), "import construction did not reach the injected Vulkan resolver failure");
     const auto allocated = fixture.calls.lastAllocated;
     Require(allocated != nullptr && allocated->address == allocation.Address(), "resolver failure happened before host memory was imported");
@@ -634,6 +642,13 @@ void failedConstruction(Fixture& fixture) {
     }
     requireFreed(allocated);
     Require(!HostImportCovers(fixture.context, allocation.Address(), allocation.bytes), "failed host import construction remained cached");
+#ifdef __APPLE__
+    {
+        GuestAllocations::Mutation mutation;
+        mutation.Remove(allocation.data);
+        mutation.Add(allocation.data, allocation.bytes, true, true, true);
+    }
+#endif
     const auto retried = fixture.Import(allocation.Address(), allocation.bytes);
     {
         GuestAllocations::Mutation mutation;

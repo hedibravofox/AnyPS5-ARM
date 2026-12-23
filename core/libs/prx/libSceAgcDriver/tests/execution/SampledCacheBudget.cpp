@@ -1,4 +1,5 @@
 #include "../PortabilitySubset.hpp"
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/BdaFeatures.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PageDigest.hpp"
@@ -1464,6 +1465,9 @@ void recoveryTests(Context context, const std::string& mode) {
     recovery = RecoveryProbe{};
     recovery.deviceProc = context.deviceProc;
     context.deviceProc = RecoveryProc;
+#ifdef __APPLE__
+    const MockNativeProcScope natives(RecoveryProc);
+#endif
     context.cacheReclaim = ReclaimForTest;
     context.bufferPool.reset();
     Block block(context);
@@ -1929,6 +1933,12 @@ void lookupMemoProofTests(const Context& context, const std::string& mode) {
     }
     ClearCachedTextures(context.device);
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main(int argc, char** argv) {
     try {

@@ -56,10 +56,23 @@ def workflow_list(root, name):
     return workflow_targets(read(path), name) if path.is_file() else []
 
 
+def library_names(root):
+    base = root / LIBRARIES
+    return {p.name for p in base.iterdir() if (p / "CMakeLists.txt").is_file()} if base.is_dir() else set()
+
+
+def builds_everything_natively(text):
+    return "name: " + ARM64_JOB in text and not workflow_targets(text, "ARM64_TARGETS")
+
+
+def arm64_targets(text, libraries):
+    return set(libraries) if builds_everything_natively(text) else set(workflow_targets(text, "ARM64_TARGETS"))
+
+
 PORT_LABEL = "arm64-port:"
 NATIVE_BRANCH = "native-arm64"
 ARM64_JOB = "Engine (macOS arm64, native)"
-CTEST_SUMMARY = re.compile(r"(\d+)% tests passed, (\d+) tests? failed out of (\d+)")
+CTEST_SUMMARY = re.compile(r"(\d+)% tests passed(?:, (\d+) tests? failed)? out of (\d+)")
 
 
 def gh(*args):
@@ -122,8 +135,9 @@ def pending_changes(root, heads, remote="origin"):
             path = Path(name)
             if counted_file(path):
                 files[path] = (git(root, "show", base + ":" + name) or "", git(root, "show", head["sha"] + ":" + name) or "")
-        added = set(workflow_targets(git(root, "show", head["sha"] + ":" + WORKFLOW.as_posix()) or "", "ARM64_TARGETS"))
-        added -= set(workflow_targets(git(root, "show", base + ":" + WORKFLOW.as_posix()) or "", "ARM64_TARGETS"))
+        libraries = library_names(root)
+        added = arm64_targets(git(root, "show", head["sha"] + ":" + WORKFLOW.as_posix()) or "", libraries)
+        added -= arm64_targets(git(root, "show", base + ":" + WORKFLOW.as_posix()) or "", libraries)
         changes.append({"label": head["label"], "sha": head["sha"], "targets": added, "files": files})
     return changes
 
@@ -190,17 +204,20 @@ def ctest_summary(log):
     matches = CTEST_SUMMARY.findall(log)
     if not matches:
         return None
-    _, failed, total = matches[-1]
-    return {"passed": int(total) - int(failed), "total": int(total)}
+    failed = sum(int(match[1] or 0) for match in matches)
+    total = sum(int(match[2]) for match in matches)
+    return {"passed": total - failed, "total": total}
 
 
 def arm64_test_run(repository):
     if not repository:
         return None
     try:
-        runs = json.loads(gh("run", "list", "-R", repository, "--workflow", WORKFLOW.name, "--branch", "main", "--event", "push",
-                             "--limit", "30", "--json", "databaseId,headSha,url"))
-        for run in runs:
+        runs = []
+        for event in ("schedule", "workflow_dispatch"):
+            runs += json.loads(gh("run", "list", "-R", repository, "--workflow", WORKFLOW.name, "--branch", "main", "--event", event,
+                                  "--limit", "10", "--json", "databaseId,headSha,url,createdAt"))
+        for run in sorted(runs, key=lambda run: run["createdAt"], reverse=True):
             jobs = json.loads(gh("run", "view", str(run["databaseId"]), "-R", repository, "--json", "jobs"))["jobs"]
             for job in jobs:
                 if job["name"] == ARM64_JOB and job["conclusion"] == "success":
@@ -213,7 +230,10 @@ def arm64_test_run(repository):
 
 
 def native(root, prs, changes=None):
-    targets = set(workflow_list(root, "ARM64_TARGETS"))
+    workflow = root / WORKFLOW
+    text = read(workflow) if workflow.is_file() else ""
+    everything = builds_everything_natively(text)
+    targets = arm64_targets(text, library_names(root))
     tests = workflow_list(root, "ARM64_TESTS")
     found = {}
     for change in changes or []:
@@ -239,8 +259,8 @@ def native(root, prs, changes=None):
     return {
         "title": "Native arm64",
         "what": "Host libraries that build and run as native arm64 code, without Rosetta.",
-        "command": "grep -E '^ *ARM64_TARGETS:' .github/workflows/anytogether-ci.yml   # a library is converted when its target is in this list; libraries: core/libs/prx/*/CMakeLists.txt",
-        "note": "Main is merged only when CI is green, so a library in the list builds and passes its arm64 tests. Arm64 test pattern: " + (" ".join(tests) if tests else "none yet") + ".",
+        "command": "ls core/libs/prx/*/CMakeLists.txt   # the \"" + ARM64_JOB + "\" job in .github/workflows/anytogether-ci.yml builds every library" if everything else "grep -E '^ *ARM64_TARGETS:' .github/workflows/anytogether-ci.yml   # a library is converted when its target is in this list; libraries: core/libs/prx/*/CMakeLists.txt",
+        "note": "Main is merged only when CI is green, and CI builds every library for arm64. The tests that fail there are the arm64 lines of .github/anytogether-ci/ctest-known-failures.txt." if everything else "Main is merged only when CI is green, so a library in the list builds and passes its arm64 tests. Arm64 test pattern: " + (" ".join(tests) if tests else "none yet") + ".",
         "converted": converted, "total": len(rows), "unit": "libraries", "rows": rows,
         "waiting": len(waiting), "waiting_from": labels_text([label for r in waiting for label in r["prs"]]),
     }
@@ -297,18 +317,17 @@ def translator(fex):
 
 
 def tools(root, tests):
-    base = root / LIBRARIES
-    libraries = {p.name for p in base.iterdir() if (p / "CMakeLists.txt").is_file()} if base.is_dir() else set()
+    libraries = library_names(root)
     rows = [{"name": target, "state": "direct", "detail": "built for arm64 in CI", "prs": []}
             for target in workflow_list(root, "ARM64_TARGETS") if target not in libraries]
     pattern = workflow_list(root, "ARM64_TESTS")
     if tests:
-        rows.append({"name": " ".join(pattern) or "ARM64_TESTS", "state": "direct",
+        rows.append({"name": " ".join(pattern) or "Tests on arm64", "state": "direct",
                      "detail": str(tests["passed"]) + " of " + str(tests["total"]) + " tests passed on arm64 in main's CI run for " + tests["commit"], "prs": []})
     return {
         "title": "Tools and tests on arm64",
         "what": "Build tools and test programs that CI builds and runs as native arm64 code; the step before the libraries.",
-        "command": "ARM64_TARGETS in .github/workflows/anytogether-ci.yml that are not libraries; the test count is ctest's summary line in the log of main's last successful \"" + ARM64_JOB + "\" job",
+        "command": "ARM64_TARGETS in .github/workflows/anytogether-ci.yml that are not libraries; the test count adds ctest's summary lines in the log of main's last successful \"" + ARM64_JOB + "\" job",
         "note": (str(len(rows) - (1 if tests else 0)) + " targets build for arm64" + (", and " + str(tests["passed"]) + " tests pass there." if tests else "; no test count, since this build could not read main's CI runs.")),
         "converted": len(rows), "total": None, "unit": "targets and test runs", "rows": rows,
     }

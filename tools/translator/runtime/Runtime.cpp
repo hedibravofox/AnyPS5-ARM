@@ -126,6 +126,8 @@ void aps5_set_mxcsr(std::uint32_t mxcsr);
 std::uint32_t aps5_get_mxcsr(std::uint32_t stored);
 double aps5_x87_load80(const std::uint8_t* memory);
 void aps5_x87_store80(std::uint8_t* memory, double value);
+void aps5_fxsave_slot(std::uint8_t* memory, double value, std::uint8_t mmx);
+void aps5_fxrstor_slot(const std::uint8_t* memory, double* value, std::uint8_t* mmx);
 }
 
 namespace {
@@ -982,7 +984,10 @@ void SaveFloatingPoint(const GuestState& state, std::uint8_t* area) {
     area[4] = 0xFF;
     std::memcpy(area + 24, &state.mxcsr, 4);
     std::memcpy(area + 28, &mask, 4);
-    for (unsigned i = 0; i < 8; ++i) aps5_x87_store80(area + 32 + 16 * i, state.st[(state.x87Top + i) & 7]);
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto physical = (state.x87Top + i) & 7;
+        aps5_fxsave_slot(area + 32 + 16 * i, state.st[physical], state.mmx[physical]);
+    }
     for (unsigned i = 0; i < 16; ++i) std::memcpy(area + 160 + 16 * i, state.ymm[i], 16);
 }
 
@@ -996,7 +1001,10 @@ void LoadFloatingPoint(GuestState& state, const std::uint8_t* area) {
     state.x87Top = (fsw >> 11) & 7;
     state.mxcsr = mxcsr;
     aps5_set_mxcsr(mxcsr);
-    for (unsigned i = 0; i < 8; ++i) state.st[(state.x87Top + i) & 7] = aps5_x87_load80(area + 32 + 16 * i);
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto physical = (state.x87Top + i) & 7;
+        aps5_fxrstor_slot(area + 32 + 16 * i, &state.st[physical], &state.mmx[physical]);
+    }
     for (unsigned i = 0; i < 16; ++i) std::memcpy(state.ymm[i], area + 160 + 16 * i, 16);
 }
 
@@ -1292,6 +1300,37 @@ void aps5_x87_store80(std::uint8_t* memory, double value) {
     }
     std::memcpy(memory, &mantissa, 8);
     std::memcpy(memory + 8, &signExponent, 2);
+}
+
+std::uint64_t aps5_x87_mantissa(std::uint64_t bits) {
+    double value = 0;
+    std::memcpy(&value, &bits, 8);
+    std::uint8_t extended[10];
+    aps5_x87_store80(extended, value);
+    std::uint64_t mantissa = 0;
+    std::memcpy(&mantissa, extended, 8);
+    return mantissa;
+}
+
+void aps5_fxsave_slot(std::uint8_t* memory, double value, std::uint8_t mmx) {
+    if (mmx == 0) {
+        aps5_x87_store80(memory, value);
+        return;
+    }
+    constexpr std::uint16_t signExponent = 0xFFFF;
+    std::memcpy(memory, &value, 8);
+    std::memcpy(memory + 8, &signExponent, 2);
+}
+
+void aps5_fxrstor_slot(const std::uint8_t* memory, double* value, std::uint8_t* mmx) {
+    std::uint64_t mantissa = 0;
+    std::uint16_t signExponent = 0;
+    std::memcpy(&mantissa, memory, 8);
+    std::memcpy(&signExponent, memory + 8, 2);
+    const bool x87 = signExponent != 0xFFFF || mantissa == 0x8000000000000000ull || mantissa == 0xC000000000000000ull;
+    *mmx = x87 ? 0 : 1;
+    if (x87) *value = aps5_x87_load80(memory);
+    else std::memcpy(value, &mantissa, 8);
 }
 
 double aps5_x87_prem(double dividend, double divisor, std::uint32_t ieee, std::uint32_t* quotient) {

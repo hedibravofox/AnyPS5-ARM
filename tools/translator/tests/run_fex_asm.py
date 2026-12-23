@@ -167,8 +167,9 @@ def compare(config, state, regions):
                 problems.append(f"{key}={[hex(lane) for lane in lanes[:len(wants)]]} want {[hex(w) for w in wants]}")
         elif key.startswith("MM"):
             physical = int(key[2:])
-            mantissa, exponent = x87_bits(int(state["st"][physical], 16))
-            wants = [number(value) for value in expected]
+            bits = int(state["st"][physical], 16)
+            mantissa, exponent = (bits, 0xFFFF) if state["mmx"][physical] else x87_bits(bits)
+            wants = [number(value) for value in (expected if isinstance(expected, list) else [expected])]
             got = [mantissa, exponent][:len(wants)]
             if got != wants:
                 problems.append(f"{key}={[hex(g) for g in got]} want {[hex(w) for w in wants]}")

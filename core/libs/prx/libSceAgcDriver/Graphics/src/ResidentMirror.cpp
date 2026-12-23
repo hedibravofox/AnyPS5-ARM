@@ -1,4 +1,7 @@
+#include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ResidentMirror.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
@@ -42,7 +45,7 @@ constexpr VkAccessFlags TransferredAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCES
 
 struct TransientBuffer {
     TransientBuffer(const Context& context, VkBuffer buffer) : context(context), buffer(buffer) {}
-    ~TransientBuffer() { context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr); }
+    ~TransientBuffer() { DestroyBuffer(context, buffer); }
     TransientBuffer(const TransientBuffer&) = delete;
     TransientBuffer& operator=(const TransientBuffer&) = delete;
     Context context;
@@ -84,7 +87,7 @@ public:
     }
 
     ~ResidentMemory() {
-        const auto freeMemory = context.Function<PFN_vkFreeMemory>("vkFreeMemory");
+        const auto freeMemory = NativeFunction<PFN_vkFreeMemory>(context, "vkFreeMemory");
         for (auto& slab : slabs) MemoryAccounting::Free(freeMemory, context.device, slab->memory);
         MemoryAccounting::Free(freeMemory, context.device, zero);
     }
@@ -107,7 +110,7 @@ public:
         context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, buffer, &requirements);
         if ((requirements.memoryTypeBits & (1u << type)) == 0 || requirements.size > ZeroBytes) throw std::runtime_error("the heap mirrors' zero block memory cannot back a transfer buffer to fill it");
         if (const auto result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, buffer, zero, 0); result != VK_SUCCESS) fail("vkBindBufferMemory of the heap mirrors' zero fill", result);
-        context.Function<PFN_vkCmdFillBuffer>("vkCmdFillBuffer")(commands, buffer, 0, VK_WHOLE_SIZE, 0);
+        FillBuffer(context, commands, buffer, 0, VK_WHOLE_SIZE, 0);
         kept.push_back(std::move(transient));
         zeroed.store(true, std::memory_order_release);
     }
@@ -406,7 +409,7 @@ ResidentBuffer::~ResidentBuffer() {
 }
 
 void ResidentBuffer::release() noexcept {
-    if (buffer != VK_NULL_HANDLE) context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr);
+    if (buffer != VK_NULL_HANDLE) DestroyBuffer(context, buffer);
     buffer = VK_NULL_HANDLE;
     for (auto& slot : slots) {
         if (slot.host != nullptr) memory->Put(static_cast<ResidentMemory::Slab*>(slot.slab), slot.index);
@@ -589,7 +592,7 @@ void ResidentBuffer::flush() {
         }
         recordTransfer(context, [&](VkCommandBuffer commands, std::vector<std::shared_ptr<void>>& kept) {
             for (const auto& chunk : chunks) {
-                context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer")(commands, chunk.staging->Handle(), buffer, static_cast<std::uint32_t>(chunk.copies.size()), chunk.copies.data());
+                CopyBuffer(context, commands, chunk.staging->Handle(), buffer, static_cast<std::uint32_t>(chunk.copies.size()), chunk.copies.data());
                 kept.push_back(chunk.staging);
             }
             kept.push_back(shared_from_this());
@@ -648,7 +651,7 @@ void ResidentBuffer::submit(const std::vector<VkSparseMemoryBind>& binds) {
     bind.pBufferBinds = &bufferBinds;
     const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence = VK_NULL_HANDLE;
-    if (const auto result = context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &fenceInfo, nullptr, &fence); result != VK_SUCCESS) fail("vkCreateFence of a resident heap mirror bind", result);
+    if (const auto result = NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &fence); result != VK_SUCCESS) fail("vkCreateFence of a resident heap mirror bind", result);
     VkResult submitted = VK_SUCCESS;
     VkResult waited = VK_SUCCESS;
     {
@@ -657,9 +660,9 @@ void ResidentBuffer::submit(const std::vector<VkSparseMemoryBind>& binds) {
         if (ownQueue) queueLock = std::unique_lock(*context.sparseQueueMutex);
         else gpuLock = std::unique_lock(GuestMemory::GpuMutex());
         submitted = context.Function<PFN_vkQueueBindSparse>("vkQueueBindSparse")(ownQueue ? context.sparseQueue : context.queue, 1, &bind, fence);
-        if (submitted == VK_SUCCESS) waited = context.Function<PFN_vkWaitForFences>("vkWaitForFences")(context.device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (submitted == VK_SUCCESS) waited = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &fence, VK_TRUE, UINT64_MAX);
     }
-    context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
+    NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
     if (submitted != VK_SUCCESS) fail("vkQueueBindSparse of a resident heap mirror", submitted);
     if (waited != VK_SUCCESS) fail("vkWaitForFences of a resident heap mirror bind", waited);
 }

@@ -80,6 +80,19 @@ void* aps5_link_resolve(const char* library, const char* name) {
 """
 
 
+def module_table(records):
+    """C source of the tables the runtime reads the linked guest modules and what each one needs from,
+    for the records (aps5_record_<module>) the translated modules define."""
+    lines = []
+    if records:
+        dependencies = [f"aps5_module_{name.removeprefix('aps5_record_')}_dependencies" for name in records]
+        lines += [f"extern const char {name}[];" for name in ["aps5_guest_dependencies", *records, *dependencies]]
+        lines += ["const void* const aps5_guest_program_dependencies = aps5_guest_dependencies;",
+                  "const void* const aps5_guest_module_dependencies[] = {" + ", ".join(dependencies) + "};",
+                  "const void* const aps5_guest_modules[] = {" + ", ".join(records) + "};"]
+    return "\n".join([*lines, f"const unsigned long long aps5_guest_module_count = {len(records)};", ""])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--objects", required=True, type=Path)
@@ -132,11 +145,7 @@ def main():
     subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "thunks.s"), "-o", str(work / "thunks.o")], check=True)
     subprocess.run(["clang", "-arch", "arm64", "-O2", "-c", str(work / "resolver.c"), "-o", str(work / "resolver.o")], check=True)
     records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
-    with (work / "modules.c").open("w") as out:
-        out.write("".join(f"extern const char {name}[];\n" for name in records))
-        if records:
-            out.write("const void* const aps5_guest_modules[] = {" + ", ".join(records) + "};\n")
-        out.write(f"const unsigned long long aps5_guest_module_count = {len(records)};\n")
+    (work / "modules.c").write_text(module_table(records))
     subprocess.run(["clang", "-arch", "arm64", "-c", str(work / "modules.c"), "-o", str(work / "modules.o")], check=True)
     if records:
         print(f"{len(records)} guest modules: {' '.join(name[len('aps5_record_'):] for name in records)}")

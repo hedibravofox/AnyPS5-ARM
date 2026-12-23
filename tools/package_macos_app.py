@@ -152,7 +152,7 @@ def package(relinked, game, libs, input_config, bundle, patch=True):
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
-        "LSMinimumSystemVersion": "11.0",
+        "LSMinimumSystemVersion": "15.0",
         "LSApplicationCategoryType": "public.app-category.games",
         "NSHighResolutionCapable": True,
     }

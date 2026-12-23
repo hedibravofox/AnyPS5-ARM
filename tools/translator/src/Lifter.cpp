@@ -87,7 +87,7 @@ const Instruction& Lifter::Impl::Decode(std::uint64_t address) const {
 void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pending) {
     auto& addresses = functions[entry];
     std::uint64_t limit = ~0ull;
-    if (trustUnwind) {
+    if (trustUnwind || routines.count(entry) != 0) {
         if (const auto found = unwindRanges.find(entry); found != unwindRanges.end() && found->second > entry) limit = found->second;
     }
     auto inside = [&](std::uint64_t address) { return limit == ~0ull || (address >= entry && address < limit); };
@@ -221,6 +221,16 @@ void Lifter::Impl::Explore(std::uint64_t entry, std::deque<std::uint64_t>& pendi
             known = targets;
             narrowed[jump] = targets;
             settled = false;
+        }
+    }
+    if (routines.count(entry) != 0) {
+        for (auto address = entry; address < limit;) {
+            const auto& instruction = Decode(address);
+            if (addresses.count(address) == 0 && instruction.size != 0 && instruction.id != X86_INS_INT3 && instruction.id != X86_INS_NOP) {
+                follow(std::vector<std::uint64_t>{address});
+                walk();
+            }
+            address += instruction.size == 0 ? 1 : instruction.size;
         }
     }
     pending.insert(pending.end(), found.begin(), found.end());
@@ -422,6 +432,8 @@ llvm::Value* Lifter::Impl::ReadRegister(unsigned reg) {
         return ReadPart(r.index, r.bits, r.shift);
     case Register::Vector:
         return builder.CreateLoad(Int(r.bits), Field(StateLayout::Ymm + r.index * 32));
+    case Register::Mmx:
+        return ReadMmx(r.index);
     default:
         throw Unsupported{std::string("register operand ") + (cs_reg_name(capstone, reg) ? cs_reg_name(capstone, reg) : "?")};
     }
@@ -436,6 +448,9 @@ void Lifter::Impl::WriteRegister(unsigned reg, llvm::Value* value, bool vex) {
     case Register::Vector:
         builder.CreateStore(Resize(value, r.bits), Field(StateLayout::Ymm + r.index * 32));
         if (vex && r.bits == 128) builder.CreateStore(Const(128, 0), Field(StateLayout::Ymm + r.index * 32 + 16));
+        return;
+    case Register::Mmx:
+        WriteMmx(r.index, Resize(value, 64));
         return;
     default:
         throw Unsupported{std::string("register operand ") + (cs_reg_name(capstone, reg) ? cs_reg_name(capstone, reg) : "?")};
@@ -611,12 +626,33 @@ void Lifter::Impl::EmitGuestCall(llvm::FunctionCallee callee, llvm::ArrayRef<llv
         for (const auto resumed : returnsTwiceReturns) {
             if (std::find(destinations.begin(), destinations.end(), resumed) == destinations.end()) destinations.push_back(resumed);
         }
-        JumpSwitch(landing, destinations);
+        if (routine) {
+            if (blocks.count(returnAddress) != 0) destinations.push_back(returnAddress);
+            if (const auto known = tableTargets.find(currentEntry); known != tableTargets.end()) {
+                for (const auto target : known->second) {
+                    if (target != returnAddress && blocks.count(target) != 0) destinations.push_back(target);
+                }
+            }
+            auto* reentered = NewBlock("reentered");
+            auto* finished = NewBlock("finished");
+            Dispatch(landing, destinations, reentered);
+            builder.SetInsertPoint(reentered);
+            builder.CreateInvoke(callRuntime, finished, unwound, {state, landing});
+            builder.SetInsertPoint(finished);
+            builder.CreateRetVoid();
+        } else {
+            JumpSwitch(landing, destinations);
+        }
     }
     builder.SetInsertPoint(returned);
 }
 
 void Lifter::Impl::TailCall(std::uint64_t target) {
+    if (routine) {
+        if (const auto found = lifted.find(target); found != lifted.end()) LeaveTo(found->second, {state}, Host(target));
+        else LeaveTo(callRuntime, {state, Host(target)}, Host(target));
+        return;
+    }
     llvm::CallInst* call = nullptr;
     if (const auto found = lifted.find(target); found != lifted.end()) call = builder.CreateCall(found->second, {state});
     else call = builder.CreateCall(callRuntime, {state, Host(target)});
@@ -631,6 +667,10 @@ void Lifter::Impl::Jump(std::uint64_t target) {
 }
 
 void Lifter::Impl::JumpIndirect(llvm::Value* target) {
+    if (routine) {
+        LeaveTo(callRuntime, {state, target}, target);
+        return;
+    }
     if (dispatchBlock == nullptr) {
         llvm::IRBuilderBase::InsertPointGuard guard(builder);
         dispatchBlock = NewBlock("dispatch");
@@ -641,18 +681,22 @@ void Lifter::Impl::JumpIndirect(llvm::Value* target) {
         auto* dispatch = builder.CreateSwitch(offset, outside, static_cast<unsigned>(branchTargets.size()));
         for (const auto address : branchTargets) dispatch->addCase(builder.getInt64(address - imageBegin), blocks.at(address));
         builder.SetInsertPoint(outside);
-        builder.CreateCall(callRuntime, {state, dispatchTarget})->setTailCall();
+        builder.CreateCall(jumpRuntime, {state, dispatchTarget})->setTailCall();
         builder.CreateRetVoid();
     }
     dispatchTarget->addIncoming(target, builder.GetInsertBlock());
     builder.CreateBr(dispatchBlock);
 }
 
-void Lifter::Impl::JumpSwitch(llvm::Value* target, const std::vector<std::uint64_t>& destinations) {
-    auto* outside = NewBlock("switch.outside");
+void Lifter::Impl::Dispatch(llvm::Value* target, const std::vector<std::uint64_t>& destinations, llvm::BasicBlock* outside) {
     auto* offset = builder.CreateSub(target, builder.CreatePtrToInt(image, builder.getInt64Ty()));
     auto* dispatch = builder.CreateSwitch(offset, outside, static_cast<unsigned>(destinations.size()));
     for (const auto address : destinations) dispatch->addCase(builder.getInt64(address - imageBegin), blocks.at(address));
+}
+
+void Lifter::Impl::JumpSwitch(llvm::Value* target, const std::vector<std::uint64_t>& destinations) {
+    auto* outside = NewBlock("switch.outside");
+    Dispatch(target, destinations, outside);
     builder.SetInsertPoint(outside);
     builder.CreateCall(callRuntime, {state, target})->setTailCall();
     builder.CreateRetVoid();
@@ -1088,10 +1132,171 @@ void Lifter::Impl::VectorLogic(const Instruction& instruction) {
     Write(instruction, 0, result, vex);
 }
 
+bool Lifter::Impl::ReplacesStack(const std::set<std::uint64_t>& addresses) const {
+    for (const auto address : addresses) {
+        const auto& instruction = Decode(address);
+        if (instruction.size == 0 || instruction.x86.op_count == 0 || instruction.Op(0).type != X86_OP_REG || instruction.Op(0).reg != X86_REG_RSP) continue;
+        if (instruction.id == X86_INS_POP || instruction.id == X86_INS_XCHG) return true;
+        if (instruction.id != X86_INS_MOV && instruction.id != X86_INS_LEA) continue;
+        const auto base = instruction.Memory(1) ? instruction.Op(1).mem.base : instruction.Op(1).reg;
+        if (instruction.id == X86_INS_MOV && instruction.Memory(1)) return true;
+        if (base != X86_REG_RBP && base != X86_REG_RSP) return true;
+    }
+    return false;
+}
+
+bool Lifter::Impl::UsesStack(const std::set<std::uint64_t>& addresses) const {
+    return std::any_of(addresses.begin(), addresses.end(), [&](std::uint64_t address) {
+        const auto& instruction = Decode(address);
+        if (instruction.size == 0) return false;
+        if (instruction.id == X86_INS_PUSH || instruction.id == X86_INS_POP || instruction.id == X86_INS_LEAVE || instruction.id == X86_INS_ENTER) return true;
+        return instruction.id != X86_INS_CMP && instruction.id != X86_INS_TEST && instruction.x86.op_count != 0 && instruction.Op(0).type == X86_OP_REG && instruction.Op(0).reg == X86_REG_RSP;
+    });
+}
+
+void Lifter::Impl::LeaveTo(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> arguments, llvm::Value* target) {
+    if (entryRsp != nullptr) {
+        auto* rsp = Gpr64(Rsp);
+        auto* resumed = builder.CreateLoad(builder.getInt64Ty(), Pointer(rsp));
+        auto* tail = NewBlock("tail");
+        auto* moved = NewBlock("moved");
+        auto* pushed = NewBlock("pushed");
+        auto* abandoned = NewBlock("abandoned");
+        builder.CreateCondBr(builder.CreateICmpEQ(resumed, entryReturn), tail, moved);
+        builder.SetInsertPoint(moved);
+        builder.CreateCondBr(builder.CreateICmpULT(rsp, entryRsp), pushed, abandoned);
+        builder.SetInsertPoint(pushed);
+        builder.CreateCall(callee, arguments);
+        builder.CreateCall(returnRuntime, {state, resumed})->setTailCall();
+        builder.CreateRetVoid();
+        builder.SetInsertPoint(abandoned);
+        builder.CreateCall(leaveRuntime, {state, target})->setTailCall();
+        builder.CreateRetVoid();
+        builder.SetInsertPoint(tail);
+    }
+    builder.CreateCall(callee, arguments)->setTailCall();
+    builder.CreateRetVoid();
+}
+
+void Lifter::Impl::EmitReturn(std::uint64_t release) {
+    auto* rsp = Gpr64(Rsp);
+    if (entryRsp != nullptr) {
+        auto* target = builder.CreateLoad(builder.getInt64Ty(), Pointer(rsp));
+        auto* leaves = builder.CreateICmpNE(target, entryReturn);
+        if (!routine) leaves = builder.CreateOr(builder.CreateICmpNE(rsp, entryRsp), leaves);
+        auto* elsewhere = NewBlock("elsewhere");
+        auto* returned = NewBlock("return");
+        builder.CreateCondBr(leaves, elsewhere, returned);
+        builder.SetInsertPoint(elsewhere);
+        SetGpr64(Rsp, builder.CreateAdd(rsp, builder.getInt64(release)));
+        builder.CreateCall(returnRuntime, {state, target})->setTailCall();
+        builder.CreateRetVoid();
+        builder.SetInsertPoint(returned);
+    }
+    SetGpr64(Rsp, builder.CreateAdd(rsp, builder.getInt64(release)));
+    builder.CreateRetVoid();
+}
+
+bool Lifter::Impl::CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const {
+    std::vector<const Instruction*> body;
+    std::set<std::uint64_t> targets;
+    for (auto address = head;;) {
+        const auto& instruction = Decode(address);
+        if (instruction.size == 0 || addresses.count(address) == 0 || address > jump) return false;
+        body.push_back(&instruction);
+        if (address == jump) break;
+        if (instruction.id == X86_INS_CALL || instruction.id == X86_INS_PAUSE || instruction.id == X86_INS_SYSCALL) return false;
+        if (instruction.id == X86_INS_JMP || IsConditionalJump(instruction.id)) {
+            const auto target = instruction.DirectTarget();
+            if (!target || *target <= address) return false;
+            targets.insert(*target);
+        }
+        address = instruction.Next();
+    }
+    auto branches = [](const Instruction& instruction) { return EndsPath(instruction.id) || IsConditionalJump(instruction.id); };
+    const std::size_t last = body.size() - 1;
+    std::size_t opening = 0;
+    while (opening < last && !branches(*body[opening]) && (opening == 0 || targets.count(body[opening]->address) == 0)) ++opening;
+    std::size_t closing = last;
+    while (closing > 0 && targets.count(body[closing]->address) == 0 && !branches(*body[closing - 1])) --closing;
+    constexpr std::uint64_t Flags = X86_EFLAGS_MODIFY_ZF | X86_EFLAGS_MODIFY_CF | X86_EFLAGS_MODIFY_SF | X86_EFLAGS_MODIFY_OF;
+    const Instruction* setter = nullptr;
+    for (std::size_t at = last; at > closing && setter == nullptr; --at) {
+        if ((body[at - 1]->x86.eflags & Flags) != 0) setter = body[at - 1];
+    }
+    if (setter == nullptr) return false;
+    auto constantStep = [](const Instruction& instruction, unsigned index) {
+        if (instruction.Op(0).type != X86_OP_REG || RegisterOf(instruction.Op(0).reg).index != index || instruction.Bits(0) < 32) return false;
+        if (instruction.id == X86_INS_INC || instruction.id == X86_INS_DEC) return true;
+        if (instruction.id == X86_INS_ADD || instruction.id == X86_INS_SUB) return instruction.Op(1).type == X86_OP_IMM && instruction.Op(1).imm != 0;
+        if (instruction.id != X86_INS_LEA || instruction.Op(1).mem.index != X86_REG_INVALID || instruction.Op(1).mem.disp == 0) return false;
+        const auto base = RegisterOf(instruction.Op(1).mem.base);
+        return base.kind == Register::Gpr && base.index == index;
+    };
+    auto writers = [&](unsigned index) {
+        std::vector<std::size_t> found;
+        for (std::size_t at = 0; at < last; ++at) {
+            if ((WrittenRegisters(*body[at]) >> index & 1) != 0) found.push_back(at);
+        }
+        return found;
+    };
+    auto counts = [&](const cs_x86_op& operand) {
+        if (operand.type != X86_OP_REG || RegisterOf(operand.reg).kind != Register::Gpr) return false;
+        const auto index = RegisterOf(operand.reg).index;
+        const auto found = writers(index);
+        return found.size() == 1 && (found[0] < opening || found[0] >= closing) && constantStep(*body[found[0]], index);
+    };
+    auto fixed = [&](const cs_x86_op& operand) {
+        if (operand.type == X86_OP_IMM) return true;
+        return operand.type == X86_OP_REG && RegisterOf(operand.reg).kind == Register::Gpr && writers(RegisterOf(operand.reg).index).empty();
+    };
+    switch (setter->id) {
+    case X86_INS_CMP: return (counts(setter->Op(0)) && fixed(setter->Op(1))) || (counts(setter->Op(1)) && fixed(setter->Op(0)));
+    case X86_INS_TEST: return setter->Op(0).type == X86_OP_REG && setter->Op(1).type == X86_OP_REG && setter->Op(0).reg == setter->Op(1).reg && counts(setter->Op(0));
+    case X86_INS_ADD: case X86_INS_SUB: return counts(setter->Op(0));
+    case X86_INS_INC: case X86_INS_DEC: {
+        const auto condition = ConditionOf(body[last]->id);
+        return condition != Condition::B && condition != Condition::Ae && condition != Condition::Be && condition != Condition::A && counts(setter->Op(0));
+    }
+    default: return false;
+    }
+}
+
+std::set<std::uint64_t> Lifter::Impl::PollAddresses(const std::set<std::uint64_t>& addresses) const {
+    std::set<std::uint64_t> polls;
+    for (const auto address : addresses) {
+        const auto& instruction = Decode(address);
+        const bool jump = instruction.id == X86_INS_JMP;
+        if (instruction.size == 0 || (!jump && !IsConditionalJump(instruction.id))) continue;
+        if (const auto target = instruction.DirectTarget()) {
+            if (*target > address || (!jump && CountedLoop(*target, address, addresses))) continue;
+            const bool otherFunction = *target != currentEntry && lifted.count(*target) != 0;
+            polls.insert(blocks.count(*target) != 0 && !otherFunction ? *target : address);
+            continue;
+        }
+        const auto proven = provenSwitches.find(address);
+        if (proven == provenSwitches.end() || std::any_of(proven->second.begin(), proven->second.end(), [&](std::uint64_t target) { return target <= address; })) polls.insert(address);
+    }
+    return polls;
+}
+
+void Lifter::Impl::EmitPoll(std::uint64_t address) {
+    auto* request = builder.CreateAlignedLoad(builder.getInt32Ty(), Field(StateLayout::Interrupt), llvm::Align(4));
+    request->setAtomic(llvm::AtomicOrdering::Monotonic);
+    auto* interrupted = NewBlock("interrupted");
+    auto* resumed = NewBlock("resumed");
+    builder.CreateCondBr(builder.CreateICmpNE(request, builder.getInt32(0)), interrupted, resumed, llvm::MDBuilder(context).createUnlikelyBranchWeights());
+    builder.SetInsertPoint(interrupted);
+    auto poll = module->getOrInsertFunction("aps5_guest_poll", llvm::FunctionType::get(builder.getVoidTy(), {builder.getPtrTy(), builder.getInt64Ty()}, false));
+    builder.CreateCall(poll, {state, Host(address)})->addFnAttr(llvm::Attribute::Cold);
+    builder.CreateBr(resumed);
+    builder.SetInsertPoint(resumed);
+}
+
 void Lifter::Impl::Emit(const Instruction& instruction) {
     const auto id = instruction.id;
     const auto& x86 = instruction.x86;
-    if (EmitX87(instruction) || EmitStringCompare(instruction)) return;
+    if (EmitX87(instruction) || EmitMmx(instruction) || EmitStringCompare(instruction)) return;
     const bool loop = id == X86_INS_LOOP || id == X86_INS_LOOPE || id == X86_INS_LOOPNE;
     if (const auto condition = ConditionOf(id); condition != Condition::None || loop || id == X86_INS_XBEGIN) {
         if (IsConditionalJump(id)) {
@@ -1238,8 +1443,7 @@ void Lifter::Impl::Emit(const Instruction& instruction) {
         return;
     case X86_INS_RET: {
         const std::uint64_t release = 8 + (x86.op_count == 1 ? static_cast<std::uint64_t>(x86.operands[0].imm) : 0);
-        SetGpr64(Rsp, builder.CreateAdd(Gpr64(Rsp), builder.getInt64(release)));
-        builder.CreateRetVoid();
+        EmitReturn(release);
         return;
     }
     case X86_INS_XLATB: {
@@ -1368,7 +1572,9 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         const auto& instruction = Decode(address);
         if (CallsReturnsTwice(instruction) && addresses.count(instruction.Next()) != 0) returnsTwiceReturns.push_back(instruction.Next());
     }
-    unwinds = landingPadFunctions.count(entry) != 0 || !returnsTwiceReturns.empty();
+    routine = routines.count(entry) != 0;
+    const bool calls = std::any_of(addresses.begin(), addresses.end(), [&](std::uint64_t address) { return Decode(address).id == X86_INS_CALL; });
+    unwinds = landingPadFunctions.count(entry) != 0 || !returnsTwiceReturns.empty() || (routine && calls);
     if (unwinds) current->setPersonalityFn(personality);
     state = current->getArg(0);
     blocks.clear();
@@ -1395,6 +1601,12 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
     if (ordering == Ordering::Branch) FindBranchLoads(addresses);
     builder.SetInsertPoint(prologue);
     frameTop = unwinds ? builder.CreateAdd(Gpr64(Rsp), builder.getInt64(8)) : nullptr;
+    entryRsp = nullptr;
+    entryReturn = nullptr;
+    if (routine ? UsesStack(addresses) : ReplacesStack(addresses)) {
+        entryRsp = Gpr64(Rsp);
+        entryReturn = builder.CreateLoad(builder.getInt64Ty(), Pointer(entryRsp));
+    }
     localFlags = nullptr;
     if (localFlagsEnabled) {
         localFlags = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 8), nullptr, "flags");
@@ -1419,6 +1631,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         builder.CreateCall(probe, {state, builder.getInt64(entry - imageBegin)});
     }
     builder.CreateBr(blocks.at(entry));
+    const auto polls = PollAddresses(addresses);
     for (const auto address : addresses) {
         const auto& instruction = Decode(address);
         auto* block = blocks.at(address);
@@ -1427,6 +1640,7 @@ void Lifter::Impl::LiftFunction(std::uint64_t entry, const std::set<std::uint64_
         try {
             if (instruction.size == 0) throw Unsupported{"(undecodable)"};
             currentAddress = address;
+            if (polls.count(address) != 0) EmitPoll(address);
             Emit(instruction);
             ++stats.instructions;
             if (!builder.GetInsertBlock()->hasTerminator()) {
@@ -1665,11 +1879,38 @@ void Lifter::Impl::EmitImageMetadata() {
     llvm::appendToUsed(*module, {meta});
 }
 
+void Lifter::Impl::EmitLinkedModule() {
+    auto* i64 = builder.getInt64Ty();
+    auto* ptr = builder.getPtrTy();
+    const auto& headers = elf.ProgramHeaders();
+    auto* bytes = llvm::ConstantDataArray::get(context, llvm::ArrayRef<std::uint8_t>(headers));
+    auto* table = new llvm::GlobalVariable(*module, bytes->getType(), true, llvm::GlobalValue::InternalLinkage, bytes, "aps5_module_headers");
+    table->setAlignment(llvm::Align(8));
+    auto* loadBias = llvm::ConstantExpr::getGetElementPtr(builder.getInt8Ty(), image, builder.getInt64(0 - imageBegin));
+    auto* type = llvm::StructType::get(context, {ptr, ptr, ptr, i64});
+    auto* value = llvm::ConstantStruct::get(type, {loadBias, builder.CreateGlobalString(elf.FileName() + ".guest.prx", "", 0, module), table, builder.getInt64(headers.size() / 56)});
+    auto* linked = new llvm::GlobalVariable(*module, type, false, llvm::GlobalValue::InternalLinkage, value, "aps5_linked_module");
+    linked->setSection("__APS5DATA,__modules");
+    linked->setAlignment(llvm::Align(8));
+    llvm::appendToUsed(*module, {linked});
+}
+
 std::string Lifter::Impl::GlobalName(const std::string& name) const {
     if (moduleName.empty()) return name;
     constexpr std::string_view guest = "aps5_guest_";
     if (name.starts_with(guest)) return "aps5_module_" + moduleName + "_" + name.substr(guest.size());
     return moduleName + "_" + name;
+}
+
+void Lifter::Impl::EmitDependencies() {
+    auto* ptr = builder.getPtrTy();
+    std::vector<llvm::Constant*> needed;
+    for (const auto& name : elf.Needed()) needed.push_back(builder.CreateGlobalString(name, "", 0, module));
+    auto* neededType = llvm::ArrayType::get(ptr, needed.size());
+    auto* names = new llvm::GlobalVariable(*module, neededType, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(neededType, needed));
+    auto* type = llvm::StructType::get(context, {ptr, ptr, builder.getInt64Ty(), builder.getInt64Ty()});
+    auto* value = llvm::ConstantStruct::get(type, {builder.CreateGlobalString(elf.FileName(), "", 0, module), names, builder.getInt64(needed.size()), builder.getInt64(elf.HasInitEntry() ? 1 : 0)});
+    new llvm::GlobalVariable(*module, type, true, llvm::GlobalValue::ExternalLinkage, value, GlobalName("aps5_guest_dependencies"));
 }
 
 void Lifter::Impl::EmitModule() {
@@ -1984,6 +2225,12 @@ void Lifter::Discover() {
     const auto& unwindStarts = lifter.unwindStarts;
     const bool trustUnwind = lifter.trustUnwind;
     stats.unwindFunctions = unwindStarts.size();
+    lifter.AddRoutines();
+    stats.routines = lifter.routines.size();
+    for (const auto& [start, end] : lifter.routines) {
+        lifter.unwindStarts.insert(start);
+        lifter.unwindRanges[start] = end;
+    }
     for (const auto address : unwindStarts) {
         if (elf.InExecutable(address)) pending.push_back(address);
     }
@@ -2025,7 +2272,7 @@ bool Lifter::Owns(std::uint64_t before, std::uint64_t total, std::uint64_t offse
 
 namespace {
 
-constexpr std::uint64_t DiscoveryMagic = 0x3253494435535041ull;
+constexpr std::uint64_t DiscoveryMagic = 0x3353494435535041ull;
 
 void Put(std::ofstream& out, std::uint64_t value) {
     out.write(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -2106,6 +2353,8 @@ void Lifter::LoadDiscovery(const std::string& path) {
     }
     for (auto count = Get(in); count != 0; --count) lifter.landingPadFunctions.insert(Get(in));
     UnwindRanges(lifter.elf, lifter.callSites);
+    lifter.AddRoutines();
+    stats.routines = lifter.routines.size();
     loaded = true;
     stats.functions = lifter.functions.size();
     std::sort(stats.largest.rbegin(), stats.largest.rend());
@@ -2120,6 +2369,10 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     auto& builder = lifter.builder;
     auto* ptr = builder.getPtrTy();
     lifter.callRuntime = module->getOrInsertFunction("aps5_call", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    lifter.leaveRuntime = module->getOrInsertFunction("aps5_guest_leave", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    for (auto* callee : {&lifter.jumpRuntime, &lifter.returnRuntime}) {
+        *callee = module->getOrInsertFunction(callee == &lifter.jumpRuntime ? "aps5_guest_jump" : "aps5_guest_return", llvm::FunctionType::get(builder.getVoidTy(), {ptr, builder.getInt64Ty()}, false));
+    }
     lifter.unwindCatchRuntime = module->getOrInsertFunction("aps5_guest_unwind_catch", llvm::FunctionType::get(builder.getInt64Ty(), {ptr, builder.getInt64Ty(), builder.getInt64Ty()}, false));
     lifter.personality = llvm::cast<llvm::Function>(module->getOrInsertFunction("__gxx_personality_v0", llvm::FunctionType::get(builder.getInt32Ty(), true)).getCallee());
     lifter.cpuidRuntime = module->getOrInsertFunction("aps5_cpuid", llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false));
@@ -2192,8 +2445,12 @@ std::unique_ptr<llvm::Module> Lifter::Lift(bool censusOnly) {
     }
     if (primary) {
         lifter.EmitTables();
+        lifter.EmitDependencies();
         if (lifter.moduleName.empty()) lifter.EmitImageMetadata();
-        else lifter.EmitModule();
+        else {
+            lifter.EmitLinkedModule();
+            lifter.EmitModule();
+        }
     }
     lifter.module = nullptr;
     return module;

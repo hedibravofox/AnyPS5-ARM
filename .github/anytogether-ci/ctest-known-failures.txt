@@ -54,7 +54,6 @@ vm      guest_webrtc_thread             New upstream message loop test (5ccf2c8b
 metal   agc_driver_(buffer_atomics_or_swap64|depth_expand_review|draw_cache_reuse_off|draw_cache_reuse_draw_pipeline|draw_cache_reuse_plan_verify|flat_apertures_[89]|global_atomics_lanes|image_atomics64|image_atomics_narrow|indirect_argument_snapshot|lds_atomic_lane_order|lds_beyond_device_limit|lds_lock_budget|lds_mask_waterfall|lds_mixed_width_atomics|pooled_buffer_range|prepared_shaders_debug|prepared_shaders_indirect|prepared_shaders_uncached)  Can hang an Apple GPU with the Metal subset, so they are not run on Metal anywhere yet.
 metal   agc_epoch_proofs_draw_cache_.*  Can hang an Apple GPU with the Metal subset, as the line above.
 metal   (agc_driver_draw_allocations|agc_driver_draw_allocations_draw_pipeline|agc_driver_draw_allocations_plan_verify)  The Metal subset allocates more per warmed draw than the budget these tests set.
-metal   (agc_driver_htile_hiz_patch|agc_driver_native_depth_retirement|agc_driver_native_depth_uneven_plane|agc_driver_native_depth_uniform_planes)  Native depth surfaces are not yet imported or kept sample by sample on Metal.
 metal   (agc_driver_image_gather_face_on_cube|agc_gpu_timing_complete|agc_gpu_timing_incomplete|agc_gpu_timing_pool_limit|agc_pass_contents)  Need a Vulkan feature the Metal subset does not give yet (non-seamless cubes, GPU timings, secondary command buffer contents).
 metal   (agc_driver_cold_texture_dcc_2|agc_driver_cold_texture_dcc_4|agc_driver_cold_texture_dcc_8|agc_driver_depth_fewer_samples|agc_driver_initial_texture_dcc_2|agc_driver_initial_texture_dcc_4|agc_driver_initial_texture_dcc_8|agc_driver_multisample_read_single_sample_depth|agc_driver_native_color_cpu_publication|agc_driver_native_color_initial_nonuniform|agc_driver_native_color_initial_nonuniform_array_slice|agc_driver_native_color_initial_nonuniform_capabilities|agc_driver_native_color_initial_nonuniform_hook|agc_driver_native_color_initial_nonuniform_lifetime|agc_driver_native_color_initial_uniform|agc_driver_native_color_initial_uniform_hook|agc_driver_native_color_initial_uniform_refusals|agc_driver_native_color_publication|agc_driver_native_color_readback|agc_driver_native_color_reuse_adjacent_driver_cpu|agc_driver_native_color_reuse_adjacent_driver_explicit|agc_driver_native_color_reuse_live_cpu|agc_driver_native_color_reuse_live_display|agc_driver_native_color_reuse_live_display_texels|agc_driver_native_color_reuse_live_explicit|agc_driver_native_color_snapshot|agc_driver_native_msaa_vertex_input|agc_driver_sample_multisample_target|agc_driver_texture_dcc_target_2|agc_driver_texture_dcc_target_4|agc_driver_texture_dcc_target_8)  Multisampled and DCC color targets read back zero on the Metal subset.
 metal   (agc_driver_resource_cache_collect_refusals|agc_driver_resource_cache_collect_refusals_index|agc_driver_resource_cache_collect_refusals_narrow|agc_snapshot_read_into_staging)  A snapshot copy takes SIGBUS on a guest page under Rosetta with the Metal subset.
@@ -74,26 +73,16 @@ arm64   unwind_(cursor(_[gs]et_(float_)?register)?|callback_abi_(backtrace|force
 
 # Native arm64 build: AGC tests that pass in the x86-64 build under Rosetta on the same Mac. Causes not known yet
 # (docs/dev/debt/libSceAgcDriver.md); remove a line once its test passes.
-arm64   agc_driver_memory_float_atomic_modes                 Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_pipeline_journal                          Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipelined_flush_read_order                Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_msaa_dcc_clear_2                          Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_msaa_dcc_clear_4                          Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_msaa_dcc_clear_8                          Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_cmask_fast_clear                          Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_depth_plane_cpu_write_after_page_unwatch  Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_graphics_profile_draw                            Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_graphics                                  Fails natively (full run of 2026-12-22); cause not known yet.
+arm64   agc_driver_msaa_dcc_clear_2                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
+arm64   agc_driver_msaa_dcc_clear_4                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
+arm64   agc_driver_msaa_dcc_clear_8                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_image_table_packed_guards                 Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_image_table_packed_isolated               Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_image_table_packed_rejected               Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_native_depth_publication                  Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_native_depth_publication_without_htile    Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_native_depth_bare_publication             Fails natively (full run of 2026-12-22); cause not known yet.
+arm64   agc_driver_native_depth_publication                  A driver store dirties its whole 16 KB host page; see "Driver stores on 16 KB host pages" in libSceAgcDriver.md.
 arm64   agc_driver_pipelined_flush_read_order_draw_pipeline  Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipelined_flush_read_order_plan_verify    Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver                                           Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_write_tracking                                   Fails natively (full run of 2026-12-22); cause not known yet.
 
 # GitHub's hosted runners.
 vm      guest_filesystem                Aborts on GitHub's macOS 15 runner; passes on the self-hosted Mac.

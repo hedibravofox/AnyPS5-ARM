@@ -1,3 +1,4 @@
+#include "../MetalBufferDouble.hpp"
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Draw.hpp"
@@ -16,6 +17,12 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 namespace AgcDriver {
 
@@ -276,6 +283,9 @@ int main(int argc, char** argv) {
         trace.functions.cmdBindPipeline = BindPipeline;
         trace.functions.cmdDraw = DrawCommands;
         context.functions = &trace.functions;
+#ifdef __APPLE__
+        const ObservedFunctionsScope observing(&trace.functions);
+#endif
         context.deviceProc = Resolve;
         OptimizationDrain drain{context.device};
         std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());

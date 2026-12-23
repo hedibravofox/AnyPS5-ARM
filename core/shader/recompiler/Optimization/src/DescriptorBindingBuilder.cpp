@@ -35,6 +35,7 @@ static_assert(PipelineSpecialization::FmaskFormatBase + ShaderInfo::MaxImages <=
 static_assert(PipelineSpecialization::VolumeGatherBase + ShaderInfo::MaxImages <= PipelineSpecialization::GatherImageShapeBase);
 static_assert(PipelineSpecialization::GatherImageShapeBase + ShaderInfo::MaxImages <= PipelineSpecialization::StorageReadBase);
 static_assert(PipelineSpecialization::StorageReadBase + ShaderInfo::MaxImages <= PipelineSpecialization::ImageComponentBase);
+static_assert(PipelineSpecialization::StorageReadBase + ShaderInfo::MaxImages <= PipelineSpecialization::SampleShiftBase && PipelineSpecialization::SampleShiftBase + ShaderInfo::MaxImages <= PipelineSpecialization::PackedStoreSwizzleModeBase);
 static_assert(PipelineSpecialization::ImageComponentBase + ShaderInfo::MaxImages <= PipelineSpecialization::NormalizedImageBase);
 static_assert(PipelineSpecialization::NormalizedImageBase + ShaderInfo::MaxImages <= PipelineSpecialization::CompareReferenceFormatBase);
 static_assert(PipelineSpecialization::NormalizedImageBase + ShaderInfo::MaxImages <= PipelineSpecialization::D16TowardZeroBase);
@@ -568,6 +569,7 @@ DescriptorBindingPlan DescriptorBindingBuilder::Prepare(const IrBindingLayout& l
             plan.imageKinds.at(*kindSlot / RuntimeAbi::ImageKindsPerDword) |= kind << (*kindSlot % RuntimeAbi::ImageKindsPerDword * RuntimeAbi::ImageKindBits);
         }
         for (std::uint32_t component = 0; component < 4u; ++component) plan.specialization.push_back({first + 1u + component, (snapshot.images.at(index).dwords[3] >> (component * 3u)) & 7u});
+        if (info.images[index].resourceClass == ImageResourceClass::Storage && (info.images[index].dimension == RdnaImageDimension::Dim2DMsaa || info.images[index].dimension == RdnaImageDimension::Dim2DMsaaArray)) plan.specialization.push_back({PipelineSpecialization::SampleShiftBase + index, (snapshot.images.at(index).dwords[3] >> 16u) & 0xfu});
         if (!info.images[index].depthBitsCompatible) {
             const auto texelFormat = (snapshot.images.at(index).dwords[1] >> 20u) & 0x1ffu;
             plan.specialization.push_back({PipelineSpecialization::D16TowardZeroBase + index, texelFormat == 22u || texelFormat == 64u || texelFormat == 74u || texelFormat == 77u ? 1u : 0u});

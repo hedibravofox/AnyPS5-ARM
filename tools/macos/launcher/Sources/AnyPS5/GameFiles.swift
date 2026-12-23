@@ -168,7 +168,7 @@ extension AppModel {
         panel.message = TFiles.text(.addUpdateChoose)
         panel.prompt = TFiles.text(.addUpdateGo)
         panel.directoryURL = game.folder.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        guard panel.ask() == .OK, let folder = panel.url else { return }
         addUpdate(game, from: folder)
     }
 
@@ -185,7 +185,7 @@ extension AppModel {
         panel.message = TFiles.text(.addGameFileChoose)
         panel.prompt = TFiles.text(.unpackGo)
         panel.directoryURL = first
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         addGameFile(url, firstFolder: first)
     }
 

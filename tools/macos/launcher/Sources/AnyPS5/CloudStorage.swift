@@ -83,7 +83,7 @@ extension AppModel {
         alert.addButton(withTitle: TCloud.text(.conflictTakeCloud))
         alert.addButton(withTitle: TCloud.text(.conflictKeepMine))
         alert.addButton(withTitle: TCloud.text(.notNow))
-        switch alert.runModal() {
+        switch alert.ask() {
         case .alertFirstButtonReturn: return .takeCloud
         case .alertSecondButtonReturn: return .keepThisMac
         default: return .notNow
@@ -98,7 +98,7 @@ extension AppModel {
         alert.informativeText = TCloud.format(.quotaReplaceDetail, game, when)
         alert.addButton(withTitle: TCloud.text(.replace))
         alert.addButton(withTitle: T.text(.cancel))
-        return alert.runModal() == .alertFirstButtonReturn
+        return alert.ask() == .alertFirstButtonReturn
     }
 
     /// Syncs through the cloud, says what happened, then goes on (a refusal never stops a game).

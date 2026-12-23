@@ -359,7 +359,7 @@ final class LiveBadge {
         let shown = broadcaster.settings.liveBadge && (broadcaster.phase == .live || { if case .reconnecting = broadcaster.phase { return true } else { return false } }())
         state.live = broadcaster.phase == .live
         state.duration = broadcaster.stats.duration
-        guard shown, broadcaster.persists, let screen = NSScreen.main ?? NSScreen.screens.first else {
+        guard shown, broadcaster.persists, UserScreen.allows(.panel("live")), let screen = NSScreen.main ?? NSScreen.screens.first else {
             panel?.orderOut(nil)
             return
         }

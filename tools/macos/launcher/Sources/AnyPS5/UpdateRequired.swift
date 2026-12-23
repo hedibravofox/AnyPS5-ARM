@@ -48,7 +48,7 @@ extension AppModel {
         // The downloads page, when this copy cannot update itself or found nothing to install.
         if !updatesOff, readyUpdate == nil, updateProgress == nil, !(availableUpdate != nil && canReplaceItself), let page = old.downloadUrl {
             rows.append(PanelRow(id: "required-download", title: TK.text(.updateRequiredDownload), detail: TK.text(.updateRequiredDownloadDetail),
-                                 symbol: "safari", kind: .action(destructive: false) { NSWorkspace.shared.open(page) }))
+                                 symbol: "safari", kind: .action(destructive: false) { UserScreen.open(page) }))
         }
         rows.append(PanelRow(id: "required-later", title: TK.text(.updateRequiredLater), symbol: "clock", kind: .action(destructive: false) { [weak self] in
             self?.closeOverlay()

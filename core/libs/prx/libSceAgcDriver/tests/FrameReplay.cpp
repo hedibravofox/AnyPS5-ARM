@@ -145,18 +145,18 @@ struct Layout {
     std::uint32_t* label = nullptr;
 };
 
-Layout allocate(std::size_t bytes = BlockBytes, std::size_t registrationBytes = 0, bool cpu = true) {
-    auto* const block = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536));
+Layout allocate(std::size_t bytes = BlockBytes, std::size_t registrationBytes = 0, bool cpu = true, bool gpuWritable = true, std::uintptr_t above = 0) {
+    auto* const block = static_cast<std::byte*>(above == 0 ? GuestArena::GuestArenaAllocate_nid_postfix(bytes, 65536) : GuestArena::GuestArenaAllocateAtOrAbove_nid_postfix(above, bytes, 65536));
     check(block != nullptr, "cannot allocate guest memory");
     GuestArena::GuestArenaCommit_nid_postfix(block, bytes, 0x04, bytes);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(block, bytes);
 #endif
     {
         GuestAllocations::Mutation mutation;
         const auto piece = registrationBytes == 0 ? bytes : registrationBytes;
         check(piece != 0 && bytes % piece == 0, "invalid guest registration size");
-        for (std::size_t offset = 0; offset < bytes; offset += piece) mutation.Add(block + offset, piece, cpu, cpu, true);
+        for (std::size_t offset = 0; offset < bytes; offset += piece) mutation.Add(block + offset, piece, cpu, cpu, true, gpuWritable);
     }
     Layout layout;
     layout.base = block;
@@ -332,7 +332,7 @@ void testSubpageRanges(const std::filesystem::path& tool) {
     auto* const loose = static_cast<std::byte*>(GuestArena::GuestArenaAllocate_nid_postfix(LooseBytes, 65536));
     check(loose != nullptr, "cannot allocate the guest block of the sub-page ranges");
     GuestArena::GuestArenaCommit_nid_postfix(loose, LooseBytes, 0x04, LooseBytes);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     GuestWriteWatch::GuestWriteWatchRegister_nid_postfix(loose, LooseBytes);
 #endif
     loose[First] = std::byte{0x5a};
@@ -1173,7 +1173,7 @@ void testMultisampleDepth(const std::filesystem::path& tool, bool faultsOnly) {
     replay(1);
     replay(2);
     replay(3);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     const auto refusedLog = capture / "multisample depth unwatched.log";
     const auto refused = std::system(("APS5_NO_WRITE_WATCH=1 \"" + tool.string() + "\" \"" + capture.string() + "\" --strict > /dev/null 2> \"" + refusedLog.string() + "\"").c_str());
     const auto refusal = readFile(refusedLog);
@@ -1434,8 +1434,8 @@ void testFilledRewindTail(const std::filesystem::path& tool) {
 void testRewindFilledAcrossChunks(const std::filesystem::path& tool) {
     constexpr std::size_t BulkBytes = 64u << 20;
     const auto layout = allocate();
-    const auto bulk = allocate(BulkBytes);
-    const auto jumped = allocate();
+    const auto bulk = allocate(BulkBytes, 0, true, true, static_cast<std::uintptr_t>(at(layout.base) + BlockBytes));
+    const auto jumped = allocate(BlockBytes, 0, true, true, static_cast<std::uintptr_t>(at(bulk.base) + BulkBytes));
     check(at(layout.base) < at(bulk.base) && at(bulk.base) < at(jumped.base), "the guest allocations do not ascend");
     auto output = std::make_shared<Output>();
     AgcDriverRegisterVideoOutput_nid_postfix(Handle, output);
@@ -1552,6 +1552,38 @@ void testGpuOnlyRange(const std::filesystem::path& tool) {
     std::memset(layout.firstTarget, 0, DataBytes);
     const auto dumped = replayed(tool, capture, layout.firstTarget, DataBytes);
     check(dumped == expected, "the replay did not copy the GPU-only range's bytes");
+}
+
+void testGpuWritableRange(const std::filesystem::path& tool) {
+    const auto layout = allocate();
+    const auto writable = allocate(BlockBytes, 0, false);
+    const auto readOnly = allocate(BlockBytes, 0, false, false);
+    const auto expected = pattern(67);
+    std::memcpy(readOnly.source, expected.data(), expected.size());
+    auto output = std::make_shared<Output>();
+    AgcDriverRegisterVideoOutput_nid_postfix(Handle, output);
+
+    flip();
+    copy(layout.firstCommands, CommandBytes, readOnly.source, writable.firstTarget, layout.label);
+    flip();
+    AgcDriverWaitIdle_nid_postfix();
+    flip();
+    AgcDriverWaitIdle_nid_postfix();
+    check(equal(writable.firstTarget, expected), "the driver did not copy into the GPU-only range");
+
+    const auto capture = checkCapture(0);
+    const FrameCaptureReader reader(capture);
+    const auto access = [&](const Layout& range) {
+        for (const auto& chunk : reader.Chunks()) {
+            if (chunk.kind == FrameMemoryKind::Range && chunk.address <= at(range.base) && at(range.base) < chunk.address + chunk.bytes) return chunk.access;
+        }
+        return 0u;
+    };
+    check(access(writable) == (AgcDriver::FrameRangeAccess::Gpu | AgcDriver::FrameRangeAccess::GpuWritable), "the capture did not record that the GPU may write a range the CPU may not");
+    check(access(readOnly) == AgcDriver::FrameRangeAccess::Gpu, "the capture recorded a range the GPU may only read as GPU-writable");
+    std::memset(writable.firstTarget, 0, DataBytes);
+    const auto dumped = replayed(tool, capture, writable.firstTarget, DataBytes);
+    check(dumped == expected, "the replay did not write the GPU-only range");
 }
 
 void testQueueBusyPastPacing(const std::filesystem::path& tool) {
@@ -1704,11 +1736,11 @@ void testSettledBesideReleasedTail() {
 int main(int argc, char** argv) {
     const std::string mode = argc == 3 ? argv[2] : "";
     const std::map<std::string, void (*)(const std::filesystem::path&)> rewound{
-        {"rewind_store", testStoreAfterGatedCopy}, {"rewind_copy", testCopyInFlightAtDelta}, {"rewind_compute", testComputeWaitBehindRewind}, {"rewind_release", testReleaseDuringDelta}, {"rewind_fill", testFilledRewindTail}, {"rewind_split", testRewindFilledAcrossChunks}, {"wait_label", testLabelFromLaterSubmission}, {"fence_reuse", testFenceReused}, {"busy_queue", testQueueBusyPastPacing}, {"rewind_page", testRewindPageRestored}, {"allocation_ranges", testRegisteredRangeBoundaries}, {"gpu_only", testGpuOnlyRange}, {"unfinished_exit", testUnfinishedReplayExits}};
+        {"rewind_store", testStoreAfterGatedCopy}, {"rewind_copy", testCopyInFlightAtDelta}, {"rewind_compute", testComputeWaitBehindRewind}, {"rewind_release", testReleaseDuringDelta}, {"rewind_fill", testFilledRewindTail}, {"rewind_split", testRewindFilledAcrossChunks}, {"wait_label", testLabelFromLaterSubmission}, {"fence_reuse", testFenceReused}, {"busy_queue", testQueueBusyPastPacing}, {"rewind_page", testRewindPageRestored}, {"allocation_ranges", testRegisteredRangeBoundaries}, {"gpu_only", testGpuOnlyRange}, {"gpu_writable", testGpuWritableRange}, {"unfinished_exit", testUnfinishedReplayExits}};
     const std::map<std::string, void (*)(const std::filesystem::path&)> restored{
         {"rewind_chained", testChainedRewindGates}, {"rewind_page_start", testRewindControlAtPageStart}, {"rewind_zero_control", testZeroRewindControlRewritten}, {"rewind_zero_control_parked", testZeroRewindControlRestoredAtPark}, {"rewind_in_order", testEarlyReleaseRestoredInOrder}, {"rewind_kept_words", testRewindControlsKeptAnywhere}, {"multisample_depth", testMultisampleDepthPasses}, {"multisample_depth_faults", testMultisampleDepthFaults}, {"single_sample_depth", testSingleSampleDepthPasses}};
     if (argc != 2 && !(argc == 3 && (mode == "concurrent" || mode == "subpage" || mode == "pipelines" || mode == "reservation_error" || mode == "rewind" || mode == "rewind_reuse" || mode == "rewind_shared_tail" || mode == "rewind_settled_tail" || rewound.contains(mode) || restored.contains(mode)))) {
-        std::fprintf(stderr, "usage: agc_driver_frame_replay_tests <agc_frame_replay> [concurrent|subpage|pipelines|reservation_error|rewind|rewind_store|rewind_copy|rewind_compute|rewind_release|rewind_fill|rewind_split|wait_label|fence_reuse|busy_queue|rewind_reuse|rewind_shared_tail|rewind_settled_tail|rewind_page|rewind_chained|rewind_page_start|rewind_zero_control|rewind_zero_control_parked|rewind_in_order|rewind_kept_words|multisample_depth|multisample_depth_faults|single_sample_depth|allocation_ranges|gpu_only|unfinished_exit]\n");
+        std::fprintf(stderr, "usage: agc_driver_frame_replay_tests <agc_frame_replay> [concurrent|subpage|pipelines|reservation_error|rewind|rewind_store|rewind_copy|rewind_compute|rewind_release|rewind_fill|rewind_split|wait_label|fence_reuse|busy_queue|rewind_reuse|rewind_shared_tail|rewind_settled_tail|rewind_page|rewind_chained|rewind_page_start|rewind_zero_control|rewind_zero_control_parked|rewind_in_order|rewind_kept_words|multisample_depth|multisample_depth_faults|single_sample_depth|allocation_ranges|gpu_only|gpu_writable|unfinished_exit]\n");
         return 2;
     }
     int status = 0;

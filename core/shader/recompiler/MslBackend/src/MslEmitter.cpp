@@ -1,4 +1,5 @@
 #include "MslBackend/MslEmitter.hpp"
+#include "MslBackend/MslDataCounters.hpp"
 #include "MslBackend/MslImageAtomics.hpp"
 #include "MslBackend/MslWordAtomics.hpp"
 #include "IntermediateRepresentation/IrBlock.hpp"
@@ -1688,6 +1689,10 @@ private:
                 case IrOpcode::SwizzleU32:
                 case IrOpcode::BpermuteU32:
                 case IrOpcode::PermuteU32:
+                case IrOpcode::DataAppend:
+                case IrOpcode::DataConsume:
+                case IrOpcode::DataOrderedCount:
+                case IrOpcode::DataOrderedSwap:
                 case IrOpcode::HalfSwapU32: return true;
                 default: break;
                 }
@@ -4758,6 +4763,52 @@ static inline float aps5_quantize(float texel, uint4 words) {
         Line("}");
     }
 
+    void DataCounter(const IrValue& instruction) {
+        CrossLane();
+        if (half != 0u) return;
+        const auto& memory = Memory(instruction);
+        const bool ordered = IsMslOrderedDataCounter(instruction.Opcode());
+        MslDataCounterOperands operands;
+        operands.prefix = "v" + Decimal(instruction.Id()) + "_d";
+        operands.ballot = WaveBallot(instruction, 1);
+        operands.lane = singleLaneHost ? std::string("0u") : std::string("aps5_lane");
+        operands.laneMask = Hex(singleLaneHost ? 0u : target.subgroupSize - 1u);
+        operands.singleLane = singleLaneHost;
+        usesLane |= !singleLaneHost;
+        if (ordered) {
+            for (std::uint32_t which = 0; which < halves; ++which) operands.amounts.push_back(HalfArg(instruction, 4, which));
+        }
+        if (memory.kind == ResourceKind::Gds) {
+            const auto binding = UseBinding(RuntimeAbi::Binding::Gds, 0u);
+            operands.words = "APS5_BUFFER_0_" + binding + "(0)";
+            operands.length = "uint(APS5_BUFFER_BYTES_0_" + binding + "(0) >> 2u)";
+            operands.addressSpace = "device";
+            if (ordered) {
+                operands.index = Hex(memory.offset >> 2u);
+            } else {
+                const auto base = Arg(instruction, 0);
+                operands.index = "((" + base + " >> 16u) + " + Hex(memory.offset) + ") >> 2u";
+                operands.condition = "(" + base + " & 0xffffu) != 0u";
+            }
+        } else {
+            static_cast<void>(LdsAddress(instruction));
+            operands.words = "&aps5_lds[0]";
+            operands.length = Hex(ldsDwords);
+            operands.addressSpace = "threadgroup";
+            operands.index = Hex(memory.offset >> 2u);
+        }
+        if (masksWrites) {
+            const auto stopped = halves == 2u ? "((" + operands.prefix + "f & 32u) != 0u ? " + Faulted(1u) + " : " + Faulted(0u) + ")" : Faulted(0u);
+            operands.condition += (operands.condition.empty() ? "!" : " && !") + stopped;
+        }
+        for (const auto& line : MslDataCounter(instruction.Opcode(), operands)) Line(line);
+        for (std::uint32_t which = 0; which < halves; ++which) {
+            const auto result = HalfName(instruction, which);
+            if (declared.insert(result).second) declarations.push_back("uint " + result + ";");
+            Line(result + " = " + (which == 0u ? MslDataCounterResult(operands) : HalfName(instruction, 0u)) + ";");
+        }
+    }
+
     void SharedAtomic(const IrValue& instruction) {
         const auto reduction = SharedReduction(instruction.Opcode());
         if (!reduction) throw MslNotYet("opcode " + std::string(IrOpcodeName(instruction.Opcode())));
@@ -5261,7 +5312,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
     }
 
     bool WritesGuestMemory(IrOpcode opcode) const {
-        if (IsMslImageAtomic32(opcode) || IsMslWordAtomic(opcode)) return true;
+        if (IsMslImageAtomic32(opcode) || IsMslWordAtomic(opcode) || IsMslDataCounter(opcode)) return true;
         if (target.coherentBufferAtomics && (opcode == IrOpcode::GuestAcquire || opcode == IrOpcode::GuestRelease)) return true;
         switch (opcode) {
         case IrOpcode::BufferAtomicCmpSwap32:
@@ -5346,7 +5397,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     void EmitGuarded(const IrValue& instruction) {
         if (pixelStage && WritesGuestMemory(instruction.Opcode())) throw MslNotYet("memory writes in a pixel function");
-        if (!masksWrites || !WritesGuestMemory(instruction.Opcode())) {
+        if (!masksWrites || !WritesGuestMemory(instruction.Opcode()) || IsMslDataCounter(instruction.Opcode())) {
             EmitInstruction(instruction);
             return;
         }
@@ -6473,6 +6524,10 @@ static inline float aps5_quantize(float texel, uint4 words) {
         case IrOpcode::SharedAtomicAnd32:
         case IrOpcode::SharedAtomicOr32:
         case IrOpcode::SharedAtomicXor32: return SharedAtomic(instruction);
+        case IrOpcode::DataAppend:
+        case IrOpcode::DataConsume:
+        case IrOpcode::DataOrderedCount:
+        case IrOpcode::DataOrderedSwap: return DataCounter(instruction);
         case IrOpcode::SharedAtomicFMin32:
         case IrOpcode::SharedAtomicSwap32:
         case IrOpcode::SharedAtomicInc32:

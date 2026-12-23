@@ -1037,6 +1037,8 @@ struct ResultKeyMemo {
     }
 };
 
+inline constexpr std::uint64_t MslModuleIdentity = 0x4d534c5f6d6f6475ull;
+
 struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
     ResultKeyMemo drawKeyMemo;
     bool cacheHit = false;
@@ -1053,6 +1055,7 @@ struct RecompileResult : CompiledShaderArtifact, ShaderInvocation {
             identity.high = (identity.high ^ (value + 0x7f4a7c159e3779b9ull)) * 0xc2b2ae3d27d4eb4full;
             identity.high ^= identity.high >> 31u;
         };
+        if (!msl.empty()) mix(MslModuleIdentity);
         mix(specialization.size());
         for (const auto& constant : specialization) mix(constant.id | (static_cast<std::uint64_t>(constant.value) << 32u));
         mix(hostSubgroupSize | (fullSubgroups ? 0x10000u : 0u) | (functionLdsBuffer ? 0x20000u : 0u) | (meshWindowBuffer ? 0x40000u : 0u) | (splitStateLanes != 0u ? 0x80000u : 0u) | (static_cast<std::uint64_t>(workgroupMemoryDwords) << 32u));

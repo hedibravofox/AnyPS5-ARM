@@ -641,41 +641,41 @@ if(BUILD_TESTING)
         add_test(NAME configure_seed_parsing COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_configure_seed.py ChecksParsingTests)
         set_tests_properties(configure_seed_parsing PROPERTIES TIMEOUT 20)
-        add_test(NAME vulkan_validation_gate_reports COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py ReportTests)
-        add_test(NAME vulkan_validation_gate_encoding COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py EncodingTests)
-        add_test(NAME vulkan_validation_gate_integration COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py IntegrationTests)
-        add_test(NAME vulkan_validation_gate_timeouts COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py TimeoutTests)
-        add_test(NAME vulkan_validation_gate_validation COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py ValidationTests)
-        add_test(NAME vulkan_validation_gate_layers COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py LayerTests)
-        add_test(NAME vulkan_validation_gate_output COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py OutputTests)
-        add_test(NAME vulkan_validation_gate_attribution COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py AttributionTests)
-        add_test(NAME vulkan_validation_gate_setup COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py SetupTests)
-        add_test(NAME vulkan_validation_gate_commands COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py CommandTests)
+        add_test(NAME metal_validation_gate_reports COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py ReportTests)
+        add_test(NAME metal_validation_gate_encoding COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py EncodingTests)
+        add_test(NAME metal_validation_gate_integration COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py IntegrationTests)
+        add_test(NAME metal_validation_gate_timeouts COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py TimeoutTests)
+        add_test(NAME metal_validation_gate_validation COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py ValidationTests)
+        add_test(NAME metal_validation_gate_enabled COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py EnabledTests)
+        add_test(NAME metal_validation_gate_output COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py OutputTests)
+        add_test(NAME metal_validation_gate_attribution COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py AttributionTests)
+        add_test(NAME metal_validation_gate_setup COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py SetupTests)
+        add_test(NAME metal_validation_gate_commands COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py CommandTests)
         add_test(NAME frame_capture_minimize_replay COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/tools/tests/test_frame_capture_minimize_replay.py)
         set_tests_properties(frame_capture_minimize_replay PROPERTIES TIMEOUT 20)
-        add_test(NAME vulkan_validation_gate_arguments COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py ArgumentTests)
-        add_test(NAME vulkan_validation_gate_identity COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py IdentityTests)
-        add_test(NAME vulkan_validation_gate_cache COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py CacheTests)
-        add_test(NAME vulkan_validation_gate_save COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py SaveTests)
-        add_test(NAME vulkan_validation_gate_wait COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py WaitTests)
-        add_test(NAME vulkan_validation_gate_parse_report COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_vulkan_validation_gate.py ParseReportTests)
+        add_test(NAME metal_validation_gate_arguments COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py ArgumentTests)
+        add_test(NAME metal_validation_gate_identity COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py IdentityTests)
+        add_test(NAME metal_validation_gate_cache COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py CacheTests)
+        add_test(NAME metal_validation_gate_save COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py SaveTests)
+        add_test(NAME metal_validation_gate_wait COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py WaitTests)
+        add_test(NAME metal_validation_gate_parse_report COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_metal_validation_gate.py ParseReportTests)
         add_test(NAME stubgen COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_stubgen.py)
         set(debt_split_source "${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/test_debt_split.py")

@@ -8,6 +8,10 @@
 #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureSwizzleEquations.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
+#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetile_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImage_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileImageWords_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/TextureDetileWords_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/TextureDetile_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/CmaskClear_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/CmaskClear_spv.h"
@@ -149,7 +153,7 @@ TextureDetiler::TextureDetiler(const Context& context) : context(context) {
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = &pushRange;
         Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
-        module = CreateShaderModule(context, TEXTURE_DETILE_SPV, sizeof(TEXTURE_DETILE_SPV), "vkCreateShaderModule");
+        module = CreateInternalShader(context, TEXTURE_DETILE_MSL, {8, 8, 1}, TEXTURE_DETILE_SPV, "vkCreateShaderModule");
         std::array<VkDescriptorSetLayoutBinding, 3> depthBindings{};
         for (std::uint32_t index = 0; index < depthBindings.size(); ++index) {
             depthBindings[index].binding = index;
@@ -328,9 +332,9 @@ VkPipeline TextureDetiler::pipeline(TextureTileMode tileMode, std::uint32_t elem
     const bool words = UsesWordGroups(context.detileWordGroupsFaulty, elementBytes, values[2] == 2u, retile, image);
     auto& shader = image ? (words ? imageWordModule : imageModule) : (words ? wordModule : module);
     if (shader == VK_NULL_HANDLE) {
-        if (!image) shader = CreateShaderModule(context, TEXTURE_DETILE_WORDS_SPV, sizeof(TEXTURE_DETILE_WORDS_SPV), "vkCreateShaderModule detile words");
-        else if (words) shader = CreateShaderModule(context, TEXTURE_DETILE_IMAGE_WORDS_SPV, sizeof(TEXTURE_DETILE_IMAGE_WORDS_SPV), "vkCreateShaderModule detile image words");
-        else shader = CreateShaderModule(context, TEXTURE_DETILE_IMAGE_SPV, sizeof(TEXTURE_DETILE_IMAGE_SPV), "vkCreateShaderModule");
+        if (!image) shader = CreateInternalShader(context, TEXTURE_DETILE_WORDS_MSL, {8, 8, 1}, TEXTURE_DETILE_WORDS_SPV, "vkCreateShaderModule detile words");
+        else if (words) shader = CreateInternalShader(context, TEXTURE_DETILE_IMAGE_WORDS_MSL, {8, 8, 1}, TEXTURE_DETILE_IMAGE_WORDS_SPV, "vkCreateShaderModule detile image words");
+        else shader = CreateInternalShader(context, TEXTURE_DETILE_IMAGE_MSL, {8, 8, 1}, TEXTURE_DETILE_IMAGE_SPV, "vkCreateShaderModule");
     }
     std::array<VkSpecializationMapEntry, 26> entries{};
     for (std::uint32_t index = 0; index < entries.size(); ++index) entries[index] = {index, index * 4u, 4};

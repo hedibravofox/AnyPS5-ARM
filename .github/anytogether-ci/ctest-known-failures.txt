@@ -77,9 +77,6 @@ arm64   agc_driver_pipelined_flush_read_order                Fails natively (ful
 arm64   agc_driver_msaa_dcc_clear_2                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_msaa_dcc_clear_4                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
 arm64   agc_driver_msaa_dcc_clear_8                          A draw finds the resident DCC metadata stored over natively; cause not found yet (see libSceAgcDriver.md).
-arm64   agc_driver_image_table_packed_guards                 Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_packed_isolated               Fails natively (full run of 2026-12-22); cause not known yet.
-arm64   agc_driver_image_table_packed_rejected               Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_native_depth_publication                  A driver store dirties its whole 16 KB host page; see "Driver stores on 16 KB host pages" in libSceAgcDriver.md.
 arm64   agc_driver_pipelined_flush_read_order_draw_pipeline  Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipelined_flush_read_order_plan_verify    Fails natively (full run of 2026-12-22); cause not known yet.

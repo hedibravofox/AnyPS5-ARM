@@ -53,14 +53,15 @@ class GitHistoryTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(CHECKER), *arguments], cwd=repo, capture_output=True, text=True,
                               env=environment)
 
-    def test_the_default_base_is_upstream_main_not_a_stale_origin_main(self):
+    def test_the_default_base_is_this_projects_main_not_another_origin_main(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
             self.git(repo, "init", "-q")
             self.git(repo, "commit", "-q", "--allow-empty", "-m", "fix(tools): first")
             self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
             self.git(repo, "commit", "-q", "--allow-empty", "-m", "a subject the rules reject")
-            self.git(repo, "update-ref", "refs/remotes/upstream/main", "HEAD")
+            self.git(repo, "update-ref", "refs/remotes/mine/main", "HEAD")
+            self.git(repo, "config", "remote.mine.url", "https://github.com/hedibravofox/AnyPS5-ARM-native.git")
             result = self.check(repo)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             stale = self.check(repo, "--base", "origin/main")

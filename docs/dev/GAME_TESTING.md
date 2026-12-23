@@ -6,25 +6,21 @@ For user options see [USAGE](../user/USAGE.md); for internals see [ARCHITECTURE]
 
 Before rebasing a branch used for testing, save its tip as a local ref or record its hash. Run
 `python3 tools/rebase_verify.py <old> <new>` before collecting results on the rebased tip. The verifier defaults
-to the first available ref among `upstream/main`, `origin/main` and `main`. Pass `--onto <ref>` if you rebased
-onto a different target. Exit status 1 lists differences to review. Status 2 means the comparison could not run.
+to this fork's `main`: the remote whose address is `hedibravofox/AnyPS5-ARM-native`, then `origin/main`, then
+`main`. Pass `--onto <ref>` for another one. Exit status 1 lists differences to review. Status 2 means the comparison could not run.
 
 ## Before a run
 
-- Build `main` or the PR head in a clean worktree. With `BUILD_TESTING=OFF`, build the `libs` target explicitly. With `BUILD_TESTING=ON`, the default build includes it. If a new test breaks the build, `cmake --build build --target libs relinker` is enough to convert and run a title.
-- In the worktree, run `python3 tools/check_main_sync.py --fetch`. The command reports whether the branch is in step with upstream `main`.
+- Build `main` or the PR head in a clean worktree. With `BUILD_TESTING=OFF`, build the `libs` target explicitly. With `BUILD_TESTING=ON`, the default build includes it. If a new test breaks the build, `cmake --build build --target libs` is enough to make and run an app.
+- In the worktree, run `python3 tools/check_main_sync.py --fetch`. The command reports whether the branch is in step with `main`.
   Add `--strict` to reject a branch that is behind the base even when the test merge is clean.
   A conflict or a strict-mode rejection exits with status 1. Use `--json` to inspect the counts in scripts.
-- Convert the title from plain ELF files (`tools/unwrap_self.py` unwraps a dump's `eboot.bin` and `.prx`):
-  - Linux: `relinker --registry src/eboot.elf app.elf`
-  - macOS: `relinker --macos --registry --to-rosetta src/eboot.elf app` on Apple silicon with Rosetta. Use `--to-intel` on Intel Macs. `tools/title_run.py` selects these flags for local smoke runs when the build contains the macOS runtime libraries.
+- Make the app with `tools/package_native_title.py`, as [native mode](../user/NATIVE.md#make-an-app-for-a-game) describes. A new engine build needs `link` and `bundle` again; a new translator needs `translate` too.
 - A dump whose `app0` holds `ampr_assets.index` and `ampr_assets-*.pak` was repacked for [ampr_emu](https://github.com/drakmor/ampr_emu): the packed files were removed from `app0`, and only ampr_emu reads the packs. Restore them first with ampr_emu's `tools/ampr_pack.py unpack --index app0/ampr_assets.index --output <dir>` and copy the files missing from `app0`. Without them a Unity title stops at start-up on the missing `Media/Resources/unity default resources`.
-- Convert every module the title loads from its own folders (`sce_module/`, `Media/Modules/`, `Media/Plugins/`). Unity titles need `--module-dir Media/Modules --module-dir Media/Plugins`. The relinker writes each converted module as `<name>.guest.prx` into `app0/` beside the output, in the module's own folder, and lists it in the `Arrange the files like this` tree it prints. Keep the original `.prx` next to it.
-- `libs/` holds only AnyPS5's own libraries, from `build/core/libs/libs` (not `unpatched/`). A game module placed there fails to load ([USAGE](../user/USAGE.md#runtime-layout)).
-- Run `tools/import_audit.py` on the registries. Exit code 1 means an import or a needed library is missing; the report also lists `stub` imports, which throw when called, and `--strict-stubs` makes them fail the audit too.
-  `tools/audit_dump.py <app0> --relinker <relinker> --libs build/core/libs/libs` (`--to-intel` on an Intel host) does the
-  unwrapping, the conversion with `--registry` and the audit in one step, from every module folder above and `.prx`
-  files beside `eboot.bin`, into a temporary directory (or `--work <dir>`), reading the dump only. `--trap-sdk-syscall-stubs`
+- `prepare` finds the modules in the title's own folders by itself and lists them in `work/title.json`. Imports that no library provides are in `work/link/stubbed.txt` after `link`; each stops the title with its name when it is called.
+- To see what a dump imports before translating it, run `tools/audit_dump.py <app0> --relinker build/core/relinker/relinker --libs build/core/libs/libs`.
+  It reads the dump only, and works in a temporary directory (or `--work <dir>`). Exit code 1 means an import or a needed
+  library is missing; the report also lists `stub` imports, which throw when called. `--trap-sdk-syscall-stubs`
   and `--function-symbol-roots` pass the relinker options of the same name, for a title converted with them.
   Use a dedicated `--work` directory. The audit clears its `source/` and `output/` subdirectories before reuse.
   Save a machine-readable result with `--json` using a path outside the dump and those generated directories.
@@ -32,27 +28,31 @@ onto a different target. Exit status 1 lists differences to review. Status 2 mea
 
 ## Launch
 
-Linux:
+Close every copy of the title, then start the app and wait for it to end:
 
 ```sh
-APS5_PROFILE_DRAW=1 APS5_PROFILE_GPU=1 APS5_LOG_TIMESTAMPS=1 \
-APS5_PAD_INPUT_FILE=/tmp/anyps5-pad \
-setarch x86_64 -R timeout 600 ./app.elf > run.log 2>&1; echo "exit=$?"
+open -W --env APS5_PROFILE_DRAW=1 --env APS5_PROFILE_GPU=1 --env APS5_LOG_TIMESTAMPS=1 \
+    --env APS5_PAD_INPUT_FILE=/tmp/anyps5-pad "My Game.app"
+```
+
+The log is `~/Library/Logs/AnyPS5/<title id>.log`. Each run appends to it, so move the old one away first. For the exit code, start the app's program in the terminal instead; it writes to the same log:
+
+```sh
+APS5_PROFILE_DRAW=1 "My Game.app/Contents/MacOS/launch"; echo "exit=$?"
 ```
 
 - `APS5_PROFILE_DRAW=1` prints `[present]` lines every 10 s. Without it a working title looks frozen.
 - `APS5_NO_PAD_INPUT=1` ignores keyboard and mouse, so a stray press doesn't move a measurement run.
-- `setarch x86_64 -R` (Linux only) turns off address randomisation so addresses match between runs.
-- Some homebrew reopen stdout and stderr into their own storage before `main`, so the title's own output, including the reason it exits, is not in `run.log`. Titles built on ps5-homebrew-ui, such as CD Player (PPSA98427), Afterglow (PPSA47770) and Surround Sound Studio (PPSA99051), write `download0/hui/dev/app.log` beside the executable and keep the previous run's log as `app.prev.log`. Read that file before reporting a hang or a silent exit.
+- Some homebrew reopen stdout and stderr into their own storage before `main`, so the title's own output, including the reason it exits, is not in the log. Titles built on ps5-homebrew-ui, such as CD Player (PPSA98427), Afterglow (PPSA47770) and Surround Sound Studio (PPSA99051), write `download0/hui/dev/app.log` in the title's working directory and keep the previous run's log as `app.prev.log`. Read that file before reporting a hang or a silent exit.
 
 ## Check the GPU and the caches
 
-- **GPU:** copy the GPU from the log's `Selected GPU name=` line. Without presentation support AnyPS5 can select a software renderer: under Xvfb (no DRI3) that is llvmpipe, without an error, and the title still runs. Set `ANYPS5_GPU` to part of the expected device name; the start then fails if that device can't be used. For headless Linux runs on a real GPU, Weston headless with the GL renderer plus Xwayland provides DRI3.
+- **GPU:** copy the GPU from the log's `Selected GPU name=` line.
 - **Caches:** first and later runs can differ a lot. On a slow GPU a first frame took minutes with empty caches and seconds on the next run. Two caches matter:
-  - AnyPS5's `shader_cache/` beside the executable, or `ANYPS5_SHADER_CACHE_DIR`. `ANYPS5_NO_SHADER_CACHE=1` disables it.
-  - The driver's own: Mesa (`MESA_SHADER_CACHE_DIR`, or `MESA_SHADER_CACHE_DISABLE=true`). Back a driver cache up instead of deleting it; it isn't AnyPS5's.
+  - AnyPS5's: `~/Library/Caches/org.anyps5.<title id>/shader_cache` for an app, or `ANYPS5_SHADER_CACHE_DIR`. `ANYPS5_NO_SHADER_CACHE=1` disables it.
+  - macOS's own cache of compiled Metal shaders. It isn't AnyPS5's: leave it alone.
 
-  Say in the report whether the caches were empty or warm. A first run that ends in device lost (`VK_ERROR_DEVICE_LOST`) or a GPU wait timeout while large pipelines are still being built, seen on AMD, often is the cache and not a regression: run again with the caches warm and report both runs.
+  Say in the report whether the caches were empty or warm. A first run that ends in device lost (`VK_ERROR_DEVICE_LOST`) or a GPU wait timeout while large pipelines are still being built can be the cache rather than a regression: run again with the caches warm and report both runs.
 - **Power and display:** on a laptop, run on AC power; a run on battery can make a neutral change look like a regression. Note the display's refresh rate: a title that asks for 120 Hz output can stop at start on a 60 Hz display. Keep the display awake for long or unattended runs: a title started while it sleeps stops with `SDL_GetWindowDisplayIndex failed: Couldn't find any displays`.
 - **Memory budgets:** two budgets come from the machine's memory and can change the frame rate several times over, so check them before comparing results from different machines.
   - Host imports (`APS5_HOST_IMPORT_MIB`, see [ENVIRONMENT](ENVIRONMENT.md)): the default follows the physical memory and the host heap the driver reports, so two machines with the same RAM can get different budgets. Refused imports print `[gpu] host import budget: X MiB live of Y MiB (...); N imports (M MiB) refused so far`, at most every 10 s; without such a line nothing was refused. A refused range is copied on every later use instead, and those copies can take device memory the texture caches need.
@@ -72,19 +72,19 @@ Keep screenshot requests outside a timed comparison window: readback and PNG enc
 
 | Check | Where | Meaning |
 |---|---|---|
-| Exit code | shell | Linux: 124 time cap, 134 uncaught exception, 139 segfault, 137 killed. |
-| Last lines | `run.log` or `anyps5.log` | `terminate called`, `what()`, `presentation failed`, `ASSERT`, `FATAL:` crash report |
+| Exit code | shell, with `Contents/MacOS/launch` | 134 uncaught exception, 138 bus error, 139 segfault, 137 killed. |
+| Last lines | the log | `terminate called`, `what()`, `presentation failed`, `ASSERT`, `FATAL:` crash report |
 | Presents | `[present] N presents over 10 s` | A positive count records presents; verify visible animation or a scene transition before claiming gameplay progress |
 | Memory | `[texture] N storage images (X MiB)` | Growth before a `vkAllocateMemory ... -2` error |
 | Queue waits | `[packets] ... WAIT_REG_MEM_64 ...` | A queue spending the window waiting on the GPU |
 | Milestones | `Level has started: <name>` | How far the title got |
-| Kernel (Linux) | `dmesg \| grep app.elf` | Fault address and instruction pointer |
+| macOS's crash report | `~/Library/Logs/DiagnosticReports/` | Fault address, registers and every thread's stack |
 
 ## Stall, slowdown, or crash
 
 - **Stall:** no `[present]` lines for a long time while other periodic lines keep coming. Some titles present only when the view changes, so first send one input (`tools/pad_input.py`) and check whether presents resume.
 - **Slowdown:** presents per 10 s far below earlier runs of the same scene. Record the scene (save file or level), since it changes the numbers, and check power and caches first.
-- **Crash on Linux:** take the `ip` from `dmesg` and its offset in the image. Repeat the run under `gdb` (launched by gdb, not attached) for registers, the faulting instructions and all thread stacks.
+- **Crash:** take the newest report for the title from `~/Library/Logs/DiagnosticReports/`. It has the faulting address, the registers and every thread's stack.
 - **Exit point:** `APS5_TRACE_EXIT=1` reports the process exit point.
 - **Traces (heavy):** `APS5_TRACE_FRAMES=<n>:<m>` or `APS5_TRACE_SECONDS=<s>:<len>` writes a capture for `tools/trace_digest.py`. `python tools/trace_timeline.py capture.json.gz -o timeline.html` writes one HTML page with nested slice bars on each thread's track and a track for presents. Use `--from-ms` and `--to-ms` to narrow the time window, `--thread` to select threads and `--max-slices` to cap slice bars. The cap keeps the longest visible slices, measured after clipping to the window. Present markers remain visible when filtering threads. Event-loss warnings cover the selected threads over the whole capture, including losses outside the window. `python tools/trace_diff.py A.json.gz B.json.gz` compares two captures per frame: the busy and wait time of each thread, and the largest slices, with B minus A as the delta. Traces slow the title and can move the crash, so mention the trace when reporting.
   Use `--a-frames START:COUNT` and `--b-frames START:COUNT` to select the same scene in each capture.
@@ -124,9 +124,9 @@ Include, in this order:
 
 1. The build: the `main` commit, each PR applied on top with its head, and any local change. A result from an integration branch should stay distinguishable after one of its PRs merges.
 2. Title ID and content version, not only the game name.
-3. Host: CPU, OS (and kernel on Linux), the GPU as the `Selected GPU name=` line names it, the driver version, AC or battery, and the display refresh rate. Start with `ANYPS5_HOST_REPORT=1` and paste the [host report](../user/USAGE.md#host-report) for the CPU, OS, GPU, driver and Vulkan items; AC or battery and the refresh rate are not in it.
+3. Host: the Mac's chip, the macOS version, the GPU as the `Selected GPU name=` line names it, AC or battery, and the display refresh rate. Start with `ANYPS5_HOST_REPORT=1` and paste the [host report](../user/USAGE.md#host-report) for the CPU, OS, GPU and driver items; AC or battery and the refresh rate are not in it.
 4. The exact command and every `APS5_*` / `ANYPS5_*` variable, the in-game settings if they differ from the defaults, and whether the caches were empty or warm.
-5. How far the title got (menu, a save, a scene) and what stopped it: the exit code and the last 200 log lines, plus the kernel line (Linux) for a crash.
+5. How far the title got (menu, a save, a scene) and what stopped it: the exit code and the last 200 log lines, plus macOS's crash report for a crash.
 6. Presents per 10 s, and the storage-image and budget lines (`[gpu] host import budget`, `[gpu] sampled texture cache budget`, `[texture-cache]`) if memory is involved.
 7. How many runs and how long each lasted. One run is an observation, not a reproduction.
 8. The date of the test. Leave unknown fields empty rather than filling them from another report.
@@ -144,6 +144,8 @@ python tools/title_run.py compare baseline/summary.json candidate/summary.json
 The table groups saved outcomes by title and by cold or warm run label. A run with no recognized label appears under `unknown`. FPS samples, medians and ranges use only rendering runs with a recorded FPS. Missing titles are listed on the side where they were absent. Use `--json` to retain the outcome order in each group. Compare runs made on the same machine with matched content, settings and scenes.
 
 ## Clean window captures
+
+`title_run.py` still converts titles with the relinker, to x86-64 programs. Those cannot load this fork's arm64 libraries, so on this engine only its `compare` command is of use until it packages titles with the translator. The rest of this section describes its performance profile.
 
 Use the opt-in performance profile from an interactive terminal to produce the native evidence required by the [performance report](../../.github/ISSUE_TEMPLATE/performance.yml):
 

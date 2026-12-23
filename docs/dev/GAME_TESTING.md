@@ -6,14 +6,13 @@ For user options see [USAGE](../user/USAGE.md); for internals see [ARCHITECTURE]
 
 Before rebasing a branch used for testing, save its tip as a local ref or record its hash. Run
 `python3 tools/rebase_verify.py <old> <new>` before collecting results on the rebased tip. The verifier defaults
-to the first available ref among `upstream/main`, `origin/main` and `main`. In a clone where another remote holds
-this fork's `main`, pass `--onto <ref>`. Exit status 1 lists differences to review. Status 2 means the comparison could not run.
+to this fork's `main`: the remote whose address is `hedibravofox/AnyPS5-ARM-native`, then `origin/main`, then
+`main`. Pass `--onto <ref>` for another one. Exit status 1 lists differences to review. Status 2 means the comparison could not run.
 
 ## Before a run
 
 - Build `main` or the PR head in a clean worktree. With `BUILD_TESTING=OFF`, build the `libs` target explicitly. With `BUILD_TESTING=ON`, the default build includes it. If a new test breaks the build, `cmake --build build --target libs` is enough to make and run an app.
 - In the worktree, run `python3 tools/check_main_sync.py --fetch`. The command reports whether the branch is in step with `main`.
-  In a clone where another remote holds this fork's `main`, pass `--base <remote>/main`.
   Add `--strict` to reject a branch that is behind the base even when the test merge is clean.
   A conflict or a strict-mode rejection exits with status 1. Use `--json` to inspect the counts in scripts.
 - Make the app with `tools/package_native_title.py`, as [native mode](../user/NATIVE.md#make-an-app-for-a-game) describes. A new engine build needs `link` and `bundle` again; a new translator needs `translate` too.

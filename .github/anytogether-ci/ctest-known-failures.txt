@@ -60,9 +60,6 @@ metal   (agc_driver_vulkan_test_device_no_driver|agc_pipeline_cache_header)  Tes
 metal   (agc_driver_depth_expand_out_of_place|agc_driver_depth_expand_out_of_place_inline|agc_driver_import_over_read_trap|agc_driver_import_over_read_trap|agc_driver_linear_readback_label|agc_driver_linear_target_cpu_writes|agc_driver_prepared_shaders_abi_deferred_rectangle_pairs|agc_driver_prepared_shaders_abi_deferred_rectangle_pairs|agc_driver_read_only_lease_writer|agc_driver_read_only_lease_writer_counted|agc_driver_recorded_draw_stage_groups|agc_driver_recorded_draw_stage_groups|agc_driver_recorder|agc_driver_refresh_unwatch_hash|agc_driver_storage_cache_entries_profile|agc_metadata_pass|agc_recorder_cmask|agc_small_tiled_shadow_label|agc_small_tiled_shadow_label|agc_storage_split_writeback|agc_storage_writeback_blocks)  Write-back, host import and read-trap paths that behave differently on the Metal subset.
 
 # Native arm64 build: tests of host code that need x86 or a translated guest caller.
-arm64   guest_signal_context            Calls getcontext from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libkernel).
-arm64   guest_signals                   Calls getcontext from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libkernel).
-arm64   guest_signal_handler_mask       Calls libc's setjmp from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libkernel).
 arm64   guest_pthread_create_suspended  Its last check raises an exception on a thread that runs host code; on arm64 the handler's registers come from translated code (debt: port-arm64-libkernel).
 arm64   guest_memory                    Writes x86 machine code and runs it (debt: port-arm64-libkernel).
 arm64   guest_jit_shared_memory         Writes x86 machine code and runs it (debt: port-arm64-libkernel).

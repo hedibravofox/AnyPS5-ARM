@@ -218,14 +218,15 @@ struct Set0 {
 #ifdef APS5_SLOT_0_7
 #define SLOT(element) (set.values + (element))
 #elif defined(APS5_MSL_GUARD_SLOTS)
-device uint* aps5_missing_slot_0_7_buffer(uint element);
+[[gnu::const]] device uint* aps5_missing_slot_0_7_buffer(uint element);
 #define SLOT(element) (aps5_missing_slot_0_7_buffer(uint(element)))
 #else
 #define SLOT(element) (static_cast<device uint*>(nullptr))
 #endif
 
 kernel void fill(constant Set0& set [[buffer(0)]], uint3 position [[thread_position_in_grid]]) {
-    if (READS != 0u && position.x == 100u) set.values[1] = SLOT(position.x)[0];
+    const uint unused = SLOT(0)[3];
+    if (READS != 0u && position.x == 100u) set.values[1] = unused + SLOT(position.x)[0];
     set.values[position.x] = position.x;
 }
 )";
@@ -527,7 +528,7 @@ void AModuleRunsOnTheDevice() {
         VkPipeline built = VK_NULL_HANDLE;
         return vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &built) == VK_SUCCESS && built != VK_NULL_HANDLE;
     };
-    Expect(builds(false) && AgcDriver::Graphics::EmptySlotSummary().starts_with("missing 0 slots"), "a missing slot named only in dead code is reported");
+    Expect(builds(false) && AgcDriver::Graphics::EmptySlotSummary().starts_with("missing 0 slots"), "a missing slot whose value nothing uses is reported");
     Expect(builds(true) && AgcDriver::Graphics::EmptySlotSummary().starts_with("missing 1 slots in 1 uses"), "a missing slot the text reads is not reported, or its pipeline is not built");
 }
 

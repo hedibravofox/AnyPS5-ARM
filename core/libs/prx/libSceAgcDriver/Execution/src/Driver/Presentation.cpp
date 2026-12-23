@@ -184,6 +184,7 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
     timing.Mark("following_frame_wait");
     try {
         bool submitted = false;
+        bool sent = false;
         bool presentable = false;
         bool trailing = false;
         bool queueUnlocked = false;
@@ -229,6 +230,7 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
                 submitted = presenting->PresentClear(window.width, window.height, opaque, plane);
                 timing.Mark("present_clear");
             }
+            sent = submitted;
             if (submitted && syncFlip) {
                 waitedMs = presenting->FinishPresent();
                 timing.Mark("render_fence_wait");
@@ -265,6 +267,12 @@ void Driver::Present(const PresentationWindow& window, const DisplayBuffer* buff
                 presenting->QueuePresent();
             }
             timing.Mark("queue_present");
+        }
+        if (!sent && presenting != nullptr) {
+            GuestMemory::TagGpuLockSite(GuestMemory::GpuLockSite::Present);
+            std::lock_guard lock(GuestMemory::GpuMutex());
+            presenting->WaitIdle();
+            timing.Mark("unpresented_idle_wait");
         }
         if (presenting != nullptr && presenting->RealFramePending()) followingFrame().Start(presenting);
         gpuReady(context);

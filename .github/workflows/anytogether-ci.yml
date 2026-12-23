@@ -110,11 +110,11 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build everything and the tests
         id: build
-        run: cmake --build build
+        run: nice -n 19 cmake --build build
       - name: Check the relinker's architecture
         run: test "$(lipo -archs build/core/relinker/relinker)" = arm64
       - name: Build the patched libraries
-        run: cmake --build build --target libs
+        run: nice -n 19 cmake --build build --target libs
       # What the toolkit takes from the build must load on the launcher's oldest macOS (CMakeLists.txt).
       - name: Check the oldest macOS the relinker and the libraries load on
         run: python3 tools/macos/minimum_macos.py build/core/relinker/relinker build/core/libs/libs

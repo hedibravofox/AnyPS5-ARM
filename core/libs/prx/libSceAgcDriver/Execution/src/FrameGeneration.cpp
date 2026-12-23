@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
@@ -228,8 +229,7 @@ FrameGenerator::FrameGenerator(const Graphics::Context& context, VkFormat format
         commandInfo.commandBufferCount = Ring;
         check(NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &commandInfo, commandBuffers.data()), "vkAllocateCommandBuffers");
         for (auto& fence : fences) {
-            VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            check(NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &fence), "vkCreateFence");
+            check(CreateFence(context, false, fence), "vkCreateFence");
         }
     } catch (...) {
         release();
@@ -286,13 +286,12 @@ void FrameGenerator::destroy(Image& image) noexcept {
 }
 
 void FrameGenerator::release() noexcept {
-    const auto wait = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences");
     for (std::size_t slot = 0; slot < Ring; ++slot) {
-        if (submitted[slot] && fences[slot] != VK_NULL_HANDLE) wait(context.device, 1, &fences[slot], VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+        if (submitted[slot] && fences[slot] != VK_NULL_HANDLE) WaitForFence(context, fences[slot]);
         submitted[slot] = false;
     }
     for (auto& fence : fences) {
-        if (fence != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
+        if (fence != VK_NULL_HANDLE) DestroyFence(context, fence);
         fence = VK_NULL_HANDLE;
     }
     if (commandPool != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyCommandPool>(context, "vkDestroyCommandPool")(context.device, commandPool, nullptr);
@@ -453,10 +452,10 @@ void FrameGenerator::SubmitNewest(VkQueue queue, VkImage target, VkSemaphore don
     const auto slot = cursor;
     cursor = (cursor + 1) % Ring;
     if (submitted[slot]) {
-        check(NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &fences[slot], VK_TRUE, std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences");
+        check(WaitForFence(context, fences[slot]), "vkWaitForFences");
         submitted[slot] = false;
     }
-    check(NativeFunction<PFN_vkResetFences>(context, "vkResetFences")(context.device, 1, &fences[slot]), "vkResetFences");
+    check(ResetFence(context, fences[slot]), "vkResetFences");
     auto commands = commandBuffers[slot];
     check(NativeFunction<PFN_vkResetCommandBuffer>(context, "vkResetCommandBuffer")(commands, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};

@@ -226,8 +226,7 @@ constexpr std::uint32_t SampleDumpPushBytes = 40;
 std::atomic<std::uint64_t> dumpsQueued{0}, dumpsQueuedInPass{0}, dumpsAtOnce{0}, segmentsClosed{0}, dumpFolds{0}, capacityFolds{0};
 
 struct SamplePoolCache {
-    VkDevice device;
-    PFN_vkDestroyQueryPool destroy;
+    Context context;
     AgcDriver::Mutex mutex;
     std::vector<VkQueryPool> free;
     bool closed = false;
@@ -239,7 +238,7 @@ struct SamplePoolCache {
                 return;
             }
         }
-        destroy(device, pool, nullptr);
+        DestroyQueryPool(context, pool);
     }
     VkQueryPool take() {
         std::lock_guard lock(mutex);
@@ -251,7 +250,7 @@ struct SamplePoolCache {
     void close() {
         std::lock_guard lock(mutex);
         closed = true;
-        for (const auto pool : free) destroy(device, pool, nullptr);
+        for (const auto pool : free) DestroyQueryPool(context, pool);
         free.clear();
     }
 };
@@ -1504,8 +1503,8 @@ struct Recorder::ProgressWatcher {
     std::atomic<std::uint32_t> wakes{0};
     std::thread thread;
 
-    ProgressWatcher(VkDevice device, VkSemaphore timeline, PFN_vkWaitSemaphoresKHR waitSemaphores, PFN_vkGetSemaphoreCounterValueKHR counterValue) {
-        thread = std::thread([this, device, timeline, waitSemaphores, counterValue] {
+    ProgressWatcher(Context context, VkSemaphore timeline) {
+        thread = std::thread([this, context = std::move(context), timeline] {
             CpuTopology::PinHelperThread("GPU progress watcher");
             std::uint64_t seen = 0;
             for (;;) {
@@ -1516,18 +1515,14 @@ struct Recorder::ProgressWatcher {
                     continue;
                 }
                 const std::uint64_t target = seen + 1;
-                VkSemaphoreWaitInfoKHR info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR};
-                info.semaphoreCount = 1;
-                info.pSemaphores = &timeline;
-                info.pValues = &target;
-                const auto result = waitSemaphores(device, &info, 50'000'000ull);
+                const auto result = WaitSemaphore(context, timeline, target, 50'000'000ull);
                 if (result == VK_TIMEOUT) continue;
                 if (result != VK_SUCCESS) {
                     std::fprintf(stderr, "[gpu] progress watcher: vkWaitSemaphoresKHR failed (%d), watcher stops\n", static_cast<int>(result));
                     return;
                 }
                 std::uint64_t value = target;
-                if (counterValue(device, timeline, &value) != VK_SUCCESS) value = target;
+                if (SemaphoreValue(context, timeline, value) != VK_SUCCESS) value = target;
                 seen = std::max(target, value);
                 KernelWakeSleepers_nid_no_patch();
             }
@@ -1556,37 +1551,23 @@ Recorder::Recorder(const Context& context, bool timelineSemaphores) : context(co
     // Idempotent: the same hook for every recorder (the deferred lists are per thread, not per recorder).
     GuestMemory::SetGpuUnlockHook(&ReleaseDeferredKeeps);
     if (ProcTable() && context.deviceProc != nullptr) {
-        getFenceStatus = NativeFunction<PFN_vkGetFenceStatus>(context, "vkGetFenceStatus");
-        resetFences = NativeFunction<PFN_vkResetFences>(context, "vkResetFences");
-        waitForFences = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences");
         beginCommandBuffer = NativeFunction<PFN_vkBeginCommandBuffer>(context, "vkBeginCommandBuffer");
         endCommandBuffer = NativeFunction<PFN_vkEndCommandBuffer>(context, "vkEndCommandBuffer");
         queueSubmit = NativeFunction<PFN_vkQueueSubmit>(context, "vkQueueSubmit");
         cmdPipelineBarrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
-        cmdBeginQuery = context.Function<PFN_vkCmdBeginQuery>("vkCmdBeginQuery");
-        cmdEndQuery = context.Function<PFN_vkCmdEndQuery>("vkCmdEndQuery");
-        cmdResetQueryPool = NativeFunction<PFN_vkCmdResetQueryPool>(context, "vkCmdResetQueryPool");
-        cmdCopyQueryPoolResults = context.Function<PFN_vkCmdCopyQueryPoolResults>("vkCmdCopyQueryPoolResults");
     }
     if (!timelineSemaphores) return;
     // The timeline starts at 0 and every Submit signals its serial (1, 2, ...): a value that only
     // grows, so a thread waiting for it outside the mutex can never observe a reset or a reused
     // handle (the batch fences are pooled and reset in release()). A failure here only disables the
     // unlocked waits; the locked Sync path still works.
-    VkSemaphoreTypeCreateInfoKHR type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO_KHR};
-    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE_KHR;
-    type.initialValue = 0;
-    VkSemaphoreCreateInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &type};
-    const auto result = NativeFunction<PFN_vkCreateSemaphore>(context, "vkCreateSemaphore")(context.device, &info, nullptr, &timeline);
+    const auto result = CreateSemaphore(context, true, 0, timeline);
     if (result != VK_SUCCESS) {
         std::fprintf(stderr, "[gpu] timeline semaphore creation failed (Vulkan result %d); drains wait under the GPU mutex\n", static_cast<int>(result));
         timeline = VK_NULL_HANDLE;
         return;
     }
     fenceless = std::getenv("APS5_BATCH_FENCES") == nullptr;
-    if (ProcTable() && context.deviceProc != nullptr) {
-        getSemaphoreCounterValue = context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR");
-    }
 }
 
 Recorder::~Recorder() {
@@ -1660,17 +1641,17 @@ Recorder::~Recorder() {
     if (dispatchArgumentLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, dispatchArgumentLayout, nullptr);
     if (storePageGatherPipeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipeline>(context, "vkDestroyPipeline")(context.device, storePageGatherPipeline, nullptr);
     if (storePageGatherLayout != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyPipelineLayout>(context, "vkDestroyPipelineLayout")(context.device, storePageGatherLayout, nullptr);
-    for (const auto fence : spare) NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
+    for (const auto fence : spare) DestroyFence(context, fence);
     spare.clear();
     for (auto prologue : sparePrologues) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 1, &prologue);
     sparePrologues.clear();
     for (const auto pool : sparePools) {
-        NativeFunction<PFN_vkDestroyQueryPool>(context, "vkDestroyQueryPool")(context.device, pool, nullptr);
+        DestroyQueryPool(context, pool);
         ReturnTimestampPool();
     }
     sparePools.clear();
     // Sync() above waited for every batch, so no submission still signals the timeline.
-    if (timeline != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroySemaphore>(context, "vkDestroySemaphore")(context.device, timeline, nullptr);
+    if (timeline != VK_NULL_HANDLE) DestroySemaphore(context, timeline);
     timeline = VK_NULL_HANDLE;
 }
 
@@ -2499,8 +2480,7 @@ void Recorder::ensureOpen() {
                     batch->fence = spare.back();
                     spare.pop_back();
                 } else {
-                    VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-                    Check(NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &info, nullptr, &batch->fence), "vkCreateFence recorder");
+                    Check(CreateFence(context, false, batch->fence), "vkCreateFence recorder");
                 }
             }
             VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -3070,16 +3050,13 @@ std::uint32_t Recorder::beginTiming(std::uint64_t key) {
                 timingPoolsRefused.fetch_add(1, std::memory_order_relaxed);
                 return NoTiming;
             }
-            VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            info.queryCount = queryCount;
-            if (NativeFunction<PFN_vkCreateQueryPool>(context, "vkCreateQueryPool")(context.device, &info, nullptr, &open->queries) != VK_SUCCESS) {
+            if (CreateQueryPool(context, VK_QUERY_TYPE_TIMESTAMP, queryCount, open->queries) != VK_SUCCESS) {
                 open->queries = VK_NULL_HANDLE;
                 ReturnTimestampPool();
                 return NoTiming;
             }
         }
-        function(cmdResetQueryPool, "vkCmdResetQueryPool")(commands, open->queries, 0, queryCount);
+        ResetQueryPool(context, commands, open->queries, 0, queryCount);
     }
     if (open->timedKeys.size() >= queryCount / 2) {
         timingDropped.fetch_add(1, std::memory_order_relaxed);
@@ -3090,14 +3067,14 @@ std::uint32_t Recorder::beginTiming(std::uint64_t key) {
     open->timedBytes.push_back(0);
     // Both stamps wait for everything before them to complete, so the range is the timed work alone
     // (a top-of-pipe stamp is not held back by the barrier that precedes the work).
-    NativeFunction<PFN_vkCmdWriteTimestamp>(context, "vkCmdWriteTimestamp")(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, open->queries, index * 2);
+    WriteTimestamp(context, commands, open->queries, index * 2);
     return index;
 }
 
 void Recorder::EndGpuTiming(std::uint32_t index, std::uint64_t bytes) {
     if (index == NoTiming || open == nullptr || open->queries == VK_NULL_HANDLE) return;
     if (index < open->timedBytes.size()) open->timedBytes[index] += bytes;
-    NativeFunction<PFN_vkCmdWriteTimestamp>(context, "vkCmdWriteTimestamp")(open->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, open->queries, index * 2 + 1);
+    WriteTimestamp(context, open->commands, open->queries, index * 2 + 1);
 }
 
 bool Recorder::RecordDispatchArguments(VkCommandBuffer commands, VkDeviceAddress source, VkDeviceAddress arguments, const std::array<std::uint32_t, 3>* threadGroup) {
@@ -3226,7 +3203,7 @@ std::uint64_t Recorder::SamplesTotal() {
     std::memcpy(&total, sampleCounter->Bytes().data(), sizeof(total));
     for (const auto& segment : pendingSamples) {
         std::uint64_t samples = 0;
-        Check(NativeFunction<PFN_vkGetQueryPoolResults>(context, "vkGetQueryPoolResults")(context.device, segment.handle, segment.slot, 1, sizeof(samples), &samples, sizeof(samples), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "vkGetQueryPoolResults occlusion");
+        Check(QueryPoolResults(context, segment.handle, segment.slot, 1, std::as_writable_bytes(std::span(&samples, 1)), sizeof(samples), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "vkGetQueryPoolResults occlusion");
         total += samples;
     }
     pendingSamples.clear();
@@ -3437,18 +3414,15 @@ void Recorder::takeSegmentPool(Batch& batch) {
     auto cache = std::static_pointer_cast<SamplePoolCache>(segmentPools);
     if (cache == nullptr) {
         cache = std::make_shared<SamplePoolCache>();
-        cache->device = context.device;
-        cache->destroy = NativeFunction<PFN_vkDestroyQueryPool>(context, "vkDestroyQueryPool");
+        cache->context = context;
+        cache->context.bufferPool.reset();
         segmentPools = cache;
     }
     if (batch.segmentPool != nullptr) batch.kept.push_back(std::move(batch.segmentPool));
     batch.segmentPool.reset();
     batch.segments = cache->take();
     if (batch.segments == VK_NULL_HANDLE) {
-        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        info.queryType = VK_QUERY_TYPE_OCCLUSION;
-        info.queryCount = SegmentSlots;
-        Check(NativeFunction<PFN_vkCreateQueryPool>(context, "vkCreateQueryPool")(context.device, &info, nullptr, &batch.segments), "vkCreateQueryPool occlusion segments");
+        Check(CreateQueryPool(context, VK_QUERY_TYPE_OCCLUSION, SegmentSlots, batch.segments), "vkCreateQueryPool occlusion segments");
     }
     try {
         batch.segmentPool = std::make_shared<SamplePool>(cache, batch.segments);
@@ -3458,18 +3432,18 @@ void Recorder::takeSegmentPool(Batch& batch) {
         throw;
     }
     batch.segmentNext = 0;
-    function(cmdResetQueryPool, "vkCmdResetQueryPool")(batch.commands, batch.segments, 0, SegmentSlots);
+    ResetQueryPool(context, batch.commands, batch.segments, 0, SegmentSlots);
 }
 
 void Recorder::beginSegment(Batch& batch) {
     Require(batch.segments != VK_NULL_HANDLE && batch.segmentNext < SegmentSlots, "an occlusion segment begins without a reset query slot");
     batch.segmentSlot = batch.segmentNext++;
-    function(cmdBeginQuery, "vkCmdBeginQuery")(batch.commands, batch.segments, batch.segmentSlot, context.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0u);
+    BeginQuery(context, batch.commands, batch.segments, batch.segmentSlot, context.occlusionQueryPrecise);
     batch.segmentActive = true;
 }
 
 void Recorder::endSegment(Batch& batch) {
-    function(cmdEndQuery, "vkCmdEndQuery")(batch.commands, batch.segments, batch.segmentSlot);
+    EndQuery(context, batch.commands, batch.segments, batch.segmentSlot);
     batch.segmentActive = false;
     reserveSampleRestore(batch);
     pendingSamples.push_back({batch.segmentPool, batch.segments, batch.segmentSlot, batch.sampleBatch});
@@ -3478,7 +3452,7 @@ void Recorder::endSegment(Batch& batch) {
 
 void Recorder::copySegments(VkCommandBuffer commands, std::uint32_t count) {
     Require(count <= pendingSamples.size() && count <= SegmentFoldCapacity, "occlusion segments exceed the fold capacity");
-    const auto copy = function(cmdCopyQueryPoolResults, "vkCmdCopyQueryPoolResults");
+    const auto copy = [this](VkCommandBuffer target, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags) { CopyQueryPoolResults(context, target, pool, first, count, destination, offset, stride, flags); };
     for (std::uint32_t i = 0; i < count;) {
         const auto& first = pendingSamples[i];
         std::uint32_t run = 1;
@@ -3564,7 +3538,7 @@ void Recorder::foldSegments() {
 
 void Recorder::endSamples(Batch& batch) {
     if (!batch.sampleActive) return;
-    function(cmdEndQuery, "vkCmdEndQuery")(batch.commands, batch.samples, 0);
+    EndQuery(context, batch.commands, batch.samples, 0);
     batch.sampleActive = false;
     if (sampleCounterState > 0 && batch.samplesDrawn) {
         reserveSampleRestore(batch);
@@ -3575,7 +3549,7 @@ void Recorder::endSamples(Batch& batch) {
 
 void Recorder::foldSamples(Batch& batch, VkDeviceAddress target, std::uint32_t blocks) {
     const auto commands = batch.commands;
-    const auto copy = function(cmdCopyQueryPoolResults, "vkCmdCopyQueryPoolResults");
+    const auto copy = [this](VkCommandBuffer target, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags) { CopyQueryPoolResults(context, target, pool, first, count, destination, offset, stride, flags); };
     const auto bindCompute = context.ComputeBinding();
     std::size_t done = 0;
     do {
@@ -3836,16 +3810,13 @@ void Recorder::beginSamples(Batch& batch) {
     auto cache = std::static_pointer_cast<SamplePoolCache>(samplePools);
     if (sampleCounterState > 0 && cache == nullptr) {
         cache = std::make_shared<SamplePoolCache>();
-        cache->device = context.device;
-        cache->destroy = NativeFunction<PFN_vkDestroyQueryPool>(context, "vkDestroyQueryPool");
+        cache->context = context;
+        cache->context.bufferPool.reset();
         samplePools = cache;
     }
     batch.samples = sampleCounterState > 0 ? cache->take() : VK_NULL_HANDLE;
     if (batch.samples == VK_NULL_HANDLE) {
-        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        info.queryType = VK_QUERY_TYPE_OCCLUSION;
-        info.queryCount = 1;
-        Check(NativeFunction<PFN_vkCreateQueryPool>(context, "vkCreateQueryPool")(context.device, &info, nullptr, &batch.samples), "vkCreateQueryPool occlusion");
+        Check(CreateQueryPool(context, VK_QUERY_TYPE_OCCLUSION, 1, batch.samples), "vkCreateQueryPool occlusion");
     }
     if (sampleCounterState > 0) {
         try {
@@ -3856,8 +3827,8 @@ void Recorder::beginSamples(Batch& batch) {
             throw;
         }
     }
-    function(cmdResetQueryPool, "vkCmdResetQueryPool")(batch.commands, batch.samples, 0, 1);
-    function(cmdBeginQuery, "vkCmdBeginQuery")(batch.commands, batch.samples, 0, context.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0u);
+    ResetQueryPool(context, batch.commands, batch.samples, 0, 1);
+    BeginQuery(context, batch.commands, batch.samples, 0, context.occlusionQueryPrecise);
     batch.sampleActive = true;
     batch.samplesDrawn = false;
 }
@@ -3868,18 +3839,18 @@ void Recorder::readSamples(Batch& batch) {
     std::uint64_t total = 0;
     for (const auto pool : batch.endedSamples) {
         std::uint64_t samples = 0;
-        Check(NativeFunction<PFN_vkGetQueryPoolResults>(context, "vkGetQueryPoolResults")(context.device, pool, 0, 1, sizeof(samples), &samples, sizeof(samples), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "vkGetQueryPoolResults occlusion");
+        Check(QueryPoolResults(context, pool, 0, 1, std::as_writable_bytes(std::span(&samples, 1)), sizeof(samples), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "vkGetQueryPoolResults occlusion");
         total += samples;
     }
     std::uint64_t samples = 0;
-    Check(NativeFunction<PFN_vkGetQueryPoolResults>(context, "vkGetQueryPoolResults")(context.device, batch.samples, 0, 1, sizeof(samples), &samples, sizeof(samples), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "vkGetQueryPoolResults occlusion");
+    Check(QueryPoolResults(context, batch.samples, 0, 1, std::as_writable_bytes(std::span(&samples, 1)), sizeof(samples), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "vkGetQueryPoolResults occlusion");
     samplesPassed.fetch_add(total + samples, std::memory_order_acq_rel);
 }
 
 void Recorder::readGpuTiming(Batch& batch) {
     if (batch.queries == VK_NULL_HANDLE || batch.timedKeys.empty()) return;
     std::vector<std::uint64_t> stamps(batch.timedKeys.size() * 2);
-    const auto result = NativeFunction<PFN_vkGetQueryPoolResults>(context, "vkGetQueryPoolResults")(context.device, batch.queries, 0, static_cast<std::uint32_t>(stamps.size()), stamps.size() * sizeof(std::uint64_t), stamps.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
+    const auto result = QueryPoolResults(context, batch.queries, 0, static_cast<std::uint32_t>(stamps.size()), std::as_writable_bytes(std::span(stamps)), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
     if (result != VK_SUCCESS) return;
     const auto period = context.limits.timestampPeriod;
     if (!GpuTimingEnabled()) {
@@ -4779,7 +4750,7 @@ bool Recorder::signaled(const Batch& batch) const {
 
 std::uint64_t Recorder::readTimeline() const {
     std::uint64_t value = 0;
-    if (function(getSemaphoreCounterValue, "vkGetSemaphoreCounterValueKHR")(context.device, timeline, &value) == VK_SUCCESS && value > reachedSerial) reachedSerial = value;
+    if (SemaphoreValue(context, timeline, value) == VK_SUCCESS && value > reachedSerial) reachedSerial = value;
     return reachedSerial;
 }
 
@@ -5471,8 +5442,9 @@ void Recorder::Submit() {
     submissionSerial.fetch_add(1, std::memory_order_relaxed);
     if (timeline != VK_NULL_HANDLE) {
         if (!progressWatcher) {
-            progressWatcher = std::make_unique<ProgressWatcher>(context.device, timeline, context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR"),
-                                                                context.Function<PFN_vkGetSemaphoreCounterValueKHR>("vkGetSemaphoreCounterValueKHR"));
+            auto watched = context;
+            watched.bufferPool.reset();
+            progressWatcher = std::make_unique<ProgressWatcher>(std::move(watched), timeline);
         }
         progressWatcher->Submitted(batch->serial);
     }
@@ -5513,16 +5485,12 @@ struct RestoreSyncSite {
 // The timeline wait itself, on handles copied out of the recorder: the caller holds no mutex, and
 // the recorder may be torn down meanwhile (its destructor waits for the registered waiters to
 // leave after completing every batch, so the handles stay valid until this returns).
-VkResult WaitTimeline(VkDevice device, VkSemaphore timeline, PFN_vkWaitSemaphoresKHR waitSemaphores, std::uint64_t serial) {
-    VkSemaphoreWaitInfoKHR wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR};
-    wait.semaphoreCount = 1;
-    wait.pSemaphores = &timeline;
-    wait.pValues = &serial;
-    auto result = waitSemaphores(device, &wait, 5'000'000'000ull);
+VkResult WaitTimeline(const SemaphoreWaiter& wait, VkSemaphore timeline, std::uint64_t serial) {
+    auto result = wait(timeline, serial, 5'000'000'000ull);
     for (int waited = 5; result == VK_TIMEOUT; waited += 5) {
         // As for the fence wait in finish(): a hung batch is reported every 5 s.
         std::fprintf(stderr, "[gpu] recorded batch %llu still running on the GPU after %d s (timeline wait)\n", static_cast<unsigned long long>(serial), waited);
-        result = waitSemaphores(device, &wait, 5'000'000'000ull);
+        result = wait(timeline, serial, 5'000'000'000ull);
     }
     return result;
 }
@@ -5535,7 +5503,7 @@ void Recorder::WaitSerial(std::uint64_t serial) {
     static const bool profile = std::getenv("APS5_PROFILE_DRAW") != nullptr;
     const auto start = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const UnlockedWaiter waiter{id};
-    const auto result = WaitTimeline(context.device, timeline, context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR"), serial);
+    const auto result = WaitTimeline(WaiterOf(context), timeline, serial);
     if (profile) {
         unlockedWaits.fetch_add(1, std::memory_order_relaxed);
         unlockedWaitedUs.fetch_add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
@@ -5547,11 +5515,7 @@ bool Recorder::WaitSerialFor(std::uint64_t serial, std::uint64_t timeoutNanos) {
     PerformanceTimer frameTiming("Recorder.WaitSerialFor");
     if (timeline == VK_NULL_HANDLE || serial == 0) return false;
     const UnlockedWaiter waiter{id};
-    VkSemaphoreWaitInfoKHR wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR};
-    wait.semaphoreCount = 1;
-    wait.pSemaphores = &timeline;
-    wait.pValues = &serial;
-    const auto result = context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR")(context.device, &wait, timeoutNanos);
+    const auto result = WaitSemaphore(context, timeline, serial, timeoutNanos);
     if (result == VK_TIMEOUT) return false;
     Check(result, "vkWaitSemaphoresKHR submission progress");
     return true;
@@ -5788,9 +5752,8 @@ bool Recorder::syncThroughUnlocked(std::uint64_t address, std::uint64_t end, int
     // teardown running under the GpuMutex (the driver's drain and failure paths reset the device
     // under it; a worker dropping its last device reference outside its lock would not).
     const auto myId = id;
-    const auto device = context.device;
+    const auto timelineWait = WaiterOf(context);
     const auto semaphore = timeline;
-    const auto waitSemaphores = context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR");
     // The site entry is taken under the mutex (the table is only touched under it; entries are
     // appended, never removed, so the index stays valid across the release).
     const RestoreSyncSite restoreSite{BeginSyncSite(source, site)};
@@ -5827,7 +5790,7 @@ bool Recorder::syncThroughUnlocked(std::uint64_t address, std::uint64_t end, int
         // Registered before the release: a teardown can only start once the mutex is free.
         const UnlockedWaiter waiter{myId};
         mutex.unlock();
-        result = WaitTimeline(device, semaphore, waitSemaphores, targetSerial);
+        result = WaitTimeline(timelineWait, semaphore, targetSerial);
         // Read before the relock: the GPU wait, not the wait for the mutex behind it.
         if (profile || trace) waited = std::chrono::steady_clock::now();
     }
@@ -6023,16 +5986,15 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
         } report{profile, source, waitStart, *this, signaledAtStart};
         const auto waitTimeline = [&] {
             VkResult reached = VK_SUCCESS;
-            if (batch->serial > reachedSerial && batch->serial > readTimeline()) reached = WaitTimeline(context.device, timeline, context.Function<PFN_vkWaitSemaphoresKHR>("vkWaitSemaphoresKHR"), batch->serial);
+            if (batch->serial > reachedSerial && batch->serial > readTimeline()) reached = WaitTimeline(WaiterOf(context), timeline, batch->serial);
             if (reached == VK_SUCCESS) reachedSerial = std::max(reachedSerial, batch->serial);
             return reached;
         };
-        const auto waitFences = function(waitForFences, "vkWaitForFences");
-        auto result = fenceless ? waitTimeline() : waitFences(context.device, 1, &batch->fence, VK_TRUE, 5'000'000'000ull);
+        auto result = fenceless ? waitTimeline() : WaitForFence(context, batch->fence, 5'000'000'000ull);
         for (int waited = 5; result == VK_TIMEOUT; waited += 5) {
             // A batch still running after 5 s is reported (every 5 s) so a GPU-side hang is visible.
             std::fprintf(stderr, "[gpu] recorded batch still running on the GPU after %d s\n", waited);
-            result = waitFences(context.device, 1, &batch->fence, VK_TRUE, 5'000'000'000ull);
+            result = WaitForFence(context, batch->fence, 5'000'000'000ull);
         }
         if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
             const auto idle = NativeFunction<PFN_vkDeviceWaitIdle>(context, "vkDeviceWaitIdle")(context.device);
@@ -6215,15 +6177,15 @@ void Recorder::release(Batch& batch) noexcept {
             }
         }
         if (batch.queries != VK_NULL_HANDLE) {
-            NativeFunction<PFN_vkDestroyQueryPool>(context, "vkDestroyQueryPool")(context.device, batch.queries, nullptr);
+            DestroyQueryPool(context, batch.queries);
             ReturnTimestampPool();
         }
     }
     batch.queries = VK_NULL_HANDLE;
-    if (batch.samples != VK_NULL_HANDLE && batch.samplePool == nullptr) NativeFunction<PFN_vkDestroyQueryPool>(context, "vkDestroyQueryPool")(context.device, batch.samples, nullptr);
+    if (batch.samples != VK_NULL_HANDLE && batch.samplePool == nullptr) DestroyQueryPool(context, batch.samples);
     batch.samples = VK_NULL_HANDLE;
     batch.samplePool.reset();
-    for (const auto pool : batch.endedSamples) NativeFunction<PFN_vkDestroyQueryPool>(context, "vkDestroyQueryPool")(context.device, pool, nullptr);
+    for (const auto pool : batch.endedSamples) DestroyQueryPool(context, pool);
     batch.endedSamples.clear();
     batch.segments = VK_NULL_HANDLE;
     batch.segmentPool.reset();
@@ -6246,7 +6208,7 @@ void Recorder::release(Batch& batch) noexcept {
         if (profile) commandBuffersFreed.fetch_add(1, std::memory_order_relaxed);
     }
     batch.commands = VK_NULL_HANDLE;
-    if (batch.fence != VK_NULL_HANDLE && spare.size() < 64 && function(resetFences, "vkResetFences")(context.device, 1, &batch.fence) == VK_SUCCESS) {
+    if (batch.fence != VK_NULL_HANDLE && spare.size() < 64 && ResetFence(context, batch.fence) == VK_SUCCESS) {
         try {
             spare.push_back(batch.fence);
             batch.fence = VK_NULL_HANDLE;
@@ -6255,7 +6217,7 @@ void Recorder::release(Batch& batch) noexcept {
         } catch (const std::bad_alloc&) {
         }
     }
-    if (batch.fence != VK_NULL_HANDLE) NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, batch.fence, nullptr);
+    if (batch.fence != VK_NULL_HANDLE) DestroyFence(context, batch.fence);
     batch.fence = VK_NULL_HANDLE;
 }
 

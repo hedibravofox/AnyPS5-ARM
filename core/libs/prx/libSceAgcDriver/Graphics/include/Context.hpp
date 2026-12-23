@@ -211,7 +211,6 @@ struct DeviceFunctions {
     PFN_vkCmdClearColorImage cmdClearColorImage = nullptr;
     PFN_vkUpdateDescriptorSets updateDescriptorSets = nullptr;
     PFN_vkAllocateDescriptorSets allocateDescriptorSets = nullptr;
-    PFN_vkGetFenceStatus getFenceStatus = nullptr;
     PFN_vkCreateBuffer createBuffer = nullptr;
     PFN_vkDestroyBuffer destroyBuffer = nullptr;
     PFN_vkGetBufferMemoryRequirements getBufferMemoryRequirements = nullptr;

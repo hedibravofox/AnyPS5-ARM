@@ -2539,8 +2539,8 @@ void RegisterCommandFunctions(const Register& use) {
     use("vkCmdSetBlendConstants", reinterpret_cast<PFN_vkVoidFunction>(&CmdSetBlendConstants));
     use("vkCmdClearAttachments", reinterpret_cast<PFN_vkVoidFunction>(&CmdClearAttachments));
     use("vkCmdDispatchBase", reinterpret_cast<PFN_vkVoidFunction>(&CmdDispatchBase));
-    use("vkCreateQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&CreateQueryPool));
-    use("vkDestroyQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&DestroyQueryPool));
+    use("vkCreateQueryPool", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkCreateQueryPool>(&CreateQueryPool)));
+    use("vkDestroyQueryPool", reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vkDestroyQueryPool>(&DestroyQueryPool)));
     use("vkCmdResetQueryPool", reinterpret_cast<PFN_vkVoidFunction>(&CmdResetQueryPool));
     use("vkCmdBeginQuery", reinterpret_cast<PFN_vkVoidFunction>(&CmdBeginQuery));
     use("vkCmdEndQuery", reinterpret_cast<PFN_vkVoidFunction>(&CmdEndQuery));
@@ -3134,6 +3134,51 @@ void SetColorWriteMasks(VkCommandBuffer commands, std::uint32_t first, std::span
 void MemoryBarrier(VkCommandBuffer commands, VkPipelineStageFlags sourceStages, VkPipelineStageFlags destinationStages, VkAccessFlags sourceAccess, VkAccessFlags destinationAccess) {
     if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->memoryBarrier != nullptr && hooks->memoryBarrier(commands, sourceStages, destinationStages, sourceAccess, destinationAccess)) return;
     Barrier(commands);
+}
+
+VkResult CreateQueryPool(VkDevice device, VkQueryType type, std::uint32_t count, VkQueryPool& pool) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::createQueryPool>(device, type, count, pool, result)) return result;
+    VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    info.queryType = type;
+    info.queryCount = count;
+    return CreateQueryPool(device, &info, nullptr, &pool);
+}
+
+void DestroyQueryPool(VkDevice device, VkQueryPool pool) {
+    if (Hooked<&TestHooks::destroyQueryPool>(device, pool)) return;
+    DestroyQueryPool(device, pool, nullptr);
+}
+
+VkResult QueryPoolResults(VkDevice device, VkQueryPool pool, std::uint32_t first, std::uint32_t count, std::span<std::byte> data, std::uint64_t stride, VkQueryResultFlags flags) {
+    if (VkResult result = VK_SUCCESS; Hooked<&TestHooks::queryPoolResults>(device, pool, first, count, data, stride, flags, result)) return result;
+    const std::uint64_t entry = ((flags & VK_QUERY_RESULT_64_BIT) != 0 ? 8u : 4u) * ((flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) != 0 ? 2u : 1u);
+    if (count != 0 && (stride < entry || (count - 1) * stride + entry > data.size())) throw std::invalid_argument("Metal backend: query results do not fit the given bytes");
+    return GetQueryPoolResults(device, pool, first, count, data.size(), data.data(), stride, flags);
+}
+
+void ResetQueryPool(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count) {
+    if (Hooked<&TestHooks::resetQueryPool>(commands, pool, first, count)) return;
+    CmdResetQueryPool(commands, pool, first, count);
+}
+
+void BeginQuery(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query, bool precise) {
+    if (Hooked<&TestHooks::beginQuery>(commands, pool, query, precise)) return;
+    CmdBeginQuery(commands, pool, query, precise ? static_cast<VkQueryControlFlags>(VK_QUERY_CONTROL_PRECISE_BIT) : 0u);
+}
+
+void EndQuery(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) {
+    if (Hooked<&TestHooks::endQuery>(commands, pool, query)) return;
+    CmdEndQuery(commands, pool, query);
+}
+
+void WriteTimestamp(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t query) {
+    if (Hooked<&TestHooks::writeTimestamp>(commands, pool, query)) return;
+    CmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, query);
+}
+
+void CopyQueryPoolResults(VkCommandBuffer commands, VkQueryPool pool, std::uint32_t first, std::uint32_t count, VkBuffer destination, std::uint64_t offset, std::uint64_t stride, VkQueryResultFlags flags) {
+    if (Hooked<&TestHooks::copyQueryPoolResults>(commands, pool, first, count, destination, offset, stride, flags)) return;
+    CmdCopyQueryPoolResults(commands, pool, first, count, destination, offset, stride, flags);
 }
 
 void CopyBuffer(VkCommandBuffer commands, VkBuffer source, VkBuffer destination, std::span<const VkBufferCopy> copies) {

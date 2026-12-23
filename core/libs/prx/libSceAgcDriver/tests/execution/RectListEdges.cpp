@@ -27,6 +27,11 @@ constexpr std::uint32_t Width = 64;
 constexpr std::uint32_t Height = 4;
 constexpr std::uint32_t BlendAddOneOne = 0x61010101u;
 constexpr std::uint32_t FirstVertex = 3;
+constexpr float FirstShift = -0.625f;
+constexpr float SecondShift = 0.375f;
+constexpr std::uint32_t FirstShiftLeft = 8;
+constexpr std::uint32_t SecondShiftLeft = 40;
+constexpr std::uint32_t ShiftWidth = 8;
 constexpr std::string_view InvalidRectangleMessage = "rect-list requires finite nondegenerate axis-aligned positions with equal positive W";
 
 using Pixel = std::array<std::uint8_t, 4>;
@@ -55,11 +60,17 @@ alignas(256) constexpr std::array<std::uint32_t, 24> SlantedVertexCode{
     0x10040500u, 0x060404f3u, 0x7e060208u, 0x7e0802f2u, 0x7e0a02ffu, 0x44800000u, 0xf80000d1u, 0x00000005u,
     0xf80008cfu, 0x04030201u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
 };
+alignas(256) constexpr std::array<std::uint32_t, 24> ShiftedVertexCode{
+    0x7e000d05u, 0x080200f4u, 0x10020300u, 0x100202f4u, 0x060202f3u, 0x100202ffu, 0x3e000000u, 0x06020208u,
+    0x060400f3u, 0x10040500u, 0x060404f3u, 0x7e060280u, 0x7e0802f2u, 0x7e0a02ffu, 0x44800000u, 0xf80000d1u,
+    0x00000005u, 0xf80008cfu, 0x04030201u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u,
+};
 alignas(256) constexpr std::array<std::uint32_t, 8> PixelCode{0x7e000200u, 0x7e020280u, 0xf800180fu, 0x00010100u, 0xbf810000u, 0xbf810000u, 0xbf810000u, 0xbf810000u};
 alignas(256) Target ZeroAreaMemory{};
 alignas(256) Target DiagonalMemory{};
 alignas(256) Target FirstVertexMemory{};
 alignas(256) Target InvalidMemory{};
+alignas(256) Target UserDataMemory{};
 
 struct Header {
     Shader shader{};
@@ -71,6 +82,7 @@ alignas(8) Header SlotVertexHeader{};
 alignas(8) Header PointVertexHeader{};
 alignas(8) Header LineVertexHeader{};
 alignas(8) Header SlantedVertexHeader{};
+alignas(8) Header ShiftedVertexHeader{};
 alignas(8) Header PixelHeader{};
 
 void Registered(Header& header, const std::uint32_t* code, std::size_t bytes, std::uint8_t type) {
@@ -116,6 +128,10 @@ void Viewport(std::vector<std::uint32_t>& commands, float scale, float offset) {
 
 void Red(std::vector<std::uint32_t>& commands, float red) {
     Sh(commands, 0x00c, std::bit_cast<std::uint32_t>(red));
+}
+
+void VertexUserData(std::vector<std::uint32_t>& commands, float value) {
+    Sh(commands, 0x08c, std::bit_cast<std::uint32_t>(value));
 }
 
 void DrawAuto(std::vector<std::uint32_t>& commands, std::uint32_t vertices) {
@@ -180,6 +196,13 @@ std::vector<std::uint32_t> EdgeDraws() {
     Append(commands, 0x79, {0x24a, FirstVertex});
     DrawAuto(commands, 3);
     Append(commands, 0x79, {0x24a, 0});
+    ColorTarget(commands, UserDataMemory);
+    VertexProgram(commands, ShiftedVertexCode.data());
+    VertexUserData(commands, FirstShift);
+    DrawAuto(commands, 3);
+    VertexUserData(commands, SecondShift);
+    DrawAuto(commands, 3);
+    VertexUserData(commands, 0.0f);
     return commands;
 }
 
@@ -197,6 +220,7 @@ void RegisterPrograms() {
     Registered(PointVertexHeader, PointVertexCode.data(), sizeof(PointVertexCode), 2);
     Registered(LineVertexHeader, LineVertexCode.data(), sizeof(LineVertexCode), 2);
     Registered(SlantedVertexHeader, SlantedVertexCode.data(), sizeof(SlantedVertexCode), 2);
+    Registered(ShiftedVertexHeader, ShiftedVertexCode.data(), sizeof(ShiftedVertexCode), 2);
     Registered(PixelHeader, PixelCode.data(), sizeof(PixelCode), 1);
 }
 
@@ -289,6 +313,50 @@ void FirstVertexMovesTheRectangle() {
     Require(wrong.empty(), "first vertex: the rect-list draw of 3 vertices with GE_INDX_OFFSET " + std::to_string(FirstVertex) + " must give the vertex program indices 3..5 and cover columns 16..23 of every row (slot 1), with slot 0 meaning the offset was dropped and slot 2 that it was added twice; " + span + ", " + wrong);
 }
 
+bool InFirstShift(std::uint32_t x) {
+    return x >= FirstShiftLeft && x < FirstShiftLeft + ShiftWidth;
+}
+
+bool InSecondShift(std::uint32_t x) {
+    return x >= SecondShiftLeft && x < SecondShiftLeft + ShiftWidth;
+}
+
+std::string ShiftColumns(std::uint32_t left) {
+    return std::to_string(left) + ".." + std::to_string(left + ShiftWidth - 1u);
+}
+
+void UserDataMovesEachDraw() {
+    std::array<std::uint32_t, Width> coveredRows{};
+    for (std::uint32_t y = 0; y < Height; ++y) {
+        for (std::uint32_t x = 0; x < Width; ++x) {
+            if (At(UserDataMemory, x, y) == Covered) ++coveredRows[x];
+        }
+    }
+    const auto full = [&](std::uint32_t left) {
+        for (std::uint32_t x = left; x < left + ShiftWidth; ++x) {
+            if (coveredRows[x] != Height) return false;
+        }
+        return true;
+    };
+    std::string columns;
+    for (std::uint32_t x = 0; x < Width; ++x) {
+        if (coveredRows[x] == 0) continue;
+        if (!columns.empty()) columns += ' ';
+        columns += std::to_string(x);
+    }
+    std::string verdict;
+    if (!full(FirstShiftLeft)) verdict += "draw A (user data " + std::to_string(FirstShift) + ") did not cover columns " + ShiftColumns(FirstShiftLeft) + " on every row; ";
+    if (!full(SecondShiftLeft)) verdict += "draw B (user data " + std::to_string(SecondShift) + ") did not cover columns " + ShiftColumns(SecondShiftLeft) + " on every row, which a driver that reused draw A's user data would do; ";
+    const auto wrong = Mismatches(
+        UserDataMemory, [](std::uint32_t x, std::uint32_t) { return InFirstShift(x) || InSecondShift(x) ? Covered : KeptPixel; },
+        [](std::uint32_t x, std::uint32_t, const Pixel& actual) {
+            if (InFirstShift(x)) return std::string("inside draw A's rectangle");
+            if (InSecondShift(x)) return std::string("inside draw B's rectangle");
+            return std::string(actual == Covered ? "covered outside both rectangles: a draw was misplaced" : "outside both rectangles");
+        });
+    Require(wrong.empty(), "vertex user data: two rect-list draws with the same vertex and pixel programs and target, whose vertex program adds SPI_SHADER_USER_DATA_GS_0 (SH 0x8c, s8) to x, with " + std::to_string(FirstShift) + " and then " + std::to_string(SecondShift) + ", must cover columns " + ShiftColumns(FirstShiftLeft) + " and " + ShiftColumns(SecondShiftLeft) + " of every row and nothing else; " + verdict + "covered columns: " + (columns.empty() ? std::string("none") : columns) + "; " + wrong);
+}
+
 int Edges() {
     {
         const auto device = OpenVulkanTestDevice();
@@ -297,6 +365,7 @@ int Edges() {
     ZeroAreaMemory.fill(Kept);
     DiagonalMemory.fill(std::byte{0});
     FirstVertexMemory.fill(Kept);
+    UserDataMemory.fill(Kept);
     RegisterPrograms();
     auto commands = EdgeDraws();
     Submit(commands);
@@ -306,6 +375,8 @@ int Edges() {
     std::puts("diagonal blend: every pixel of the 4x4 rect-list square, the diagonal included, was blended exactly once");
     FirstVertexMovesTheRectangle();
     std::puts("first vertex: the rect-list draw with GE_INDX_OFFSET 3 covered exactly the rectangle of vertices 3..5");
+    UserDataMovesEachDraw();
+    std::puts("vertex user data: two rect-list draws that differ only in vertex user data covered columns 8..15 and 40..47");
     AgcDriverShutdown_nid_postfix();
     return 0;
 }

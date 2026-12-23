@@ -4,6 +4,12 @@
 
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <string_view>
+#include <fstream>
+#include <cerrno>
+#include <signal.h>
+#include <sys/file.h>
+#include <fcntl.h>
 
 #include <algorithm>
 #include <atomic>
@@ -41,6 +47,8 @@ std::filesystem::path GpuArchiverDirectory() {
     return std::filesystem::path(cache) / "com.apple.gpuarchiver";
 }
 
+namespace {
+
 std::set<std::string> GpuArchiverFolders(const std::filesystem::path& directory) {
     std::set<std::string> folders;
     if (directory.empty()) return folders;
@@ -57,11 +65,140 @@ std::mutex& GpuArchiverWatch() {
     return watch;
 }
 
-std::vector<std::string> NewGpuArchiverFolders(const std::filesystem::path& directory, const std::set<std::string>& before) {
+constexpr std::string_view JournalPrefix = ".aps5-owned-";
+
+std::string ProcessStart(pid_t pid) {
+    int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(pid)};
+    kinfo_proc info{};
+    std::size_t size = sizeof(info);
+    if (sysctl(name, 4, &info, &size, nullptr, 0) != 0 || size == 0 || info.kp_proc.p_pid != pid) return {};
+    return std::to_string(info.kp_proc.p_starttime.tv_sec) + "-" + std::to_string(info.kp_proc.p_starttime.tv_usec);
+}
+
+std::string JournalName(pid_t pid, const std::string& start) {
+    return std::string(JournalPrefix) + std::to_string(pid) + "-" + start;
+}
+
+std::filesystem::path OwnJournal(const std::filesystem::path& directory) {
+    static const auto start = ProcessStart(getpid());
+    return directory / JournalName(getpid(), start);
+}
+
+std::vector<std::string> JournalEntries(const std::filesystem::path& journal) {
+    std::vector<std::string> entries;
+    std::ifstream in(journal);
+    for (std::string line; std::getline(in, line);)
+        if (line.starts_with("gpuarchiver-") && line.find('/') == std::string::npos) entries.push_back(line);
+    return entries;
+}
+
+void WriteJournal(const std::filesystem::path& journal, const std::vector<std::string>& entries) {
+    std::error_code failed;
+    if (entries.empty()) {
+        std::filesystem::remove(journal, failed);
+        return;
+    }
+    std::ofstream out(journal, std::ios::trunc);
+    for (const auto& entry : entries) out << entry << '\n';
+}
+
+bool JournalAbandoned(const std::string& name) {
+    const auto rest = name.substr(JournalPrefix.size());
+    const auto dash = rest.find('-');
+    if (dash == std::string::npos) return false;
+    pid_t pid = 0;
+    try {
+        pid = static_cast<pid_t>(std::stol(rest.substr(0, dash)));
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (pid <= 0) return false;
+    if (kill(pid, 0) != 0 && errno == ESRCH) return true;
+    const auto start = ProcessStart(pid);
+    return !start.empty() && start != rest.substr(dash + 1);
+}
+
+void ReclaimAbandoned(const std::filesystem::path& directory) {
+    std::error_code failed;
+    std::vector<std::filesystem::path> journals;
+    for (std::filesystem::directory_iterator it(directory, failed), end; !failed && it != end; it.increment(failed)) {
+        const auto name = it->path().filename().string();
+        if (name.starts_with(JournalPrefix) && JournalAbandoned(name)) journals.push_back(it->path());
+    }
+    for (const auto& journal : journals) {
+        for (const auto& entry : JournalEntries(journal)) std::filesystem::remove_all(directory / entry, failed);
+        std::filesystem::remove(journal, failed);
+    }
+}
+
+int GpuArchiverLock(const std::filesystem::path& directory) {
+    static int descriptor = -1;
+    static bool reclaimed = false;
+    if (descriptor < 0) {
+        std::error_code failed;
+        std::filesystem::create_directories(directory, failed);
+        descriptor = open((directory / ".aps5-gpuarchiver.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (descriptor < 0) return -1;
+    }
+    while (flock(descriptor, LOCK_EX) != 0)
+        if (errno != EINTR) return -1;
+    if (!reclaimed) {
+        reclaimed = true;
+        ReclaimAbandoned(directory);
+    }
+    return descriptor;
+}
+
+void GpuArchiverUnlock(int descriptor) {
+    if (descriptor >= 0) flock(descriptor, LOCK_UN);
+}
+
+}
+
+GpuArchiverClaim::GpuArchiverClaim() : watch(GpuArchiverWatch()), directory(GpuArchiverDirectory()) {
+    if (directory.empty()) return;
+    descriptor = GpuArchiverLock(directory);
+    if (descriptor < 0) {
+        directory.clear();
+        return;
+    }
+    before = GpuArchiverFolders(directory);
+}
+
+GpuArchiverClaim::~GpuArchiverClaim() {
+    GpuArchiverUnlock(descriptor);
+}
+
+std::vector<std::filesystem::path> GpuArchiverClaim::Take() {
+    std::vector<std::filesystem::path> created;
+    if (directory.empty()) return created;
     const auto after = GpuArchiverFolders(directory);
-    std::vector<std::string> created;
-    std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(created));
+    std::vector<std::string> names;
+    std::set_difference(after.begin(), after.end(), before.begin(), before.end(), std::back_inserter(names));
+    if (names.empty()) return created;
+    const auto journal = OwnJournal(directory);
+    auto entries = JournalEntries(journal);
+    entries.insert(entries.end(), names.begin(), names.end());
+    WriteJournal(journal, entries);
+    for (const auto& name : names) created.push_back(directory / name);
+    before = after;
     return created;
+}
+
+void ReleaseGpuArchiverFolders(const std::vector<std::filesystem::path>& folders) {
+    if (folders.empty()) return;
+    const std::lock_guard watch(GpuArchiverWatch());
+    const auto directory = folders.front().parent_path();
+    const auto descriptor = GpuArchiverLock(directory);
+    std::error_code failed;
+    const auto journal = OwnJournal(directory);
+    auto entries = JournalEntries(journal);
+    for (const auto& folder : folders) {
+        std::filesystem::remove_all(folder, failed);
+        std::erase(entries, folder.filename().string());
+    }
+    WriteJournal(journal, entries);
+    GpuArchiverUnlock(descriptor);
 }
 
 namespace {
@@ -72,14 +209,14 @@ constexpr std::size_t MaxSegments = 8;
 template <typename TStep>
 auto WatchingArchiver(PipelineArchive& owner, TStep&& step) {
     if (owner.archiverSettled.load(std::memory_order_acquire)) return step();
-    std::lock_guard watch(GpuArchiverWatch());
+    GpuArchiverClaim claim;
     if (owner.archiverSettled.load(std::memory_order_relaxed)) return step();
-    const auto directory = GpuArchiverDirectory();
-    const auto before = GpuArchiverFolders(directory);
     const auto result = step();
-    const auto created = NewGpuArchiverFolders(directory, before);
-    if (created.size() == 1u) owner.archiver = directory / created.front();
-    if (!created.empty()) owner.archiverSettled.store(true, std::memory_order_release);
+    const auto created = claim.Take();
+    if (!created.empty()) {
+        owner.archivers.insert(owner.archivers.end(), created.begin(), created.end());
+        owner.archiverSettled.store(true, std::memory_order_release);
+    }
     return result;
 }
 
@@ -121,9 +258,7 @@ TState Archived(PipelineArchive& owner, TBuild&& build, TAdd&& add) {
 PipelineArchive::~PipelineArchive() {
     own = nil;
     lookup = nil;
-    if (archiver.empty()) return;
-    std::error_code failed;
-    std::filesystem::remove_all(archiver, failed);
+    ReleaseGpuArchiverFolders(archivers);
 }
 
 std::filesystem::path PipelineArchiveDirectory(id<MTLDevice> device) {

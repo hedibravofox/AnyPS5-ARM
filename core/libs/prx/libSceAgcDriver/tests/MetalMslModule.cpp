@@ -127,6 +127,11 @@ void AppendOutputsTravelWithTheModule() {
     Expect(ShaderRecompiler::MslModuleExpandsRectLists(expandingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(readingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(words), "a module does not say whether it expands rect lists");
     Expect(!ShaderRecompiler::MslModuleStoresMemory(expandingWords) && ShaderRecompiler::UnpackMslModuleWords(expandingWords).expandsRectLists, "a module that expands rect lists does not unpack as it was packed");
     Expect(ShaderRecompiler::MslModuleExpandsRectLists(ShaderRecompiler::SpecializeMslModule(expandingWords, constants)), "specialization changes whether a module expands rect lists");
+    auto barycentric = reading;
+    barycentric.readsBarycentrics = true;
+    const auto barycentricWords = ShaderRecompiler::PackMslModuleWords(barycentric);
+    Expect(ShaderRecompiler::MslModuleReadsBarycentrics(barycentricWords) && !ShaderRecompiler::MslModuleReadsBarycentrics(expandingWords) && !ShaderRecompiler::MslModuleExpandsRectLists(barycentricWords), "a module does not say whether it reads barycentrics");
+    Expect(ShaderRecompiler::UnpackMslModuleWords(barycentricWords).readsBarycentrics && ShaderRecompiler::MslModuleReadsBarycentrics(ShaderRecompiler::SpecializeMslModule(barycentricWords, constants)), "unpacking or specialization changes whether a module reads barycentrics");
     auto truncated = words;
     truncated.pop_back();
     Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(truncated); }), "a module with a truncated append output is read");

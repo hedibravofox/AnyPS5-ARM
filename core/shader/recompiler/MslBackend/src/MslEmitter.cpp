@@ -1439,6 +1439,7 @@ public:
         result.workgroup = hostWorkgroup;
         result.appends = AppendOutputs();
         result.storesMemory = StoresMemory();
+        result.readsBarycentrics = usesBarycentric || usesLinearBarycentric;
         result.refused.assign(refused.begin(), refused.end());
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
@@ -7435,7 +7436,7 @@ std::vector<std::uint32_t> PackMslModuleWords(const MslProgram& program) {
     words[5] = program.workgroup[2];
     words[6] = static_cast<std::uint32_t>(program.entryPoint.size());
     words[7] = static_cast<std::uint32_t>(program.source.size());
-    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u);
+    words[8] = (program.storesMemory ? MslModuleStoresMemoryFlag : 0u) | (program.expandsRectLists ? MslModuleExpandsRectListsFlag : 0u) | (program.readsBarycentrics ? MslModuleReadsBarycentricsFlag : 0u);
     std::memcpy(words.data() + MslModuleHeaderWords, program.entryPoint.data(), program.entryPoint.size());
     std::memcpy(words.data() + MslModuleHeaderWords + entryWords, program.source.data(), program.source.size());
     auto tail = words.begin() + static_cast<std::ptrdiff_t>(MslModuleHeaderWords + entryWords + sourceWords);
@@ -7455,6 +7456,7 @@ MslProgram UnpackMslModuleWords(std::span<const std::uint32_t> words) {
     program.workgroup = {words[3], words[4], words[5]};
     program.storesMemory = (words[8] & MslModuleStoresMemoryFlag) != 0u;
     program.expandsRectLists = (words[8] & MslModuleExpandsRectListsFlag) != 0u;
+    program.readsBarycentrics = (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
     program.entryPoint.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords), layout.entryBytes);
     program.source.assign(reinterpret_cast<const char*>(words.data() + MslModuleHeaderWords + layout.entryWords), layout.sourceBytes);
     for (std::size_t word = layout.Refused(); word < layout.Refused() + layout.refusedWords; word += 2u) program.refused.emplace_back(words[word], words[word + 1u]);
@@ -7475,6 +7477,11 @@ bool MslModuleStoresMemory(std::span<const std::uint32_t> words) {
 bool MslModuleExpandsRectLists(std::span<const std::uint32_t> words) {
     ModuleLayout(words);
     return (words[8] & MslModuleExpandsRectListsFlag) != 0u;
+}
+
+bool MslModuleReadsBarycentrics(std::span<const std::uint32_t> words) {
+    ModuleLayout(words);
+    return (words[8] & MslModuleReadsBarycentricsFlag) != 0u;
 }
 
 std::uint32_t MslBufferFormatBytes(std::uint32_t format) {

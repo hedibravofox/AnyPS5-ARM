@@ -695,7 +695,8 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     auto device = std::make_unique<Device>();
     device->physical = AsPhysical(physical);
     device->metal = device->physical->device;
-    OpenPipelineArchive(device->pipelines, device->metal, PipelineArchiveDirectory(device->metal));
+    device->loopGuard.rounds = LoopGuardRounds(std::getenv("APS5_METAL_LOOP_GUARD"));
+    if (device->loopGuard.rounds == 0) OpenPipelineArchive(device->pipelines, device->metal, PipelineArchiveDirectory(device->metal));
     OpenLibraryStore(device->store, LibraryStoreDirectory(device->metal));
     device->commands = [device->metal newCommandQueueWithMaxCommandBufferCount:1024];
     if (device->commands == nil) return VK_ERROR_INITIALIZATION_FAILED;
@@ -707,6 +708,7 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     if (device->residency == nil) return VK_ERROR_INITIALIZATION_FAILED;
     [device->commands addResidencySet:device->residency];
     device->order = [device->metal newFence];
+    device->loopGuard.Open(*device);
     device->queue = std::make_unique<Queue>();
     device->queue->device = device.get();
     *result = reinterpret_cast<VkDevice>(device.release());
@@ -719,6 +721,7 @@ void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
     NoteDevice(device, false);
     auto* owned = AsDevice(device);
     static_cast<void>(SettleQueue(*owned->queue));
+    owned->loopGuard.Close();
     owned->queue->StopEncoder();
     [owned->commands removeResidencySet:owned->residency];
     std::shared_ptr<ArgumentChunk> lastArguments;

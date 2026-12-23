@@ -6069,6 +6069,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             AgcDriver::LogCoalescedStderr_nid_no_patch("[clobber] batch %llu writes 0x%llx+0x%llx over a host write 0x%llx+0x%zx made %.3f ms after its submission (host write at %llu, finished %s at depth %zu)\n", static_cast<unsigned long long>(batch->serial), static_cast<unsigned long long>(begin), static_cast<unsigned long long>(end - begin), static_cast<unsigned long long>(hit), hitBytes, static_cast<double>(hitNs - since) / 1e6, static_cast<unsigned long long>(hitNs), wait ? "waiting" : "reaped", static_cast<std::size_t>(GuestMemory::GpuMutex().DepthOnThisThread()));
         }
     }
+    std::exception_ptr loopGuardExceeded;
     {
         struct InCompletion {
             InCompletion() { HostThreadSlot<int, CompletionDepthSlot>::Set(completionDepth() + 1); }
@@ -6078,6 +6079,10 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
             if (validationFailure != nullptr) break;
             try {
                 action();
+            } catch (const LoopGuardExceeded&) {
+                if (validationFailure == nullptr) validationFailure = std::current_exception();
+                loopGuardExceeded = std::current_exception();
+                break;
             } catch (const BdaUnalignedAccess& error) {
                 static std::mutex failuresMutex;
                 static std::unordered_map<std::uint32_t, std::uint64_t> failures;
@@ -6124,6 +6129,7 @@ void Recorder::finish(std::unique_ptr<Batch> batch, bool wait, int source, bool 
     // its entry and belongs to another batch). Correctness never depended on this removal.
     removeLabels(*batch);
     release(*batch);
+    if (loopGuardExceeded != nullptr) std::rethrow_exception(loopGuardExceeded);
 }
 
 void Recorder::discard(std::unique_ptr<Batch> batch) noexcept {

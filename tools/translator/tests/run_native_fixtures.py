@@ -1,7 +1,7 @@
 """Translates the macOS fixtures to native arm64 and runs them without Rosetta.
 
 usage: run_native_fixtures.py <build-translator> <arm64 libs directory> [work directory]"""
-import pathlib, shutil, subprocess, sys, tempfile
+import os, pathlib, re, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 FIXTURES = HERE.parents[2] / "core/relinker/relinker/tests/macos"
@@ -22,11 +22,71 @@ def compiled(source, flags=()):
 
 
 def compiled_guest(directory, source, flags):
-    guesttools.compile(str(HERE / source), str(directory / "main.o"), extra=["-x", "c", *flags])
+    guesttools.compile(str(HERE / source), str(directory / "main.o"), extra=[*(["-x", "c"] if source.endswith(".c") else ["-std=c++20"]), *flags])
     names = guesttools.symbols(str(directory / "main.o"), "-u")
     guesttools.nidify(str(directory / "main.o"), str(directory / "main.nid.o"))
     guesttools.stub_library(names, str(directory / "libc.prx"), "libc.prx")
     guesttools.link_executable([str(directory / "main.nid.o")], [str(directory / "libc.prx")], str(directory / "eboot.elf"))
+
+
+MODULE_START = {"bdeep": ("DEEP", [], ""), "afirst": ("FIRST", ["bdeep"], ""), "helper": ("HELPER", [], ""), "plugin": ("PLUGIN", ["helper"], "Media"), "slow": ("SLOW", [], "")}
+
+
+def module_start(directory):
+    source = str(HERE / "module_start_smoke.c")
+
+    def compile_part(name, flags, keep):
+        guesttools.compile(source, str(directory / f"{name}.o"), pic=True, extra=["-x", "c", *flags])
+        names = guesttools.symbols(str(directory / f"{name}.o"), "-u")
+        guesttools.nidify(str(directory / f"{name}.o"), str(directory / f"{name}.nid.o"), keep=(keep,))
+        (directory / f"{name}-stubs").mkdir()
+        guesttools.stub_library(names, str(directory / f"{name}-stubs" / "libc.prx"), "libc.prx")
+        return str(directory / f"{name}.nid.o"), str(directory / f"{name}-stubs" / "libc.prx")
+
+    for name, (role, needed, folder) in MODULE_START.items():
+        part, stubs = compile_part(name, [f"-D{role}"], "_init")
+        guesttools.link_module([part], [*[str(directory / f"{other}.elf") for other in needed], stubs], str(directory / f"{name}.elf"), f"{name}.prx")
+        (directory / "app0" / folder).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(directory / f"{name}.elf", directory / "app0" / folder / f"{name}.prx")
+    part, stubs = compile_part("main", [], "_start")
+    guesttools.link_executable([part], [str(directory / "afirst.elf"), stubs], str(directory / "eboot.elf"))
+
+
+MODULE_UNWIND = {"thrower": "THROWER", "jumper": "JUMPER"}
+
+
+def module_unwind(directory):
+    source = str(HERE / "module_unwind_smoke.cpp")
+    needed = []
+    for name, flags in [*((name, [f"-D{role}"]) for name, role in MODULE_UNWIND.items()), ("main", [])]:
+        guesttools.compile(source, str(directory / f"{name}.o"), pic=name != "main", extra=["-std=c++20", *flags])
+        names = guesttools.symbols(str(directory / f"{name}.o"), "-u")
+        guesttools.nidify(str(directory / f"{name}.o"), str(directory / f"{name}.nid.o"))
+        (directory / f"{name}-stubs").mkdir()
+        guesttools.stub_library(names, str(directory / f"{name}-stubs" / "libc.prx"), "libc.prx")
+        stubs = str(directory / f"{name}-stubs" / "libc.prx")
+        if name == "main":
+            guesttools.link_executable([str(directory / "main.nid.o")], [*needed, stubs], str(directory / "eboot.elf"))
+        else:
+            guesttools.link_module([str(directory / f"{name}.nid.o")], [stubs], str(directory / f"{name}.elf"), f"{name}.prx")
+            needed.append(str(directory / f"{name}.elf"))
+
+
+LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND}
+
+
+def link_modules(build, directory, table):
+    objects = []
+    for name in LINKED_MODULES[directory.name]:
+        translated = subprocess.run([str(build / "aps5-translator"), str(directory / f"{name}.elf"), str(directory / f"{name}.guest.o")], capture_output=True, text=True, env={**os.environ, "APS5_TRANSLATOR_MODULE": name})
+        if translated.returncode != 0:
+            return f"translation of {name} failed: {translated.stderr.strip()}"
+        objects += ["--module", str(directory / f"{name}.guest.o")]
+    (directory / "objects").mkdir()
+    shutil.copy2(directory / "guest.o", directory / "objects" / "guest.o")
+    linked = subprocess.run([sys.executable, str(HERE.parent / "link_native.py"), "--objects", str(directory / "objects"), "--libs", str(directory / "libs"), "--translator", str(build),
+                             "--output", str(directory / "eboot"), "--guest-window", "", *objects, "--module", str(table)], capture_output=True, text=True)
+    return None if linked.returncode == 0 else f"link failed: {linked.stderr.strip()[-300:]}"
 
 
 def host_reference(source, flags, work):
@@ -51,13 +111,17 @@ def host_abi(work, name, *selection):
 
 
 def abi_library(directory):
-    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix"]
+    names = ["MixedSum", "QuadSum", "QuadMake", "BigSum", "RectMake", "Twice", "Crowded", "MixedMake", "LongHalf", "TaggedValue", "LongTwice", "VariadicMix", "ExtendedBits", "ExtendedHalf",
+             "ExtendedSwap", "ExtendedComplexBits"]
     aliases = [flag for name in names for flag in ("-Wl,-alias,_" + name + ",_" + nid(name),)]
     subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", str(HERE / "abi_library.c"), *aliases, "-install_name", "@rpath/libabi.prx", "-o", str(directory / "libs" / "libabi.prx")], check=True)
     return ["libabi.prx"]
 
 
-EXTRA_LIBRARIES = {"fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"]}
+LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
+SIGNAL_FIXTURES = ["signal-sets", "underscore-jumps", "signal-context", "signal-handler-mask", "raise-exception", "raise-exception-posix", "raise-in-callback"]
+EXTRA_LIBRARIES = {**{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in ("signals", *(f"signals-reject-{kind}" for kind in range(3)))}, **{name: ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"] for name in ("user-context", "user-context-exit")}, "routine-table": ["libkernel.prx"], "module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
+                   "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "fenv": ["libkernel.prx"], "mmx": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
 def translate_and_run(build, libraries, directory, expected_exit, expected_output, table, host=None, extra=()):
@@ -69,12 +133,17 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
     for library in ["libc.prx", *extra]:
         shutil.copy2(libraries / library, directory / "libs" / library)
     built = host(directory) if host else []
-    subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(table), str(build / "libaps5-translator-runtime.a"),
-                    *[str(directory / "libs" / library) for library in ["libc.prx", *extra, *built]],
-                    "-Wl,-rpath,@executable_path/libs", "-o", str(directory / "eboot")], check=True)
+    if directory.name in LINKED_MODULES:
+        if (error := link_modules(build, directory, table)) is not None:
+            return error
+    else:
+        subprocess.run(["clang++", "-arch", "arm64", str(directory / "guest.o"), str(table), str(build / "libaps5-translator-runtime.a"),
+                        *[str(directory / "libs" / library) for library in ["libc.prx", *extra, *built]],
+                        "-Wl,-rpath,@executable_path/libs", "-o", str(directory / "eboot")], check=True)
     executed = subprocess.run([str(directory / "eboot")], capture_output=True, text=True, timeout=60, cwd=directory)
-    if executed.returncode != expected_exit or executed.stdout.strip() != expected_output:
-        return f"exit {executed.returncode}, expected {expected_exit}; output {executed.stdout.strip()!r}: {executed.stderr.strip()[-300:]}"
+    output = "\n".join(line for line in executed.stdout.splitlines() if not LIBRARY_LOG.match(line)).strip()
+    if executed.returncode != expected_exit or output != expected_output:
+        return f"exit {executed.returncode}, expected {expected_exit}; output {output!r}: {executed.stderr.strip()[-300:]}"
     return None
 
 
@@ -123,14 +192,27 @@ def main():
         cases.append(("host-abi", compiled("abi_smoke.c"), 0, "", abi_library))
         cases.append(("setjmp", compiled("setjmp_smoke.c"), 0, ""))
         cases.append(("fiber", compiled("fiber_smoke.c"), 0, ""))
+        cases.append(("thread-stack", compiled("thread_stack_smoke.c"), 0, ""))
+        cases.append(("module-start", module_start, 0, ""))
+        cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
+        cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
+        cases.append(("module-unwind", module_unwind, 0, ""))
+        cases.append(("routine-table", compiled("routine_table_smoke.cpp"), 0, ""))
+        cases.append(("signals", compiled("signals_smoke.cpp"), 0, ""))
+        cases += [(f"signals-reject-{kind}", compiled("signals_smoke.cpp", [f"-DREJECT={kind}"]), -6, "") for kind in range(3)]
+        cases.append(("user-context", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer"]), 0, ""))
+        cases.append(("user-context-exit", compiled("user_context_smoke.cpp", ["-fno-omit-frame-pointer", "-DEXIT_ON_RETURN"]), 0, ""))
         cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
+        cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
+        cases.append(("mmx", compiled("mmx_smoke.c", ["-mssse3"]), 0, ""))
+        cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))
         expected = host_reference("vector_smoke.c", VECTOR_FLAGS, work)
         if expected is not None:
             cases.append(("vector-smoke", compiled("vector_smoke.c", VECTOR_FLAGS), *expected))
         expected = host_reference("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"], work)
         if expected is not None:
             cases.append(("x87-string-smoke", compiled("x87_string_smoke.c", VECTOR_FLAGS + ["-msse4.2"]), *expected))
-    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc"),
+    tables = {None: host_abi(work, "host_abi_libc", "--build", str(libraries.resolve().parents[2]), "--libraries", "libc", "libSceLibcInternal"),
               abi_library: host_abi(work, "host_abi_fixture", "--sources", str(HERE / "abi_library.c"))}
     checked = subprocess.run([str(build / "state-addresses-test")], capture_output=True, text=True)
     failures = int(checked.returncode != 0)

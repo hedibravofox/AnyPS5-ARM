@@ -1,3 +1,5 @@
+#include "prx/libSceNpManager/include/Api.hpp"
+#include "prx/libSceNpWebApi2/include/Api.hpp"
 #include "FakeLauncher.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
@@ -11,27 +13,6 @@
 #include <vector>
 #include <chrono>
 #include <thread>
-
-extern "C" {
-int APS5_VABI sceNpWebApi2Initialize(int libHttpCtxId, std::size_t poolSize);
-int APS5_VABI sceNpWebApi2CreateUserContext(int libCtxId, int userId);
-int APS5_VABI sceNpWebApi2CreateRequest(int userContextId, const char* apiGroup, const char* path, const char* method, const void* contentParameter, std::int64_t* requestId);
-int APS5_VABI sceNpWebApi2AddHttpRequestHeader(std::int64_t requestId, const char* name, const char* value);
-int APS5_VABI sceNpWebApi2SendRequest(std::int64_t requestId, const void* data, std::size_t size, NpWebApi2ResponseInformationOption* option);
-int APS5_VABI sceNpWebApi2ReadData(std::int64_t requestId, void* data, std::size_t size);
-int APS5_VABI sceNpWebApi2GetHttpResponseHeaderValueLength(std::int64_t requestId, const char* name, std::size_t* length);
-int APS5_VABI sceNpWebApi2GetHttpResponseHeaderValue(std::int64_t requestId, const char* name, char* value, std::size_t size);
-int APS5_VABI sceNpWebApi2DeleteRequest(std::int64_t requestId);
-int APS5_VABI sceNpWebApi2PushEventCreateHandle(int libCtxId);
-int APS5_VABI sceNpWebApi2PushEventCreateFilter(int libCtxId, int handleId, const char* service, std::uint32_t label, const void* params, std::size_t count);
-int APS5_VABI sceNpWebApi2PushEventRegisterCallback(int userContextId, int filterId, void* callback, void* userArg);
-int APS5_VABI sceNpWebApi2PushEventRegisterPushContextCallback(int userContextId, int filterId, void* callback, void* userArg);
-int APS5_VABI sceNpWebApi2PushEventCreatePushContext(int userContextId, char* pushContextId);
-int APS5_VABI sceNpWebApi2PushEventStartPushContextCallback(int userContextId, const char* pushContextId);
-int APS5_VABI sceNpWebApi2PushEventDeletePushContext(int userContextId, const char* pushContextId);
-int APS5_VABI sceNpWebApi2PushEventUnregisterCallback(int userContextId, int callbackId);
-int APS5_VABI sceNpCheckCallback(void);
-}
 
 namespace {
 

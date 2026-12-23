@@ -1,3 +1,4 @@
+#include "prx/libkernel/include/Api.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include <cstdint>
 #include <cstdlib>
@@ -20,7 +21,6 @@ struct TlsIndex {
 
 extern "C" {
 void Aps5GuestTlsRegister_nid_no_patch(GuestTlsDescriptor* descriptor);
-void* APS5_VABI __tls_get_addr_nid_postfix(void* index);
 }
 
 static void Require(bool value) { if (!value) std::abort(); }

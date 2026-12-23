@@ -1,3 +1,4 @@
+#include "prx/libSceNpManager/include/Api.hpp"
 #include "FakeLauncher.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
@@ -11,30 +12,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-
-extern "C" {
-int APS5_VABI sceNpGetState(int userId, std::uint32_t* state);
-int APS5_VABI sceNpGetOnlineId(int userId, NpOnlineId* onlineId);
-int APS5_VABI sceNpGetNpId(int userId, NpId* npId);
-int APS5_VABI sceNpGetAccountIdA(int userId, std::uint64_t* accountId);
-int APS5_VABI sceNpGetAccountCountryA(int userId, void* countryCode);
-int APS5_VABI sceNpHasSignedUp(int userId, bool* hasSignedUp);
-int APS5_VABI sceNpGetUserIdByAccountId(std::uint64_t accountId, int* userId);
-int APS5_VABI sceNpGetUserIdByOnlineId(const NpOnlineId* onlineId, int* userId);
-int APS5_VABI sceNpGetAccountId(const NpOnlineId* onlineId, std::uint64_t* accountId);
-int APS5_VABI sceNpCreateRequest(void);
-int APS5_VABI sceNpCreateAsyncRequest(const void* param);
-int APS5_VABI sceNpDeleteRequest(int reqId);
-int APS5_VABI sceNpCheckNpAvailabilityA(int reqId, int userId);
-int APS5_VABI sceNpPollAsync(int reqId, int* result);
-int APS5_VABI sceNpCheckPlus(int reqId, const void* param, void* result);
-int APS5_VABI sceNpCheckPremium(int reqId, const void* param, void* result);
-int APS5_VABI sceNpIsPlusMember(int userId, bool* isMember);
-int APS5_VABI sceNpNotifyPlusFeature(const void* param);
-int APS5_VABI sceNpRegisterStateCallbackA(void* callback, void* userdata);
-int APS5_VABI sceNpCheckCallback(void);
-int APS5_VABI sceNpGetNpReachabilityState(int userId, std::uint32_t* state);
-}
 
 namespace {
 

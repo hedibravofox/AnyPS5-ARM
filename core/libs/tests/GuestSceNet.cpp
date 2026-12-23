@@ -40,12 +40,6 @@ extern const std::uint8_t in6addr_loopback_nid_postfix[16];
 
 extern const std::uint32_t sce_net_in6addr_any[4];
 extern const std::uint8_t sce_net_in6addr_linklocal_allnodes[16];
-extern "C" {
-int APS5_VABI sceNetShowNetstat(void);
-int APS5_VABI sceKernelOpen(const char*, int, std::uint16_t);
-int APS5_VABI sceKernelClose(int);
-}
-
 std::uint64_t NetCtlReadByteCounter_nid_no_patch(const char*);
 
 bool GuestSocketIsOpen_nid_no_patch(int);

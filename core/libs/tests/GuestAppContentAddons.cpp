@@ -1,3 +1,5 @@
+#include "prx/libSceAppContent/include/Api.hpp"
+#include "prx/libc/include/Api.hpp"
 #include "SceTypes.hpp"
 #include "prx/libc/include/General.hpp"
 #include <array>
@@ -8,15 +10,6 @@
 #include <fstream>
 #include <string>
 #include "ProcessParametersFixture.hpp"
-
-extern "C" {
-int APS5_VABI sceAppContentInitialize(const AppContentInitParam*, AppContentBootParam*);
-int APS5_VABI sceAppContentAddcontMount(uint32_t, const NpUnifiedEntitlementLabel*, AppContentMountPoint*);
-int APS5_VABI sceAppContentAddcontUnmount(const AppContentMountPoint*);
-int APS5_VABI sceAppContentGetAddcontInfo(uint32_t, const NpUnifiedEntitlementLabel*, void*);
-int APS5_VABI sceAppContentGetAddcontInfoList(uint32_t, void*, uint32_t, uint32_t*);
-int APS5_VABI access_nid_postfix(const char*, int);
-}
 
 namespace {
 

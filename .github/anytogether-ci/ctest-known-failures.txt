@@ -16,7 +16,6 @@
 vm      net_dontwait_.*                 Non-blocking socket timing; fails since the eighth upstream merge.
 all     guest_sce_net                   Needs network interfaces the way the console reports them.
 all     guest_math                      _FSinh and friends round differently on the host libm.
-all     public_headers                  Some exports are declared again in tests instead of through their header, and libSceShare.native's umbrella header lacks 17 of its exports.
 
 # Timing tests: they measure wall-clock sleeps, which a shared runner cannot keep.
 vm      precise_wait                    Spin/sleep deadline test; upstream's own release job leaves it out too.

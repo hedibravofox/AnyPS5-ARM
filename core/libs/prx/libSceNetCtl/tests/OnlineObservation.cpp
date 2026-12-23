@@ -1,3 +1,5 @@
+#include "prx/libSceNpManager/include/Api.hpp"
+#include "prx/libSceNpWebApi2/include/Api.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
 #include "prx/libSceNpMatching2/include/Api.hpp"
@@ -9,13 +11,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-extern "C" {
-int APS5_VABI sceNpGetState(int userId, std::uint32_t* state);
-int APS5_VABI sceNpSetNpTitleId(const NpTitleId* titleId, const NpTitleSecret* titleSecret);
-int APS5_VABI sceNpWebApi2SendRequest(std::int64_t requestId, const void* data, std::size_t size, NpWebApi2ResponseInformationOption* option);
-int APS5_VABI sceNpMatching2JoinRoom();
-}
 
 namespace {
 

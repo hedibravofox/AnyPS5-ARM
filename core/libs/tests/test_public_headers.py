@@ -236,6 +236,9 @@ def exported_definitions(text):
     return result
 
 
+GUEST_PROGRAMS = "core/relinker/relinker/tests/macos"
+
+
 def _scan_core_sources(core_dir):
     all_sources = []
     cpp_sources = []
@@ -245,7 +248,8 @@ def _scan_core_sources(core_dir):
         with os.scandir(current) as entries:
             for entry in entries:
                 if entry.is_dir(follow_symlinks=False):
-                    stack.append(entry.path)
+                    if Path(entry.path) != ROOT / GUEST_PROGRAMS:
+                        stack.append(entry.path)
                 else:
                     name = entry.name
                     if name.endswith(".cpp"):

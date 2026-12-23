@@ -28,8 +28,6 @@
 #include "ModuleTable.hpp"
 #include "prx/libc/include/General.hpp"
 
-extern "C" void* APS5_VABI dlopen_nid_postfix(const char* path, int flags);
-extern "C" int APS5_VABI sceKernelGetModuleInfoForUnwind(std::uint64_t addr, int flags, ModuleInfoForUnwind* info);
 
 namespace {
 

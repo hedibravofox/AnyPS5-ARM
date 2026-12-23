@@ -12,6 +12,8 @@ PFN_vkGetDeviceProcAddr TrackSubmissionsForDeferredDestruction();
 void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 void DestroyDeferredObjects(VkDevice device) noexcept;
 bool IsDeferredMemoryFree(PFN_vkFreeMemory freeMemory);
+bool DeferBufferDestruction(VkDevice device, VkBuffer buffer);
+bool DeferMemoryFree(VkDevice device, VkDeviceMemory memory);
 std::size_t DeferredObjects(VkDevice device);
 
 }

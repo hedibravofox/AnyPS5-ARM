@@ -56,17 +56,20 @@ VkResult MemoryAccounting::Allocate(const Context& context, const VkMemoryAlloca
     return result;
 }
 
-void MemoryAccounting::Free(PFN_vkFreeMemory freeMemory, VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
-    if (Enabled() && memory != VK_NULL_HANDLE && !IsDeferredMemoryFree(freeMemory)) {
-        auto& state = accounting();
-        try {
-            std::lock_guard lock(state.mutex);
-            const auto found = state.devices.find(device);
-            if (found != state.devices.end()) found->second.allocations.erase(memory);
-        } catch (...) {
-            state.complete = false;
-        }
+void MemoryAccounting::Forget(VkDevice device, VkDeviceMemory memory) noexcept {
+    if (!Enabled() || memory == VK_NULL_HANDLE) return;
+    auto& state = accounting();
+    try {
+        std::lock_guard lock(state.mutex);
+        const auto found = state.devices.find(device);
+        if (found != state.devices.end()) found->second.allocations.erase(memory);
+    } catch (...) {
+        state.complete = false;
     }
+}
+
+void MemoryAccounting::Free(PFN_vkFreeMemory freeMemory, VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
+    if (!IsDeferredMemoryFree(freeMemory)) Forget(device, memory);
     freeMemory(device, memory, allocator);
 }
 

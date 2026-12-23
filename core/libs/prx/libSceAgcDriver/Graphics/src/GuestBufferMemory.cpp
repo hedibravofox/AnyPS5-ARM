@@ -1,4 +1,6 @@
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferCommands.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/BufferHandles.hpp"
 #include "prx/libSceAgcDriver/Execution/include/ProfileOutput.hpp"
 #include "prx/libSceAgcDriver/Execution/include/PerformanceTrace.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
@@ -495,9 +497,9 @@ void countImportFreed(const HostImport& entry) noexcept {
 }
 
 void destroyImport(const Context& context, const HostImport& entry) {
-    context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, entry.buffer, nullptr);
+    DestroyBuffer(context, entry.buffer);
     countImportFreed(entry);
-    MemoryAccounting::Free(context, entry.memory);
+    ReleaseMemory(context, entry.memory);
 }
 
 void discardFailedImport(const Context& context, HostImport& entry) {
@@ -521,9 +523,9 @@ struct RetiredImport {
     RetiredImport& operator=(const RetiredImport&) = delete;
     ~RetiredImport() {
         const auto& entry = node.mapped();
-        destroyBuffer(device, entry.buffer, nullptr);
+        ReleaseBuffer(device, destroyBuffer, entry.buffer);
         countImportFreed(entry);
-        MemoryAccounting::Free(freeMemory, device, entry.memory);
+        ReleaseMemory(device, freeMemory, entry.memory);
         if (!pinned) return;
         retiredPinnedBytes.fetch_sub(entry.pinnedBytes, std::memory_order_acq_rel);
         if (entry.label) retiredLabelBytes.fetch_sub(entry.pinnedBytes, std::memory_order_acq_rel);
@@ -671,9 +673,12 @@ std::optional<std::uint32_t> coherentImportType(const Context& context, std::uin
     return plain;
 }
 
+constexpr VkBufferUsageFlags HostImportUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+constexpr const char* NativeImportStep = "the Metal host import";
+
 const char* bindImport(const Context& context, HostImport& entry, VkExternalMemoryHandleTypeFlagBits handleType, const void* import, std::uint32_t importTypes, bool& allocated, VkResult& failure, bool hostCoherent = false) {
     const auto failed = [&](const char* step, VkResult result) -> const char* {
-        if (entry.buffer) context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, entry.buffer, nullptr);
+        if (entry.buffer) DestroyBuffer(context, entry.buffer);
         if (allocated && entry.memory) {
             countImportFreed(entry);
             MemoryAccounting::Free(context, entry.memory);
@@ -726,6 +731,39 @@ const char* createHostPointerImport(const Context& context, HostImport& entry, V
         return "VK_EXT_external_memory_host";
     }
     void* const host = entry.alias != nullptr ? entry.alias : reinterpret_cast<void*>(entry.base);
+#ifdef __APPLE__
+    std::uint32_t type = 0;
+    if (context.memory.memoryTypeCount != 0) {
+        const auto coherent = coherentImportType(context, (1u << context.memory.memoryTypeCount) - 1u);
+        if (!coherent.has_value()) {
+            failure = VK_ERROR_FORMAT_NOT_SUPPORTED;
+            return "memory type selection without host coherency";
+        }
+        type = *coherent;
+    }
+    Metal::MadeBuffer made;
+    if (const auto result = Metal::ImportHostBuffer(context.device, host, entry.bytes, HostImportUsage, type, made); result != VK_SUCCESS) {
+        failure = result;
+        return NativeImportStep;
+    }
+    entry.buffer = made.buffer;
+    entry.memory = made.memory;
+    entry.memoryType = type;
+    entry.address = made.address;
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.allocationSize = entry.bytes;
+    allocation.memoryTypeIndex = type;
+    MemoryAccounting::Record(context.device, entry.memory, allocation, context.memory, "guest memory import");
+    AgcDriver::PerformanceTrace::Allocated(AgcDriver::AllocationPool::HostImport, allocation.allocationSize);
+    if (entry.address == 0) {
+        destroyImport(context, entry);
+        entry.buffer = VK_NULL_HANDLE;
+        entry.memory = VK_NULL_HANDLE;
+        failure = VK_ERROR_UNKNOWN;
+        return "the import's device address";
+    }
+    return nullptr;
+#else
     VkMemoryHostPointerPropertiesEXT pointer{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     if (const auto result = context.Function<PFN_vkGetMemoryHostPointerPropertiesEXT>("vkGetMemoryHostPointerPropertiesEXT")(context.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &pointer); result != VK_SUCCESS) {
         failure = result;
@@ -734,6 +772,7 @@ const char* createHostPointerImport(const Context& context, HostImport& entry, V
     const VkImportMemoryHostPointerInfoEXT import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host};
     bool allocated = false;
     return bindImport(context, entry, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, &import, pointer.memoryTypeBits, allocated, failure, true);
+#endif
 }
 
 int udmabufDevice() {
@@ -917,7 +956,7 @@ const char* createChunkedDmaBufImport(const Context& context, HostImport& entry,
         failure = result;
         return "vkCreateBuffer";
     }
-    const auto destroy = [&] { context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr); };
+    const auto destroy = [&] { DestroyBuffer(context, buffer); };
     VkMemoryRequirements requirements{};
     context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(context.device, buffer, &requirements);
     if (requirements.alignment == 0 || within % requirements.alignment != 0 || within + requirements.size > ImportChunkBytes) {
@@ -973,7 +1012,7 @@ VkMemoryRequirements dmaBufBufferRequirements(const Context& context, const Host
     if (kept != nullptr) {
         *kept = buffer;
     } else {
-        context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr);
+        DestroyBuffer(context, buffer);
     }
     return requirements;
 }
@@ -1007,11 +1046,11 @@ bool createSparseDmaBufImport(const Context& context, HostImport& entry, int fil
         resource += bytes;
     }
     const auto fail = [&](const char* step, VkResult result) {
-        context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr);
+        DestroyBuffer(context, buffer);
         throwSparseImport(entry, step, result);
     };
     if (!chosen) {
-        context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, buffer, nullptr);
+        DestroyBuffer(context, buffer);
         return false;
     }
     auto chunks = std::make_shared<std::vector<std::shared_ptr<ImportChunk>>>();
@@ -1146,6 +1185,17 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
     std::unique_lock queueLock(*context.settleQueueMutex);
     auto& settle = settleFor(context, state);
     if (settle.settleTarget == VK_NULL_HANDLE) {
+#ifdef __APPLE__
+        const auto requirements = MetalBufferRequirements(context, 256);
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
+        if ((result = AllocateBuffer(context, allocation, 256, VK_BUFFER_USAGE_TRANSFER_DST_BIT, "host import settle", &settle.settleTarget, &settle.settleMemory)) != VK_SUCCESS) {
+            settle.settleTarget = VK_NULL_HANDLE;
+            settle.settleMemory = VK_NULL_HANDLE;
+            return "the settle target";
+        }
+#else
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = 256;
         info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -1159,12 +1209,13 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
         allocation.allocationSize = requirements.size;
         allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
         if ((result = MemoryAccounting::Allocate(context, allocation, "host import settle", &settle.settleMemory)) != VK_SUCCESS || (result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, settle.settleTarget, settle.settleMemory, 0)) != VK_SUCCESS) {
-            context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, settle.settleTarget, nullptr);
-            if (settle.settleMemory != VK_NULL_HANDLE) MemoryAccounting::Free(context, settle.settleMemory);
+            DestroyBuffer(context, settle.settleTarget);
+            if (settle.settleMemory != VK_NULL_HANDLE) ReleaseMemory(context, settle.settleMemory);
             settle.settleTarget = VK_NULL_HANDLE;
             settle.settleMemory = VK_NULL_HANDLE;
             return "the settle target";
         }
+#endif
         VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         allocate.commandPool = context.settlePool;
         allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -1189,7 +1240,7 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if ((result = context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(settle.settleCommands, &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer (settle)";
         const VkBufferCopy region{0, 0, 4};
-        context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer")(settle.settleCommands, source, settle.settleTarget, 1, &region);
+        CopyBuffer(context, settle.settleCommands, source, settle.settleTarget, 1, &region);
         if ((result = context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(settle.settleCommands)) != VK_SUCCESS) return "vkEndCommandBuffer (settle)";
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
@@ -1200,7 +1251,7 @@ const char* settleImport(const Context& context, HostImports& state, const HostI
     };
     const char* step = run();
     if (step != nullptr) context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.settleQueue);
-    if (alias != VK_NULL_HANDLE) context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, alias, nullptr);
+    if (alias != VK_NULL_HANDLE) DestroyBuffer(context, alias);
     if (step == nullptr) settledImports.fetch_add(1, std::memory_order_relaxed);
     return step;
 }
@@ -1882,9 +1933,9 @@ struct ImportConstruction {
     ImportConstruction& operator=(const ImportConstruction&) = delete;
     ~ImportConstruction() {
         if (!armed) return;
-        if (entry.buffer != VK_NULL_HANDLE) destroyBuffer(device, entry.buffer, nullptr);
+        if (entry.buffer != VK_NULL_HANDLE) ReleaseBuffer(device, destroyBuffer, entry.buffer);
         countImportFreed(entry);
-        if (entry.memory != VK_NULL_HANDLE) MemoryAccounting::Free(freeMemory, device, entry.memory);
+        if (entry.memory != VK_NULL_HANDLE) ReleaseMemory(device, freeMemory, entry.memory);
     }
     VkDevice device;
     PFN_vkDestroyBuffer destroyBuffer;
@@ -2271,7 +2322,7 @@ const HostImport* importRunAt(const Context& context, HostImports& state, Import
     if (step != nullptr) {
         std::fprintf(stderr, "[gpu] host import of 0x%llx+0x%llx failed at %s (%d); falling back to copies, requested by %s\n", static_cast<unsigned long long>(base), static_cast<unsigned long long>(bytes), step, static_cast<int>(result), ImportRequesterName(requester));
         const bool exhausted = result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
-        if (std::string_view(step) == "vkAllocateMemory") {
+        if (std::string_view(step) == "vkAllocateMemory" || std::string_view(step) == NativeImportStep) {
             state.allocationFailed = true;
             if (!exhausted) state.allocationFailures = 0;
             if (exhausted && (++state.allocationFailures >= 3 || live + bytes + budget / 8 >= budget)) {
@@ -4347,8 +4398,8 @@ void ClearHostImports(VkDevice device) {
     if (const auto found = state.settles.find(device); found != state.settles.end()) {
         const auto& settle = found->second;
         if (settle.settleFence != VK_NULL_HANDLE) settle.destroyFence(device, settle.settleFence, nullptr);
-        if (settle.settleTarget != VK_NULL_HANDLE) settle.settleDestroyBuffer(device, settle.settleTarget, nullptr);
-        if (settle.settleMemory != VK_NULL_HANDLE) MemoryAccounting::Free(settle.settleFreeMemory, device, settle.settleMemory);
+        if (settle.settleTarget != VK_NULL_HANDLE) ReleaseBuffer(device, settle.settleDestroyBuffer, settle.settleTarget);
+        if (settle.settleMemory != VK_NULL_HANDLE) ReleaseMemory(device, settle.settleFreeMemory, settle.settleMemory);
         state.settles.erase(found);
     }
     if (state.device != device) return;
@@ -4359,9 +4410,9 @@ void ClearHostImports(VkDevice device) {
         for (const auto& [address, entry] : state.imports) noteRetiredUnwatched(unwatched, entry, lease);
     }
     for (const auto& [address, entry] : state.imports) {
-        state.destroyBuffer(state.device, entry.buffer, nullptr);
+        ReleaseBuffer(state.device, state.destroyBuffer, entry.buffer);
         countImportFreed(entry);
-        MemoryAccounting::Free(state.freeMemory, state.device, entry.memory);
+        ReleaseMemory(state.device, state.freeMemory, entry.memory);
     }
     state.imports.clear();
     rewatchRetired(state, std::move(unwatched));
@@ -4407,6 +4458,13 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
             if (!collect(probe.writtenDuringSettle)) return "the collect after the settle";
             if (!collect(probe.writtenAfterSettle)) return "the collect after a settled import";
         }
+#ifdef __APPLE__
+        const auto requirements = MetalBufferRequirements(context, bytes);
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
+        if ((probe.result = AllocateBuffer(context, allocation, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, "host import probe", &destination, &destinationMemory)) != VK_SUCCESS) return "the destination buffer";
+#else
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = bytes;
         info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -4420,6 +4478,7 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
         allocation.memoryTypeIndex = static_cast<std::uint32_t>(std::countr_zero(requirements.memoryTypeBits));
         if ((probe.result = MemoryAccounting::Allocate(context, allocation, "host import probe", &destinationMemory)) != VK_SUCCESS) return "vkAllocateMemory";
         if ((probe.result = context.Function<PFN_vkBindBufferMemory>("vkBindBufferMemory")(context.device, destination, destinationMemory, 0)) != VK_SUCCESS) return "vkBindBufferMemory";
+#endif
         VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         allocate.commandPool = context.pool;
         allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -4428,14 +4487,14 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         if ((probe.result = context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands[0], &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer";
         const VkBufferCopy region{0, 0, bytes};
-        context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer")(commands[0], import.buffer, destination, 1, &region);
+        CopyBuffer(context, commands[0], import.buffer, destination, 1, &region);
         if ((probe.result = context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands[0])) != VK_SUCCESS) return "vkEndCommandBuffer";
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if ((probe.result = context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands[1], &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer";
-        context.Function<PFN_vkCmdFillBuffer>("vkCmdFillBuffer")(commands[1], import.buffer, 0, bytes, 0x02020202u);
+        FillBuffer(context, commands[1], import.buffer, 0, bytes, 0x02020202u);
         if ((probe.result = context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands[1])) != VK_SUCCESS) return "vkEndCommandBuffer";
         if ((probe.result = context.Function<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(commands[2], &begin)) != VK_SUCCESS) return "vkBeginCommandBuffer";
-        context.Function<PFN_vkCmdFillBuffer>("vkCmdFillBuffer")(commands[2], import.buffer, 0, bytes, 0x05050505u);
+        FillBuffer(context, commands[2], import.buffer, 0, bytes, 0x05050505u);
         if ((probe.result = context.Function<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(commands[2])) != VK_SUCCESS) return "vkEndCommandBuffer";
         const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if ((probe.result = context.Function<PFN_vkCreateFence>("vkCreateFence")(context.device, &fenceInfo, nullptr, &fence)) != VK_SUCCESS) return "vkCreateFence";
@@ -4469,8 +4528,8 @@ void runImportProbe(const Context& context, std::uint64_t base, std::uint64_t by
     if (submitted) context.Function<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")(context.queue);
     if (fence != VK_NULL_HANDLE) context.Function<PFN_vkDestroyFence>("vkDestroyFence")(context.device, fence, nullptr);
     if (commands[0] != VK_NULL_HANDLE) context.Function<PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers")(context.device, context.pool, 3, commands);
-    if (destination != VK_NULL_HANDLE) context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer")(context.device, destination, nullptr);
-    if (destinationMemory != VK_NULL_HANDLE) MemoryAccounting::Free(context, destinationMemory);
+    if (destination != VK_NULL_HANDLE) DestroyBuffer(context, destination);
+    if (destinationMemory != VK_NULL_HANDLE) ReleaseMemory(context, destinationMemory);
     if (import.buffer != VK_NULL_HANDLE) destroyImport(context, import);
 }
 

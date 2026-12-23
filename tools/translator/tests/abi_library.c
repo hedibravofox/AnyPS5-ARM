@@ -1,5 +1,6 @@
 #include <dlfcn.h>
 #include <stdarg.h>
+#include <string.h>
 
 #include "abi_shapes.h"
 
@@ -48,6 +49,39 @@ long double TaggedValue(struct Tagged tagged, long double scale) {
 
 long double _Complex LongTwice(long double _Complex z) {
     return z * 2;
+}
+
+static unsigned long long Mantissa(const void* value) {
+    unsigned long long mantissa;
+    memcpy(&mantissa, value, 8);
+    return mantissa;
+}
+
+static unsigned short Exponent(const void* value) {
+    unsigned short exponent;
+    memcpy(&exponent, (const unsigned char*)value + 8, 2);
+    return exponent;
+}
+
+long ExtendedBits(Extended x, long n) {
+    return (long)(Mantissa(&x) >> 32) + ((long)Exponent(&x) << 32) + n;
+}
+
+Extended ExtendedHalf(Extended x) {
+    const unsigned short exponent = Exponent(&x) - 1;
+    memcpy((unsigned char*)&x + 8, &exponent, 2);
+    return x;
+}
+
+ExtendedComplex ExtendedSwap(ExtendedComplex z) {
+    ExtendedComplex swapped;
+    memcpy(&swapped, (const unsigned char*)&z + 16, 16);
+    memcpy((unsigned char*)&swapped + 16, &z, 16);
+    return swapped;
+}
+
+long ExtendedComplexBits(int k, ExtendedComplex z) {
+    return (long)(Mantissa(&z) & 0xffff) + 0x10000 * (long)(Mantissa((const unsigned char*)&z + 16) & 0xffff) + k;
 }
 
 struct GuestVaList {

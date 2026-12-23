@@ -74,9 +74,9 @@ In development:
 
 Run with the game's code translated to native arm64 and graphics on the Metal driver; shaders still go through SPIR-V. This is a local test with branches that are not all on main yet, so a build of main does not reproduce them today.
 
-| Game | Title ID | State | As of |
-|---|---|---|---|
-| Hollow Knight: Voidheart Edition | PPSA34971 | Reaches gameplay and plays smoothly at about 120 FPS on an M5 Pro, as observed by this fork's owner while playing | 2026-12-22 |
+| Game | Title ID | Mac |
+|---|---|---|
+| Hollow Knight: Voidheart Edition | PPSA34971 | MacBook Pro (M5 Pro) |
 
 The full list, and how to add a result: [docs/user/COMPATIBILITY.md](docs/user/COMPATIBILITY.md).
 

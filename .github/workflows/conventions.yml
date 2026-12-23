@@ -37,3 +37,19 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 -I tools/check_conventions.py --base HEAD --head "$HEAD_SHA"
+
+  source-tests:
+    name: Source tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run the tests that need only the source tree and Python
+        run: |
+          quick=--quick
+          if git diff --no-renames --name-only HEAD^1 HEAD | grep -E '^(tools|\.github|core/libs/nid)/' > tools-changed.txt; then quick=; fi
+          rm tools-changed.txt
+          python3 tools/run_source_tests.py $quick

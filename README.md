@@ -28,6 +28,8 @@ The figures, counted from the source: **[progress page](https://hedibravofox.git
 | Game | Title ID | Mac |
 |---|---|---|
 | Hollow Knight: Voidheart Edition | PPSA34971 | MacBook Pro (M5 Pro) |
+| Minecraft | PPSA17221 | MacBook Pro (M5 Pro) |
+| Grand Theft Auto V | PPSA04263 | MacBook Pro (M5 Pro) |
 
 Details, and how to add a result: [compatibility list](docs/user/COMPATIBILITY.md).
 

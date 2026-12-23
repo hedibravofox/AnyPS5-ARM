@@ -1,10 +1,14 @@
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalTessellationSetup.hpp"
 #include "BufferSizes_tesc_spv.h"
 #include "BufferSizes_tese_spv.h"
 
 #import <Metal/Metal.h>
 
+#include <array>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <exception>
 #include <iterator>
@@ -46,6 +50,64 @@ void Compile(id<MTLDevice> device, const char* name, std::span<const std::uint32
     Expect(library != nil, std::string(name) + " did not compile: " + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
 }
 
+
+struct SetupDraw {
+    std::uint32_t count;
+    std::uint32_t instances;
+    std::uint32_t inputPoints;
+    std::uint32_t outputPoints;
+    std::uint32_t controlGroup;
+    std::uint32_t patches;
+};
+
+void SetupKeepsIndirectDrawsInBounds(id<MTLDevice> device) {
+    using namespace AgcDriver::Metal;
+    NSError* error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:TessellationSetupSource] options:nil error:&error];
+    Expect(library != nil, std::string("the setup kernel did not compile: ") + (error != nil ? error.localizedDescription.UTF8String : "unknown error"));
+    id<MTLComputePipelineState> setup = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"setup"] error:&error];
+    Expect(setup != nil, "the setup kernel has no pipeline");
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    constexpr std::array<SetupDraw, 10> draws{{
+        {6u, 2u, 3u, 3u, 96u, 4u},
+        {7u, 1u, 3u, 3u, 96u, 3u},
+        {IndirectTessellationVertices, 1u, 3u, 3u, 96u, 43691u},
+        {IndirectTessellationVertices - 1u, 1u, 3u, 3u, 96u, 43691u},
+        {3u, 43690u, 3u, 3u, 96u, 43690u},
+        {3u, 43691u, 3u, 3u, 96u, 0u},
+        {1u, IndirectTessellationVertices, 3u, 3u, 96u, 0u},
+        {2u, 65536u, 3u, 3u, 96u, 0u},
+        {4u, 32768u, 4u, 4u, 32u, 32768u},
+        {1u, IndirectTessellationVertices + 1u, 1u, 1u, 32u, 0u},
+    }};
+    for (const auto& draw : draws) {
+        const auto name = std::to_string(draw.count) + " vertices, " + std::to_string(draw.instances) + " instances, " + std::to_string(draw.inputPoints) + " to " + std::to_string(draw.outputPoints) + " points, groups of " + std::to_string(draw.controlGroup);
+        const std::array<std::uint32_t, 4> arguments{draw.count, draw.instances, 0u, 0u};
+        const auto limits = IndirectTessellationLimits(draw.inputPoints, draw.outputPoints, 32u, draw.controlGroup);
+        id<MTLBuffer> input = [device newBufferWithBytes:arguments.data() length:sizeof(arguments) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> output = [device newBufferWithLength:20 * sizeof(std::uint32_t) options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder setComputePipelineState:setup];
+        [encoder setBuffer:input offset:0 atIndex:0];
+        [encoder setBytes:limits.data() length:sizeof(limits) atIndex:1];
+        [encoder setBuffer:output offset:0 atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [encoder endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+        std::array<std::uint32_t, 20> out{};
+        std::memcpy(out.data(), output.contents, sizeof(out));
+        const std::uint64_t patches = out[13];
+        Expect(patches == draw.patches && out[16] == draw.patches, name + ": " + std::to_string(patches) + " patches instead of " + std::to_string(draw.patches));
+        Expect(std::uint64_t{out[3]} * out[4] <= IndirectTessellationVertices, name + ": the local stage writes " + std::to_string(std::uint64_t{out[3]} * out[4]) + " vertex records");
+        Expect(patches <= IndirectTessellationPatches(draw.inputPoints), name + ": the factors of " + std::to_string(patches) + " patches do not fit");
+        const std::uint64_t threads = std::uint64_t{out[9]} * draw.controlGroup;
+        const std::uint64_t written = threads == 0 ? 0 : (threads - 1) / draw.outputPoints + 1;
+        Expect(written <= IndirectTessellationRecordPatches(draw.inputPoints, draw.outputPoints, draw.controlGroup), name + ": the control groups write records of " + std::to_string(written) + " patches");
+    }
+}
+
 }
 
 int main() {
@@ -62,6 +124,7 @@ int main() {
             modes.outputVertices = 3;
             Compile(device, "the control shader", control, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, AgcDriver::Metal::TessellationRole::Control, modes);
             Compile(device, "the evaluation shader", evaluation, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, AgcDriver::Metal::TessellationRole::Evaluation, modes);
+            SetupKeepsIndirectDrawsInBounds(device);
             std::puts("metal tessellation buffer sizes: passed");
             return EXIT_SUCCESS;
         } catch (const std::exception& error) {

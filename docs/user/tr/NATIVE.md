@@ -2,79 +2,60 @@
 
 # Native mod: PS5 oyunları Apple silicon'da Rosetta olmadan
 
-Çevirici `main` üzerinde [`tools/translator`](../../../tools/translator) içinde. Varsayılan mod Rosetta modu olarak kalıyor.
+PS5 oyunları x86-64 kodu; Apple silicon arm64 çalıştırıyor. Bu fork oyunun kodunu, uygulama hazırlanırken kendi [çeviricisiyle](../../../tools/translator) **bir kere** arm64'e çevirir ve arm64 için derlenmiş sistem kütüphaneleriyle birleştirir. Hiçbir şey Rosetta altında çalışmaz. Grafikler bu depodaki [Metal sürücüsünden](../../../core/libs/prx/libSceAgcDriver/Execution/src) geçer.
 
-## "Native" burada ne demek
+Uygulamanın programı bir `Mach-O 64-bit executable arm64` dosyasıdır ve Etkinlik Monitörü "Tür" sütununda **Apple** gösterir.
 
-PS5 oyunları x86-64 kodu; Apple silicon arm64 çalıştırıyor. Arada birinin çevirmesi gerekiyor.
-
-| | Rosetta modu (varsayılan) | Native mod |
-|---|---|---|
-| Oyun kodu | x86-64 kalıyor; macOS her açılışta Rosetta ile çeviriyor | uygulama hazırlanırken AnyPS5'in kendi çeviricisiyle **bir kere** arm64'e çevriliyor |
-| Sistem kütüphaneleri (grafik, ses, kol...) | x86-64, onlar da Rosetta altında | arm64 olarak derleniyor |
-| Uygulamanın ikilisi | `Mach-O 64-bit executable x86_64` | `Mach-O 64-bit executable arm64` |
-| Etkinlik Monitörü, "Tür" sütunu | Intel | Apple |
-| Rosetta kurulu olmalı mı | evet | hayır |
-
-Grafik iki modda da MoltenVK üzerinden Metal'e gidiyor. Rosetta native modda yalnızca test setinde, çeviricinin sonuçlarını karşılaştırmak için referans olarak geçiyor; oyun oynarken hiç kullanılmıyor.
-
-Amaç Rosetta'nın maliyetinden ve kısıtlarından kurtulmak. DOOM gibi hafif bir oyunda ölçülecek bir fark yok (iki modda da 35 FPS hedefinde); kazancın Stray gibi ağır oyunlarda görünmesi bekleniyor.
-
-## Durum
-
-| Oyun | Native durumu |
-|---|---|
-| **DOOM (homebrew)** `PPSA99666` | 🟢 Launcher (60 FPS), tanıtım demosu ve E1M1 35 FPS |
-| Diğerleri | 🔴 Henüz denenmedi. Ticari oyunlar için önce aşağıdaki açık maddeler gerekiyor. |
+Hangi oyunların denendiği ve ne kadar ilerledikleri: [uyumluluk listesi](../COMPATIBILITY.md#türkçe). Homebrew DOOM (`PPSA99666`) da eski bir derlemede native çalıştı: launcher 60 FPS, attract demo ve E1M1 oyunun kendi 35 FPS'inde.
 
 ## Gereksinimler
 
-- Apple silicon Mac (M1 veya sonrası), macOS 13 veya üstü
-- Xcode komut satırı araçları, CMake, Ninja
-- Homebrew `llvm` (çevirici buna bağlanıyor): `brew install llvm cmake ninja`. Capstone `3rdparty/capstone` submodule'ünden geliyor.
-- macOS için [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#mac) (pakete `libvulkan` ve MoltenVK buradan giriyor)
+- Apple silicon Mac (M1 veya üstü), macOS 15 veya üstü
+- Xcode komut satırı araçları: `xcode-select --install`
+- `brew install cmake ninja llvm` (çevirici LLVM kullanır). Capstone, `3rdparty/capstone` submodule'ünden gelir.
 - Oyun: şifresi çözülmüş bir dump (fake-signed SELF'ler olur)
 
 ## Derleme
 
-Depo kökünden, submodule'ler çekilmiş halde:
+Deponun kökünden, submodule'ler indirilmiş olarak:
 
 ```sh
-# 1. Sistem kütüphaneleri, arm64 için
-cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release
 ninja -C build-arm64 all libs
-
-# 2. Çevirici (Homebrew LLVM gerekir)
 cmake -S tools/translator -B build-translator -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm
 ninja -C build-translator
 ```
 
-## Bir oyun için uygulama hazırlama
+## Bir oyundan uygulama yapma
+
+`MyGame` dump klasörüdür: içinde `eboot.bin` ve `sce_sys` bulunur ve yalnızca okunur. `work`, çevrilen parçalar için yeni bir klasördür.
 
 ```sh
-python3 tools/translator/package_native_app.py \
-    --eboot <oyun>/eboot.bin --game <oyun> \
-    --libs build-arm64/core/libs/libs \
-    --vulkan ~/VulkanSDK/<sürüm>/macOS \
-    --translator build-translator \
-    "DOOM (native).app"
+python3 tools/package_native_title.py prepare --dump MyGame --work work
+python3 tools/package_native_title.py translate --work work --translator build-translator
+python3 tools/package_native_title.py link --work work --libs build-arm64/core/libs/libs --translator build-translator
+python3 tools/package_native_title.py bundle --work work --libs build-arm64/core/libs/libs --dump MyGame "My Game.app"
+python3 tools/package_native_title.py check "My Game.app"
 ```
 
-`--game` oyun klasörü (`sce_sys` olan), `--eboot` onun çalıştırılabilir dosyası. Şifresi çözülmüş SELF yolda açılıyor; düz ELF de olur. Araç eboot'u çeviriyor, arm64 kütüphanelerle bağlıyor ve normal bir `.app` yazıyor.
+1. **`prepare`**, `eboot.bin`'i ve oyunun bütün modüllerini bulur, açar ve `work/title.json` içinde listeler.
+2. **`translate`** bunları çevirir; `--jobs` başka bir sayı vermedikçe aynı anda dört tane. Büyük bir oyun uzun sürer ve `work` içinde birkaç GB ister. Adım kaldığı yerden devam eder.
+3. **`link`** her şeyi tek bir arm64 programda birleştirir. `--libs` klasörünü içeren motor derlemesini okur, bu yüzden o derleme klasörünü silme; başka yere kopyalanmış kütüphaneler için derlemeyi `--build` ile göster. Hiçbir arm64 kütüphanesinin sağlamadığı import'lar `work/link/stubbed.txt` dosyasına yazılır; biri çağrılırsa oyun onun adıyla durur.
+4. **`bundle`** `.app`'i yazar. Oyunun verileri için dump'a bağlanır; `--copy-game` verileri uygulamanın içine kopyalar.
+5. **`check`** uygulamayı geri okur: her dosya arm64 ve imzalı mı, her import'un karşılığı var mı.
 
-Hiçbir arm64 kütüphanenin sağlamadığı import'lar sonda listeleniyor; her biri kendi adını yazan ve çağrılırsa oyunu durduran bir stub'a bağlanıyor.
+Kendi modülü olmayan bir program için `tools/translator/package_native_app.py` işi tek adımda yapar:
+
+```sh
+python3 tools/translator/package_native_app.py --eboot MyGame/eboot.bin --game MyGame \
+    --libs build-arm64/core/libs/libs --translator build-translator "My Game.app"
+```
 
 ## Çalıştırma
 
-Uygulamaya çift tıkla ya da terminalden başlat:
+Uygulamaya çift tıkla ya da terminalden `open "My Game.app"` ile başlat.
 
-```sh
-open "DOOM (native).app"
-```
-
-Çıktı `~/Library/Logs/AnyPS5/<oyun id>.log` dosyasına, shader önbelleği `~/Library/Caches/org.anyps5.<oyun id>` altına gidiyor.
-
-Rosetta olmadığını görmek için: `file "DOOM (native).app/Contents/MacOS/eboot"` `arm64` yazar, Etkinlik Monitörü süreci Apple olarak gösterir.
+Çıktı `~/Library/Logs/AnyPS5/<title id>.log` dosyasına, shader önbelleği `~/Library/Caches/org.anyps5.<title id>` klasörüne gider.
 
 ### İşe yarayan ayarlar
 
@@ -84,7 +65,7 @@ Rosetta olmadığını görmek için: `file "DOOM (native).app/Contents/MacOS/eb
 | `APS5_PAD_SCRIPT=6:cross,9:cross,...` | verilen saniyelerde kol tuşlarına basar, otomatik denemeler için |
 | `APS5_PRESENT_OCCLUDED=1` | pencere kapalıyken de çizmeye devam eder |
 
-Rosetta modunun değişkenlerinin çoğu burada da geçerli ([ENVIRONMENT.md](../../dev/ENVIRONMENT.md)).
+Bütün değişkenler: [ENVIRONMENT.md](../../dev/ENVIRONMENT.md).
 
 ## Testler
 
@@ -92,9 +73,7 @@ Rosetta modunun değişkenlerinin çoğu burada da geçerli ([ENVIRONMENT.md](..
 python3 tools/translator/tests/run_native_fixtures.py build-translator build-arm64/core/libs/libs
 ```
 
-- `import`: GOT üzerinden `puts` ve `exit` çağıran elle hazırlanmış bir PS5 ELF'i.
-- `lifter-smoke`: tamsayı aritmetiği, bayraklar, kaydırmalar, bölme, özyineleme, dolaylı çağrılar.
-- `vector-smoke`: rastgele girdiler, NaN'ler ve sınır dışı değerlerle SSE/AVX2, FMA ve BMI; aynı C dosyasının Rosetta altında x86-64 olarak çalışmasıyla karşılaştırılıyor. Referans optimizasyonsuz derleniyor, çünkü Rosetta'nın kendisi bazı optimize AVX dizilerini yanlış hesaplıyor.
+Küçük PS5 programlarını çevirir, çalıştırır ve çıktılarını karşılaştırır: import'lar, aritmetik, vektör ve x87 komutları, switch atlama tabloları, oyun ile kütüphaneler arasındaki çağrılar. Bazıları aynı C dosyasının x86-64 derlemesiyle karşılaştırılır; bunun için testleri çalıştıran Mac'te Rosetta gerekir. Oyun oynarken hiçbir zaman gerekmez.
 
 ## Kısaca nasıl çalışıyor
 
@@ -108,8 +87,6 @@ Tasarım ayrıntıları, zor kısımlar ve plan: [NATIVE_ARM64.md](../../dev/NAT
 
 ## Bilinen sınırlar
 
-- Oyunun kendi getirdiği prx modülleri (`sce_module`) henüz çevrilmiyor. DOOM'un `libc.prx`'i sadece stub olduğu için orada fark etmiyor; çoğu ticari oyunun buna ihtiyacı var.
-- Henüz taşınmadı: `setjmp`/`longjmp`, fiber'lar, çevrilmiş kod içinden geçen C++ exception'ları, `getcontext`/`setcontext`, 80-bit `long double`. Bunlara gelindiğinde oyun açık bir mesajla duruyor.
-- x86'nın bellek sıralaması arm64'ünkünden güçlü. Çevirici henüz bariyer eklemiyor, bu yüzden x86 sıralamasına güvenen çok thread'li kod sorun çıkarabilir.
+- main'deki çevirici ve kütüphaneler, şimdiye kadar denenen ticari oyunlar için henüz yeterli değil; gereken değişiklikler açık pull request'lerde.
+- Henüz desteklenmeyen bir komut ya da fonksiyon, oyunu onun adını veren bir mesajla durdurur.
 - Yeni üretilen NaN'ler arm64'te pozitif, x86'da negatif; NaN'in işaretine bakan kod farklı davranabilir.
-- Ses henüz kontrol edilmedi.

@@ -103,8 +103,9 @@ PACKAGED = {"module-start-packaged": MODULE_START}
 
 
 def package(build, libraries, directory, table):
-    """Translates and links the fixture with the steps that package a title; `table` stands for the
-    host call plans, which take minutes to write for the whole engine."""
+    """Translates and links the fixture with the steps that package a title, the larger modules in
+    parts; `table` stands for the host call plans, which take minutes to write for the whole
+    engine."""
     work, engine_run = directory / "package", package_native_title.run
     (work / "inputs").mkdir(parents=True)
     modules = [{"name": name, "elf": f"{name}.elf"} for name in ("eboot", *PACKAGED[directory.name])]
@@ -118,9 +119,11 @@ def package(build, libraries, directory, table):
         return engine_run(*command, **options)
 
     steps = io.StringIO()
-    with mock.patch.object(package_native_title, "run", run), contextlib.redirect_stdout(steps):
+    with mock.patch.object(package_native_title, "run", run), mock.patch.object(package_native_title, "MODULE_SHARD_CODE", 64), contextlib.redirect_stdout(steps):
         if package_native_title.translate(argparse.Namespace(work=work, translator=build, jobs=2, shards=2, min_free_gb=1)) != 0:
             return f"translation failed: {steps.getvalue()[-300:]}"
+        if not any((work / "objects").glob("*-shard1.o")):
+            return "no module was translated in parts"
         try:
             package_native_title.link(argparse.Namespace(work=work, libs=directory / "libs", translator=build, build=libraries.resolve().parents[2], incomplete=False))
         except (package_native_title.Failure, subprocess.CalledProcessError) as error:

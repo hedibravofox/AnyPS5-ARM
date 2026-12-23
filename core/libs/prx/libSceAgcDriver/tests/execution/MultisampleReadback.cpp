@@ -73,8 +73,8 @@ void CheckSupportSelection() {
     static_assert(!SurfaceFits(VkImageFormatProperties{}, 4u));
 }
 
-bool SurfaceSupported(const Context& context, VkFormat format, std::uint32_t samples, std::uint32_t width = 17u, std::uint32_t height = 5u, std::uint32_t layers = 2u, bool writable = false) {
-    const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | (format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) | (writable ? VK_IMAGE_USAGE_STORAGE_BIT : 0u);
+bool SurfaceSupported(const Context& context, VkFormat format, std::uint32_t samples, std::uint32_t width = 17u, std::uint32_t height = 5u, std::uint32_t layers = 2u) {
+    const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | (format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     VkImageFormatProperties supported{};
     const auto result = context.imageFormatProperties(context.physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0u, &supported);
     if (result != VK_ERROR_FORMAT_NOT_SUPPORTED) Check(result, "readback fixture format query");
@@ -94,7 +94,6 @@ struct Surface {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView arrayView = VK_NULL_HANDLE;
-    VkImageView storageView = VK_NULL_HANDLE;
     VkRenderPass pass = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -102,11 +101,11 @@ struct Surface {
     std::vector<VkImageView> views;
     std::vector<VkFramebuffer> framebuffers;
 
-    Surface(const Context& context, VkFormat format, std::uint32_t elementBytes, std::uint32_t samples, std::uint32_t width = 17u, std::uint32_t height = 5u, std::uint32_t layers = 2u, bool writable = false) : context(context), format(format), elementBytes(elementBytes), samples(samples), width(width), height(height), layers(layers) {
+    Surface(const Context& context, VkFormat format, std::uint32_t elementBytes, std::uint32_t samples, std::uint32_t width = 17u, std::uint32_t height = 5u, std::uint32_t layers = 2u) : context(context), format(format), elementBytes(elementBytes), samples(samples), width(width), height(height), layers(layers) {
         try {
             const bool depth = format == VK_FORMAT_D32_SFLOAT;
             const auto aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-            const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) | (writable ? VK_IMAGE_USAGE_STORAGE_BIT : 0u);
+            const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
             VkImageFormatProperties supported{};
             Check(context.imageFormatProperties(context.physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0u, &supported), "readback fixture format query");
             Require(SurfaceFits(supported, samples, width, height, layers), "readback fixture format does not support its sample count or extent");
@@ -134,15 +133,7 @@ struct Surface {
             view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
             view.format = format;
             view.subresourceRange = {aspect, 0u, 1u, 0u, layers};
-            VkImageViewUsageCreateInfo viewUsage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
-            viewUsage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
-            if (writable) view.pNext = &viewUsage;
             Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &view, nullptr, &arrayView), "readback fixture array view");
-            if (writable) {
-                viewUsage.usage = VK_IMAGE_USAGE_STORAGE_BIT;
-                Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &view, nullptr, &storageView), "readback fixture storage view");
-            }
-            view.pNext = nullptr;
             VkAttachmentDescription attachment{};
             attachment.format = format;
             attachment.samples = info.samples;
@@ -252,7 +243,6 @@ struct Surface {
         for (const auto framebuffer : framebuffers) if (framebuffer) context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
         if (pass) context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
         for (const auto view : views) if (view) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
-        if (storageView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, storageView, nullptr);
         if (arrayView) context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, arrayView, nullptr);
         if (image) context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
         if (memory) context.Function<PFN_vkFreeMemory>("vkFreeMemory")(context.device, memory, nullptr);
@@ -402,106 +392,6 @@ void CheckRefusals(TextureDetiler& reader, const Surface& surface) {
     std::puts("multisample readback invalid-input refusals passed");
 }
 
-std::vector<std::byte> Upload(TextureDetiler& transfer, TextureDetiler& reader, const Surface& surface, std::vector<std::byte>& expected, std::uint32_t first, std::uint32_t elements, std::uint32_t repetitions = 1u, std::span<const std::byte> supplied = {}) {
-    const auto bytes = static_cast<std::size_t>(elements) * surface.elementBytes;
-    const auto padded = (bytes + 3u) & ~std::size_t{3};
-    const auto alignment = std::max<std::size_t>({4u, surface.elementBytes, surface.context.limits.minStorageBufferOffsetAlignment});
-    const auto offset = (16u + alignment - 1u) / alignment * alignment;
-    Buffer source(surface.context, offset + padded + 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    std::fill(source.Bytes().begin(), source.Bytes().end(), std::byte{0x5a});
-    Require(supplied.empty() || supplied.size() == bytes, "multisample upload fixture source size mismatch");
-    for (std::size_t index = 0; index < bytes; ++index) source.Bytes()[offset + index] = supplied.empty() ? static_cast<std::byte>((index * 29u + first * 17u + elements * 7u) & 255u) : supplied[index];
-    const std::vector<std::byte> retained(source.Bytes().begin(), source.Bytes().end());
-    std::copy_n(retained.begin() + offset, bytes, expected.begin() + static_cast<std::size_t>(first) * surface.elementBytes);
-    const auto stride = 256u / alignment * alignment;
-    Require(stride != 0u, "upload fixture cannot hold an aligned chunk");
-    transfer.BeginBatch();
-    CommandBatch batch(surface.context);
-    RecordMemoryBarrier(surface.context, batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    for (std::uint32_t repeat = 0; repeat < repetitions; ++repeat) {
-        for (std::size_t done = 0; done < bytes; done += stride) {
-            const auto count = std::min(stride, bytes - done);
-            transfer.DispatchMultisampleImage(batch.Handle(), surface.elementBytes, source.Handle(), offset + done, (count + 3u) & ~std::size_t{3}, surface.storageView, surface.width, surface.height, surface.layers, surface.samples, first + static_cast<std::uint32_t>(done / surface.elementBytes), static_cast<std::uint32_t>(count / surface.elementBytes));
-        }
-        RecordMemoryBarrier(surface.context, batch.Handle(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    }
-    batch.SubmitAndWait();
-    source.Invalidate();
-    Require(std::equal(retained.begin(), retained.end(), source.Bytes().begin()), "multisample upload changed source bytes or sentinels");
-    return CheckReadback(reader, surface, 0u, surface.width * surface.height * surface.layers * surface.samples, 1u, 0u, expected);
-}
-
-void CheckUploadRefusals(TextureDetiler& transfer, const Surface& surface) {
-    Buffer source(surface.context, 256u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    CommandBatch batch(surface.context);
-    const auto call = [&](std::uint32_t bytes, std::uint32_t fragments, std::uint32_t first, std::uint32_t elements, std::uint64_t offset = 0u, std::uint64_t range = 4u) {
-        transfer.DispatchMultisampleImage(batch.Handle(), bytes, source.Handle(), offset, range, surface.storageView, 1u, 1u, 1u, fragments, first, elements);
-    };
-    for (const auto bytes : {0u, 3u, 32u}) Refused([&] { call(bytes, 4u, 0u, 1u); }, "element size is unsupported");
-    for (const auto fragments : {0u, 1u, 3u, 16u}) Refused([&] { call(4u, fragments, 0u, 1u); }, "fragment count is unsupported");
-    for (const auto range : {std::array{0u, 0u}, std::array{4u, 1u}, std::array{3u, 2u}, std::array{0xffffffffu, 2u}}) Refused([&] { call(4u, 4u, range[0], range[1]); }, "element range is invalid");
-    for (const auto range : {std::array<std::uint64_t, 2>{1u, 4u}, std::array<std::uint64_t, 2>{0u, 0u}, std::array<std::uint64_t, 2>{0u, 3u}, std::array<std::uint64_t, 2>{0u, 260u}, std::array<std::uint64_t, 2>{~std::uint64_t{0} - 3u, 8u}}) Refused([&] { call(4u, 4u, 0u, 1u, range[0], range[1]); }, "buffer range is invalid");
-    Refused([&] { transfer.DispatchMultisampleImage(VK_NULL_HANDLE, 4u, source.Handle(), 0u, 4u, surface.storageView, 1u, 1u, 1u, 4u, 0u, 1u); }, "requires commands, buffer and array view");
-    Refused([&] { transfer.DispatchMultisampleImage(batch.Handle(), 4u, VK_NULL_HANDLE, 0u, 4u, surface.storageView, 1u, 1u, 1u, 4u, 0u, 1u); }, "requires commands, buffer and array view");
-    Refused([&] { transfer.DispatchMultisampleImage(batch.Handle(), 4u, source.Handle(), 0u, 4u, VK_NULL_HANDLE, 1u, 1u, 1u, 4u, 0u, 1u); }, "requires commands, buffer and array view");
-    for (const auto extent : {std::array{0u, 1u, 1u}, std::array{1u, 0u, 1u}, std::array{1u, 1u, 0u}, std::array{16385u, 1u, 1u}, std::array{1u, 16385u, 1u}, std::array{1u, 1u, 8193u}}) Refused([&] { transfer.DispatchMultisampleImage(batch.Handle(), 4u, source.Handle(), 0u, 4u, surface.storageView, extent[0], extent[1], extent[2], 4u, 0u, 1u); }, "extent is unsupported");
-    Refused([&] { transfer.DispatchMultisampleImage(batch.Handle(), 4u, source.Handle(), 0u, 4u, surface.storageView, 16384u, 16384u, 8192u, 8u, 0u, 1u); }, "element range is invalid");
-    for (const bool multisample : {false, true}) {
-        auto unsupported = surface.context;
-        if (multisample) unsupported.storageImageMultisample = false;
-        else unsupported.storageImageWriteWithoutFormat = false;
-        TextureDetiler unavailable(unsupported);
-        Refused([&] { unavailable.DispatchMultisampleImage(batch.Handle(), 4u, source.Handle(), 0u, 4u, surface.storageView, 1u, 1u, 1u, 4u, 0u, 1u); }, "does not enable multisampled storage image writes without format");
-    }
-}
-
-void CheckUpload(const Context& context) {
-    Require(context.storageImageMultisample && context.storageImageWriteWithoutFormat, "upload fixture requires enabled multisampled formatless storage writes");
-    auto limited = context;
-    limited.limits.maxComputeWorkGroupCount[0] = 1u;
-    limited.limits.maxStorageBufferRange = 256u;
-    TextureDetiler transfer(limited);
-    TextureDetiler reader(context);
-    std::uint32_t exercised = 0u;
-    for (const auto bytes : {1u, 2u, 4u, 8u, 16u}) {
-        const auto format = TextureDetiler::ImageElementFormat(bytes);
-        for (const auto samples : {2u, 4u, 8u}) {
-            if (!SurfaceSupported(context, format, samples, 17u, 5u, 2u, true)) continue;
-            Surface surface(context, format, bytes, samples, 17u, 5u, 2u, true);
-            surface.Render();
-            const auto elements = surface.width * surface.height * surface.layers * samples;
-            auto expected = surface.Expected(0u, elements);
-            Upload(transfer, reader, surface, expected, 3u, 1u);
-            Upload(transfer, reader, surface, expected, 1u, elements - 3u);
-            Upload(transfer, reader, surface, expected, 0u, elements);
-            Upload(transfer, reader, surface, expected, elements - 1u, 1u, samples == 4u ? 65u : 1u);
-            if (bytes == 4u && samples == 4u) CheckUploadRefusals(transfer, surface);
-            std::printf("multisample upload: bytes=%u samples=%u layers=2 full/partial/packed/source-sentinels/chunks/reuse=passed\n", bytes, samples);
-            ++exercised;
-        }
-    }
-    Require(exercised != 0u, "no supported multisample upload subcase was exercised");
-    const MultisampleTextureLayout active(TextureTileMode::kR64KBX, 8u, 4u, 17u, 5u, 2u);
-    if (SurfaceSupported(context, VK_FORMAT_R32G32_UINT, 4u, active.Pitch(), active.PaddedHeight(), 2u, true)) {
-        for (const auto xorValue : {0u, 0x8100u}) {
-            const MultisampleTextureLayout layout(TextureTileMode::kR64KBX, 8u, 4u, active.Pitch(), active.PaddedHeight(), 2u, xorValue);
-            std::vector<std::byte> tiled(static_cast<std::size_t>(layout.Bytes()));
-            for (std::size_t byte = 0; byte < tiled.size(); ++byte) tiled[byte] = static_cast<std::byte>((byte * 37u + (byte >> 8u) * 13u + (byte >> 15u) * 71u + (byte >> 16u) * 101u) & 255u);
-            std::vector<std::byte> linear(static_cast<std::size_t>(layout.LinearBytes()));
-            layout.Detile(tiled, linear);
-            Surface surface(context, VK_FORMAT_R32G32_UINT, 8u, 4u, layout.Pitch(), layout.PaddedHeight(), 2u, true);
-            surface.Render();
-            const auto elements = surface.width * surface.height * surface.layers * surface.samples;
-            auto expected = surface.Expected(0u, elements);
-            const auto actual = Upload(transfer, reader, surface, expected, 0u, elements, 1u, linear);
-            std::vector<std::byte> retiled(tiled.size(), std::byte{0xa5});
-            layout.Tile(actual, retiled);
-            Require(retiled == tiled, "multisample padded initialization changed color bytes, fragments, layers, XOR or padding");
-            std::printf("multisample padded upload: active=17x5 backing=%ux%u layers=2 fragments=4 bytes=%zu xor=0x%x exact roundtrip passed\n", surface.width, surface.height, retiled.size(), xorValue);
-        }
-    }
-}
-
 }
 
 #ifdef __APPLE__
@@ -520,7 +410,7 @@ int main(int argc, char** argv) {
         else if (mode == "uint16") { format = VK_FORMAT_R16_UINT; bytes = 2u; }
         else if (mode == "uint64") { format = VK_FORMAT_R32G32_UINT; bytes = 8u; }
         else if (mode == "uint128") { format = VK_FORMAT_R32G32B32A32_UINT; bytes = 16u; }
-        else Require(mode == "uint32" || mode == "depth" || mode == "upload" || mode == "retile" || mode == "depth_retile", "unknown multisample readback test mode");
+        else Require(mode == "uint32" || mode == "depth" || mode == "retile" || mode == "depth_retile", "unknown multisample readback test mode");
         if (mode == "depth" || mode == "depth_retile") format = VK_FORMAT_D32_SFLOAT;
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
@@ -536,16 +426,6 @@ int main(int argc, char** argv) {
         if (!context.sampleRateShading) {
             std::puts("skipped, the device does not support per-sample shading");
             return VulkanTestSkipped;
-        }
-        if (mode == "upload") {
-            if (!context.storageImageMultisample || !context.storageImageWriteWithoutFormat) {
-                std::puts("skipped, the device does not enable multisampled formatless storage writes");
-                return VulkanTestSkipped;
-            }
-            CheckUpload(context);
-            Require(checkedPipelineCacheUses != 0u, "upload fixture did not check pipeline cache use");
-            std::printf("multisample upload guarded pipeline creation checks=%u passed\n", checkedPipelineCacheUses);
-            return 0;
         }
         auto limited = context;
         limited.limits.maxComputeWorkGroupCount[0] = 1u;

@@ -1,10 +1,8 @@
 #version 450
-#extension GL_EXT_shader_image_load_formatted : require
 
 layout(constant_id = 0) const uint ELEMENT_BYTES = 4u;
 layout(set = 0, binding = 0, std430) readonly buffer Input { uint data[]; } sourceBuffer;
 
-#ifdef COLOR_ATTACHMENT_UPLOAD
 layout(location = 0) out uvec4 destinationColor;
 layout(push_constant) uniform Push {
     uint width;
@@ -12,19 +10,6 @@ layout(push_constant) uniform Push {
     uint firstElement;
     uint elements;
 } params;
-#else
-layout(local_size_x = 64) in;
-layout(set = 0, binding = 1) uniform uimage2DMSArray destinationImage;
-layout(push_constant) uniform Push {
-    uint width;
-    uint height;
-    uint layers;
-    uint fragments;
-    uint firstElement;
-    uint elements;
-    uint rowThreads;
-} params;
-#endif
 
 uvec4 readElement(uint index) {
     uint address = index * ELEMENT_BYTES;
@@ -38,18 +23,9 @@ uvec4 readElement(uint index) {
 }
 
 void main() {
-#ifdef COLOR_ATTACHMENT_UPLOAD
     uvec2 pixel = uvec2(gl_FragCoord.xy);
     uint element = (pixel.y * params.width + pixel.x) * params.fragments + uint(gl_SampleID);
     uint index = element - params.firstElement;
     if (element < params.firstElement || index >= params.elements) discard;
     destinationColor = readElement(index);
-#else
-    uint index = gl_GlobalInvocationID.y * params.rowThreads + gl_GlobalInvocationID.x;
-    if (index >= params.elements) return;
-    uint element = params.firstElement + index;
-    uint pixel = element / params.fragments;
-    ivec3 coordinate = ivec3(pixel % params.width, (pixel / params.width) % params.height, pixel / (params.width * params.height));
-    imageStore(destinationImage, coordinate, int(element % params.fragments), readElement(index));
-#endif
 }

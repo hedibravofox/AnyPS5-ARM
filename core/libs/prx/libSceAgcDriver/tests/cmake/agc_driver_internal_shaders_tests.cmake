@@ -1,1 +1,7 @@
 target_include_directories(agc_driver_internal_shaders_tests PRIVATE ${agcTextureDetileGeneratedRoot})
+if(BUILD_TESTING)
+    foreach(part IN ITEMS plain xor gcn)
+        add_test(NAME agc_driver_internal_shaders_detile_${part} COMMAND agc_driver_internal_shaders_tests detile-${part})
+        set_tests_properties(agc_driver_internal_shaders_detile_${part} PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_NO_PIPELINE_JOURNAL=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    endforeach()
+endif()

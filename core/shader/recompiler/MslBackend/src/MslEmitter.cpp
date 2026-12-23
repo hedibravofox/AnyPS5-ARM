@@ -7276,6 +7276,13 @@ static inline float aps5_quantize(float texel, uint4 words) {
             text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) (aps5_set0.slot[APS5_SIZE_SLOT_0][APS5_SLOT_" + suffix + " + (element)])\n";
             text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(&aps5_set0.slot[APS5_SLOT_" + suffix + " + (element)])->t)\n";
             text += "#define APS5_TABLE_" + suffix + "(type, element) (reinterpret_cast<constant type*>(&aps5_set0.slot[APS5_SLOT_" + suffix + "])[(element)].t)\n";
+            text += "#elif defined(APS5_MSL_GUARD_SLOTS)\n";
+            text += "constant uchar* aps5_missing_slot_" + suffix + "(uint element);\ndevice uint* aps5_missing_slot_" + suffix + "_buffer(uint element);\nuint aps5_missing_slot_" + suffix + "_bytes(uint element);\n";
+            text += "#define APS5_TABLE_" + suffix + "(type, element) (reinterpret_cast<constant type*>(aps5_missing_slot_" + suffix + "(uint(element)))->t)\n";
+            text += "#define APS5_END_" + suffix + " 0u\n";
+            text += "#define APS5_IMAGE_" + suffix + "(element) (reinterpret_cast<constant aps5_image_" + suffix + "*>(aps5_missing_slot_" + suffix + "(uint(element)))->t)\n";
+            text += "#define APS5_BUFFER_" + suffix + "(element) (aps5_missing_slot_" + suffix + "_buffer(uint(element)))\n";
+            text += "#define APS5_BUFFER_BYTES_" + suffix + "(element) (aps5_missing_slot_" + suffix + "_bytes(uint(element)))\n";
             text += "#else\n";
             text += "#define APS5_TABLE_" + suffix + "(type, element) (reinterpret_cast<constant type*>(&aps5_set0.slot[0])->t)\n";
             text += "#define APS5_END_" + suffix + " 0u\n";

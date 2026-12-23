@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/EmptySlots.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/RenderCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ComputeCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
@@ -2144,6 +2145,14 @@ DrawInputs prepareDrawInputs(const Context& context, const State& state, const P
     inputs.retainedVertexInput = drawPlan.retainedVertexInput;
     const auto* args = draw.indirect ? &*draw.indirect : nullptr;
     const auto& vertexAttributes = shaders.front().program->vertexAttributes;
+    if (LogsEmptySlots()) {
+        const auto& program = *shaders.front().program;
+        for (const auto& attribute : vertexAttributes) {
+            const auto& words = attribute.resource.fields;
+            if ((words[0] != 0u || (words[1] & 0xffffu) != 0u) && words[2] != 0u) continue;
+            NoteEmptySlot({EmptySlotKind::Empty, "vertex", "attribute", program.spirv.ContentHash().low, program.msl.ContentHash().low, attribute.location, 0u}, words);
+        }
+    }
     const bool needsResolvedVertexIndex = std::ranges::any_of(vertexAttributes, VertexFetchNeedsResolvedIndex);
     const auto indexBytes = inputs.indexBytes;
     // A rewritten draw's indices are the private list it carries, not guest memory.

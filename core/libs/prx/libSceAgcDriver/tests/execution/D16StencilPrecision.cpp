@@ -961,6 +961,7 @@ void VerifyEarlyFragmentTestsMemoryWriteRefusal(AgcDriver::VulkanDevice& device,
             cursor += count;
         }
         earlyWritePixel.spirv = std::move(patched);
+        earlyWritePixel.msl = ShaderRecompiler::SharedSpirv{};
     }
     ShaderRecompiler::DescriptorBinding storageBinding{};
     storageBinding.role = ShaderRecompiler::DescriptorRole::GuestBuffers;

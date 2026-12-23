@@ -1441,6 +1441,7 @@ public:
         result.appends = AppendOutputs();
         result.storesMemory = StoresMemory();
         result.readsBarycentrics = usesBarycentric || usesLinearBarycentric;
+        result.facts = Facts();
         result.refused.assign(refused.begin(), refused.end());
         result.source.reserve(Prelude.size() + body.size() + 2048);
         result.source += Prelude;
@@ -1521,6 +1522,8 @@ private:
     bool masksWrites = false;
     bool faults = false;
     bool faultBuffer = false;
+    bool writesSrtGuard = false;
+    bool exportsPosition = false;
     bool inContinue = false;
     std::uint32_t half = 0;
     std::unordered_set<const IrValue*> uniformValues;
@@ -1644,6 +1647,7 @@ private:
             default: throw std::runtime_error("MSL emitter: a vertex program has a pixel output");
             }
         }
+        exportsPosition = position;
         if (target.depthRangeRemap) {
             if (clipDistances > MaxClipDistances - 2u) throw std::runtime_error("MSL emitter: depth remap needs two free clip-distance components");
             depthRemapClip = clipDistances;
@@ -5372,6 +5376,35 @@ static inline float aps5_quantize(float texel, uint4 words) {
         return appends;
     }
 
+    ShaderModuleFacts Facts() const {
+        ShaderModuleFacts facts;
+        facts.storesThroughAddresses = program.Info().bdaWrites;
+        facts.faultReportOnly = faultBuffer && !program.Info().bdaWrites && !writesSrtGuard;
+        facts.declaresStorePages = !vertexStage && !pixelStage && dispatchSpecs.contains(PipelineSpecialization::StorePages);
+        facts.declaresAtomicLockTable = dispatchSpecs.contains(PipelineSpecialization::AtomicLockTableBase);
+        facts.writesLayerOrViewport = writesLayer || writesViewport;
+        facts.exportsPosition = exportsPosition;
+        if (vertexStage) {
+            std::set<std::uint32_t> locations;
+            for (const auto& [index, location] : parameterOutputs) locations.insert(location);
+            facts.outputs.assign(locations.begin(), locations.end());
+            for (const auto& [location, attribute] : vertexAttributes) facts.inputs.push_back(location);
+        }
+        if (pixelStage) {
+            facts.earlyFragmentTests = inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked();
+            facts.readsFrontFacing = usesFrontFacing;
+            facts.readsProvokingVertex = usesLayerInput || std::ranges::any_of(pixelInputs, [](const auto& input) { return input.second == "flat"; });
+            for (const auto& [slot, qualifier] : pixelInputs) facts.inputs.push_back(slot);
+            for (const auto& [index, location] : colorOutputs) {
+                facts.outputs.push_back(location);
+                if (TargetOutputMode(index) == 7u) facts.uintOutputs.push_back(location);
+            }
+            std::ranges::sort(facts.outputs);
+            std::ranges::sort(facts.uintOutputs);
+        }
+        return facts;
+    }
+
     bool StoresMemory() const {
         return faultBuffer || WritesResources();
     }
@@ -5505,6 +5538,7 @@ static inline float aps5_quantize(float texel, uint4 words) {
             const auto found = std::lower_bound(guarded.begin(), guarded.end(), slot->ImmediateU32());
             if (found != guarded.end() && *found == slot->ImmediateU32()) {
                 if (!faultBuffer || !faults) throw std::runtime_error("MSL emitter: a guarded SRT slot without a fault buffer");
+                writesSrtGuard = true;
                 const auto records = resources.srtGuardOffset + static_cast<std::uint32_t>(guarded.size());
                 if (records + 3u * guarded.size() >= (1u << BdaAbi::SrtGuardStageShift)) throw std::runtime_error("MSL emitter: more guarded SRT records than the guard word can name");
                 const auto name = Name(instruction);

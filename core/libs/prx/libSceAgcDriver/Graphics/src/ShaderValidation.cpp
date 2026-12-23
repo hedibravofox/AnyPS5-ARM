@@ -1,5 +1,6 @@
 #include "BdaAbi.hpp"
 #include "SpirvBackend/SpirvAnalysis.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/DrawVerifier.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Pipeline.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/PipelineSpecialization.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/VertexInput.hpp"
@@ -684,6 +685,7 @@ Module Inspect(const CompiledShader& compiled, const State& state, bool rectCorn
 }
 
 bool DeclaresEarlyFragmentTests(const ShaderRecompiler::RecompileResult& program) {
+    if (!program.msl.empty()) return program.facts.earlyFragmentTests;
     const auto words = program.spirv.Words();
     Require(words.size() >= 5 && words[0] == spv::MagicNumber, "the fragment shader is not a SPIR-V module");
     for (std::size_t cursor = 5; cursor < words.size();) {
@@ -695,6 +697,44 @@ bool DeclaresEarlyFragmentTests(const ShaderRecompiler::RecompileResult& program
         cursor += count;
     }
     return false;
+}
+
+namespace {
+
+Module InterfaceOf(const CompiledShader& compiled, const State& state) {
+    const auto& shader = *compiled.program;
+    const auto& facts = shader.facts;
+    Module module;
+    if (compiled.stage == ShaderRecompiler::ShaderStage::Vertex) {
+        for (const auto& attribute : shader.vertexAttributes) Require(module.inputs.emplace(attribute.location, "vertex:" + VertexAttributeSignature(attribute)).second, "duplicate vertex attribute metadata");
+        Require(module.inputs.size() == facts.inputs.size() && std::ranges::all_of(facts.inputs, [&](std::uint32_t location) { return module.inputs.contains(location); }), "vertex attribute metadata disagrees with shader input");
+        for (const auto location : facts.outputs) module.outputs.emplace(location, "vertex:f32x4");
+        Require(state.rasterizerDiscard || facts.exportsPosition, "vertex shader does not export position");
+        return module;
+    }
+    Require(shader.vertexAttributes.empty(), "vertex attribute metadata is invalid for this stage");
+    for (const auto location : facts.inputs) module.inputs.emplace(location, "vertex:f32x4");
+    for (const auto location : facts.outputs) {
+        const bool uintOutput = std::ranges::find(facts.uintOutputs, location) != facts.uintOutputs.end();
+        if (state.dualSourceBlend && location == 1u) {
+            module.secondSource = uintOutput ? "u32x4" : "f32x4";
+            continue;
+        }
+        const bool packed = std::ranges::any_of(state.colors, [&](const ColorTarget& target) { return target.exportIndex == location && target.packing != ShaderRecompiler::ColorExportPacking::None; });
+        module.outputs.emplace(location, uintOutput || packed ? "vertex:u32x4" : "vertex:f32x4");
+        if (state.reversedBlend != 0 && location == 0u && !uintOutput) module.secondSource = "f32x4";
+    }
+    return module;
+}
+
+std::string InterfaceText(const Module& module) {
+    std::string text = "inputs";
+    for (const auto& [location, signature] : module.inputs) text += " " + std::to_string(location) + ":" + signature;
+    text += ", outputs";
+    for (const auto& [location, signature] : module.outputs) text += " " + std::to_string(location) + ":" + signature;
+    return text + ", second source " + module.secondSource.value_or("none");
+}
+
 }
 
 std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders, const State& state, const VkPhysicalDeviceSubgroupProperties& subgroup, bool fragmentShaderBarycentric, bool descriptorIndexing, bool imageInt64Atomics, bool geometryShader, bool sampleRateShading, bool bufferInt64Atomics, bool shaderClipDistance, bool shaderCullDistance, bool viewportIndexLayer, bool runtimeDescriptorArray, bool demoteToHelperInvocation, bool shaderTerminateInvocation, bool meshShader, bool shaderResourceMinLod, bool fmaFloat16) {
@@ -740,7 +780,13 @@ std::set<std::uint32_t> ValidateShaders(std::span<const CompiledShader> shaders,
         Require(shaders[i].program != nullptr, "missing compiled shader");
         Require(shaders[i].stage == expected, "graphics stage order disagrees");
         for (const auto& binding : shaders[i].program->bindings) Require(binding.descriptorSet == ShaderRecompiler::RuntimeAbi::DescriptorSet || (shaders[i].stage == ShaderRecompiler::ShaderStage::Fragment && binding.descriptorSet == ShaderRecompiler::RuntimeAbi::FragmentDescriptorSet), "graphics resource uses a descriptor set other than its stage's");
-        const auto current = Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations);
+        const auto inspect = [&] { return Inspect(shaders[i], state, rectCorners, subgroup, fragmentShaderBarycentric, descriptorIndexing, imageInt64Atomics, geometryShader, sampleRateShading, bufferInt64Atomics, shaderClipDistance, shaderCullDistance, viewportIndexLayer, runtimeDescriptorArray, demoteToHelperInvocation, shaderTerminateInvocation, shaderResourceMinLod, fmaFloat16, primitiveLocations); };
+        const bool written = !shaders[i].program->msl.empty() && shaders.size() == 2u && state.stages.path == ShaderPath::Vertex && !rectPatches && !state.perSampleShading;
+        const auto current = written ? InterfaceOf(shaders[i], state) : inspect();
+        if (written && InstalledDrawVerifier() != nullptr) {
+            const auto inspected = inspect();
+            Require(InterfaceText(current) == InterfaceText(inspected), "the interface facts of a stage disagree with its SPIR-V: " + InterfaceText(current) + " in the fields, " + InterfaceText(inspected) + " in the SPIR-V");
+        }
         if (i != 0) {
             for (const auto& [location, signature] : current.inputs) {
                 const auto output = previous.outputs.find(location);

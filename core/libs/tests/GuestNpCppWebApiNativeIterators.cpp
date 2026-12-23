@@ -130,6 +130,32 @@ private:
     std::size_t size = 0;
 };
 
+class BorrowedBody {
+public:
+    BorrowedBody() {
+        const long value = sysconf(_SC_PAGESIZE);
+        Require(value > 0, "cannot get page size");
+        pageSize = static_cast<std::size_t>(value);
+        memory = mmap(nullptr, 2 * pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        Require(memory != MAP_FAILED, "borrowed body allocation failed");
+        if (mprotect(static_cast<std::uint8_t*>(memory) + pageSize, pageSize, PROT_NONE) != 0) {
+            munmap(memory, 2 * pageSize);
+            throw std::runtime_error("cannot protect borrowed deleter page");
+        }
+    }
+
+    ~BorrowedBody() { munmap(memory, 2 * pageSize); }
+    BorrowedBody(const BorrowedBody&) = delete;
+    BorrowedBody& operator=(const BorrowedBody&) = delete;
+
+    std::uint8_t* Data() const { return static_cast<std::uint8_t*>(memory); }
+    std::uintptr_t UncallableDeleter() const { return reinterpret_cast<std::uintptr_t>(memory) + pageSize; }
+
+private:
+    void* memory = nullptr;
+    std::size_t pageSize = 0;
+};
+
 void CheckNativeVectors(bool constOnly = false) {
     alignas(16) std::array<std::uint8_t, 512> elements{};
     const ProtectedElements protectedElements;
@@ -196,10 +222,10 @@ void CheckHandleIdentity() {
     IntrusivePtr donor{nullptr, nullptr, &context};
     CommonString text{0, const_cast<char*>("identity"), 9, &context};
     Require(_ZN3sce2Np9CppWebApi6Common6VectorINS2_6StringEE8pushBackERKS4_(&donor, &text) == 0, "identity donor allocation failed");
-    std::unique_ptr<void, decltype(&std::free)> body(std::calloc(1, 0x50), &std::free);
+    const BorrowedBody body;
     std::unique_ptr<void, decltype(&std::free)> elements(std::calloc(3, sizeof(IntrusivePtr)), &std::free);
-    Require(body != nullptr && elements != nullptr, "borrowed body allocation failed");
-    auto* bytes = static_cast<std::uint8_t*>(body.get());
+    Require(elements != nullptr, "borrowed element allocation failed");
+    auto* bytes = body.Data();
     const std::uint64_t magic = 0x434e507056656342ULL, count = 3;
     const std::int32_t references = 1, kind = 1;
     void* data = elements.get();
@@ -208,9 +234,8 @@ void CheckHandleIdentity() {
     std::memcpy(bytes + 0x34, &kind, sizeof(kind));
     std::memcpy(bytes + 0x38, &data, sizeof(data));
     std::memcpy(bytes + 0x40, &count, sizeof(count));
-    auto callback = donor.deleter;
-    callback = &std::free;
-    IntrusivePtr borrowed{body.get(), callback, bytes + 72}, copied{};
+    const auto deleter = reinterpret_cast<decltype(donor.deleter)>(body.UncallableDeleter());
+    IntrusivePtr borrowed{bytes, deleter, bytes + 72}, copied{};
     Require(reinterpret_cast<std::uintptr_t>(borrowed.object) <= reinterpret_cast<std::uintptr_t>(borrowed.libContext) &&
             reinterpret_cast<std::uintptr_t>(borrowed.libContext) <= reinterpret_cast<std::uintptr_t>(borrowed.deleter), "borrowed fixture lacks ambiguous pointer order");
     _ZN3sce2Np9CppWebApi6Common12IntrusivePtrINS2_6VectorINS3_INS1_13InGameCatalog2V59ContainerEEEEEEC1ERSA_(&copied, &borrowed);

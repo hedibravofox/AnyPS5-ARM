@@ -1350,12 +1350,6 @@ struct VulkanDevice::State {
     }
 
     ~State() {
-        if (journalReplay != nullptr) {
-            journalReplay->Cancel();
-            journalReplay->Wait();
-            journalReplay.reset();
-            Graphics::ReportPipelineJournal();
-        }
         contextReady = false;
         if (deviceLostHook && Graphics::DeviceLostOwner() == this) {
             Graphics::DeviceLostHook() = nullptr;
@@ -3148,12 +3142,23 @@ VulkanDevice::VulkanDevice(const PresentationWindow* window, bool compileOnly) :
     if (window != nullptr) startJournalReplay();
 }
 
+void VulkanDevice::stopJournalReplay() {
+    if (state == nullptr) return;
+    state->journalReplayPending.store(false, std::memory_order_release);
+    if (state->journalReplay == nullptr) return;
+    state->journalReplay->Cancel();
+    state->journalReplay->Wait();
+    state->journalReplay.reset();
+    Graphics::ReportPipelineJournal();
+}
+
 void VulkanDevice::startJournalReplay() {
     if (!state->journalReplayPending.exchange(false, std::memory_order_acq_rel)) return;
     state->journalReplay = Graphics::StartPipelineJournalReplay(graphicsContext(), Graphics::PipelineJournalDeviceFingerprint(state->properties), {[this](const ShaderRecompiler::RecompileResult& shader, bool pushConstants) { return ReplayComputePipeline(shader, pushConstants); }});
 }
 
 VulkanDevice::~VulkanDevice() {
+    stopJournalReplay();
     if (Graphics::MetadataFillOwner() == this) {
         Graphics::MetadataFillHook() = nullptr;
         Graphics::MetadataFillOwner() = nullptr;

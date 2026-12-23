@@ -295,8 +295,8 @@ void ReleaseGpuArchiverFolders(const std::vector<std::filesystem::path>& folders
 
 namespace {
 
-constexpr auto SaveInterval = std::chrono::seconds(30);
-constexpr std::size_t MaxSegments = 8;
+constexpr auto FirstSaveInterval = std::chrono::seconds(30);
+constexpr auto LongestSaveInterval = std::chrono::seconds(480);
 
 template <typename TStep>
 auto WatchingArchiver(PipelineArchive& owner, TStep&& step) {
@@ -333,7 +333,7 @@ void Report(const char* what, const std::filesystem::path& path, NSError* error)
 bool NoteAdded(PipelineArchive& owner) {
     std::lock_guard lock(owner.mutex);
     ++owner.unsaved;
-    return std::chrono::steady_clock::now() - owner.saved >= SaveInterval;
+    return std::chrono::steady_clock::now() - owner.saved >= owner.interval;
 }
 
 template <typename TState, typename TBuild, typename TAdd>
@@ -343,9 +343,7 @@ TState Archived(PipelineArchive& owner, TBuild&& build, TAdd&& add) {
     {
         std::shared_lock shared(owner.use);
         state = build(MTLPipelineOptionFailOnBinaryArchiveMiss);
-        if (state != nil) {
-            if (owner.compacting && SharedAdd(add)) due = NoteAdded(owner);
-        } else if (SharedAdd(add)) {
+        if (state == nil && SharedAdd(add)) {
             due = NoteAdded(owner);
             state = build(MTLPipelineOptionFailOnBinaryArchiveMiss);
         }
@@ -388,6 +386,11 @@ void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std
         if (it->path().extension() == ".metallib") segments.push_back(it->path());
     }
     std::sort(segments.begin(), segments.end());
+    if (segments.size() > PipelineArchiveSegments) {
+        const auto dropped = segments.size() - PipelineArchiveSegments;
+        for (std::size_t segment = 0; segment < dropped; ++segment) std::filesystem::remove(segments[segment], failed);
+        segments.erase(segments.begin(), segments.begin() + static_cast<std::ptrdiff_t>(dropped));
+    }
     NSMutableArray<id<MTLBinaryArchive>>* lookup = [NSMutableArray array];
     for (const auto& segment : segments) {
         MTLBinaryArchiveDescriptor* descriptor = [MTLBinaryArchiveDescriptor new];
@@ -414,16 +417,16 @@ void OpenPipelineArchive(PipelineArchive& owner, id<MTLDevice> device, const std
         ++Gate().archives;
         owner.counted = true;
     }
-    owner.compacting = owner.loaded.size() > MaxSegments;
+    owner.interval = FirstSaveInterval;
     owner.ownPath = OwnSegmentPath(directory);
 }
 
 namespace {
 
-void ReplaceFailedArchive(PipelineArchive& owner) {
+void StartNewArchive(PipelineArchive& owner, bool keepOld) {
     NSMutableArray<id<MTLBinaryArchive>>* lookup = [NSMutableArray array];
     for (id<MTLBinaryArchive> archive in owner.lookup)
-        if (archive != owner.own) [lookup addObject:archive];
+        if (keepOld || archive != owner.own) [lookup addObject:archive];
     id<MTLDevice> device = owner.own.device;
     owner.own = nil;
     owner.unsaved = 0;
@@ -454,20 +457,15 @@ bool SavePipelineArchive(PipelineArchive& owner) {
     if (!WatchingArchiver(owner, [&] { return static_cast<bool>([owner.own serializeToURL:UrlOf(temporary) error:&error]); })) {
         Report("cannot write", temporary, error);
         std::filesystem::remove(temporary, failed);
-        ReplaceFailedArchive(owner);
+        StartNewArchive(owner, false);
         return false;
     }
     std::filesystem::rename(temporary, owner.ownPath, failed);
-    if (failed) {
-        std::filesystem::remove(temporary, failed);
-        return false;
-    }
-    owner.unsaved = 0;
-    if (owner.compacting && !owner.pruned) {
-        for (const auto& segment : owner.loaded) std::filesystem::remove(segment, failed);
-        owner.pruned = true;
-    }
-    return true;
+    const bool renamed = !failed;
+    if (!renamed) std::filesystem::remove(temporary, failed);
+    owner.interval = std::min<std::chrono::steady_clock::duration>(owner.interval * 2, LongestSaveInterval);
+    StartNewArchive(owner, true);
+    return renamed;
 }
 
 id<MTLRenderPipelineState> ArchivedRenderPipeline(PipelineArchive& owner, id<MTLDevice> device, MTLRenderPipelineDescriptor* descriptor, MTLPipelineOption options, MTLAutoreleasedRenderPipelineReflection* reflection, NSError** error) {

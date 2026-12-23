@@ -253,24 +253,42 @@ void PipelinesAreKeptAcrossStarts(id<MTLDevice> device, const std::filesystem::p
     ExpectRemoved(folders);
 }
 
-void ManySegmentsAreCompacted(id<MTLDevice> device, const std::filesystem::path& directory) {
-    const auto kept = Segments(directory).front();
-    for (int copy = 0; copy < 7; ++copy) std::filesystem::copy_file(kept, directory / ("0-copy-" + std::to_string(copy) + ".metallib"));
-    Expect(Segments(directory).size() == 10, "the copies are not in place");
+void ManySegmentsKeepTheNewest(id<MTLDevice> device, const std::filesystem::path& directory) {
+    const auto kept = Segments(directory);
+    Expect(!kept.empty(), "no segment to copy");
+    const auto extra = PipelineArchiveSegments + 2 - kept.size();
+    for (std::size_t copy = 0; copy < extra; ++copy) std::filesystem::copy_file(kept.front(), directory / ("0-copy-" + std::to_string(copy) + ".metallib"));
+    Expect(Segments(directory).size() == PipelineArchiveSegments + 2, "the copies are not in place");
+    PipelineArchive opened;
+    OpenPipelineArchive(opened, device, directory);
+    const auto left = Segments(directory);
+    Expect(left.size() == PipelineArchiveSegments, std::to_string(left.size()) + " segments are left after a start that found " + std::to_string(PipelineArchiveSegments + 2));
+    for (const auto& segment : kept) Expect(std::find(left.begin(), left.end(), segment) != left.end(), "a start drops the newer segment " + segment.string());
+    Expect(!std::filesystem::exists(directory / "0-copy-0.metallib") && !std::filesystem::exists(directory / "0-copy-1.metallib"), "a start keeps the oldest segments past the limit");
+    Expect(AddCompute(opened, device, 3) == 0 && AddCompute(opened, device, 7) == 0, "a start loses a pipeline of a newer segment");
+}
+
+void EachSaveWritesANewSegment(id<MTLDevice> device, const std::filesystem::path& directory) {
+    std::vector<std::filesystem::path> written;
     {
-        PipelineArchive compacting;
-        OpenPipelineArchive(compacting, device, directory);
-        Expect(compacting.compacting, "ten segments do not start a compaction");
-        Expect(AddCompute(compacting, device, 3) == 1, "a compacting start does not keep a pipeline it finds");
-        Expect(AddCompute(compacting, device, 7) == 1, "a compacting start does not keep a second pipeline it finds");
-        Expect(SavePipelineArchive(compacting), "a compacting start cannot save");
-        Expect(Segments(directory).size() == 1, "a compaction does not leave one segment");
+        PipelineArchive archive;
+        OpenPipelineArchive(archive, device, directory);
+        for (std::uint32_t save = 0; save < 4; ++save) {
+            id<MTLBinaryArchive> before = archive.own;
+            const auto path = archive.ownPath;
+            Expect(AddCompute(archive, device, 61 + save) == 1 && AddRender(archive, device, 61 + save) == 1, "save " + std::to_string(save) + " does not add its pipelines");
+            Expect(SavePipelineArchive(archive), "save " + std::to_string(save) + " fails");
+            Expect(archive.own != nil && archive.own != before && archive.ownPath != path, "save " + std::to_string(save) + " keeps adding to the archive it saved");
+            Expect([archive.lookup containsObject:before], "save " + std::to_string(save) + " drops the archive it saved from the lookup");
+            for (const auto& earlier : written) Expect(std::filesystem::exists(earlier), "save " + std::to_string(save) + " removes the segment " + earlier.string());
+            written.push_back(path);
+            Expect(Segments(directory).size() == written.size(), "save " + std::to_string(save) + " does not write one new segment");
+            Expect(AddCompute(archive, device, 61 + save) == 0, "save " + std::to_string(save) + " loses a pipeline it saved");
+        }
     }
-    PipelineArchive after;
-    OpenPipelineArchive(after, device, directory);
-    Expect(!after.compacting, "one segment starts a compaction");
-    Expect(AddCompute(after, device, 3) == 0 && AddCompute(after, device, 7) == 0, "a compaction drops a pipeline its start built");
-    Expect(AddCompute(after, device, 5) == 1, "a compaction keeps a pipeline its start did not build");
+    PipelineArchive next;
+    OpenPipelineArchive(next, device, directory);
+    for (std::uint32_t save = 0; save < 4; ++save) Expect(AddCompute(next, device, 61 + save) == 0 && AddRender(next, device, 61 + save) == 0, "the next start loses a pipeline of save " + std::to_string(save));
 }
 
 std::string StartOf(pid_t pid) {
@@ -398,7 +416,8 @@ int main(int argc, char** argv) {
         @autoreleasepool {
             AbandonedFoldersAreReclaimed();
             PipelinesAreKeptAcrossStarts(device, directory);
-            ManySegmentsAreCompacted(device, directory);
+            ManySegmentsKeepTheNewest(device, directory);
+            EachSaveWritesANewSegment(device, directory / "each-save");
             FailedAddsReleaseTheirSide(device, directory / "failed-add");
             FailedSaveStartsANewArchive(device, directory / "failed");
             HarvestBesideSaves(device, directory / "harvest");

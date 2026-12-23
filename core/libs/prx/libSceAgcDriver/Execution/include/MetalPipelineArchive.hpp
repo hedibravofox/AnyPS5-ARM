@@ -15,6 +15,8 @@
 
 namespace AgcDriver::Metal {
 
+constexpr std::size_t PipelineArchiveSegments = 32;
+
 struct PipelineArchive {
     PipelineArchive() = default;
     PipelineArchive(const PipelineArchive&) = delete;
@@ -24,12 +26,11 @@ struct PipelineArchive {
     id<MTLBinaryArchive> own = nil;
     std::filesystem::path ownPath;
     std::vector<std::filesystem::path> loaded;
-    bool compacting = false;
-    bool pruned = false;
     std::shared_mutex use;
     std::mutex mutex;
     std::uint64_t unsaved = 0;
     std::chrono::steady_clock::time_point saved = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::duration interval = std::chrono::seconds(30);
     std::mutex recorded;
     bool counted = false;
     std::vector<std::filesystem::path> archivers;

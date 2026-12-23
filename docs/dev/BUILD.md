@@ -43,15 +43,15 @@ This fork builds the engine for macOS only: on any other system the configuratio
 git submodule update --init --recursive
 ```
 
-On macOS the full build is x86-64 unless told otherwise, and Apple silicon runs it through Rosetta. `-DCMAKE_OSX_ARCHITECTURES=arm64` configures it for arm64 instead:
+The full build is native arm64, the only architecture it accepts: a folder configured with `-DCMAKE_OSX_ARCHITECTURES=x86_64` stops with a message, so configure a new folder in its place. The [relinker-only build](#relinker-only) takes any architecture.
 
 ```sh
-cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake -S . -B build-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build-arm64
 cmake --build build-arm64 --target libs
 ```
 
-CI builds and tests only the arm64 build, in the `Engine (macOS arm64, native)` job of `.github/workflows/anytogether-ci.yml`. Tests that fail because of it are the `arm64` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). An arm64 configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
+CI builds and tests it in the `Engine (macOS arm64, native)` job of `.github/workflows/anytogether-ci.yml`. Tests that fail only in the arm64 build are the `arm64` lines of [ctest-known-failures.txt](../../.github/anytogether-ci/ctest-known-failures.txt). The configuration still reports `CMAKE_SYSTEM_PROCESSOR` as x86_64, so CMake conditions test `CMAKE_OSX_ARCHITECTURES`.
 
 ### Self-hosted Linux checkout recovery
 
@@ -81,7 +81,7 @@ python3 tools/select_tests.py ctest build --output-on-failure
 
 ## Requirements
 
-- x86-64, Git, CMake 3.22.1 or newer for the default full build with bundled dependencies, 3.24 or newer on macOS (bundled glslang, SPIRV-Tools and Vulkan-Headers declare 3.22.1, bundled SDL's Apple configuration 3.24, and the test build's CMake scripts use `file(COPY_FILE)`, added in CMake 3.21; `CMakeLists.txt` declares 3.20), Ninja, C++20.
+- A Mac with Apple silicon for the full build, Git, CMake 3.22.1 or newer for the default full build with bundled dependencies, 3.24 or newer on macOS (bundled glslang, SPIRV-Tools and Vulkan-Headers declare 3.22.1, bundled SDL's Apple configuration 3.24, and the test build's CMake scripts use `file(COPY_FILE)`, added in CMake 3.21; `CMakeLists.txt` declares 3.20), Ninja, C++20.
 - Linux display refresh queries require SDL's XRandR support (`libxrandr-dev` on Debian/Ubuntu; `libXrandr-devel` on Fedora). Bundled SDL configuration fails without it. Keep `SDL_X11_XRANDR` enabled.
 - Linux: GCC, G++ (`gcc-c++` on Fedora), binutils. SDL's X11 backend requires X11 and Xext development headers (`libx11-dev` and `libxext-dev` on Debian/Ubuntu; `libX11-devel` and `libXext-devel` on Fedora). SDL's Wayland backend requires the Wayland, xkbcommon and EGL development files (`libwayland-dev`, `libxkbcommon-dev` and `libegl-dev` on Debian/Ubuntu; `wayland-devel`, `libxkbcommon-devel` and `mesa-libEGL-devel` on Fedora), and `libdecor-0-dev` (`libdecor-devel`) for window decorations on GNOME. AnyPS5 asks SDL to try Wayland before X11. Set `SDL_VIDEODRIVER=x11` to select X11 explicitly (XWayland in a Wayland session). Titles that bundle their own SDL read `SDL_VIDEODRIVER` too, and some of them fail to start with `x11`. Without the Wayland files configuration still succeeds, and the build uses X11 only. Audio output needs SDL's PipeWire, PulseAudio or ALSA backend, built from their development files (`libpipewire-0.3-dev`, `libpulse-dev` and `libasound2-dev` on Debian/Ubuntu; `pipewire-devel`, `pulseaudio-libs-devel` and `alsa-lib-devel` on Fedora). SDL loads them at run time. Without any of them SDL keeps only its silent dummy and disk drivers, so configuration fails.
 - Fedora: if CMake reports `Could NOT find Threads`, install `glibc-static` and `libstdc++-static` with `sudo dnf install glibc-static libstdc++-static`, then rerun configuration. The project enables static executable linking, and FFmpeg's thread check needs these libraries.

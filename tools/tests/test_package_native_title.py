@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import package_native_title as tool
@@ -121,29 +122,105 @@ class Work(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
+    def touch(self, *names):
+        for name in names:
+            (self.work / "objects" / name).write_bytes(b"")
+
+    def split(self, shards, **modules):
+        return {"shards": shards, "modules": {"libc": 1, "Game": 1, **modules}}
+
     def test_one_job_per_module_and_shard_after_the_discovery(self):
-        jobs = tool.translation_jobs(self.work, 3)
+        jobs = tool.translation_jobs(self.work, self.split(3))
         self.assertEqual(list(jobs), ["discovery", "libc", "Game", "shard0", "shard1", "shard2"])
         self.assertEqual(jobs["Game"][1], {"APS5_TRANSLATOR_MODULE": "Game"})
         self.assertEqual(jobs["shard1"][1]["APS5_TRANSLATOR_SHARD"], "1/3")
 
-    def test_continues_after_what_is_done(self):
-        for name in ("discovery.bin", "libc.o", "shard1.o", "shard2.partial"):
-            (self.work / "objects" / name).write_bytes(b"")
-        self.assertEqual(tool.pending_jobs(tool.translation_jobs(self.work, 3), self.work / "objects"), ["Game", "shard0", "shard2"])
+    def test_a_large_module_has_its_own_discovery_and_shards(self):
+        jobs = tool.translation_jobs(self.work, self.split(1, Game=2))
+        self.assertEqual(list(jobs), ["Game-discovery", "discovery", "libc", "Game-shard0", "Game-shard1", "shard0"])
+        self.assertEqual(jobs["Game-discovery"][1], {"APS5_TRANSLATOR_MODULE": "Game"})
+        self.assertEqual(jobs["Game-shard1"][1], {"APS5_TRANSLATOR_MODULE": "Game", "APS5_TRANSLATOR_SHARD": "1/2",
+                                                  "APS5_TRANSLATOR_DISCOVERY": str(self.work / "objects" / "Game-discovery.bin")})
 
-    def test_missing_shards_from_the_recorded_split(self):
-        (self.work / "translation.json").write_text(json.dumps({"shards": 4}))
-        for name in ("shard0.o", "shard2.o", "libc.o"):
-            (self.work / "objects" / name).write_bytes(b"")
-        objects, missing = tool.shard_state(self.work)
-        self.assertEqual([path.name for path in objects], ["libc.o", "shard0.o", "shard2.o"])
-        self.assertEqual(missing, [1, 3])
+    def test_a_large_module_translated_whole_stays_whole(self):
+        self.touch("Game.o")
+        self.assertEqual(list(tool.translation_jobs(self.work, self.split(1, Game=2))), ["discovery", "libc", "Game", "shard0"])
+
+    def test_continues_after_what_is_done(self):
+        self.touch("discovery.bin", "Game-discovery.partial", "libc.o", "shard1.o", "shard2.partial")
+        self.assertEqual(tool.pending_jobs(tool.translation_jobs(self.work, self.split(3, Game=2)), self.work / "objects"),
+                         ["Game-discovery", "Game-shard0", "Game-shard1", "shard0", "shard2"])
+
+    def test_missing_objects_from_the_recorded_split(self):
+        (self.work / "translation.json").write_text(json.dumps(self.split(4, Game=3)))
+        self.touch("shard0.o", "shard2.o", "libc.o", "Game-shard0.o", "Game-shard2.o")
+        groups, missing = tool.shard_state(self.work)
+        self.assertEqual({name: [path.name for path in paths] for name, paths in groups.items()},
+                         {"eboot": ["shard0.o", "shard2.o"], "libc": ["libc.o"], "Game": ["Game-shard0.o", "Game-shard2.o"]})
+        self.assertEqual(missing, ["Game-shard1", "shard1", "shard3"])
+
+    def test_a_record_without_modules_has_them_whole(self):
+        (self.work / "translation.json").write_text(json.dumps({"shards": 1}))
+        self.touch("shard0.o", "libc.o")
+        self.assertEqual(tool.shard_state(self.work)[1], ["Game"])
 
     def test_missing_shards_without_a_record(self):
-        for name in ("shard0.o", "shard2.o", "shard1.partial", "shard3.partial"):
-            (self.work / "objects" / name).write_bytes(b"")
-        self.assertEqual(tool.shard_state(self.work)[1], [1, 3])
+        self.touch("libc.o", "Game.o", "shard0.o", "shard2.o", "shard1.partial", "shard3.partial")
+        self.assertEqual(tool.shard_state(self.work)[1], ["shard1", "shard3"])
+
+
+class ModuleShards(unittest.TestCase):
+    def program(self, *segments):
+        header = bytearray(64)
+        header[:4] = b"\x7fELF"
+        struct.pack_into("<Q", header, 32, 64)
+        struct.pack_into("<H", header, 56, len(segments))
+        return bytes(header) + b"".join(struct.pack("<IIQQQQQQ", kind, flags, 0, 0, 0, size, size, 0x4000) for kind, flags, size in segments)
+
+    def test_counts_only_loaded_code(self):
+        unit = tool.MODULE_SHARD_CODE
+        self.assertEqual(tool.module_shards(self.program((1, 5, unit), (1, 6, 40 * unit), (2, 5, 40 * unit))), 1)
+        self.assertEqual(tool.module_shards(self.program((1, 5, unit + 1))), 2)
+        self.assertEqual(tool.module_shards(self.program((1, 4, 0))), 1)
+
+
+class EngineBuild(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.build = Path(self.scratch.name).resolve() / "build"
+        self.libs = self.build / "core/libs/libs"
+        self.libs.mkdir(parents=True)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def configure(self):
+        for name in ("CMakeCache.txt", "build.ninja"):
+            (self.build / name).write_text("")
+
+    def test_is_the_folder_that_holds_the_libraries(self):
+        self.configure()
+        self.assertEqual(tool.engine_build(self.libs, None), self.build)
+
+    def test_is_the_named_folder_for_copied_libraries(self):
+        self.configure()
+        self.assertEqual(tool.engine_build(Path(self.scratch.name), self.build), self.build)
+
+    def test_refuses_libraries_without_their_build(self):
+        with self.assertRaises(tool.Failure):
+            tool.engine_build(self.libs, None)
+
+
+class LoadedLibraries(unittest.TestCase):
+    def test_leaves_out_the_library_s_own_name(self):
+        listings = {"-L": "a.dylib:\n\t@rpath/a.3.dylib (compatibility version 3.0.0)\n\t@rpath/b.prx (compatibility version 0.0.0)\n", "-D": "a.dylib:\n@rpath/a.3.dylib\n"}
+        with mock.patch.object(tool, "output", side_effect=lambda *command: listings[command[3]]):
+            self.assertEqual(tool.loaded_libraries(Path("a.dylib")), ["@rpath/b.prx"])
+
+    def test_a_program_has_no_name_of_its_own(self):
+        listings = {"-L": "eboot:\n\t@rpath/b.prx (compatibility version 0.0.0)\n", "-D": "eboot:\n"}
+        with mock.patch.object(tool, "output", side_effect=lambda *command: listings[command[3]]):
+            self.assertEqual(tool.loaded_libraries(Path("eboot")), ["@rpath/b.prx"])
 
 
 class Names(unittest.TestCase):

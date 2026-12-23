@@ -28,6 +28,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 
 namespace AgcDriver {
 
@@ -59,6 +60,7 @@ constexpr VkExtent2D SmallExtent{64, 32};
 constexpr std::size_t SmallColorBytes = static_cast<std::size_t>(SmallExtent.width) * SmallExtent.height * 4u;
 constexpr std::uint64_t ReadBefore = 4096;
 constexpr std::size_t ReadBytes = 7u * 1024u;
+const std::uint64_t HostPage = static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
 alignas(256) std::array<std::byte, PlaneTexels * 4u> Colors{};
 
 void* AllocateBlocks(std::size_t bytes, bool watched) {
@@ -138,13 +140,13 @@ int main(int argc, char** argv) {
         if (partialWatch || (argc == 2 && std::string_view(argv[1]) == "--cpu-write-after-memo")) {
             if (!AgcDriver::GuestMemory::WriteWatched() || !AgcDriver::GuestMemory::Watched(base, PlaneBytes)) return VulkanTestSkipped;
             if (pageWatch) {
-                AgcDriver::GuestMemory::Unwatch(base + 4u * Block + 8192u, 4096u);
+                AgcDriver::GuestMemory::Unwatch(base + 4u * Block + 2u * HostPage, HostPage);
             } else if (partialWatch) {
                 AgcDriver::GuestMemory::Unwatch(base + 5u * Block, Block);
             }
             if (partialWatch) {
                 Require(!AgcDriver::GuestMemory::Watched(base, PlaneBytes), "the regression plane remains fully watched");
-                Require(AgcDriver::GuestMemory::Watched(base + 4u * Block + 4096u, pageWatch ? 4096u : Block - 4096u), "the descriptor page lost write watching");
+                Require(AgcDriver::GuestMemory::Watched(base + 4u * Block + HostPage, pageWatch ? HostPage : Block - HostPage), "the descriptor page lost write watching");
                 Require(!pageWatch || !AgcDriver::GuestMemory::Watched(base + 4u * Block, Block), "the descriptor unit remains fully watched");
             }
             Fill(plane, 1.0f);
@@ -154,7 +156,7 @@ int main(int argc, char** argv) {
             Require(!partialWatch || collected == 0, "a whole-plane collect did not refuse partial watch coverage");
             const auto vertexAddress = base + 2u * Block + 256u;
             const std::array<std::uint32_t, 4> descriptor{static_cast<std::uint32_t>(vertexAddress), static_cast<std::uint32_t>((vertexAddress >> 32u) & 0xffffu) | (32u << 16u), 4u, 0x0004dfacu};
-            auto* table = reinterpret_cast<std::byte*>(plane) + 4u * Block + 4096u;
+            auto* table = reinterpret_cast<std::byte*>(plane) + 4u * Block + HostPage;
             std::memcpy(table, descriptor.data(), sizeof(descriptor));
             const auto stores = AgcDriver::Graphics::FlushDepthPlanes(base + 4u * Block + 128u, 192u);
             device->WaitIdle();

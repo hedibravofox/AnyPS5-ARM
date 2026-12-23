@@ -1,16 +1,16 @@
 """Translates a title's eboot to arm64 and packages it as a macOS application that runs without Rosetta.
 
     python3 tools/translator/package_native_app.py --eboot <eboot.bin|eboot.elf> --game <dir> \\
-        --libs <build-arm64/core/libs/libs> --vulkan <Vulkan SDK macOS dir> [--translator <build-translator>] <Title.app>
+        --libs <build-arm64/core/libs/libs> [--translator <build-translator>] <Title.app>
 
 --eboot is the title's executable, a decrypted SELF (unwrapped here) or a plain ELF. --game is the title's
-folder (sce_sys and its data), copied as app0. --libs is the arm64 prx directory and --vulkan the macOS
-directory of a Vulkan SDK. aps5-translator lifts the eboot to an arm64 object; imports that no arm64
+folder (sce_sys and its data), copied as app0. --libs is the arm64 prx directory. aps5-translator lifts the eboot to an arm64 object; imports that no arm64
 library exports are linked to stubs that name the missing NID and abort. host_abi.py writes, from
 the engine build that holds --libs, how to call the exports whose arm64 calling convention differs. The bundle has the same layout
-as tools/package_macos_app.py makes for the Rosetta mode, without the x86 game and MoltenVK patches.
+as tools/package_macos_app.py makes for a relinked title, without the x86 game patches.
 
-Guest prx modules the title bundles (sce_module) are not translated yet."""
+Guest prx modules the title bundles (sce_module) are not translated: tools/package_native_title.py packages
+a title with its modules."""
 import argparse
 import re
 import subprocess
@@ -89,14 +89,13 @@ def main():
     parser.add_argument("--eboot", required=True, type=Path)
     parser.add_argument("--game", required=True, type=Path)
     parser.add_argument("--libs", required=True, type=Path)
-    parser.add_argument("--vulkan", required=True, type=Path)
     parser.add_argument("--translator", type=Path, default=Path("build-translator"))
     parser.add_argument("bundle", type=Path)
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="anyps5-native-") as directory:
         work = Path(directory)
         relinked = build_executable(elf_of(arguments.eboot, work), arguments.libs, arguments.translator, work)
-        name, identifier = package_macos_app.package(relinked, arguments.game, arguments.libs, arguments.vulkan, None, arguments.bundle, patch=False)
+        name, identifier = package_macos_app.package(relinked, arguments.game, arguments.libs, None, arguments.bundle, patch=False)
     print(f"{arguments.bundle}: {name} ({identifier}), arm64")
 
 

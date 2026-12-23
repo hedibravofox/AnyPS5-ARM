@@ -4,6 +4,12 @@ void exit(int code);
 
 static volatile double base = 1.5;
 
+struct PreciseComplex {
+    _Alignas(16) unsigned long long words[4];
+};
+
+static volatile unsigned long long preciseWords[4] = {0x8000000000000003ull, 0x3fff, 0xc000000000000005ull, 0x3fff};
+
 void _start(void* block) {
     (void)block;
     int failed = 0;
@@ -35,5 +41,12 @@ void _start(void* block) {
     double expected = 0;
     for (int index = 0; kinds[index] != 0; ++index) expected = expected * 3 + values[index];
     if (variadic != expected) failed |= 2048;
+    if (ExtendedBits(base * 3, 7) != 0x400190000000L + 7) failed |= 4096;
+    if (ExtendedHalf(base * 3) != 2.25L) failed |= 8192;
+    long double _Complex swapped = ExtendedSwap(1.5L + 0.25L * 1.0iL);
+    if (__real__ swapped != 0.25L || __imag__ swapped != 1.5L) failed |= 16384;
+    struct PreciseComplex precise;
+    for (int index = 0; index < 4; ++index) precise.words[index] = preciseWords[index];
+    if (((long (*)(int, struct PreciseComplex))ExtendedComplexBits)(9, precise) != 3 + 0x50000 + 9) failed |= 32768;
     exit(failed & 255 ? failed & 255 : failed >> 8 ? 128 | (failed >> 8) : 0);
 }

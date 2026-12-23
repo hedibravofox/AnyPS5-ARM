@@ -1,5 +1,5 @@
 #include "SpirvBackend/SpirvMemory/SpirvBufferAccess.hpp"
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "SpirvBackend/SpirvEmitterHelpers.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvTypes.hpp"
 #include "SpirvBackend/SpirvEmitterInstructions.hpp"

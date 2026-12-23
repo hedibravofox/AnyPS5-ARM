@@ -20,7 +20,7 @@ void RecordBdaFault(SpirvEmitterState& state, std::uint32_t address, std::uint32
 void RecordBdaFaultReason(SpirvEmitterState& state, std::uint32_t address, std::uint32_t bytes, std::uint32_t instruction, std::uint32_t reason);
 void RecordBdaFaultWords(SpirvEmitterState& state, std::uint32_t addressLow, std::uint32_t addressHigh, std::uint32_t bytes, std::uint32_t instruction, BdaAbi::FaultReason reason);
 void ReturnBdaFailureIf(SpirvEmitterState& state, std::uint32_t condition, std::uint32_t address, std::uint32_t bytes, std::uint32_t instruction, BdaAbi::FaultReason reason);
-void ValidateBdaTarget(const IrProgram& program, const SpirvTargetOptions& target);
+void ValidateBdaTarget(const IrProgram& program, const ShaderTargetOptions& target);
 // Whether a faulting BDA access may end its invocation. Programs with workgroup barriers must keep
 // every invocation running, so their faulting reads return zero instead.
 bool BdaInvocationsMayStop(const IrProgram& program);

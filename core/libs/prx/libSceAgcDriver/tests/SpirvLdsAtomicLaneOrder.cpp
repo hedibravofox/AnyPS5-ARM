@@ -1,3 +1,4 @@
+#include "MslText.hpp"
 #include "Recompiler.hpp"
 #include "SpirvBackend/SpirvSpannedUniformity.hpp"
 #include <spirv/unified1/spirv.hpp>
@@ -77,6 +78,7 @@ struct Usage {
     std::map<std::pair<spv::Op, std::uint32_t>, std::size_t> groupOperations;
     bool arithmeticCapability = false;
     std::vector<std::uint32_t> words;
+    std::string metal;
 };
 
 void Require(bool condition, const std::string& message) {
@@ -110,11 +112,13 @@ Usage Compile(std::span<const std::uint32_t> body, const Options& options) {
     request.target.spannedWaves = options.spanned;
     request.target.waveLdsMemoryBarriers = options.moltenVk;
     request.target.ldsLockFences = options.moltenVk;
+    request.target.mslModules = true;
     request.layout = {0, 0, 0, 128};
     request.useCache = false;
     const auto result = Recompile(request);
     Require(!result.spirv.empty(), "the LDS atomic program did not recompile");
     Usage usage;
+    if (!result.msl.empty()) usage.metal = MslSource(result, "LDS atomic");
     usage.words.assign(result.spirv.Words().begin(), result.spirv.Words().end());
     std::map<std::uint32_t, std::uint32_t> constants;
     for (std::size_t cursor = 5; cursor < usage.words.size();) {
@@ -389,6 +393,22 @@ void CheckUnusedReturnIsUnchanged() {
     const auto unordered = Compile({DsAddU32, PlainOperands}, {64u, false});
     const auto ordered = Compile({DsAddU32, PlainOperands}, {64u, true});
     Require(unordered.words == ordered.words, "lane order changes a ds_add_u32 whose result is unused");
+    const auto used = Compile({DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, {32u, true});
+    const auto scans = [](std::size_t count) {
+        return [=](const std::string& text) {
+            const auto main = MslMain(text, "LDS atomic");
+            return CountText(main, "atomic_fetch_add_explicit(") == 1u && CountText(main, "simd_prefix_exclusive_sum(") == count;
+        };
+    };
+    Require(!used.metal.empty(), "a lane-ordered wave32 ds_add_rtn_u32 has no Metal text");
+    for (const std::uint32_t waveSize : {32u, 64u}) {
+        const auto name = "wave" + std::to_string(waveSize) + " ds_add_u32";
+        const auto plain = Compile({DsAddU32, PlainOperands}, {waveSize, false});
+        const auto unused = Compile({DsAddU32, PlainOperands}, {waveSize, true});
+        Require(!unused.metal.empty(), name + " has no Metal text");
+        RequireMslText(unused.metal, used.metal, "lane order changes the Metal text of a " + name + " whose result is unused", [&](const std::string& text) { return text == plain.metal && scans(0u)(text); });
+    }
+    RequireMslText(used.metal, Compile({DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, {32u, false}).metal, "a lane-ordered wave32 ds_add_rtn_u32 does not scan once and add once in the Metal text", scans(1u));
 }
 
 void CheckMinScansWithShuffles() {
@@ -408,6 +428,7 @@ void CheckLockedProgramsAreUnchanged() {
     const auto unordered = Compile({DsAddRtnU64, WideOperands, WaitLds, DsWriteB64, WriteWideReturn, DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, {64u, false});
     const auto ordered = Compile({DsAddRtnU64, WideOperands, WaitLds, DsWriteB64, WriteWideReturn, DsAddRtnU32, ReturnOperands, WaitLds, DsWriteB32, WriteReturn}, {64u, true});
     Require(unordered.words == ordered.words, "lane order changes a program whose LDS atomics already take the 64-bit workgroup lock");
+    Require(!ordered.metal.empty() && ordered.metal == unordered.metal, "lane order changes the Metal text of a program whose LDS atomics already take the 64-bit workgroup lock");
 }
 
 void CheckSplitSubgroups() {

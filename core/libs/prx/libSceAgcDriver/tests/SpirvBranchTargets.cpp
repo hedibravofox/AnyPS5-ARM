@@ -157,7 +157,7 @@ void requireUniformSampleSelection(SampleSelection shape) {
     CompiledBindingLayout bindings{};
     bindings.layout = layout;
     bindings.pushConstantSizeBytes = 4u;
-    SpirvTargetOptions target{};
+    ShaderTargetOptions target{};
     target.vulkanVersion = 0x00401000u;
     target.spirvVersion = 0x00010300u;
     target.subgroupSize = 32u;
@@ -286,7 +286,7 @@ void requireCrossRegionNan(bool conjunct, bool certified = false, bool unproved 
     inputs.compute = &compute;
     CompiledBindingLayout bindings;
     bindings.layout = program.Metadata().bindings;
-    SpirvTargetOptions target{};
+    ShaderTargetOptions target{};
     target.vulkanVersion = 0x00403000u;
     target.spirvVersion = 0x00010600u;
     target.subgroupSize = 32;

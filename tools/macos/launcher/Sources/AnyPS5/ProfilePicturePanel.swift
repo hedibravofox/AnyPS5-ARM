@@ -56,7 +56,7 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.image]
         panel.prompt = T.text(.chooseFile)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         cropPicture(try? Data(contentsOf: url))
     }
 

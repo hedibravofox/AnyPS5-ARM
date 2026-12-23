@@ -353,11 +353,7 @@ int RenamePath(const std::filesystem::path& source, const std::filesystem::path&
     }
 
     error.clear();
-#ifdef __APPLE__
     error = RenameNative_nid_no_patch(source, destination, destinationExists && !sameFile);
-#else
-    fs::rename(source, destination, error);
-#endif
     if (error == std::errc::file_exists) return GuestEnotempty;
     return error ? FilesystemError(error) : 0;
 }
@@ -924,12 +920,8 @@ int APS5_VABI fchmodat_nid_postfix(int fd, const char* path, int mode, int flag)
         std::error_code status;
         const bool symbolic = std::filesystem::is_symlink(std::filesystem::symlink_status(native, status));
         if (symbolic) {
-#ifdef __APPLE__
             if (::fchmodat(AT_FDCWD, native.c_str(), static_cast<mode_t>(mode & 07777), AT_SYMLINK_NOFOLLOW) != 0)
                 return static_cast<int>(Fail(GuestFileError(errno)));
-#else
-            NotImplemented_nid_no_patch("fchmodat: the mode of a symbolic link on a host that cannot change it");
-#endif
             RecordWrittenPath_nid_no_patch(native);
             return 0;
         }

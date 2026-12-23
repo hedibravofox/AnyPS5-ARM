@@ -10,9 +10,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
-#endif
 
 namespace SystemServiceLocale {
 
@@ -330,7 +328,6 @@ inline std::vector<std::string> PosixHostLocales(const Environment& environment)
 }
 
 
-#if defined(__APPLE__)
 inline std::vector<std::string> MacHostLocales() {
     std::vector<std::string> locales;
     CFArrayRef languages = CFLocaleCopyPreferredLanguages();
@@ -344,14 +341,9 @@ inline std::vector<std::string> MacHostLocales() {
     CFRelease(languages);
     return locales;
 }
-#endif
 
 inline std::vector<std::string> HostLocales() {
-#if defined(__APPLE__)
     return MacHostLocales();
-#else
-    return PosixHostLocales([](const char* name) { return std::getenv(name); });
-#endif
 }
 
 using HostLocaleSource = std::function<std::vector<std::string>()>;

@@ -1,5 +1,6 @@
 #include "MslBackend/MslImageAtomics.hpp"
 
+#include <array>
 #include <stdexcept>
 
 namespace ShaderRecompiler {
@@ -76,6 +77,50 @@ static inline uint aps5_image_cmpswap(T image, uint value, uint comparator, C...
     return comparator;
 }
 
+template <uint Bits>
+static inline int aps5_narrow_signed(uint value) { return extract_bits(as_type<int>(value), 0u, Bits); }
+
+struct aps5_narrow_swap { template <uint> static uint next(uint, uint value, uint) { return value; } };
+struct aps5_narrow_cmpswap { template <uint> static uint next(uint old, uint value, uint comparator) { return old == comparator ? value : old; } };
+struct aps5_narrow_add { template <uint> static uint next(uint old, uint value, uint) { return old + value; } };
+struct aps5_narrow_sub { template <uint> static uint next(uint old, uint value, uint) { return old - value; } };
+struct aps5_narrow_smin { template <uint Bits> static uint next(uint old, uint value, uint) { return aps5_narrow_signed<Bits>(value) < aps5_narrow_signed<Bits>(old) ? value : old; } };
+struct aps5_narrow_umin { template <uint> static uint next(uint old, uint value, uint) { return min(old, value); } };
+struct aps5_narrow_smax { template <uint Bits> static uint next(uint old, uint value, uint) { return aps5_narrow_signed<Bits>(value) > aps5_narrow_signed<Bits>(old) ? value : old; } };
+struct aps5_narrow_umax { template <uint> static uint next(uint old, uint value, uint) { return max(old, value); } };
+struct aps5_narrow_and { template <uint> static uint next(uint old, uint value, uint) { return old & value; } };
+struct aps5_narrow_or { template <uint> static uint next(uint old, uint value, uint) { return old | value; } };
+struct aps5_narrow_xor { template <uint> static uint next(uint old, uint value, uint) { return old ^ value; } };
+struct aps5_narrow_inc { template <uint> static uint next(uint old, uint value, uint) { return aps5_image_inc::next(old, value, 0u); } };
+struct aps5_narrow_dec { template <uint> static uint next(uint old, uint value, uint) { return aps5_image_dec::next(old, value, 0u); } };
+
+static inline uint aps5_texel_lock_slot(uint hash) { return hash ^ (hash >> 16u); }
+
+template <typename Operation, uint Bits, bool Elect, typename T, typename... C>
+static inline uint aps5_image_narrow(T image, device atomic_uint* lock, uint value, uint comparator, C... at)
+{
+    const uint mask = (1u << Bits) - 1u;
+    uint old = 0u;
+    bool done = false;
+    while (!done) {
+        if (!Elect || simd_is_first()) {
+            uint expected = 0u;
+            if (atomic_compare_exchange_weak_explicit(lock, &expected, 1u, memory_order_relaxed, memory_order_relaxed)) {
+                atomic_thread_fence(mem_flags::mem_device | mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);
+                image.fence();
+                old = image.read(at...).x & mask;
+                const uint held = atomic_load_explicit(lock, memory_order_relaxed);
+                const uint next = Operation::template next<Bits>(old, value & mask, comparator & mask) & mask;
+                image.write(uint4(next | (old & (held - 1u)), 0u, 0u, 0u), at...);
+                atomic_thread_fence(mem_flags::mem_device | mem_flags::mem_texture, memory_order_seq_cst, thread_scope_device);
+                atomic_exchange_explicit(lock, 0u, memory_order_relaxed);
+                done = true;
+            }
+        }
+    }
+    return old;
+}
+
 )MSL";
 
 std::string Native(const char* function, const MslImageAtomicOperands& operands) {
@@ -112,6 +157,37 @@ bool IsMslImageAtomic32(IrOpcode opcode) {
 
 std::string_view MslImageAtomicPrelude() {
     return Prelude;
+}
+
+std::string MslTexelLockSlot(std::span<const std::string> coordinates) {
+    constexpr std::array<std::string_view, 3> factors{"0x9e3779b1u", "0x85ebca77u", "0xc2b2ae3du"};
+    if (coordinates.empty() || coordinates.size() > factors.size()) throw std::runtime_error("MSL emitter: a texel lock takes one to three coordinates");
+    std::string hash;
+    for (std::size_t index = 0; index < coordinates.size(); ++index) hash += (index != 0u ? " ^ (" : "(") + coordinates[index] + ") * " + std::string(factors[index]);
+    return "aps5_texel_lock_slot(" + hash + ")";
+}
+
+std::string MslNarrowImageAtomic(IrOpcode opcode, const MslImageAtomicOperands& operands, std::uint32_t bits, const std::string& lock, bool elect) {
+    const auto operation = [&]() -> std::string {
+        switch (opcode) {
+        case IrOpcode::ImageAtomicSwap32: return "swap";
+        case IrOpcode::ImageAtomicCmpSwap32: return "cmpswap";
+        case IrOpcode::ImageAtomicIAdd32: return "add";
+        case IrOpcode::ImageAtomicISub32: return "sub";
+        case IrOpcode::ImageAtomicSMin32: return "smin";
+        case IrOpcode::ImageAtomicUMin32: return "umin";
+        case IrOpcode::ImageAtomicSMax32: return "smax";
+        case IrOpcode::ImageAtomicUMax32: return "umax";
+        case IrOpcode::ImageAtomicAnd32: return "and";
+        case IrOpcode::ImageAtomicOr32: return "or";
+        case IrOpcode::ImageAtomicXor32: return "xor";
+        case IrOpcode::ImageAtomicInc32: return "inc";
+        case IrOpcode::ImageAtomicDec32: return "dec";
+        default: throw std::runtime_error("MSL emitter: the opcode is not an integer image atomic an 8- or 16-bit texel can take");
+        }
+    }();
+    if (bits != 8u && bits != 16u) throw std::runtime_error("MSL emitter: a narrow image atomic is neither 8-bit nor 16-bit");
+    return "aps5_image_narrow<aps5_narrow_" + operation + ", " + std::to_string(bits) + "u, " + (elect ? "true" : "false") + ">(" + operands.texture + ", " + lock + ", " + operands.value + ", " + (operands.comparator.empty() ? std::string("0u") : operands.comparator) + ", " + operands.coordinate + ")";
 }
 
 std::string MslImageAtomic32(IrOpcode opcode, const MslImageAtomicOperands& operands) {

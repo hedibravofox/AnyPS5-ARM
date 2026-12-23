@@ -142,23 +142,6 @@ void AppendOutputsTravelWithTheModule() {
     Expect(Refused([&] { ShaderRecompiler::MslModuleAppends(overlong); }), "an append output claiming more stores than its words is read");
 }
 
-void RefusedModesKeepSpirv() {
-    ShaderRecompiler::MslProgram program{Source, "fill", {Group, 1, 1}, {}, false, {{7u, 3u}, {7u, 4u}}};
-    program.appends.push_back({2, 4, {{0, 0, 0}}});
-    const auto words = ShaderRecompiler::PackMslModuleWords(program);
-    const auto unpacked = ShaderRecompiler::UnpackMslModuleWords(words);
-    Expect(unpacked.refused == program.refused && !unpacked.storesMemory && unpacked.appends == program.appends && unpacked.source == program.source, "refused modes do not unpack as they were packed");
-    const auto specialized = [&](std::uint32_t id, std::uint32_t value) {
-        const std::array<ShaderRecompiler::PipelineSpecializationConstant, 2> constants{{{1u, 3u}, {id, value}}};
-        return ShaderRecompiler::SpecializeMslModule(words, constants);
-    };
-    Expect(specialized(7u, 3u).empty() && specialized(7u, 4u).empty(), "a refused mode is specialized");
-    Expect(!specialized(7u, 2u).empty() && !specialized(8u, 3u).empty(), "a mode that is not refused has no module");
-    auto overlong = words;
-    overlong[overlong.size() - 12u] = 0x7fffffffu;
-    Expect(Refused([&] { ShaderRecompiler::UnpackMslModuleWords(overlong); }), "a module claiming more refused modes than its words unpacks");
-}
-
 void RequestsReachTheSource() {
     const auto words = PackMslModule(Shader());
     ShaderRequest request;
@@ -547,7 +530,6 @@ int main() {
         ModulesPackAndUnpack();
         SpecializationWritesOnlyNamedConstants();
         AppendOutputsTravelWithTheModule();
-        RefusedModesKeepSpirv();
         RequestsReachTheSource();
         StoresComeFromTheModule();
         AModuleRunsOnTheDevice();

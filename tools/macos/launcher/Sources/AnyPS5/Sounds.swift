@@ -42,7 +42,7 @@ final class Sounds {
         requests += 1
         Feel.shared.sound(cue)
         if cue != .hover { lastCue = ProcessInfo.processInfo.systemUptime }
-        guard enabled, let buffer = buffers[cue] else { return }
+        guard enabled, UserScreen.allows(.sound(cue)), let buffer = buffers[cue] else { return }
         // The engine stops itself when the output changes (another device, sleep and wake), and a
         // player asked to play on a stopped engine raises an Objective-C exception ("player did not
         // see an IO cycle") that ends the app. So it is started whenever it is not running, as

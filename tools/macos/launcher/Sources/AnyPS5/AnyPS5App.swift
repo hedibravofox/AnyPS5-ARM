@@ -41,6 +41,7 @@ enum Entry {
         }
         // The home screen's start animation plays in the launcher only, never in the previews or tests.
         StartupIntro.enabled = true
+        MainActor.assumeIsolated { UserScreen.live = true }
         AnyPS5App.main()
     }
 }

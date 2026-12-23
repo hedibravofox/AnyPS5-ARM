@@ -3,6 +3,8 @@
 
 #include "IntermediateRepresentation/IrOpcode.hpp"
 
+#include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -18,6 +20,8 @@ struct MslImageAtomicOperands {
 
 bool IsMslImageAtomic32(IrOpcode opcode);
 std::string_view MslImageAtomicPrelude();
+std::string MslTexelLockSlot(std::span<const std::string> coordinates);
+std::string MslNarrowImageAtomic(IrOpcode opcode, const MslImageAtomicOperands& operands, std::uint32_t bits, const std::string& lock, bool elect);
 std::string MslImageAtomic32(IrOpcode opcode, const MslImageAtomicOperands& operands);
 
 }

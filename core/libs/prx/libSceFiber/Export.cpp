@@ -38,9 +38,7 @@
 #ifdef APS5_ASAN
 #include <pthread.h>
 #endif
-#ifdef __APPLE__
 #include "prx/libc/include/GuestWriteWatch.hpp"
-#endif
 
 #ifdef APS5_ASAN
 #define APS5_FIBER_ENTRY_SYMBOL APS5_ASM_SYMBOL("Aps5FiberEntry_nid_no_patch")
@@ -287,21 +285,10 @@ static_assert(sizeof(InitialFrame) == 8 + 6 * 8 + 8, "initial fiber frame must m
 
 static StackBounds CurrentBounds() {
 #ifdef APS5_ASAN
-#ifdef __APPLE__
     void* top = pthread_get_stackaddr_np(pthread_self());
     const auto size = pthread_get_stacksize_np(pthread_self());
     auto* bottom = static_cast<std::uint8_t*>(top) - size;
     return {top, bottom, bottom};
-#else
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    void* bottom = nullptr;
-    std::size_t size = 0;
-    pthread_getattr_np(pthread_self(), &attr);
-    pthread_attr_getstack(&attr, &bottom, &size);
-    pthread_attr_destroy(&attr);
-    return {static_cast<std::uint8_t*>(bottom) + size, bottom, bottom};
-#endif
 #else
     return {};
 #endif
@@ -309,7 +296,6 @@ static StackBounds CurrentBounds() {
 
 static void SetBounds(const StackBounds&) {}
 
-#ifdef __APPLE__
 static void PinStack(const void* context, std::uint64_t bytes) {
     GuestWriteWatch::GuestWriteWatchBeginHostWrite_nid_postfix(context, static_cast<std::size_t>(bytes));
 }
@@ -317,11 +303,6 @@ static void PinStack(const void* context, std::uint64_t bytes) {
 static void UnpinStack(const void* context, std::uint64_t bytes) {
     GuestWriteWatch::GuestWriteWatchEndHostWrite_nid_postfix(context, static_cast<std::size_t>(bytes));
 }
-#else
-static void PinStack(const void*, std::uint64_t) {}
-
-static void UnpinStack(const void*, std::uint64_t) {}
-#endif
 
 
 

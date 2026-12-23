@@ -12,9 +12,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -339,13 +336,7 @@ void ToStatus() {
 }
 
 long PeakKilobytes() {
-#ifdef __linux__
-    rusage usage{};
-    getrusage(RUSAGE_SELF, &usage);
-    return usage.ru_maxrss;
-#else
     return 0;
-#endif
 }
 
 void GuestBuffers() {

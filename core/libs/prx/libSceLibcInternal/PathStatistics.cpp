@@ -8,12 +8,10 @@
 #include <string_view>
 #include <system_error>
 #include <unistd.h>
-#ifdef __APPLE__
 #include "prx/libSceLibcInternal/include/Statvfs.hpp"
 #include <cstring>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
-#endif
 
 struct LibcStatvfs;
 
@@ -41,7 +39,6 @@ int HostError(int error) {
     }
 }
 
-#ifdef __APPLE__
 int PathVolume(const std::filesystem::path& path, bool directory, LibcStatvfs* output) {
     struct statvfs host{};
     if (::statvfs(path.c_str(), &host) != 0) return Fail(HostError(errno));
@@ -66,21 +63,6 @@ int PathVolume(const std::filesystem::path& path, bool directory, LibcStatvfs* o
     if (!GuestCopyOut_nid_no_patch(output, &result, sizeof(result))) return Fail(14);
     return 0;
 }
-#else
-struct Descriptor {
-    int value;
-    ~Descriptor() {
-        const int saved = errno;
-        ::close(value);
-        errno = saved;
-    }
-};
-
-int OpenMetadata(const std::filesystem::path& path, bool directory) {
-    const int descriptor = ::open(path.c_str(), O_PATH | O_CLOEXEC | (directory ? O_DIRECTORY : 0));
-    return descriptor < 0 ? Fail(HostError(errno)) : descriptor;
-}
-#endif
 }
 
 extern "C" int APS5_VABI statvfs_nid_postfix(const char* path, LibcStatvfs* output) {
@@ -93,15 +75,7 @@ extern "C" int APS5_VABI statvfs_nid_postfix(const char* path, LibcStatvfs* outp
     const bool directory = last == '/' || last == '\\' || FinalPathComponentIsDot_nid_no_patch(guestPath.c_str());
     std::filesystem::path native;
     if (const int error = ResolvePathError_nid_no_patch(guestPath.c_str(), native)) return Fail(error);
-#ifdef __APPLE__
     if (PathVolume(native, directory, output) != 0) return -1;
     errno = saved;
     return 0;
-#else
-    const int descriptor = OpenMetadata(native, directory);
-    if (descriptor < 0) return -1;
-    const Descriptor owner{descriptor};
-    errno = saved;
-    return fstatvfs_nid_postfix(descriptor, output);
-#endif
 }

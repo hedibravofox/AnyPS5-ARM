@@ -238,7 +238,7 @@ final class RingBanner {
     private var activation: NSObjectProtocol?
 
     func show(_ call: TogetherRinging) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        guard UserScreen.allows(.panel("call")), let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let size = TrophyBanner.size
         let top = screen.frame.maxY - screen.safeAreaInsets.top
         let panel = self.panel ?? makePanel()

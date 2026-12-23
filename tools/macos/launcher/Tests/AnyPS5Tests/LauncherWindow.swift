@@ -4,14 +4,17 @@ import SwiftUI
 import XCTest
 
 /// The launcher's screen in a real window, for what only a window shows: where the cursor is,
-/// what a click does, how far a list scrolled. A window comes up, so these run on CI only.
+/// what a click does, how far a list scrolled. A window comes up, so these run only when
+/// ANYPS5_LAUNCHER_WINDOW_TESTS=1 asks for them.
 @MainActor
 final class LauncherWindow {
+    static var allowed: Bool { ProcessInfo.processInfo.environment["ANYPS5_LAUNCHER_WINDOW_TESTS"] == "1" }
+
     let window: NSWindow
     let model: AppModel
 
     init(_ model: AppModel, width: CGFloat = 1600, height: CGFloat = 900) throws {
-        guard ProcessInfo.processInfo.environment["CI"] == "true" else { throw XCTSkip("opens a window: CI only") }
+        guard LauncherWindow.allowed else { throw XCTSkip("opens a window on the screen: only with ANYPS5_LAUNCHER_WINDOW_TESTS=1") }
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.regular)
         self.model = model

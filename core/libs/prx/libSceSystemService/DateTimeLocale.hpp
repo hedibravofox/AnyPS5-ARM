@@ -14,12 +14,7 @@
 #include <system_error>
 #include <vector>
 
-#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
-#else
-#include <langinfo.h>
-#include <locale.h>
-#endif
 
 namespace SystemServiceDateTime {
 
@@ -261,17 +256,6 @@ inline HostPatterns PosixHostPatterns(const Environment& environment, const Lang
     return host;
 }
 
-#if !defined(__APPLE__)
-inline LangInfo ReadLangInfo(const std::string& name) {
-    locale_t locale = newlocale(LC_TIME_MASK, name.c_str(), static_cast<locale_t>(nullptr));
-    if (locale == static_cast<locale_t>(nullptr)) return {};
-    LangInfo info{true, nl_langinfo_l(D_FMT, locale), nl_langinfo_l(T_FMT, locale)};
-    freelocale(locale);
-    return info;
-}
-#endif
-
-#if defined(__APPLE__)
 inline std::string MacTemplatePattern(const char* text, CFLocaleRef locale) {
     CFStringRef templateText = CFStringCreateWithCString(kCFAllocatorDefault, text, kCFStringEncodingUTF8);
     if (templateText == nullptr) return {};
@@ -302,14 +286,9 @@ inline HostPatterns MacHostPatterns() {
     if (locale != nullptr) CFRelease(locale);
     return host;
 }
-#endif
 
 inline HostPatterns HostPatternsOfThisHost() {
-#if defined(__APPLE__)
     return MacHostPatterns();
-#else
-    return PosixHostPatterns([](const char* name) { return std::getenv(name); }, ReadLangInfo);
-#endif
 }
 
 inline bool EqualsAuto(std::string_view text) {

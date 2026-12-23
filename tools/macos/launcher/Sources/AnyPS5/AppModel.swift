@@ -545,7 +545,7 @@ final class AppModel: ObservableObject {
     /// The launcher's own crash or stall last time, until offered (LauncherReport.swift).
     var launcherReport: LauncherReportState?
     /// Opens a link in the browser; the tests keep it.
-    var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var openLink: (URL) -> Void = { UserScreen.open($0) }
     var showFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     var launcherReportFolder = LauncherProblemReport.defaultFolder
     @Published private(set) var galleryShots: [URL] = []
@@ -1952,6 +1952,7 @@ final class AppModel: ObservableObject {
     }
 
     private func offerAppleTools() {
+        guard UserScreen.allows(.program("xcode-select")) else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
         process.arguments = ["--install"]
@@ -2797,7 +2798,7 @@ final class AppModel: ObservableObject {
         alert.informativeText = T.format(.useGamesFolderDetail, found.count, root.abbreviatedPath)
         alert.addButton(withTitle: T.text(.useGamesFolderConfirm))
         alert.addButton(withTitle: T.text(.cancel))
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.ask() == .alertFirstButtonReturn else { return }
         chooseFolder(root)
         if let single, let index = games.firstIndex(where: { $0.titleID == single.titleID }) { selected = index }
     }
@@ -2818,7 +2819,7 @@ final class AppModel: ObservableObject {
     func saveSync(for game: Game) -> SaveSync? {
         guard preferences.saveSync == true, copyKind(of: game) != .native, let root = syncRoot, let folder = gameFolder(game) else { return nil }
         let profile = saveSyncProfile
-        return SaveSync(game: folder, cloud: SaveSync.folder(in: root, titleID: game.titleID, profile: profile), backups: SaveBackup.folder(for: game),
+        return SaveSync(game: folder, cloud: SaveSync.folder(in: root, titleID: game.titleID, profile: profile, kind: copyKind(of: game) ?? .rosetta), backups: SaveBackup.folder(for: game),
                         mac: Host.current().localizedName ?? "Mac", profile: profile)
     }
 
@@ -3152,7 +3153,7 @@ final class AppModel: ObservableObject {
         sessionStart = nil
         familyGameEnded()
         showWindows()
-        NSApp.activate(ignoringOtherApps: true)
+        UserScreen.activate()
         if !emulatorStopped, code != 0 { show(TRetro.format(.retroEmulatorExited, disc.platform.emulator, Int(code)), symbol: "exclamationmark.triangle.fill") }
         if let next = launchAfterExit, let game = games.first(where: { $0.id == next }) {
             launchAfterExit = nil
@@ -3217,7 +3218,7 @@ final class AppModel: ObservableObject {
         }
         endCover()
         showWindows()
-        NSApp.activate(ignoringOtherApps: true)
+        UserScreen.activate()
         if let next = launchAfterExit, let game = games.first(where: { $0.id == next }) {
             launchAfterExit = nil
             selected = games.firstIndex(of: game) ?? selected
@@ -3680,7 +3681,7 @@ final class AppModel: ObservableObject {
     func bringLauncherFront() {
         guard !NSApp.isActive else { return }
         showWindows()
-        NSApp.activate(ignoringOtherApps: true)
+        UserScreen.activate()
     }
 
     // MARK: Trophy notifications
@@ -3831,7 +3832,7 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "\(game.name) - AnyPS5.json".replacingOccurrences(of: "/", with: "-")
         panel.prompt = T.text(.exportSettings)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         do {
             try SharedSettings(game: game, settings: settings(for: game)).data().write(to: url, options: .atomic)
             show(T.text(.settingsExported), symbol: "square.and.arrow.up")
@@ -3845,7 +3846,7 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.prompt = T.text(.importSettings)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.ask() == .OK, let url = panel.url else { return }
         guard let data = try? Data(contentsOf: url), let shared = try? SharedSettings.read(data) else {
             show(T.text(.settingsFileFailed), symbol: "exclamationmark.triangle.fill")
             return
@@ -3875,7 +3876,7 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.prompt = T.text(.pickFolder)
         panel.directoryURL = start
-        return panel.runModal() == .OK ? panel.url : nil
+        return panel.ask() == .OK ? panel.url : nil
     }
 
     func chooseScreenshotsFolder() {
@@ -3888,7 +3889,7 @@ final class AppModel: ObservableObject {
 
     func showScreenshots() {
         try? FileManager.default.createDirectory(at: screenshotsFolder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(screenshotsFolder)
+        UserScreen.open(screenshotsFolder)
     }
 
     // MARK: Files
@@ -3982,7 +3983,7 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.directoryURL = FileManager.default.fileExists(atPath: backups.path) ? backups : nil
         panel.prompt = T.text(.restoreSaves)
-        guard panel.runModal() == .OK, let backup = panel.url else { return }
+        guard panel.ask() == .OK, let backup = panel.url else { return }
         do {
             try SaveBackup.restore(backup, into: folder, keepingIn: backups, date: Date())
             loadTrophies(game, again: true)

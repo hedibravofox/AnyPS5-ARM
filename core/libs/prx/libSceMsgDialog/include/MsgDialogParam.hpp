@@ -35,7 +35,6 @@ struct ParsedParam {
     std::string text;
 };
 
-#if defined(__linux__) || defined(__APPLE__)
 inline bool ReadGuest(void* destination, const void* source, std::size_t bytes) {
     const int savedErrno = errno;
     bool read = false;
@@ -48,11 +47,6 @@ inline bool ReadGuest(void* destination, const void* source, std::size_t bytes) 
     errno = savedErrno;
     return read;
 }
-#else
-inline bool ReadGuest(void*, const void*, std::size_t) {
-    return false;
-}
-#endif
 
 inline ParsedParam ParseParam(const void* param) {
     ParsedParam parsed;

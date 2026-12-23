@@ -1,7 +1,4 @@
 #include "prx/libSceLibreSsl3/libSceLibreSsl3.hpp"
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
 
 #include <cerrno>
 #include <cstddef>
@@ -18,13 +15,7 @@
 namespace {
 
 long PeakKilobytes() {
-#ifdef __linux__
-    rusage usage{};
-    getrusage(RUSAGE_SELF, &usage);
-    return usage.ru_maxrss;
-#else
     return 0;
-#endif
 }
 
 using Bytes = std::vector<unsigned char>;

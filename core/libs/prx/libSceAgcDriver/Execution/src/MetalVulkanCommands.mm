@@ -2807,7 +2807,8 @@ void BeginRenderPass(VkCommandBuffer buffer, const VkRenderPassBeginInfo& beginI
         attach(color, index, pass.attachments[index].loadOp);
         if (pass.resolves[i] != VK_ATTACHMENT_UNUSED) {
             if (!fullArea) throw MetalUnsupported("Metal backend: resolving a partial render area is not implemented");
-            color.resolveTexture = As<ImageView>(framebuffer.views.at(pass.resolves[i]))->texture;
+            const auto* resolve = As<ImageView>(framebuffer.views.at(pass.resolves[i]));
+            color.resolveTexture = resolve->attachment != nil ? resolve->attachment : resolve->texture;
             color.resolveLevel = 0;
             color.resolveSlice = 0;
             color.storeAction = color.storeAction == MTLStoreActionStore ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;

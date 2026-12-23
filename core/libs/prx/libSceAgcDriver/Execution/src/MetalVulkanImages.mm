@@ -169,6 +169,10 @@ VkResult VKAPI_CALL CreateImageView(VkDevice, const VkImageViewCreateInfo* info,
     const auto viewType = image->type == VK_IMAGE_TYPE_3D ? MTLTextureType3D : ViewTypeOf(info->viewType, *image);
     view->texture = [image->texture newTextureViewWithPixelFormat:pixel textureType:viewType levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(image->type == VK_IMAGE_TYPE_3D ? 0 : info->subresourceRange.baseArrayLayer, sliceCount) swizzle:swizzle];
     view->attachment = view->texture;
+    const bool swizzled = swizzle.red != MTLTextureSwizzleRed || swizzle.green != MTLTextureSwizzleGreen || swizzle.blue != MTLTextureSwizzleBlue || swizzle.alpha != MTLTextureSwizzleAlpha;
+    if (swizzled && (image->texture.usage & MTLTextureUsageRenderTarget) != 0) {
+        view->attachment = [image->texture newTextureViewWithPixelFormat:pixel textureType:viewType levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(image->type == VK_IMAGE_TYPE_3D ? 0 : info->subresourceRange.baseArrayLayer, sliceCount)];
+    }
     if (pixel != image->texture.pixelFormat && (pixel == MTLPixelFormatX32_Stencil8 || pixel == MTLPixelFormatX24_Stencil8)) {
         view->attachment = [image->texture newTextureViewWithPixelFormat:image->texture.pixelFormat textureType:viewType levels:NSMakeRange(info->subresourceRange.baseMipLevel, levels) slices:NSMakeRange(info->subresourceRange.baseArrayLayer, sliceCount)];
     }

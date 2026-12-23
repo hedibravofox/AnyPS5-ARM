@@ -2350,5 +2350,11 @@
   "quitRemovingNote": "Removing games can be neither paused nor cancelled.",
   "settingsResetSection": "Restore All",
   "settingsResetSectionDetail": "Put every setting in this section back to its default.",
-  "settingsResetSectionDone": "Settings restored to defaults"
+  "settingsResetSectionDone": "Settings restored to defaults",
+  "nativeMake": "Make a native version",
+  "nativeMakeDetail": "This copy was made with the older engine. The native version is translated once for this Mac, which can take about an hour for a large game. It gets a copy of your saves; the older version and its saves stay as they are.",
+  "nativeSavesStay": "Save Sync is off for this version",
+  "nativeSavesStayDetail": "Native versions keep their saves on this Mac for now. Your online saves are not changed.",
+  "nativeCloseFirst": "Close %@ first: its saves are copied into the native version.",
+  "nativeToolsMissing": "This Mac needs Apple's command line tools for native games. Install them in Apple's window, then try again."
 }

@@ -157,6 +157,21 @@ final class DeleteGameModelTests: XCTestCase {
 
     // MARK: Deleting
 
+    func testBothCopiesOfADeletedGameGoAndTheSavesOfEachStay() async throws {
+        let (model, game, _) = try launcher()
+        let root = try XCTUnwrap(model.root(of: game))
+        let older = Installer.places(for: game, root: root, kind: .rosetta), native = Installer.places(for: game, root: root, kind: .native)
+        try write("eboot", to: native.bundle.appendingPathComponent("Contents/MacOS/eboot"))
+        try write("two hours", to: native.data.appendingPathComponent("game/_sd/save.dat"))
+        try write("object", to: native.relinked.appendingPathComponent("work/objects/eboot.o"))
+        model.askDeleteGame(game)
+        model.confirmDeleteGame()
+        await settled(model, game)
+        for place in [older.bundle, older.data, native.bundle, native.data, native.relinked] { XCTAssertFalse(fm.fileExists(atPath: place.path), place.path) }
+        XCTAssertEqual(try String(contentsOf: older.saves.appendingPathComponent("_sd/save.dat"), encoding: .utf8), "forty hours")
+        XCTAssertEqual(try String(contentsOf: native.saves.appendingPathComponent("_sd/save.dat"), encoding: .utf8), "two hours")
+    }
+
     func testTheTileLeavesAtOnceTheFilesGoToTheTrashTheInstallationGoesAndTheSavesStay() async throws {
         let (model, game, trash) = try launcher()
         let root = try XCTUnwrap(model.root(of: game))

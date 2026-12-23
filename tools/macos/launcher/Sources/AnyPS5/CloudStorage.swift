@@ -62,7 +62,7 @@ extension AppModel {
     // MARK: Save Sync through the cloud
 
     func cloudSave(for game: Game) -> TogetherCloudSave? {
-        guard cloudSaveSync, let user = togetherUser, let folder = gameFolder(game) else { return nil }
+        guard cloudSaveSync, copyKind(of: game) != .native, let user = togetherUser, let folder = gameFolder(game) else { return nil }
         let name = game.name
         let questions = TogetherCloudSave.Questions(conflict: { latest in
             await MainActor.run { AppModel.askConflict(game: name, latest: latest) }

@@ -60,6 +60,7 @@ public struct InstallRecord: Codable, Sendable {
     /// The player's own relinker options the bundle was made with (CustomRelinkerOptions), nil
     /// without any.
     public var customRelinkerOptions: [String]? = nil
+    public var kind: CopyKind? = nil
 }
 
 public struct InstallError: LocalizedError {
@@ -189,6 +190,9 @@ public final class Installer: @unchecked Sendable {
     /// after the launcher's; set before `run`.
     public var customRelinkerOptions: [String] = []
 
+    public var nativeTools: @Sendable () -> NativeTools? = { NativeTools.find() }
+    public var copyRuns: @Sendable (URL) -> Bool = { NativeSaves.processes(in: $0) }
+
     /// A background unlock (a new game prepared on its own): the tools it runs go in the
     /// system's background band, as `taskpolicy -b` puts them, so a game or anything the user
     /// does comes first. Set to false while it runs (the user asked to play it), it goes on at
@@ -200,7 +204,7 @@ public final class Installer: @unchecked Sendable {
             isBackground = newValue
             let process = running
             lock.unlock()
-            if let process, process.isRunning, process.processIdentifier > 0 { Installer.setBackground(process.processIdentifier, newValue) }
+            if let process, process.isRunning { Installer.tree(of: process).forEach { Installer.setBackground($0, newValue) } }
         }
     }
 
@@ -213,19 +217,34 @@ public final class Installer: @unchecked Sendable {
 
     /// The installed bundle of a game folder, inside the games root's store.
     public static func bundle(for game: Game, root: URL) -> URL {
+        bundle(for: game, root: root, kind: activeKind(for: game, root: root))
+    }
+
+    public static func activeKind(for game: Game, root: URL) -> CopyKind {
+        let native = bundle(for: game, root: root, kind: .native)
+        return FileManager.default.fileExists(atPath: native.path) ? .native : .rosetta
+    }
+
+    public static func bundle(for game: Game, root: URL, kind: CopyKind) -> URL {
+        root.appendingPathComponent(GameLibrary.storeName).appendingPathComponent("Games").appendingPathComponent(copyName(for: game, kind: kind) + ".app")
+    }
+
+    static func copyName(for game: Game, kind: CopyKind) -> String {
         var hash: UInt64 = 0xCBF2_9CE4_8422_2325
         for byte in game.folder.standardizedFileURL.path.utf8 {
             hash ^= UInt64(byte)
             hash = hash &* 0x100_0000_01B3
         }
-        let name = game.titleID.filter { $0.isLetter || $0.isNumber } + "-" + String(hash & 0xFF_FFFF, radix: 16)
-        return root.appendingPathComponent(GameLibrary.storeName).appendingPathComponent("Games").appendingPathComponent(name + ".app")
+        return game.titleID.filter { $0.isLetter || $0.isNumber } + "-" + String(hash & 0xFF_FFFF, radix: 16) + kind.suffix
     }
 
     /// Where an installed game's files and saves live, outside its bundle.
     public static func dataFolder(for game: Game, root: URL) -> URL {
-        root.appendingPathComponent(GameLibrary.storeName).appendingPathComponent("Data")
-            .appendingPathComponent(bundle(for: game, root: root).deletingPathExtension().lastPathComponent)
+        dataFolder(for: game, root: root, kind: activeKind(for: game, root: root))
+    }
+
+    public static func dataFolder(for game: Game, root: URL, kind: CopyKind) -> URL {
+        root.appendingPathComponent(GameLibrary.storeName).appendingPathComponent("Data").appendingPathComponent(copyName(for: game, kind: kind))
     }
 
     /// The game's download data, /download0 to /download2 as the game sees them: what it fetched
@@ -267,8 +286,13 @@ public final class Installer: @unchecked Sendable {
     }
 
     public static func places(for game: Game, root: URL) -> Places {
-        Places(bundle: bundle(for: game, root: root), data: dataFolder(for: game, root: root), relinked: keptRelink(for: game, root: root),
-               saves: keptSaves(for: game, root: root))
+        places(for: game, root: root, kind: activeKind(for: game, root: root))
+    }
+
+    public static func places(for game: Game, root: URL, kind: CopyKind) -> Places {
+        let data = dataFolder(for: game, root: root, kind: kind)
+        return Places(bundle: bundle(for: game, root: root, kind: kind), data: data,
+                      relinked: kind == .native ? translation(for: game, root: root) : keptRelink(for: game, root: root), saves: keptSaves(data: data))
     }
 
     /// `keepSaves(_:root:)` for the places read earlier.
@@ -433,7 +457,7 @@ public final class Installer: @unchecked Sendable {
         paused = true
         let process = running
         lock.unlock()
-        if let process, process.isRunning, process.processIdentifier > 0 { kill(process.processIdentifier, SIGSTOP) }
+        if let process, process.isRunning { Installer.tree(of: process).forEach { kill($0, SIGSTOP) } }
     }
 
     public func resume() {
@@ -442,7 +466,12 @@ public final class Installer: @unchecked Sendable {
         let process = running
         lock.broadcast()
         lock.unlock()
-        if let process, process.processIdentifier > 0 { kill(process.processIdentifier, SIGCONT) }
+        if let process { Installer.tree(of: process).forEach { kill($0, SIGCONT) } }
+    }
+
+    static func tree(of process: Process) -> [pid_t] {
+        let pid = process.processIdentifier
+        return pid > 0 ? [pid] + ChildProcesses.descendants(of: pid, parents: ChildProcesses.parents()) : []
     }
 
     /// Throws when cancelled; while paused, waits for the resume (or the cancel).
@@ -476,7 +505,7 @@ public final class Installer: @unchecked Sendable {
     /// Where the relinker's output of a game is kept for the next unlock, in the store.
     public static func keptRelink(for game: Game, root: URL) -> URL {
         root.appendingPathComponent(GameLibrary.storeName).appendingPathComponent("Relinked")
-            .appendingPathComponent(bundle(for: game, root: root).deletingPathExtension().lastPathComponent)
+            .appendingPathComponent(copyName(for: game, kind: .rosetta))
     }
 
     /// What the relinker's output depends on: the toolkit, how it is called, and the dump's
@@ -591,6 +620,7 @@ public final class Installer: @unchecked Sendable {
         let modules = Installer.modules(of: game)
         let executables = ([URL(fileURLWithPath: "eboot.bin")] + modules).reduce(Int64(0)) { $0 + size(Installer.source($1, of: game)) }
         let clones = keepsRelinks(root: root)
+        let native = toolkit.kind == .native
         // The toolkit's files go in as clones from the same APFS drive, else as copies.
         var libraries: Int64 = 0
         if !Installer.clones(from: toolkit.root, to: root) {
@@ -599,42 +629,49 @@ public final class Installer: @unchecked Sendable {
             if toolkit.carriesVulkanLoader { for name in Toolkit.vulkanFiles { libraries += size(toolkit.vulkan.appendingPathComponent(name)) } }
         }
         var kept: Int64?
-        if clones, let reusable = reusableRelink(for: game, root: root, key: relinkKey(game: game, toolkit: toolkit, modules: modules, flags: relinkerFlags.filter(toolkit.supports), custom: customRelinkerOptions)) {
+        if native {
+            kept = nil
+        } else if clones, let reusable = reusableRelink(for: game, root: root, key: relinkKey(game: game, toolkit: toolkit, modules: modules, flags: relinkerFlags.filter(toolkit.supports), custom: customRelinkerOptions)) {
             kept = GameLibrary.size(of: reusable)
         }
         // The game's own files are cloned, or linked where they cannot be: never copied.
-        return UnlockSpace(executables: executables, libraries: libraries, copied: 0, clones: clones, keptRelink: kept)
+        return UnlockSpace(executables: executables, libraries: libraries, copied: 0, clones: clones, keptRelink: kept, native: native)
     }
 
     public func run(root: URL) throws -> URL {
         let fileManager = FileManager.default
-        let bundle = Installer.bundle(for: game, root: root)
+        let kind = toolkit.kind
+        let native = kind == .native
+        let bundle = Installer.bundle(for: game, root: root, kind: kind)
+        let data = Installer.dataFolder(for: game, root: root, kind: kind)
         let store = root.appendingPathComponent(GameLibrary.storeName)
         let work = store.appendingPathComponent("Work").appendingPathComponent(UUID().uuidString)
         defer { try? fileManager.removeItem(at: work) }
         let partial = bundle.deletingPathExtension().appendingPathExtension("partial")
         // A half-made one the launcher was quit over may hold the saves: they come out before it
         // is made again.
-        try Installer.rescueSaves(partial: partial, data: Installer.dataFolder(for: game, root: root))
+        try Installer.rescueSaves(partial: partial, data: data)
         defer { try? fileManager.removeItem(at: partial) }
 
         // 0. The room it takes, before anything is written.
         try checkCancelled()
         let space = Installer.plan(game: game, toolkit: toolkit, root: root, relinkerFlags: relinkerFlags, customRelinkerOptions: customRelinkerOptions)
         if let shortage = space.shortage(free: freeSpace(root), volume: FreeSpace.volumeName(at: root)) { throw shortage }
+        if native { try refuseRunningCopy(root: root) }
 
         lock.withLock { leftOutModules = [] }
         let modules = Installer.modules(of: game)
         // An option this engine lacks is left out; one it refuses is dropped below.
-        var flags = relinkerFlags.filter(toolkit.supports)
+        var flags = native ? [] : relinkerFlags.filter(toolkit.supports)
         for flag in relinkerFlags where !flags.contains(flag) {
             log("\(game.titleID): this engine does not support \(flag.rawValue), the game is rebuilt without it")
         }
-        var custom = customRelinkerOptions
+        var custom = native ? [] : customRelinkerOptions
+        if native && !customRelinkerOptions.isEmpty { log("\(game.titleID): the relinker's options do not apply to a native game") }
         var key = Installer.relinkKey(game: game, toolkit: toolkit, modules: modules, flags: flags, custom: custom)
         let keeps = Installer.keepsRelinks(root: root)
         let relinked: URL
-        if keeps, let reusable = Installer.reusableRelink(for: game, root: root, key: key) {
+        if !native, keeps, let reusable = Installer.reusableRelink(for: game, root: root, key: key) {
             // Nothing the relinker depends on changed since the last unlock: its output is reused.
             log("\(game.titleID): the executable and modules are unchanged, the relinked ones are reused")
             relinked = reusable
@@ -661,6 +698,14 @@ public final class Installer: @unchecked Sendable {
                 progress(.unwrap, Double(index + 1) / Double(inputs.count))
             }
 
+            if native {
+                let parameters = Installer.source(URL(fileURLWithPath: "sce_sys/param.json"), of: game)
+                try fileManager.createDirectory(at: source.appendingPathComponent("sce_sys"), withIntermediateDirectories: true)
+                try fileManager.copyItem(at: parameters, to: source.appendingPathComponent("sce_sys/param.json"))
+                progress(.relink, 0)
+                relinked = try translate(source, root: root)
+                progress(.relink, 1)
+            } else {
             // 2. The relinker turns them into a Mach-O executable and guest modules.
             progress(.relink, 0)
             let output = work.appendingPathComponent("out")
@@ -697,6 +742,7 @@ public final class Installer: @unchecked Sendable {
             guard fileManager.fileExists(atPath: output.appendingPathComponent("eboot").path) else { throw InstallError("relinker wrote no executable") }
             relinked = keeps ? Installer.keep(output, key: key, leftOut: leftOut, for: game, root: root) : output
             progress(.relink, 1)
+            }
         }
 
         // 3. The game files, cloned (no extra space on APFS) or linked where the disk cannot clone,
@@ -721,7 +767,7 @@ public final class Installer: @unchecked Sendable {
         let eboot = macOS.appendingPathComponent("eboot")
         try fileManager.copyItem(at: relinked.appendingPathComponent("eboot"), to: eboot)
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: eboot.path)
-        let patches = GamePatches.load(titleID: game.titleID, from: toolkit.patches)
+        let patches = native ? nil : GamePatches.load(titleID: game.titleID, from: toolkit.patches)
         if let patches {
             for (name, state) in try patches.apply(to: eboot) { log("\(game.titleID) patch \(name): \(state)") }
         }
@@ -729,7 +775,7 @@ public final class Installer: @unchecked Sendable {
         for library in try Toolkit.bundledLibraries(in: toolkit.libraries) {
             try fileManager.copyItem(at: library, to: macOS.appendingPathComponent("libs").appendingPathComponent(library.lastPathComponent))
         }
-        var script = Installer.launchHead(identifier: game.bundleIdentifier, vulkanLoader: toolkit.carriesVulkanLoader)
+        var script = Installer.launchHead(identifier: game.bundleIdentifier(of: toolkit.kind), vulkanLoader: toolkit.carriesVulkanLoader)
         if toolkit.carriesVulkanLoader {
             for name in ["libvulkan.1.dylib", "libMoltenVK.dylib"] {
                 try fileManager.copyItem(at: toolkit.vulkan.appendingPathComponent(name), to: macOS.appendingPathComponent("libs").appendingPathComponent(name))
@@ -754,7 +800,7 @@ public final class Installer: @unchecked Sendable {
         var info: [String: Any] = [
             "CFBundleName": game.name,
             "CFBundleDisplayName": game.name,
-            "CFBundleIdentifier": game.bundleIdentifier,
+            "CFBundleIdentifier": game.bundleIdentifier(of: toolkit.kind),
             "CFBundleExecutable": "launch",
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": game.update?.version ?? game.version,
@@ -768,12 +814,18 @@ public final class Installer: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(InstallRecord(source: game.folder.path, titleID: game.titleID, toolkit: toolkit.version, date: Date(), update: game.update?.version, relinkerFlags: flags.isEmpty ? nil : flags.map(\.rawValue), customRelinkerOptions: custom.isEmpty ? nil : custom)).write(to: resources.appendingPathComponent("anyps5-install.json"))
+        try encoder.encode(InstallRecord(source: game.folder.path, titleID: game.titleID, toolkit: toolkit.version, date: Date(), update: game.update?.version, relinkerFlags: flags.isEmpty ? nil : flags.map(\.rawValue), customRelinkerOptions: custom.isEmpty ? nil : custom, kind: kind)).write(to: resources.appendingPathComponent("anyps5-install.json"))
 
         // 5. Nothing in the bundle keeps a download's marks, then it takes the old one's place.
         progress(.finish, 0)
         Installer.clearMarks(partial)
-        try Installer.place(partial: partial, bundle: bundle, data: Installer.dataFolder(for: game, root: root))
+        let copied = native ? try copySaves(root: root, through: work) : false
+        do {
+            try Installer.place(partial: partial, bundle: bundle, data: data)
+        } catch {
+            if copied { try? fileManager.removeItem(at: Installer.keptSaves(data: data)) }
+            throw error
+        }
         progress(.finish, 1)
         return bundle
     }
@@ -1102,11 +1154,12 @@ public final class Installer: @unchecked Sendable {
         }
     }
 
-    func runTool(_ tool: URL, _ arguments: [String], in directory: URL? = nil, quiet: Bool = false, status: (@Sendable (String) -> Void)? = nil) throws {
+    func runTool(_ tool: URL, _ arguments: [String], in directory: URL? = nil, environment: [String: String]? = nil, quiet: Bool = false, status: (@Sendable (String) -> Void)? = nil) throws {
         let process = Process()
         process.executableURL = tool
         process.arguments = arguments
         if let directory { process.currentDirectoryURL = directory }
+        if let environment { process.environment = environment }
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -1121,7 +1174,7 @@ public final class Installer: @unchecked Sendable {
         try process.run()
         if background { Installer.setBackground(process.processIdentifier, true) }
         // Paused while it was starting.
-        if lock.withLock({ paused }) { kill(process.processIdentifier, SIGSTOP) }
+        if lock.withLock({ paused }) { Installer.tree(of: process).forEach { kill($0, SIGSTOP) } }
         process.waitUntilExit()
         pipe.fileHandleForReading.readabilityHandler = nil
         collected.append(pipe.fileHandleForReading.readDataToEndOfFile())

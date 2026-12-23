@@ -2,10 +2,11 @@
 
     python3 tools/package_native_title.py prepare --dump <dump> --work <dir>
     python3 tools/package_native_title.py translate --work <dir> --translator <dir> [--jobs 4] [--shards 24]
-    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir> [--build <dir>] [--jobs 4]
+    python3 tools/package_native_title.py link --work <dir> --libs <arm64 prx dir> --translator <dir> [--build <dir> | --host-abi <file>] [--jobs 4]
     python3 tools/package_native_title.py bundle --work <dir> --libs <arm64 prx dir> --dump <dump> [--copy-game] <Title.app>
     python3 tools/package_native_title.py check <Title.app>
     python3 tools/package_native_title.py stage-translator --translator <build dir> <output dir>
+    python3 tools/package_native_title.py host-abi --libs <arm64 prx dir> [--build <dir>] [--jobs 4] <host_abi.c>
 
 prepare finds the title's own code: eboot.bin and every .prx or .sprx module anywhere in the dump,
 whatever their number and wherever they lie. Two folders are never read: `fakelib`, the console's own
@@ -511,6 +512,17 @@ def engine_build(libs, build):
     return build
 
 
+def write_host_abi(target, build, jobs):
+    run(sys.executable, TOOLS / "translator" / "host_abi.py", target, "--build", build, "--report", target.with_suffix(".txt"), "--jobs", jobs)
+
+
+def host_abi(arguments):
+    target = arguments.output.resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write_host_abi(target, engine_build(arguments.libs, arguments.build), arguments.jobs)
+    return 0
+
+
 def link(arguments):
     work, translator = arguments.work.resolve(), arguments.translator.resolve()
     groups, missing = shard_state(work)
@@ -518,7 +530,9 @@ def link(arguments):
         raise Failure(f"no objects in {work / 'objects'}")
     if missing and not arguments.incomplete:
         raise Failure(f"translations missing: {' '.join(missing)}; run translate again, or pass --incomplete to check the link alone")
-    build = engine_build(arguments.libs, arguments.build)
+    if arguments.host_abi is not None and not arguments.host_abi.is_file():
+        raise Failure(f"no calling tables: {arguments.host_abi}")
+    build = engine_build(arguments.libs, arguments.build) if arguments.host_abi is None else None
     out = work / "link"
     out.mkdir(exist_ok=True)
     title = json.loads((work / "title.json").read_text())
@@ -556,7 +570,10 @@ def link(arguments):
     records = sorted(name[1:] for name in defined if name.startswith("_aps5_record_"))
     (out / "modules.c").write_text(link_native.module_table(records))
     print(f"{len(records)} guest modules beside the program: {' '.join(name[len('aps5_record_'):] for name in records) or 'none'}")
-    run(sys.executable, TOOLS / "translator" / "host_abi.py", out / "host_abi.c", "--build", build, "--report", out / "host_abi.txt", "--jobs", arguments.jobs)
+    if build is None:
+        shutil.copyfile(arguments.host_abi, out / "host_abi.c")
+    else:
+        write_host_abi(out / "host_abi.c", build, arguments.jobs)
     start, size = GUEST_WINDOW
     (out / "window.s").write_text(f"\t.zerofill __APS5WIN,__window,_aps5_guest_window,{size:#x},14\n")
     parts = [compile_source(out / "stubs.c"), compile_source(out / "thunks.s"), compile_source(out / "resolver.c", "-O2"), compile_source(out / "modules.c"), compile_source(out / "host_abi.c", "-O1"), compile_source(out / "window.s")]
@@ -744,7 +761,9 @@ def main():
     step.add_argument("--work", required=True, type=Path)
     step.add_argument("--libs", required=True, type=Path)
     step.add_argument("--translator", required=True, type=Path)
-    step.add_argument("--build", type=Path, help="the engine build that made --libs, when --libs is not inside it")
+    calls = step.add_mutually_exclusive_group()
+    calls.add_argument("--build", type=Path, help="the engine build that made --libs, when --libs is not inside it")
+    calls.add_argument("--host-abi", type=Path, help="the calling tables host-abi wrote for --libs; no engine build is needed then")
     step.add_argument("--jobs", type=int, default=4, help="engine sources compiled at once to learn how to call them")
     step.add_argument("--incomplete", action="store_true", help="link although translations are missing; the result does not run")
     step.set_defaults(action=link)
@@ -762,6 +781,12 @@ def main():
     step.add_argument("--translator", required=True, type=Path)
     step.add_argument("output", type=Path)
     step.set_defaults(action=stage_translator)
+    step = steps.add_parser("host-abi")
+    step.add_argument("--libs", required=True, type=Path)
+    step.add_argument("--build", type=Path, help="the engine build that made --libs, when --libs is not inside it")
+    step.add_argument("--jobs", type=int, default=4, help="engine sources compiled at once")
+    step.add_argument("output", type=Path)
+    step.set_defaults(action=host_abi)
     arguments = parser.parse_args()
     try:
         return arguments.action(arguments)

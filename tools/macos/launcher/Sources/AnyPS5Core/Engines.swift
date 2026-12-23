@@ -58,7 +58,8 @@ extension Toolkit {
     }
 
     /// What the build script writes after the release version: the first 12 hex digits of the
-    /// sha256 of the relinker, the libraries and the patches, one after the other.
+    /// sha256 of the relinker, the libraries, the patches and, when the folder has them, the
+    /// translator, the calling tables and the scripts, one after the other.
     static func fingerprint(of root: URL) -> String? {
         let fileManager = FileManager.default
         let relinker = root.appendingPathComponent("relinker")
@@ -68,7 +69,10 @@ extension Toolkit {
                 .filter { $0.hasSuffix(suffix) }.sorted().map { root.appendingPathComponent(folder).appendingPathComponent($0) }
         }
         var hasher = SHA256()
-        for file in [relinker] + files("libs", ".prx") + files("patches", ".json") {
+        let translator = root.appendingPathComponent("translator/aps5-translator")
+        let native = !fileManager.fileExists(atPath: translator.path) ? [] : [translator] + files("translator", ".a") + files("translator/lib", "")
+            + [root.appendingPathComponent("host_abi.c")] + files("scripts", ".py") + files("scripts/macos", ".py") + files("scripts/translator", ".py")
+        for file in [relinker] + files("libs", ".prx") + files("patches", ".json") + native {
             guard (try? FileDigest.update(&hasher, with: file)) != nil else { return nil }
         }
         return String(FileDigest.hex(hasher.finalize()).prefix(12))

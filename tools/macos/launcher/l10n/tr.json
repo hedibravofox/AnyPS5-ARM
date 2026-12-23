@@ -2350,5 +2350,11 @@
   "quitRemovingNote": "Oyunları kaldırma duraklatılamaz ve iptal edilemez.",
   "settingsResetSection": "Tümünü sıfırla",
   "settingsResetSectionDetail": "Bu bölümdeki her ayarı varsayılanına döndürür.",
-  "settingsResetSectionDone": "Ayarlar varsayılana döndü"
+  "settingsResetSectionDone": "Ayarlar varsayılana döndü",
+  "nativeMake": "Yerel sürüm oluştur",
+  "nativeMakeDetail": "Bu kopya eski motorla yapıldı. Yerel sürüm bu Mac için bir kez çevrilir; büyük bir oyunda bu bir saat kadar sürebilir. Kayıtlarının bir kopyasını alır; eski sürüm ve kayıtları olduğu gibi kalır.",
+  "nativeSavesStay": "Bu sürümde Kayıt senkronu kapalı",
+  "nativeSavesStayDetail": "Yerel sürümlerin kayıtları şimdilik bu Mac'te kalır. Çevrimiçi kayıtların değişmez.",
+  "nativeCloseFirst": "Önce %@ oyununu kapat: kayıtları yerel sürüme kopyalanacak.",
+  "nativeToolsMissing": "Yerel oyunlar için bu Mac'te Apple'ın komut satırı araçları gerekiyor. Apple'ın penceresinden kur, sonra tekrar dene."
 }

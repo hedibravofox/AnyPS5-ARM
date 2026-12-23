@@ -29,11 +29,9 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#ifdef __APPLE__
 #include <new>
 #include <pthread/qos.h>
 #include <typeinfo>
-#endif
 
 static_assert(sizeof(GuestSigaction) == 32 && offsetof(GuestSigaction, flags) == 8 && offsetof(GuestSigaction, mask) == 12);
 
@@ -329,11 +327,7 @@ GuestSignalSet ContextMask(const UserUcontext& context) {
     return GuestSignalSet{{context.sigmask[0], context.sigmask[1], context.sigmask[2], context.sigmask[3]}};
 }
 
-#if defined(__aarch64__)
 constexpr bool DeliversGuestRegisters = true;
-#else
-constexpr bool DeliversGuestRegisters = false;
-#endif
 
 enum class InfoReturn { Unchanged, Mask, Context, DeliveryFrame, Uncaptured };
 
@@ -433,9 +427,7 @@ bool Install(int guest, const GuestSigaction& action) {
     siginfoHandlers[guest].store(siginfo ? action.handler : 0);
     if (siginfo && (guest == GuestSigfpe || guest == GuestSigbus || guest == GuestSigsegv)) {
         handlers[guest].store(nullptr);
-#ifndef __linux__
         if (guest == GuestSigfpe) std::signal(SIGFPE, SIG_DFL);
-#endif
         InstallSiginfoFaultDelivery(guest, Dispatch);
         return true;
     }
@@ -629,13 +621,9 @@ std::string DescribeInterval(std::chrono::microseconds interval) {
 }
 
 [[noreturn]] void ThrowTimerExpiry(const std::string& message) {
-#ifdef __APPLE__
     void* object = __cxa_allocate_exception_nid_postfix(sizeof(std::runtime_error));
     new (object) std::runtime_error(message);
     __cxa_throw_nid_postfix(object, const_cast<std::type_info*>(&typeid(std::runtime_error)), [](void* thrown) { static_cast<std::runtime_error*>(thrown)->~runtime_error(); });
-#else
-    throw std::runtime_error(message);
-#endif
 }
 
 void ExpireAlarm(std::chrono::microseconds interval, ThreadSignals& armer) {
@@ -658,12 +646,10 @@ void ExpireAlarm(std::chrono::microseconds interval, ThreadSignals& armer) {
 }
 
 void RunAlarms() {
-#ifdef __APPLE__
     // macOS coalesces the timer wakeups of default-class threads, by 10 ms and more on a loaded host
     // (the runner gave a 2 ms ITIMER_REAL a 12-18 ms median): the alarm thread asks for the
     // user-interactive class, whose timers keep their deadlines.
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#endif
     auto& alarms = Alarms();
     std::unique_lock lock(alarms.lock);
     for (;;) {

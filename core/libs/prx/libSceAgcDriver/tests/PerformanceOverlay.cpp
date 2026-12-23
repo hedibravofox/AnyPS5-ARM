@@ -1149,7 +1149,7 @@ int main(int argc, char** argv) {
             device = std::make_unique<Device>();
         } catch (const std::exception& error) {
             const char* requestedName = std::getenv("ANYPS5_GPU");
-            if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr || (requestedName != nullptr && *requestedName != '\0')) throw;
+            if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr || (requestedName != nullptr && *requestedName != '\0')) throw;
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return VulkanTestSkipped;
         }

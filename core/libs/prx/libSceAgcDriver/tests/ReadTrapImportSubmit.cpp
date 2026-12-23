@@ -387,7 +387,7 @@ bool DmaBufImport(const Gpu& gpu) {
 }
 
 int main() {
-    const char* required = std::getenv("ANYPS5_REQUIRE_VULKAN");
+    const char* required = std::getenv("ANYPS5_REQUIRE_METAL");
     const bool mustRun = required != nullptr && std::string_view(required) == "1";
     try {
         Gpu gpu;

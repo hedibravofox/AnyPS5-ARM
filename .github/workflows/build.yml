@@ -745,7 +745,7 @@ jobs:
           echo "cpus=$cpus load=$busy -> tests $tests"
           CTEST_PARALLEL_LEVEL=$tests python3 tools/select_tests.py ctest build --test-load "$(nproc)" --output-on-failure --timeout 120 --output-log ctest.log --output-junit ctest.xml
         env:
-          ANYPS5_REQUIRE_VULKAN: 1
+          ANYPS5_REQUIRE_METAL: 1
           GALLIUM_OVERRIDE_CPU_CAPS: avx
       - run: python3 tools/check_skips.py build/ctest.xml
       - name: Write the test graph of main

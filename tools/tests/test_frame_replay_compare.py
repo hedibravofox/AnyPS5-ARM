@@ -64,7 +64,7 @@ VK_KHR_buffer_device_address: present
 state: present
 size_mib: 0
 [environment]
-ANYPS5_REQUIRE_VULKAN: 1
+ANYPS5_REQUIRE_METAL: 1
 ANYPS5_HOST_REPORT: 1
 """
 
@@ -167,7 +167,7 @@ class RecipeTests(ReplayFixture):
         self.assertEqual(env["ANYPS5_GPU"], "shared")
         self.assertEqual(env["VK_ICD_FILENAMES"], "driver.json")
         self.assertEqual(env["APS5_NO_INPUT_TWINS"], "1")
-        self.assertEqual(env["ANYPS5_REQUIRE_VULKAN"], "1")
+        self.assertEqual(env["ANYPS5_REQUIRE_METAL"], "1")
         self.assertEqual(env["ANYPS5_HOST_REPORT"], "1")
         self.assertEqual(env["ANYPS5_SHADER_CACHE_DIR"], str(self.root / "cache"))
 

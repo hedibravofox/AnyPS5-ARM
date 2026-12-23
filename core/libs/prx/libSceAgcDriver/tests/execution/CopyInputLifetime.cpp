@@ -156,7 +156,7 @@ int main() {
         std::lock_guard lock(AgcDriver::GuestMemory::GpuMutex());
         auto context = device->graphicsContext();
         if (context.hostImportAlignment == 0 || context.hostImportAlignment > 65536) {
-            Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "the lifetime test requires host imports with at most 64 KiB alignment");
+            Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "the lifetime test requires host imports with at most 64 KiB alignment");
             std::puts("skipped, suitable host imports are unavailable");
             return VulkanTestSkipped;
         }

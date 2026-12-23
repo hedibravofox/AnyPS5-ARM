@@ -5,7 +5,7 @@ endif()
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef runId)
 set(runDirectory "${OUTPUT_ROOT}/compute-inspect-${runId}")
 file(MAKE_DIRECTORY "${runDirectory}")
-if(NOT DEFINED ENV{ANYPS5_REQUIRE_VULKAN} AND DEFINED VULKAN_PROBE)
+if(NOT DEFINED ENV{ANYPS5_REQUIRE_METAL} AND DEFINED VULKAN_PROBE)
     execute_process(
             COMMAND "${CMAKE_COMMAND}" -E env "APS5_PIPELINE_STATS=0" "${VULKAN_PROBE}"
             WORKING_DIRECTORY "${runDirectory}"

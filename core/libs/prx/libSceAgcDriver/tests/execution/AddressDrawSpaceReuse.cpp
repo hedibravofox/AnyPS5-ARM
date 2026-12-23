@@ -785,7 +785,7 @@ void RingRefusals(Scene& scene) {
 bool MultisampleTargetsAvailable(Scene& scene) {
     const auto context = AgcDriver::VulkanDeviceTestAccess::ContextOf(scene.device);
     if (AgcDriver::GuestMemory::WriteWatched() && (context.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT) != 0) return true;
-    Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "address draw space reuse: the multisample target cases require write tracking and 4x color targets");
+    Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "address draw space reuse: the multisample target cases require write tracking and 4x color targets");
     std::puts("skipped, the multisample target cases require write tracking and 4x color targets");
     return false;
 }

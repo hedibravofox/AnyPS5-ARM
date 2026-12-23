@@ -462,7 +462,7 @@ bool resourceCacheTests(Context context, const std::string& mode) {
     context.textureCache = &textures;
     Block block(context);
     if (context.hostImportAlignment == 0 || HostImportFor(context, block.Surface(0), BlockBytes) == nullptr) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "resource cache tests require host imports");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "resource cache tests require host imports");
         std::puts("skipped, resource cache tests require host imports");
         return false;
     }
@@ -637,7 +637,7 @@ bool lookupChangedTests(Context context) {
     TextureCache textures(context);
     context.textureCache = &textures;
     if (context.hostImportAlignment == 0) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "the lookup-changed test requires host imports");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "the lookup-changed test requires host imports");
         std::puts("skipped, host imports are unavailable");
         return false;
     }
@@ -663,7 +663,7 @@ bool lookupChangedTests(Context context) {
     Require(first->Revalidate(shader, &report) && report.path == ShaderResources::ProofPath::Fast && !report.audited, "a guest write outside the template's surfaces made a proof past the audit interval take the full walk although no host import changed");
     const auto beforeUnrelated = HostImportSetGeneration();
     if (HostImportFor(context, unrelated.Address(), SurfaceBytes) == nullptr) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "the host import of the unrelated surface was refused");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "the host import of the unrelated surface was refused");
         std::puts("skipped, host imports are unavailable");
         return false;
     }
@@ -682,7 +682,7 @@ bool lookupChangedTests(Context context) {
     Require(first->SampledTextures().front() == bound, "the audit after an unrelated host import changed the bound texture");
     Require(first->Revalidate(shader, &report) && report.path == ShaderResources::ProofPath::Fast, "the proof right after an audit did not take the fast proof");
     if (HostImportFor(context, surface.Address(), SurfaceBytes) == nullptr) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "the host import of the watched surface was refused");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "the host import of the watched surface was refused");
         std::puts("skipped, host imports are unavailable");
         return false;
     }
@@ -1661,7 +1661,7 @@ bool pendingFailCountTests(Context context) {
     constexpr int Rounds = 3;
     constexpr std::uint32_t ForeignSide = 16;
     if (context.hostImportAlignment == 0) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "the pending fast-fail count test requires host imports");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "the pending fast-fail count test requires host imports");
         std::puts("skipped, host imports are unavailable");
         return false;
     }
@@ -1669,7 +1669,7 @@ bool pendingFailCountTests(Context context) {
     WatchedSurface surface(context, ImportBytes);
     ClearCachedTextures(context.device);
     if (HostImportFor(context, surface.Address(), ImportBytes) == nullptr) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "the host import of the watched surface was refused");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "the host import of the watched surface was refused");
         std::puts("skipped, host imports are unavailable");
         return false;
     }
@@ -1745,7 +1745,7 @@ private:
 
 bool surfaceImportTests(Context context) {
     if (context.hostImportAlignment == 0 || JoinWindow % context.hostImportAlignment != 0 || SplitSurfaceOffset % context.hostImportAlignment != 0) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "the sampled surface import test requires host imports");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "the sampled surface import test requires host imports");
         std::puts("skipped, host imports are unavailable");
         return false;
     }
@@ -1962,7 +1962,7 @@ int main(int argc, char** argv) {
             device = std::make_unique<Device>(!disableStorageImageMultisample);
         } catch (const std::exception& error) {
             const char* requestedName = std::getenv("ANYPS5_GPU");
-            if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr || (requestedName != nullptr && *requestedName != '\0')) throw;
+            if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr || (requestedName != nullptr && *requestedName != '\0')) throw;
             std::printf("skipped, no usable Vulkan device: %s\n", error.what());
             return VulkanTestSkipped;
         }

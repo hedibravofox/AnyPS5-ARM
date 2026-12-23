@@ -985,6 +985,21 @@ static inline void aps5_scratch_store(thread uint* scratch, uint limit, uint a, 
 }
 )";
 
+constexpr const char* LdsPartPrelude = R"(
+typedef ushort aps5_lds_half __attribute__((may_alias));
+
+static inline void aps5_lds_store_part(threadgroup uint* lds, uint a, uint value, uint bits)
+{
+    threadgroup uchar* const bytes = reinterpret_cast<threadgroup uchar*>(lds);
+    if (bits == 16u && (a & 1u) == 0u) {
+        *reinterpret_cast<threadgroup aps5_lds_half*>(bytes + a) = ushort(value);
+        return;
+    }
+    bytes[a] = uchar(value);
+    if (bits == 16u && (a & 3u) != 3u) bytes[a + 1u] = uchar(value >> 8u);
+}
+)";
+
 constexpr const char* FlatLdsPrelude = R"(
 static inline bool aps5_flat_lds_in(uint limit, uint a, uint bytes)
 {
@@ -1003,24 +1018,15 @@ static inline uint aps5_flat_lds_load(threadgroup uint* lds, uint limit, uint a,
     return value;
 }
 
-static inline void aps5_flat_lds_part(threadgroup uint* lds, uint a, uint value, uint bits)
-{
-    threadgroup atomic_uint* const word = reinterpret_cast<threadgroup atomic_uint*>(&lds[a >> 2u]);
-    const uint shift = (a & 3u) << 3u;
-    const uint mask = (bits == 8u ? 0xffu : 0xffffu) << shift;
-    atomic_fetch_and_explicit(word, ~mask, memory_order_relaxed);
-    atomic_fetch_or_explicit(word, (value << shift) & mask, memory_order_relaxed);
-}
-
 static inline void aps5_flat_lds_store(threadgroup uint* lds, uint limit, uint a, uint value, uint bytes)
 {
     if (!aps5_flat_lds_in(limit, a, bytes)) return;
     if ((a & 3u) + bytes <= 4u) {
         if (bytes == 4u) lds[a >> 2u] = value;
-        else aps5_flat_lds_part(lds, a, value, bytes << 3u);
+        else aps5_lds_store_part(lds, a, value, bytes << 3u);
         return;
     }
-    for (uint byte = 0u; byte < bytes; ++byte) aps5_flat_lds_part(lds, a + byte, value >> (byte << 3u), 8u);
+    for (uint byte = 0u; byte < bytes; ++byte) aps5_lds_store_part(lds, a + byte, value >> (byte << 3u), 8u);
 }
 
 static inline uint aps5_lds_cas(threadgroup atomic_uint* pointer, uint expected, uint desired)
@@ -1454,6 +1460,7 @@ public:
         if (float64) result.source += MslFloat64Prelude();
         if (tables) result.source += TablePrelude();
         if (interpolates) result.source += InterpolatePrelude;
+        if ((flatLds || ldsParts) && ldsDwords != 0u) result.source += LdsPartPrelude;
         if (flatLds && ldsDwords != 0u) result.source += FlatLdsPrelude;
         if (scratch) result.source += PrivatePrelude;
         result.source += Definitions();
@@ -1573,6 +1580,7 @@ private:
     bool singleLaneHost = false;
     const char* waveLdsBarrier = nullptr;
     bool flatLds = false;
+    bool ldsParts = false;
     bool scratch = false;
     bool vertexStage = false;
     bool pixelStage = false;
@@ -5098,17 +5106,15 @@ static inline float aps5_quantize(float texel, uint4 words) {
         const auto address = LdsAddress(instruction);
         const auto active = Arg(instruction, 2);
         const auto name = "s" + Decimal(Number(instruction)) + (halves == 2u ? "_h" + Decimal(half) : std::string());
-        const auto field = Hex(bits == 8u ? 0xffu : 0xffffu);
+        ldsParts = true;
         Line("if (" + active + ") {");
         ++indent;
         Line("const uint " + name + "_a = " + address + ";");
         Line("const uint " + name + "_i = " + name + "_a >> 2u;");
         Line("if (" + name + "_i < " + Hex(ldsDwords) + ") {");
         ++indent;
-        Line("const uint " + name + "_s = (" + name + "_a & 3u) << 3u;");
-        Line("threadgroup atomic_uint* const " + name + "_p = reinterpret_cast<threadgroup atomic_uint*>(&aps5_lds[" + name + "_i]);");
-        Line("atomic_fetch_and_explicit(" + name + "_p, ~(" + field + " << " + name + "_s), memory_order_relaxed);");
-        Line("atomic_fetch_or_explicit(" + name + "_p, (" + Arg(instruction, 1) + " & " + field + ") << " + name + "_s, memory_order_relaxed);");
+        Line("aps5_lds_store_part(aps5_lds, " + name + "_a, " + Arg(instruction, 1) + ", " + Decimal(bits) + "u);");
+        Line(LdsFence());
         --indent;
         Line("}");
         --indent;

@@ -455,12 +455,10 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("0.0%", html)
         self.assertNotIn('class="bar"', html)
         self.assertIn("The open pull requests could not be read", html)
-        self.assertIn("What waits to merge is not available", html)
         self.assertIn("the merged pull requests could not be read", html)
 
     def test_pull_requests_that_were_not_read_are_named(self):
         html = fork_progress.render([self.AREA], [], [{"label": 1}], [8])
-        self.assertIn("1 open pull requests were read", html)
         self.assertIn("Could not be read, so missing here: #8.", html)
 
     def test_only_a_finished_goal_reads_100_percent(self):
@@ -477,7 +475,14 @@ class PageTests(unittest.TestCase):
             self.assertIn(fork_progress.escape(area["means"]), html)
         self.assertIn("so there is no total", html)
         self.assertIn("without Rosetta or MoltenVK", html)
-        self.assertIn("2026-12-20 &nbsp; #5 feat: a &lt;b&gt;", html)
+        self.assertIn('2026-12-20 &nbsp; <a href="https://github.com/hedibravofox/AnyPS5-ARM-native/pull/5">#5</a> feat: a &lt;b&gt;', html)
+        self.assertIn("https://github.com/FEX-Emu/FEX", html)
+        self.assertEqual([html.count("<strong>" + fork_progress.escape(area["title"]) + "</strong>") for area in areas], [1] * len(areas))
+
+    def test_the_page_names_no_single_item_and_links_the_full_list(self):
+        html = fork_progress.render([dict(self.AREA, rows=[{"name": "libSceOne", "state": "direct", "detail": "d", "prs": []}])], [], [])
+        self.assertNotIn("libSceOne", html)
+        self.assertIn('href="fork-progress.json"', html)
 
 
 if __name__ == "__main__":

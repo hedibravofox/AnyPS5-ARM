@@ -179,7 +179,7 @@ def mark_waiting(row, units, left, labels, unit):
     return row
 
 
-def latest_steps(repository, count=10):
+def latest_steps(repository, count=5):
     if not repository:
         return None
     try:
@@ -520,19 +520,19 @@ def platform(root, changes=None):
     }
 
 
+REPOSITORY = "https://github.com/hedibravofox/AnyPS5-ARM-native"
 STYLE = """
 :root { --fg:#1f2328; --bg:#ffffff; --muted:#59636e; --line:#d1d9e0; --original:#b35900; --direct:#0a7d55; --progress:#1f6feb; --waiting:#8250df; --removed:#6e7781; }
 @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --bg:#0d1117; --muted:#9198a1; --line:#3d444d; --original:#f0a95a; --direct:#3fc28f; --progress:#6cb6ff; --waiting:#c297ff; --removed:#9198a1; } }
-body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); max-width:980px; margin:0 auto; padding:24px 16px; }
+body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); max-width:760px; margin:0 auto; padding:24px 16px; }
 h1, h2 { margin:1.2em 0 .4em; } p, li { color:var(--fg); } .muted { color:var(--muted); }
 code { font-size:12px; word-break:break-all; }
-.legend { display:flex; flex-wrap:wrap; gap:8px 20px; padding:8px 12px; border:1px solid var(--line); border-radius:6px; }
 .state { font-weight:600; white-space:nowrap; } .s-original { color:var(--original); } .s-direct { color:var(--direct); } .s-progress { color:var(--progress); } .s-waiting { color:var(--waiting); } .s-removed { color:var(--removed); text-decoration:line-through; }
 .bar { display:flex; height:18px; border:1px solid var(--line); border-radius:4px; overflow:hidden; margin:4px 0 2px; }
 .bar span { display:block; height:100%; } .b-direct { background:var(--direct); } .b-waiting { background:var(--waiting); } .b-original { background:repeating-linear-gradient(45deg, var(--original) 0 6px, transparent 6px 9px); }
 a { color:inherit; }
 .missing { border:1px dashed var(--line); padding:4px 8px; border-radius:4px; }
-table { border-collapse:collapse; width:100%; font-size:13px; } th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+dt { font-weight:600; margin-top:12px; } dd { margin:0; font-size:13px; }
 details { margin:6px 0 18px; }
 """
 
@@ -565,48 +565,41 @@ def share_lines(area):
 
 def open_work_text(changes, unread):
     if changes is None:
-        return "The open pull requests could not be read, so nothing is shown as " + STATES["progress"][0].lower() + " or waiting to merge."
-    text = str(len(changes)) + " open pull requests were read. " + STATES["progress"][0] + ": one of them removes part of an item. " + STATES["waiting"][0] + ": one of them finishes it. Neither is counted in a percentage: those are main's alone."
-    return text + (" Could not be read, so missing here: " + labels_text(unread) + "." if unread else "")
+        return "The open pull requests could not be read, so what waits to merge is missing here."
+    return "Could not be read, so missing here: " + labels_text(unread) + "." if unread else ""
+
+
+GOALS = ("Graphics", "Shaders", "Platform")
 
 
 def render(areas, steps=None, changes=None, unread=()):
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
            "<title>Fork progress</title><style>" + STYLE + "</style></head><body>",
            "<h1>Fork progress</h1>",
-           "<p>This fork's goal is to translate PS5 games to the Mac as directly as possible, with the fewest layers in between: native arm64 code, Metal without Vulkan calls, and shaders written straight in Metal's language. "
-           "The engine is already native arm64, without Rosetta or MoltenVK. What is left are the Vulkan calls inside the graphics driver, the SPIR-V step for shaders, and the code only Linux or x86-64 used.</p>",
-           "<p>Each percentage is what is done out of what is done and left, for that goal alone. They measure different things, so there is no total. A figure that could not be read says so. Which games run: <a href=\"https://github.com/hedibravofox/AnyPS5-ARM-native/blob/main/docs/user/COMPATIBILITY.md\">compatibility list</a>.</p>",
-           '<div class="legend">' + "".join(state_cell(s) for s in STATES) + "</div>",
-           '<p class="muted">' + escape(open_work_text(changes, unread)) + "</p>"]
+           "<p>PS5 games as native Mac programs, with as few layers as possible in between. The engine already runs as arm64 code, without Rosetta or MoltenVK. What is left is to reach Metal directly.</p>"]
+    goals = [area for area in areas if area["title"].startswith(GOALS)]
+    for heading, group in (("What is left", goals), ("Builds and tests", [area for area in areas if area not in goals])):
+        if group:
+            out.append("<h2>" + heading + "</h2>")
+            for area in group:
+                out += share_lines(area)
+    text = open_work_text(changes, unread)
+    if text:
+        out.append('<p class="missing">' + escape(text) + "</p>")
+    out.append("<details><summary>What each figure means</summary><p>The figures measure different things, so there is no total.</p><dl>")
+    for area in areas:
+        out.append("<dt>" + escape(area["title"]) + "</dt><dd>" + escape(area["means"]) + (" " + escape(area["note"]) if area["note"] else "")
+                   + '<br><span class="muted">Counted by: <code>' + escape(area["command"]) + "</code></span></dd>")
+    out.append('</dl><p>Every counted item: <a href="fork-progress.json">fork-progress.json</a>.</p></details>')
     out.append("<h2>Latest steps</h2>")
     if steps is None:
         out.append('<p class="missing">Not available: the merged pull requests could not be read.</p>')
     else:
-        out.append("<p class=\"muted\">The last " + str(len(steps)) + " pull requests merged into this fork's main.</p><ul>")
-        out += ["<li>" + escape(pr["mergedAt"][:10]) + " &nbsp; #" + str(pr["number"]) + " " + escape(pr["title"]) + "</li>" for pr in steps]
+        out.append("<ul>")
+        out += ["<li>" + escape(pr["mergedAt"][:10]) + ' &nbsp; <a href="' + REPOSITORY + "/pull/" + str(pr["number"]) + '">#' + str(pr["number"]) + "</a> " + escape(pr["title"]) + "</li>" for pr in steps]
         out.append("</ul>")
-    out.append("<h2>Figures</h2>")
-    for area in areas:
-        out += share_lines(area)
-    for area in areas:
-        out.append("<h2>" + escape(area["title"]) + "</h2><p>" + escape(area["means"]) + "</p>")
-        if area.get("problem"):
-            out.append('<p class="missing">Not available: ' + escape(area["problem"]) + ".</p>")
-        if area["note"]:
-            out.append("<p>" + escape(area["note"]) + "</p>")
-        if area.get("uses_open_work") and changes is None:
-            out.append('<p class="missing">What waits to merge is not available: the open pull requests could not be read.</p>')
-        out.append('<p class="muted">Counted by: <code>' + escape(area["command"]) + "</code></p>")
-        if not area["rows"]:
-            continue
-        counts = {s: sum(r["state"] == s for r in area["rows"]) for s in STATES}
-        out.append("<p>" + " &nbsp; ".join(state_cell(s) + " " + str(counts[s]) for s in STATES if counts[s]) + "</p>")
-        out.append("<details" + (" open" if len(area["rows"]) <= 40 else "") + "><summary>" + str(len(area["rows"])) + " rows</summary><table><tr><th>State</th><th>Item</th><th>Detail</th></tr>")
-        for row in area["rows"]:
-            out.append("<tr><td>" + state_cell(row["state"]) + "</td><td><code>" + escape(row["name"]) + "</code></td><td>" + escape(row["detail"]) + (" (" + labels_text(row["prs"]) + ")" if row["prs"] else "") + "</td></tr>")
-        out.append("</table></details>")
-    out.append('<p><a href="progress.html">Library and shader progress of the engine</a> (upstream\'s table).</p></body></html>')
+    out.append('<p>The translator is checked with the excellent x86 instruction tests of <a href="https://github.com/FEX-Emu/FEX">FEX</a>. Thank you to its team.</p>')
+    out.append('<p class="muted"><a href="' + REPOSITORY + '">Project</a> &nbsp; <a href="' + REPOSITORY + '/blob/main/docs/user/COMPATIBILITY.md">Tested games</a> &nbsp; <a href="progress.html">Library and shader details</a></p></body></html>')
     return "\n".join(out)
 
 

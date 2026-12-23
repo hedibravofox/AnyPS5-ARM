@@ -530,9 +530,8 @@ static VkDeviceSize BindSparseLevels(const Context& context, OwnedImage& owned, 
     bind.imageOpaqueBindCount = tails.empty() ? 0u : 1u;
     bind.pImageOpaqueBinds = &tailBinds;
     const bool ownQueue = context.sparseQueue != VK_NULL_HANDLE && context.sparseQueueMutex != nullptr;
-    const VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence = VK_NULL_HANDLE;
-    Check(NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &fenceInfo, nullptr, &fence), "vkCreateFence sparse texture levels");
+    Check(CreateFence(context, false, fence), "vkCreateFence sparse texture levels");
     VkResult submitted = VK_SUCCESS;
     VkResult waited = VK_SUCCESS;
     {
@@ -541,9 +540,9 @@ static VkDeviceSize BindSparseLevels(const Context& context, OwnedImage& owned, 
         if (ownQueue) queueLock = std::unique_lock(*context.sparseQueueMutex);
         else gpuLock = std::unique_lock(GuestMemory::GpuMutex());
         submitted = context.Function<PFN_vkQueueBindSparse>("vkQueueBindSparse")(ownQueue ? context.sparseQueue : context.queue, 1, &bind, fence);
-        if (submitted == VK_SUCCESS) waited = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences")(context.device, 1, &fence, VK_TRUE, UINT64_MAX);
+        if (submitted == VK_SUCCESS) waited = WaitForFence(context, fence, UINT64_MAX);
     }
-    NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
+    DestroyFence(context, fence);
     Check(submitted, "vkQueueBindSparse sparse texture levels");
     Check(waited, "vkWaitForFences sparse texture levels");
     return bytes;

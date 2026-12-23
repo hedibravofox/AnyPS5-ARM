@@ -1,6 +1,7 @@
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/DeferredDestruction.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/MetalImages.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalTestHooks.hpp"
@@ -165,11 +166,6 @@ VKAPI_ATTR VkResult VKAPI_CALL trackedNativeQueueSubmit(VkQueue queue, std::uint
     return trackSubmit(submit, queue, count, submits, fence);
 }
 
-VKAPI_ATTR void VKAPI_CALL trackedNativeDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks* allocator) {
-    static const auto destroy = reinterpret_cast<PFN_vkDestroyFence>(Metal::NativeDeviceFunction("vkDestroyFence"));
-    forgetFence(fence);
-    destroy(device, fence, allocator);
-}
 #endif
 
 PFN_vkVoidFunction trackedSubmissionProc(VkDevice device, const char* name) {
@@ -202,10 +198,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL deferringDeviceProc(VkDevice device, co
     return submissionTrackingProc(device, name);
 }
 
-bool queuesIdle(VkDevice device, PFN_vkGetFenceStatus fenceStatus, const Registry& state) {
+bool queuesIdle(const Context& context, const Registry& state) {
     if (state.submitting != 0 || state.untracked || state.devices.size() != 1) return false;
     for (const auto& [queue, submitted] : state.queues) {
-        if (!submitted.known || fenceStatus(device, submitted.fence) != VK_SUCCESS) return false;
+        if (!submitted.known || FenceStatus(context, submitted.fence) != VK_SUCCESS) return false;
     }
     return true;
 }
@@ -234,7 +230,6 @@ void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::ti
         const auto found = state.devices.find(context.device);
         if (found == state.devices.end() || (found->second.buffers.empty() && found->second.memory.empty())) return;
     }
-    const auto fenceStatus = NativeFunction<PFN_vkGetFenceStatus>(context, "vkGetFenceStatus");
     const auto waitIdle = NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle");
     const auto take = [&](Deferred& deferred) {
         Deferred taken;
@@ -251,7 +246,7 @@ void DestroyDeferredAtIdle(const Context& context, std::chrono::steady_clock::ti
         auto& deferred = found->second;
         const auto objects = deferred.buffers.size() + deferred.memory.size();
         if (objects == 0) return;
-        if (queuesIdle(context.device, fenceStatus, state)) {
+        if (queuesIdle(context, state)) {
             take(deferred);
             return;
         }
@@ -305,8 +300,8 @@ PFN_vkQueueSubmit TrackedNativeQueueSubmit() {
     return &trackedNativeQueueSubmit;
 }
 
-PFN_vkDestroyFence TrackedNativeDestroyFence() {
-    return &trackedNativeDestroyFence;
+void ForgetSubmittedFence(VkFence fence) {
+    forgetFence(fence);
 }
 #endif
 

@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Graphics/include/SyncObjects.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/NativeFunctions.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/ImageCommands.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/MemoryAccounting.hpp"
@@ -406,7 +407,6 @@ void FillDeviceFunctions(const Context& context, DeviceFunctions& functions) {
     functions.cmdClearColorImage = context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage");
     functions.updateDescriptorSets = NativeFunction<PFN_vkUpdateDescriptorSets>(context, "vkUpdateDescriptorSets");
     functions.allocateDescriptorSets = NativeFunction<PFN_vkAllocateDescriptorSets>(context, "vkAllocateDescriptorSets");
-    functions.getFenceStatus = context.Function<PFN_vkGetFenceStatus>("vkGetFenceStatus");
     functions.createBuffer = context.Function<PFN_vkCreateBuffer>("vkCreateBuffer");
     functions.destroyBuffer = context.Function<PFN_vkDestroyBuffer>("vkDestroyBuffer");
     functions.getBufferMemoryRequirements = context.Function<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements");
@@ -491,9 +491,8 @@ CommandBatch::CommandBatch(const Context& context) : context(context) {
         allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocation.commandBufferCount = 1;
         Check(NativeFunction<PFN_vkAllocateCommandBuffers>(context, "vkAllocateCommandBuffers")(context.device, &allocation, &commands), "vkAllocateCommandBuffers");
-        VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         VkFence created = VK_NULL_HANDLE;
-        Check(NativeFunction<PFN_vkCreateFence>(context, "vkCreateFence")(context.device, &info, nullptr, &created), "vkCreateFence");
+        Check(CreateFence(context, false, created), "vkCreateFence");
         fence = created;
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -518,12 +517,12 @@ CommandBatch::~CommandBatch() {
 void CommandBatch::release() noexcept {
     GuestWorkMark::Forget(commands);
     if (pending) {
-        auto result = NativeResolved(context, &DeviceFunctions::getFenceStatus, "vkGetFenceStatus")(context.device, fence);
+        auto result = FenceStatus(context, fence);
         if (result == VK_NOT_READY) result = NativeFunction<PFN_vkQueueWaitIdle>(context, "vkQueueWaitIdle")(context.queue);
         if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) std::terminate();
     }
     if (commands) NativeFunction<PFN_vkFreeCommandBuffers>(context, "vkFreeCommandBuffers")(context.device, context.pool, 1, &commands);
-    if (fence) NativeFunction<PFN_vkDestroyFence>(context, "vkDestroyFence")(context.device, fence, nullptr);
+    if (fence) DestroyFence(context, fence);
     ReleaseStandalone();
 }
 
@@ -574,13 +573,12 @@ void CommandBatch::Wait() {
         return;
     }
     PerformanceTimer timing("Graphics.Wait");
-    const auto waitFences = NativeFunction<PFN_vkWaitForFences>(context, "vkWaitForFences");
-    auto result = waitFences(context.device, 1, &fence, VK_TRUE, 5'000'000'000ULL);
+    auto result = WaitForFence(context, fence, 5'000'000'000ULL);
     if (result == VK_TIMEOUT) stalledWaits.fetch_add(1, std::memory_order_relaxed);
     for (int waited = 5; result == VK_TIMEOUT; waited += 5) {
         stalledSlices.fetch_add(1, std::memory_order_relaxed);
         std::fprintf(stderr, "[gpu] command batch still running on the GPU after %d s\n", waited);
-        result = waitFences(context.device, 1, &fence, VK_TRUE, 5'000'000'000ULL);
+        result = WaitForFence(context, fence, 5'000'000'000ULL);
     }
     timing.Mark("fence_wait");
     if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) pending = false;

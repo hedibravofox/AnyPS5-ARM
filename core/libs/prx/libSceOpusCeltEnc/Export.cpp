@@ -1,4 +1,5 @@
 #include "prx/libSceOpusCeltEnc/include/Api.hpp"
+#include "prx/libc/include/HostArguments.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "prx/libSceOpusCeltEnc/include/OpusEncoder.hpp"
 #include <algorithm>
@@ -148,10 +149,9 @@ int APS5_VABI sceOpusCeltEncCtl(OpusCeltEncoder* state, int request, ...) {
     if (state == nullptr) return encoderError(codes.nullErrorOffset);
     if (!hasStateMarker(state, codes.stateMagicOffset)) return encoderError(codes.destroyStateErrorOffset);
     if (outsideRequests(request) && request != requestMinusOne && request != requestMinusTwo) return encoderError(requestErrorOffset);
-    std::va_list list;
-    va_start(list, request);
-    const std::int32_t value = OpusEncoderLibrary::ReadCtlValue(request, [&] { return va_arg(list, int); });
-    va_end(list);
+    APS5_VA_BEGIN(request);
+    const std::int32_t value = OpusEncoderLibrary::ReadCtlValue(request, [&] { return APS5_VA_ARG(int); });
+    APS5_VA_END();
     return library.Ctl(state, request, value);
 }
 

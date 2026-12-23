@@ -655,6 +655,8 @@ VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical, const VkDeviceCreate
     auto device = std::make_unique<Device>();
     device->physical = AsPhysical(physical);
     device->metal = device->physical->device;
+    OpenPipelineArchive(device->pipelines, device->metal, PipelineArchiveDirectory(device->metal));
+    OpenLibraryStore(device->store, LibraryStoreDirectory(device->metal));
     device->commands = [device->metal newCommandQueueWithMaxCommandBufferCount:1024];
     if (device->commands == nil) return VK_ERROR_INITIALIZATION_FAILED;
     MTLResidencySetDescriptor* residency = [MTLResidencySetDescriptor new];
@@ -677,6 +679,14 @@ void VKAPI_CALL DestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
     static_cast<void>(SettleQueue(*owned->queue));
     owned->queue->StopEncoder();
     [owned->commands removeResidencySet:owned->residency];
+    std::shared_ptr<ArgumentChunk> lastArguments;
+    {
+        std::lock_guard lock(owned->arguments->mutex);
+        lastArguments = std::move(owned->arguments->current);
+    }
+    lastArguments.reset();
+    static_cast<void>(SavePipelineArchive(owned->pipelines));
+    static_cast<void>(CloseLibraryStore(owned->store));
     delete owned;
 }
 
@@ -811,6 +821,69 @@ PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice, const char* name) {
     return Lookup(name);
 }
 
+}
+
+namespace {
+
+template<const char* Name, typename TFunction>
+struct Routed;
+
+template<const char* Name, typename TResult, typename... TArguments>
+struct Routed<Name, TResult (VKAPI_PTR*)(VkDevice, TArguments...)> {
+    using Function = TResult (VKAPI_PTR*)(VkDevice, TArguments...);
+    static TResult VKAPI_CALL Call(VkDevice device, TArguments... arguments) {
+        if (const auto* hooks = ActiveTestHooks(); hooks != nullptr && hooks->deviceFunction != nullptr) {
+            if (const auto routed = reinterpret_cast<Function>(hooks->deviceFunction(device, Name))) return routed(device, arguments...);
+        }
+        static const auto layer = reinterpret_cast<Function>(Lookup(Name));
+        return layer(device, arguments...);
+    }
+};
+
+constexpr char CreateImageName[] = "vkCreateImage";
+constexpr char DestroyImageName[] = "vkDestroyImage";
+constexpr char ImageRequirementsName[] = "vkGetImageMemoryRequirements";
+constexpr char ImageRequirements2Name[] = "vkGetImageMemoryRequirements2";
+constexpr char BindImageName[] = "vkBindImageMemory";
+constexpr char AllocateMemoryName[] = "vkAllocateMemory";
+constexpr char FreeMemoryName[] = "vkFreeMemory";
+constexpr char MapMemoryName[] = "vkMapMemory";
+constexpr char UnmapMemoryName[] = "vkUnmapMemory";
+constexpr char FlushRangesName[] = "vkFlushMappedMemoryRanges";
+constexpr char InvalidateRangesName[] = "vkInvalidateMappedMemoryRanges";
+constexpr char CreateViewName[] = "vkCreateImageView";
+constexpr char DestroyViewName[] = "vkDestroyImageView";
+constexpr char CreateSamplerName[] = "vkCreateSampler";
+constexpr char DestroySamplerName[] = "vkDestroySampler";
+
+template<const char* Name, typename TFunction>
+std::pair<std::string_view, PFN_vkVoidFunction> RoutedEntry() {
+    return {Name, reinterpret_cast<PFN_vkVoidFunction>(&Routed<Name, TFunction>::Call)};
+}
+
+}
+
+PFN_vkVoidFunction NativeDeviceFunction(const char* name) {
+    static const std::unordered_map<std::string_view, PFN_vkVoidFunction> natives{
+        RoutedEntry<CreateImageName, PFN_vkCreateImage>(),
+        RoutedEntry<DestroyImageName, PFN_vkDestroyImage>(),
+        RoutedEntry<ImageRequirementsName, PFN_vkGetImageMemoryRequirements>(),
+        RoutedEntry<ImageRequirements2Name, PFN_vkGetImageMemoryRequirements2>(),
+        RoutedEntry<BindImageName, PFN_vkBindImageMemory>(),
+        RoutedEntry<AllocateMemoryName, PFN_vkAllocateMemory>(),
+        RoutedEntry<FreeMemoryName, PFN_vkFreeMemory>(),
+        RoutedEntry<MapMemoryName, PFN_vkMapMemory>(),
+        RoutedEntry<UnmapMemoryName, PFN_vkUnmapMemory>(),
+        RoutedEntry<FlushRangesName, PFN_vkFlushMappedMemoryRanges>(),
+        RoutedEntry<InvalidateRangesName, PFN_vkInvalidateMappedMemoryRanges>(),
+        RoutedEntry<CreateViewName, PFN_vkCreateImageView>(),
+        RoutedEntry<DestroyViewName, PFN_vkDestroyImageView>(),
+        RoutedEntry<CreateSamplerName, PFN_vkCreateSampler>(),
+        RoutedEntry<DestroySamplerName, PFN_vkDestroySampler>(),
+    };
+    const auto found = natives.find(name);
+    if (found == natives.end()) throw std::logic_error(std::string("Metal backend: no native device function ") + name);
+    return found->second;
 }
 
 MTLPixelFormat PixelFormatOf(VkFormat format) {

@@ -7,6 +7,12 @@
 # "cannot be opened" / "damaged" warnings it shows for unsigned apps downloaded in a browser.
 set -eu
 
+system="$(sw_vers -productVersion)"
+if [ "${system%%.*}" -lt 15 ]; then
+    echo "AnyPS5 needs macOS 15 or later; this Mac has macOS $system. Nothing was installed." >&2
+    exit 1
+fi
+
 repository="${ANYPS5_REPOSITORY:-AnyTogether/AnyPS5-ARM}"
 url="https://github.com/$repository/releases/latest/download/AnyPS5-macOS.zip"
 scratch="$(mktemp -d)"

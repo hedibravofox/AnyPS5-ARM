@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "PortabilitySubset.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -4143,11 +4144,40 @@ void drawDescriptorWriteTests(const Device& device, Recorder& recorder) {
         Require(updates.calls.size() == 1, "building resources did not write one descriptor set");
         const auto original = updates.calls.front();
         Require(original.buffers.size() == 2 && original.images.size() == 2, "descriptor test lacks mixed bindings and an image array");
+#ifdef __APPLE__
+        const bool slices = AgcDriver::Metal::ArgumentSliceMode() == AgcDriver::Metal::ArgumentSlices::On;
+#else
+        const bool slices = false;
+#endif
         for (std::size_t allocation = 0; allocation < 2; ++allocation) {
             const std::array<std::uint32_t, 4> words{5, 6, 7, 8};
             const ShaderResources::MovedBuffer moved{allocation, 0, 16, words};
             const auto draw = resources.PrepareDrawBindings(snapshots, std::span(&moved, 1));
             Require(draw != nullptr && draw->snapshots.size() == 1, "moved shader data did not create a draw snapshot");
+            if (slices) {
+#ifdef __APPLE__
+                Require(updates.calls.size() == 1 && updates.copies == 0, "a sliced draw wrote or copied a descriptor set");
+                Require(draw->allocation.set == VK_NULL_HANDLE && static_cast<bool>(draw->slices[0]), "a sliced draw did not bind an argument slice");
+                const auto set = original.written.begin()->first.first;
+                auto expected = AgcDriver::Metal::CopyArguments(context.device, resources.Layout(), set, 0);
+                for (const auto& [key, before] : original.buffers) {
+                    if (key.first != (allocation == 0 ? 2u : 7u)) continue;
+                    const VkDescriptorBufferInfo info{draw->snapshots.front().buffer->Handle(), draw->snapshots.front().offset, before.range};
+                    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                    write.dstSet = set;
+                    write.dstBinding = key.first;
+                    write.dstArrayElement = key.second;
+                    write.descriptorCount = 1;
+                    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    write.pBufferInfo = &info;
+                    AgcDriver::Metal::WriteArguments(expected, write);
+                }
+                const auto difference = AgcDriver::Metal::ArgumentDifference(draw->slices[0], expected);
+                Require(difference.empty(), "the draw's argument slice is not its set with the moved buffer replaced: " + difference);
+                Require(!AgcDriver::Metal::ArgumentDifference(draw->slices[0], set).empty(), "the draw's argument slice did not replace the moved buffer");
+#endif
+                continue;
+            }
             Require(updates.calls.size() == allocation + 2 && updates.copies == 0, "draw descriptors copied GPU memory or needed multiple updates");
             const auto& actual = updates.calls.back();
             Require(actual.buffers.size() == original.buffers.size() && actual.images.size() == original.images.size(), "snapshot update omitted unchanged descriptors");
@@ -4234,8 +4264,19 @@ void drawSnapshotTableSetTests(const Device& device, Recorder& recorder) {
         Require(resources.SplitSets(), "a fragment image table did not get its own descriptor set");
         const std::array<std::uint32_t, 4> movedWords{5, 6, 7, 8};
         const ShaderResources::MovedBuffer moved{0, 0, 16, movedWords};
+        const auto built = updates.calls.size();
         const auto draw = resources.PrepareDrawBindings(snapshots, std::span(&moved, 1));
         Require(draw != nullptr && draw->snapshots.size() == 1, "moved shader data did not create a draw snapshot");
+#ifdef __APPLE__
+        if (AgcDriver::Metal::ArgumentSliceMode() == AgcDriver::Metal::ArgumentSlices::On) {
+            Require(updates.calls.size() == built && draw->allocation.set == VK_NULL_HANDLE && draw->fragmentAllocation.set == VK_NULL_HANDLE, "a sliced draw snapshot wrote a descriptor set");
+            Require(static_cast<bool>(draw->slices[0]) && static_cast<bool>(draw->slices[1]), "a sliced draw snapshot did not give the vertex and fragment sets their own argument slices");
+            snapshots.Sync();
+            ClearCachedTextures(context.device);
+            recorder.Activate();
+            return;
+        }
+#endif
         const auto& written = updates.calls.back().written;
         const auto tableWrites = [&](VkDescriptorSet set) {
             const auto it = written.find({set, ShaderRecompiler::RuntimeAbi::ImageTableBinding});
@@ -10540,8 +10581,14 @@ public:
         context.bufferPool.reset();
         active = this;
         context.deviceProc = resolve;
+#ifdef __APPLE__
+        MockCommandProc().store(resolve);
+#endif
     }
     ~StorageUploadProbe() {
+#ifdef __APPLE__
+        MockCommandProc().store(nullptr);
+#endif
         context.bufferPool.reset();
         for (const auto view : destroyedViews) function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
         if (imageDestroyed) function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
@@ -15619,6 +15666,9 @@ struct SampledViewProbe {
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t views = 0;
     bool checking = false;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline SampledViewProbe* active = nullptr;
     explicit SampledViewProbe(Context& context) : context(context), resolver(context.deviceProc) {
         Require(active == nullptr, "sampled view probe is already active");
@@ -17934,6 +17984,12 @@ void dataRunAccessTests(const Device& device, Recorder& recorder) {
     recorder.Sync();
     std::cout << "data run accesses checked\n";
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main(int argc, char** argv) {
 #ifdef __APPLE__

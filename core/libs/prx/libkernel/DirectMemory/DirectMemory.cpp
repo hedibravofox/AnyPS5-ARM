@@ -177,6 +177,9 @@ int LinuxProtFromSce(int prot) {
     if (prot & 0x113) result |= PROT_READ;
     if (prot & 0x222) result |= PROT_READ | PROT_WRITE;
     if (prot & 4) result |= PROT_READ | PROT_EXEC;
+#if defined(__APPLE__) && defined(__aarch64__)
+    if ((result & PROT_WRITE) != 0) result &= ~PROT_EXEC;
+#endif
     return result;
 }
 

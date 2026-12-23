@@ -10,7 +10,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
-#include <xmmintrin.h>
+#include "prx/libc/include/GuestCpu.hpp"
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -77,7 +77,7 @@ constexpr Expected expectations[] = {
 template<typename TValue>
 void CheckCorpus(const Expected& expected) {
     using Bits = std::conditional_t<sizeof(TValue) == 4, std::uint32_t, std::uint64_t>;
-    const auto saved = _mm_getcsr();
+    const auto saved = GuestCpu::Mxcsr();
     Fingerprint fingerprint;
     unsigned rows = 0;
     unsigned unresolved = 0;
@@ -98,30 +98,30 @@ void CheckCorpus(const Expected& expected) {
             unsigned status = 0;
             bool failed = false;
             try {
-                _mm_setcsr(control);
+                GuestCpu::SetMxcsr(control);
                 if (expected.operation == 0) {
                     const auto found = Api<TValue>::Pair(first, last);
-                    status = _mm_getcsr();
+                    status = GuestCpu::Mxcsr();
                     result = {std::bit_cast<Bits>(found.minimum), std::bit_cast<Bits>(found.maximum)};
                     count = 2;
                 } else if (expected.operation == 3) {
                     const auto found = Api<TValue>::Elements(first, last, flag);
-                    status = _mm_getcsr();
+                    status = GuestCpu::Mxcsr();
                     result = {reinterpret_cast<std::uintptr_t>(found.minimum) - reinterpret_cast<std::uintptr_t>(first),
                               reinterpret_cast<std::uintptr_t>(found.maximum) - reinterpret_cast<std::uintptr_t>(first)};
                     count = 2;
                 } else {
                     const auto found = expected.operation == 1 ? Api<TValue>::Min(first, last, flag) : Api<TValue>::Max(first, last, flag);
-                    status = _mm_getcsr();
+                    status = GuestCpu::Mxcsr();
                     result[0] = reinterpret_cast<std::uintptr_t>(found) - reinterpret_cast<std::uintptr_t>(first);
                     count = 1;
                 }
             } catch (const std::runtime_error& error) {
-                status = _mm_getcsr();
+                status = GuestCpu::Mxcsr();
                 Require(std::string(error.what()).ends_with(" not implemented"));
                 failed = true;
             }
-            _mm_setcsr(0x1f80);
+            GuestCpu::SetMxcsr(0x1f80);
             Require((status & ~0x3fU) == (control & ~0x3fU));
             fingerprint.Add(failed);
             if (failed) ++unresolved;
@@ -178,7 +178,7 @@ void CheckCorpus(const Expected& expected) {
         }
         for (unsigned control : {0x1f80u, 0x1fc0u, 0x9f80u, 0x9fc0u, 0x1fbfu}) emit(values, sample % 16, control);
     }
-    _mm_setcsr(saved);
+    GuestCpu::SetMxcsr(saved);
     std::fprintf(stderr, "%s: %u records, %u unresolved, fingerprint %016llx\n", expected.name, rows, unresolved,
                  static_cast<unsigned long long>(fingerprint.value));
     Require(rows == expected.rows && unresolved == expected.unresolved && fingerprint.value == expected.fingerprint);

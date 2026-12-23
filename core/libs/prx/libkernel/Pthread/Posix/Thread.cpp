@@ -44,7 +44,6 @@ static constexpr std::size_t GUEST_CPUSET_BYTES = 32;
 static constexpr int GUEST_ERANGE = 34;
 
 extern "C" {
-int APS5_VABI scePthreadGetthreadid(void);
 
 // The root set and the cpuset hold every CPU the title may use, and the process's own set is the
 // union of its live threads' masks; only the calling thread can be named by thread id, since guest

@@ -8,10 +8,6 @@
 #include <string>
 #include <string_view>
 
-extern "C" {
-int APS5_VABI sceUserServiceGetGamePresets(int user_id, UserServiceGamePresets* presets);
-}
-
 namespace {
 
 void Require(bool value) { if (!value) std::abort(); }

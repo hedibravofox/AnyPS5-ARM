@@ -1,3 +1,4 @@
+#include "prx/libkernel/File/include/File.hpp"
 #include "prx/libkernel/KernelErrors.hpp"
 #include "prx/libkernel/include/Api.hpp"
 #include "SceTypes.hpp"
@@ -13,12 +14,6 @@
 #include <string>
 #include <thread>
 
-extern "C" {
-int APS5_VABI sceKernelOpen(const char*, int, std::uint16_t);
-int APS5_VABI sceKernelClose(int);
-std::int64_t APS5_VABI sceKernelWrite(int, const void*, std::size_t);
-std::int64_t APS5_VABI sceKernelLseek(int, std::int64_t, int);
-}
 static constexpr int SCE_OK = 0;
 static constexpr int EVFILT_READ = -1;
 static constexpr int EVFILT_WRITE = -2;

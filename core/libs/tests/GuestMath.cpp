@@ -15,6 +15,7 @@
 #include <limits>
 #include <initializer_list>
 #include <source_location>
+#include <string_view>
 #include <span>
 #include <stdexcept>
 #include <array>
@@ -4347,6 +4348,10 @@ static void CheckLongDoubleHyperbolic() {
     Require(X87Math::isinf(_LSinh_nid_postfix(-11360.0_x87, 1.0_x87)) && X87Math::signbit(_LSinh_nid_postfix(-11360.0_x87, 1.0_x87)));
 }
 
+static void CheckTgammalPrecision() {
+    Require(Near(tgammal_nid_postfix(0.5_x87), 1.7724538509055160272981675_x87));
+}
+
 static void CheckLongDoubleFunctions() {
     const X87LongDouble infinity = std::numeric_limits<X87LongDouble>::infinity();
     const X87LongDouble nan = std::numeric_limits<X87LongDouble>::quiet_NaN();
@@ -4361,7 +4366,7 @@ static void CheckLongDoubleFunctions() {
     Require(log1pl_nid_postfix(0.0_x87) == 0.0_x87 && log1pl_nid_postfix(-1.0_x87) == -infinity);
     Require(log2l_nid_postfix(8.0_x87) == 3.0_x87 && log2l_nid_postfix(0x1p-16445_x87) == -16445.0_x87);
     Require(lgammal_nid_postfix(1.0_x87) == 0.0_x87 && lgammal_nid_postfix(2.0_x87) == 0.0_x87 && lgammal_nid_postfix(0.0_x87) == infinity);
-    Require(tgammal_nid_postfix(5.0_x87) == 24.0_x87 && Near(tgammal_nid_postfix(0.5_x87), 1.7724538509055160272981675_x87));
+    Require(tgammal_nid_postfix(5.0_x87) == 24.0_x87);
     Require(tgammaf_nid_postfix(5.0f) == 24.0f && X87Math::abs(tgammaf_nid_postfix(0.5f) - 1.77245385f) < 1e-6f);
     Require(tgammaf_nid_postfix(1.0f) == 1.0f && tgammaf_nid_postfix(2.0f) == 1.0f && tgammaf_nid_postfix(3.0f) == 2.0f);
     Require(X87Math::isinf(tgammaf_nid_postfix(0.0f)) && X87Math::isnan(tgammaf_nid_postfix(-1.0f)));
@@ -5397,7 +5402,11 @@ static void CheckFrexpModfGuestPointers() {
     Require(modff_nid_postfix(-2.5f, &wholeFloat) == -0.5f && wholeFloat == -2.0f);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "tgammal-precision") {
+        CheckTgammalPrecision();
+        return 0;
+    }
     CheckFdimFlags();
     CheckRoundFlagsAndSignalingNans();
     CheckRemainderConsoleBits();

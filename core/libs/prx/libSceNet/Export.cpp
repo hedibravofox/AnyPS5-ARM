@@ -482,8 +482,6 @@ int fail(int err) {
     return NET_ERROR_BASE | err;
 }
 
-extern "C" int APS5_VABI scePthreadCreate(Pthread* thread, const PthreadAttr* attr, PthreadEntry entry, void* arg, const char* name);
-extern "C" int APS5_VABI scePthreadJoin(Pthread thread, void** retval);
 int fail_with_status(int result) {
     set_errno((result & 0xFF00) == 0x100 ? result & 0xFF : 205);
     return result;
@@ -1909,16 +1907,18 @@ int APS5_VABI sceNetConnect(int s, const void* addr, uint32_t addrlen) {
     return fail(native_error());
 }
 
+#if defined(__APPLE__)
+constexpr int LoopbackDeliveryMilliseconds = 1;
+#else
+constexpr int LoopbackDeliveryMilliseconds = 0;
+#endif
+
 static bool datagram_queue_empty(const Sock& socket) {
     if (socket.type != NET_SOCK_DGRAM) return false;
-#if defined(__linux__)
     pollfd state{};
     state.fd = socket.native->value;
     state.events = POLLIN;
-    return ::poll(&state, 1, 0) == 0;
-#else
-    return false;
-#endif
+    return ::poll(&state, 1, LoopbackDeliveryMilliseconds) == 0;
 }
 
 static int64_t ReceiveStream(int s, void* buf, size_t len, int flags) {
@@ -2378,8 +2378,6 @@ int APS5_VABI sceNetShutdown(int s, int how) {
     return 0;
 }
 
-extern "C" int APS5_VABI setsockopt_nid_postfix(int descriptor, int level, int option, const void* value, std::uint32_t length);
-extern "C" int APS5_VABI getsockopt_nid_postfix(int descriptor, int level, int option, void* value, std::uint32_t* length);
 
 int APS5_VABI sceNetSetsockopt(int s, int level, int optname, const void* optval, uint32_t optlen) {
     Sock socket;

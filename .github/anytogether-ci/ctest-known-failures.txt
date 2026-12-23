@@ -14,20 +14,16 @@
 
 # Known failures of the fork on every host (they fail on main and on the developers' Macs too).
 vm      net_dontwait_.*                 Non-blocking socket timing; fails since the eighth upstream merge.
-all     guest_sce_net                   Needs network interfaces the way the console reports them.
-all     guest_math                      _FSinh and friends round differently on the host libm.
-all     public_headers(_compile_[0-9]+)?  Our local guest declarations not yet moved to headers (follow-up); the compile batches need its manifest.
 
 # Timing tests: they measure wall-clock sleeps, which a shared runner cannot keep.
 vm      precise_wait                    Spin/sleep deadline test; upstream's own release job leaves it out too.
 
 # macOS: x86-64 under Rosetta in a virtual machine.
-macos   macos_fixtures                  Its argv fixture ends in int3, which stays exiting in the kernel under Rosetta.
+macos   macos_fixtures                  Its x86-64 programs cannot load this fork's arm64 libraries; tools/translator/tests/run_engine_fixtures.py runs them translated.
 macos   guest_libc_internal_exception_virtuals  New upstream test: host code catches a guest-thrown std::future_error by type, which macOS's libc++ names NSt3__112future_errorE, a different class from the guest's St12future_error; matching the two names makes the host handler take a guest object as its own (_Unwind_Resume aborts). Needs a look.
 macos   guest_libcxx_exception_pointer  New upstream test (f56e21848f): host code catches, as int, an exception the guest runtime rethrows. On macOS the host catch runs libc++abi's personality, which takes the guest runtime's exception class (ANYPC++, Runtime.hpp) as foreign and matches only catch (...); on Linux and Windows the guest runtime is the host's. Fails on all three tries of the merge run 44859973962 ("did not rethrow its guest exception"). Needs a look.
 metal   agc_submit_progress(_no_timeline)?  Fails on the developers' Macs too.
 vm      nkwebkit_wtfparkinglot          New upstream check (2ae79d8437): 20 ParkingLot parks of 2 ms must end within 200 ms. On the runner's macOS VM any 2 ms timed wait takes 5 to 20 ms: in diagnostic run 47694949496 the 20 parks took 278 ms, 20 plain std::condition_variable::wait_for(2 ms) 313 ms and std::condition_variable_any 248 ms, so no timed wait can meet the bound there.
-macos   guest_memory                    Known macOS failure: mprotect of guest memory is refused (deterministic since the eighth merge).
 macos   agc_driver_frame_replay_multisample_depth(_faults)?  Its 4-sample depth draw covers no texels on macOS before any capture starts.
 macos   agc_driver_frame_replay_cold_pipelines  Checks the Vulkan pipeline cache file, which the Metal subset does not write.
 vm      guest_memory_lifetime           Its exit probe times out under Rosetta on the runner.
@@ -68,7 +64,9 @@ arm64   guest_signal_context            Calls getcontext from host code; on arm6
 arm64   guest_signals                   Calls getcontext from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libkernel).
 arm64   guest_signal_handler_mask       Calls libc's setjmp from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libkernel).
 arm64   guest_pthread_create_suspended  Its last check raises an exception on a thread that runs host code; on arm64 the handler's registers come from translated code (debt: port-arm64-libkernel).
+arm64   guest_memory                    Writes x86 machine code and runs it (debt: port-arm64-libkernel).
 arm64   guest_jit_shared_memory         Writes x86 machine code and runs it (debt: port-arm64-libkernel).
+arm64   guest_math_tgammal_precision  Wants more than the 53 bits that tgammal has on arm64 (debt: port-arm64-libc-tests).
 arm64   guest_libpng16                  Calls libc's setjmp from host code; on arm64 it needs a translated guest caller (debt: port-arm64-libpng).
 arm64   guest_webrtc_crop_and_scale     libyuv's NEON box filter rounds differently from the SSSE3 one the checksum was recorded with (debt: port-arm64-webrtc).
 arm64   unwind_(cursor(_[gs]et_(float_)?register)?|callback_abi_(backtrace|forced_unwind)|enclosing_function)  Drive libc's unwinder over host frames; on arm64 it steps only translated guest frames (debt: port-arm64-libc-tests).

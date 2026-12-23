@@ -1,3 +1,5 @@
+#include "prx/libSceFont/include/Api.hpp"
+#include "prx/libSceFontFt/include/Api.hpp"
 #include "prx/libSceFont/include/FontTypes.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -6,59 +8,6 @@
 #include <initializer_list>
 #include <utility>
 #include <vector>
-
-extern "C" {
-int APS5_VABI sceFontMemoryInit(FontMemory*, void*, std::uint32_t, const FontMemoryInterface*, void*, FontMemoryDestroyFunction, void*);
-int APS5_VABI sceFontMemoryTerm(FontMemory*);
-int APS5_VABI sceFontCreateLibrary(const FontMemory*, const void*, FontLibrary*);
-int APS5_VABI sceFontDestroyLibrary(FontLibrary*);
-int APS5_VABI sceFontCreateRenderer(const FontMemory*, const void*, FontRenderer*);
-int APS5_VABI sceFontDestroyRenderer(FontRenderer*);
-int APS5_VABI sceFontSupportExternalFonts(FontLibrary, std::uint32_t, std::uint32_t);
-int APS5_VABI sceFontOpenFontMemory(FontLibrary, const void*, std::uint32_t, const FontOpenDetail*, FontHandle*);
-int APS5_VABI sceFontOpenFontInstance(FontHandle, FontHandle, FontHandle*);
-int APS5_VABI sceFontCloseFont(FontHandle);
-int APS5_VABI sceFontSetScalePixel(FontHandle, float, float);
-int APS5_VABI sceFontDefineAttribute(FontHandle, int, int*);
-int APS5_VABI sceFontGetAttribute(FontHandle, int, int*);
-int APS5_VABI sceFontGenerateCharGlyph(FontHandle, std::uint32_t, const FontGenerateGlyphDetail*, FontGlyph*);
-int APS5_VABI sceFontDeleteGlyph(const FontMemory*, FontGlyph*);
-int APS5_VABI sceFontGlyphDefineAttribute(FontGlyph, int, int*);
-int APS5_VABI sceFontGlyphGetAttribute(FontGlyph, int, int*);
-int APS5_VABI sceFontGlyphRenderImage(FontGlyph, FontStyleFrame*, FontRenderer, FontRenderSurface*, float, float, FontGlyphMetrics*, FontRenderOutput*);
-int APS5_VABI sceFontGlyphRenderImageHorizontal(FontGlyph, FontStyleFrame*, FontRenderer, FontRenderSurface*, float, float, FontGlyphMetrics*, FontRenderOutput*);
-int APS5_VABI sceFontGlyphRenderImageVertical(FontGlyph, FontStyleFrame*, FontRenderer, FontRenderSurface*, float, float, FontGlyphMetrics*, FontRenderOutput*);
-int APS5_VABI sceFontBindRenderer(FontHandle, FontRenderer);
-int APS5_VABI sceFontUnbindRenderer(FontHandle);
-int APS5_VABI sceFontSetupRenderScalePixel(FontHandle, float, float);
-int APS5_VABI sceFontRenderCharGlyphImage(FontHandle, std::uint32_t, FontRenderSurface*, float, float, FontGlyphMetrics*, FontRenderOutput*);
-int APS5_VABI sceFontStyleFrameInit(FontStyleFrame*);
-int APS5_VABI sceFontStyleFrameSetScalePixel(FontStyleFrame*, float, float);
-void APS5_VABI sceFontRenderSurfaceInit(FontRenderSurface*, void*, int, int, int, int);
-int APS5_VABI sceFontTextSourceInit(FontTextSource*, const void*, std::uint32_t, FontTextParseFunction, void*);
-int APS5_VABI sceFontCreateString(const FontMemory*, FontTextSource*, const FontCreateStringDetail*, FontString*);
-int APS5_VABI sceFontDestroyString(FontString*);
-FontTextCharacter* APS5_VABI sceFontStringRefersTextCharacters(FontString, std::uint32_t*);
-int APS5_VABI sceFontCharacterGetSyllableStringState(const FontTextCharacter*, int*);
-int APS5_VABI sceFontCreateWords(const FontMemory*, FontTextSource*, const void*, void**);
-int APS5_VABI sceFontDestroyWords(void**);
-int APS5_VABI sceFontWordsFindWordCharacters(void*, FontTextCharacter*, FontTextCharacter*, FontTextCharacter**, FontTextCharacter**);
-const void* APS5_VABI sceFontSelectLibraryFt(int);
-const void* APS5_VABI sceFontSelectRendererFt(int);
-int APS5_VABI sceFontFtSupportTrueType(FontLibrary);
-int APS5_VABI sceFontFtSupportTrueTypeGx(FontLibrary);
-int APS5_VABI sceFontFtSupportOpenType(FontLibrary);
-int APS5_VABI sceFontFtSupportOpenTypeOtf(FontLibrary);
-int APS5_VABI sceFontFtSupportOpenTypeTtf(FontLibrary);
-int APS5_VABI sceFontFtSupportType1(FontLibrary);
-int APS5_VABI sceFontFtSupportType42(FontLibrary);
-int APS5_VABI sceFontFtSupportCid(FontLibrary);
-int APS5_VABI sceFontFtSupportPfr(FontLibrary);
-int APS5_VABI sceFontFtSupportWinFonts(FontLibrary);
-int APS5_VABI sceFontFtSupportPcf(FontLibrary);
-int APS5_VABI sceFontFtSupportBdf(FontLibrary);
-int APS5_VABI sceFontFtSupportSystemFonts(FontLibrary);
-}
 
 static void Check(bool value, int line) {
     if (!value) {

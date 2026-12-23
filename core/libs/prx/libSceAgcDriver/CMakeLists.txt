@@ -977,8 +977,22 @@ function(agc_add_spirv_mode_tests agcTest)
     endforeach()
 endfunction()
 
+set(agcLinuxOnlyTests
+        agc_driver_compare_helpers_read_trap_tests
+        agc_driver_dma_buf_chunk_window_tests
+        agc_driver_flexible_dma_buf_bind_failure_tests
+        agc_driver_host_import_dma_buf_watch_tests
+        agc_driver_host_write_shadowed_unit_tests
+        agc_driver_label_trap_committer_resolve_tests
+        agc_driver_scattered_runs_tests
+        agc_driver_selected_dma_buf_list_refusal_tests
+        agc_driver_sparse_dma_buf_import_tests)
+
 if(BUILD_TESTING)
     foreach(agcTest IN LISTS agcExecutionTests)
+        if(APPLE AND agcTest IN_LIST agcLinuxOnlyTests)
+            continue()
+        endif()
         if(agcTest STREQUAL "agc_driver_constant_store_tests" OR agcTest STREQUAL "agc_driver_flat_apertures_tests" OR agcTest STREQUAL "agc_driver_pipeline_optimized_readback_tests" OR agcTest STREQUAL "agc_driver_rcp_hardware_tests")
             continue()
         endif()

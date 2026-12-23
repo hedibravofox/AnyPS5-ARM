@@ -1,3 +1,4 @@
+#include "prx/libSceNpManager/include/Api.hpp"
 #include "FakeLauncher.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
 #include "SceTypes.hpp"
@@ -11,30 +12,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-
-extern "C" {
-int APS5_VABI sceNpGetState(int userId, std::uint32_t* state);
-int APS5_VABI sceNpGetOnlineId(int userId, NpOnlineId* onlineId);
-int APS5_VABI sceNpGetNpId(int userId, NpId* npId);
-int APS5_VABI sceNpGetAccountIdA(int userId, std::uint64_t* accountId);
-int APS5_VABI sceNpGetAccountCountryA(int userId, void* countryCode);
-int APS5_VABI sceNpHasSignedUp(int userId, bool* hasSignedUp);
-int APS5_VABI sceNpGetUserIdByAccountId(std::uint64_t accountId, int* userId);
-int APS5_VABI sceNpGetUserIdByOnlineId(const NpOnlineId* onlineId, int* userId);
-int APS5_VABI sceNpGetAccountId(const NpOnlineId* onlineId, std::uint64_t* accountId);
-int APS5_VABI sceNpCreateRequest(void);
-int APS5_VABI sceNpCreateAsyncRequest(const void* param);
-int APS5_VABI sceNpDeleteRequest(int reqId);
-int APS5_VABI sceNpCheckNpAvailabilityA(int reqId, int userId);
-int APS5_VABI sceNpPollAsync(int reqId, int* result);
-int APS5_VABI sceNpCheckPlus(int reqId, const void* param, void* result);
-int APS5_VABI sceNpCheckPremium(int reqId, const void* param, void* result);
-int APS5_VABI sceNpIsPlusMember(int userId, bool* isMember);
-int APS5_VABI sceNpNotifyPlusFeature(const void* param);
-int APS5_VABI sceNpRegisterStateCallbackA(void* callback, void* userdata);
-int APS5_VABI sceNpCheckCallback(void);
-int APS5_VABI sceNpGetNpReachabilityState(int userId, std::uint32_t* state);
-}
 
 namespace {
 
@@ -81,6 +58,10 @@ struct PlusResult {
     std::uint8_t reserved[63] = {};
 };
 
+int checkPremium(int request, const PlusParameter& parameter, PlusResult& result) {
+    return sceNpCheckPremium(request, reinterpret_cast<const NpCheckPremiumParameter*>(&parameter), reinterpret_cast<NpCheckPremiumResult*>(&result));
+}
+
 std::uint32_t state(int userId = InitialUser) {
     std::uint32_t value = 0;
     require(sceNpGetState(userId, &value) == 0, "sceNpGetState answers");
@@ -117,7 +98,7 @@ int main() {
         Online::Testing::SetEnvironment("ANYPS5_ONLINE", endpoint);
         Online::Testing::SetEnvironment("ANYPS5_ONLINE_SECRET", hex);
 
-        require(sceNpRegisterStateCallbackA(reinterpret_cast<void*>(&onState), nullptr) > 0, "a state callback registers");
+        require(sceNpRegisterStateCallbackA(&onState, nullptr) > 0, "a state callback registers");
         require(sceNpCheckCallback() == 0 && lastState == 2, "the callback reports signed in");
         require(state() == 2, "the initial user is signed in");
         require(state(InitialUser + 1) == 1, "other local users stay signed out");
@@ -145,7 +126,7 @@ int main() {
         require(sceNpGetAccountId(&mine, &accountId) == 0 && accountId == AccountId, "the handle maps to the account");
 
         const std::array<std::uint64_t, 3> asyncParameter{0x18u, 0u, 0u};
-        const int request = sceNpCreateAsyncRequest(asyncParameter.data());
+        const int request = sceNpCreateAsyncRequest(reinterpret_cast<const NpCreateAsyncRequestParameter*>(asyncParameter.data()));
         require(request > 0, "an asynchronous request is created");
         int result = -1;
         require(sceNpCheckNpAvailabilityA(request, InitialUser) == 0, "the network is available to the signed-in user");
@@ -155,14 +136,14 @@ int main() {
         require(sceNpCheckPlus(request, &plus, &granted) == 0 && granted.authorized == 1, "the signed-in user is allowed online play");
         require(sceNpPollAsync(request, &result) == 0 && result == 0, "the Plus request polls as done");
         PlusResult premium;
-        require(sceNpCheckPremium(request, &plus, &premium) == 0 && premium.authorized == 1, "the premium check allows the signed-in user");
+        require(checkPremium(request, plus, premium) == 0 && premium.authorized == 1, "the premium check allows the signed-in user");
         PlusParameter otherUser;
         otherUser.userId = InitialUser + 1;
         PlusResult refused;
         require(sceNpCheckPlus(request, &otherUser, &refused) == SignedOut && refused.authorized == 0, "another local user stays signed out");
         PlusParameter wrongSize;
         wrongSize.size = 40;
-        require(sceNpCheckPremium(request, &wrongSize, &refused) == SignedOut && refused.authorized == 0, "an unknown parameter layout keeps the offline answer");
+        require(checkPremium(request, wrongSize, refused) == SignedOut && refused.authorized == 0, "an unknown parameter layout keeps the offline answer");
         bool member = false;
         require(sceNpIsPlusMember(InitialUser, &member) == 0 && member, "the signed-in user is a Plus member");
         require(sceNpNotifyPlusFeature(&plus) == 0, "a Plus feature notice is accepted while signed in");

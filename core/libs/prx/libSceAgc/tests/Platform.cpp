@@ -1,3 +1,4 @@
+#include "prx/libSceAgc/Misc/include/Debug.hpp"
 #include "prx/libSceAgc/Misc/include/Platform.hpp"
 #include "prx/libSceAgc/include/Agc.hpp"
 #include "prx/libc/include/general/VabiMacros.hpp"
@@ -10,9 +11,6 @@
 #include <cstdio>
 #include <stdexcept>
 
-extern "C" std::uint32_t APS5_VABI sceAgcGetShaderInstrumentation(void);
-extern "C" int APS5_VABI sceAgcSetShaderInstrumentation(std::uint32_t flags);
-extern "C" int APS5_VABI sceAgcDebugRaiseException(std::uint32_t exceptionId);
 namespace {
 
 void check(bool condition, const char* message) {

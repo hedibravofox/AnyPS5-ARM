@@ -16,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -37,6 +38,16 @@
 namespace AgcDriver::Graphics {
 
 namespace {
+
+std::mutex& replayGateMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::function<void()>& replayGate() {
+    static std::function<void()> gate;
+    return gate;
+}
 
 static_assert(sizeof(VkPipelineColorBlendAttachmentState) == 32, "VkPipelineColorBlendAttachmentState changed: update the recipe codec");
 static_assert(sizeof(VkStencilOpState) == 28, "VkStencilOpState changed: update the recipe codec");
@@ -1403,6 +1414,15 @@ private:
         std::uint64_t bytes;
     };
 
+    static void passReplayGate() {
+        std::function<void()> gate;
+        {
+            std::lock_guard lock(replayGateMutex());
+            gate = replayGate();
+        }
+        if (gate) gate();
+    }
+
     void replay(const LoadedEntry& entry) {
         struct Replaying {
             Replaying() { replayingHere = true; }
@@ -1421,6 +1441,7 @@ private:
                 counters.rejected.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
+            passReplayGate();
             (hooks.compute(*result, entry.pushConstants) ? counters.compute : counters.present).fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -1627,6 +1648,11 @@ void RecordComputePipeline(const ShaderRecompiler::RecompileResult& shader, bool
 void FlushPipelineJournal() {
     auto* journal = Journal::Existing();
     if (journal != nullptr && journal->Enabled()) journal->Flush();
+}
+
+void SetPipelineJournalReplayGate(std::function<void()> gate) {
+    std::lock_guard lock(replayGateMutex());
+    replayGate() = std::move(gate);
 }
 
 void ReportPipelineJournal() {

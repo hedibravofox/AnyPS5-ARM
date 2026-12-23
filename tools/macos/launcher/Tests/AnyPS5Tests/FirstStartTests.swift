@@ -135,9 +135,9 @@ final class FirstStartTests: XCTestCase {
         selected.frame = NSRect(x: 165, y: 0, width: 165, height: 186)
         content.addSubview(card)
         content.addSubview(selected)
-        // On CI the window is shown, so the system's own display pass is what is tested; elsewhere
+        // When asked for, the window is shown, so the system's own display pass is what is tested; elsewhere
         // no window may come up, and the offscreen layout and display stand in for it.
-        let shown = ProcessInfo.processInfo.environment["CI"] == "true"
+        let shown = LauncherWindow.allowed
         if shown { window.orderFrontRegardless() }
         defer { window.orderOut(nil) }
         for _ in 0..<12 {

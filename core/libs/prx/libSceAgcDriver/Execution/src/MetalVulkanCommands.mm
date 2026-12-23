@@ -41,6 +41,7 @@ constexpr NSUInteger IndirectFanTriangles = 65534;
 std::atomic<std::uint64_t> FanDrawsByCount{0};
 std::atomic<std::uint64_t> FanDrawsIndexed{0};
 std::atomic<std::uint64_t> FanDrawsIndirect{0};
+std::atomic<std::uint64_t> TessellatedDrawsRefused{0};
 
 constexpr const char* FanSource = R"(#include <metal_stdlib>
 using namespace metal;
@@ -434,8 +435,17 @@ struct Encoding {
         [encoder setBuffer:arguments offset:offset atIndex:0];
         [encoder setBytes:limits.data() length:sizeof(limits) atIndex:1];
         [encoder setBuffer:setup offset:0 atIndex:2];
+        id<MTLBuffer> refusal = [device->metal newBufferWithLength:TessellationSetupRefusalWords * sizeof(std::uint32_t) options:MTLResourceStorageModeShared];
+        if (refusal == nil) throw std::runtime_error("Metal backend: cannot allocate the refusal record of an indirect tessellated draw");
+        [encoder setBuffer:refusal offset:0 atIndex:3];
         [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
         End();
+        [commands addCompletedHandler:^(id<MTLCommandBuffer>) {
+            const auto* words = static_cast<const std::uint32_t*>(refusal.contents);
+            if (words[0] == 0u) return;
+            const auto refused = TessellatedDrawsRefused.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (refused <= 8 || refused % 1024 == 0) std::fprintf(stderr, "[metal] an indirect tessellated draw of %u vertices x %u instances exceeds the scratch limit of %u vertices and was not drawn (%llu so far)\n", words[1], words[2], IndirectTessellationVertices, static_cast<unsigned long long>(refused));
+        }];
         encoder = Compute();
         [encoder setComputePipelineState:pipeline.vertexKernels[0]];
         BindGraphicsSets(encoder);
@@ -628,13 +638,15 @@ struct Encoding {
 
     TessellationOutputs RunTessellationKernels(std::uint32_t count, std::uint32_t instances, std::int64_t first, std::uint32_t firstInstance, bool indexed, std::uint32_t firstIndex) {
         const auto& pipeline = *graphicsPipeline;
-        const NSUInteger patches = (count + pipeline.inputControlPoints - 1) / pipeline.inputControlPoints * NSUInteger{instances};
-        const NSUInteger points = NSUInteger{count} * instances;
+        const auto sizes = DirectTessellation(count, instances, pipeline.inputControlPoints, pipeline.outputControlPoints);
+        const NSUInteger patches = sizes.patches;
+        const NSUInteger points = sizes.points;
         id<MTLBuffer> vertexOutput = Transient(pipeline.vertexStride * points);
         id<MTLBuffer> controlOutput = Transient(pipeline.controlStride * pipeline.outputControlPoints * patches);
         id<MTLBuffer> patchOutput = Transient(pipeline.patchStride * patches);
         id<MTLBuffer> factors = Transient(sizeof(MTLQuadTessellationFactorsHalf) * patches);
-        const NSUInteger instancePatches = instances == 0 ? 0 : patches / instances;
+        if (sizes.patches == 0) return {};
+        const NSUInteger instancePatches = sizes.instancePatches;
         const std::array<std::uint32_t, 4> instanceParams{pipeline.inputControlPoints, static_cast<std::uint32_t>(instancePatches), 0, 0};
         auto encoder = Compute();
         const std::size_t variant = !indexed ? 0 : indexType == MTLIndexTypeUInt16 ? 1 : 2;
@@ -661,7 +673,7 @@ struct Encoding {
             [encoder setBuffer:controlOutput offset:pipeline.controlStride * pipeline.outputControlPoints * firstPatch atIndex:TessellationOutputBufferIndex];
             [encoder setBuffer:patchOutput offset:pipeline.patchStride * firstPatch atIndex:TessellationPatchOutputBufferIndex];
             [encoder setBuffer:factors offset:pipeline.factorBytes * firstPatch atIndex:TessellationFactorBufferIndex];
-            [encoder dispatchThreads:MTLSizeMake(instancePatches * pipeline.outputControlPoints, 1, 1) threadsPerThreadgroup:MTLSizeMake(pipeline.controlGroup, 1, 1)];
+            [encoder dispatchThreads:MTLSizeMake(sizes.controlThreads, 1, 1) threadsPerThreadgroup:MTLSizeMake(pipeline.controlGroup, 1, 1)];
         }
         End();
         computeBindings.dirty = true;
@@ -688,6 +700,7 @@ struct Encoding {
         id<MTLBuffer> patchOutput = outputs.patchOutput;
         id<MTLBuffer> factors = outputs.factors;
         const NSUInteger patches = outputs.patches;
+        if (patches == 0) return;
         const std::array<std::uint32_t, 4> params{pipeline.inputControlPoints, static_cast<std::uint32_t>(patches), 0, 0};
         PrepareDraw();
         [render setVertexBuffer:controlOutput offset:0 atIndex:TessellationInputBufferIndex];

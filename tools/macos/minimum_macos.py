@@ -85,7 +85,7 @@ def thin_minimum(data, offset):
 
 
 def slices(data):
-    """The file offsets of the thin images in `data`, the x86_64 one first (games run it under Rosetta)."""
+    """The file offsets of the thin images in `data`, the x86_64 one first."""
     magic = struct.unpack_from(">I", data)[0]
     if magic not in (FAT_MAGIC, FAT_MAGIC_64):
         return [0]

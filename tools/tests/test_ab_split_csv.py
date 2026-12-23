@@ -78,8 +78,8 @@ class AbCsvTests(unittest.TestCase):
                                                    capture_output=True, text=True, encoding="utf-8")
                         self.assertEqual(completed.returncode, 2, completed.stderr)
                         self.assertEqual(completed.stdout, "")
-                        self.assertIn("is UTF-16, as Windows PowerShell 5.1 writes", completed.stderr)
-                        self.assertIn('cmd /d /c "<command> 2> run.log"', completed.stderr)
+                        self.assertIn("capture.txt is UTF-16", completed.stderr)
+                        self.assertIn("convert it to UTF-8", completed.stderr)
                         self.assertNotIn("was APS5_AB set", completed.stderr)
 
     def test_cli_preserves_producer_decoding_and_line_boundaries(self):
@@ -132,7 +132,7 @@ class AbCsvTests(unittest.TestCase):
                         self.assertEqual(completed.returncode, 2)
                         self.assertEqual(completed.stdout, b"")
                         self.assertIn(b"capture.txt is UTF-32", completed.stderr)
-                        self.assertIn(b"cmd /d /c", completed.stderr)
+                        self.assertIn(b"convert it to UTF-8", completed.stderr)
 
     def test_invalid_inputs_emit_no_csv(self):
         with tempfile.TemporaryDirectory() as directory:

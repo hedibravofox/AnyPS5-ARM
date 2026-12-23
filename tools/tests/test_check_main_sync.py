@@ -421,7 +421,7 @@ class CheckMainSyncGitTests(CheckMainSyncFixture):
     def test_default_base_is_fetched_before_it_is_resolved(self):
         with tempfile.TemporaryDirectory() as other:
             subprocess.run(["git", "clone", "-q", self.directory.name, other], check=True, capture_output=True)
-            self.repo.git("remote", "add", "upstream", other)
+            self.repo.git("remote", "add", "origin", other)
             result = subprocess.run([sys.executable, str(TOOL), "--repo", self.directory.name, "--fetch"], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("merge: clean", result.stdout)
@@ -433,16 +433,16 @@ class CheckMainSyncGitTests(CheckMainSyncFixture):
             subprocess.run(["git", "-C", other, "add", "upstream.txt"], check=True, capture_output=True)
             subprocess.run(["git", "-C", other, "commit", "-qm", "upstream change"], check=True, capture_output=True,
                            env={**os.environ, **IDENTITY})
-            self.repo.git("remote", "add", "-t", "other", "upstream", other)
-            for options in ((), ("--base", "upstream/main"), ("--base", "refs/remotes/upstream/main")):
+            self.repo.git("remote", "add", "-t", "other", "origin", other)
+            for options in ((), ("--base", "origin/main"), ("--base", "refs/remotes/origin/main")):
                 with self.subTest(options=options):
-                    self.repo.git("update-ref", "refs/remotes/upstream/main", "HEAD")
+                    self.repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
                     result = subprocess.run(
                         [sys.executable, str(TOOL), "--repo", self.directory.name, "--fetch", "--strict", *options],
                         capture_output=True, text=True,
                     )
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    base = options[-1] if options else "refs/remotes/upstream/main"
+                    base = options[-1] if options else "refs/remotes/origin/main"
                     self.assertIn(f"0 ahead and 1 behind {base}", result.stdout)
 
     def test_fetch_reports_main_when_a_submodule_remote_is_unavailable(self):
@@ -572,13 +572,13 @@ class ResolveBaseTests(unittest.TestCase):
         self.assertEqual(calls, ["mine^0"])
 
     def test_named_base_does_not_fall_back_to_the_defaults(self):
-        git, _ = self.fake_git(set(check_main_sync.BASES))
+        git, _ = self.fake_git(set(check_main_sync.base_ref.candidates(Path("."))))
         with unittest.mock.patch.object(check_main_sync, "git", git):
             with self.assertRaisesRegex(RuntimeError, r"no base ref found \(mine\)"):
                 check_main_sync.resolve_base(Path("."), "mine")
 
     def test_first_resolving_default_wins(self):
-        bases = list(check_main_sync.BASES)
+        bases = list(check_main_sync.base_ref.candidates(Path(".")))
         git, _ = self.fake_git(set(bases[1:]))
         with unittest.mock.patch.object(check_main_sync, "git", git):
             self.assertEqual(check_main_sync.resolve_base(Path("."), None), bases[1])
@@ -586,7 +586,7 @@ class ResolveBaseTests(unittest.TestCase):
     def test_no_resolving_default_names_every_candidate(self):
         git, _ = self.fake_git(set())
         with unittest.mock.patch.object(check_main_sync, "git", git):
-            with self.assertRaisesRegex(RuntimeError, ", ".join(map(re.escape, check_main_sync.BASES))):
+            with self.assertRaisesRegex(RuntimeError, ", ".join(map(re.escape, check_main_sync.base_ref.candidates(Path("."))))):
                 check_main_sync.resolve_base(Path("."), None)
 
 

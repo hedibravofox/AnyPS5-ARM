@@ -60,12 +60,11 @@ Read [CONTRIBUTING](CONTRIBUTING.md), the [conventions](docs/dev/CONVENTIONS.md)
 
 ## Thanks
 
-**[FEX](https://github.com/FEX-Emu/FEX)** deserves a special mention. FEX runs x86 programs on arm64 Linux, and its team has written an excellent, very thorough set of x86 instruction tests. We run about 1,400 of them against our translator whenever it changes. They exposed real mistakes in it, in bit scans and rounding modes among others, and they are a large part of why we can trust the translated code. The tests are used under FEX's MIT licence.
-
-This project also stands on:
+This project stands on:
 - **[AnyPS5](https://github.com/boykopovar/AnyPS5)** by boykopovar: the relinker, the system libraries and the shader recompiler all started there.
 - **[mugurc's macOS port](https://github.com/mugurc/AnyPS5/tree/macos-port)** of AnyPS5, which added the Mac program format.
 - **[AnyTogether/AnyPS5-ARM](https://github.com/AnyTogether/AnyPS5-ARM)**, the macOS port this fork comes from. The launcher, the phone app and online play are its work.
+- **[FEX](https://github.com/FEX-Emu/FEX)** (MIT) for its excellent x86 instruction tests, which check our translator whenever it changes.
 - **[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)** (Apache-2.0) for shaders and **[SDL](https://github.com/libsdl-org/SDL)** (zlib) for controllers.
 - **[AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)** (Copyright (c) 2021 Advanced Micro Devices, Inc., MIT) for upscaling, with AMD's licence in [3rdparty/FidelityFX-FSR](3rdparty/FidelityFX-FSR).
 

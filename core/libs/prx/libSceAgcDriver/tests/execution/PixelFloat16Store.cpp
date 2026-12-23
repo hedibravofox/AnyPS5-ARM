@@ -138,6 +138,7 @@ void Draw(AgcDriver::VulkanDevice& device, std::uint32_t waveSize, std::uint8_t*
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
+    Require(!fragment.target.mslModules || !pixelResult.msl.empty(), "a pixel program that writes memory was not written as MSL: " + std::string(pixelResult.mslRefusal));
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)}

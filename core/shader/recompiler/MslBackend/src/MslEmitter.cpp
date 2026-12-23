@@ -1473,7 +1473,7 @@ public:
             result.source += "fragment aps5_pixel_out main0(";
             result.source += Parameters();
             result.source += ")\n{\n    aps5_pixel_out aps5_out = {};\n";
-            if (readsHelper) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
+            if (readsHelper || writesFromPixels) result.source += "    const bool aps5_helper = simd_is_helper_thread();\n";
             if (pixelValidMask) result.source += "    uint aps5_valid = 1u;\n";
             if (inputInfo.pixel->QuadMasked()) result.source += QuadCoverage();
         } else {
@@ -1588,6 +1588,7 @@ private:
     bool usesLinearBarycentric = false;
     bool readsHelper = false;
     bool pixelValidMask = false;
+    bool writesFromPixels = false;
     bool readsCoverage = false;
     bool writesCoverage = false;
     std::set<std::uint32_t> preparedAttributes;
@@ -4871,7 +4872,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
             operands.addressSpace = "threadgroup";
             operands.index = Hex(memory.offset >> 2u);
         }
-        if (masksWrites) {
+        if (pixelStage) {
+            operands.condition += (operands.condition.empty() ? "" : " && ") + PixelWrites();
+        } else if (masksWrites) {
             const auto stopped = halves == 2u ? "((" + operands.prefix + "f & 32u) != 0u ? " + Faulted(1u) + " : " + Faulted(0u) + ")" : Faulted(0u);
             operands.condition += (operands.condition.empty() ? "!" : " && !") + stopped;
         }
@@ -5502,8 +5505,32 @@ static inline float aps5_quantize(float texel, uint4 words) {
         }
     }
 
+    std::string PixelWrites() const {
+        std::string writes = "!aps5_helper";
+        if (inputInfo.pixel->QuadMasked()) writes += " && !aps5_uncovered";
+        if (masksWrites) writes += " && !" + Faulted(0u);
+        return writes;
+    }
+
+    void EmitPixelWrite(const IrValue& instruction) {
+        writesFromPixels = true;
+        if (IsMslDataCounter(instruction.Opcode())) {
+            EmitInstruction(instruction);
+            return;
+        }
+        if (instruction.Type() != IrType::Void) Line(Declare(instruction) + " = " + Zero(instruction.Type()) + ";");
+        Line("if (" + PixelWrites() + ") {");
+        ++indent;
+        EmitInstruction(instruction);
+        --indent;
+        Line("}");
+    }
+
     void EmitGuarded(const IrValue& instruction) {
-        if (pixelStage && WritesGuestMemory(instruction.Opcode())) throw MslNotYet("memory writes in a pixel function");
+        if (pixelStage && WritesGuestMemory(instruction.Opcode()) && instruction.Opcode() != IrOpcode::GuestAcquire && instruction.Opcode() != IrOpcode::GuestRelease) {
+            EmitPixelWrite(instruction);
+            return;
+        }
         if (!masksWrites || !WritesGuestMemory(instruction.Opcode()) || IsMslDataCounter(instruction.Opcode())) {
             EmitInstruction(instruction);
             return;
@@ -7191,7 +7218,9 @@ static inline float aps5_quantize(float texel, uint4 words) {
         text += "static inline uint aps5_widened_half(uint bits) {\n    const uint sign = (bits & 0x8000u) << 16u;\n    const uint exponent = (bits >> 10u) & 0x1fu;\n    const uint mantissa = bits & 0x3ffu;\n    const uint fraction = mantissa << 13u;\n    const uint finite = ((exponent + 112u) << 23u) | fraction;\n    const uint infinite = 0x7f800000u | fraction | (mantissa == 0u ? 0u : 0x400000u);\n    const uint msb = 31u - clz(mantissa | 1u);\n    const uint subnormal = ((msb + 103u) << 23u) | ((mantissa << (23u - msb)) & 0x7fffffu);\n    const uint tiny = mantissa == 0u ? 0u : subnormal;\n    return sign | (exponent == 0u ? tiny : (exponent == 0x1fu ? infinite : finite));\n}\n";
         std::string keep = "aps5_valid != 0u";
         if (readsHelper) keep += " || aps5_helper";
-        text += pixelValidMask ? "#define APS5_PIXEL_RETURN { if (!(" + keep + ")) discard_fragment(); APS5_COVERAGE_FINISH return aps5_out; }\n" : "#define APS5_PIXEL_RETURN { APS5_COVERAGE_FINISH return aps5_out; }\n";
+        const std::string kill = pixelValidMask ? "if (!(" + keep + ")) discard_fragment(); " : std::string();
+        const std::string stop = masksWrites ? "if (" + Faulted(0u) + ") { discard_fragment(); return aps5_out; } " : std::string();
+        text += "#define APS5_PIXEL_RETURN { " + stop + kill + "APS5_COVERAGE_FINISH return aps5_out; }\n";
         return text;
     }
 

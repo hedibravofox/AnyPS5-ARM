@@ -74,7 +74,6 @@ arm64   unwind_(cursor(_[gs]et_(float_)?register)?|callback_abi_(backtrace|force
 
 # Native arm64 build: AGC tests that pass in the x86-64 build under Rosetta on the same Mac. Causes not known yet
 # (docs/dev/debt/libSceAgcDriver.md); remove a line once its test passes.
-arm64   agc_driver_compute_fs_table_calls                    Bus error natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_memory_float_atomic_modes                 Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipeline_journal                          Fails natively (full run of 2026-12-22); cause not known yet.
 arm64   agc_driver_pipelined_flush_read_order                Fails natively (full run of 2026-12-22); cause not known yet.

@@ -10,7 +10,7 @@ and run until its hlt; the registers it lists are compared with the test's expec
 cannot map below 4 GiB, so every literal inside a data region the test uses is moved up by Shift.
 
 The subset's known failures are the tests named under "FEX instruction tests that fail" in
-docs/dev/TechnicalDebt.md. The run ends with "FEX asm: <passed>/<run>" and fails when a subset test
+docs/dev/TechnicalDebt.md with the pending fragments of docs/dev/debt/changes applied. The run ends with "FEX asm: <passed>/<run>" and fails when a subset test
 outside that list fails or one inside it passes."""
 import argparse, collections, concurrent.futures, json, pathlib, re, shutil, struct, subprocess, sys
 
@@ -29,7 +29,7 @@ Categories = {
 Subset = ["integer", "flags", "sse", "x87_f64"]
 MissingOnPs5 = {"3DNOW", "AVX_VNNI", "CMPCCXADD", "SERIALIZE", "AVX_NE_CONVERT", "AVX_VNNI_INT8", "AVX_VNNI_INT16", "AVX_IFMA", "SHA512", "EMMI", "LINUX"}
 RUNTIME = HERE.parent / "runtime"
-KNOWN = HERE.parents[2] / "docs/dev/TechnicalDebt.md"
+DEBT_FOLD = HERE.parents[2] / "tools/debt_fold.py"
 KnownHeading = "FEX instruction tests that fail"
 LLVM = "/opt/homebrew/opt/llvm/bin"
 Shift = 0x70_0000_0000
@@ -246,8 +246,9 @@ def failing_instruction(name, result, detail):
 
 
 def known_failures(path):
+    text = pathlib.Path(path).read_text() if path else subprocess.run([sys.executable, str(DEBT_FOLD), "--show", "TechnicalDebt"], capture_output=True, text=True, check=True).stdout
     names, listed = set(), False
-    for line in pathlib.Path(path).read_text().splitlines():
+    for line in text.splitlines():
         if line.startswith("#"):
             listed = KnownHeading in line
         elif listed and line.startswith("- "):
@@ -263,7 +264,7 @@ def main():
     parser.add_argument("--suite", choices=["subset", "all"], default="subset")
     parser.add_argument("--filter", default="")
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--known", default=str(KNOWN))
+    parser.add_argument("--known")
     arguments = parser.parse_args()
     build, root, work = pathlib.Path(arguments.build), pathlib.Path(arguments.asm), pathlib.Path(arguments.work)
     if not root.is_dir():

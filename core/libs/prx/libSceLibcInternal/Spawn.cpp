@@ -21,17 +21,9 @@
 #include <vector>
 #include <signal.h>
 #include <spawn.h>
-#if defined(__linux__)
-#include <unistd.h>
-#elif defined(__APPLE__)
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 #include <unistd.h>
-#endif
-
-#if defined(__linux__)
-extern char** environ;
-#endif
 
 namespace {
 
@@ -290,11 +282,7 @@ int SpawnChild(const char* function, const std::string& guest, PosixSpawnFileAct
         }
     if (result == 0) {
         char* const* hostEnvironment = environment;
-#if defined(__linux__)
-        if (hostEnvironment == nullptr) hostEnvironment = environ;
-#elif defined(__APPLE__)
         if (hostEnvironment == nullptr) hostEnvironment = *_NSGetEnviron();
-#endif
         pid_t childPid = -1;
         result = HostSpawnError(posix_spawn(&childPid, target.c_str(), usedActions, usedAttributes, arguments, hostEnvironment));
         if (result == 0 && processId != nullptr) *processId = static_cast<std::int32_t>(childPid);

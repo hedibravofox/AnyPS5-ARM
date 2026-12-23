@@ -16,13 +16,9 @@
 #include <unordered_map>
 #include "prx/libc/include/General.hpp"
 
-#if defined(__APPLE__)
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#elif !defined(__EMSCRIPTEN__)
-#include "prx/libc/include/specifics/linux/HostMapping.hpp"
-#endif
 
 #include "SceTypes.hpp"
 #include "ModuleTable.hpp"
@@ -93,7 +89,6 @@ void* openHostModule(const char* name) {
 
 
 bool fillModuleInfoForUnwind(std::uint64_t addr, int flags, ModuleInfoForUnwind* info) {
-#if defined(__APPLE__)
     mach_vm_address_t region = addr;
     mach_vm_size_t size = 0;
     vm_region_basic_info_data_64_t host{};
@@ -112,11 +107,6 @@ bool fillModuleInfoForUnwind(std::uint64_t addr, int flags, ModuleInfoForUnwind*
     info->seg0_addr = region;
     info->seg0_size = size;
     return true;
-#elif defined(__EMSCRIPTEN__)
-    return sceKernelGetModuleInfoForUnwind(addr, 0, info) == 0;
-#else
-    return sceKernelGetModuleInfoForUnwind(addr, flags, info) == 0;
-#endif
 }
 
 }

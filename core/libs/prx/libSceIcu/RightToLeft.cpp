@@ -18,9 +18,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#if !defined(__EMSCRIPTEN__)
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -133,12 +131,8 @@ struct ErrnoGuard {
 
 std::size_t HostPageSize() {
     static const std::size_t pageSize = [] {
-#if !defined(__EMSCRIPTEN__)
         const long size = sysconf(_SC_PAGESIZE);
         return size > 0 ? static_cast<std::size_t>(size) : std::size_t{4096};
-#else
-        return std::size_t{4096};
-#endif
     }();
     return pageSize;
 }

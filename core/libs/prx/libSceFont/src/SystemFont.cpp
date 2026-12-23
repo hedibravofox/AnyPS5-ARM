@@ -4,9 +4,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
-#if defined(__APPLE__)
 #include <mach-o/dyld.h>
-#endif
 
 #include "prx/libSceFont/include/FontInternal.hpp"
 
@@ -121,7 +119,6 @@ std::optional<Font::SystemFontFile> FirstExisting(const std::filesystem::path& d
 }
 
 std::filesystem::path ExecutableDirectory() {
-#if defined(__APPLE__)
     std::uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::vector<char> executable(size);
@@ -130,9 +127,6 @@ std::filesystem::path ExecutableDirectory() {
     if (_NSGetExecutablePath(executable.data(), &size) == 0) path = std::filesystem::canonical(executable.data(), error);
     if (path.empty()) throw std::runtime_error("libSceFont: cannot locate the executable");
     return path.parent_path();
-#else
-    return std::filesystem::read_symlink("/proc/self/exe").parent_path();
-#endif
 }
 
 }

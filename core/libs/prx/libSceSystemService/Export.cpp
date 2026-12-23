@@ -17,12 +17,7 @@
 #include <system_error>
 #include <type_traits>
 #include <vector>
-#if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
-#elif defined(__APPLE__)
-#include <mach-o/dyld.h>
-#include <unistd.h>
-#endif
 #include "prx/libc/include/Shutdown.hpp"
 #include "SceTypes.hpp"
 #include "LoadExec.hpp"
@@ -101,7 +96,6 @@ void RequireExecutableBeside(const std::filesystem::path& directory, const std::
     }
 }
 
-#if defined(__linux__) || defined(__APPLE__)
 struct HostLaunch {
     std::string executable;
     std::vector<std::string> arguments;
@@ -141,15 +135,6 @@ void StartHostExecutable(HostLaunch& launch) {
     ::execv(launch.executable.c_str(), argv.data());
     throw std::runtime_error("sceSystemServiceLoadExec: execv failed: " + std::string(std::strerror(errno)));
 }
-#else
-struct HostLaunch {};
-
-HostLaunch PrepareLaunch(const char*, const char* const*) {
-    UnconvertedExecutable("starting an executable on this host");
-}
-
-void StartHostExecutable(HostLaunch&) {}
-#endif
 
 constexpr std::size_t TitleIdBufferSize = 10;
 
@@ -338,9 +323,7 @@ int APS5_VABI sceSystemServiceLoadExec(const char* guestPath, const char* const*
     if (!*path) return SYSTEM_SERVICE_ERROR_PARAMETER;
     if (std::strcmp(path, "exit") == 0) LibcExitWithoutHandlers_nid_no_patch(0);
     auto launch = PrepareLaunch(path, arguments);
-#if defined(__linux__) || defined(__APPLE__)
     LoadConvertedExecutable_nid_no_patch(std::filesystem::path(launch.executable), arguments);
-#endif
     LibcStartExit_nid_postfix();
     LibcRunShutdown_nid_postfix();
     std::fflush(nullptr);

@@ -8,9 +8,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#ifdef __APPLE__
 #include <netinet/tcp_fsm.h>
-#endif
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -668,7 +666,6 @@ int timeout_option(int optname) {
 
 constexpr int CONNECT_EXPIRED = -1;
 
-#ifdef __APPLE__
 struct GuestLoopbackHolder {
     bool holding = false;
     bool listening = false;
@@ -721,7 +718,6 @@ void NoteGuestListenerConnect(int listener) {
     const auto it = g_socks.find(listener);
     if (it != g_socks.end() && it->second.listening) ++it->second.pendingAccepts;
 }
-#endif
 
 int connect_within(NativeSocket native, const sockaddr* address, NativeLength length, int microseconds) {
     const int flags = fcntl(native, F_GETFL, 0);
@@ -738,12 +734,10 @@ int connect_within(NativeSocket native, const sockaddr* address, NativeLength le
     return error == 0 || error == CONNECT_EXPIRED ? error : net_error(error);
 }
 
-#if defined(__APPLE__)
 short closed_stream_events(const Sock& socket, short native, short requested) {
     if (socket.type != NET_SOCK_STREAM || (native & (POLLHUP | POLLERR)) != POLLHUP || (socket.native->shutdownFlags.load() & KernelSocketPoll::SendShut)) return native;
     return static_cast<short>((native & ~POLLHUP) | (requested & POLLOUT));
 }
-#endif
 
 std::int64_t message_length(const NetMsghdr* message) {
     if (!message) return fail(NET_EFAULT);
@@ -774,7 +768,6 @@ auto native_transfer(const NativeSocketHandle& socket, int flags, bool send, TOp
     return operation(0);
 }
 
-#ifdef __APPLE__
 template <typename TSend>
 std::int64_t send_stream_in_chunks(const NativeSocketHandle& socket, int flags, const char* data, std::size_t length, TSend sendChunk) {
     if (!socket.stream || (flags & NET_MSG_DONTWAIT) != 0 || socket.nonblock.load()) return sendChunk(data, length);
@@ -790,45 +783,18 @@ std::int64_t send_stream_in_chunks(const NativeSocketHandle& socket, int flags, 
     } while (transferred < length);
     return static_cast<std::int64_t>(transferred);
 }
-#endif
 
 
 int native_message_flags(int flags) {
     int native = (flags & NET_MSG_PEEK) ? MSG_PEEK : 0;
     if (flags & NET_MSG_DONTWAIT) native |= MSG_DONTWAIT;
-#ifdef __APPLE__
     constexpr int XnuMessageNonblocking = 0x20000;
     if (flags & NET_MSG_DONTWAIT) native |= XnuMessageNonblocking;
-#endif
     return native;
 }
 
 constexpr int RECEIVE_NOTHING = -1;
 
-#ifndef __APPLE__
-int empty_stream_receive(const Sock& socket) {
-    sockaddr_storage peer{};
-    NativeLength length = sizeof(peer);
-    if (::getpeername(socket.native->value, reinterpret_cast<sockaddr*>(&peer), &length) != 0) {
-        const int error = native_error();
-        const bool readShut = (socket.native->shutdownFlags.load() & KernelSocketPoll::ReceiveShut) != 0;
-        return !socket.connectAttempted && !socket.aborted && !readShut && error == NET_ENOTCONN ? error : 0;
-    }
-    pollfd state{};
-    state.fd = socket.native->value;
-    state.events = POLLIN;
-    return ::poll(&state, 1, 0) >= 0 && (state.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0 ? RECEIVE_NOTHING : 0;
-}
-#endif
-
-#if !defined(__APPLE__)
-int wait_for_local_address(int, const Sock& socket, bool empty, int) {
-    return socket.type == NET_SOCK_STREAM && empty ? empty_stream_receive(socket) : 0;
-}
-#endif
-
-#if defined(__APPLE__)
-#ifdef __APPLE__
 bool has_local_address(NativeSocket native) {
     sockaddr_storage local{};
     NativeLength local_length = sizeof(local);
@@ -837,13 +803,6 @@ bool has_local_address(NativeSocket native) {
     if (local.ss_family == AF_INET6) return reinterpret_cast<const sockaddr_in6&>(local).sin6_port != 0;
     return true;
 }
-#else
-bool has_local_address(NativeSocket native) {
-    sockaddr_storage local{};
-    NativeLength local_length = sizeof(local);
-    return ::getsockname(native, reinterpret_cast<sockaddr*>(&local), &local_length) == 0 || WSAGetLastError() != WSAEINVAL;
-}
-#endif
 
 void note_local_address(int s, const Sock& socket) {
     if (socket.type == NET_SOCK_STREAM || socket.bound || !has_local_address(socket.native->value)) return;
@@ -891,7 +850,6 @@ int wait_for_local_address(int s, const Sock& socket, bool empty, int flags) {
         g_cv.WaitUntil(lk, std::min(deadline, now + std::chrono::milliseconds(10)));
     }
 }
-#endif
 
 bool parse_ipv4_parts(const char* text, std::uint32_t& address) {
     std::array<std::uint32_t, 3> parts{};
@@ -1083,7 +1041,6 @@ int PollSockets(KernelSocketPoll::Entry* entries, int count, int timeoutMillisec
         owners.push_back(index);
     }
     if (descriptors.empty()) return 0;
-#if defined(__APPLE__)
     const bool waitsForUrgent = std::any_of(descriptors.begin(), descriptors.end(), [](const pollfd& descriptor) { return (descriptor.events & NativeUrgent) != 0; });
     std::vector<bool> urgent(waitsForUrgent ? descriptors.size() : 0);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMilliseconds < 0 ? 0 : timeoutMilliseconds);
@@ -1109,9 +1066,6 @@ int PollSockets(KernelSocketPoll::Entry* entries, int count, int timeoutMillisec
         }
         if (result != 0 || !waitsForUrgent || (timeoutMilliseconds >= 0 && std::chrono::steady_clock::now() >= deadline)) break;
     }
-#else
-    const int result = ::poll(descriptors.data(), descriptors.size(), timeoutMilliseconds);
-#endif
     if (result < 0) return -native_error();
     int ready = 0;
     for (std::size_t index = 0; index < descriptors.size(); ++index) {
@@ -1380,9 +1334,7 @@ int APS5_VABI sceNetSocket(const char* name, int family, int type, int protocol)
     if (!initialize_sockets()) return fail(5);
     const NativeSocket native = ::socket(family == NET_AF_INET ? AF_INET : AF_INET6, hostType, p2p ? 0 : protocol);
     if (native == INVALID_NATIVE_SOCKET) {
-#ifdef __APPLE__
         if (errno == EPROTOTYPE) return fail(NET_EPROTONOSUPPORT);
-#endif // __APPLE__
         return fail(native_error());
     }
     if (p2p && hostType == NET_SOCK_DGRAM) {
@@ -1783,7 +1735,6 @@ static int connect_stream_p2p(int s, const Sock& socket, const void* addr, std::
     return giveUp(native_error());
 }
 
-#ifdef __APPLE__
 static bool dropped_tcp_connection(int native) {
     const int saved = errno;
     tcp_connection_info info{};
@@ -1794,7 +1745,6 @@ static bool dropped_tcp_connection(int native) {
     errno = saved;
     return dropped;
 }
-#endif
 
 
 int APS5_VABI sceNetConnect(int s, const void* addr, uint32_t addrlen) {
@@ -1853,7 +1803,6 @@ int APS5_VABI sceNetConnect(int s, const void* addr, uint32_t addrlen) {
         return fail(NET_EADDRINUSE);
     }
     const int connectTimeout = socket.native->connectTimeout;
-#ifdef __APPLE__
     if (socket.type == NET_SOCK_STREAM && !socket.native->nonblock) {
         const auto holder = GuestLoopbackSocket(native);
         if (holder.holding && !holder.listening) return fail(NET_ECONNREFUSED);
@@ -1878,7 +1827,6 @@ int APS5_VABI sceNetConnect(int s, const void* addr, uint32_t addrlen) {
             }
         }
     }
-#endif
     if (socket.type == NET_SOCK_STREAM && connectTimeout > 0 && !socket.native->nonblock) {
         const int error = connect_within(socket.native->value, reinterpret_cast<const sockaddr*>(&native), native_length, connectTimeout);
         if (error == CONNECT_EXPIRED) {
@@ -1886,32 +1834,20 @@ int APS5_VABI sceNetConnect(int s, const void* addr, uint32_t addrlen) {
             return fail(NET_EAGAIN);
         }
         if (error != 0) return fail(error);
-#ifdef __APPLE__
         note_local_address(s, socket);
         NoteGuestListenerConnect(GuestLoopbackSocket(native).descriptor);
-#endif
         return 0;
     }
     if (::connect(socket.native->value, reinterpret_cast<const sockaddr*>(&native), native_length) == 0) {
-#if defined(__APPLE__)
         note_local_address(s, socket);
-#endif
-#ifdef __APPLE__
         if (socket.type == NET_SOCK_STREAM) NoteGuestListenerConnect(GuestLoopbackSocket(native).descriptor);
-#endif
         return 0;
     }
-#if defined(__APPLE__)
     if (socket.type == NET_SOCK_STREAM && errno == EISCONN && dropped_tcp_connection(socket.native->value)) return fail(NET_ECONNREFUSED);
-#endif
     return fail(native_error());
 }
 
-#if defined(__APPLE__)
 constexpr int LoopbackDeliveryMilliseconds = 1;
-#else
-constexpr int LoopbackDeliveryMilliseconds = 0;
-#endif
 
 static bool datagram_queue_empty(const Sock& socket) {
     if (socket.type != NET_SOCK_DGRAM) return false;
@@ -2056,15 +1992,9 @@ int64_t APS5_VABI sceNetSend(int s, const void* buf, size_t len, int flags) {
     }
     if (socket.virtualPeer != 0) return send_virtual(s, socket, buf, len, socket.virtualPeer, socket.virtualPeerPort, socket.virtualPeerVport);
     if (UnmodelledPeerSocket(socket)) NotImplemented_nid_no_patch(__func__);
-#ifdef __APPLE__
     const auto result = send_stream_in_chunks(*socket.native, flags, static_cast<const char*>(buf), len, [&](const char* data, std::size_t size) {
         return ::send(socket.native->value, data, size, NATIVE_SEND_FLAGS | native_message_flags(flags));
     });
-#else
-    const int result = native_transfer(*socket.native, flags, true, [&](int offset) {
-        return ::send(socket.native->value, offset ? static_cast<const char*>(buf) + offset : static_cast<const char*>(buf), static_cast<int>(len) - offset, NATIVE_SEND_FLAGS | native_message_flags(flags));
-    }, true, static_cast<int>(len));
-#endif
     return result >= 0 ? result : fail(send_error(socket));
 }
 
@@ -2151,11 +2081,7 @@ int64_t APS5_VABI sceNetSendto(int s, const void* buf, size_t len, int flags, co
     }
     if (socket.p2p && !stream_p2p(socket)) return fail(NET_EHOSTUNREACH);
     if (UnmodelledPeerSocket(socket)) NotImplemented_nid_no_patch(__func__);
-#ifdef __APPLE__
     std::int64_t result;
-#else
-    int result;
-#endif
     if (to && socket.type == NET_SOCK_STREAM) {
         sockaddr_storage peer{};
         NativeLength peerLength = sizeof(peer);
@@ -2170,15 +2096,9 @@ int64_t APS5_VABI sceNetSendto(int s, const void* buf, size_t len, int flags, co
     }
     if (!to) {
         if (tolen != 0) return fail(NET_EINVAL);
-#ifdef __APPLE__
         result = send_stream_in_chunks(*socket.native, flags, static_cast<const char*>(buf), len, [&](const char* data, std::size_t size) {
             return ::send(socket.native->value, data, size, NATIVE_SEND_FLAGS | native_message_flags(flags));
         });
-#else
-        result = native_transfer(*socket.native, flags, true, [&](int offset) {
-            return ::send(socket.native->value, offset ? static_cast<const char*>(buf) + offset : static_cast<const char*>(buf), static_cast<int>(len) - offset, NATIVE_SEND_FLAGS | native_message_flags(flags));
-        }, true, static_cast<int>(len));
-#endif
     } else {
         if (tolen > 255) return fail(NET_ENAMETOOLONG);
         std::array<std::uint8_t, sizeof(sockaddr_storage)> address{};
@@ -2193,22 +2113,13 @@ int64_t APS5_VABI sceNetSendto(int s, const void* buf, size_t len, int flags, co
             if (!GuestBufferReadable(buf, len)) return fail(NET_EFAULT);
             return answer == 0 ? static_cast<int64_t>(len) : fail(answer);
         }
-#ifdef __APPLE__
         result = send_stream_in_chunks(*socket.native, flags, static_cast<const char*>(buf), len, [&](const char* data, std::size_t size) {
             return ::sendto(socket.native->value, data, size, NATIVE_SEND_FLAGS | native_message_flags(flags),
                 reinterpret_cast<const sockaddr*>(&destination), destination_length);
         });
-#else
-        result = native_transfer(*socket.native, flags, true, [&](int offset) {
-            return ::sendto(socket.native->value, offset ? static_cast<const char*>(buf) + offset : static_cast<const char*>(buf), static_cast<int>(len) - offset, NATIVE_SEND_FLAGS | native_message_flags(flags),
-                reinterpret_cast<const sockaddr*>(&destination), destination_length);
-        }, true, static_cast<int>(len));
-#endif
     }
     if (result < 0) return fail(send_error(socket));
-#if defined(__APPLE__)
     note_local_address(s, socket);
-#endif
     return result;
 }
 
@@ -2354,7 +2265,6 @@ int APS5_VABI sceNetShutdown(int s, int how) {
     if (how < 0 || how > 2) return fail(NET_EINVAL);
     if (::shutdown(socket.native->value, how) != 0) {
         const int error = native_error();
-#if defined(__APPLE__)
         if (error == NET_ENOTCONN && how != 1 && socket.type == NET_SOCK_DGRAM &&
             !socket.bound && !has_local_address(socket.native->value)) {
             std::lock_guard lk(g_mutex);
@@ -2364,7 +2274,6 @@ int APS5_VABI sceNetShutdown(int s, int how) {
                 g_cv.NotifyAll();
             }
         }
-#endif
         return fail(error);
     }
     unsigned flags = 0;
@@ -3267,11 +3176,9 @@ int APS5_VABI sceNetEpollWait(int eid, NetEpollEvent* events, int maxevents, int
             wait_ms = static_cast<int>(std::min<std::int64_t>(100, (remaining + 999) / 1000));
         }
         const int ready_count = ::poll(descriptors.data(), descriptors.size(), wait_ms);
-#ifdef __APPLE__
         for (std::size_t index = 0; index < descriptors.size(); ++index)
             if (!watches[index].kernelOwner)
                 descriptors[index].revents = closed_stream_events(watches[index].socket, descriptors[index].revents, descriptors[index].events);
-#endif
         if (ready_count < 0) return fail(native_error());
         {
             std::lock_guard lk(g_mutex);
@@ -3320,13 +3227,11 @@ int APS5_VABI sceNetInetPton(int af, const char* src, void* dst) {
         return fail(NET_EINVAL);
     }
     const auto convert = [](int family, const std::string& text, unsigned char* address) {
-#ifdef __APPLE__
         if (family == AF_INET) {
             for (std::size_t i = 0; i + 1 < text.size(); ++i) {
                 if (text[i] == '0' && (i == 0 || text[i - 1] == '.') && text[i + 1] >= '0' && text[i + 1] <= '9') return 0;
             }
         }
-#endif // __APPLE__
         return ::inet_pton(family, text.c_str(), address);
     };
     std::string head;
@@ -3487,9 +3392,7 @@ int lookup_host(int rid, const char* hostname, const char* func, int family, std
     }
     for (const addrinfo* entry = results; entry != nullptr; entry = entry->ai_next) {
         if (entry->ai_family != family) continue;
-#ifdef __APPLE__
         if (family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&reinterpret_cast<const sockaddr_in6*>(entry->ai_addr)->sin6_addr)) continue;
-#endif
         std::array<std::uint8_t, 16> address{};
         if (family == AF_INET6) std::memcpy(address.data(), &reinterpret_cast<const sockaddr_in6*>(entry->ai_addr)->sin6_addr, 16);
         else std::memcpy(address.data(), &reinterpret_cast<const sockaddr_in*>(entry->ai_addr)->sin_addr, 4);
@@ -4085,16 +3988,11 @@ int APS5_VABI sceNetIoctl(int socketId, std::uint32_t command, void* argument) {
         const int enabled = enable != 0;
         return sceNetSetsockopt(socketId, NET_SOL_SOCKET, NET_SO_NBIO, &enabled, sizeof(enabled));
     }
-#if defined(__APPLE__)
     int available = 0;
     socklen_t size = sizeof(available);
     const int queried = native->stream ? ::ioctl(native->value, FIONREAD, &available)
                                     : ::getsockopt(native->value, SOL_SOCKET, SO_NREAD, &available, &size);
     if (queried != 0) return fail(native_error());
-#else
-    int available = 0;
-    if (::ioctl(native->value, FIONREAD, &available) != 0) return fail(native_error());
-#endif
     const int readable = static_cast<int>(available);
     if (!GuestCopyOut_nid_no_patch(argument, &readable, sizeof(readable))) return fail(NET_EFAULT);
     return 0;

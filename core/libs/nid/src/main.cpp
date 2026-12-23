@@ -10,13 +10,11 @@
 #include <system_error>
 #include <thread>
 #include <vector>
-#ifdef __APPLE__
 #include <cerrno>
 #include <spawn.h>
 #include <sys/wait.h>
 
 extern char** environ;
-#endif
 
 namespace {
 
@@ -63,7 +61,6 @@ void _writeFile(const std::string& path, const std::vector<std::uint8_t>& data) 
     }
 }
 
-#ifdef __APPLE__
 constexpr bool kCanSign = true;
 
 void _signAdHoc(const std::string& path) {
@@ -77,11 +74,6 @@ void _signAdHoc(const std::string& path) {
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) throw std::runtime_error("codesign could not sign the patched image");
 }
-#else
-constexpr bool kCanSign = false;
-
-void _signAdHoc(const std::string&) {}
-#endif
 
 }
 

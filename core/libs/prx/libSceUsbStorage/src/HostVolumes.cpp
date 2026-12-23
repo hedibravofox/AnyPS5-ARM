@@ -167,11 +167,7 @@ std::vector<HostVolume> ScanDeviceVolumes() {
         roots = testRoots;
     }
     if (roots) return ScanSysfsVolumes(roots->first, roots->second);
-#if defined(__linux__)
-    return ScanSysfsVolumes("/proc/self/mountinfo", "/sys");
-#else
     return {};
-#endif
 }
 
 namespace {

@@ -624,10 +624,8 @@ void OpaqueJSContextGroup::UpdateStackLimit() {
     try {
         const auto bounds = _ZN3WTF11StackBounds32currentThreadStackBoundsInternalEv();
         bound = reinterpret_cast<std::uintptr_t>(bounds.m_bound);
-#if defined(__APPLE__)
         if (start < bound || start >= reinterpret_cast<std::uintptr_t>(bounds.m_origin))
             bound = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(pthread_self())) - pthread_get_stacksize_np(pthread_self());
-#endif
     } catch (const std::runtime_error&) {
         JS_SetMaxStackSize(rt, 0);
         return;

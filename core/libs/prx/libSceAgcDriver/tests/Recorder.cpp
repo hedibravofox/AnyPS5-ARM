@@ -1,3 +1,4 @@
+#include "MetalBufferDouble.hpp"
 #include "PortabilitySubset.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/BufferPool.hpp"
 #include "prx/libkernel/include/Api.hpp"
@@ -10580,8 +10581,14 @@ public:
         context.bufferPool.reset();
         active = this;
         context.deviceProc = resolve;
+#ifdef __APPLE__
+        MockCommandProc().store(resolve);
+#endif
     }
     ~StorageUploadProbe() {
+#ifdef __APPLE__
+        MockCommandProc().store(nullptr);
+#endif
         context.bufferPool.reset();
         for (const auto view : destroyedViews) function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr);
         if (imageDestroyed) function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
@@ -15650,6 +15657,9 @@ struct SampledViewProbe {
     PFN_vkGetDeviceProcAddr resolver;
     std::uint32_t views = 0;
     bool checking = false;
+#ifdef __APPLE__
+    const MockNativeProcScope natives{resolve};
+#endif
     static inline SampledViewProbe* active = nullptr;
     explicit SampledViewProbe(Context& context) : context(context), resolver(context.deviceProc) {
         Require(active == nullptr, "sampled view probe is already active");
@@ -17965,6 +17975,12 @@ void dataRunAccessTests(const Device& device, Recorder& recorder) {
     recorder.Sync();
     std::cout << "data run accesses checked\n";
 }
+
+#ifdef __APPLE__
+extern "C" const AgcDriver::Metal::TestHooks* aps5_metal_test_hooks() {
+    return MockBufferHooks<nullptr>();
+}
+#endif
 
 int main(int argc, char** argv) {
 #ifdef __APPLE__

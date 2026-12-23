@@ -19,7 +19,7 @@ inline std::string MslSource(const ShaderRecompiler::RecompileResult& result, co
 }
 
 inline std::string MslMain(const std::string& source, const std::string& name) {
-    const auto at = source.rfind(" main0(");
+    const auto at = source.find(" main0(");
     if (at == std::string::npos) throw std::runtime_error(name + ": the Metal text has no main function");
     return source.substr(at);
 }

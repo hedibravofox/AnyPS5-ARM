@@ -17,6 +17,16 @@ namespace AgcDriver::Metal {
 
 constexpr std::size_t PipelineArchiveSegments = 32;
 
+struct PipelineArchiveSave {
+    std::uint64_t startUs = 0;
+    std::uint64_t durationUs = 0;
+    std::uint64_t pipelines = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t thread = 0;
+    bool written = false;
+    std::string error;
+};
+
 struct PipelineArchive {
     PipelineArchive() = default;
     PipelineArchive(const PipelineArchive&) = delete;
@@ -34,6 +44,8 @@ struct PipelineArchive {
     std::mutex recorded;
     bool counted = false;
     std::vector<std::filesystem::path> archivers;
+    std::uint64_t saves = 0;
+    PipelineArchiveSave lastSave;
 };
 
 class GpuArchiverShare {

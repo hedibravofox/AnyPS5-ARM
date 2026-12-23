@@ -44,4 +44,11 @@ if(BUILD_TESTING)
             set_property(TEST ${dumpTest} APPEND PROPERTY ENVIRONMENT "APS5_DUMP_GRAPHICS_SHADERS=1")
         endif()
     endforeach()
+    agc_test_without_pipeline_libraries(
+        agc_driver_draw_data_hit_user_words
+        agc_driver_draw_data_hit_user_words_draw_pipeline
+        agc_driver_draw_data_hit_user_words_plan_verify
+        agc_driver_draw_data_hit_user_words_verify
+        agc_driver_draw_data_hit_user_words_refresh
+        agc_driver_draw_data_hit_user_words_table_keep)
 endif()

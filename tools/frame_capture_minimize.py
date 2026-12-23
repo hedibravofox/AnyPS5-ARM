@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import vulkan_validation_gate as command_lifecycle
+import metal_validation_gate as command_lifecycle
 
 
 REPLAY_DRAIN_SECONDS = 10

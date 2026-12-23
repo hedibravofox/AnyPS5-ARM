@@ -353,7 +353,7 @@ bool RunReusedTableRecords(AgcDriver::VulkanDevice& device, const GuestBlock& bl
     const bool extended = std::getenv("APS5_NO_EXTENDED_FAST_PROOFS") == nullptr;
     const auto& context = device.graphicsContext();
     if (context.hostImportAlignment == 0 || AgcDriver::Graphics::HostImportFor(context, AddressOf(block.Table()), BlockBytes) == nullptr) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "image table reuse records: the table block needs a host import");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "image table reuse records: the table block needs a host import");
         std::puts("host imports are unavailable: the records of a reused table are not tested");
         return false;
     }
@@ -436,7 +436,7 @@ void RunPendingWriteBack(AgcDriver::VulkanDevice& device, const GuestBlock& bloc
 void RunViewedStore(AgcDriver::VulkanDevice& device, const GuestBlock& block, const GuestBlock& plain) {
     const auto& context = device.graphicsContext();
     if (context.hostImportAlignment == 0 || AgcDriver::Graphics::HostImportFor(context, AddressOf(block.Table()), BlockBytes) == nullptr) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "image table reuse: storage-viewed entries require host imports");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "image table reuse: storage-viewed entries require host imports");
         std::puts("host imports are unavailable: a table of storage-viewed entries is not tested");
         return;
     }
@@ -487,7 +487,7 @@ bool RunEntryLimit(AgcDriver::VulkanDevice& device, const GuestBlock& block) {
     using AgcDriver::Graphics::StorageTexture;
     const auto& context = device.graphicsContext();
     if (context.hostImportAlignment == 0 || AgcDriver::Graphics::HostImportFor(context, AddressOf(block.Table()), BlockBytes) == nullptr) {
-        Require(std::getenv("ANYPS5_REQUIRE_VULKAN") == nullptr, "image table reuse: storage-viewed entries require host imports");
+        Require(std::getenv("ANYPS5_REQUIRE_METAL") == nullptr, "image table reuse: storage-viewed entries require host imports");
         std::puts("host imports are unavailable: a table of more storage-viewed entries than the storage cache's entry limit is not tested");
         return false;
     }

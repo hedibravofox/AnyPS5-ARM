@@ -13,7 +13,7 @@ from unittest.mock import Mock, call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frame_capture_minimize
-import vulkan_validation_gate as command_lifecycle
+import metal_validation_gate as command_lifecycle
 import test_frame_capture_minimize as minimizer_fixtures
 
 
@@ -25,7 +25,7 @@ class ReplayLifecycleTests(unittest.TestCase):
             "from unittest.mock import patch\n"
             f"sys.path.insert(0, {str(Path(frame_capture_minimize.__file__).parent)!r})\n"
             "import frame_capture_minimize as target\n"
-            "import vulkan_validation_gate as lifecycle\n"
+            "import metal_validation_gate as lifecycle\n"
             "root = Path(sys.argv[1])\n" + source, encoding="utf-8")
         log = root / "probe.log"
         try:

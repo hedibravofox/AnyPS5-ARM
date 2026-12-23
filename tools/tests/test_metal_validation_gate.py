@@ -14,7 +14,7 @@ import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import vulkan_validation_gate as gate
+import metal_validation_gate as gate
 from test_check_compile import spawnable_python
 
 
@@ -26,6 +26,13 @@ def probe_command():
 
 
 PYTHON = probe_command()
+STAMP = "2026-12-23 12:19:07.922 probe[64927:103627659] "
+ENABLED = STAMP + gate.VALIDATION_ON
+USAGE = "RenderPass Descriptor Validation: Texture at depthAttachment has usage (0x01) which doesn't specify MTLTextureUsageRenderTarget (0x04)"
+
+
+def logged(diagnostic):
+    return STAMP + diagnostic.replace("Validation: ", "Validation\n", 1)
 
 
 class ReportTests(unittest.TestCase):
@@ -36,7 +43,7 @@ class ReportTests(unittest.TestCase):
                 source, output = root / "source", root / "evidence"
                 source.mkdir()
                 arguments = ["--baseline", str(source), "a" * 40, "--candidate", str(source), "a" * 40,
-                             "--output", str(output), "--target", "fixture", "--tests", ".*", "--gpu", "fixture"]
+                             "--output", str(output), "--target", "fixture", "--tests", ".*"]
 
                 def run(command, log, environment, timeout):
                     if command[0] == "ctest":
@@ -82,92 +89,70 @@ class ReportTests(unittest.TestCase):
         for status in ("fail", "notrun", "disabled", "None"):
             with self.subTest(status=status):
                 tests, problems = self.report(
-                    f'<testsuite><testcase name="probe" status="{status}"><system-out>{gate.INSERTED_LAYER}'
+                    f'<testsuite><testcase name="probe" status="{status}"><system-out>{ENABLED}'
                     '</system-out></testcase></testsuite>')
                 self.assertTrue(tests["probe"]["failed_or_skipped"])
                 self.assertEqual(problems, ["probe"])
 
-    def test_validation_identifier_counts_exclude_prose_and_spec_links(self):
+    def test_every_detail_line_of_a_logged_error_is_counted(self):
         tests, problems = self.report(
-            '<testsuite><testcase name="probe"><system-out>' + gate.INSERTED_LAYER + '\n'
-            'Validation Error: [ VUID-Actual-1 ] see VUID-Other-2 and https://example.test/#VUID-Actual-1\n'
-            'VUID-Legacy-3 (ERROR / SPEC): refers to VUID-Other-2\n'
-            'Validation Error: [ SYNC-HAZARD-WRITE_AFTER_WRITE ] related [ UNASSIGNED-Other ]\n'
+            '<testsuite><testcase name="probe"><system-out>' + ENABLED + '\n' + logged(USAGE) + '\n' + logged(USAGE) + '\n'
+            + logged("Set Scissor Rect Validation: (rect.x(0) + rect.width(500))(500) must be &lt;= render pass width(64)") + '\n'
+            '(rect.y(0) + rect.height(500))(500) must be &lt;= render pass height(64)\n'
+            + STAMP + 'encoding in progress\n[gpu] unrelated program output\n</system-out></testcase></testsuite>')
+        self.assertEqual(problems, [])
+        self.assertEqual(tests["probe"]["diagnostics"], {
+            USAGE: 2, "encoding in progress": 1,
+            "Set Scissor Rect Validation: (rect.x(0) + rect.width(500))(500) must be <= render pass width(64)": 1,
+            "Set Scissor Rect Validation: (rect.y(0) + rect.height(500))(500) must be <= render pass height(64)": 1})
+
+    def test_a_second_detail_under_a_known_error_is_new(self):
+        stencil = USAGE.replace("depthAttachment", "stencilAttachment")
+        known, _ = gate.validation_errors([*logged(USAGE).splitlines(), "[gpu] shutdown", "tests passed"])
+        both, _ = gate.validation_errors([*logged(USAGE).splitlines(), stencil.split(": ", 1)[1], "", "tests passed"])
+        self.assertEqual(dict(known), {USAGE: 1})
+        self.assertEqual(dict(both), {USAGE: 1, stencil: 1})
+
+    def test_errors_that_end_the_process_are_counted(self):
+        tests, problems = self.report(
+            '<testsuite><testcase name="probe" status="fail"><failure/><system-out>' + ENABLED + '\n'
+            '-[MTLTextureDescriptorInternal validateWithDevice:]:1421: failed assertion `Texture Descriptor Validation\n'
+            'MTLTextureDescriptor has width (100000) greater than the maximum allowed size of 32768.\n\'\n'
+            "-[AGXG17XFamilyCommandBuffer blitCommandEncoderCommon:]:891: failed assertion `A command encoder is already encoding to this command buffer'\n"
             '</system-out></testcase></testsuite>')
-        self.assertEqual(problems, [])
-        self.assertEqual(tests["probe"]["diagnostics"], {
-            "VUID-Actual-1": 1, "VUID-Legacy-3": 1, "SYNC-HAZARD-WRITE_AFTER_WRITE": 1})
-
-    def test_test_body_messages_are_distinct_from_configuration_echoes(self):
-        text = '<testsuite><testcase name="probe"><system-out>'
-        text += 'environment: VK_INSTANCE_LAYERS=VUID-Fake-1\n'
-        text += 'Validation Error: [ VUID-Real-1 ] message\n'
-        text += 'Validation Warning: [ SYNC-HAZARD-WRITE_AFTER_WRITE ] message\n'
-        text += 'VUID-Old-2 (ERROR / SPEC): msgNum: 1\n'
-        text += '</system-out><system-err>WARNING: [Loader Message] layer was not found but was requested by env var VK_INSTANCE_LAYERS</system-err></testcase></testsuite>'
-        tests, problems = self.report(text)
-        self.assertEqual(tests["probe"]["diagnostics"], {"VUID-Real-1": 1, "SYNC-HAZARD-WRITE_AFTER_WRITE": 1, "VUID-Old-2": 1})
-        self.assertEqual(len(tests["probe"]["missing_layers"]), 1)
         self.assertEqual(problems, ["probe"])
-
-    def test_unassigned_validation_errors_are_compared(self):
-        inserted = 'Insert instance layer "VK_LAYER_KHRONOS_validation"'
-        text = ('<testsuite><testcase name="probe"><system-err>' + inserted + '\n'
-                'Validation Error: [ UNASSIGNED-Threading-Info ] invalid image handle\n'
-                'Validation Error: [ UNASSIGNED-Device address out of bounds ] invalid address\n'
-                'environment: UNASSIGNED-Fake-Configuration'
-                '</system-err></testcase></testsuite>')
-        tests, problems = self.report(text)
         self.assertEqual(tests["probe"]["diagnostics"], {
-            "UNASSIGNED-Threading-Info": 1,
-            "UNASSIGNED-Device address out of bounds": 1,
-        })
-        self.assertEqual(problems, [])
-        report = gate.compare([
-            {"side": "baseline", "iteration": 1, "returncode": 0, "problems": [],
-             "tests": {"probe": {"diagnostics": {}}}},
-            {"side": "candidate", "iteration": 1, "returncode": 0, "problems": [], "tests": tests},
-        ])
-        self.assertEqual(report["new_diagnostics"], {
-            "probe": ["UNASSIGNED-Device address out of bounds", "UNASSIGNED-Threading-Info"]})
-        self.assertEqual(report["exit_code"], 1)
+            "Texture Descriptor Validation: MTLTextureDescriptor has width (100000) greater than the maximum allowed size of 32768.": 1,
+            "A command encoder is already encoding to this command buffer": 1})
 
-    def test_validation_messages_with_any_id_are_compared(self):
-        inserted = 'Insert instance layer "VK_LAYER_KHRONOS_validation"'
-        text = ('<testsuite><testcase name="probe"><system-err>' + inserted + '\n'
-                'Validation Error: [ Undefined-Value-ShaderFragmentOutputMismatch ] pStages[1] writes to location 2\n'
-                'Validation Performance Warning: [ BestPractices-vkBindBufferMemory-small-dedicated-allocation ] | MessageID = 0x10b59d4b\n'
-                'Validation Warning: [ WARNING-Shader-OutputNotConsumed ] vertex output [ 3 ] is not consumed\n'
-                'Validation Error: [ SubmitValidation-WaitEvents-WrongQueue ] wrong queue\n'
-                'Validation Error: [ SubmitValidation-WaitEvents-WrongQueue ] wrong queue\n'
-                'Validation Error: [ VUID-Real-1 ] pAttachments[0] is invalid\n'
-                'environment: Validation-Fake-Configuration [ Fake-Id ]'
-                '</system-err></testcase></testsuite>')
-        tests, problems = self.report(text)
-        self.assertEqual(tests["probe"]["diagnostics"], {
-            "BestPractices-vkBindBufferMemory-small-dedicated-allocation": 1,
-            "Undefined-Value-ShaderFragmentOutputMismatch": 1,
-            "WARNING-Shader-OutputNotConsumed": 1,
-            "SubmitValidation-WaitEvents-WrongQueue": 2,
-            "VUID-Real-1": 1,
-        })
-        self.assertEqual(problems, [])
-        report = gate.compare([
-            {"side": "baseline", "iteration": 1, "returncode": 0, "problems": [],
-             "tests": {"probe": {"diagnostics": {"VUID-Real-1": 1}}}},
-            {"side": "candidate", "iteration": 1, "returncode": 0, "problems": [], "tests": tests},
-        ])
-        self.assertEqual(report["new_diagnostics"], {
-            "probe": ["BestPractices-vkBindBufferMemory-small-dedicated-allocation", "SubmitValidation-WaitEvents-WrongQueue", "Undefined-Value-ShaderFragmentOutputMismatch", "WARNING-Shader-OutputNotConsumed"]})
-        self.assertEqual(report["exit_code"], 1)
+    def test_addresses_do_not_make_an_error_new(self):
+        first, _ = gate.validation_errors([STAMP + "Buffer Validation", "buffer 0x104f3c2a0 is in use at offset 0x40"])
+        second, _ = gate.validation_errors([STAMP + "Buffer Validation", "buffer 0x77d9434500 is in use at offset 0x40"])
+        self.assertEqual(first, second)
+        self.assertEqual(list(first), ["Buffer Validation: buffer ADDRESS is in use at offset 0x40"])
 
-    def test_a_test_without_the_layer_insertion_line_is_not_a_success(self):
-        inserted = '[Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_KHRONOS_validation" (layer.json)'
-        for line, problems in ((inserted, []), ('Insert instance layer "VK_LAYER_OTHER" (layer.json)', ["probe"]), ("", ["probe"])):
+    def test_program_output_that_mentions_validation_is_not_an_error(self):
+        errors, enabled = gate.validation_errors([
+            gate.VALIDATION_ON, "Buffer Validation", "environment: MTL_DEBUG_LAYER=1", "check: failed assertion `x'"])
+        self.assertEqual((dict(errors), enabled), ({}, False))
+
+    def test_a_test_without_the_enabled_line_is_not_a_success(self):
+        for line, problems in ((ENABLED, []), (STAMP + "Metal GPU Validation Enabled", ["probe"]), ("", ["probe"])):
             with self.subTest(line=line):
                 tests, found = self.report('<testsuite><testcase name="probe"><system-err>' + line + '</system-err></testcase></testsuite>')
-                self.assertEqual(tests["probe"]["layer_inserted"], not problems)
+                self.assertEqual(tests["probe"]["validation_enabled"], not problems)
                 self.assertEqual(found, problems)
+
+    def test_tests_left_out_of_the_mac_gpu_run_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            gate.refuse_left_out([source], ["agc_hang_8"])
+            path = source / gate.KNOWN_FAILURES
+            path.parent.mkdir(parents=True)
+            path.write_text("# metal agc_comment\n\nmetal   agc_hang_[89]  Can hang.\nvm,arm64  agc_broken  Fails.\nvm  agc_slow  Slow runner.\n", encoding="utf-8")
+            gate.refuse_left_out([source], ["agc_comment", "agc_slow", "agc_hang_80"])
+            with self.assertRaisesRegex(gate.GateError, "agc_broken, agc_hang_8$"):
+                gate.refuse_left_out([source], ["agc_hang_8", "agc_broken", "agc_slow"])
 
     def test_skip_disabled_failure_and_missing_tests_are_not_successes(self):
         for body in ('<testcase name="probe"><skipped/></testcase>',
@@ -181,17 +166,17 @@ class ReportTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(gate.GateError):
                 self.report('<testsuite>' + body + '</testsuite>')
 
-    def test_new_ids_are_compared_per_test_and_counts_are_retained(self):
+    def test_new_errors_are_compared_per_test_and_counts_are_retained(self):
         def iteration(side, test, messages):
             return {"side": side, "iteration": 1, "returncode": 0, "problems": [],
                     "tests": {test: {"diagnostics": messages}}}
-        report = gate.compare([iteration("baseline", "probe", {"VUID-A-1": 1}),
-                               iteration("candidate", "probe", {"VUID-A-1": 3})])
+        report = gate.compare([iteration("baseline", "probe", {"Error A": 1}),
+                               iteration("candidate", "probe", {"Error A": 3})])
         self.assertEqual(report["exit_code"], 0)
-        self.assertEqual(report["counts"]["candidate"]["probe"]["VUID-A-1"], 3)
-        report = gate.compare([iteration("baseline", "other", {"VUID-A-1": 1}),
-                               iteration("candidate", "probe", {"VUID-A-1": 1})])
-        self.assertEqual(report["new_diagnostics"], {"probe": ["VUID-A-1"]})
+        self.assertEqual(report["counts"]["candidate"]["probe"]["Error A"], 3)
+        report = gate.compare([iteration("baseline", "other", {"Error A": 1}),
+                               iteration("candidate", "probe", {"Error A": 1})])
+        self.assertEqual(report["new_diagnostics"], {"probe": ["Error A"]})
         self.assertEqual(report["exit_code"], 1)
 
     def test_nested_runtime_link_cannot_add_an_artifact_outside_the_build(self):
@@ -260,7 +245,7 @@ class EncodingTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
             output = Path(temporary) / "evidence"
             arguments = ["--baseline", str(source), "0" * 40, "--candidate", str(source), "0" * 40,
-                         "--output", str(output), "--target", "fixture", "--tests", ".*", "--gpu", "fixture"]
+                         "--output", str(output), "--target", "fixture", "--tests", ".*"]
             stderr = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
             with contextlib.redirect_stderr(stderr):
                 code = gate.main(arguments)
@@ -291,19 +276,20 @@ class FixtureTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name).resolve()
 
-    def source(self, name, message="pass", test="probe", property_text="", layer=True):
+    def source(self, name, message="pass", test="probe", property_text="", enabled=True):
         if PYTHON is None:
             self.skipTest("needs a Python interpreter that is not an App Execution Alias")
         source = self.root / name
         source.mkdir()
         program = 'import os, sys\nfrom pathlib import Path\n'
-        program += 'assert os.environ["ANYPS5_REQUIRE_VULKAN"] == "1"\n'
+        program += 'assert os.environ["ANYPS5_REQUIRE_METAL"] == "1"\n'
         program += 'assert os.environ["ANYPS5_NO_SHADER_CACHE"] == "1"\n'
-        program += 'assert os.environ["VK_INSTANCE_LAYERS"] == "VK_LAYER_KHRONOS_validation"\n'
-        program += 'assert os.environ["VK_LOADER_DEBUG"] == "layer"\n'
-        program += 'assert os.environ["ANYPS5_GPU"] == "fixture"\n'
-        if layer:
-            program += 'print(\'[Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_KHRONOS_validation" (fixture)\', file=sys.stderr)\n'
+        program += 'assert os.environ["MTL_DEBUG_LAYER"] == "1"\n'
+        program += 'assert os.environ["MTL_DEBUG_LAYER_ERROR_MODE"] == "nslog"\n'
+        program += 'assert os.environ["MTL_DEBUG_LAYER_WARNING_MODE"] == "ignore"\n'
+        program += 'assert "MTL_SHADER_VALIDATION" not in os.environ\n'
+        if enabled:
+            program += 'print(' + repr(ENABLED) + ', file=sys.stderr)\n'
         if message == "skip":
             program += 'print("skipped, synthetic unavailable device")\nsys.exit(77)\n'
         elif message == "fail":
@@ -311,9 +297,9 @@ class FixtureTests(unittest.TestCase):
         elif message == "mutate":
             program += 'with Path(__file__).open("a") as output: output.write("\\n")\n'
         elif message == "large":
-            program += 'print("Validation Error: [ VUID-Early-00001 ] synthetic")\n'
+            program += 'print(' + repr(STAMP + "early error") + ')\n'
             program += 'print("x" * 131072)\n'
-            program += 'print("Validation Error: [ VUID-Late-00002 ] synthetic")\n'
+            program += 'print(' + repr(STAMP + "late error") + ')\n'
         else:
             program += 'print(' + repr(message) + ')\n'
         (source / "probe.py").write_text(program, encoding="utf-8")
@@ -332,7 +318,7 @@ class FixtureTests(unittest.TestCase):
     def execute(self, baseline, candidate, *extra):
         output = self.root / "evidence"
         arguments = ["--baseline", str(baseline[0]), baseline[1], "--candidate", str(candidate[0]), candidate[1],
-                     "--output", str(output), "--target", "fixture", "--tests", ".*", "--gpu", "fixture", *extra]
+                     "--output", str(output), "--target", "fixture", "--tests", ".*", *extra]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = gate.main(arguments)
         report = json.loads((output / "report.json").read_text()) if (output / "report.json").is_file() else None
@@ -351,7 +337,7 @@ class TimeoutTests(FixtureTests):
     def test_a_shorter_ctest_property_remains_usable(self):
         baseline = self.source("base-short", property_text="TIMEOUT 0.5")
         candidate = self.source("head-short", property_text="TIMEOUT 0.5")
-        report_text = ('<testsuite><testcase name="probe"><system-err>' + gate.INSERTED_LAYER
+        report_text = ('<testsuite><testcase name="probe"><system-err>' + ENABLED
                        + '</system-err></testcase></testsuite>')
         ctest_runs = []
         real_run = gate.run
@@ -404,41 +390,34 @@ class IntegrationTests(FixtureTests):
 
 class ValidationTests(FixtureTests):
     def test_ctest_success_with_validation_errors_is_a_gate_failure(self):
-        code, report = self.execute(self.source("base"), self.source("head", "Validation Error: [ VUID-Fixture-00001 ] synthetic"), "--repeat", "1")
+        code, report = self.execute(self.source("base"), self.source("head", logged(USAGE)), "--repeat", "1")
         self.assertEqual(code, 1, report)
         self.assertTrue(all(entry["returncode"] == 0 for entry in report["iterations"]))
-        self.assertEqual(report["new_diagnostics"], {"probe": ["VUID-Fixture-00001"]})
+        self.assertEqual(report["new_diagnostics"], {"probe": [USAGE]})
 
 
-class LayerTests(FixtureTests):
-    def test_ctest_success_with_missing_layer_is_a_gate_failure(self):
-        message = "WARNING: [Loader Message] layer was not found but was requested by env var VK_INSTANCE_LAYERS"
-        code, report = self.execute(self.source("base", message), self.source("head"), "--repeat", "1")
+class EnabledTests(FixtureTests):
+    def test_ctest_success_without_validation_is_a_gate_failure(self):
+        code, report = self.execute(self.source("base"), self.source("head", enabled=False), "--repeat", "1")
         self.assertEqual(code, 1, report)
         self.assertTrue(all(entry["returncode"] == 0 for entry in report["iterations"]))
-        self.assertTrue(report["problems"])
-
-    def test_missing_layer_without_severity_is_a_gate_failure(self):
-        message = "Layer VK_LAYER_KHRONOS_validation was not found but was requested by env var VK_INSTANCE_LAYERS"
-        code, report = self.execute(self.source("base"), self.source("head", message), "--repeat", "1")
-        self.assertEqual(code, 1, report)
-
-    def test_ctest_success_without_layer_insertion_is_a_gate_failure(self):
-        code, report = self.execute(self.source("base"), self.source("head", layer=False), "--repeat", "1")
-        self.assertEqual(code, 1, report)
-        self.assertTrue(all(entry["returncode"] == 0 for entry in report["iterations"]))
-        self.assertEqual({entry["side"]: entry["tests"]["probe"]["layer_inserted"] for entry in report["iterations"]},
+        self.assertEqual({entry["side"]: entry["tests"]["probe"]["validation_enabled"] for entry in report["iterations"]},
                          {"baseline": True, "candidate": False})
+
+    def test_metal_settings_of_the_caller_do_not_reach_the_tests(self):
+        with unittest.mock.patch.dict(os.environ, {"MTL_SHADER_VALIDATION": "1", "MTL_DEBUG_LAYER_ERROR_MODE": "ignore"}):
+            code, report = self.execute(self.source("base"), self.source("head"), "--repeat", "1")
+        self.assertEqual(code, 0, report)
 
 
 class OutputTests(FixtureTests):
     def test_large_passed_output_retains_early_and_late_validation_messages(self):
         code, report = self.execute(self.source("base"), self.source("head", "large"), "--repeat", "1")
         self.assertEqual(code, 1, report)
-        self.assertEqual(report["new_diagnostics"], {"probe": ["VUID-Early-00001", "VUID-Late-00002"]})
+        self.assertEqual(report["new_diagnostics"], {"probe": ["early error", "late error"]})
 
     def test_configuration_like_text_does_not_create_a_validation_error(self):
-        text = "VUID-Fixture-00001 was not found but was requested by env var VK_INSTANCE_LAYERS"
+        text = STAMP + "Buffer Validation"
         code, report = self.execute(self.source("base"), self.source("head", property_text='ENVIRONMENT "GATE_CONFIGURATION_ECHO=' + text + '"'), "--repeat", "1")
         self.assertEqual(code, 0, report)
         self.assertIn(text, (self.root / "evidence/candidate/iteration-1.log").read_text())
@@ -481,22 +460,22 @@ class AttributionTests(FixtureTests):
 
 class SetupTests(FixtureTests):
     def test_test_properties_cannot_disable_required_validation(self):
-        code, report = self.execute(self.source("base"), self.source("head", property_text='ENVIRONMENT "ANYPS5_REQUIRE_VULKAN=0"'))
+        code, report = self.execute(self.source("base"), self.source("head", property_text='ENVIRONMENT "ANYPS5_REQUIRE_METAL=0"'))
         self.assertEqual(code, 2, report)
         self.assertIn("overrides required environment", report["error"])
 
-    def test_test_properties_cannot_override_driver_selection(self):
-        code, report = self.execute(self.source("base"), self.source("head", property_text='ENVIRONMENT "VK_DRIVER_FILES=/different/driver.json"'))
+    def test_test_properties_cannot_change_metal_settings(self):
+        code, report = self.execute(self.source("base"), self.source("head", property_text='ENVIRONMENT "MTL_SHADER_VALIDATION=1"'))
         self.assertEqual(code, 2, report)
         self.assertIn("overrides required environment", report["error"])
 
     def test_mixed_case_environment_follows_host_semantics(self):
-        properties = 'ENVIRONMENT "anyps5_no_shader_cache=1;anyps5_require_vulkan=0"'
+        properties = 'ENVIRONMENT "anyps5_no_shader_cache=1;anyps5_require_metal=0"'
         code, report = self.execute(self.source("base"), self.source("head", property_text=properties), "--repeat", "1")
         self.assertEqual(code, 0, report)
 
     def test_mixed_case_environment_modification_follows_host_semantics(self):
-        properties = 'ENVIRONMENT_MODIFICATION "aNyPs5_GpU=set:different"'
+        properties = 'ENVIRONMENT_MODIFICATION "mTl_DeBuG_lAyEr=set:0"'
         code, report = self.execute(self.source("base"), self.source("head", property_text=properties), "--repeat", "1")
         self.assertEqual(code, 0, report)
 
@@ -522,6 +501,19 @@ class SetupTests(FixtureTests):
         self.assertEqual(code, 2)
         self.assertIsNone(report)
         self.assertEqual(marker.read_text(), "existing data")
+
+    def test_a_left_out_test_stops_before_any_test_runs(self):
+        candidate = self.source("head")
+        path = candidate[0] / gate.KNOWN_FAILURES
+        path.parent.mkdir(parents=True)
+        path.write_text("metal probe Can hang.\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(candidate[0]), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(candidate[0]), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgSign=false", "commit", "-qm", "list"], check=True)
+        code, report = self.execute(self.source("base"), (candidate[0], gate.git(candidate[0], "rev-parse", "HEAD")))
+        self.assertEqual(code, 2, report)
+        self.assertIn("leaves out", report["error"])
+        self.assertEqual(report["iterations"], [])
 
     def test_empty_selection_is_a_setup_error(self):
         code, report = self.execute(self.source("base"), self.source("head"), "--tests", "^missing$")
@@ -563,7 +555,7 @@ class CommandTests(FixtureTests):
         for baseline, output in ((source, loop / "evidence"), ((loop, source[1]), self.root / "evidence")):
             with self.subTest(baseline=baseline[0], output=output):
                 arguments = ["--baseline", str(baseline[0]), baseline[1], "--candidate", str(source[0]), source[1],
-                             "--output", str(output), "--target", "fixture", "--tests", ".*", "--gpu", "fixture"]
+                             "--output", str(output), "--target", "fixture", "--tests", ".*"]
                 stderr = io.StringIO()
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
                     self.assertEqual(gate.main(arguments), 2)
@@ -674,7 +666,7 @@ class ParseReportTests(unittest.TestCase):
 
     def test_parse_report_flags_expected_tests_that_did_not_run(self):
         path = self.report('<testsuite><testcase name="a"><system-out>'
-                           'Insert instance layer "VK_LAYER_KHRONOS_validation"</system-out></testcase></testsuite>')
+                           + ENABLED + '</system-out></testcase></testsuite>')
         results, problems = gate.parse_report(path, ["a", "b"])
         self.assertEqual(sorted(results), ["a"])
         self.assertTrue(any("missing=['b']" in problem for problem in problems))

@@ -64,7 +64,7 @@ VK_KHR_buffer_device_address: present
 state: present
 size_mib: 0
 [environment]
-ANYPS5_REQUIRE_VULKAN: 1
+ANYPS5_REQUIRE_METAL: 1
 ANYPS5_HOST_REPORT: 1
 """
 
@@ -167,7 +167,7 @@ class RecipeTests(ReplayFixture):
         self.assertEqual(env["ANYPS5_GPU"], "shared")
         self.assertEqual(env["VK_ICD_FILENAMES"], "driver.json")
         self.assertEqual(env["APS5_NO_INPUT_TWINS"], "1")
-        self.assertEqual(env["ANYPS5_REQUIRE_VULKAN"], "1")
+        self.assertEqual(env["ANYPS5_REQUIRE_METAL"], "1")
         self.assertEqual(env["ANYPS5_HOST_REPORT"], "1")
         self.assertEqual(env["ANYPS5_SHADER_CACHE_DIR"], str(self.root / "cache"))
 
@@ -183,7 +183,7 @@ class RecipeTests(ReplayFixture):
             runner.stage_replay_runtime(source, self.root / "second", manifest)
 
     def test_requested_validation_adds_layer_logging_without_replacing_flags(self):
-        layer = runner.processes.FORCED["VK_INSTANCE_LAYERS"]
+        layer = runner.VULKAN_LAYER
         max_length_flags = "error," * 682 + "warn"
         cases = ((layer, None, "layer"),
                  (f"VK_LAYER_example:{layer}", "warn", "warn,layer"),
@@ -488,10 +488,10 @@ class RunnerTests(ReplayFixture):
     def test_requested_validation_requires_loader_evidence_live_and_offline(self):
         self.recipe["warmups"] = 0
         self.recipe["trials"] = 1
-        layer = runner.processes.FORCED["VK_INSTANCE_LAYERS"]
+        layer = runner.VULKAN_LAYER
         self.recipe["environment"] = {**{f"APS5_TEST_OPTION_{index}": "1" for index in range(127)}, "VK_INSTANCE_LAYERS": layer}
-        inserted = runner.processes.INSERTED_LAYER + "\n"
-        missing = f"WARNING: {layer} {runner.processes.MISSING_LAYER}\n"
+        inserted = runner.INSERTED_LAYER + "\n"
+        missing = f"WARNING: {layer} {runner.MISSING_LAYER}\n"
         cases = (
             ("inserted", inserted, [], 0),
             ("absent", "", ["Khronos validation layer insertion was not recorded"], 2),

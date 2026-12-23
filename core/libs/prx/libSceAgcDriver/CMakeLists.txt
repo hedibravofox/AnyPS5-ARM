@@ -239,6 +239,28 @@ add_custom_command(
         VERBATIM
 )
 
+function(agc_embed_msl name symbol)
+    set(source ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${name}.metal)
+    set(common ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/InternalShader.metal)
+    set(header ${agcTextureDetileGeneratedDir}/${name}_msl.h)
+    add_custom_command(
+            OUTPUT "${header}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${source} -DCOMMON=${common} -DOUTPUT=${header} -DSYMBOL=${symbol}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
+            DEPENDS "${source}" "${common}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
+            VERBATIM
+    )
+    set(agcMslHeaders ${agcMslHeaders} ${header} PARENT_SCOPE)
+endfunction()
+
+agc_embed_msl(Bc1Decode BC1_DECODE_MSL)
+agc_embed_msl(DispatchArguments DISPATCH_ARGUMENTS_MSL)
+agc_embed_msl(MeshArguments MESH_ARGUMENTS_MSL)
+agc_embed_msl(SampleCounter SAMPLE_COUNTER_MSL)
+agc_embed_msl(SampleDumps SAMPLE_DUMPS_MSL)
+agc_embed_msl(TextureRepack TEXTURE_REPACK_MSL)
+
 set(agcDispatchArgumentsShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/DispatchArguments.comp)
 set(agcDispatchArgumentsShaderSpv ${agcTextureDetileGeneratedDir}/DispatchArguments.spv)
 set(agcDispatchArgumentsShaderHeader ${agcTextureDetileGeneratedDir}/DispatchArguments_spv.h)
@@ -622,6 +644,8 @@ set(agcDriverSources
         ${agcDepthTransferShaderHeaders}
         ${agcStagingCopyBackBoundShaderHeaders}
         ${agcBc1DecodeShaderHeader}
+        ${agcMslHeaders}
+        ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/src/InternalShader.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Eq/src/Event.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Eq/src/Query.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Resource/src/Lifecycle.cpp
@@ -948,6 +972,11 @@ function(agc_add_draw_pipeline_test agcTestName)
     set_tests_properties(${agcTestName}_draw_pipeline PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=32;APS5_PIPELINE_DISPATCH=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     add_test(NAME ${agcTestName}_plan_verify COMMAND ${agcTestName}_tests)
     set_tests_properties(${agcTestName}_plan_verify PROPERTIES ENVIRONMENT "ANYPS5_NO_SHADER_CACHE=1;APS5_DRAW_PIPELINE=1;APS5_PIPELINED_DRAWS=32;APS5_PIPELINE_DISPATCH=1;APS5_VERIFY_DRAW_PLAN=1" SKIP_RETURN_CODE 77 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+endfunction()
+
+function(agc_test_without_pipeline_libraries)
+    set_property(TEST ${ARGV} APPEND PROPERTY ENVIRONMENT "APS5_NO_GPL=1")
+    set_tests_properties(${ARGV} PROPERTIES TIMEOUT 60)
 endfunction()
 
 function(agc_add_spirv_mode_tests agcTest)

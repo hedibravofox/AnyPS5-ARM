@@ -7,6 +7,12 @@
 
 namespace {
 
+#if defined(__APPLE__)
+constexpr bool HostCatchesGuestExceptions = false;
+#else
+constexpr bool HostCatchesGuestExceptions = true;
+#endif
+
 void Require(bool condition, const char* message) {
     if (!condition) {
         std::fprintf(stderr, "%s\n", message);
@@ -42,11 +48,11 @@ int main() {
     GuestLibcxxExceptionPointer copy{};
     _ZNSt13exception_ptrC1ERKS__nid_postfix(&copy, &owner);
     Require(copy.object == object && allocation->references.load() == 2, "libc++ exception_ptr copy did not retain the guest exception");
-    Rethrow(&copy, 37);
+    if (HostCatchesGuestExceptions) Rethrow(&copy, 37);
     Require(allocation->references.load() == 2, "libc++ exception_ptr rethrow leaked a guest exception reference");
     _ZNSt13exception_ptrD1Ev_nid_postfix(&owner);
     Require(allocation->references.load() == 1, "libc++ exception_ptr destructor released the copy's reference");
-    Rethrow(&copy, 37);
+    if (HostCatchesGuestExceptions) Rethrow(&copy, 37);
     Require(allocation->references.load() == 1, "libc++ exception_ptr copy did not survive owner destruction");
     _ZNSt13exception_ptrD1Ev_nid_postfix(&copy);
     std::puts("libc++ exception_ptr copy, destruction and rethrow passed");

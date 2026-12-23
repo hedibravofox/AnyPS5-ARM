@@ -18104,7 +18104,7 @@ int main(int argc, char** argv) {
         } catch (const TestConfigurationError&) {
             throw;
         } catch (const std::exception& error) {
-            if (std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr) throw;
+            if (std::getenv("ANYPS5_REQUIRE_METAL") != nullptr) throw;
             std::cout << "skipped, no usable Vulkan device: " << error.what() << '\n';
             return 77;
         }

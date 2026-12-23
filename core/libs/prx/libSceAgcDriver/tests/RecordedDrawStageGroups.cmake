@@ -2,7 +2,7 @@ execute_process(COMMAND "${PROGRAM}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors)
 message("${output}${errors}")
 if(result EQUAL 77)
-    if("$ENV{ANYPS5_REQUIRE_VULKAN}" STREQUAL "1")
+    if("$ENV{ANYPS5_REQUIRE_METAL}" STREQUAL "1")
         message(FATAL_ERROR "recorded draw stage groups: required Vulkan unavailable")
     endif()
     message("recorded draw stage groups: Vulkan unavailable")

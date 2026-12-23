@@ -44,44 +44,18 @@ constexpr std::string_view Prelude = R"(#include <metal_stdlib>
 using namespace metal;
 #pragma clang diagnostic ignored "-Wunused-variable"
 
-static inline uint aps5_round_even(uint mantissa, uint shift)
-{
-    const uint truncated = mantissa >> shift;
-    const uint remainder = mantissa & ((1u << shift) - 1u);
-    const uint halfway = 1u << (shift - 1u);
-    return truncated + ((remainder > halfway || (remainder == halfway && (truncated & 1u) != 0u)) ? 1u : 0u);
-}
-
 static inline uint aps5_f16_rte(float value)
 {
     const uint bits = as_type<uint>(value);
-    const uint sign = (bits >> 16u) & 0x8000u;
     const uint magnitude = bits & 0x7fffffffu;
-    const uint exponent = magnitude >> 23u;
-    const uint normal = aps5_round_even(magnitude, 13u) - (112u << 10u);
-    const uint mantissa = (magnitude & 0x7fffffu) | 0x800000u;
-    const uint shift = exponent < 102u ? 31u : 126u - exponent;
-    const uint subnormal = exponent < 102u ? 0u : aps5_round_even(mantissa, shift);
-    uint result = magnitude < 0x38800000u ? subnormal : normal;
-    result = magnitude >= 0x477ff000u ? 0x7c00u : result;
-    result = magnitude > 0x7f800000u ? (0x7e00u | ((magnitude & 0x7fffffu) >> 13u)) : result;
-    return sign | result;
+    const uint nearest = uint(as_type<ushort>(half(value))) & 0x7fffu;
+    return ((bits >> 16u) & 0x8000u) | (magnitude > 0x7f800000u ? (0x7e00u | ((magnitude & 0x7fffffu) >> 13u)) : nearest);
 }
 
 static inline uint aps5_f16_rtz(float value)
 {
-    const uint bits = as_type<uint>(value);
-    const uint sign = (bits >> 16u) & 0x8000u;
-    const uint exponent = (bits >> 23u) & 0xffu;
-    const uint mantissa = bits & 0x7fffffu;
-    const uint normal = sign | (((exponent - 112u) << 10u) | (mantissa >> 13u));
-    const uint shift = exponent > 112u ? 14u : (exponent < 103u ? 31u : 126u - exponent);
-    const uint subnormal = sign | ((mantissa | 0x800000u) >> shift);
-    const uint special = mantissa == 0u ? (sign | 0x7c00u) : (sign | 0x7c00u | (mantissa >> 13u) | 0x200u);
-    uint finite = exponent <= 112u ? subnormal : normal;
-    finite = exponent < 103u ? sign : finite;
-    finite = exponent >= 143u ? (sign | 0x7bffu) : finite;
-    return (exponent == 255u ? special : finite) & 0xffffu;
+    const uint nearest = aps5_f16_rte(value);
+    return abs(float(as_type<half2>(nearest).x)) > abs(value) ? nearest - 1u : nearest;
 }
 
 static inline uint aps5_float_flush(uint value, bool enabled)

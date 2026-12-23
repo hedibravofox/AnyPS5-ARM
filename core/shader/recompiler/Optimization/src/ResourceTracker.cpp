@@ -2,7 +2,7 @@
 #include "Optimization/DeadCodeEliminator.hpp"
 #include "Optimization/SrtWalker.hpp"
 #include "Optimization/ResourceMaterializer.hpp"
-#include "SpirvBackend/SpirvBufferFormat.hpp"
+#include "EmitterSupport/BufferFormatInfo.hpp"
 #include "IntermediateRepresentation/IrBuilder.hpp"
 #include "Optimization/SrtWalker/SrtInstructionPredicates.hpp"
 #include "RdnaDecoder/RdnaDescriptorFormat.hpp"

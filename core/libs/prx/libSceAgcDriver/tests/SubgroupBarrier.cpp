@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -54,6 +55,7 @@ constexpr std::array<std::uint32_t, 19> BranchedLdsStep{
 };
 
 constexpr std::array<std::uint32_t, 5> LdsHalfStore{0x34040082u, 0xd87c0400u, 0x00000102u, 0xbf8cc07fu, 0xbf810000u};
+constexpr std::array<std::uint32_t, 5> LdsByteStore{0x34040082u, 0xd8780400u, 0x00000102u, 0xbf8cc07fu, 0xbf810000u};
 constexpr std::array<std::uint32_t, 5> LdsAtomicAdd{0x34040082u, 0xd8000400u, 0x00000102u, 0xbf8cc07fu, 0xbf810000u};
 constexpr std::array<std::uint32_t, 5> LdsAtomicMax{0x34040082u, 0xd84c0400u, 0x00000102u, 0xbf8cc07fu, 0xbf810000u};
 constexpr std::array<std::uint32_t, 8> BufferAtomicAdd{0x34040082u, 0x7e020281u, 0xe0c85000u, 0x80000102u, 0xbf8c3f70u, 0xe0701000u, 0x80000102u, 0xbf810000u};
@@ -191,7 +193,7 @@ void verifyMetalLdsFenceScope() {
     const auto only = [](const std::string& fence) {
         return [=](const std::string& text) { return CountText(text, fence) == 1 && CountText(text, "atomic_thread_fence(") == 1; };
     };
-    const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 2> programs{{{"ds_add_u32", LdsAtomicAdd}, {"ds_max_f32", LdsAtomicMax}}};
+    const std::array<std::pair<const char*, std::span<const std::uint32_t>>, 4> programs{{{"ds_write_b8", LdsByteStore}, {"ds_write_b16", LdsHalfStore}, {"ds_add_u32", LdsAtomicAdd}, {"ds_max_f32", LdsAtomicMax}}};
     for (const auto& [name, code] : programs) {
         const auto inGroup = metalText(code, 128, false);
         const std::string groupMessage = std::string(name) + " did not order its Metal LDS update with one threadgroup-scope fence";
@@ -199,6 +201,16 @@ void verifyMetalLdsFenceScope() {
         RequireMslText(inGroup, ReplaceText(inGroup, group, ""), groupMessage, only(group));
         const auto inDevice = metalText(code, 128, true);
         RequireMslText(inDevice, ReplaceText(inDevice, device, group), std::string(name) + " with device-scope LDS memory barriers did not order its Metal LDS update with one device-scope fence", only(device));
+    }
+}
+
+void verifyMetalLdsSubwordStores() {
+    const std::array<std::tuple<const char*, std::span<const std::uint32_t>, std::string>, 2> programs{{{"ds_write_b8", LdsByteStore, ", 8u);"}, {"ds_write_b16", LdsHalfStore, ", 16u);"}}};
+    for (const auto& [name, code, width] : programs) {
+        const auto text = metalText(code, 128, false);
+        RequireMslText(text, ReplaceText(text, "aps5_lds_store_part(", "atomic_fetch_and_explicit("), std::string(name) + " is not one store of its own width in the Metal text", [&](const std::string& body) {
+            return CountText(body, "aps5_lds_store_part(") == 1 && CountText(body, width) == 1 && CountText(body, "atomic_fetch_") == 0;
+        });
     }
 }
 
@@ -274,6 +286,7 @@ int main() {
         verifyDeviceAtomicMemoryBarrierSemantics();
         verifyMetalWaveBarriers();
         verifyMetalLdsFenceScope();
+        verifyMetalLdsSubwordStores();
         verifyMetalDeviceAtomicFence();
         std::puts("subgroup barrier tests passed");
         return 0;

@@ -399,7 +399,7 @@ std::uint32_t AddBdaImmediate(SpirvValueEmitContext& ctx, const IrValue& inst, s
     return AddBdaAddress(ctx, inst, address, BdaConstant(ctx.state, static_cast<std::uint64_t>(magnitude)), immediate < 0);
 }
 
-void ValidateBdaTarget(const IrProgram& program, const SpirvTargetOptions& target) {
+void ValidateBdaTarget(const IrProgram& program, const ShaderTargetOptions& target) {
     if (program.Info().usesFaultBuffer && target.bdaAbiVersion != BdaAbi::Version) throw std::runtime_error("the fault buffer needs the BDA fault ABI, which the target lacks");
     if (!program.Info().usesDma) return;
     if (target.bdaAbiVersion != BdaAbi::Version) throw std::runtime_error("unsupported BDA ABI version");

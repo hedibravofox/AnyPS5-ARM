@@ -1,7 +1,7 @@
 #include "SpirvBackend/SpirvRuntimeBuffer.hpp"
 #include "SpirvBackend/SpirvEmitterInstructions.hpp"
 #include "SpirvBackend/SpirvBda.hpp"
-#include "SpirvBackend/SpirvBufferFormat.hpp"
+#include "EmitterSupport/BufferFormatInfo.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvSubgroup.hpp"
 #include "SpirvBackend/SpirvMemory/SpirvInputOutput.hpp"
 #include "PipelineSpecialization.hpp"
@@ -456,7 +456,7 @@ std::array<std::uint32_t, 4> storeValues(SpirvEmitterState& state, std::uint32_t
     return result;
 }
 
-std::uint32_t formatted(SpirvValueEmitContext& context, const IrValue& instruction, const RuntimeDescriptor& resource, const SpirvBufferFormatInfo& info, std::uint32_t components, bool store, std::uint32_t data) {
+std::uint32_t formatted(SpirvValueEmitContext& context, const IrValue& instruction, const RuntimeDescriptor& resource, const BufferFormatInfo& info, std::uint32_t components, bool store, std::uint32_t data) {
     auto& state = context.state;
     const auto& memory = context.Memory(instruction);
     const auto u32 = TypeU32(state);
@@ -512,7 +512,7 @@ std::uint32_t formatted(SpirvValueEmitContext& context, const IrValue& instructi
             return memory.d16 ? EmitD16FormatComponent(state, info, component, raw) : NormalizeFormatComponent(state, info, component, raw);
         });
     }
-    const bool integer = info.type == SpirvFormatComponentType::Uint || info.type == SpirvFormatComponentType::Sint;
+    const bool integer = info.type == FormatComponentType::Uint || info.type == FormatComponentType::Sint;
     const auto one = ConstantU32(state, integer ? 1u : memory.d16 ? 0x3c00u : 0x3f800000u);
     std::array<std::uint32_t, 4> outputs{};
     for (std::uint32_t output = 0; output < components; ++output) {
@@ -621,15 +621,15 @@ std::uint32_t genericFormattedStore(SpirvValueEmitContext& context, const IrValu
         for (std::uint32_t component = 0; component < 4u; ++component) {
             encoded[component] = constant(0u);
             if (component < components) {
-                std::vector<std::pair<SpirvFormatComponentType, std::uint32_t>> conversions;
+                std::vector<std::pair<FormatComponentType, std::uint32_t>> conversions;
                 for (std::uint32_t index = 1u; index <= formats; ++index) {
                     const auto info = GetFormatInfo(static_cast<IrBufferFormat>(index));
                     if (component >= info.componentCount) continue;
-                    const std::pair<SpirvFormatComponentType, std::uint32_t> key{info.type, info.componentBits[component]};
+                    const std::pair<FormatComponentType, std::uint32_t> key{info.type, info.componentBits[component]};
                     if (std::find(conversions.begin(), conversions.end(), key) == conversions.end()) conversions.push_back(key);
                 }
                 for (const auto& [conversionType, conversionBits] : conversions) {
-                    SpirvBufferFormatInfo info{};
+                    BufferFormatInfo info{};
                     info.type = conversionType;
                     info.componentCount = 1u;
                     info.componentBits[0] = conversionBits;
@@ -690,9 +690,9 @@ std::uint32_t genericFormattedLoad(SpirvValueEmitContext& context, const IrValue
     const auto componentCount = field(state, layout, 0u, 3u);
     const auto packed = nonzero(state, field(state, layout, 3u, 1u));
     const auto type = field(state, layout, 4u, 4u);
-    const auto isType = [&](SpirvFormatComponentType value) { return equal(state, type, constant(static_cast<std::uint32_t>(value))); };
-    const auto signedType = Binary(state, spv::OpLogicalOr, boolean, isType(SpirvFormatComponentType::Sint), Binary(state, spv::OpLogicalOr, boolean, isType(SpirvFormatComponentType::Snorm), isType(SpirvFormatComponentType::Sscaled)));
-    const auto integer = Binary(state, spv::OpLogicalOr, boolean, isType(SpirvFormatComponentType::Uint), isType(SpirvFormatComponentType::Sint));
+    const auto isType = [&](FormatComponentType value) { return equal(state, type, constant(static_cast<std::uint32_t>(value))); };
+    const auto signedType = Binary(state, spv::OpLogicalOr, boolean, isType(FormatComponentType::Sint), Binary(state, spv::OpLogicalOr, boolean, isType(FormatComponentType::Snorm), isType(FormatComponentType::Sscaled)));
+    const auto integer = Binary(state, spv::OpLogicalOr, boolean, isType(FormatComponentType::Uint), isType(FormatComponentType::Sint));
     std::array<std::uint32_t, 4> bits{};
     std::array<std::uint32_t, 4> active{};
     for (std::uint32_t component = 0; component < 4u; ++component) {
@@ -737,11 +737,11 @@ std::uint32_t genericFormattedLoad(SpirvValueEmitContext& context, const IrValue
     for (std::uint32_t component = 0; component < 4u; ++component) wanted[component] = Select(state, u32, Select(state, boolean, required[component], inBounds, ConstantBool(state, false)), constant(1u), constant(0u));
     const auto wantedVector = state.module.AllocateId();
     state.module.AddFunction(spv::OpCompositeConstruct, vector, wantedVector, wanted[0], wanted[1], wanted[2], wanted[3]);
-    std::vector<std::pair<SpirvFormatComponentType, std::uint32_t>> conversions;
+    std::vector<std::pair<FormatComponentType, std::uint32_t>> conversions;
     for (std::uint32_t index = 1; index <= formats; ++index) {
         const auto info = GetFormatInfo(static_cast<IrBufferFormat>(index));
         for (std::uint32_t component = 0; component < info.componentCount; ++component) {
-            const std::pair<SpirvFormatComponentType, std::uint32_t> key{info.type, memory.d16 || info.type == SpirvFormatComponentType::Float ? info.componentBits[component] : 0u};
+            const std::pair<FormatComponentType, std::uint32_t> key{info.type, memory.d16 || info.type == FormatComponentType::Float ? info.componentBits[component] : 0u};
             if (std::find(conversions.begin(), conversions.end(), key) == conversions.end()) conversions.push_back(key);
         }
     }
@@ -787,7 +787,7 @@ std::uint32_t genericFormattedLoad(SpirvValueEmitContext& context, const IrValue
                 converted = Select(state, u32, isType(conversionType), NormalizeFormatComponentWidth(state, conversionType, componentBits, extracted), converted);
                 continue;
             }
-            SpirvBufferFormatInfo info{};
+            BufferFormatInfo info{};
             info.type = conversionType;
             info.componentCount = 1u;
             info.componentBits[0] = conversionBits;
@@ -827,7 +827,7 @@ std::uint32_t formattedDispatch(SpirvValueEmitContext& context, const IrValue& i
     const auto& memory = context.Memory(instruction);
     if (memory.typed) {
         const auto info = GetFormatInfo(DecodeTBufferFormat(memory.dataFormat, memory.numberFormat));
-        if (info.type == SpirvFormatComponentType::Unknown) context.Fail(instruction, "typed buffer instruction has an invalid format");
+        if (info.type == FormatComponentType::Unknown) context.Fail(instruction, "typed buffer instruction has an invalid format");
         return formatted(context, instruction, resource, info, components, store, data);
     }
     if (!store && memory.gpuDescriptor) {

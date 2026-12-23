@@ -1,8 +1,10 @@
 #ifndef CORE_SHADER_RECOMPILIER_SPIRVBACKEND_INCLUDE_SPIRVBACKEND_SPIRVEMITTERSTATE_HPP
 #define CORE_SHADER_RECOMPILIER_SPIRVBACKEND_INCLUDE_SPIRVBACKEND_SPIRVEMITTERSTATE_HPP
 
+#include "EmitterSupport/BufferFormatInfo.hpp"
+#include "EmitterSupport/ImageDimensions.hpp"
 #include "SpirvBackend/SpirvModule.hpp"
-#include "SpirvBackend/SpirvAnalysis.hpp"
+#include "EmitterSupport/ProgramRequirements.hpp"
 #include "Optimization/ShaderStageInputInfo.hpp"
 #include <algorithm>
 #include <array>
@@ -19,7 +21,6 @@
 
 namespace ShaderRecompiler {
 
-inline constexpr std::uint32_t NoImageComponent = 0xffffffffu;
 
 struct SpirvInputBinding : StageInput {
     std::uint32_t variableId = 0;
@@ -30,31 +31,11 @@ struct SpirvOutputBinding : StageOutput {
     std::uint32_t meshDataVariable = 0;
 };
 
-struct RdnaImageDimensionInfo {
-    RdnaImageDimension dimension;
-    std::uint32_t spirvDimension;
-    std::uint32_t coordinateComponents;
-    std::uint32_t spatialComponents;
-    std::uint32_t arrayed;
-    std::uint32_t multisampled;
-};
-
 enum class VertexInputScalarKind { Float, Sint, Uint };
 
 struct DppTargetLane {
     std::uint32_t lane = 0;
     std::uint32_t valid = 0;
-};
-
-struct ImageSampleLayout {
-    std::uint32_t offset = NoImageComponent;
-    std::uint32_t dref = NoImageComponent;
-    std::uint32_t bias = NoImageComponent;
-    std::uint32_t coord = 0;
-    std::uint32_t lod = NoImageComponent;
-    std::uint32_t clamp = NoImageComponent;
-    std::uint32_t gradX = NoImageComponent;
-    std::uint32_t gradY = NoImageComponent;
 };
 
 struct F32Class {
@@ -100,7 +81,7 @@ struct SpirvEmitterState {
     std::array<std::uint32_t, 11> tessVariables {};
     std::uint32_t tessInnerVariable = 0;
 
-    SpirvRequirements requirements;
+    ProgramRequirements requirements;
     std::uint32_t laneCount = 1;
     std::uint32_t hostSubgroupSize = 0;
     bool splitSubgroup = false;
@@ -416,27 +397,6 @@ struct SpirvDeferredPhiPatch {
 struct StructuredFunctionState {
     std::unordered_map<const IrBlock*, std::uint32_t> blockExitLabels;
     std::vector<SpirvDeferredPhiPatch> deferredPhis;
-};
-
-enum class SpirvFormatComponentType {
-    Unknown,
-    Uint,
-    Sint,
-    Unorm,
-    Snorm,
-    Uscaled,
-    Sscaled,
-    Float,
-};
-
-struct SpirvBufferFormatInfo {
-    IrBufferFormat format = IrBufferFormat::Invalid;
-    SpirvFormatComponentType type = SpirvFormatComponentType::Unknown;
-    std::uint32_t componentCount = 0;
-    std::uint32_t byteSize = 0;
-    std::uint32_t componentBits[4] = {};
-    std::uint32_t componentBitOffset[4] = {};
-    bool packedBitfield = false;
 };
 
 }

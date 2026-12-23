@@ -254,4 +254,27 @@ std::map<std::uint64_t, std::vector<std::uint64_t>> Lifter::Impl::ProvenSwitches
     return proven;
 }
 
+std::vector<std::uint64_t> Lifter::Impl::UnmatchedTables(std::uint64_t entry, const std::set<std::uint64_t>& addresses) const {
+    const auto range = unwindRanges.find(entry);
+    if (range == unwindRanges.end()) return {};
+    std::set<std::uint64_t> tables;
+    for (const auto address : addresses) {
+        if (const auto taken = TakenAddress(Decode(address)); taken && (*taken & 3) == 0 && elf.InReadOnly(*taken, 8)) tables.insert(*taken);
+    }
+    const auto known = tableTargets.find(entry);
+    std::vector<std::uint64_t> unmatched;
+    for (const auto table : tables) {
+        bool inFunction = true, matched = known != tableTargets.end();
+        for (unsigned index = 0; index < 2 && inFunction; ++index) {
+            std::int32_t offset;
+            std::memcpy(&offset, elf.At(table + index * 4, 4), 4);
+            const auto target = table + static_cast<std::uint64_t>(static_cast<std::int64_t>(offset));
+            inFunction = target > entry && target < range->second;
+            matched = matched && known->second.count(target) != 0;
+        }
+        if (inFunction && !matched) unmatched.push_back(table);
+    }
+    return unmatched;
+}
+
 }

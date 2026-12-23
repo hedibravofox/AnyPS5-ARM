@@ -120,7 +120,7 @@ extension GameSettings {
     }
 }
 
-/// Everything known about one start of a game, for the report file and the issue: what the
+/// Everything known about one start of a game, for the report file: what the
 /// launcher, the log and macOS say. Every text it gives out has been through `privacy`.
 public struct SessionReport: Sendable {
     public var gameName: String

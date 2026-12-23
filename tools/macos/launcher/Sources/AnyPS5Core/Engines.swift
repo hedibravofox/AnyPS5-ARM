@@ -147,7 +147,6 @@ public enum ToolkitVerifier {
 
 /// The toolkits attached to the launcher's GitHub releases (AnyPS5-toolkit-macos-<release>.zip).
 public enum EngineCatalogue {
-    public static let releasesURL = URL(string: "https://api.github.com/repos/AnyTogether/AnyPS5-ARM/releases?per_page=40")!
     public static let assetPrefix = "AnyPS5-toolkit-macos-"
 
     public struct Entry: Codable, Equatable, Sendable, Identifiable {
@@ -245,8 +244,9 @@ public enum EngineCatalogue {
     }
 
     /// GitHub's list of releases, never a cache; nil without an answer.
-    public static func fetch(session: URLSession = .shared) async -> [Entry]? {
-        var request = URLRequest(url: releasesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+    public static func fetch(repository: String? = ReleaseSource.repository, session: URLSession = .shared) async -> [Entry]? {
+        guard let url = repository.flatMap({ ReleaseSource.releases(of: $0, count: 40) }) else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return entries(from: data)

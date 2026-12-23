@@ -31,7 +31,7 @@ struct EngineGitState: Equatable {
 extension AppModel {
     /// The build guide: what to install (CMake, Ninja, the Command Line Tools) and the build
     /// folder's setup, which Update from Git runs itself when there is none.
-    static let engineBuildGuide = URL(string: "https://github.com/AnyTogether/AnyPS5-ARM/blob/main/docs/dev/MACOS_PORT.md")!
+    static let engineBuildGuide = URL(string: "https://github.com/hedibravofox/AnyPS5-ARM-native/blob/main/docs/dev/BUILD.md")!
 
     /// Where the engines made from the checkout's build are kept.
     static var gitEngineFolder: URL {

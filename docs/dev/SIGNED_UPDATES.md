@@ -1,5 +1,9 @@
 # Signed updates
 
+This fork publishes no signed releases, so its launcher neither updates itself nor downloads engines:
+`ReleaseSource.repository` in `tools/macos/launcher/Sources/AnyPS5Core/ReleaseSource.swift` is `nil`.
+The checks below stay in the code. They need this fork's own release key before a repository is set there.
+
 The macOS launcher's self-update and engine downloads, and AnyPS5 Desktop's own updates and
 downloads from our repositories, are signed with one Ed25519 release key. The apps check the
 signature with keys built into them before they replace themselves or use an engine, so a

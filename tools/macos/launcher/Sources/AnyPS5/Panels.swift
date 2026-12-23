@@ -361,12 +361,13 @@ extension AppModel {
                      }),
             PanelRow(id: "pauseOnMenu", title: TH.text(.pauseOnMenu), detail: TH.text(.pauseOnMenuDetail), symbol: "pause.circle",
                      kind: .toggle(preferences.pauseOnMenu ?? true) { [weak self] value in self?.preferences.pauseOnMenu = value ? nil : false }),
-        ] + saveSyncRows() + [
-            PanelRow(id: "checkUpdates", title: T.text(.checkUpdates), detail: T.text(.checkUpdatesDetail), symbol: "arrow.down.circle", kind: .toggle(preferences.checkUpdates ?? true) { [weak self] value in
+        ] + saveSyncRows()
+        if !updatesOff {
+            behaviour.append(PanelRow(id: "checkUpdates", title: T.text(.checkUpdates), detail: T.text(.checkUpdatesDetail), symbol: "arrow.down.circle", kind: .toggle(preferences.checkUpdates ?? true) { [weak self] value in
                 self?.preferences.checkUpdates = value
                 if value { self?.checkForUpdate() }
-            }),
-        ]
+            }))
+        }
         // Now playing, after Discord's two rows, as on Windows and Linux.
         if let discord = behaviour.firstIndex(where: { $0.id == "discordJoin" }) { behaviour.insert(contentsOf: nowPlayingSettingsRows(), at: discord + 1) }
         if rosettaMissing {
@@ -379,39 +380,10 @@ extension AppModel {
         var about: [PanelRow] = [
             PanelRow(id: "text", title: T.text(.aboutText), kind: .info("")),
             PanelRow(id: "version", title: T.text(.version), kind: .info(version + (updateChannel == .nightly ? " · " + T.text(.channelNightlyShort) : ""))),
-            PanelRow(id: "channel", title: T.text(.updateChannel), detail: T.text(updateChannel == .nightly ? .updateChannelNightlyDetail : .updateChannelStableDetail),
-                     symbol: "point.3.connected.trianglepath.dotted",
-                     kind: .choice(options: [T.text(.channelStable), T.text(.channelNightly)], selected: updateChannel == .nightly ? 1 : 0) { [weak self] index in
-                         self?.setUpdateChannel(index == 1 ? .nightly : .stable)
-                     }),
         ]
-        // The launcher's own update: at most one row that acts, then the check and its state.
-        let updateState = launcherUpdateState
-        switch updateState {
-        case .ready(let version):
-            if restartAfterGame {
-                about.append(PanelRow(id: "update", title: TU.text(.noticeWaiting), detail: TU.text(.cancelRestart), symbol: "hourglass", kind: .action(destructive: false) { [weak self] in
-                    self?.cancelRestartAfterGame()
-                }))
-            } else {
-                about.append(PanelRow(id: "update", title: TU.format(.noticeReady, version) + " · " + TU.text(.restartNow), detail: TU.text(.noticeReadyDetail),
-                                      symbol: "arrow.clockwise.circle.fill", kind: .action(destructive: false) { [weak self] in self?.restartForUpdate() }))
-            }
-        case .downloading(let version, _):
-            about.append(PanelRow(id: "update", title: TU.format(.stateDownloading, version, updateState.percent ?? 0), symbol: "arrow.down.circle", kind: .info("")))
-        case .available(let version):
-            about.append(PanelRow(id: "update", title: T.format(.updateTo, version), detail: canReplaceItself ? TU.text(.stateAvailableDetail) : T.text(.updateNotWritable),
-                                  symbol: "arrow.down.circle.fill", kind: .action(destructive: false) { [weak self] in self?.installUpdate() }))
-        default:
-            break
-        }
-        if let update = readyUpdate?.release ?? availableUpdate {
-            about.append(PanelRow(id: "whatsNew", title: T.text(.whatsNew), detail: update.page.absoluteString.replacingOccurrences(of: "https://", with: ""), symbol: "sparkles", kind: .action(destructive: false) {
-                NSWorkspace.shared.open(update.page)
-            }))
-        }
-        about.append(PanelRow(id: "checkForUpdates", title: T.text(.checkForUpdatesNow), detail: TU.checkLine(updateState),
-                              symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in self?.checkForUpdatesNow() }))
+        about += updatesOff
+            ? [PanelRow(id: "updatesOff", title: T.text(.updatesOff), detail: T.text(.updatesOffDetail), symbol: "arrow.down.circle", kind: .info(""), wraps: true)]
+            : updateRows()
         about += [
             PanelRow(id: "toolkit", title: T.text(.toolkitVersion), kind: .info(builtInToolkit.map { Toolkit.shortVersion($0.version) } ?? "—")),
         ]
@@ -803,6 +775,43 @@ extension AppModel {
         panel.allowedContentTypes = [.audio]
         panel.prompt = T.text(.chooseFile)
         if panel.runModal() == .OK, let url = panel.url { preferences.menuMusicFile = url.path }
+    }
+
+    private func updateRows() -> [PanelRow] {
+        var rows = [
+            PanelRow(id: "channel", title: T.text(.updateChannel), detail: T.text(updateChannel == .nightly ? .updateChannelNightlyDetail : .updateChannelStableDetail),
+                     symbol: "point.3.connected.trianglepath.dotted",
+                     kind: .choice(options: [T.text(.channelStable), T.text(.channelNightly)], selected: updateChannel == .nightly ? 1 : 0) { [weak self] index in
+                         self?.setUpdateChannel(index == 1 ? .nightly : .stable)
+                     }),
+        ]
+        let updateState = launcherUpdateState
+        switch updateState {
+        case .ready(let version):
+            if restartAfterGame {
+                rows.append(PanelRow(id: "update", title: TU.text(.noticeWaiting), detail: TU.text(.cancelRestart), symbol: "hourglass", kind: .action(destructive: false) { [weak self] in
+                    self?.cancelRestartAfterGame()
+                }))
+            } else {
+                rows.append(PanelRow(id: "update", title: TU.format(.noticeReady, version) + " · " + TU.text(.restartNow), detail: TU.text(.noticeReadyDetail),
+                                      symbol: "arrow.clockwise.circle.fill", kind: .action(destructive: false) { [weak self] in self?.restartForUpdate() }))
+            }
+        case .downloading(let version, _):
+            rows.append(PanelRow(id: "update", title: TU.format(.stateDownloading, version, updateState.percent ?? 0), symbol: "arrow.down.circle", kind: .info("")))
+        case .available(let version):
+            rows.append(PanelRow(id: "update", title: T.format(.updateTo, version), detail: canReplaceItself ? TU.text(.stateAvailableDetail) : T.text(.updateNotWritable),
+                                  symbol: "arrow.down.circle.fill", kind: .action(destructive: false) { [weak self] in self?.installUpdate() }))
+        default:
+            break
+        }
+        if let update = readyUpdate?.release ?? availableUpdate {
+            rows.append(PanelRow(id: "whatsNew", title: T.text(.whatsNew), detail: update.page.absoluteString.replacingOccurrences(of: "https://", with: ""), symbol: "sparkles", kind: .action(destructive: false) {
+                NSWorkspace.shared.open(update.page)
+            }))
+        }
+        rows.append(PanelRow(id: "checkForUpdates", title: T.text(.checkForUpdatesNow), detail: TU.checkLine(updateState),
+                              symbol: "arrow.triangle.2.circlepath", kind: .action(destructive: false) { [weak self] in self?.checkForUpdatesNow() }))
+        return rows
     }
 
     // MARK: Panel input

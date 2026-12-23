@@ -148,23 +148,21 @@ final class LauncherHealthTests: XCTestCase {
         XCTAssertGreaterThan(written.components(separatedBy: "\n").count, 3, "with the stack")
     }
 
-    func testTheIssueIsFilledInWithoutAnythingPersonalAndStaysShort() throws {
+    func testTheReportIsFilledInWithoutAnythingPersonal() throws {
         let problem = LauncherProblem(kind: .hang, at: Date(timeIntervalSince1970: 1_790_000_000), version: "0.2.26", platform: "macOS", stalledMs: 12_400, recovered: true,
                                       error: "Uncaught exception NSRangeException in /Users/ada/Games/x", lines: (0..<400).map { "20:00:\($0) Home · ada's Mac · \(String(repeating: "x", count: 40))" })
         let system = SystemInfo(model: "Mac15,7", chip: "Apple M3 Pro", memoryGB: 18, macOS: "15.6 (24G84)", displayHz: 120)
-        let draft = IssueDraft.launcherProblem(problem, system: system, privacy: ReportPrivacy(home: "/Users/ada", names: ["ada", "ada's Mac"]))
+        let draft = LauncherProblemReport(problem, system: system, privacy: ReportPrivacy(home: "/Users/ada", names: ["ada", "ada's Mac"]))
         XCTAssertEqual(draft.title, "Launcher stopped responding (12s)")
         XCTAssertTrue(draft.fields[0].value.hasPrefix("The interface did not answer for 12 s from 2026-09-21 14:13:20 UTC, then recovered by itself."), draft.fields[0].value)
-        XCTAssertTrue(draft.url.absoluteString.hasPrefix("https://github.com/\(IssueDraft.launcherRepository)/issues/new?template=launcher_crash.yml"))
-        XCTAssertLessThanOrEqual(draft.url.absoluteString.count, IssueDraft.maximumLength)
-        XCTAssertFalse(draft.url.absoluteString.contains("ada"), "nothing of the user in the link")
+        XCTAssertFalse(draft.text.contains("ada"), "nothing of the user in the report")
         let fields = Dictionary(uniqueKeysWithValues: draft.fields.map { ($0.id, $0.value) })
         XCTAssertTrue(fields["system"]?.contains("Apple M3 Pro") == true)
         XCTAssertEqual(fields["versions"], "Launcher 0.2.26 (macOS)")
-        XCTAssertTrue(fields["log"]?.hasSuffix("x") == true, "the newest lines kept")
+        XCTAssertEqual(fields["log"]?.split(separator: "\n").count, 400, "every line kept")
         XCTAssertTrue(fields["error"]?.contains("NSRangeException") == true)
         XCTAssertEqual(fields["thread"], "Not sampled.", "a stall from before the watchdog sampled")
-        let crash = IssueDraft.launcherProblem(LauncherProblem(kind: .crash, at: Date(), version: "0.2.26", platform: "macOS"), system: system, privacy: ReportPrivacy(home: "/Users/ada"))
+        let crash = LauncherProblemReport(LauncherProblem(kind: .crash, at: Date(), version: "0.2.26", platform: "macOS"), system: system, privacy: ReportPrivacy(home: "/Users/ada"))
         XCTAssertEqual(crash.title, "Launcher crash")
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: crash.fields.map { ($0.id, $0.value) })["error"], "None caught.")
         XCTAssertFalse(crash.fields.contains { $0.id == "thread" }, "a crash has no freeze to sample")
@@ -176,7 +174,7 @@ final class LauncherHealthTests: XCTestCase {
                       "0  libsystem_kernel.dylib +0x1234  mach_msg2_trap + 8", "1  AnyPS5 +0x5678  AppModel.select(_:) + 40 in /Users/ada/x"]
         let never = LauncherProblem(kind: .hang, at: Date(timeIntervalSince1970: 1_790_000_000), version: "0.2.41", platform: "macOS", stalledMs: 20_300,
                                     thread: thread)
-        let draft = IssueDraft.launcherProblem(never, system: system, privacy: ReportPrivacy(home: "/Users/ada", names: ["ada"]))
+        let draft = LauncherProblemReport(never, system: system, privacy: ReportPrivacy(home: "/Users/ada", names: ["ada"]))
         XCTAssertEqual(draft.title, "Launcher stopped responding (20s+, never recovered)")
         let fields = Dictionary(uniqueKeysWithValues: draft.fields.map { ($0.id, $0.value) })
         XCTAssertTrue(fields["what"]?.hasPrefix("The interface stopped answering at 2026-09-21 14:13:20 UTC and had not recovered 20 s later, "
@@ -288,7 +286,7 @@ final class LauncherHealthTests: XCTestCase {
         try launcherIPS(pid: 4242).write(to: reports.appendingPathComponent("Retired/AnyPS5-2026-11-09-094130.ips"), atomically: true, encoding: .utf8)
         let crash = try XCTUnwrap(look(4242), "moved aside to Retired, still found")
         XCTAssertTrue(crash.hasPrefix("macOS crash report ("), crash)
-        XCTAssertTrue(crash.components(separatedBy: "\n")[0].hasSuffix("/Retired/AnyPS5-2026-11-09-094130.ips, attach it to the issue):"), crash)
+        XCTAssertTrue(crash.components(separatedBy: "\n")[0].hasSuffix("/Retired/AnyPS5-2026-11-09-094130.ips):"), crash)
         XCTAssertTrue(crash.contains("Exception: EXC_BREAKPOINT (SIGTRAP), codes 0x0000000000000001, 0x00000001a2b3c4d5"), crash)
         XCTAssertTrue(crash.contains("Termination: SIGNAL 5 Trace/BPT trap: 5 by exc handler"), crash)
         XCTAssertTrue(crash.contains("libswiftCore.dylib: Fatal error: Index out of range"), crash)
@@ -336,15 +334,17 @@ final class LauncherHealthTests: XCTestCase {
         XCTAssertTrue(LauncherHealth.needsMacOSReport(problem))
     }
 
-    func testTheIssueTemplateHasEveryFieldTheLinkFills() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let file = root.appendingPathComponent(".github/ISSUE_TEMPLATE/launcher_crash.yml")
-        guard FileManager.default.fileExists(atPath: file.path) else {
-            throw XCTSkip("no .github/ISSUE_TEMPLATE/launcher_crash.yml: run this in AnyPS5-ARM's tools/macos/launcher")
-        }
-        let template = try String(contentsOf: file, encoding: .utf8)
-        let draft = IssueDraft.launcherProblem(LauncherProblem(kind: .crash, at: Date(), version: "1", platform: "macOS"), system: .current(displayHz: nil), privacy: .current())
-        for field in draft.fields { XCTAssertTrue(template.contains("id: \(field.id)\n"), "launcher_crash.yml has no field \(field.id)") }
+    func testTheReportIsWrittenAsAFileThatHoldsEverything() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("reports-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let problem = LauncherProblem(kind: .crash, at: Date(timeIntervalSince1970: 1_790_000_000), version: "1", platform: "macOS",
+                                      error: String(repeating: "e", count: 9_000) + " the end", lines: ["first line", "last line"])
+        let report = LauncherProblemReport(problem, system: .current(displayHz: nil), privacy: .current())
+        let file = try report.write(in: folder)
+        XCTAssertEqual(file.lastPathComponent, "AnyPS5-launcher-2026-09-21-141320.txt")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertEqual(text, report.text)
+        for part in ["Launcher crash", "e the end", "first line\nlast line"] { XCTAssertTrue(text.contains(part), part) }
+        for field in report.fields { XCTAssertTrue(text.contains(field.label + "\n" + field.value), field.id) }
     }
 }

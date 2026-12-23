@@ -1404,6 +1404,7 @@ public:
             result.source += Parameters();
             result.source += ")\n{\n    aps5_vertex_out aps5_out = {};\n";
             if (!writesPointSize) result.source += "#if APS5_MSL_POINTS\n    aps5_out.point_size = 1.0f;\n#endif\n";
+            if (writesPointSize && inputInfo.vertex->pointList) result.source += "    aps5_out.point_size = " + FloatConstant(InitialPointSize()) + ";\n";
         } else if (pixelStage) {
             result.source += PixelInterface();
             if (inputInfo.pixel->psEarlyZ && !inputInfo.pixel->QuadMasked()) result.source += "[[early_fragment_tests]] ";
@@ -6402,6 +6403,14 @@ static inline float aps5_quantize(float texel, uint4 words) {
 
     static std::string FloatConstant(float value) {
         return "as_type<float>(" + Hex(std::bit_cast<std::uint32_t>(value)) + ")";
+    }
+
+    float InitialPointSize() const {
+        const auto& vertex = *inputInfo.vertex;
+        const bool fromVertex = (vertex.paClVsOutCntl & (1u << 16u)) != 0u;
+        if (!fromVertex && !(vertex.pointSize > 0.0f)) throw std::runtime_error("MSL emitter: a point list without a vertex point size needs a positive PA_SU_POINT_SIZE");
+        if (fromVertex && !(vertex.pointSizeMax > 0.0f)) throw std::runtime_error("MSL emitter: a vertex point size needs a positive PA_SU_POINT_MINMAX maximum");
+        return fromVertex ? std::clamp(vertex.pointSize, std::max(vertex.pointSizeMin, std::numeric_limits<float>::min()), vertex.pointSizeMax) : vertex.pointSize;
     }
 
     void PositionExport(const std::string& name, const std::string& data, const ExportInfo& exp) {

@@ -24,6 +24,7 @@
 #include <atomic>
 #include <bit>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -7134,11 +7135,24 @@ std::string MslSpecializationDefine(std::uint32_t id, std::uint32_t value) {
     return "#define " + Spec(id) + " " + Hex(value) + "\n";
 }
 
+static std::set<std::uint32_t> NamedSpecs(std::string_view source) {
+    constexpr std::string_view prefix = "APS5_SPEC_";
+    std::set<std::uint32_t> ids;
+    for (auto at = source.find(prefix); at != std::string_view::npos; at = source.find(prefix, at)) {
+        at += prefix.size();
+        std::uint32_t id = 0;
+        const auto parsed = std::from_chars(source.data() + at, source.data() + source.size(), id);
+        if (parsed.ec == std::errc{}) ids.insert(id);
+    }
+    return ids;
+}
+
 std::vector<std::uint32_t> SpecializeMslModule(std::span<const std::uint32_t> words, std::span<const PipelineSpecializationConstant> constants) {
     auto program = UnpackMslModuleWords(words);
+    const auto used = NamedSpecs(program.source);
     std::string defines;
     for (const auto& constant : constants) {
-        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id)) continue;
+        if (PipelineSpecialization::IsDispatchSupplied(constant.id) || PipelineSpecialization::IsAtomicLockTable(constant.id) || !used.contains(constant.id)) continue;
         defines += MslSpecializationDefine(constant.id, constant.value);
     }
     program.source.insert(0, defines);

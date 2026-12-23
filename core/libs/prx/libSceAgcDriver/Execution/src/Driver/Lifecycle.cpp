@@ -19,6 +19,10 @@
 #include "ShaderDiskCache.hpp"
 #include "prx/libc/include/GuestArena.hpp"
 #include "prx/libc/include/GuestWriteWatch.hpp"
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -33,10 +37,6 @@
 #include <thread>
 #include <pthread.h>
 #include <sys/mman.h>
-#ifdef __APPLE__
-#include <mach/mach.h>
-#include <mach/mach_vm.h>
-#endif
 #ifdef __APPLE__
 #include "prx/libSceAgcDriver/Execution/include/Driver/DriverMemory.hpp"
 #endif
@@ -83,37 +83,16 @@ constexpr std::uint64_t FsTableDword3 = 0x5204u;
 
 std::atomic<bool> driverMemoryMapped{false};
 
-#ifdef __APPLE__
-bool SystemReservesDriverMemory() {
-    mach_vm_address_t start = DriverMemoryAddress;
-    mach_vm_size_t size = 0;
-    natural_t depth = 64;
-    vm_region_submap_info_data_64_t info{};
-    mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
-    if (mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info), &count) != KERN_SUCCESS) return false;
-    return start <= DriverMemoryAddress && DriverMemoryAddress + DriverMemoryBytes <= start + size && info.protection == VM_PROT_NONE && info.max_protection == VM_PROT_NONE;
-}
-#endif
-
 void MapDriverMemory() {
     void* mapped;
 #if defined(__APPLE__)
-    // macOS has no MAP_FIXED_NOREPLACE; a plain address hint does not replace another mapping. If the
-    // block cannot be placed at its address, FS table calls stay unlinked instead of failing the driver.
-    mapped = mmap(reinterpret_cast<void*>(DriverMemoryAddress), DriverMemoryBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mapped != MAP_FAILED && reinterpret_cast<std::uint64_t>(mapped) != DriverMemoryAddress && SystemReservesDriverMemory()) {
-        munmap(mapped, DriverMemoryBytes);
-        mapped = MAP_FAILED;
-        if (mach_vm_deallocate(mach_task_self(), DriverMemoryAddress, DriverMemoryBytes) == KERN_SUCCESS) {
-            mapped = mmap(reinterpret_cast<void*>(DriverMemoryAddress), DriverMemoryBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        }
-    }
-    if (mapped == MAP_FAILED || reinterpret_cast<std::uint64_t>(mapped) != DriverMemoryAddress) {
-        const int error = mapped == MAP_FAILED ? errno : 0;
-        if (mapped != MAP_FAILED) munmap(mapped, DriverMemoryBytes);
-        std::fprintf(stderr, "[gpu] the AGC FS table at 0x%llx cannot be mapped (mmap errno %d); FS table calls stay unlinked\n", static_cast<unsigned long long>(DriverMemoryAddress), error);
+    mach_vm_address_t address = DriverMemoryAddress;
+    const kern_return_t allocated = mach_vm_allocate(mach_task_self(), &address, DriverMemoryBytes, VM_FLAGS_FIXED);
+    if (allocated != KERN_SUCCESS) {
+        std::fprintf(stderr, "[gpu] the AGC FS table at 0x%llx cannot be mapped (mach_vm_allocate %d); FS table calls stay unlinked\n", static_cast<unsigned long long>(DriverMemoryAddress), allocated);
         return;
     }
+    mapped = reinterpret_cast<void*>(address);
 #else
     mapped = mmap(reinterpret_cast<void*>(DriverMemoryAddress), DriverMemoryBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (mapped == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "map the AGC driver memory");
@@ -572,6 +551,16 @@ std::unique_lock<std::mutex> HoldAsyncLog() {
 }
 
 }
+
+#ifdef __APPLE__
+namespace AgcDriver::DriverDetail {
+
+bool DriverMemoryMapped() {
+    return driverMemoryMapped.load(std::memory_order_acquire);
+}
+
+}
+#endif
 
 extern "C" void* AgcDriverStaticTable_nid_postfix() {
     static_cast<void>(AgcDriver::DriverDetail::Driver::Get());

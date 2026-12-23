@@ -120,6 +120,25 @@ final class EngineToolkitTests: XCTestCase {
         XCTAssertEqual(Toolkit(root: folder).version, "local-" + expected)
     }
 
+    func testTheFingerprintCoversTheTranslatorTheTablesAndTheScripts() throws {
+        let folder = try FakeToolkit.make(in: scratch, version: nil)
+        let old = Toolkit(root: folder).version
+        let names = ["translator/aps5-translator", "translator/libaps5-translator-runtime.a", "translator/lib/libzstd.1.dylib", "host_abi.c",
+                     "scripts/package_native_title.py", "scripts/macos/game_patches.py", "scripts/translator/link_native.py"]
+        for name in names {
+            let file = folder.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: file)
+        }
+        var versions: Set<String> = [old, Toolkit(root: folder).version]
+        XCTAssertEqual(versions.count, 2)
+        for name in names {
+            try Data((name + " changed").utf8).write(to: folder.appendingPathComponent(name))
+            versions.insert(Toolkit(root: folder).version)
+        }
+        XCTAssertEqual(versions.count, 2 + names.count)
+    }
+
     func testTheShortVersionKeepsTheReleaseAndAPieceOfTheFingerprint() {
         XCTAssertEqual(Toolkit.shortVersion("0.2.15-arm-f5a134ca6b11"), "0.2.15-arm · f5a134")
         // Between releases, git describe's commits since the tag stay, its hash goes.

@@ -27,24 +27,11 @@
 #include <cstdlib>
 #include <system_error>
 #include <pthread.h>
-#ifdef __APPLE__
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <string_view>
 #include <sys/ucontext.h>
-#else
-#include <ucontext.h>
-#endif
 #include <unistd.h>
-#ifdef __linux__
-#include <string_view>
-#include <dlfcn.h>
-#include <link.h>
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 35))
-#define LIBKERNEL_EXCEPTION_FIND_OBJECT 1
-#endif
-#endif
-
 
 namespace {
 
@@ -194,7 +181,6 @@ void CallHandler(GuestExceptionHandler handler, int signum, GuestUcontext& ucont
 constexpr int HostSignal = SIGUSR1;
 constexpr std::size_t FxsaveRegisterBytes = 416;
 
-#if defined(__APPLE__) && defined(__aarch64__)
 void FromHost(const mcontext_t&, GuestMcontext&) { NotImplemented_nid_no_patch("the guest's register context of an exception on arm64"); }
 
 void ToHost(const GuestMcontext&, mcontext_t&) { NotImplemented_nid_no_patch("the guest's register context of an exception on arm64"); }
@@ -226,116 +212,6 @@ const InterruptRuntime& Runtime() {
     };
     return runtime;
 }
-#elif defined(__APPLE__)
-// macOS's mcontext_t points at the thread state; __fs starts with two reserved words and then
-// holds the FXSAVE image from __fpu_fcw on.
-using HostFloatState = decltype(std::declval<mcontext_t>()->__fs);
-
-constexpr std::size_t FxsaveImageOffset = offsetof(HostFloatState, __fpu_fcw);
-static_assert(offsetof(HostFloatState, __fpu_mxcsr) - FxsaveImageOffset == 24 && offsetof(HostFloatState, __fpu_xmm0) - FxsaveImageOffset == 160
-    && offsetof(HostFloatState, __fpu_xmm15) + 16 - FxsaveImageOffset == FxsaveRegisterBytes, "the Darwin float state is not an FXSAVE image");
-constexpr std::size_t FxsaveImageBytes = 512;
-
-void FromHost(const mcontext_t& host, GuestMcontext& m) {
-    const auto& g = host->__ss;
-    m.rdi = g.__rdi;
-    m.rsi = g.__rsi;
-    m.rdx = g.__rdx;
-    m.rcx = g.__rcx;
-    m.r8 = g.__r8;
-    m.r9 = g.__r9;
-    m.rax = g.__rax;
-    m.rbx = g.__rbx;
-    m.rbp = g.__rbp;
-    m.r10 = g.__r10;
-    m.r11 = g.__r11;
-    m.r12 = g.__r12;
-    m.r13 = g.__r13;
-    m.r14 = g.__r14;
-    m.r15 = g.__r15;
-    m.rip = g.__rip;
-    m.rsp = g.__rsp;
-    m.rflags = g.__rflags;
-    m.cs = g.__cs & 0xffffu;
-    m.ss = 0;
-    m.len = sizeof(GuestMcontext);
-    static_assert(FxsaveImageBytes <= sizeof(m.fpstate));
-    std::memcpy(m.fpstate, reinterpret_cast<const unsigned char*>(&host->__fs) + FxsaveImageOffset, FxsaveImageBytes);
-}
-
-void ToHost(const GuestMcontext& m, mcontext_t& host) {
-    auto& g = host->__ss;
-    g.__rdi = m.rdi;
-    g.__rsi = m.rsi;
-    g.__rdx = m.rdx;
-    g.__rcx = m.rcx;
-    g.__r8 = m.r8;
-    g.__r9 = m.r9;
-    g.__rax = m.rax;
-    g.__rbx = m.rbx;
-    g.__rbp = m.rbp;
-    g.__r10 = m.r10;
-    g.__r11 = m.r11;
-    g.__r12 = m.r12;
-    g.__r13 = m.r13;
-    g.__r14 = m.r14;
-    g.__r15 = m.r15;
-    g.__rip = m.rip;
-    g.__rsp = m.rsp;
-    g.__rflags = m.rflags;
-    std::memcpy(reinterpret_cast<unsigned char*>(&host->__fs) + FxsaveImageOffset, m.fpstate, FxsaveRegisterBytes);
-}
-#else
-void FromHost(const mcontext_t& host, GuestMcontext& m) {
-    const auto* g = host.gregs;
-    m.rdi = g[REG_RDI];
-    m.rsi = g[REG_RSI];
-    m.rdx = g[REG_RDX];
-    m.rcx = g[REG_RCX];
-    m.r8 = g[REG_R8];
-    m.r9 = g[REG_R9];
-    m.rax = g[REG_RAX];
-    m.rbx = g[REG_RBX];
-    m.rbp = g[REG_RBP];
-    m.r10 = g[REG_R10];
-    m.r11 = g[REG_R11];
-    m.r12 = g[REG_R12];
-    m.r13 = g[REG_R13];
-    m.r14 = g[REG_R14];
-    m.r15 = g[REG_R15];
-    m.rip = g[REG_RIP];
-    m.rsp = g[REG_RSP];
-    m.rflags = g[REG_EFL];
-    m.cs = static_cast<std::uint64_t>(g[REG_CSGSFS]) & 0xffffu;
-    m.ss = static_cast<std::uint64_t>(g[REG_CSGSFS]) >> 48;
-    m.len = sizeof(GuestMcontext);
-    static_assert(sizeof(*host.fpregs) <= sizeof(m.fpstate) && FxsaveRegisterBytes <= sizeof(*host.fpregs));
-    if (host.fpregs != nullptr) std::memcpy(m.fpstate, host.fpregs, sizeof(*host.fpregs));
-}
-
-void ToHost(const GuestMcontext& m, mcontext_t& host) {
-    auto* g = host.gregs;
-    g[REG_RDI] = static_cast<greg_t>(m.rdi);
-    g[REG_RSI] = static_cast<greg_t>(m.rsi);
-    g[REG_RDX] = static_cast<greg_t>(m.rdx);
-    g[REG_RCX] = static_cast<greg_t>(m.rcx);
-    g[REG_R8] = static_cast<greg_t>(m.r8);
-    g[REG_R9] = static_cast<greg_t>(m.r9);
-    g[REG_RAX] = static_cast<greg_t>(m.rax);
-    g[REG_RBX] = static_cast<greg_t>(m.rbx);
-    g[REG_RBP] = static_cast<greg_t>(m.rbp);
-    g[REG_R10] = static_cast<greg_t>(m.r10);
-    g[REG_R11] = static_cast<greg_t>(m.r11);
-    g[REG_R12] = static_cast<greg_t>(m.r12);
-    g[REG_R13] = static_cast<greg_t>(m.r13);
-    g[REG_R14] = static_cast<greg_t>(m.r14);
-    g[REG_R15] = static_cast<greg_t>(m.r15);
-    g[REG_RIP] = static_cast<greg_t>(m.rip);
-    g[REG_RSP] = static_cast<greg_t>(m.rsp);
-    g[REG_EFL] = static_cast<greg_t>(m.rflags);
-    if (host.fpregs != nullptr) std::memcpy(host.fpregs, m.fpstate, FxsaveRegisterBytes);
-}
-#endif
 
 GuestExceptionHandler RaisedHandler() {
     const auto handler = Handler(RaisedSignal);
@@ -348,7 +224,6 @@ GuestExceptionHandler RaisedHandler() {
     return handler;
 }
 
-#if defined(__APPLE__) && defined(__aarch64__)
 void DeliverToGuest(GuestContext* guest) {
     sigset_t raised;
     sigset_t previous;
@@ -377,90 +252,8 @@ void Deliver(int signum, siginfo_t*, void* context) {
     if (Runtime().interrupt == nullptr) NotImplemented_nid_no_patch("the guest's register context of an exception on arm64");
     Runtime().interrupt(context, DeliverToGuest);
 }
-#else
-void Deliver(int signum, siginfo_t*, void* context) {
-    if (TimedWait::DeferDelivery(signum)) return;
-    const auto handler = RaisedHandler();
-    auto& host = static_cast<ucontext_t*>(context)->uc_mcontext;
-    GuestUcontext ucontext{};
-    FromHost(host, ucontext.mcontext);
-    CallHandler(handler, RaisedSignal, ucontext);
-    ToHost(ucontext.mcontext, host);
-}
-#endif
 
-#if defined(__linux__) || defined(__APPLE__)
 constexpr std::array<int, 4> FaultSignals{SIGSEGV, SIGBUS, SIGILL, SIGFPE};
-#ifdef __linux__
-constexpr greg_t VectorDivide = 0;
-constexpr greg_t VectorInvalidOpcode = 6;
-constexpr greg_t VectorSegmentNotPresent = 11;
-constexpr greg_t VectorStack = 12;
-constexpr greg_t VectorProtection = 13;
-constexpr greg_t VectorPage = 14;
-constexpr greg_t VectorFloatingPoint = 16;
-constexpr greg_t VectorAlignment = 17;
-constexpr greg_t VectorSimd = 19;
-constexpr std::string_view GuestModuleSuffix = ".guest.prx";
-
-std::array<struct sigaction, FaultSignals.size()> previousFaultActions{};
-
-bool Classify(int hostSignal, const mcontext_t& host, Fault& fault) {
-    const auto* g = host.gregs;
-    const auto error = static_cast<std::uint64_t>(g[REG_ERR]);
-    switch (g[REG_TRAPNO]) {
-    case VectorDivide:
-        fault = {SignalFloatingPoint, {TrapDivide, 0, 0}};
-        return hostSignal == SIGFPE;
-    case VectorInvalidOpcode:
-        fault = {SignalIllegal, {TrapPrivilegedInstruction, 0, 0}};
-        return hostSignal == SIGILL;
-    case VectorSegmentNotPresent:
-        fault = {SignalBus, {TrapSegmentNotPresent, 0, error}};
-        return true;
-    case VectorStack:
-        fault = {SignalBus, {TrapStack, 0, error}};
-        return true;
-    case VectorProtection:
-        fault = {SignalBus, {TrapProtection, 0, error}};
-        return true;
-    case VectorPage:
-        fault = {hostSignal == SIGBUS ? SignalBus : SignalSegmentation, {TrapPage, static_cast<std::uint64_t>(g[REG_CR2]), error}};
-        return hostSignal == SIGSEGV || hostSignal == SIGBUS;
-    case VectorFloatingPoint:
-        fault = {SignalFloatingPoint, {TrapArithmetic, 0, 0}};
-        return hostSignal == SIGFPE;
-    case VectorAlignment:
-        fault = {SignalBus, {TrapAlignment, 0, error}};
-        return true;
-    case VectorSimd:
-        fault = {SignalFloatingPoint, {TrapSimd, 0, 0}};
-        return hostSignal == SIGFPE;
-    default:
-        return false;
-    }
-}
-
-bool GuestCode(std::uintptr_t rip) {
-    if (GuestArena::GuestArenaContains_nid_postfix(reinterpret_cast<const void*>(rip), 1)) return true;
-#ifdef LIBKERNEL_EXCEPTION_FIND_OBJECT
-    dl_find_object object{};
-    if (_dl_find_object(reinterpret_cast<void*>(rip), &object) != 0) return false;
-    const link_map* native = object.dlfo_link_map;
-#else
-    Dl_info symbol{};
-    link_map* native = nullptr;
-    if (!dladdr1(reinterpret_cast<const void*>(rip), &symbol, reinterpret_cast<void**>(&native), RTLD_DL_LINKMAP)) return false;
-#endif
-    if (!native) return false;
-    const std::string_view name = native->l_name ? native->l_name : "";
-    return name.empty() || name.ends_with(GuestModuleSuffix);
-}
-
-std::uintptr_t HostRip(const mcontext_t& host) {
-    return static_cast<std::uintptr_t>(host.gregs[REG_RIP]);
-}
-#else
 // macOS reports the x86 vector, error code and fault address in the exception state, also under
 // Rosetta, which leaves out the present bit of the page-fault error code and reports a load from a
 // non-canonical address as a page fault at it, where x86 raises a general protection fault.
@@ -483,7 +276,6 @@ bool Canonical(std::uint64_t address) {
     return high == 0 || high == 0x1ffff;
 }
 
-#if defined(__aarch64__)
 bool Classify(int hostSignal, const siginfo_t& info, const mcontext_t& host, Fault& fault) {
     const auto& state = host->__es;
     const auto syndrome = static_cast<std::uint64_t>(state.__esr);
@@ -513,52 +305,6 @@ bool Classify(int hostSignal, const siginfo_t& info, const mcontext_t& host, Fau
     if (hostSignal == SIGFPE) NotImplemented_nid_no_patch("the kind of an arithmetic fault in translated guest code on arm64");
     return false;
 }
-#else
-bool Classify(int hostSignal, const siginfo_t& info, const mcontext_t& host, Fault& fault) {
-    const auto& state = host->__es;
-    const std::uint64_t error = state.__err;
-    switch (state.__trapno) {
-    case VectorDivide:
-        fault = {SignalFloatingPoint, {TrapDivide, 0, 0}};
-        return hostSignal == SIGFPE;
-    case VectorInvalidOpcode:
-        fault = {SignalIllegal, {TrapPrivilegedInstruction, 0, 0}};
-        return hostSignal == SIGILL;
-    case VectorSegmentNotPresent:
-        fault = {SignalBus, {TrapSegmentNotPresent, 0, error}};
-        return true;
-    case VectorStack:
-        fault = {SignalBus, {TrapStack, 0, error}};
-        return true;
-    case VectorProtection:
-        fault = {SignalBus, {TrapProtection, 0, error}};
-        return true;
-    case VectorPage: {
-        if (hostSignal != SIGSEGV && hostSignal != SIGBUS) return false;
-        if (!Canonical(state.__faultvaddr)) {
-            fault = {SignalBus, {TrapProtection, 0, 0}};
-            return true;
-        }
-        // macOS raises SIGBUS, or SIGSEGV with SEGV_ACCERR, for a mapped page whose protection refused
-        // the access: FreeBSD's SIGSEGV with the present bit.
-        const bool present = hostSignal == SIGBUS || info.si_code == SEGV_ACCERR;
-        fault = {SignalSegmentation, {TrapPage, state.__faultvaddr, error | PageUser | (present ? PageProtection : 0)}};
-        return true;
-    }
-    case VectorFloatingPoint:
-        fault = {SignalFloatingPoint, {TrapArithmetic, 0, 0}};
-        return hostSignal == SIGFPE;
-    case VectorAlignment:
-        fault = {SignalBus, {TrapAlignment, 0, error}};
-        return true;
-    case VectorSimd:
-        fault = {SignalFloatingPoint, {TrapSimd, 0, 0}};
-        return hostSignal == SIGFPE;
-    default:
-        return false;
-    }
-}
-#endif
 
 bool GuestCode(std::uintptr_t rip) {
     if (GuestArena::GuestArenaContains_nid_postfix(reinterpret_cast<const void*>(rip), 1)) return true;
@@ -570,13 +316,8 @@ bool GuestCode(std::uintptr_t rip) {
 }
 
 std::uintptr_t HostRip(const mcontext_t& host) {
-#if defined(__aarch64__)
     return static_cast<std::uintptr_t>(__darwin_arm_thread_state64_get_pc(host->__ss));
-#else
-    return static_cast<std::uintptr_t>(host->__ss.__rip);
-#endif
 }
-#endif
 
 void ChainFault(int hostSignal, siginfo_t* info, void* context) {
     for (std::size_t i = 0; i < FaultSignals.size(); ++i) {
@@ -599,10 +340,7 @@ void ChainFault(int hostSignal, siginfo_t* info, void* context) {
 void DeliverFault(int hostSignal, siginfo_t* info, void* context) {
     auto& host = static_cast<ucontext_t*>(context)->uc_mcontext;
     Fault fault{};
-#if defined(__APPLE__) && defined(__aarch64__)
     if (Runtime().claimFault != nullptr && Runtime().claimFault(hostSignal, context)) return;
-#endif
-#ifdef __APPLE__
     const bool deliverable = info->si_code > 0 && Classify(hostSignal, *info, host, fault);
     const auto handler = deliverable ? Handler(fault.signum) : nullptr;
     const bool siginfo = deliverable && handler == nullptr && SiginfoFault(fault);
@@ -610,12 +348,6 @@ void DeliverFault(int hostSignal, siginfo_t* info, void* context) {
     // guest siginfo handler. Without either the fault goes to it below, as the handler installed before
     // this one.
     if ((handler != nullptr || siginfo) && (hostSignal == SIGSEGV || hostSignal == SIGBUS) && GuestWriteWatch::GuestWriteWatchClaimFault_nid_postfix(info, context)) return;
-#else
-    const bool deliverable = info->si_code > 0 && Classify(hostSignal, host, fault);
-    if (deliverable && fault.trap.number == TrapPage && GuestWriteWatch::GuestWriteWatchHandleFault_nid_postfix(fault.trap.address)) return;
-    const auto handler = deliverable ? Handler(fault.signum) : nullptr;
-    const bool siginfo = deliverable && handler == nullptr && SiginfoFault(fault);
-#endif
     if ((handler == nullptr && !siginfo) || !GuestCode(HostRip(host))) {
         ChainFault(hostSignal, info, context);
         return;
@@ -637,15 +369,11 @@ struct sigaction FaultAction() {
 
 void InstallFaultDelivery() {
     static const bool installed = [] {
-#ifdef __APPLE__
         mainImage = _dyld_get_image_header(0);
-#if defined(__aarch64__)
         Runtime();
-#endif
         // The write watch installs its handler when it is first used; started first, it stays behind
         // this one, which offers it SIGSEGV and SIGBUS before a guest handler.
         GuestWriteWatch::GuestWriteWatchAvailable_nid_postfix();
-#endif
         const auto action = FaultAction();
         for (std::size_t i = 0; i < FaultSignals.size(); ++i)
             if (sigaction(FaultSignals[i], &action, &previousFaultActions[i]) != 0)
@@ -668,13 +396,10 @@ void RebindFaultDelivery(int hostSignal, void (*superseded)(int)) {
     if (sigaction(hostSignal, &action, nullptr) != 0)
         throw std::system_error(errno, std::generic_category(), "sigaction: cannot install the host fault handler");
 }
-#endif
 
 void InstallDelivery() {
     static const bool installed = [] {
-#if defined(__APPLE__) && defined(__aarch64__)
         Runtime();
-#endif
         struct sigaction action{};
         action.sa_sigaction = Deliver;
         action.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -722,17 +447,9 @@ bool RaiseOn(Pthread thread) {
 
 }
 
-
 void InstallSiginfoFaultDelivery(int guest, void (*dispatcher)(int)) {
-#if defined(__linux__)
-    InstallFaultDelivery();
-#endif
-#ifdef __linux__
-    if (guest == SignalFloatingPoint) RebindFaultDelivery(SIGFPE, dispatcher);
-#else
     static_cast<void>(guest);
     static_cast<void>(dispatcher);
-#endif
 }
 
 extern "C" {
@@ -741,9 +458,7 @@ int APS5_VABI sceKernelInstallExceptionHandler(int signum, void* handler) {
  if (!Allowed(signum) || handler == nullptr) return SCE_KERNEL_ERROR_EINVAL;
  void* expected = nullptr;
  if (!handlers[signum].compare_exchange_strong(expected, handler, std::memory_order_acq_rel)) return SCE_KERNEL_ERROR_EAGAIN;
-#if defined(__linux__) || defined(__APPLE__)
  if (FaultSignal(signum)) InstallFaultDelivery();
-#endif
  return 0;
 }
 
@@ -752,7 +467,6 @@ int APS5_VABI sceKernelRemoveExceptionHandler(int signum) {
  handlers[signum].store(nullptr, std::memory_order_release);
  return 0;
 }
-
 
 int APS5_VABI sceKernelRaiseException(Pthread thread, int signum) {
  if (signum != RaisedSignal) return SCE_KERNEL_ERROR_EINVAL;

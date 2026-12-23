@@ -6,39 +6,19 @@
 #include "prx/libc/src/specifics/x86_64/RegisterContext.cpp"
 #include <cstdio>
 
-#if defined(__APPLE__) && defined(__aarch64__)
 extern "C" bool LibcRaiseToHostHandler(void* exception);
 #define LIBC_UNWIND_CAPTURE_CALLER(context) LibcCaptureGuestCaller((context).registers)
-#else
-#define LIBC_UNWIND_CAPTURE_CALLER(context) (LibcCaptureRegisters((context).registers), LibcUnwind::Step(context))
-#endif
 
-#if defined(__linux__)
-#include <dlfcn.h>
-#endif
-#if defined(__linux__) && defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 35))
-#define LIBC_UNWIND_FIND_OBJECT 1
-#include <dlfcn.h>
-#include <map>
-#include <mutex>
-#include <tuple>
-#include <utility>
-#endif
-#ifdef __APPLE__
 #include <cstring>
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
-#endif
-
-#if defined(__linux__) || defined(__APPLE__)
 
 extern "C" _Unwind_Reason_Code __gxx_personality_v0(int, _Unwind_Action, std::uint64_t, _Unwind_Exception*, _Unwind_Context*);
 extern "C" _Unwind_Reason_Code __gcc_personality_v0(int, _Unwind_Action, std::uint64_t, _Unwind_Exception*, _Unwind_Context*);
 
 namespace LibcUnwind {
 
-#ifdef __APPLE__
 Word ResolveStub(Word personality) {
     if (!personality) return 0;
     Dl_info image {};
@@ -52,14 +32,12 @@ Word ResolveStub(Word personality) {
     std::memcpy(&target, reinterpret_cast<const void*>(slot), sizeof(target));
     return target ? target : personality;
 }
-#endif
 
 _Unwind_Reason_Code CallPersonality(Word personality, _Unwind_Action actions, _Unwind_Exception* exception, _Unwind_Context* context) {
     if (personality == reinterpret_cast<Word>(__gxx_personality_v0_nid_postfix) || personality == reinterpret_cast<Word>(__gxx_personality_v0))
         return __gxx_personality_v0_nid_postfix(1, actions, exception->exception_class, exception, context);
     if (personality == reinterpret_cast<Word>(__gcc_personality_v0_nid_postfix) || personality == reinterpret_cast<Word>(__gcc_personality_v0))
         return __gcc_personality_v0_nid_postfix(1, actions, exception->exception_class, exception, context);
-#ifdef __APPLE__
     {
         Dl_info mapped {};
         if (!dladdr(reinterpret_cast<void*>(personality), &mapped) || mapped.dli_fbase == nullptr)
@@ -80,10 +58,8 @@ _Unwind_Reason_Code CallPersonality(Word personality, _Unwind_Action actions, _U
     if (kind == CompactPersonality::Gcc)
         return __gcc_personality_v0_nid_postfix(1, actions, exception->exception_class, exception, context);
     return (actions & _UA_SEARCH_PHASE) ? _URC_FATAL_PHASE1_ERROR : _URC_FATAL_PHASE2_ERROR;
-#endif
     return (actions & _UA_SEARCH_PHASE) ? _URC_FATAL_PHASE1_ERROR : _URC_FATAL_PHASE2_ERROR;
 }
-#if defined(__linux__) || defined(__APPLE__)
 int FindFrame(dl_phdr_info* info, std::size_t, void* argument) {
     auto& query = *static_cast<Lookup*>(argument);
     const Byte* header = nullptr;
@@ -133,109 +109,6 @@ int FindFrame(dl_phdr_info* info, std::size_t, void* argument) {
     return 1;
 }
 
-#ifdef LIBC_UNWIND_FIND_OBJECT
-struct LoadSegment { Word start; Word size; };
-
-struct ObjectBases {
-    Word text {};
-    Word data {};
-    std::vector<LoadSegment> loads;
-};
-
-struct ObjectProbe {
-    Lookup lookup;
-    std::vector<LoadSegment> loads;
-};
-
-int CollectLoads(dl_phdr_info* info, std::size_t size, void* argument) {
-    auto& probe = *static_cast<ObjectProbe*>(argument);
-    bool contains = false;
-    for (unsigned i = 0; i < info->dlpi_phnum; ++i) {
-        const auto& ph = info->dlpi_phdr[i];
-        const Word start = info->dlpi_addr + ph.p_vaddr;
-        if (ph.p_type == PT_LOAD && probe.lookup.pc >= start && probe.lookup.pc - start < ph.p_memsz) contains = true;
-    }
-    if (!contains) return 0;
-    for (unsigned i = 0; i < info->dlpi_phnum; ++i) {
-        const auto& ph = info->dlpi_phdr[i];
-        if (ph.p_type == PT_LOAD) probe.loads.push_back({Word(info->dlpi_addr + ph.p_vaddr), Word(ph.p_memsz)});
-    }
-    FindFrame(info, size, &probe.lookup);
-    return 1;
-}
-
-void SetBases(Lookup& query, const ObjectBases& bases) {
-    query.text = bases.text;
-    query.data = bases.data;
-    for (const auto& load : bases.loads)
-        if (query.pc >= load.start && query.pc - load.start < load.size) query.segment = load.start;
-}
-
-void LookupInObject(const Byte* header, const ObjectBases& bases, Lookup& query) {
-    const Byte* headerEnd = nullptr;
-    const Word headerAddr = Word(header);
-    for (const auto& load : bases.loads) {
-        if (headerAddr >= load.start && headerAddr - load.start < load.size) {
-            headerEnd = reinterpret_cast<const Byte*>(load.start + load.size);
-            break;
-        }
-    }
-    if (!headerEnd || !SearchEhFrameHeader(header, headerEnd, query)) {
-        query.fde = nullptr;
-        query.fdeBegin = nullptr;
-        query.fdeEnd = nullptr;
-        query.cieBegin = nullptr;
-        query.cieEnd = nullptr;
-        return;
-    }
-    const Word fdeAddr = Word(query.fde);
-    for (const auto& load : bases.loads) {
-        if (fdeAddr >= load.start && fdeAddr - load.start < load.size) {
-            query.fdeBegin = reinterpret_cast<const Byte*>(load.start);
-            query.fdeEnd = reinterpret_cast<const Byte*>(load.start + load.size);
-            query.cieBegin = query.fdeBegin;
-            query.cieEnd = query.fdeEnd;
-            return;
-        }
-    }
-    query.fde = nullptr;
-    query.fdeBegin = nullptr;
-    query.fdeEnd = nullptr;
-    query.cieBegin = nullptr;
-    query.cieEnd = nullptr;
-}
-
-bool FindFrameFast(Lookup& query) {
-    dl_find_object object {};
-    if (_dl_find_object(reinterpret_cast<void*>(query.pc), &object) != 0 || object.dlfo_eh_frame == nullptr) return false;
-    const auto* header = static_cast<const Byte*>(object.dlfo_eh_frame);
-    if (header[0] != 1) return false;
-    static std::mutex& mutex = *new std::mutex();
-    static auto& bases = *new std::map<std::tuple<const Byte*, const void*, const void*>, ObjectBases>();
-    const std::tuple key {header, static_cast<const void*>(object.dlfo_map_start), static_cast<const void*>(object.dlfo_map_end)};
-    {
-        std::lock_guard lock(mutex);
-        auto found = bases.find(key);
-        if (found != bases.end()) {
-            SetBases(query, found->second);
-            LookupInObject(header, found->second, query);
-            return true;
-        }
-    }
-    ObjectProbe probe {Lookup {query.pc}, {}};
-    dl_iterate_phdr(CollectLoads, &probe);
-    {
-        std::lock_guard lock(mutex);
-        const auto found = bases.emplace(key, ObjectBases {probe.lookup.text, probe.lookup.data, std::move(probe.loads)}).first;
-        SetBases(query, found->second);
-        LookupInObject(header, found->second, query);
-    }
-    return true;
-}
-#endif
-
-#endif
-
 bool DecodeCandidate(_Unwind_Context& context, Frame& frame, const Lookup& query) {
     const Byte* p;
     const char* augmentation;
@@ -256,8 +129,6 @@ bool DecodeCandidate(_Unwind_Context& context, Frame& frame, const Lookup& query
     return true;
 }
 
-
-#ifdef __APPLE__
 struct AppleSections { Word base {}; const Byte* unwind {}; unsigned long unwindSize {}; const Byte* eh {}; unsigned long ehSize {}; };
 
 bool AppleSectionsOf(Word pc, AppleSections& out) {
@@ -365,16 +236,9 @@ bool CompactRules(Frame& frame, Rules& rules) {
     return CompactUnwindRules(frame.compactEncoding, function, rules);
 }
 
-#endif
-
 bool DecodeFrame(_Unwind_Context& context, Frame& frame) {
     Lookup query {context.registers[16] - !context.signalFrame};
-#if defined(__linux__) || defined(__APPLE__)
-#ifdef LIBC_UNWIND_FIND_OBJECT
-    if (!FindFrameFast(query))
-#endif
         dl_iterate_phdr(FindFrame, &query);
-#ifdef __APPLE__
     if (!query.fde && AppleCompact(context, frame, query)) return true;
     if (!query.fde) {
         Dl_info image {};
@@ -404,65 +268,9 @@ bool DecodeFrame(_Unwind_Context& context, Frame& frame) {
         }
         return false;
     }
-#endif
     if (DecodeCandidate(context, frame, query)) return true;
-#ifdef __APPLE__
     return AppleCompact(context, frame, query);
-#endif
     return false;
-#else
-    const Byte* base = nullptr;
-    const auto* nt = ImageHeaders(query.pc, base);
-    if (!nt) return false;
-    const auto* sections = IMAGE_FIRST_SECTION(nt);
-    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-        const Byte* sectionBegin = nullptr;
-        const Byte* sectionEnd = nullptr;
-        if (SectionBounds(base, sections[i], sectionBegin, sectionEnd) && query.pc >= Word(sectionBegin) && query.pc < Word(sectionEnd))
-            query.segment = Word(sectionBegin);
-    }
-    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-        const auto& section = sections[i];
-        if (std::memcmp(section.Name, ".ehmeta", 8) == 0) {
-            const Byte* metadata = nullptr;
-            const Byte* metadataEnd = nullptr;
-            if (!SectionBounds(base, section, metadata, metadataEnd) || static_cast<std::size_t>(metadataEnd - metadata) < sizeof(std::uint32_t)) return false;
-            const Byte* header = base + Read<std::uint32_t>(metadata);
-            const Byte* headerBegin = nullptr;
-            const Byte* headerEnd = nullptr;
-            if (!SectionBoundsFor(base, nt, header, headerBegin, headerEnd)) return false;
-            if (!SearchEhFrameHeader(header, headerEnd, query)) return false;
-            if (!SectionBoundsFor(base, nt, query.fde, query.fdeBegin, query.fdeEnd)) {
-                query.fde = nullptr;
-                query.fdeBegin = nullptr;
-                query.fdeEnd = nullptr;
-                query.cieBegin = nullptr;
-                query.cieEnd = nullptr;
-                return false;
-            }
-            query.cieBegin = query.fdeBegin;
-            query.cieEnd = query.fdeEnd;
-            return DecodeCandidate(context, frame, query);
-        }
-        if (std::memcmp(section.Name, ".ehfram", 8) != 0) continue;
-        const Byte* frames = nullptr;
-        const Byte* framesEnd = nullptr;
-        if (!SectionBounds(base, section, frames, framesEnd)) continue;
-        const Word framesSize = static_cast<Word>(framesEnd - frames);
-        const ImageKey key {Word(base), nt->FileHeader.TimeDateStamp, nt->OptionalHeader.CheckSum, nt->OptionalHeader.SizeOfImage, section.VirtualAddress, framesSize};
-        const auto& index = IndexFrames(key, frames, framesEnd);
-        auto found = std::upper_bound(index.begin(), index.end(), query.pc, [](Word pc, const std::pair<Word, const Byte*>& entry) { return pc < entry.first; });
-        if (found == index.begin()) continue;
-        query.fde = std::prev(found)->second;
-        query.fdeBegin = frames;
-        query.fdeEnd = framesEnd;
-        query.cieBegin = frames;
-        query.cieEnd = framesEnd;
-        frame = {};
-        if (DecodeCandidate(context, frame, query)) return true;
-    }
-    return false;
-#endif
 }
 
 bool Expression(const Byte* p, const _Unwind_Context& context, Word cfa, Word& result) {
@@ -526,14 +334,12 @@ bool FrameRules(_Unwind_Context& context, Frame& frame, Rules& rules) {
     if (!DecodeFrame(context, frame)) {
         return false;
     }
-#ifdef __APPLE__
     if (frame.useCompact) {
         if (!CompactRules(frame, rules)) return false;
         if (rules.cfaRegister >= 17) return false;
         context.cfa = context.registers[rules.cfaRegister] + rules.cfaOffset;
         return true;
     }
-#endif
     Rules initial;
     if (!Instructions(frame.cieBegin, frame.cieEnd, frame, ~Word(0), initial, {})) return false;
     rules = initial;
@@ -583,9 +389,7 @@ bool Step(_Unwind_Context& context) {
     Frame frame; Rules rules;
     _Unwind_Context next;
     if (!GetRules(context, frame, rules) || !Caller(context, frame, rules, next)) return false;
-#if defined(__APPLE__) && defined(__aarch64__)
     if (!LibcStepGuestHostFrame(next.registers)) return false;
-#endif
     if (!next.registers[16] || !Moved(context, next)) return false;
     context = next;
     return true;
@@ -715,9 +519,7 @@ int APS5_VABI CursorStep(_Unwind_Context* context, bool) {
     _Unwind_Context current = *context;
     _Unwind_Context caller;
     if (!LibcUnwind::GetRules(current, frame, rules) || !LibcUnwind::Caller(current, frame, rules, caller)) return CursorBadFrame;
-#if defined(__APPLE__) && defined(__aarch64__)
     if (!LibcStepGuestHostFrame(caller.registers)) return CursorBadFrame;
-#endif
     if (caller.registers[16] && !LibcUnwind::Moved(current, caller)) return CursorStepEnd;
     CursorDescribe(caller);
     *context = caller;
@@ -810,7 +612,6 @@ bool LibcUnwindHasFrame_nid_no_patch(const std::uintptr_t* registers) {
     return false;
 }
 
-#if defined(__APPLE__) && defined(__aarch64__)
 extern "C" int LibcHostFramePersonality(int actions, std::uint64_t exceptionClass, void* exception, const std::uintptr_t* frame, std::uintptr_t* landing) {
     if (!LibcException::Native(exceptionClass)) return -1;
     _Unwind_Context context {};
@@ -824,14 +625,11 @@ extern "C" int LibcHostFramePersonality(int actions, std::uint64_t exceptionClas
     landing[2] = context.registers[16];
     return result;
 }
-#endif
 
 extern "C" {
 _Unwind_Reason_Code APS5_VABI _Unwind_RaiseException_nid_postfix(_Unwind_Exception* exception) {
-#if defined(__APPLE__) && defined(__aarch64__)
     exception->private_1 = 0;
     if (LibcRaiseToHostHandler(exception)) return _URC_FATAL_PHASE2_ERROR;
-#endif
     _Unwind_Context start;
     if (!LIBC_UNWIND_CAPTURE_CALLER(start)) return _URC_FATAL_PHASE1_ERROR;
     auto context = start;
@@ -853,14 +651,6 @@ _Unwind_Reason_Code APS5_VABI _Unwind_RaiseException_nid_postfix(_Unwind_Excepti
 }
 
 [[noreturn]] void APS5_VABI _Unwind_Resume_nid_postfix(_Unwind_Exception* exception) {
-#if defined(__linux__)
-    if (!LibcException::Native(exception->exception_class) && !exception->private_1) {
-        using Resume = void (*)(_Unwind_Exception*);
-        const auto resume = reinterpret_cast<Resume>(dlsym(RTLD_NEXT, "_Unwind_Resume"));
-        if (!resume) std::abort();
-        resume(exception);
-    }
-#endif
     _Unwind_Context context;
     if (!LIBC_UNWIND_CAPTURE_CALLER(context)) std::abort();
     LibcUnwind::PhaseTwo(context, exception);
@@ -923,34 +713,3 @@ _Unwind_Reason_Code APS5_VABI _Unwind_Backtrace_nid_postfix(_Unwind_Trace_Fn tra
 }
 }
 
-#else
-
-const std::uintptr_t* UnwindCursorSlots_nid_no_patch() {
-    return nullptr;
-}
-
-bool LibcUnwindHasFrame_nid_no_patch(const std::uintptr_t*) {
-    return false;
-}
-
-extern "C" {
-_Unwind_Reason_Code APS5_VABI _Unwind_RaiseException_nid_postfix(_Unwind_Exception*) { std::abort(); }
-[[noreturn]] void APS5_VABI _Unwind_Resume_nid_postfix(_Unwind_Exception*) { std::abort(); }
-_Unwind_Reason_Code APS5_VABI _Unwind_Resume_or_Rethrow_nid_postfix(_Unwind_Exception*) { std::abort(); }
-void APS5_VABI _Unwind_DeleteException_nid_postfix(_Unwind_Exception* e) { if (e && e->exception_cleanup) e->exception_cleanup(_URC_FOREIGN_EXCEPTION_CAUGHT, e); }
-_Unwind_Word APS5_VABI _Unwind_GetGR_nid_postfix(_Unwind_Context*, int) { std::abort(); }
-void APS5_VABI _Unwind_SetGR_nid_postfix(_Unwind_Context*, int, _Unwind_Word) { std::abort(); }
-_Unwind_Ptr APS5_VABI _Unwind_GetIP_nid_postfix(_Unwind_Context*) { std::abort(); }
-void APS5_VABI _Unwind_SetIP_nid_postfix(_Unwind_Context*, _Unwind_Ptr) { std::abort(); }
-_Unwind_Ptr APS5_VABI _Unwind_GetIPInfo_nid_postfix(_Unwind_Context*, int*) { std::abort(); }
-_Unwind_Word APS5_VABI _Unwind_GetCFA_nid_postfix(_Unwind_Context*) { std::abort(); }
-_Unwind_Ptr APS5_VABI _Unwind_GetLanguageSpecificData_nid_postfix(_Unwind_Context*) { std::abort(); }
-_Unwind_Ptr APS5_VABI _Unwind_GetRegionStart_nid_postfix(_Unwind_Context*) { std::abort(); }
-_Unwind_Ptr APS5_VABI _Unwind_GetDataRelBase_nid_postfix(_Unwind_Context*) { std::abort(); }
-_Unwind_Ptr APS5_VABI _Unwind_GetTextRelBase_nid_postfix(_Unwind_Context*) { std::abort(); }
-_Unwind_Ptr APS5_VABI _Unwind_FindEnclosingFunction_nid_postfix(void*) { std::abort(); }
-_Unwind_Reason_Code APS5_VABI _Unwind_ForcedUnwind_nid_postfix(_Unwind_Exception*, _Unwind_Stop_Fn, void*) { std::abort(); }
-_Unwind_Reason_Code APS5_VABI _Unwind_Backtrace_nid_postfix(_Unwind_Trace_Fn, void*) { std::abort(); }
-}
-
-#endif

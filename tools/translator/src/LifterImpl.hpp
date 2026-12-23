@@ -175,6 +175,9 @@ struct Lifter::Impl {
     void LiftFunction(std::uint64_t entry, const std::set<std::uint64_t>& addresses, Statistics& stats);
     void Emit(const Instruction& instruction);
     void EmitPoll(std::uint64_t address);
+    bool ReplacesStack(const std::set<std::uint64_t>& addresses) const;
+    void EmitReturn(std::uint64_t release);
+    void EmitLinkedModule();
     bool CountedLoop(std::uint64_t head, std::uint64_t jump, const std::set<std::uint64_t>& addresses) const;
     std::set<std::uint64_t> PollAddresses(const std::set<std::uint64_t>& addresses) const;
     void Discard(llvm::BasicBlock* block, std::size_t keepBlocks);
@@ -509,12 +512,14 @@ struct Lifter::Impl {
     llvm::GlobalVariable* fixups = nullptr;
     std::uint64_t fixupCount = 0;
     std::map<std::uint64_t, llvm::Function*> lifted;
-    llvm::FunctionCallee callRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime, unwindCatchRuntime;
+    llvm::FunctionCallee callRuntime, jumpRuntime, returnRuntime, trapRuntime, unsupportedRuntime, cpuidRuntime, unwindCatchRuntime;
     llvm::Function* personality = nullptr;
 
     llvm::Function* current = nullptr;
     std::uint64_t currentEntry = 0;
     llvm::Value* state = nullptr;
+    llvm::Value* entryRsp = nullptr;
+    llvm::Value* entryReturn = nullptr;
     llvm::Value* localFlags = nullptr;
     llvm::BasicBlock* dispatchBlock = nullptr;
     llvm::PHINode* dispatchTarget = nullptr;

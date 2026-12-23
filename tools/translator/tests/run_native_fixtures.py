@@ -52,9 +52,32 @@ def module_start(directory):
     guesttools.link_executable([part], [str(directory / "afirst.elf"), stubs], str(directory / "eboot.elf"))
 
 
+MODULE_UNWIND = {"thrower": "THROWER", "jumper": "JUMPER"}
+
+
+def module_unwind(directory):
+    source = str(HERE / "module_unwind_smoke.cpp")
+    needed = []
+    for name, flags in [*((name, [f"-D{role}"]) for name, role in MODULE_UNWIND.items()), ("main", [])]:
+        guesttools.compile(source, str(directory / f"{name}.o"), pic=name != "main", extra=["-std=c++20", *flags])
+        names = guesttools.symbols(str(directory / f"{name}.o"), "-u")
+        guesttools.nidify(str(directory / f"{name}.o"), str(directory / f"{name}.nid.o"))
+        (directory / f"{name}-stubs").mkdir()
+        guesttools.stub_library(names, str(directory / f"{name}-stubs" / "libc.prx"), "libc.prx")
+        stubs = str(directory / f"{name}-stubs" / "libc.prx")
+        if name == "main":
+            guesttools.link_executable([str(directory / "main.nid.o")], [*needed, stubs], str(directory / "eboot.elf"))
+        else:
+            guesttools.link_module([str(directory / f"{name}.nid.o")], [stubs], str(directory / f"{name}.elf"), f"{name}.prx")
+            needed.append(str(directory / f"{name}.elf"))
+
+
+LINKED_MODULES = {"module-start": MODULE_START, "module-unwind": MODULE_UNWIND}
+
+
 def link_modules(build, directory, table):
     objects = []
-    for name in MODULE_START:
+    for name in LINKED_MODULES[directory.name]:
         translated = subprocess.run([str(build / "aps5-translator"), str(directory / f"{name}.elf"), str(directory / f"{name}.guest.o")], capture_output=True, text=True, env={**os.environ, "APS5_TRANSLATOR_MODULE": name})
         if translated.returncode != 0:
             return f"translation of {name} failed: {translated.stderr.strip()}"
@@ -97,7 +120,7 @@ def abi_library(directory):
 
 LIBRARY_LOG = re.compile(r"\[\S+:\d+ \w+\] ")
 SIGNAL_FIXTURES = ["signal-sets", "underscore-jumps", "signal-context", "signal-handler-mask", "raise-exception", "raise-exception-posix", "raise-in-callback"]
-EXTRA_LIBRARIES = {"raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
+EXTRA_LIBRARIES = {"module-unwind": ["libkernel.prx"], "raise-exception-reject": ["libkernel.prx", "libSceLibcInternal.prx"], **{name: ["libkernel.prx", "libSceLibcInternal.prx"] for name in SIGNAL_FIXTURES}, "fiber": ["libkernel.prx", "libSceFiber.prx"], "contexts": ["libkernel.prx", "libkernel_sys.prx", "libSceLibcInternal.prx"],
                    "thread-stack": ["libkernel.prx", "libkernel_sys.prx"], "module-start": ["libkernel.prx"], "fenv": ["libkernel.prx"], **{f"fenv-reject-{which}": ["libkernel.prx"] for which in range(1, 5)}}
 
 
@@ -110,7 +133,7 @@ def translate_and_run(build, libraries, directory, expected_exit, expected_outpu
     for library in ["libc.prx", *extra]:
         shutil.copy2(libraries / library, directory / "libs" / library)
     built = host(directory) if host else []
-    if directory.name == "module-start":
+    if directory.name in LINKED_MODULES:
         if (error := link_modules(build, directory, table)) is not None:
             return error
     else:
@@ -173,6 +196,7 @@ def main():
         cases.append(("module-start", module_start, 0, ""))
         cases.extend((name, compiled(f"{name.replace('-', '_')}_smoke.cpp"), 0, "") for name in SIGNAL_FIXTURES)
         cases.append(("raise-exception-reject", compiled("raise_exception_posix_smoke.cpp", ["-DREJECT"]), -6, ""))
+        cases.append(("module-unwind", module_unwind, 0, ""))
         cases.append(("contexts", compiled("context_smoke.c"), 0, ""))
         cases.append(("fenv", compiled("fenv_smoke.c"), 0, ""))
         cases.extend((f"fenv-reject-{which}", compiled("fenv_smoke.c", [f"-DREJECT={which}"]), -6, "") for which in range(1, 5))

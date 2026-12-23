@@ -141,6 +141,7 @@ thread_local std::uint64_t ownStackLow = 0;
 thread_local std::uint64_t ownStackBytes = 0;
 thread_local GuestState* bridgedState = nullptr;
 thread_local std::uint64_t hostCallBoundary = 0;
+thread_local volatile std::uint64_t leavingTo = 0;
 thread_local volatile bool runningTranslated = false;
 thread_local void (*volatile pendingInterrupt)(GuestContext*) = nullptr;
 
@@ -577,6 +578,11 @@ void Redirect(int signal, siginfo_t* info, void* context) {
 void AbortBacktrace(int signal) {
     static const char header[] = "[translator] SIGABRT, backtrace:\n";
     write(2, header, sizeof(header) - 1);
+    if (leavingTo != 0) {
+        char text[96];
+        const int length = std::snprintf(text, sizeof(text), "[translator] no frame resumes at guest address 0x%" PRIx64 "\n", static_cast<std::uint64_t>(leavingTo));
+        write(2, text, static_cast<std::size_t>(length));
+    }
     void* frames[64];
     const int count = backtrace(frames, 64);
     backtrace_symbols_fd(frames, count, 2);
@@ -841,11 +847,26 @@ bool aps5_guest_unwind_host_frame(std::uint64_t* registers) {
     throw GuestUnwind {registers[7], registers[16]};
 }
 
+void aps5_guest_jump(GuestState* state, std::uint64_t target) {
+    if (Find(target) != nullptr || !InGuestImage(target)) {
+        aps5_call(state, target);
+        return;
+    }
+    leavingTo = target;
+    throw GuestUnwind {state->gpr[Rsp], target};
+}
+
+void aps5_guest_return(GuestState* state, std::uint64_t target) {
+    if (!InGuestImage(target)) Fail("guest code returned on another stack to", target);
+    aps5_guest_jump(state, target);
+}
+
 std::uint64_t aps5_guest_unwind_catch(void* exception, std::uint64_t rsp, std::uint64_t frameTop) {
     const auto* thrown = static_cast<const GuestUnwind*>(abi::__cxa_begin_catch(exception));
     const auto* type = abi::__cxa_current_exception_type();
     if (type == nullptr || *type != typeid(GuestUnwind) || thrown->rsp < rsp || thrown->rsp >= frameTop) abi::__cxa_rethrow();
     const auto pc = thrown->pc;
+    leavingTo = 0;
     abi::__cxa_end_catch();
     return pc;
 }

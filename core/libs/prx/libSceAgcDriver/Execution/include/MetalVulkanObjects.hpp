@@ -3,6 +3,7 @@
 
 #include "prx/libSceAgcDriver/Execution/include/MetalBuffers.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalCompileBudget.hpp"
+#include "prx/libSceAgcDriver/Execution/include/MetalLibraryStore.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalPipelineArchive.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkan.hpp"
 #include "prx/libSceAgcDriver/Execution/include/MetalVulkanShaders.hpp"
@@ -82,6 +83,7 @@ struct Device {
     id<MTLResidencySet> residency = nil;
     std::shared_ptr<ArgumentArena> arguments = std::make_shared<ArgumentArena>();
     PipelineArchive pipelines;
+    LibraryStore store;
     std::unique_ptr<Queue> queue;
     std::mutex residencyMutex;
     std::mutex libraryMutex;

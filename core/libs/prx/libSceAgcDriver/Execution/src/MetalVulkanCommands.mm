@@ -917,6 +917,11 @@ id<MTLDepthStencilState> Encoding::DepthStencil(const Pipeline& pipeline) {
     key.state.back.reference = 0;
     key.state.minDepthBounds = 0.0f;
     key.state.maxDepthBounds = 0.0f;
+    if (passDescriptor != nil && passDescriptor.stencilAttachment.texture == nil) {
+        key.state.stencilTestEnable = VK_FALSE;
+        key.state.front = {};
+        key.state.back = {};
+    }
     if (depthState != nil && key == depthKey) return depthState;
     depthState = SharedDepthStencil(key);
     depthKey = key;

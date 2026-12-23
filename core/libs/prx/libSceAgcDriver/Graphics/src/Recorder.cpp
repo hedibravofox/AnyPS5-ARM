@@ -30,7 +30,9 @@
 #include "prx/libSceAgcDriver/Execution/include/SubmissionSnapshots.hpp"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_msl.h"
@@ -47,6 +49,7 @@
 #include <dlfcn.h>
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_spv.h"
 #include "BdaAbi.hpp"
 #include <algorithm>
@@ -3152,7 +3155,7 @@ void Recorder::RecordStorePageGather(VkCommandBuffer commands, const StorePageGa
             layoutInfo.pushConstantRangeCount = 1;
             layoutInfo.pPushConstantRanges = &push;
             if (storePageGatherLayout == VK_NULL_HANDLE) Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &storePageGatherLayout), "vkCreatePipelineLayout store page gather");
-            module = CreateShaderModule(context, STORE_PAGE_GATHER_SPV, sizeof(STORE_PAGE_GATHER_SPV), "vkCreateShaderModule store page gather");
+            module = CreateInternalShader(context, STORE_PAGE_GATHER_MSL, {256, 1, 1}, STORE_PAGE_GATHER_SPV, "vkCreateShaderModule store page gather");
             VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -3689,7 +3692,7 @@ bool Recorder::RecordChangedCopy(VkCommandBuffer commands, VkDeviceAddress resul
             layoutInfo.pushConstantRangeCount = 1;
             layoutInfo.pPushConstantRanges = &push;
             Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &changedCopyLayout), "vkCreatePipelineLayout changed copy");
-            module = CreateShaderModule(context, STAGING_COPY_BACK_SPV, sizeof(STAGING_COPY_BACK_SPV), "vkCreateShaderModule changed copy");
+            module = CreateInternalShader(context, STAGING_COPY_BACK_MSL, {64, 1, 1}, STAGING_COPY_BACK_SPV, "vkCreateShaderModule changed copy");
             VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -3756,10 +3759,7 @@ bool Recorder::RecordBoundChangedCopy(VkCommandBuffer commands, BoundWords resul
             layoutInfo.pushConstantRangeCount = 1;
             layoutInfo.pPushConstantRanges = &push;
             Check(NativeFunction<PFN_vkCreatePipelineLayout>(context, "vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &boundChangedCopyLayout), "vkCreatePipelineLayout bound changed copy");
-            VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            moduleInfo.codeSize = sizeof(STAGING_COPY_BACK_BOUND_SPV);
-            moduleInfo.pCode = STAGING_COPY_BACK_BOUND_SPV;
-            Check(NativeFunction<PFN_vkCreateShaderModule>(context, "vkCreateShaderModule")(context.device, &moduleInfo, nullptr, &module), "vkCreateShaderModule bound changed copy");
+            module = CreateInternalShader(context, STAGING_COPY_BACK_BOUND_MSL, {64, 1, 1}, STAGING_COPY_BACK_BOUND_SPV, "vkCreateShaderModule bound changed copy");
             VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             pipelineInfo.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
             pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;

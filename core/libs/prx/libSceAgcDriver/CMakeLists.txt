@@ -243,22 +243,59 @@ function(agc_embed_msl name symbol)
     set(source ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/${name}.metal)
     set(common ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/InternalShader.metal)
     set(header ${agcTextureDetileGeneratedDir}/${name}_msl.h)
+    set(library "")
+    if(ARGC GREATER 2)
+        set(library -DLIBRARY=${ARGV2})
+    endif()
     add_custom_command(
             OUTPUT "${header}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${source} -DCOMMON=${common} -DOUTPUT=${header} -DSYMBOL=${symbol}
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${source} -DCOMMON=${common} -DOUTPUT=${header} -DSYMBOL=${symbol} ${library}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
-            DEPENDS "${source}" "${common}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
+            DEPENDS "${source}" "${common}" ${ARGV2} "${CMAKE_CURRENT_SOURCE_DIR}/embed_msl.cmake"
             VERBATIM
     )
     set(agcMslHeaders ${agcMslHeaders} ${header} PARENT_SCOPE)
 endfunction()
 
 agc_embed_msl(Bc1Decode BC1_DECODE_MSL)
+agc_embed_msl(CmaskClear CMASK_CLEAR_MSL)
+agc_embed_msl(ColorTransfer COLOR_TRANSFER_MSL ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/PqToSdr.metal)
+agc_embed_msl(DepthToStorage DEPTH_TO_STORAGE_MSL)
 agc_embed_msl(DispatchArguments DISPATCH_ARGUMENTS_MSL)
+foreach(agcFrameGenPass IN ITEMS Luma Coarse Fine Smooth Interpolate)
+    string(TOUPPER "${agcFrameGenPass}" agcFrameGenSymbol)
+    agc_embed_msl(FrameGen${agcFrameGenPass} FRAME_GEN_${agcFrameGenSymbol}_MSL ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FrameGenCommon.metal)
+endforeach()
+foreach(agcFsrFilter IN ITEMS Easu Rcas)
+    string(TOUPPER "${agcFsrFilter}" agcFsrFilterSymbol)
+    set(agcFsrLibrary ${agcTextureDetileGeneratedDir}/Fsr${agcFsrFilter}Library.metal)
+    add_custom_command(
+            OUTPUT "${agcFsrLibrary}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${agcTextureDetileGeneratedDir}"
+            COMMAND ${CMAKE_COMMAND} -DCOMPILER=${CMAKE_CXX_COMPILER} -DUPSTREAM=${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr
+            -DLANGUAGE=${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FsrLanguage.metal -DFILTER=FSR_${agcFsrFilterSymbol}_F
+            -DOUTPUT=${agcFsrLibrary} -P "${CMAKE_CURRENT_SOURCE_DIR}/fsr_msl.cmake"
+            DEPENDS "${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr/ffx_a.h" "${CMAKE_SOURCE_DIR}/3rdparty/FidelityFX-FSR/ffx-fsr/ffx_fsr1.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/FsrLanguage.metal" "${CMAKE_CURRENT_SOURCE_DIR}/fsr_msl.cmake"
+            VERBATIM
+    )
+    agc_embed_msl(Fsr1${agcFsrFilter} FSR1_${agcFsrFilterSymbol}_MSL ${agcFsrLibrary})
+    agc_embed_msl(Fsr${agcFsrFilter}Frag FSR_${agcFsrFilterSymbol}_FRAG_MSL ${agcFsrLibrary})
+endforeach()
+agc_embed_msl(HtileClearApply HTILE_CLEAR_APPLY_MSL)
+agc_embed_msl(HtileClearCheck HTILE_CLEAR_CHECK_MSL)
 agc_embed_msl(MeshArguments MESH_ARGUMENTS_MSL)
+agc_embed_msl(PerformanceOverlayFrag PERFORMANCE_OVERLAY_FRAG_MSL)
+agc_embed_msl(PerformanceOverlayVert PERFORMANCE_OVERLAY_VERT_MSL)
+agc_embed_msl(PresentationPassFrag PRESENTATION_PASS_FRAG_MSL ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/PqToSdr.metal)
+agc_embed_msl(PresentationPassVert PRESENTATION_PASS_VERT_MSL)
 agc_embed_msl(SampleCounter SAMPLE_COUNTER_MSL)
 agc_embed_msl(SampleDumps SAMPLE_DUMPS_MSL)
+agc_embed_msl(SplitSelect SPLIT_SELECT_MSL)
+agc_embed_msl(StagingCopyBack STAGING_COPY_BACK_MSL ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyCommon.metal)
+agc_embed_msl(StagingCopyBackBound STAGING_COPY_BACK_BOUND_MSL ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/StagingCopyCommon.metal)
+agc_embed_msl(StorePageGather STORE_PAGE_GATHER_MSL)
 agc_embed_msl(TextureRepack TEXTURE_REPACK_MSL)
 
 set(agcDispatchArgumentsShaderSource ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/DispatchArguments.comp)

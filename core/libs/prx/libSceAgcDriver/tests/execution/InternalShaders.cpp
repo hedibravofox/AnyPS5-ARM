@@ -1,16 +1,39 @@
+#include "InternalShaderRecordings.hpp"
+#include "prx/libSceAgcDriver/Execution/include/FrameGeneration.hpp"
+#include "prx/libSceAgcDriver/Execution/include/Fsr1Upscaler.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PerformanceOverlay.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PresentationPass.hpp"
+#include "prx/libSceAgcDriver/Execution/include/PresentationUpscaler.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/ColorTargetLayout.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/GpuColorTransfer.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/InternalShader.hpp"
+#include "prx/libSceAgcDriver/Graphics/include/Recorder.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/Resources.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureFormat.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureDetiler.hpp"
 #include "prx/libSceAgcDriver/Graphics/include/TextureTiling.hpp"
+#include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/DepthToStorage_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/DispatchArguments_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/HtileClearApply_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/MeshArguments_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/PresentationPassVert_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleCounter_spv.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_msl.h"
 #include "prx/libSceAgcDriver/Graphics/shaders/SampleDumps_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/SplitSelect_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBackBound_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StagingCopyBack_spv.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_msl.h"
+#include "prx/libSceAgcDriver/Graphics/shaders/StorePageGather_spv.h"
 #include "VulkanTestDevice.hpp"
 #include <algorithm>
 #include <array>
@@ -21,8 +44,12 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace AgcDriver {
@@ -163,6 +190,51 @@ void bc1Decode(const Context& context) {
 
 using Words = std::vector<std::uint32_t>;
 
+enum class Lane {
+    Byte,
+    TenBit,
+    Half
+};
+
+bool recordOutputs = false;
+
+Lane laneOf(VkFormat format) {
+    if (format == VK_FORMAT_R16G16B16A16_SFLOAT) return Lane::Half;
+    return format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? Lane::TenBit : Lane::Byte;
+}
+
+std::uint32_t furthestLane(std::uint32_t a, std::uint32_t b, Lane lane) {
+    const std::uint32_t bits = lane == Lane::Half ? 16u : lane == Lane::TenBit ? 10u : 8u;
+    std::uint32_t furthest = 0;
+    for (std::uint32_t shift = 0; shift < 32u; shift += bits) {
+        const auto x = static_cast<std::int32_t>(a >> shift & ((1u << bits) - 1u));
+        const auto y = static_cast<std::int32_t>(b >> shift & ((1u << bits) - 1u));
+        furthest = std::max(furthest, static_cast<std::uint32_t>(std::abs(x - y)));
+    }
+    return furthest;
+}
+
+void matchesRecording(const Words& words, const std::string& name, Lane lane) {
+    std::uint64_t hash = 0xcbf29ce484222325ull;
+    for (const auto word : words) hash = (hash ^ word) * 0x100000001b3ull;
+    std::array<std::uint32_t, RecordedWords> samples{};
+    for (std::size_t i = 0; i < samples.size(); ++i) samples[i] = words[(2u * i + 1u) * words.size() / (2u * samples.size())];
+    if (recordOutputs) {
+        std::printf("    {\"%s\", 0x%016llxull, {", name.c_str(), static_cast<unsigned long long>(hash));
+        for (std::size_t i = 0; i < samples.size(); ++i) std::printf("%s0x%08xu", i == 0 ? "" : ", ", samples[i]);
+        std::puts("}},");
+        return;
+    }
+    const auto found = std::find_if(InternalShaderRecordings.begin(), InternalShaderRecordings.end(), [&](const auto& entry) { return name == entry.name; });
+    Require(found != InternalShaderRecordings.end(), (name + " has no recorded output").c_str());
+    if (found->hash == hash) return;
+    std::uint32_t furthest = 0;
+    for (std::size_t i = 0; i < samples.size(); ++i) furthest = std::max(furthest, furthestLane(samples[i], found->words[i], lane));
+    const auto distance = name + " differs from the output recorded on " + RecordedOn + ", by " + std::to_string(furthest) + " ULP in the recorded samples";
+    Require(furthest <= AllowedUlps, distance.c_str());
+    std::cout << distance << ", " << AllowedUlps << " allowed\n";
+}
+
 Words randomWords(Random& random, std::size_t count) {
     Words words(count);
     for (auto& word : words) word = random.Next();
@@ -230,14 +302,42 @@ void repack(const Context& context) {
 
 class PushProgram {
 public:
-    PushProgram(const Context& context, const char* language, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes) : context(context), pushBytes(pushBytes) {
+    PushProgram(const Context& context, const char* language, std::string_view msl, std::span<const std::uint32_t> spirv, std::uint32_t pushBytes, std::array<std::uint32_t, 3> workgroup = {1, 1, 1}, const std::vector<std::vector<VkDescriptorType>>& bindings = {}) : context(context), pushBytes(pushBytes) {
         select(language);
+        std::vector<VkDescriptorPoolSize> sizes;
+        for (const auto& set : bindings) {
+            std::vector<VkDescriptorSetLayoutBinding> entries;
+            for (const auto type : set) {
+                entries.push_back({static_cast<std::uint32_t>(entries.size()), type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+                sizes.push_back({type, 1});
+            }
+            VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            info.bindingCount = static_cast<std::uint32_t>(entries.size());
+            info.pBindings = entries.data();
+            Check(context.Function<PFN_vkCreateDescriptorSetLayout>("vkCreateDescriptorSetLayout")(context.device, &info, nullptr, &setLayouts.emplace_back()), "vkCreateDescriptorSetLayout");
+        }
+        if (!setLayouts.empty()) {
+            const auto count = static_cast<std::uint32_t>(setLayouts.size());
+            VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            poolInfo.maxSets = count;
+            poolInfo.poolSizeCount = static_cast<std::uint32_t>(sizes.size());
+            poolInfo.pPoolSizes = sizes.data();
+            Check(context.Function<PFN_vkCreateDescriptorPool>("vkCreateDescriptorPool")(context.device, &poolInfo, nullptr, &pool), "vkCreateDescriptorPool");
+            VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            allocation.descriptorPool = pool;
+            allocation.descriptorSetCount = count;
+            allocation.pSetLayouts = setLayouts.data();
+            sets.resize(count);
+            Check(context.Function<PFN_vkAllocateDescriptorSets>("vkAllocateDescriptorSets")(context.device, &allocation, sets.data()), "vkAllocateDescriptorSets");
+        }
         const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes};
         VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.setLayoutCount = static_cast<std::uint32_t>(setLayouts.size());
+        layoutInfo.pSetLayouts = setLayouts.data();
         layoutInfo.pushConstantRangeCount = 1;
         layoutInfo.pPushConstantRanges = &push;
         Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
-        const auto module = CreateInternalShader(context, msl, {1, 1, 1}, spirv, "vkCreateShaderModule");
+        const auto module = CreateInternalShader(context, msl, workgroup, spirv, "vkCreateShaderModule");
         VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
         info.layout = layout;
@@ -248,17 +348,34 @@ public:
     ~PushProgram() {
         context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
         context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
+        context.Function<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")(context.device, pool, nullptr);
+        for (const auto set : setLayouts) context.Function<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")(context.device, set, nullptr);
     }
     PushProgram(const PushProgram&) = delete;
     PushProgram& operator=(const PushProgram&) = delete;
 
-    Words Run(Buffer& memory, const Words& before, const Words& push) const {
+    void Bind(std::uint32_t set, std::uint32_t binding, VkDescriptorType type, VkImageView view) const {
+        const VkDescriptorImageInfo image{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+        write(set, binding, type, &image, nullptr);
+    }
+
+    void Bind(std::uint32_t set, std::uint32_t binding, const Buffer& buffer) const {
+        const VkDescriptorBufferInfo info{buffer.Handle(), 0, VK_WHOLE_SIZE};
+        write(set, binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &info);
+    }
+
+    void Record(VkCommandBuffer commands, const Words& push, std::array<std::uint32_t, 3> groups) const {
         Require(push.size() * 4u == pushBytes, "the push data has the wrong size");
+        context.BindComputePipeline(commands, pipeline);
+        if (!sets.empty()) context.Function<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, static_cast<std::uint32_t>(sets.size()), sets.data(), 0, nullptr);
+        context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes, push.data());
+        context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(commands, groups[0], groups[1], groups[2]);
+    }
+
+    Words Run(Buffer& memory, const Words& before, const Words& push, std::array<std::uint32_t, 3> groups = {1, 1, 1}) const {
         std::memcpy(memory.Bytes().data(), before.data(), before.size() * 4u);
         CommandBatch batch(context);
-        context.BindComputePipeline(batch.Handle(), pipeline);
-        context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(batch.Handle(), layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes, push.data());
-        context.Function<PFN_vkCmdDispatch>("vkCmdDispatch")(batch.Handle(), 1, 1, 1);
+        Record(batch.Handle(), push, groups);
         submit(context, batch);
         Words result(before.size());
         std::memcpy(result.data(), memory.Bytes().data(), result.size() * 4u);
@@ -266,8 +383,16 @@ public:
     }
 
 private:
+    void write(std::uint32_t set, std::uint32_t binding, VkDescriptorType type, const VkDescriptorImageInfo* image, const VkDescriptorBufferInfo* buffer) const {
+        const VkWriteDescriptorSet info{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets[set], binding, 0, 1, type, image, buffer, nullptr};
+        context.Function<PFN_vkUpdateDescriptorSets>("vkUpdateDescriptorSets")(context.device, 1, &info, 0, nullptr);
+    }
+
     const Context& context;
     std::uint32_t pushBytes;
+    std::vector<VkDescriptorSetLayout> setLayouts;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sets;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
 };
@@ -480,9 +605,1101 @@ void sampleDumps(const Context& context) {
     });
 }
 
+class Target {
+public:
+    Target(const Context& context, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage) : context(context) {
+        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = format;
+        info.extent = {extent.width, extent.height, 1};
+        info.mipLevels = 1;
+        info.arrayLayers = 1;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        info.usage = usage;
+        Check(context.Function<PFN_vkCreateImage>("vkCreateImage")(context.device, &info, nullptr, &image), "vkCreateImage");
+        VkMemoryRequirements requirements{};
+        context.Function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(context.device, image, &requirements);
+        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = context.MemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        Check(context.Function<PFN_vkAllocateMemory>("vkAllocateMemory")(context.device, &allocation, nullptr, &memory), "vkAllocateMemory");
+        Check(context.Function<PFN_vkBindImageMemory>("vkBindImageMemory")(context.device, image, memory, 0), "vkBindImageMemory");
+    }
+    ~Target() {
+        context.Function<PFN_vkDestroyImage>("vkDestroyImage")(context.device, image, nullptr);
+        context.Function<PFN_vkFreeMemory>("vkFreeMemory")(context.device, memory, nullptr);
+    }
+    Target(const Target&) = delete;
+    Target& operator=(const Target&) = delete;
+    VkImage Handle() const { return image; }
+
+private:
+    const Context& context;
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+};
+
+void transition(const Context& context, VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT) {
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.oldLayout = from;
+    barrier.newLayout = to;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+    context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
-int main() {
+void performanceOverlay(const Context& context) {
+    using AgcDriver::OverlayRect;
+    struct Case {
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkExtent2D extent;
+        OverlayRect bounds;
+        bool opaque;
+    };
+    constexpr std::array<Case, 5> cases{{
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {257, 131}, {0, 0, 257, 131}, true},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {1920, 1080}, {40, 24, 700, 511}, true},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {640, 359}, {0, 0, 640, 359}, false},
+        {VK_FORMAT_B8G8R8A8_SRGB, 1, {333, 222}, {5, 3, 320, 210}, false},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {333, 222}, {0, 0, 333, 222}, false},
+    }};
+    constexpr std::array<std::uint32_t, 5> opaqueColors{1, 2, 4, 5, 6};
+    constexpr std::array<std::uint32_t, 9> allColors{0, 1, 2, 3, 4, 5, 6, 7, 0xffffffffu};
+    constexpr std::uint32_t Background = 0xff804020u;
+    Random random(0x3c6ef372u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto width = static_cast<std::int32_t>(test.extent.width);
+        const auto height = static_cast<std::int32_t>(test.extent.height);
+        AgcDriver::OverlayLayout layout;
+        layout.bounds = test.bounds;
+        for (std::uint32_t rect = 0; rect < 180; ++rect) {
+            const auto color = test.opaque ? opaqueColors[rect % opaqueColors.size()] : allColors[rect % allColors.size()];
+            const auto pick = [&](std::int32_t limit) { return static_cast<std::int32_t>(random.Next() % static_cast<std::uint32_t>(limit)); };
+            layout.rects.push_back({pick(width + 20) - 20, pick(height + 20) - 20, 1 + pick(60), 1 + pick(40), color});
+        }
+        const auto words = static_cast<std::size_t>(test.extent.width) * test.extent.height * test.texelWords;
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::PerformanceOverlay overlay(context, 1);
+            Target target(context, test.format, test.extent, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            Buffer readback(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            CommandBatch batch(context);
+            transition(context, batch.Handle(), target.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue clear{{32.0f / 255.0f, 64.0f / 255.0f, 128.0f / 255.0f, 1.0f}};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            context.Function<PFN_vkCmdClearColorImage>("vkCmdClearColorImage")(batch.Handle(), target.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
+            overlay.RecordRects(batch.Handle(), 0, target.Handle(), test.format, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, test.extent, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout);
+            VkBufferImageCopy copy{};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = {test.extent.width, test.extent.height, 1};
+            context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(batch.Handle(), target.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.Handle(), 1, &copy);
+            submit(context, batch);
+            overlay.Release(0);
+            Words result(words);
+            std::memcpy(result.data(), readback.Bytes().data(), words * 4u);
+            return result;
+        };
+        const auto what = "performance overlay case " + std::to_string(index);
+        const auto msl = run("msl");
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        if (!test.opaque) continue;
+        Words want(words, Background);
+        const auto palette = AgcDriver::OverlayPalette(test.format, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR);
+        for (const auto& rect : layout.rects) {
+            std::uint32_t texel = 0xff000000u;
+            for (std::uint32_t channel = 0; channel < 3u; ++channel) texel |= static_cast<std::uint32_t>(palette[rect.color][channel] * 255.0f + 0.5f) << (channel * 8u);
+            for (auto y = std::max(rect.y, test.bounds.y); y < std::min(rect.y + rect.height, test.bounds.y + test.bounds.height); ++y) {
+                for (auto x = std::max(rect.x, test.bounds.x); x < std::min(rect.x + rect.width, test.bounds.x + test.bounds.width); ++x) want[static_cast<std::size_t>(y) * test.extent.width + static_cast<std::size_t>(x)] = texel;
+            }
+        }
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
+void copyImage(const Context& context, VkCommandBuffer commands, const Buffer& buffer, const Target& image, VkExtent2D extent, bool upload, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED) {
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {aspect, 0, 0, 1};
+    copy.imageExtent = {extent.width, extent.height, 1};
+    if (upload) context.Function<PFN_vkCmdCopyBufferToImage>("vkCmdCopyBufferToImage")(commands, buffer.Handle(), image.Handle(), layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : layout, 1, &copy);
+    else context.Function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands, image.Handle(), layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : layout, buffer.Handle(), 1, &copy);
+}
+
+Words picture(Random& random, VkExtent2D extent) {
+    Words texels(static_cast<std::size_t>(extent.width) * extent.height);
+    for (std::uint32_t y = 0; y < extent.height; ++y) {
+        for (std::uint32_t x = 0; x < extent.width; ++x) {
+            const auto noise = random.Next();
+            const std::uint32_t ramp = x * 255u / extent.width | (y * 255u / extent.height) << 8u | ((x + y) & 0xffu) << 16u;
+            const std::uint32_t edges = ((x / 9u + y / 5u) % 2u != 0u ? 0x00e6c828u : 0x0014283cu);
+            const auto third = x * 3u / extent.width;
+            texels[static_cast<std::size_t>(y) * extent.width + x] = 0xff000000u | (third == 0u ? noise & 0xffffffu : third == 1u ? ramp : edges);
+        }
+    }
+    return texels;
+}
+
+void fsr1Upscaler(const Context& context) {
+    struct Case {
+        VkFormat window;
+        std::uint32_t texelWords;
+        VkExtent2D source;
+        VkExtent2D output;
+        float sharpness;
+    };
+    constexpr std::array<Case, 6> cases{{
+        {VK_FORMAT_B8G8R8A8_UNORM, 1, {160, 90}, {320, 180}, 0.2f},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {161, 91}, {397, 203}, 0.0f},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {7, 5}, {9, 6}, 2.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {160, 90}, {320, 180}, 0.2f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {161, 91}, {397, 203}, 0.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {3, 3}, {64, 64}, 1.0f},
+    }};
+    Random random(0xbb67ae85u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto texels = picture(random, test.source);
+        const auto words = static_cast<std::size_t>(test.output.width) * test.output.height * test.texelWords;
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::Fsr1Upscaler upscaler(context, test.window, test.sharpness);
+            upscaler.Resize(test.source, test.output);
+            Target source(context, VK_FORMAT_R8G8B8A8_UNORM, test.source, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            Target window(context, test.window, test.output, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            Buffer staging(context, texels.size() * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            Buffer readback(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(staging.Bytes().data(), texels.data(), texels.size() * 4u);
+            CommandBatch batch(context);
+            transition(context, batch.Handle(), source.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            copyImage(context, batch.Handle(), staging, source, test.source, true);
+            transition(context, batch.Handle(), source.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            transition(context, batch.Handle(), window.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            upscaler.Record(batch.Handle(), source.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, window.Handle(), {0, 0});
+            transition(context, batch.Handle(), window.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            copyImage(context, batch.Handle(), readback, window, test.output, false);
+            submit(context, batch);
+            Words result(words);
+            std::memcpy(result.data(), readback.Bytes().data(), words * 4u);
+            return result;
+        };
+        const auto msl = run("msl");
+        Require(std::adjacent_find(msl.begin(), msl.end(), std::not_equal_to<>()) != msl.end(), "the upscaled picture is one colour");
+        const auto what = "FSR 1 upscaler case " + std::to_string(index);
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        matchesRecording(msl, what, laneOf(test.window));
+    }
+}
+
+constexpr VkImageUsageFlags CopyUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
+bool varied(const Words& words) {
+    return std::adjacent_find(words.begin(), words.end(), std::not_equal_to<>()) != words.end();
+}
+
+Words record(const Context& context, VkFormat format, std::uint32_t texelWords, VkExtent2D extent, const std::function<void(VkCommandBuffer, VkImage)>& draw) {
+    const auto words = static_cast<std::size_t>(extent.width) * extent.height * texelWords;
+    Target target(context, format, extent, CopyUsage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    Buffer readback(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    CommandBatch batch(context);
+    draw(batch.Handle(), target.Handle());
+    copyImage(context, batch.Handle(), readback, target, extent, false);
+    submit(context, batch);
+    Words result(words);
+    std::memcpy(result.data(), readback.Bytes().data(), words * 4u);
+    return result;
+}
+
+void presentationPass(const Context& context) {
+    constexpr std::uint64_t Bgra8 = 0x8000000000000000ull;
+    constexpr std::uint64_t Rgba8 = 0x8000000022000000ull;
+    constexpr std::uint64_t TenBit = 0x0100000000000000ull;
+    constexpr std::uint64_t Rgb10Pq = 0x8100070422000000ull;
+    constexpr std::uint64_t Bgr10Pq = 0x8100070400000000ull;
+    constexpr auto Sdr = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    struct Case {
+        std::uint64_t source;
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkColorSpaceKHR colorSpace;
+        VkExtent2D size;
+        VkExtent2D extent;
+        float whiteNits;
+    };
+    constexpr std::array<Case, 14> cases{{
+        {Bgra8, VK_FORMAT_B8G8R8A8_UNORM, 1, Sdr, {192, 108}, {192, 108}, 203.0f},
+        {Rgba8, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {331, 211}, 203.0f},
+        {Bgra8, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {75, 91}, 203.0f},
+        {Bgra8, VK_FORMAT_B8G8R8A8_SRGB, 1, Sdr, {33, 17}, {200, 50}, 203.0f},
+        {Bgra8 | TenBit, VK_FORMAT_B8G8R8A8_UNORM, 1, Sdr, {192, 108}, {192, 108}, 203.0f},
+        {Rgba8 | TenBit, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, Sdr, {192, 108}, {192, 108}, 203.0f},
+        {Bgra8 | TenBit, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {331, 211}, 203.0f},
+        {Rgb10Pq, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {192, 108}, 1000.0f},
+        {Bgr10Pq, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {331, 211}, 1000.0f},
+        {Rgb10Pq, VK_FORMAT_B8G8R8A8_UNORM, 1, Sdr, {192, 108}, {75, 91}, 100.0f},
+        {Rgb10Pq, VK_FORMAT_R16G16B16A16_SFLOAT, 2, Sdr, {192, 108}, {192, 108}, 1.0f},
+        {Rgb10Pq, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, VK_COLOR_SPACE_HDR10_ST2084_EXT, {192, 108}, {331, 211}, 1000.0f},
+        {Bgr10Pq, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, Sdr, {192, 108}, {192, 108}, 4000.0f},
+        {Rgba8, VK_FORMAT_R8G8B8A8_UNORM, 1, Sdr, {1, 1}, {5, 3}, 203.0f},
+    }};
+    Random random(0xa54ff53au);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        auto texels = randomWords(random, static_cast<std::size_t>(test.size.width) * test.size.height);
+        for (std::uint32_t code = 0; code < 1024u && code < texels.size() / 2u; ++code) texels[code] = code * 0x00100401u;
+        for (const bool dump : {false, true}) {
+            if (dump && test.colorSpace != Sdr) continue;
+            const std::uint32_t stride = 1u + static_cast<std::uint32_t>(index) % 3u;
+            const auto run = [&](const char* language) {
+                select(language);
+                AgcDriver::PresentationPass pass(context, 1);
+                const auto bind = [&](VkCommandBuffer commands) {
+                    pass.BindTexels(0, commands, std::as_bytes(std::span(texels)), test.size.width, test.size.height, test.source, test.whiteNits);
+                };
+                Words result;
+                if (dump) {
+                    const auto extent = AgcDriver::PresentationPass::DumpExtent(test.size.width, test.size.height, stride);
+                    result.resize(static_cast<std::size_t>(extent.width) * extent.height);
+                    Buffer readback(context, result.size() * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                    CommandBatch batch(context);
+                    bind(batch.Handle());
+                    pass.RecordDump(batch.Handle(), 0, stride, readback.Handle());
+                    submit(context, batch);
+                    std::memcpy(result.data(), readback.Bytes().data(), result.size() * 4u);
+                } else {
+                    result = record(context, test.format, test.texelWords, test.extent, [&](VkCommandBuffer commands, VkImage target) {
+                        bind(commands);
+                        pass.RecordPresent(commands, 0, target, test.format, test.colorSpace, test.extent, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    });
+                }
+                pass.Release(0);
+                return result;
+            };
+            const auto msl = run("msl");
+            const auto what = std::string(dump ? "presentation dump case " : "presentation case ") + std::to_string(index);
+            Require(texels.size() == 1u || varied(msl), (what + " is one colour").c_str());
+            same(msl, run("spirv"), what + ", MSL against SPIR-V");
+            matchesRecording(msl, what, dump ? Lane::Byte : laneOf(test.format));
+        }
+    }
+}
+
+void presentationUpscaler(const Context& context) {
+    struct Case {
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkExtent2D source;
+        VkExtent2D extent;
+        float sharpness;
+    };
+    constexpr std::array<Case, 6> cases{{
+        {VK_FORMAT_B8G8R8A8_UNORM, 1, {160, 90}, {320, 180}, 0.2f},
+        {VK_FORMAT_R8G8B8A8_UNORM, 1, {161, 91}, {397, 283}, 0.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {160, 90}, {500, 190}, 0.2f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {161, 91}, {397, 283}, 0.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {7, 5}, {9, 8}, 2.0f},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {160, 90}, {160, 90}, 1.0f},
+    }};
+    Random random(0x510e527fu);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto stageExtent = AgcDriver::PresentationUpscaler::StageExtent(test.source.width, test.source.height, test.extent);
+        const auto texels = picture(random, stageExtent);
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::PresentationUpscaler upscaler(context, 1, test.sharpness);
+            Buffer staging(context, texels.size() * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            std::memcpy(staging.Bytes().data(), texels.data(), texels.size() * 4u);
+            Target loaded(context, VK_FORMAT_R8G8B8A8_UNORM, stageExtent, CopyUsage);
+            auto result = record(context, test.format, test.texelWords, test.extent, [&](VkCommandBuffer commands, VkImage target) {
+                transition(context, commands, loaded.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                copyImage(context, commands, staging, loaded, stageExtent, true);
+                transition(context, commands, loaded.Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                const auto stage = upscaler.Stage(0, test.format, stageExtent);
+                upscaler.RecordStageTransferDestination(commands, 0);
+                VkImageBlit blit{};
+                blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                blit.srcOffsets[1] = blit.dstOffsets[1] = {static_cast<std::int32_t>(stageExtent.width), static_cast<std::int32_t>(stageExtent.height), 1};
+                context.Function<PFN_vkCmdBlitImage>("vkCmdBlitImage")(commands, loaded.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                upscaler.RecordStageWritten(commands, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                upscaler.RecordPresent(commands, 0, test.source.width, test.source.height, target, test.extent, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            });
+            upscaler.Release(0);
+            return result;
+        };
+        const auto msl = run("msl");
+        const auto what = "presentation upscaler case " + std::to_string(index);
+        Require(varied(msl), (what + " is one colour").c_str());
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        matchesRecording(msl, what, laneOf(test.format));
+    }
+}
+
+void frameGeneration(const Context& context) {
+    struct Case {
+        VkFormat format;
+        std::uint32_t texelWords;
+        VkExtent2D extent;
+        std::int32_t moveX;
+        std::int32_t moveY;
+    };
+    constexpr std::array<Case, 5> cases{{
+        {VK_FORMAT_B8G8R8A8_UNORM, 1, {640, 360}, 12, 8},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {640, 360}, 12, 8},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {397, 283}, -37, 21},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {130, 70}, 3, -5},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, 2, {64, 64}, 1, 0},
+    }};
+    Random random(0x9b05688cu);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto width = static_cast<std::int32_t>(test.extent.width);
+        const auto height = static_cast<std::int32_t>(test.extent.height);
+        std::array<Words, 2> frames{picture(random, test.extent), {}};
+        frames[1] = frames[0];
+        for (std::int32_t y = 0; y < height; ++y) {
+            for (std::int32_t x = 0; x < width; ++x) {
+                const auto fromX = std::clamp(x - test.moveX, 0, width - 1);
+                const auto fromY = std::clamp(y - test.moveY, 0, height - 1);
+                auto& texel = frames[1][static_cast<std::size_t>(y * width + x)];
+                if (y < height * 3 / 4) texel = frames[0][static_cast<std::size_t>(fromY * width + fromX)];
+                if (random.Next() % 31u == 0u) texel ^= random.Next() & 0x001f1f1fu;
+            }
+        }
+        const auto run = [&](const char* language) {
+            select(language);
+            AgcDriver::FrameGenerator generator(context, test.format, test.extent);
+            std::array<std::unique_ptr<Buffer>, 2> staging;
+            std::array<std::unique_ptr<Target>, 2> loaded;
+            std::array<std::unique_ptr<Target>, 2> presented;
+            for (std::size_t frame = 0; frame < 2; ++frame) {
+                staging[frame] = std::make_unique<Buffer>(context, frames[frame].size() * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+                std::memcpy(staging[frame]->Bytes().data(), frames[frame].data(), frames[frame].size() * 4u);
+                loaded[frame] = std::make_unique<Target>(context, VK_FORMAT_R8G8B8A8_UNORM, test.extent, CopyUsage);
+                presented[frame] = std::make_unique<Target>(context, test.format, test.extent, CopyUsage);
+            }
+            return record(context, test.format, test.texelWords, test.extent, [&](VkCommandBuffer commands, VkImage target) {
+                for (std::size_t frame = 0; frame < 2; ++frame) {
+                    transition(context, commands, loaded[frame]->Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    copyImage(context, commands, *staging[frame], *loaded[frame], test.extent, true);
+                    transition(context, commands, loaded[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    transition(context, commands, presented[frame]->Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    VkImageBlit blit{};
+                    blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                    blit.srcOffsets[1] = blit.dstOffsets[1] = {width, height, 1};
+                    context.Function<PFN_vkCmdBlitImage>("vkCmdBlitImage")(commands, loaded[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, presented[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                    transition(context, commands, presented[frame]->Handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                    generator.RecordCapture(commands, presented[frame]->Handle());
+                }
+                generator.RecordBetween(commands, target);
+                transition(context, commands, target, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            });
+        };
+        const auto msl = run("msl");
+        Require(varied(msl), "the generated frame is one colour");
+        const auto what = "frame generation case " + std::to_string(index);
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        matchesRecording(msl, what, laneOf(test.format));
+    }
+}
+
+void colorTransfer(const Context& context) {
+    struct Case {
+        VkExtent2D extent;
+        ColorTileMode mode;
+        std::uint32_t elementBytes;
+        bool swapRedBlue;
+        bool tenBit;
+        std::optional<float> pqWhiteNits;
+    };
+    constexpr auto Tiled = ColorTileMode::RenderTarget;
+    constexpr auto Linear = ColorTileMode::Linear;
+    constexpr std::array<Case, 11> cases{{
+        {{128, 128}, Tiled, 4, false, false, std::nullopt},
+        {{397, 283}, Tiled, 4, true, false, std::nullopt},
+        {{397, 283}, Tiled, 4, false, true, std::nullopt},
+        {{397, 283}, Tiled, 4, true, true, std::nullopt},
+        {{397, 283}, Tiled, 4, false, false, 1000.0f},
+        {{397, 283}, Tiled, 4, true, false, 1000.0f},
+        {{128, 128}, Tiled, 4, true, false, 1.0f},
+        {{256, 65}, Linear, 4, true, false, std::nullopt},
+        {{256, 65}, Linear, 4, false, false, 203.0f},
+        {{397, 283}, Tiled, 8, false, false, std::nullopt},
+        {{397, 283}, Tiled, 8, true, false, std::nullopt},
+    }};
+    Random random(0x1f83d9abu);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const ColorTargetLayout layout(test.extent.width, test.extent.height, test.mode, test.elementBytes);
+        const auto tiledWords = static_cast<std::size_t>(layout.Bytes() / 4u);
+        const auto linearWords = static_cast<std::size_t>(test.extent.width) * test.extent.height;
+        const auto source = randomWords(random, tiledWords);
+        const auto texels = randomWords(random, linearWords);
+        const auto memory = std::unique_ptr<void, decltype(&std::free)>(std::aligned_alloc(65536u, (layout.Bytes() + 65535u) / 65536u * 65536u), &std::free);
+        Require(memory != nullptr, "aligned_alloc failed");
+        const auto address = reinterpret_cast<std::uintptr_t>(memory.get());
+        for (const bool toTiled : {false, true}) {
+            if (toTiled && test.elementBytes == 8u) continue;
+            const auto run = [&](const char* language) {
+                select(language);
+                GpuColorTransfer transfer(context);
+                std::memcpy(memory.get(), source.data(), tiledWords * 4u);
+                transfer.Upload(address, test.extent.width, test.extent.height, test.mode, test.elementBytes);
+                Buffer exchange(context, linearWords * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                std::memcpy(exchange.Bytes().data(), texels.data(), linearWords * 4u);
+                const VkBufferCopy copy{0, 0, linearWords * 4u};
+                const VkMemoryBarrier all{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+                const auto barrier = context.Function<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier");
+                const auto copyBuffer = context.Function<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+                CommandBatch batch(context);
+                if (toTiled) {
+                    copyBuffer(batch.Handle(), exchange.Handle(), transfer.LinearBuffer(), 1, &copy);
+                    barrier(batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, nullptr, 0, nullptr);
+                    transfer.Tile(batch.Handle());
+                } else {
+                    transfer.Detile(batch.Handle(), test.swapRedBlue, test.tenBit, test.elementBytes == 8u, test.pqWhiteNits);
+                    barrier(batch.Handle(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, nullptr, 0, nullptr);
+                    copyBuffer(batch.Handle(), transfer.LinearBuffer(), exchange.Handle(), 1, &copy);
+                }
+                submit(context, batch);
+                if (toTiled) transfer.WriteBack(address);
+                Words result(toTiled ? tiledWords : linearWords);
+                std::memcpy(result.data(), toTiled ? memory.get() : exchange.Bytes().data(), result.size() * 4u);
+                return result;
+            };
+            const auto msl = run("msl");
+            Require(toTiled ? msl != source : varied(msl), "the color transfer changed nothing");
+            const auto what = std::string(toTiled ? "color tiling case " : "color detiling case ") + std::to_string(index);
+            same(msl, run("spirv"), what + ", MSL against SPIR-V");
+            matchesRecording(msl, what, Lane::Byte);
+        }
+    }
+}
+
+class View {
+public:
+    View(const Context& context, VkImage image, VkFormat format, VkImageAspectFlags aspect) : context(context) {
+        VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        info.image = image;
+        info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        info.format = format;
+        info.subresourceRange = {aspect, 0, 1, 0, 1};
+        Check(context.Function<PFN_vkCreateImageView>("vkCreateImageView")(context.device, &info, nullptr, &view), "vkCreateImageView");
+    }
+    ~View() { context.Function<PFN_vkDestroyImageView>("vkDestroyImageView")(context.device, view, nullptr); }
+    View(const View&) = delete;
+    View& operator=(const View&) = delete;
+    VkImageView Handle() const { return view; }
+
+private:
+    const Context& context;
+    VkImageView view = VK_NULL_HANDLE;
+};
+
+void depthToStorage(const Context& context) {
+    constexpr VkExtent2D Extent{67, 45};
+    constexpr std::size_t Texels = Extent.width * Extent.height;
+    constexpr std::array<VkRect2D, 3> rects{{{{0, 0}, Extent}, {{5, 9}, {20, 17}}, {{63, 40}, {4, 5}}}};
+    Random random(0x5be0cd19u);
+    Words depths(Texels);
+    for (auto& depth : depths) depth = std::bit_cast<std::uint32_t>(static_cast<float>(random.Next() >> 8u) / 16777215.0f);
+    depths[0] = 0u;
+    depths[1] = 0x3f800000u;
+    for (std::size_t index = 0; index < rects.size(); ++index) {
+        const auto& rect = rects[index];
+        const auto run = [&](const char* language) {
+            const PushProgram program(context, language, DEPTH_TO_STORAGE_MSL, DEPTH_TO_STORAGE_SPV, 16, {8, 8, 1}, {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+            Target source(context, VK_FORMAT_D32_SFLOAT, Extent, CopyUsage | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            Target target(context, VK_FORMAT_R32_UINT, Extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
+            const View from(context, source.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
+            const View to(context, target.Handle(), VK_FORMAT_R32_UINT, VK_IMAGE_ASPECT_COLOR_BIT);
+            Buffer input(context, Texels * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            Buffer output(context, Texels * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(input.Bytes().data(), depths.data(), Texels * 4u);
+            std::memset(output.Bytes().data(), 0xcd, Texels * 4u);
+            program.Bind(0, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, from.Handle());
+            program.Bind(0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, to.Handle());
+            CommandBatch batch(context);
+            const auto commands = batch.Handle();
+            transition(context, commands, source.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, input, source, Extent, true, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, output, target, Extent, true, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            transition(context, commands, source.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            program.Record(commands, {static_cast<std::uint32_t>(rect.offset.x), static_cast<std::uint32_t>(rect.offset.y), rect.extent.width, rect.extent.height}, {(rect.extent.width + 7u) / 8u, (rect.extent.height + 7u) / 8u, 1u});
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, output, target, Extent, false, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            submit(context, batch);
+            Words result(Texels);
+            std::memcpy(result.data(), output.Bytes().data(), Texels * 4u);
+            return result;
+        };
+        const auto what = "depth to storage case " + std::to_string(index);
+        const auto msl = run("msl");
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        Words want(Texels, Sentinel);
+        for (std::uint32_t y = 0; y < rect.extent.height; ++y) {
+            for (std::uint32_t x = 0; x < rect.extent.width; ++x) {
+                const auto at = (static_cast<std::size_t>(rect.offset.y) + y) * Extent.width + static_cast<std::size_t>(rect.offset.x) + x;
+                want[at] = depths[at];
+            }
+        }
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
+Words clearedDepth(const Context& context, const char* language, VkExtent2D extent, VkRect2D rect, float background, float depth) {
+    select(language);
+    const auto texels = static_cast<std::size_t>(extent.width) * extent.height;
+    Target target(context, VK_FORMAT_D32_SFLOAT, extent, CopyUsage | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    const View view(context, target.Handle(), VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    Buffer output(context, texels * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    VkAttachmentDescription attachment{};
+    attachment.format = VK_FORMAT_D32_SFLOAT;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+    const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_GENERAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.pDepthStencilAttachment = &reference;
+    VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    passInfo.attachmentCount = 1;
+    passInfo.pAttachments = &attachment;
+    passInfo.subpassCount = 1;
+    passInfo.pSubpasses = &subpass;
+    VkRenderPass pass = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreateRenderPass>("vkCreateRenderPass")(context.device, &passInfo, nullptr, &pass), "vkCreateRenderPass");
+    const auto attached = view.Handle();
+    VkFramebufferCreateInfo frameInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    frameInfo.renderPass = pass;
+    frameInfo.attachmentCount = 1;
+    frameInfo.pAttachments = &attached;
+    frameInfo.width = extent.width;
+    frameInfo.height = extent.height;
+    frameInfo.layers = 1;
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreateFramebuffer>("vkCreateFramebuffer")(context.device, &frameInfo, nullptr, &framebuffer), "vkCreateFramebuffer");
+    const VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &push;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(context.device, &layoutInfo, nullptr, &layout), "vkCreatePipelineLayout");
+    const auto vertex = CreateInternalShader(context, PRESENTATION_PASS_VERT_MSL, {1, 1, 1}, PRESENTATION_PASS_VERT_SPV, "vkCreateShaderModule", false);
+    const auto fragment = CreateInternalShader(context, HTILE_CLEAR_APPLY_MSL, {1, 1, 1}, HTILE_CLEAR_APPLY_SPV, "vkCreateShaderModule", false);
+    const std::array<VkPipelineShaderStageCreateInfo, 2> stages{{
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr}}};
+    const VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    const VkViewport area{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1;
+    viewport.pViewports = &area;
+    viewport.scissorCount = 1;
+    viewport.pScissors = &rect;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depthState{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depthState.depthTestEnable = VK_TRUE;
+    depthState.depthWriteEnable = VK_TRUE;
+    depthState.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.stageCount = static_cast<std::uint32_t>(stages.size());
+    info.pStages = stages.data();
+    info.pVertexInputState = &input;
+    info.pInputAssemblyState = &assembly;
+    info.pViewportState = &viewport;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &multisample;
+    info.pDepthStencilState = &depthState;
+    info.layout = layout;
+    info.renderPass = pass;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    Check(context.Function<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines")(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "vkCreateGraphicsPipelines");
+    {
+        CommandBatch batch(context);
+        const auto commands = batch.Handle();
+        VkClearValue clear{};
+        clear.depthStencil.depth = background;
+        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        begin.renderPass = pass;
+        begin.framebuffer = framebuffer;
+        begin.renderArea = {{0, 0}, extent};
+        begin.clearValueCount = 1;
+        begin.pClearValues = &clear;
+        context.Function<PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass")(commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        CommandState recording;
+        recording.Begin(commands);
+        recording.BindPipeline(context, pipeline, 0);
+        context.Function<PFN_vkCmdPushConstants>("vkCmdPushConstants")(commands, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &depth);
+        context.Function<PFN_vkCmdDraw>("vkCmdDraw")(commands, 3, 1, 0, 0);
+        context.Function<PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass")(commands);
+        transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+        copyImage(context, commands, output, target, extent, false, VK_IMAGE_ASPECT_DEPTH_BIT);
+        submit(context, batch);
+    }
+    context.Function<PFN_vkDestroyPipeline>("vkDestroyPipeline")(context.device, pipeline, nullptr);
+    context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, fragment, nullptr);
+    context.Function<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(context.device, vertex, nullptr);
+    context.Function<PFN_vkDestroyPipelineLayout>("vkDestroyPipelineLayout")(context.device, layout, nullptr);
+    context.Function<PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer")(context.device, framebuffer, nullptr);
+    context.Function<PFN_vkDestroyRenderPass>("vkDestroyRenderPass")(context.device, pass, nullptr);
+    Words result(texels);
+    std::memcpy(result.data(), output.Bytes().data(), texels * 4u);
+    return result;
+}
+
+void htileClear(const Context& context) {
+    constexpr VkExtent2D Extent{67, 45};
+    constexpr std::size_t Texels = Extent.width * Extent.height;
+    constexpr VkRect2D Rect{{5, 9}, {40, 30}};
+    constexpr std::array<float, 5> depths{0.0f, 1.0f, 0.5f, 0.1f, 0.33333334f};
+    constexpr float Background = 0.75f;
+    for (const auto depth : depths) {
+        const auto what = "HTILE clear to " + std::to_string(depth);
+        const auto msl = clearedDepth(context, "msl", Extent, Rect, Background, depth);
+        same(msl, clearedDepth(context, "spirv", Extent, Rect, Background, depth), what + ", MSL against SPIR-V");
+        Words want(Texels, std::bit_cast<std::uint32_t>(Background));
+        for (std::uint32_t y = 0; y < Rect.extent.height; ++y) {
+            for (std::uint32_t x = 0; x < Rect.extent.width; ++x) want[(static_cast<std::size_t>(Rect.offset.y) + y) * Extent.width + static_cast<std::size_t>(Rect.offset.x) + x] = std::bit_cast<std::uint32_t>(depth);
+        }
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
+void cmaskClear(const Context& context) {
+    struct Case {
+        VkFormat format;
+        std::uint32_t elementBytes;
+        VkExtent2D extent;
+        std::uint32_t offsetWords;
+        bool write;
+        bool cleared;
+    };
+    constexpr std::array<Case, 8> cases{{
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 0, true, true},
+        {VK_FORMAT_R32G32_UINT, 8, {200, 120}, 5, true, true},
+        {VK_FORMAT_R16_UINT, 2, {201, 77}, 3, true, true},
+        {VK_FORMAT_R8_UINT, 1, {204, 77}, 1, true, true},
+        {VK_FORMAT_R32_UINT, 4, {1100, 530}, 67, true, true},
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 5, false, true},
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 5, false, false},
+        {VK_FORMAT_R32_UINT, 4, {1100, 530}, 0, false, true},
+    }};
+    constexpr std::array<std::uint32_t, 13> xMasks{0x008u, 0x000u, 0x040u, 0x000u, 0x080u, 0x000u, 0x100u, 0x000u, 0x200u, 0x008u, 0x010u, 0x040u, 0x020u};
+    constexpr std::array<std::uint32_t, 13> yMasks{0x000u, 0x010u, 0x000u, 0x040u, 0x000u, 0x080u, 0x000u, 0x100u, 0x000u, 0x008u, 0x010u, 0x020u, 0x040u};
+    constexpr std::array<std::uint32_t, 2> clearWords{0x81c2a3e4u, 0x15263748u};
+    Random random(0xcbbb9d5du);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto blocksPerRow = (test.extent.width + 1023u) / 1024u;
+        const auto cmaskWords = static_cast<std::size_t>(blocksPerRow) * ((test.extent.height + 511u) / 512u) * 1024u;
+        auto cmask = randomWords(random, test.offsetWords + cmaskWords);
+        for (auto& word : cmask) {
+            for (std::uint32_t nibble = 0; nibble < 8u; ++nibble) {
+                if (test.cleared && random.Next() % 3u == 0u) word &= ~(0xfu << (nibble * 4u));
+                else word |= 1u << (nibble * 4u + random.Next() % 4u);
+            }
+        }
+        const auto bytes = static_cast<std::size_t>(test.extent.width) * test.extent.height * test.elementBytes;
+        const auto words = (bytes + 3u) / 4u;
+        const auto before = randomWords(random, words);
+        std::uint32_t codes = 0;
+        const auto run = [&](const char* language) {
+            select(language);
+            Buffer metadata(context, cmask.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(metadata.Bytes().data(), cmask.data(), cmask.size() * 4u);
+            Target target(context, test.format, test.extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
+            const View view(context, target.Handle(), test.format, VK_IMAGE_ASPECT_COLOR_BIT);
+            Buffer texels(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(texels.Bytes().data(), before.data(), words * 4u);
+            TextureDetiler detiler(context);
+            CommandBatch batch(context);
+            const auto commands = batch.Handle();
+            detiler.BeginBatch();
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, texels, target, test.extent, true, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            detiler.DispatchCmaskClear(commands, metadata.Handle(), test.offsetWords * 4u, cmaskWords * 4u, view.Handle(), test.extent.width, test.extent.height, test.elementBytes, clearWords, test.write);
+            copyImage(context, commands, texels, target, test.extent, false, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            submit(context, batch);
+            codes = detiler.CmaskErrors();
+            Words result(words + metadata.Bytes().size() / 4u);
+            std::memcpy(result.data(), texels.Bytes().data(), words * 4u);
+            std::memcpy(result.data() + words, metadata.Bytes().data(), metadata.Bytes().size());
+            return result;
+        };
+        const auto what = "CMASK clear case " + std::to_string(index);
+        const auto msl = run("msl");
+        const auto mslCodes = codes;
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        Require(mslCodes == codes, (what + ": the error codes differ").c_str());
+        auto want = before;
+        std::uint32_t wantCodes = 0;
+        std::uint32_t skipped = 0;
+        for (std::uint32_t y = 0; y < test.extent.height; ++y) {
+            for (std::uint32_t x = 0; x < test.extent.width; ++x) {
+                std::uint32_t nibble = 0;
+                for (std::uint32_t bit = 0; bit < 13u; ++bit) nibble |= static_cast<std::uint32_t>(std::popcount((x & ~7u & xMasks[bit]) ^ (y & ~7u & yMasks[bit])) & 1) << bit;
+                nibble += (y / 512u * blocksPerRow + x / 1024u) * 8192u;
+                if ((cmask[test.offsetWords + nibble / 8u] >> (nibble % 8u * 4u) & 0xfu) != 0u) {
+                    ++skipped;
+                    continue;
+                }
+                if (test.write) std::memcpy(reinterpret_cast<std::byte*>(want.data()) + (static_cast<std::size_t>(y) * test.extent.width + x) * test.elementBytes, clearWords.data(), test.elementBytes);
+                else wantCodes = 1u;
+            }
+        }
+        want.insert(want.end(), cmask.begin(), cmask.begin() + test.offsetWords);
+        want.insert(want.end(), cmaskWords, 0xffffffffu);
+        same(msl, want, what + ", MSL against the reference");
+        Require(mslCodes == wantCodes, (what + ": the error codes are wrong").c_str());
+        Require(skipped != 0u && wantCodes == (test.write || !test.cleared ? 0u : 1u), (what + " does not cover its branch").c_str());
+    }
+}
+std::uint32_t differingBytes(std::uint32_t a, std::uint32_t b) {
+    std::uint32_t mask = 0;
+    for (std::uint32_t shift = 0; shift < 32u; shift += 8u) {
+        if (((a ^ b) >> shift & 0xffu) != 0u) mask |= 0xffu << shift;
+    }
+    return mask;
+}
+
+void htileCheck(const Context& context) {
+    struct Case {
+        std::uint32_t offsetWords;
+        std::uint32_t words;
+        bool stencil;
+        std::uint32_t kept;
+        std::uint32_t common;
+    };
+    constexpr std::array<Case, 10> cases{{
+        {0, 64, false, 0xffffffffu, 0u},
+        {5, 1000, false, 0xfffffff0u, 0u},
+        {5, 1000, false, 0xfffffff0u, 1u},
+        {0, 1, false, 0xfffffff0u, 0u},
+        {7, 1000, true, 0xfffffcf0u, 0u},
+        {7, 1000, true, 0xfffffff0u, 0u},
+        {7, 1000, true, 0xfffffcffu, 0u},
+        {7, 1000, true, 0xffffffffu, 0u},
+        {7, 129, true, 0xfffffcf0u, 1u},
+        {64, 65, true, 0xfffffcf0u, 2u},
+    }};
+    Random random(0x3c6ef372u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        auto htile = randomWords(random, test.offsetWords + test.words + 3u);
+        for (std::uint32_t i = 0; i < test.words; ++i) htile[test.offsetWords + i] &= test.kept;
+        auto& last = htile[test.offsetWords + test.words - 1u];
+        if (test.common == 1u) last |= 4u;
+        if (test.common == 2u) last |= 0x200u;
+        auto words = htile;
+        words.insert(words.end(), 9, 0xffffffffu);
+        const auto run = [&](const char* language) {
+            select(language);
+            Buffer metadata(context, htile.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            Buffer check(context, 36, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            std::memcpy(metadata.Bytes().data(), htile.data(), htile.size() * 4u);
+            std::memset(check.Bytes().data(), 0xff, 36);
+            TextureDetiler detiler(context);
+            CommandBatch batch(context);
+            detiler.BeginBatch();
+            detiler.DispatchHtileCheck(batch.Handle(), metadata.Handle(), test.offsetWords * 4u, test.words * 4u, test.stencil, check.Handle());
+            submit(context, batch);
+            Words result(words.size());
+            std::memcpy(result.data(), metadata.Bytes().data(), htile.size() * 4u);
+            std::memcpy(result.data() + htile.size(), check.Bytes().data(), 36);
+            return result;
+        };
+        const auto what = "HTILE check case " + std::to_string(index);
+        const auto msl = run("msl");
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        auto want = words;
+        bool depth = true;
+        bool stencil = test.stencil;
+        for (std::uint32_t i = 0; i < test.words; ++i) {
+            depth = depth && (htile[test.offsetWords + i] & 0xfu) == 0u;
+            stencil = stencil && (htile[test.offsetWords + i] & 0x300u) == 0u;
+        }
+        for (std::uint32_t i = 0; i < test.words; ++i) {
+            auto& word = want[test.offsetWords + i];
+            if (!test.stencil && depth) word = 0xfffc000fu;
+            if (test.stencil && depth) word = (word & 0x3f0u) | 0xfffff00fu;
+            if (stencil) word |= 0x3f0u;
+        }
+        const std::array<std::uint32_t, 9> check{(depth ? 2u : 0u) | (stencil ? 4u : 0u), 3, depth ? 1u : 0u, 0, 0, 3, stencil ? 1u : 0u, 0, 0};
+        std::copy(check.begin(), check.end(), want.end() - 9);
+        same(msl, want, what + ", MSL against the reference");
+    }
+}
+
+void stagingCopyBack(const Context& context) {
+    constexpr std::uint32_t Counter = 0;
+    constexpr std::uint32_t Result = 19;
+    constexpr std::uint32_t Snapshot = 1040;
+    constexpr std::uint32_t Target = 2055;
+    constexpr std::uint32_t Total = 3072;
+    const std::vector<std::vector<VkDescriptorType>> bindings{std::vector<VkDescriptorType>(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)};
+    Random random(0x9e3779b9u);
+    for (const bool bound : {false, true}) {
+        const auto program = [&](const char* language) {
+            if (bound) return std::make_unique<PushProgram>(context, language, STAGING_COPY_BACK_BOUND_MSL, STAGING_COPY_BACK_BOUND_SPV, 24, std::array<std::uint32_t, 3>{64, 1, 1}, bindings);
+            return std::make_unique<PushProgram>(context, language, STAGING_COPY_BACK_MSL, STAGING_COPY_BACK_SPV, 40, std::array<std::uint32_t, 3>{64, 1, 1});
+        };
+        const auto metal = program("msl");
+        const auto translated = program("spirv");
+        Buffer memory(context, Total * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        if (bound) {
+            for (const auto* each : {metal.get(), translated.get()}) {
+                for (std::uint32_t binding = 0; binding < 4u; ++binding) each->Bind(0, binding, memory);
+            }
+        }
+        std::uint32_t index = 0;
+        for (const std::uint32_t count : {1u, 8u, 63u, 300u, 1000u}) {
+            for (const bool always : {false, true}) {
+                for (const bool counting : {false, true}) {
+                    auto before = randomWords(random, Total);
+                    before[Counter] = 7u;
+                    for (std::uint32_t i = 0; i < count; ++i) {
+                        const auto disturbed = [&](std::uint32_t odds) { return random.Next() % odds == 0u ? before[Snapshot + i] ^ (random.Next() & 0xffu) << 8u * (random.Next() % 4u) : before[Snapshot + i]; };
+                        before[Result + i] = i / 8u % 3u == 1u ? before[Snapshot + i] : disturbed(3u);
+                        before[Target + i] = disturbed(3u);
+                    }
+                    Words push;
+                    if (bound) push = {Result, Snapshot, Target, count, always ? 1u : 0u, counting ? 1u : 0u};
+                    else {
+                        for (const auto at : {Result, Snapshot, Target, Counter}) {
+                            const auto address = at == Counter && !counting ? 0u : memory.DeviceAddress() + at * 4u;
+                            push.push_back(static_cast<std::uint32_t>(address));
+                            push.push_back(static_cast<std::uint32_t>(address >> 32u));
+                        }
+                        push.push_back(count);
+                        push.push_back(always ? 1u : 0u);
+                    }
+                    const std::array<std::uint32_t, 3> groups{(count + 63u) / 64u, 1, 1};
+                    const auto what = std::string(bound ? "bound " : "") + "staging copy case " + std::to_string(index++);
+                    const auto msl = metal->Run(memory, before, push, groups);
+                    same(msl, translated->Run(memory, before, push, groups), what + ", MSL against SPIR-V");
+                    auto want = before;
+                    for (std::uint32_t line = 0; line < count; line += 8u) {
+                        const auto end = std::min(line + 8u, count);
+                        const bool written = always || !std::equal(before.begin() + Result + line, before.begin() + Result + end, before.begin() + Snapshot + line);
+                        for (std::uint32_t i = line; written && i < end; ++i) {
+                            const auto changed = differingBytes(before[Result + i], before[Snapshot + i]);
+                            const auto kept = differingBytes(before[Target + i], before[Snapshot + i]);
+                            const auto stored = always ? 0xffffffffu : changed & ~kept;
+                            want[Target + i] = (before[Target + i] & ~stored) | (before[Result + i] & stored);
+                            if (counting && (changed & kept) != 0u) ++want[Counter];
+                        }
+                    }
+                    same(msl, want, what + ", MSL against the reference");
+                }
+            }
+        }
+    }
+}
+
+void storePageGather(const Context& context) {
+    constexpr std::uint32_t WrittenCount = 3;
+    constexpr std::uint32_t Overflow = 5;
+    constexpr std::uint32_t Records = 16;
+    constexpr std::uint32_t List = 1024;
+    constexpr std::uint32_t Pages = 4096;
+    constexpr std::uint64_t Base = 0x210040000ull;
+    struct Case {
+        std::uint32_t slots;
+        std::uint32_t claims;
+        std::uint32_t density;
+    };
+    constexpr std::array<Case, 5> cases{{{128, 1, 1}, {128, 7, 3}, {256, 70, 4}, {128, 0, 1}, {2, 7, 1}}};
+    const PushProgram metal(context, "msl", STORE_PAGE_GATHER_MSL, STORE_PAGE_GATHER_SPV, 56, {256, 1, 1});
+    const PushProgram translated(context, "spirv", STORE_PAGE_GATHER_MSL, STORE_PAGE_GATHER_SPV, 56, {256, 1, 1});
+    Random random(0x6a09e667u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto what = "store page gather case " + std::to_string(index);
+        const std::uint32_t targets = Pages + test.slots * 1153u + 4u;
+        const std::uint32_t source = targets + 32u;
+        constexpr std::array<std::array<std::uint64_t, 2>, 3> spans{{{Base + 0x1010, Base + 0x9004}, {Base + 0x8800, Base + 0x15000}, {Base + 0x1fff8, Base + 0x2a00c}}};
+        Buffer memory(context, (source + 0x10000u) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        auto before = randomWords(random, source + 0x10000u);
+        std::fill(before.begin() + Pages, before.begin() + Pages + test.slots, 0u);
+        before[WrittenCount] = test.claims;
+        before[Overflow] = 0;
+        std::array<std::uint32_t, 3> starts{};
+        for (std::uint32_t span = 0, at = source; span < spans.size(); ++span) {
+            starts[span] = at;
+            const auto address = memory.DeviceAddress() + at * 4u;
+            const std::array<std::uint64_t, 4> target{spans[span][0], spans[span][1], address, 0};
+            std::memcpy(before.data() + targets + span * 8u, target.data(), 32);
+            at += static_cast<std::uint32_t>(spans[span][1] - spans[span][0]) / 4u;
+        }
+        std::map<std::uint32_t, Words> want;
+        for (std::uint32_t claim = 0; claim < test.claims; ++claim) {
+            const auto record = test.claims - 1u - claim;
+            const auto chunk = (Base >> 17u) + claim % 3u;
+            std::uint32_t mask = 0;
+            for (std::uint32_t page = 0; page < 32u; ++page) mask |= random.Next() % test.density == 0u ? 1u << page : 0u;
+            before[List + claim] = record;
+            before[Records + 2u * record] = static_cast<std::uint32_t>(chunk) + 1u;
+            before[Records + 2u * record + 1u] = mask;
+            for (std::uint32_t page = 0; page < 32u; ++page) {
+                const auto address = (chunk << 17u) + page * 4096u;
+                const bool covered = std::any_of(spans.begin(), spans.end(), [&](const auto& span) { return address + 4096u > span[0] && address < span[1]; });
+                if ((mask >> page & 1u) == 0u || !covered) continue;
+                Words data(1024, 0xffffffffu);
+                std::vector<bool> written(1024);
+                for (std::uint32_t span = 0; span < spans.size(); ++span) {
+                    for (std::uint32_t word = 0; word < 1024u; ++word) {
+                        const auto at = address + word * 4u;
+                        if (written[word] || at < spans[span][0] || at + 4u > spans[span][1]) continue;
+                        data[word] = before[starts[span] + (at - spans[span][0]) / 4u];
+                        written[word] = true;
+                    }
+                }
+                want[static_cast<std::uint32_t>((address - Base) >> 12u) + 1u] = data;
+            }
+        }
+        const auto data = Pages + test.slots * 129u;
+        std::fill(before.begin() + data, before.begin() + data + test.slots * 1024u, 0xffffffffu);
+        Words push;
+        for (const std::uint64_t value : {memory.DeviceAddress(), memory.DeviceAddress() + Pages * 4u, memory.DeviceAddress() + targets * 4u, Base}) {
+            push.push_back(static_cast<std::uint32_t>(value));
+            push.push_back(static_cast<std::uint32_t>(value >> 32u));
+        }
+        for (const std::uint32_t value : {3u, test.slots, WrittenCount, Records, List, Overflow}) push.push_back(value);
+        for (const auto* program : {&metal, &translated}) {
+            const auto name = what + (program == &metal ? ", MSL" : ", SPIR-V");
+            auto got = program->Run(memory, before, push, {64, 1, 1});
+            std::map<std::uint32_t, Words> found;
+            for (std::uint32_t slot = 0; slot < test.slots; ++slot) {
+                const auto page = got.begin() + data + slot * 1024u;
+                if (got[Pages + slot] != 0u) Require(found.emplace(got[Pages + slot], Words(page, page + 1024)).second, (name + " claimed a page twice").c_str());
+                else Require(std::all_of(page, page + 1024, [](std::uint32_t word) { return word == 0xffffffffu; }), (name + " wrote an unclaimed page").c_str());
+                std::copy(before.begin() + data + slot * 1024u, before.begin() + data + (slot + 1u) * 1024u, page);
+                got[Pages + slot] = 0u;
+            }
+            const bool full = want.size() > test.slots;
+            Require((got[Overflow] == 1u) == full, (name + ": the overflow word is wrong").c_str());
+            got[Overflow] = 0u;
+            same(got, before, name + ", other memory against the reference");
+            Require(found.size() == (full ? test.slots : want.size()), (name + " claimed a wrong number of pages").c_str());
+            for (const auto& [key, words] : found) {
+                Require(want.contains(key), (name + " claimed a page that was not written").c_str());
+                same(words, want[key], name + ", page " + std::to_string(key) + " against the reference");
+            }
+        }
+    }
+}
+
+void splitSelect(const Context& context) {
+    constexpr std::uint32_t TargetAt = 32;
+    constexpr std::uint32_t ArgumentsAt = 200;
+    struct Case {
+        std::uint32_t lanes;
+        std::uint32_t targets;
+        std::uint32_t groups;
+        std::uint32_t groupBase;
+        std::uint32_t capacity;
+        bool unknown;
+    };
+    constexpr std::array<Case, 6> cases{{{64, 5, 200, 0, 12800, false}, {32, 40, 150, 10, 4800, false}, {64, 64, 130, 100, 8000, false}, {64, 5, 200, 0, 12800, true}, {8, 1, 64, 0, 512, false}, {1, 33, 300, 7, 300, false}}};
+    const std::vector<std::vector<VkDescriptorType>> bindings{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}};
+    const PushProgram metal(context, "msl", SPLIT_SELECT_MSL, SPLIT_SELECT_SPV, 32, {64, 1, 1}, bindings);
+    const PushProgram translated(context, "spirv", SPLIT_SELECT_MSL, SPLIT_SELECT_SPV, 32, {64, 1, 1}, bindings);
+    Random random(0x5be0cd19u);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto listBase = TargetAt + 2u * test.capacity + 3u;
+        const auto stateWords = listBase + (test.targets + 1u) * test.groups + 5u;
+        constexpr std::uint32_t SelectWords = ArgumentsAt + 4u * 65u;
+        auto before = randomWords(random, stateWords + SelectWords);
+        auto* const words = before.data() + stateWords;
+        before[2] = 5;
+        before[3] = 7;
+        before[4] = 5;
+        words[0] = 0;
+        std::fill(words + 132, words + ArgumentsAt, 0u);
+        for (std::uint32_t lane = 0; lane < test.capacity; ++lane) {
+            const auto target = random.Next() % (test.targets + 2u);
+            const bool idle = target >= test.targets || lane / test.lanes % 5u == 4u;
+            before[TargetAt + lane] = idle ? 0u : words[4u + 2u * target];
+            before[TargetAt + test.capacity + lane] = idle ? 0u : words[5u + 2u * target];
+        }
+        if (test.unknown) before[TargetAt + 70] ^= 0x10000u;
+        auto want = before;
+        auto* const wantWords = want.data() + stateWords;
+        for (std::uint32_t group = 0; group < test.groups && test.groupBase + group < 175u; ++group) {
+            std::vector<bool> marked(test.targets + 1u);
+            for (std::uint32_t lane = group * test.lanes; lane < std::min((group + 1u) * test.lanes, test.capacity); ++lane) {
+                const auto low = before[TargetAt + lane];
+                const auto high = before[TargetAt + test.capacity + lane];
+                if (low == 0u && high == 0u) continue;
+                std::uint32_t target = 0;
+                while (target < test.targets && (words[4u + 2u * target] != low || words[5u + 2u * target] != high)) ++target;
+                if (target == test.targets) wantWords[0] = 1u;
+                marked[target] = true;
+                marked[test.targets] = true;
+            }
+            for (std::uint32_t target = 0; target <= test.targets; ++target) {
+                if (marked[target]) want[listBase + target * test.groups + wantWords[132u + target]++] = group;
+            }
+        }
+        auto finished = want;
+        auto* const finishedWords = finished.data() + stateWords;
+        for (std::uint32_t target = 0; target <= test.targets; ++target) {
+            finishedWords[ArgumentsAt + 4u * target] = wantWords[0] != 0u ? 0u : wantWords[132u + target];
+            finishedWords[ArgumentsAt + 4u * target + 1u] = 1u;
+            finishedWords[ArgumentsAt + 4u * target + 2u] = 1u;
+            finishedWords[132u + target] = 0u;
+        }
+        finishedWords[1] += wantWords[0] != 0u ? 0u : 1u;
+        finished[7] = finishedWords[1];
+        for (const auto* program : {&metal, &translated}) {
+            Buffer state(context, stateWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            Buffer selected(context, SelectWords * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            program->Bind(0, 0, state);
+            program->Bind(1, 0, selected);
+            const auto run = [&](const Words& from, std::uint32_t mode, std::uint32_t groups) {
+                std::memcpy(state.Bytes().data(), from.data(), stateWords * 4u);
+                std::memcpy(selected.Bytes().data(), from.data() + stateWords, SelectWords * 4u);
+                CommandBatch batch(context);
+                program->Record(batch.Handle(), {test.lanes, TargetAt, test.capacity, test.targets, listBase, test.groups, test.groupBase, mode}, {groups, 1, 1});
+                submit(context, batch);
+                Words result(from.size());
+                std::memcpy(result.data(), state.Bytes().data(), stateWords * 4u);
+                std::memcpy(result.data() + stateWords, selected.Bytes().data(), SelectWords * 4u);
+                return result;
+            };
+            const auto what = "split selection case " + std::to_string(index) + (program == &metal ? ", MSL" : ", SPIR-V");
+            auto got = run(before, 0, (test.groups + 63u) / 64u);
+            for (std::uint32_t target = 0; target <= test.targets; ++target) {
+                const auto list = got.begin() + listBase + target * test.groups;
+                std::sort(list, list + std::min(got[stateWords + 132u + target], test.groups));
+            }
+            same(got, want, what + ", the lists against the reference");
+            same(run(want, 1, 2), finished, what + ", the arguments against the reference");
+        }
+    }
+}
+}
+
+int main(int argc, char** argv) {
+    recordOutputs = argc == 2 && std::string_view(argv[1]) == "record";
     try {
         auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
@@ -494,6 +1711,19 @@ int main() {
             meshArguments(context);
             sampleCounter(context);
             sampleDumps(context);
+            performanceOverlay(context);
+            fsr1Upscaler(context);
+            presentationPass(context);
+            presentationUpscaler(context);
+            frameGeneration(context);
+            colorTransfer(context);
+            depthToStorage(context);
+            htileClear(context);
+            cmaskClear(context);
+            htileCheck(context);
+            stagingCopyBack(context);
+            storePageGather(context);
+            splitSelect(context);
             device->WaitIdle();
         }
         device.reset();

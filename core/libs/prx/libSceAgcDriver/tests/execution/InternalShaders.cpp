@@ -1273,6 +1273,95 @@ void htileClear(const Context& context) {
     }
 }
 
+void cmaskClear(const Context& context) {
+    struct Case {
+        VkFormat format;
+        std::uint32_t elementBytes;
+        VkExtent2D extent;
+        std::uint32_t offsetWords;
+        bool write;
+        bool cleared;
+    };
+    constexpr std::array<Case, 8> cases{{
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 0, true, true},
+        {VK_FORMAT_R32G32_UINT, 8, {200, 120}, 5, true, true},
+        {VK_FORMAT_R16_UINT, 2, {201, 77}, 3, true, true},
+        {VK_FORMAT_R8_UINT, 1, {204, 77}, 1, true, true},
+        {VK_FORMAT_R32_UINT, 4, {1100, 530}, 67, true, true},
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 5, false, true},
+        {VK_FORMAT_R32_UINT, 4, {200, 120}, 5, false, false},
+        {VK_FORMAT_R32_UINT, 4, {1100, 530}, 0, false, true},
+    }};
+    constexpr std::array<std::uint32_t, 13> xMasks{0x008u, 0x000u, 0x040u, 0x000u, 0x080u, 0x000u, 0x100u, 0x000u, 0x200u, 0x008u, 0x010u, 0x040u, 0x020u};
+    constexpr std::array<std::uint32_t, 13> yMasks{0x000u, 0x010u, 0x000u, 0x040u, 0x000u, 0x080u, 0x000u, 0x100u, 0x000u, 0x008u, 0x010u, 0x020u, 0x040u};
+    constexpr std::array<std::uint32_t, 2> clearWords{0x81c2a3e4u, 0x15263748u};
+    Random random(0xcbbb9d5du);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+        const auto& test = cases[index];
+        const auto blocksPerRow = (test.extent.width + 1023u) / 1024u;
+        const auto cmaskWords = static_cast<std::size_t>(blocksPerRow) * ((test.extent.height + 511u) / 512u) * 1024u;
+        auto cmask = randomWords(random, test.offsetWords + cmaskWords);
+        for (auto& word : cmask) {
+            for (std::uint32_t nibble = 0; nibble < 8u; ++nibble) {
+                if (test.cleared && random.Next() % 3u == 0u) word &= ~(0xfu << (nibble * 4u));
+                else word |= 1u << (nibble * 4u + random.Next() % 4u);
+            }
+        }
+        const auto bytes = static_cast<std::size_t>(test.extent.width) * test.extent.height * test.elementBytes;
+        const auto words = (bytes + 3u) / 4u;
+        const auto before = randomWords(random, words);
+        std::uint32_t codes = 0;
+        const auto run = [&](const char* language) {
+            select(language);
+            Buffer metadata(context, cmask.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(metadata.Bytes().data(), cmask.data(), cmask.size() * 4u);
+            Target target(context, test.format, test.extent, CopyUsage | VK_IMAGE_USAGE_STORAGE_BIT);
+            const View view(context, target.Handle(), test.format, VK_IMAGE_ASPECT_COLOR_BIT);
+            Buffer texels(context, words * 4u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            std::memcpy(texels.Bytes().data(), before.data(), words * 4u);
+            TextureDetiler detiler(context);
+            CommandBatch batch(context);
+            const auto commands = batch.Handle();
+            detiler.BeginBatch();
+            transition(context, commands, target.Handle(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            copyImage(context, commands, texels, target, test.extent, true, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            detiler.DispatchCmaskClear(commands, metadata.Handle(), test.offsetWords * 4u, cmaskWords * 4u, view.Handle(), test.extent.width, test.extent.height, test.elementBytes, clearWords, test.write);
+            copyImage(context, commands, texels, target, test.extent, false, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+            submit(context, batch);
+            codes = detiler.CmaskErrors();
+            Words result(words + metadata.Bytes().size() / 4u);
+            std::memcpy(result.data(), texels.Bytes().data(), words * 4u);
+            std::memcpy(result.data() + words, metadata.Bytes().data(), metadata.Bytes().size());
+            return result;
+        };
+        const auto what = "CMASK clear case " + std::to_string(index);
+        const auto msl = run("msl");
+        const auto mslCodes = codes;
+        same(msl, run("spirv"), what + ", MSL against SPIR-V");
+        Require(mslCodes == codes, (what + ": the error codes differ").c_str());
+        auto want = before;
+        std::uint32_t wantCodes = 0;
+        std::uint32_t skipped = 0;
+        for (std::uint32_t y = 0; y < test.extent.height; ++y) {
+            for (std::uint32_t x = 0; x < test.extent.width; ++x) {
+                std::uint32_t nibble = 0;
+                for (std::uint32_t bit = 0; bit < 13u; ++bit) nibble |= static_cast<std::uint32_t>(std::popcount((x & ~7u & xMasks[bit]) ^ (y & ~7u & yMasks[bit])) & 1) << bit;
+                nibble += (y / 512u * blocksPerRow + x / 1024u) * 8192u;
+                if ((cmask[test.offsetWords + nibble / 8u] >> (nibble % 8u * 4u) & 0xfu) != 0u) {
+                    ++skipped;
+                    continue;
+                }
+                if (test.write) std::memcpy(reinterpret_cast<std::byte*>(want.data()) + (static_cast<std::size_t>(y) * test.extent.width + x) * test.elementBytes, clearWords.data(), test.elementBytes);
+                else wantCodes = 1u;
+            }
+        }
+        want.insert(want.end(), cmask.begin(), cmask.begin() + test.offsetWords);
+        want.insert(want.end(), cmaskWords, 0xffffffffu);
+        same(msl, want, what + ", MSL against the reference");
+        Require(mslCodes == wantCodes, (what + ": the error codes are wrong").c_str());
+        Require(skipped != 0u && wantCodes == (test.write || !test.cleared ? 0u : 1u), (what + " does not cover its branch").c_str());
+    }
+}
 }
 
 int main(int argc, char** argv) {
@@ -1296,6 +1385,7 @@ int main(int argc, char** argv) {
             colorTransfer(context);
             depthToStorage(context);
             htileClear(context);
+            cmaskClear(context);
             device->WaitIdle();
         }
         device.reset();

@@ -259,6 +259,7 @@ function(agc_embed_msl name symbol)
 endfunction()
 
 agc_embed_msl(Bc1Decode BC1_DECODE_MSL)
+agc_embed_msl(CmaskClear CMASK_CLEAR_MSL)
 agc_embed_msl(ColorTransfer COLOR_TRANSFER_MSL ${CMAKE_CURRENT_SOURCE_DIR}/Graphics/shaders/PqToSdr.metal)
 agc_embed_msl(DepthToStorage DEPTH_TO_STORAGE_MSL)
 agc_embed_msl(DispatchArguments DISPATCH_ARGUMENTS_MSL)

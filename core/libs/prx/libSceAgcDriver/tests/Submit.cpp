@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 static_assert(sizeof(Packet) == 16);
@@ -830,7 +831,8 @@ void testSmallCopyBehindPendingSource() {
     constexpr auto smallBytes = static_cast<std::uint32_t>(smallWords * 4);
     auto* produced = static_cast<std::uint32_t*>(GuestHeap::GuestHeapAlignForGpu_nid_postfix(65536, bytes));
     auto* source = static_cast<std::uint32_t*>(GuestHeap::GuestHeapAlignForGpu_nid_postfix(65536, bytes));
-    auto* destination = static_cast<std::uint32_t*>(GuestHeap::GuestHeapAlignForGpu_nid_postfix(65536, smallBytes));
+    const auto destinationBytes = std::max<std::size_t>(smallBytes, static_cast<std::size_t>(sysconf(_SC_PAGESIZE)));
+    auto* destination = static_cast<std::uint32_t*>(GuestHeap::GuestHeapAlignForGpu_nid_postfix(65536, destinationBytes));
     for (std::size_t i = 0; i < words; ++i) {
         produced[i] = 0xc3000000u | static_cast<std::uint32_t>(i);
         source[i] = 0x3c000000u | static_cast<std::uint32_t>(i);

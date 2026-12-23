@@ -33,11 +33,9 @@ void Device::CommitResidency() {
 }
 
 void SignalFence(Fence* fence) {
-    {
-        std::lock_guard lock(fence->mutex);
-        if (fence->pending != 0) --fence->pending;
-        if (fence->pending == 0) fence->signaled = true;
-    }
+    std::lock_guard lock(fence->mutex);
+    if (fence->pending != 0) --fence->pending;
+    if (fence->pending == 0) fence->signaled = true;
     fence->changed.notify_all();
 }
 
